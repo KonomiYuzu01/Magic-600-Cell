@@ -142,6 +142,9 @@ pub(super) fn play(run:&Run,twin:&str,mut press:impl FnMut(),show:impl Fn()) {
             layout(run,"compact");
             show();
             key(&mut press,"KeyL");
+            if twin=="M2_redo" {
+                for k in ["Ctrl+KeyZ","Ctrl+KeyY"] { key(&mut press,k); }
+            }
             press();
             earlier(run,&show);
             if again {

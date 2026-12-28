@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using Godot;
 
@@ -15,6 +16,8 @@ public sealed partial class JumbleHost
     public string OverlayLine { get; private set; } = "";
     public Func<byte[]?>? PreviewMoving { private get; set; }
     public Func<int, bool>? FocusConflict { private get; set; }
+    // K2: live moving-set mask for a focused repair row's step (null when unavailable).
+    public Func<int, RepairRow, int, bool[]?>? RepairStepMoving { get; set; }
     // The overlay's pieces or its never-hidden set changed: the renderer sends the bytes again.
     public event Action? OverlayChanged;
     private (int? Cap, int Row, int Step, string? Record, string? HoveredRecord, IReadOnlyList<int>? Poses) drawnOverlay;
@@ -45,7 +48,15 @@ public sealed partial class JumbleHost
         drawnOverlay = now;
         try
         {
-            Overlay = JumbleOverlay.Of(cap, record, PoseOf?.Count ?? 0, row, step, Scrub.Label, hovered);
+            if (!Samples && cap is int liveCap && Scrub.Row is { } liveRow && step > 0 && RepairStepMoving?.Invoke(liveCap, liveRow, step) is { } moved)
+            {
+                long pieces = moved.LongCount(b => b);
+                Overlay = new OverlayView(OverlayLayer.MovingSet, liveCap, false, Scrub.Label, moved, moved, pieces, pieces, null, null, moved);
+            }
+            else
+            {
+                Overlay = JumbleOverlay.Of(cap, record, PoseOf?.Count ?? 0, row, step, Scrub.Label, hovered);
+            }
         }
         catch (Exception error) when (error is FormatException or JsonException or KeyNotFoundException or InvalidOperationException or InvalidDataException)
         {

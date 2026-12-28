@@ -1,0 +1,260 @@
+"""Match each driver picture of a K2 unit to the one delivered host frame on screen.
+
+Clocks and tie:
+- Host stream (stream.jsonl, renderer/bridge/host/src/evidence.rs os::now): Windows
+  QueryPerformanceCounter in integer nanoseconds (ticks * 1_000_000_000 // freq).
+- Driver private record (choices.jsonl, private_record.py): time.perf_counter_ns(),
+  the same Windows QPC counter and boot epoch within one launch.
+- Driver log (record.py): wall-clock time.time(), untied. Its `seen` rows carry `capture`, the same counter before and
+  after the last look that window.py took; that look shows what the kept picture shows. A row without it matches nothing.
+- The host tells of a picture that stands only until one of its frames is confirmed (evidence.rs, `Shown`), so the frame
+  that is matched is the first one that showed it, and the many after it are no other candidates.
+- Uncertainty: host delivery.at lags present completion while the next frame may appear
+  from its frame.at submission; QPC rounding and scheduling add slack. UNCERTAINTY_NS
+  (5_000_000 ns = 5 ms, strictly > 0) is counted against every match: capture [before, after]
+  matches frame F iff delivery_at + U < before and no later frame on that (device, surface)
+  was submitted with submit_at <= after + U.
+
+Usage: python -B renderer/shell/k2_reference/pictures.py UNIT_FOLDER --out FILE
+Standard library only. Writes nothing into UNIT_FOLDER; never replaces an existing FILE.
+"""
+from __future__ import annotations
+
+import argparse, hashlib, json, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import record  # noqa: E402
+
+STREAM_FMT, CHOICES_FMT = "c600-k2-evidence-1", "c600-k2-choices-1"
+HEADER_KEYS = frozenset({"attempt", "build", "fixture", "format", "unit"})
+MAX_BYTES, MAX_LINE, UNCERTAINTY_NS = 256 << 20, 4_096, 5_000_000
+
+
+class StreamError(ValueError):
+    """Stream, choices, or evidence is damaged, cut, or contradictory."""
+
+
+def canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _nat(obj: dict, key: str) -> int:
+    val = obj.get(key)
+    if type(val) is not int or val < 0:
+        raise StreamError(f"invalid natural field {key}")
+    return val
+
+
+def _hex64(obj: dict, key: str) -> str:
+    val = obj.get(key)
+    if type(val) is not str or len(val) != 64 or any(c not in "0123456789abcdef" for c in val):
+        raise StreamError(f"invalid digest field {key}")
+    return val
+
+
+def read_chain(path: Path, expected_fmt: str) -> tuple[dict, list[dict]]:
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise StreamError(f"cannot read chain file ({type(exc).__name__})") from None
+    if not raw or len(raw) > MAX_BYTES or not raw.endswith(b"\n"):
+        raise StreamError("stream is empty, oversized, or cut off")
+    lines = raw[:-1].split(b"\n")
+    if any(len(line) + 1 > MAX_LINE for line in lines):
+        raise StreamError("stream line exceeds limit")
+    try:
+        parsed = [json.loads(line.decode("utf-8")) for line in lines]
+    except (UnicodeError, ValueError):
+        raise StreamError("stream line is not valid JSON") from None
+    header = parsed[0]
+    if not isinstance(header, dict) or set(header) != HEADER_KEYS or header.get("format") != expected_fmt \
+            or not all(type(v) is str for v in header.values()) or canonical(header) != lines[0]:
+        raise StreamError("stream header is invalid or non-canonical")
+    prev, bodies = _sha(lines[0]), []
+    for idx, (row, line) in enumerate(zip(parsed[1:], lines[1:]), 1):
+        if not isinstance(row, dict) or set(row) != {"body", "n", "prev"} or canonical(row) != line \
+                or row["n"] != idx or row["prev"] != prev or not isinstance(row["body"], dict):
+            raise StreamError("stream hash chain is broken")
+        prev = _sha(line)
+        bodies.append(row["body"])
+    return header, bodies
+
+
+def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list[dict]]]]:
+    header, bodies = read_chain(path, STREAM_FMT)
+    if not bodies:
+        raise StreamError("stream has no launches")
+    launches: dict[int, dict[tuple[int, int], list[dict]]] = {}
+    lno, stopped, open_launch, heads, by_key, last_sub, last_del = 0, False, False, {}, {}, {}, {}
+    for body in bodies:
+        kind, sender = body.get("kind"), body.get("from")
+        if sender not in ("driver", "host") or type(kind) is not str:
+            raise StreamError("stream row has unknown sender or kind")
+        at, launch, seq = _nat(body, "at"), _nat(body, "launch"), _nat(body, "seq")
+        if not open_launch:
+            if (sender, kind, launch, seq) != ("driver", "launch", lno + 1, 1):
+                raise StreamError("launch does not begin with driver launch row")
+            lno, open_launch, stopped = launch, True, False
+            heads, by_key, last_sub, last_del, launches[lno] = {"driver": (1, at), "host": (0, 0)}, {}, {}, {}, {}
+            continue
+        p_seq, p_at = heads[sender]
+        if launch != lno or (stopped and (sender, kind) != ("driver", "exit")) or seq != p_seq + 1 or at < p_at:
+            raise StreamError("stream sequence, launch, or clock order error")
+        heads[sender] = (seq, at)
+        if sender == "host" and kind in ("frame", "delivery", "past"):
+            key = (_nat(body, "epoch"), _nat(body, "id"), _nat(body, "row"), _nat(body, "frame"))
+            ds, gs = (key[0], key[1]), (key[2], key[3])
+            if kind == "frame":
+                if key in by_key or (ds in last_sub and gs <= last_sub[ds]):
+                    raise StreamError("duplicate or out-of-order frame key")
+                last_sub[ds] = gs
+                rec = {"device": key[0], "surface": key[1], "generation": key[2], "sequence": key[3],
+                       "order": _nat(body, "order"), "previews": _nat(body, "previews"), "state": _hex64(body, "state"),
+                       "actions": _nat(body, "actions"), "submit_at": at, "delivery_at": None, "past": []}
+                by_key[key] = rec
+                launches[lno].setdefault(ds, []).append(rec)
+            elif kind == "delivery":
+                rec = by_key.get(key)
+                if rec is None or rec["delivery_at"] is not None or at < rec["submit_at"] or (ds in last_del and gs <= last_del[ds]):
+                    raise StreamError("invalid or out-of-order delivery row")
+                last_del[ds], rec["delivery_at"] = gs, at
+            elif (rec := by_key.get(key)) is not None:
+                rec["past"].append({"order": _nat(body, "order"), "state": _hex64(body, "state")})
+            else:
+                raise StreamError("past row without prior frame")
+        elif sender == "host" and kind == "stop":
+            if _nat(body, "lost") != 0:
+                raise StreamError("host lost rows in launch")
+            stopped = True
+        elif sender == "driver" and kind == "exit":
+            if not stopped:
+                raise StreamError("launch exited without host stop row")
+            open_launch = False
+    if open_launch:
+        raise StreamError("stream cut off before launch exit")
+    return header, launches
+
+
+def parse_choices(path: Path, stream_header: dict, launches: dict) -> dict[int, dict]:
+    header, bodies = read_chain(path, CHOICES_FMT)
+    if any(header[k] != stream_header[k] for k in ("attempt", "build", "fixture", "unit")):
+        raise StreamError("choices header disagrees with stream header")
+    heads, looks = {}, {}
+    for body in bodies:
+        if body.get("from") != "driver" or type(body.get("kind")) is not str:
+            raise StreamError("invalid choices row")
+        lno, seq, at = _nat(body, "launch"), _nat(body, "seq"), _nat(body, "at")
+        p_seq, p_at = heads.get(lno, (0, 0))
+        if lno not in launches or seq != p_seq + 1 or at < p_at:
+            raise StreamError("choices launch, sequence, or clock error")
+        heads[lno] = (seq, at)
+        if body["kind"] == "look":
+            looks[_nat(body, "row")] = body
+    return looks
+
+
+def _match_one(surfaces: dict[tuple[int, int], list[dict]], capture: object, uncertainty_ns: int,
+               want_device: int | None, want_surface: int | None) -> tuple[dict | None, str | None]:
+    if not (isinstance(capture, list) and len(capture) == 2 and all(type(t) is int for t in capture) and 0 <= capture[0] <= capture[1]):
+        return None, "no capture interval on stream clock"
+    before, after = capture
+    scoped = {ds: fl for ds, fl in surfaces.items() if (want_device is None or ds[0] == want_device) and (want_surface is None or ds[1] == want_surface)}
+    if not scoped:
+        return None, "no frame on capture device or surface"
+    possible = [(ds, rec) for ds, fl in scoped.items() for i, rec in enumerate(fl)
+                if rec["submit_at"] <= after + uncertainty_ns
+                and not any(lat["delivery_at"] is not None and lat["delivery_at"] + uncertainty_ns < before for lat in fl[i + 1:])]
+    if not possible:
+        return None, "no delivered frame before capture"
+    if len(possible) > 1:
+        if len({ds for ds, _ in possible}) > 1:
+            return None, "multiple devices or surfaces possible"
+        return None, "unconfirmed frame in capture window" if any(r["delivery_at"] is None for _, r in possible) else "multiple frames possible"
+    only = possible[0][1]
+    if only["delivery_at"] is None:
+        return None, "submitted frame not delivered"
+    if only["delivery_at"] + uncertainty_ns >= before:
+        return None, "delivery within clock uncertainty of capture"
+    return dict(only), None
+
+
+def match_unit(unit_folder: Path, *, stream: Path | None = None, choices: Path | None = None,
+               uncertainty_ns: int = UNCERTAINTY_NS) -> list[dict]:
+    if type(uncertainty_ns) is not int or uncertainty_ns <= 0:
+        raise ValueError("clock uncertainty must be a positive integer in nanoseconds")
+    ev_dir = unit_folder / "evidence" if (unit_folder / "evidence" / "log-1.jsonl").is_file() else unit_folder
+    stream_path = stream or next((p for p in (unit_folder / "stream.jsonl", unit_folder / "record" / "stream.jsonl", ev_dir / "stream.jsonl") if p.is_file()), None)
+    if not (ev_dir / "log-1.jsonl").is_file() or stream_path is None:
+        raise StreamError("evidence log or private stream is missing")
+    choices_path = choices or next((p for p in (unit_folder / "choices.jsonl", unit_folder / "record" / "choices.jsonl", ev_dir / "choices.jsonl") if p.is_file()), None)
+    try:
+        rows, _, torn = record.read(ev_dir)
+        if torn:
+            raise StreamError("evidence log has a cut line")
+        record.pictures(ev_dir, rows)
+    except record.Damaged:
+        raise StreamError("evidence log or picture digest is damaged") from None
+    stream_header, launches = parse_stream(stream_path)
+    looks = parse_choices(choices_path, stream_header, launches) if choices_path else {}
+    out, opened = [], 0
+    for row in rows:
+        opened += row.get("kind") == "opened"
+        if row.get("kind") != "seen":
+            continue
+        look_row = looks.get(row["n"])
+        if look_row is not None and look_row.get("frame") != row.get("frame"):
+            raise StreamError("choices look digest disagrees with evidence row")
+        launch = look_row["launch"] if look_row is not None else row.get("launch", opened or 1)
+        look_no = _nat(look_row, "look") if look_row is not None else len(out) + 1
+        cap = row.get("capture")
+        if look_row is not None and isinstance(cap, list) and len(cap) == 2 and all(type(t) is int for t in cap) and look_row["at"] < cap[1]:
+            raise StreamError("choices look time precedes capture end")
+        matched, reason = _match_one(launches[launch], cap, uncertainty_ns, row.get("device"), row.get("surface")) if launch in launches else (None, "no stream data for launch")
+        out.append({"capture": cap if isinstance(cap, list) else None, "frame": matched, "image": row["frame"],
+                    "launch": launch, "look": look_no, "reason": reason})
+    return out
+
+
+def write_output(unit_folder: Path, out_path: Path, payload: object) -> None:
+    unit_res, parent_res = unit_folder.resolve(), out_path.parent.resolve()
+    if parent_res == unit_res or parent_res.is_relative_to(unit_res) or not parent_res.is_dir():
+        raise ValueError("output file must lie in an existing directory outside the unit folder")
+    try:
+        with open(parent_res / out_path.name, "xb") as handle:
+            handle.write(canonical(payload) + b"\n")
+    except FileExistsError:
+        raise ValueError("output file already exists") from None
+    except OSError as exc:
+        raise ValueError(f"cannot write output file ({type(exc).__name__})") from None
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Match K2 unit pictures to delivered host frames.")
+    ap.add_argument("unit_folder", type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--stream", type=Path, default=None)
+    ap.add_argument("--choices", type=Path, default=None)
+    ap.add_argument("--uncertainty-ns", type=int, default=UNCERTAINTY_NS)
+    args = ap.parse_args(argv)
+    try:
+        if not args.unit_folder.is_dir():
+            raise StreamError("unit folder does not exist")
+        write_output(args.unit_folder, args.out, match_unit(args.unit_folder, stream=args.stream, choices=args.choices, uncertainty_ns=args.uncertainty_ns))
+    except (StreamError, ValueError) as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
+    except Exception as exc:
+        sys.stderr.write(f"error: {type(exc).__name__}\n")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

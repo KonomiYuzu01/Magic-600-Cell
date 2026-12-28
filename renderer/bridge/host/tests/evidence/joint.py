@@ -8,7 +8,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(ROOT / "renderer/shell/k2_reference"))
 from private_record import CHOICES, STREAM, Chain, DONE, Record, sha, solve
-import private_record
 
 
 class FixtureRecord(Record):
@@ -48,14 +47,12 @@ def play(folder, twin, host, maker):
     operands = json.loads(made.stdout.splitlines()[0])["operands"] if task == "M3" else {}
     journal = world / base / "session/journal"
     if task == "M2":
-        # The driver update admitting this existing host kind is a separate packet.
-        private_record.WORDS |= {"past"}
         env = os.environ | dict(M600_SCENE="m2-start", M600_SCENE_ROOT=str(world))
         subprocess.run([host, "--exact", "scene", "--nocapture"], env=env, check=True, stdout=subprocess.PIPE)
     data = journal.read_bytes()
     genesis = json.loads(data[8:8 + int.from_bytes(data[:4], "little")])
     record = FixtureRecord(folder, "joint", folder, dict(unit=task, build=sha(b"build"), fixture=sha(data)),
-                    dict(identity=genesis["identity"], kernel=sys.argv[3]), world)
+                    dict(identity=genesis["identity"], jumble=json.loads(sys.argv[5]), kernel=sys.argv[3]), world)
     record.begin([])
     assert not record.lost, record.lost
     pictures, n, pending, presses = [], 0, False, 0

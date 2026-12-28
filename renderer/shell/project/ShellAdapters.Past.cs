@@ -52,8 +52,7 @@ internal sealed class PastAdapter : IPastHost
     private void Sync() { if (!_view.IsOpen) DropPane(); else _panel?.Refresh(); }
 
     public string? OpenView(string view, string source, UserEvent? asked) => _seat is not { } seat ? SessionRows.NoSession
-        : seat.Send(HistoryViews.OpenRow, $"{{\"view\":\"{view}\",\"source\":{{\"built_in\":\"{source}\"}}}}", asked) is var sent && sent.Why is { } why ? why
-        : sent.Receipt is { Outcome: not CommandOutcome.Committed } r ? r.Message ?? "Could not open the record." : null;
+        : PastView.NotOpened(seat.Send(HistoryViews.OpenRow, $"{{\"view\":\"{view}\",\"source\":{{\"built_in\":\"{source}\"}}}}", asked));
     public (PastFilmState?, string?) FilmOpen(string view) => AskFilm((l, h) => l.FilmOpen(h, view));
     public (PastFilmState?, string?) FilmAt(string view, uint pos) => AskFilm((l, h) => l.FilmAt(h, view, pos));
     public (PastFilmState?, string?) FilmState(string view) => AskFilm((l, h) => l.FilmState(h, view));

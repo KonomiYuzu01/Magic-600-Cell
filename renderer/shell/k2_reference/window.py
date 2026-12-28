@@ -242,7 +242,9 @@ class Window:
             raise Stop("no answer from the program", "its window does not answer")
         if self.api.size(self.handle) != SIZE:
             raise Stop("wrong size", "the window has another size")
+        before = self.clock.perf_counter_ns()
         pixels = self.api.draw(self.handle, *SIZE)
+        self.capture = [before, self.clock.perf_counter_ns()]  # the clock of the program's private record (pictures.py)
         if pixels is None:
             self.alive()
             raise Stop("no answer from the program", "its window does not draw itself")
@@ -251,8 +253,8 @@ class Window:
     def see(self) -> tuple[bytes, dict]:
         """The window at rest, with the row under it, and in seconds after the last input: when the window first looked different
         from the picture before (`answer`), and the moment of each small picture (`row`). `previews` counts those that had come up one
-        look before the last, so that the large picture had the time to show them. A new one is a change too. `copy` stands there only if the
-        window is a practice copy's."""
+        look before the last, so that the large picture had the time to show them. A new one is a change too. `capture` is when the last of the
+        looks was taken, from and to: it shows what the large picture shows. `copy` stands there only if the window is a practice copy's."""
         began = changed = self.clock.monotonic()
         before = count = self.previews()
         steps = [(began, self.shot())]  # each look that differs from the one before
@@ -274,7 +276,7 @@ class Window:
         if way:
             last, height = last + side_by_side([pixels for _, pixels in way]), height + height // ROW
         times = [round(at - self.touched, 3) for at, _ in [*fresh[:1], *way]]
-        return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:], "previews": before} | (
+        return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:], "previews": before, "capture": self.capture} | (
             {} if self.handle == self.home else {"copy": True})
 
     # -- input --

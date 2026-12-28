@@ -200,6 +200,9 @@ public sealed class PastView
         (MissingEntry, _resolvedFor, _sampled, Drawn, SeekedPos, SeekedEntry) = (true, null, false, null, null, null); return true;
     }
 
+    // Why the row that opens the record did not run, or null. The host accepts it and changes nothing, which is no refusal.
+    public static string? NotOpened(SentCall sent) => SolveHistory.NotRun(sent);
+
     public static PastFilmState? ParseState(string json)
     {
         try

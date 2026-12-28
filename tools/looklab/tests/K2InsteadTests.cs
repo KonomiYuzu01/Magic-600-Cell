@@ -21,7 +21,7 @@ internal static partial class Program
     // of them for the solver, its sentence goes and it leaves this table.
     private static readonly string[] K2InsteadNamed =
     {
-        "block.add_current", "block.remove", "buffer.assign", "intent.set", "jumble.corrections.check", "jumble.repair.list", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
+        "block.add_current", "block.remove", "buffer.assign", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
         "keymap.defaults", "macro.metadata.set", "macro.replace", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.position.protect",
         "protection.position.release", "radial.edit", "session.branch.select", "session.history", "session.scramble", "structure.filter.compose", "target.frame.set", "target.next.activate",
         "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
