@@ -175,6 +175,32 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      - **Waits for the owner's acceptance under PHS.52:** running user stages in the core's product frames, for one view at a time. It is
        not among the six changes above, and nothing in the core is built for it before that.
      - It is measured with the light and the fog in this step's one full gate, as rows of that sitting. If it fails there, it is not in 1.0.
+     - **Ceilings** (owner, 27 December 2026). The program allows what the gate has measured, and nothing above it.
+       - The row is `RPI79`'s workload with the built-in light, fog and highlights and one user view at its ceiling: 256 operations per
+         vertex, 256 per fragment, loops of at most 8 rounds, two deep. If 256 fails, 128 is next, then 64. The two-minute quick look finds
+         the value first, so that the row's three formal runs are made once.
+       - Known so far: a vertex stage of 9 and a fragment stage of 6 operations met the bars on the RTX 4070 Laptop GPU
+         ([C9, U5](../../wiki/evidence/c9-sitting-results.md)). It ran at the 60 Hz refresh, so it shows no headroom. 256 has never run on a GPU.
+       - The overdraw allowance of 108 was sized for a whole window. A view in a smaller pane needs a sizing of its own, or its stage stops.
+       - Only the operations of RPI.70's first tier are open today. `sqrt`, then `sin`, `cos`, `exp2` and `log2`, open when their error rules
+         are stated and tested.
+       - A ceiling found on the RTX 4080 SUPER says nothing about a weaker card, so one quick look on the RTX 4070 Laptop GPU comes before the
+         release.
+     - Not in 1.0: textures, transparency, full-screen effects and compute stages.
+   - **The crystal look** (owner, 27 December 2026), in three levels. The model is the crystal draft of the program's icon: real sticker shapes
+     as tinted glass, ray traced, about three minutes for one still. A frame has 33 ms, so the program does not reach that picture in motion.
+     1. In the solving scene the picked bright glaze stays in every view, Local near too: a sticker's colour is read at a glance.
+     2. Local near in the looking scene (hold), and the display scene, get a real-time imitation: hard facet reflections, a
+        slight colour split at the edges, thin parts clear and thick parts deep, a warm light at the centre against cool light outside, a
+        little glow. No sticker is seen through another, and there are no inner reflections and no light beams. Global gets it in the
+        display scene only.
+     3. Stills are ray traced ahead of time at the draft's quality: the opening picture, the window after a whole solve, the README and the
+        film's close-ups. A puzzle solved by its labels looks the same for every solver, so that window's still is a true picture; it is
+        rendered in the program's own sticker colours, not in the draft's five. A solve by colours alone keeps its own picture with the
+        pieces that are left. The tracer's source and inputs come into the repository with the first still that ships.
+     - The owner picks from pictures of the real renderer. The imitation's look cost is measured like any other, and it passes the one full gate
+       together with the other light. If it fails there, both scenes keep the glaze.
+     - **Waits for the owner's acceptance under PHS.52:** the imitation changes the render core and is not among the six changes above.
 6. **Wiring round 2.** Its engine halves may be built while step 5 runs (owner, 27 December 2026).
    - It wires what step 5 added: new data, slots and refinement behaviour.
    - It wires the parts that run 2's benchmark touches and that still run on sample data.
@@ -224,8 +250,9 @@ In force now:
     27 November 2026 the peak VRAM of two views was 0.29 GB in both.
   - `RPI79`, the heaviest combination, stays at `deep-2`, so a long solve is still measured.
   - What is lost: the other rows no longer show whether a long history slows a twist in their own views.
-  - The changed scripts have passed the headless checks only. The first sitting on the RTX 4080 Super shows whether they run there and how
-    long they really take.
+  - A dry run of `G5S` on the RTX 4080 SUPER on 27 December 2026 was valid, so the route works there (`insufficient` by design, never gate
+    evidence). `D11`, `D13`, `D24` and `G7T` started, played and closed on a Windows runner without a GPU. How long the rows really take
+    is not measured yet.
 
 ## Run 2 passes the first time
 

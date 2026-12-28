@@ -184,7 +184,8 @@ above stay as they are; this sitting's records go into a new table.
 run spends about half a minute instead of about ten on the reopen and the close
 ([K2 plan](k2-plan.md), "Less time for the frame-rate gate"). Each view still draws every sticker slot at full detail. `RPI79`, the heaviest
 combination, stays at `deep-2`. The bars, the three cold runs and the 180 s window are unchanged. The sweeping rows turn cap C92 there, `D11`
-and `D24` preview repair row 2 of cap C151. The changed scripts have not run on Windows yet: step 4's dry run and the first row show it.
+and `D24` preview repair row 2 of cap C151. Step 4's dry run (`G5S`) was valid on the RTX 4080 SUPER on
+27 December 2026; no row has run there in full yet.
 
 ### How a run goes on the PresentMon route
 
