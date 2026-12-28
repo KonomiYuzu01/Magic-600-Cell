@@ -208,7 +208,7 @@ The owner asked on 27 December 2026 for shorter frame-rate tests. The bars, the 
 
 Where the time goes (estimates of `presentmon_run.py`, from the pace of 27 November 2026 on the RTX 4070 Laptop GPU; not yet measured on
 the RTX 4080 Super): a run at `deep-2` takes about 14 minutes, and about 10 of them are the reopen of its 3,321 twists and the check at
-the close, which replays them twice more. The 14 PresentMon rows, eleven of ADR-D02 and three of ADR-D03, take about 9 h 10 min.
+the close, which replays them twice more. The 14 PresentMon rows, eleven of ADR-D02 and three of ADR-D03, would take about 9 h 10 min that way.
 
 In force now:
 
@@ -218,14 +218,14 @@ In force now:
 - The full gate runs only where this plan or an owner decision names it (step 5, run 2's entry gate, and the core change that run 1 needs:
   [26 December](../../wiki/decisions/owner-decisions-2026-12-26-wiring-priority.md)), once for everything that landed, and unattended.
   No single effect gets a full gate of its own.
-
-**Proposed, waits for the owner:** every row but one runs at `wj-ia-300` instead of `deep-2`.
-
-- The 14 rows then take about 3 h 35 min, and a run about 4.5 minutes.
-- The drawing load is the same: every view draws all sticker slots at 18,288,000 vertex evaluations a frame in either state, and on
-  27 November 2026 the peak VRAM of two views was 0.29 GB in both.
-- `RPI79`, the heaviest combination, stays at `deep-2`, so a long solve is still measured.
-- What is lost: the other rows no longer show whether a long history slows a twist in their own views.
+- Every row but one runs at `wj-ia-300` (300 twists) instead of `deep-2` (owner, 27 December 2026).
+  - The 14 rows then take about 3 h 33 min, and a run about 4.5 minutes.
+  - The drawing load is the same: every view draws all sticker slots at 18,288,000 vertex evaluations a frame in either state, and on
+    27 November 2026 the peak VRAM of two views was 0.29 GB in both.
+  - `RPI79`, the heaviest combination, stays at `deep-2`, so a long solve is still measured.
+  - What is lost: the other rows no longer show whether a long history slows a twist in their own views.
+  - The changed scripts have passed the headless checks only. The first sitting on the RTX 4080 Super shows whether they run there and how
+    long they really take.
 
 ## Run 2 passes the first time
 

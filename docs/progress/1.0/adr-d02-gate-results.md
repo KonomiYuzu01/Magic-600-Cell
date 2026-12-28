@@ -174,6 +174,12 @@ D02's reruns and R5's admission runs for its rows 1 to 4 (`docs/architecture/1.0
 section 4). Row 5, the exposed-face tint, has no geometry to draw yet, so it has no run. The results of 27 November 2026
 above stay as they are; this sitting's records go into a new table.
 
+**The gate state, 27 December 2026 (owner).** Every row but `RPI79` runs at `wj-ia-300` (300 twists) instead of `deep-2` (3,321), so that a
+run spends about half a minute instead of about ten on the reopen and the close
+([K2 plan](k2-plan.md), "Less time for the frame-rate gate"). Each view still draws every sticker slot at full detail. `RPI79`, the heaviest
+combination, stays at `deep-2`. The bars, the three cold runs and the 180 s window are unchanged. The sweeping rows turn cap C92 there, `D11`
+and `D24` preview repair row 2 of cap C151. The changed scripts have not run on Windows yet: step 4's dry run and the first row show it.
+
 ### How a run goes on the PresentMon route
 
 - `tools/perf/d02/presentmon_run.py` runs each row three times, each run cold: it waits until no product process runs
@@ -214,14 +220,14 @@ above stay as they are; this sitting's records go into a new table.
 4. The integrator's dry run, not evidence: from an administrator PowerShell on the desktop,
    `python -B tools/perf/d02/presentmon_run.py run --row G5S --short-trace --runs 1 --state wj-ia-300 --declare overclock=off --declare frame_generation=false`
    (a 30 s trace at a quick state, about 2 minutes). It must print `runs=1/1` and `verdict=insufficient`: the run is
-   valid, and its record's reasons name only the dry run (`insufficient-runs`, `short-trace`, `state-overridden`).
+   valid, and its record's reasons name only the dry run (`insufficient-runs`, `short-trace`).
 5. C1's rescore of the 27 November records settles two items:
    - Occlusion, to be settled by the rescore: if the rescore leaves the occlusion run unsettled, it runs again at the
      end, `python -B renderer/shell/gate_d02.py --occlusion --foreground --out work/gate-d02/occlusion` (about 17
      minutes).
    - Rows without an in-window VRAM reading: none known (R5's re-read found samples in every window). G1, G3, G8 and G9
      rerun here in any case. A row of the old route that the rescore finds without one runs again with
-     `python -B renderer/shell/gate_d02.py --row <id> --foreground` (about 11 minutes at `deep-2`, 2 at `wj-ia-end`).
+     `python -B renderer/shell/gate_d02.py --row <id> --foreground` (about 11 minutes at `deep-2`, 2 at `wj-ia-300`).
 
 ### Pre-sitting checklist
 
@@ -247,18 +253,18 @@ trace. `python -B tools/perf/d02/presentmon_run.py plan` prints this list and it
 | # | Row | State | Panes | Workload (script) | Covers | Minutes | Command |
 |---|---|---|---|---|---|---|---|
 | 1 | G3 | `wj-ia-300` | 2 | the blocked grip with the most certificate points (`gate-g3`) | D02 rerun | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G3 --foreground --declare overclock=off --declare frame_generation=false` |
-| 2 | G1 | `deep-2` | 1 | Local hidden, Global with the contact-class tint, twists swept (`gate-g1`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G1 --foreground --declare overclock=off --declare frame_generation=false` |
-| 3 | G9 | `deep-2` | 2 | G1 with Local shown (`gate-g9`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G9 --foreground --declare overclock=off --declare frame_generation=false` |
-| 4 | G8 | `deep-2` | 2 | the simulation matrix held on G9's views, with the core simulation matrix (`gate-g8`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G8 --foreground --declare overclock=off --declare frame_generation=false` |
-| 5 | G4 | `deep-2` | 2 | Global chain, Local slice, twists swept (`gate-g4`) | R5 row 2 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G4 --foreground --declare overclock=off --declare frame_generation=false` |
-| 6 | G6 | `deep-2` | 2 | Global ring sheet, Local chain carrying the sweeps (`gate-g6`) | R5 row 1 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G6 --foreground --declare overclock=off --declare frame_generation=false` |
-| 7 | G11S | `deep-2` | 3 | Global ring sheet, Local raw view with the antipode, twists swept (`gate-g11s`) | R5 rows 1 and 2 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G11S --foreground --declare overclock=off --declare frame_generation=false` |
-| 8 | G5S | `deep-2` | 2 | Global chain, Local raw view, twists swept, camera turning (`gate-g5s`) | R5 row 2 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G5S --foreground --declare overclock=off --declare frame_generation=false` |
-| 9 | G10S | `deep-2` | 3 | Global chain, Local slice with the split held, twists swept, camera turning (`gate-g10s`) | R5 row 2 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G10S --foreground --declare overclock=off --declare frame_generation=false` |
-| 10 | G7T | `deep-2` | 2 | Global Hopf rings, Local chain, twists swept, camera turning (`gate-g7t`) | R5 row 3 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G7T --foreground --declare overclock=off --declare frame_generation=false` |
+| 2 | G1 | `wj-ia-300` | 1 | Local hidden, Global with the contact-class tint, twists swept (`gate-g1`) | D02 rerun; R5 row 4 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G1 --foreground --declare overclock=off --declare frame_generation=false` |
+| 3 | G9 | `wj-ia-300` | 2 | G1 with Local shown (`gate-g9`) | D02 rerun; R5 row 4 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G9 --foreground --declare overclock=off --declare frame_generation=false` |
+| 4 | G8 | `wj-ia-300` | 2 | the simulation matrix held on G9's views, with the core simulation matrix (`gate-g8`) | D02 rerun; R5 row 4 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G8 --foreground --declare overclock=off --declare frame_generation=false` |
+| 5 | G4 | `wj-ia-300` | 2 | Global chain, Local slice, twists swept (`gate-g4`) | R5 row 2 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G4 --foreground --declare overclock=off --declare frame_generation=false` |
+| 6 | G6 | `wj-ia-300` | 2 | Global ring sheet, Local chain carrying the sweeps (`gate-g6`) | R5 row 1 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G6 --foreground --declare overclock=off --declare frame_generation=false` |
+| 7 | G11S | `wj-ia-300` | 3 | Global ring sheet, Local raw view with the antipode, twists swept (`gate-g11s`) | R5 rows 1 and 2 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G11S --foreground --declare overclock=off --declare frame_generation=false` |
+| 8 | G5S | `wj-ia-300` | 2 | Global chain, Local raw view, twists swept, camera turning (`gate-g5s`) | R5 row 2 | 13.6 | `python -B tools/perf/d02/presentmon_run.py run --row G5S --foreground --declare overclock=off --declare frame_generation=false` |
+| 9 | G10S | `wj-ia-300` | 3 | Global chain, Local slice with the split held, twists swept, camera turning (`gate-g10s`) | R5 row 2 | 13.6 | `python -B tools/perf/d02/presentmon_run.py run --row G10S --foreground --declare overclock=off --declare frame_generation=false` |
+| 10 | G7T | `wj-ia-300` | 2 | Global Hopf rings, Local chain, twists swept, camera turning (`gate-g7t`) | R5 row 3 | 13.6 | `python -B tools/perf/d02/presentmon_run.py run --row G7T --foreground --declare overclock=off --declare frame_generation=false` |
 | 11 | RPI79 | `deep-2` | 3 | the advertised combination: Global Hopf rings turning, the contact-class tint, Local raw view with the antipode, the simulation matrix held, twists swept (`gate-rpi79`) | RPI.79; R5 rows 3 and 4 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row RPI79 --foreground --declare overclock=off --declare frame_generation=false` |
 
-Total: about 427 minutes (7 h 07 min) for the eleven rows; with an occlusion rerun about 444 minutes (7 h 24 min).
+Total: about 173 minutes (2 h 53 min) for the eleven rows; with an occlusion rerun about 190 minutes (3 h 10 min).
 
 One command runs the eleven rows in this order and stops at the first GPU event:
 `python -B tools/perf/d02/presentmon_run.py sitting --foreground --declare overclock=off --declare frame_generation=false`.
