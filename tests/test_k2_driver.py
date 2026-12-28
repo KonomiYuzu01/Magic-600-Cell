@@ -1263,6 +1263,47 @@ class Windows(Case):
                                 (Machine(0x04090409, A="Q"), 0)):
             self.assertEqual(window.Api.keyboard(machine, 7), wanted)
 
+    def test_the_window_comes_to_the_front_when_windows_refuses_it(self) -> None:
+        """Without a right to the front the title bar is clicked, and only where the program's own window lies."""
+        class Desk:
+            gives, over = False, False
+
+            def __init__(self) -> None:
+                self.top, self.sent, self.laid = 1, [], []
+
+            def SetForegroundWindow(self, one: int) -> None:
+                self.top = one if self.gives else self.top
+
+            def SetWindowPos(self, one: int, place: int, *rest: int) -> None:
+                self.laid.append((one, place, rest[-1]))
+
+            def front(self) -> int:
+                return self.top
+
+            def pointer(self) -> tuple[int, int]:
+                return 5, 6
+
+            def size(self, one: int) -> tuple[int, int]:
+                return 1280, 720
+
+            def on_screen(self, one: int, x: int, y: int) -> tuple[int, int]:
+                return 100 + x, 50 + y
+
+            def under(self, x: int, y: int) -> int:
+                return 1 if self.over else 7
+
+            def send(self, event: tuple) -> bool:
+                self.sent.append(event)
+                return True
+        given, refused, covered = Desk(), Desk(), Desk()
+        given.gives, covered.over = True, True
+        for desk in (given, refused, covered):
+            window.Api.bring_to_front(desk, 7)
+        self.assertEqual((given.top, given.laid, given.sent), (7, [], []))
+        self.assertEqual(refused.laid, [(7, -1, 0x13), (7, -2, 0x13)])
+        self.assertEqual(refused.sent, [("move", 740, 38), ("button", "left", True), ("button", "left", False), ("move", 5, 6)])
+        self.assertEqual(covered.sent, [])
+
     def test_an_event_as_windows_takes_it(self):
         desktop = (-1920, 0, 4480, 1440)
 

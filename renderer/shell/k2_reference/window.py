@@ -434,7 +434,8 @@ class Api:
                 "SetThreadDpiAwarenessContext": (handle, handle), "EnumWindows": (number, handle, long),
                 "GetWindowThreadProcessId": (number, handle, out), "IsWindow": (number, handle), "IsWindowVisible": (number, handle),
                 "GetClientRect": (number, handle, out), "ClientToScreen": (number, handle, out), "GetForegroundWindow": (handle,),
-                "SetForegroundWindow": (number, handle), "WindowFromPoint": (handle, ctypes.c_longlong),
+                "SetForegroundWindow": (number, handle),
+                "SetWindowPos": (number, handle, handle, number, number, number, number, number), "WindowFromPoint": (handle, ctypes.c_longlong),
                 "GetAncestor": (handle, handle, number), "SendInput": (number, number, out, number), "GetCursorPos": (number, out),
                 "GetSystemMetrics": (number, number), "GetAsyncKeyState": (ctypes.c_short, number),
                 "MapVirtualKeyW": (number, number, number), "MapVirtualKeyExW": (number, number, number, handle), "GetKeyboardLayout": (handle, number),
@@ -523,7 +524,18 @@ class Api:
         return self.GetForegroundWindow()
 
     def bring_to_front(self, window: int) -> None:
+        """Windows gives the front only to a program that had the last key or click. Else the window is laid on top and its title bar is
+        clicked, as a person does it; the program gets nothing of a click there. The pointer goes back to where it was."""
         self.SetForegroundWindow(window)
+        if self.front() == window:
+            return
+        for place in (-1, -2):  # above all others, and then an ordinary window again: it neither moves nor changes its size
+            self.SetWindowPos(window, place, 0, 0, 0, 0, 0x13)
+        before, title = self.pointer(), self.on_screen(window, self.size(window)[0] // 2, -12)
+        if self.under(*title) != window:
+            return
+        for event in (("move", *title), ("button", "left", True), ("button", "left", False), ("move", *before)):
+            self.send(event)
 
     def on_screen(self, window: int, x: int, y: int) -> tuple[int, int]:
         point = (ctypes.c_int * 2)(x, y)
