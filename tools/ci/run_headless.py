@@ -146,6 +146,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_reference.py"],
     # The driver of K2's solver-agent runs, on fakes: no window, network or model.
     ["tests/test_k2_driver.py"],
+    ["tests/test_k2_pictures.py"],
     # The solver's start beside the watched one: a verdict on every place that asks which start this is.
     ["tests/test_k2_start.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).

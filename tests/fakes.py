@@ -172,7 +172,12 @@ class Clock:
     """Time passes only while somebody sleeps."""
 
     def __init__(self):
-        self.now = 0.0
+        self.now, self.ticks = 0.0, 0
+
+    def perf_counter_ns(self):
+        """Each look at it is a little later, as in a real run."""
+        self.ticks = max(self.ticks + 1_000, round(self.now * 1e9))
+        return self.ticks
 
     def monotonic(self):
         return self.now
