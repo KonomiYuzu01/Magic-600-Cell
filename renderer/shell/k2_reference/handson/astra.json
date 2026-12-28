@@ -1,0 +1,104 @@
+{
+ "format": "m600-handson/1",
+ "name": "astra",
+ "minutes": 4,
+ "start": "M5",
+ "steps": [
+  {
+   "say": "Wait for the mixed standard solve to settle and look at the opening window.",
+   "actions": [
+    {"do": "wait", "ms": 200}
+   ],
+   "see": "The puzzle views, orbit rail, draft bar, and starting history count are visible.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Click an unfinished orbit in the orbit rail to make it the working orbit.",
+   "actions": [],
+   "open": true,
+   "see": "The chosen orbit is highlighted in the rail and the working context updates to it.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Select a working target piece and buffer places in the orbit rail.",
+   "actions": [],
+   "open": true,
+   "see": "The rail shows the selected target and buffer roles for the working orbit.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Open the setup table for the current target so candidate setup ways appear.",
+   "actions": [],
+   "open": true,
+   "see": "A table of setup ways lists candidate paths for the chosen target.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Pick one way from the setup table and take it into the draft.",
+   "actions": [],
+   "open": true,
+   "see": "The draft bar shows the staged turns from the chosen setup row.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Press Shift+Enter to preview the staged draft before committing.",
+   "actions": [
+    {"do": "press", "key": "Enter", "with": ["Shift"]}
+   ],
+   "see": "The preview opens and shows the full effect of the staged turns without changing history.",
+   "settle_ms": 300
+  },
+  {
+   "say": "Inspect the preview effect summary and step through its visual effect in the view.",
+   "actions": [],
+   "open": true,
+   "see": "Affected orbits and moved pieces are readable in the preview readout and views.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Press Ctrl+Enter to commit the previewed draft to the solve.",
+   "actions": [
+    {"do": "press", "key": "Enter", "with": ["Ctrl"]}
+   ],
+   "see": "The preview closes, the puzzle updates to the new state, and move history gains one entry.",
+   "settle_ms": 300
+  },
+  {
+   "say": "Press Ctrl+Z to take back the committed turn.",
+   "actions": [
+    {"do": "press", "key": "Z", "with": ["Ctrl"]}
+   ],
+   "see": "The puzzle returns to the earlier state and move history steps back by one entry.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Press 2 to switch to the Script workspace and open the script editor.",
+   "actions": [
+    {"do": "press", "key": "2", "with": []}
+   ],
+   "see": "The Script workspace opens with the editor and output panes visible.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Focus the editor and enter a small user script that lists candidate choices on the live state.",
+   "actions": [],
+   "open": true,
+   "see": "The editor displays the entered script text and marks it ready to check.",
+   "settle_ms": 250
+  },
+  {
+   "say": "Check and run the small script so its listed choices appear in the output pane.",
+   "actions": [],
+   "open": true,
+   "see": "The script finishes cleanly and its output pane shows the listed choices.",
+   "settle_ms": 300
+  }
+ ],
+ "questions": [
+  "What did the orbit rail and setup table show clearly, and what was hard to read or find?",
+  "Did the preview make the full effect of the staged draft obvious before commit?",
+  "After committing and taking the turn back with undo, was the current state and history position clear?",
+  "What felt slow, hidden, or unclear when switching to the Script workspace and running the small script?",
+  "Which step would most likely confuse a reader or solver looking only at these pictures?"
+ ]
+}

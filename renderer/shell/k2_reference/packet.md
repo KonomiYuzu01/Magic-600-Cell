@@ -21,6 +21,7 @@ the solver. Never give a solver this packet or any file beside it.
 | `serve.py`, `relay.py` | The subscription's channel: a local MCP server for Claude Code | driver |
 | `play.py` | Seals a run's program; plays one unit from its file, its entry first, or goes on with a paused one | whoever drives the runs |
 | `private_record.py` | The private record of an attempt, if the unit's file asks for one | driver, checker |
+| `handson.py`, `handson/` | Runs one short fixed hands-on script in a world of its own to save `step-01.png` ... and `sheet.md`; scripts for the two readers | whoever runs the hands-on, outside readers |
 
 State of these files on 25 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
 All of it was tested without the program's window, a model or money, on stand-ins for them. Ten of the eleven tasks have a start state;
@@ -435,3 +436,16 @@ What is still missing before one of them can be scored:
 | The pass list, two readers that did not find the result, and what counts as an addition to a result that is on record | EJ | owner, checker |
 
 M1 to M11 keep their tasks, limits and meaning.
+
+## 12. The hands-on
+
+Before reading the units of a run, each of the two outside readers (Codex Astra and Gemini Neon) gets a short hands-on with the
+program (owner, 27 December 2026): one fixed script of at most 30 steps and under five minutes (`handson/astra.json`,
+`handson/neon.json`), played locally by `handson.py` in a temporary world of its own to write `step-01.png` ... and `sheet.md`.
+
+- **Unscored.** The hands-on carries no score, no pass rule and no check against a task; its questions ask only what the reader saw
+  and what felt slow, hidden or unclear.
+- **Nothing enters a unit.** No picture, note, answer or session file from a hands-on ever enters a solver prompt, a start state, a
+  unit's evidence or a sealed run's marks, and `handson.py` never writes into a real solve or uses the spending ledger.
+- **Who pays for reading the pictures.** Reading the pictures and answering `sheet.md` runs on each reader's own separate pool or
+  subscription (Codex for Astra, Gemini for Neon), outside the paid Claude API budget and never booked in `spend.py`.
