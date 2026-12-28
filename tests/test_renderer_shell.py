@@ -1906,6 +1906,16 @@ class D02Fixtures(unittest.TestCase):
         self.assertLessEqual(set(heads), {state["state"] for state in index["states"]})
         self.assertIn("out.update(sweep_words(out))", text(ROOT / "renderer" / "shell" / "build_d02_fixtures.py"))
 
+    def test_the_writer_is_the_one_the_product_build_makes(self):
+        """The rehearsal of 27 December 2026: the product build had moved the writer to a target folder of its own, and
+        this script still looked in the old one, so a clean checkout wrote no fixture."""
+        product = shell_module("build_product")
+        command = product.fixture_build_command()
+        target = Path(command[command.index("--target-dir") + 1])
+        self.assertEqual(self.fixtures.WRITER.parent, target / "release")
+        self.assertEqual(self.fixtures.WRITER.stem, command[command.index("--bin") + 1])
+        self.assertEqual(str(self.fixtures.WRITER), product.fixture_command(self.temp)[0])
+
     def test_the_words_rebuild_each_sample_from_its_records(self):
         words = self.fixtures.words()
         index = json.loads((self.fixtures.SAMPLES / "states.json").read_text(encoding="utf-8"))
