@@ -232,7 +232,7 @@
   "EditorAdapter": "_panel _why",
   "EditorCommitKey": "_held",
   "EditorLibrary": "_exports _library",
-  "EditorPanel": "_ask _asks _before _checked _commands _dirty _editor _entries _focused _late _left _places _ran _read",
+  "EditorPanel": "_ask _asks _before _checked _commands _dirty _editor _entries _focused _late _left _places _puzzle _ran _read",
   "EditorRunKey": "_held",
   "EntrySlot": "applied",
   "ErrorLamp": "OwnPanel Problems Source bound cleared first shown",

@@ -35,7 +35,7 @@ use c600_editor::{complete, diagnose, parse, Document, Envelope, OutlineKind, So
 use c600_kernel::json::{self, Value as Json};
 use c600_module::code::{DEPENDENCY_MISSING, MODULE_NOT_CHECKED};
 use c600_module::fork::{Materialized, Misplaced, Stands};
-use c600_module::{resolve, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, Modules, Refusal};
+use c600_module::{resolve, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, ModuleSets, Refusal};
 use c600_run::provenance::{Author, Profile};
 use c600_tools::tool::{checker, contract};
 
@@ -101,19 +101,18 @@ fn digest(digest: &[u8; 32]) -> Json {
 /// from another person, and one whose author is not known. The host's policy decides what each may do (OV-5).
 const AUTHORS: [Author; 4] = [Author::Own, Author::ForkedBuiltIn, Author::Imported, Author::Unknown];
 
-fn modules(policy: &HostPolicy) -> Modules {
-    Modules::new(Identity::full(), contract(), checker(), Grant::none()).with_policy(Some(policy.clone()))
-}
-
 /// A handle: the panel's document and the solver's modules as the editor checked them.
 pub struct ShellEditor {
     document: Document,
     /// The copies in the place of shipped modules, as the host told them last.
     stands: Stands,
+    /// The open puzzle's model identity, as the host told it last.
+    identity: Identity,
     /// The document with the texts of its imports.
     read: Read,
-    modules: Modules,
-    /// The policy of the module set, with the lineage of every fork checked here.
+    /// What was checked and is active, for each puzzle by itself.
+    modules: ModuleSets,
+    /// The policy of the module sets, with the lineage of every fork checked here.
     policy: HostPolicy,
     /// The author class of the document's program.
     author: Author,
@@ -130,12 +129,14 @@ impl ShellEditor {
     /// A handle with an empty document in `units`.
     pub fn new(units: Units) -> ShellEditor {
         let policy = HostPolicy::v1();
+        let identity = Identity::full();
         let (document, stands) = (Document::open(Vec::new(), units), Stands::new());
         ShellEditor {
             read: Read::of(&document, &stands),
             document,
             stands,
-            modules: modules(&policy),
+            modules: ModuleSets::new(contract(), checker(), Some(policy.clone())),
+            identity,
             policy,
             author: Author::Own,
             lineage: Vec::new(),
@@ -180,14 +181,16 @@ impl ShellEditor {
         let exports: Vec<Json> = parsed
             .outline
             .iter()
-            .filter(|item| item.exported && matches!(item.kind, OutlineKind::Fn | OutlineKind::Command))
+            .filter(|item| {
+                item.exported && matches!(item.kind, OutlineKind::Fn | OutlineKind::Command | OutlineKind::View)
+            })
             .filter_map(|item| item.name.clone())
             .map(Json::String)
             .collect();
         let commands: Vec<Json> = parsed
             .outline
             .iter()
-            .filter(|item| item.exported && item.kind == OutlineKind::Command)
+            .filter(|item| item.exported && matches!(item.kind, OutlineKind::Command | OutlineKind::View))
             .filter_map(|item| {
                 Some(json::object([("name", text(item.name.clone()?)), ("at", self.place(&item.range))]))
             })
@@ -248,19 +251,25 @@ impl ShellEditor {
         Ok(())
     }
 
-    /// The entries of a check, in the document's order: the exported commands, or the exported functions of a document
-    /// that has none (the host's rule, `m6h_set_program`).
+    /// The entries of a check, in the document's order: the exported commands and views, or the exported functions of a
+    /// document that has none (the host's rule, `m6h_set_program`).
     fn entries(&self) -> Vec<String> {
         let parsed = parse(&self.read.document, &self.read.context.edition);
-        let of = |kind: OutlineKind| -> Vec<String> {
-            let exported = parsed.outline.iter().filter(|item| item.exported && item.kind == kind);
-            exported.filter_map(|item| item.name.clone()).collect()
-        };
-        let commands = of(OutlineKind::Command);
-        if commands.is_empty() {
-            of(OutlineKind::Fn)
+        let runnable: Vec<String> = parsed
+            .outline
+            .iter()
+            .filter(|item| item.exported && matches!(item.kind, OutlineKind::Command | OutlineKind::View))
+            .filter_map(|item| item.name.clone())
+            .collect();
+        if runnable.is_empty() {
+            parsed
+                .outline
+                .iter()
+                .filter(|item| item.exported && item.kind == OutlineKind::Fn)
+                .filter_map(|item| item.name.clone())
+                .collect()
         } else {
-            commands
+            runnable
         }
     }
 
@@ -290,7 +299,7 @@ impl ShellEditor {
             capabilities: Vec::new(),
             boundary: None,
             principle: None,
-            supports: vec![Identity::full()],
+            supports: vec![self.identity.clone()],
         }
         .bytes();
         let files = Files::new().with(SOURCE_FILE, &bytes);
@@ -303,7 +312,13 @@ impl ShellEditor {
         let module = self.diagnosed()?;
         let script = self.read.script.as_ref();
         let script = script.map(|script| script.assemble(self.author, &self.stands, contract(), checker()));
-        let script = script.transpose().map_err(|why| refused(why.code, why.words))?;
+        let mut script = script.transpose().map_err(|why| refused(why.code, why.words))?;
+        if let Some(script) = script.as_mut().filter(|_| self.identity != Identity::full()) {
+            let mut manifest = Manifest::read(&script.package.manifest).map_err(refusal)?;
+            manifest.supports = vec![self.identity.clone()];
+            script.package.manifest = manifest.bytes();
+            script.package.lock = resolve(&script.package.manifest, &script.package.files).map_err(refusal)?.bytes();
+        }
         let alone = if script.is_none() { Some(self.alone(&module)?) } else { None };
         let package = script.as_ref().map(|script| &script.package).or(alone.as_ref());
         let Materialized { files, manifest, lock, .. } = package.expect("a script or a single file");
@@ -314,8 +329,7 @@ impl ShellEditor {
         if self.author == Author::ForkedBuiltIn {
             let lineage: Vec<&str> = self.lineage.iter().map(String::as_str).collect();
             self.policy = self.policy.clone().with_lineage(&module, &lineage);
-            let held = std::mem::replace(&mut self.modules, modules(&self.policy));
-            self.modules = held.with_policy(Some(self.policy.clone()));
+            self.modules.set_policy(Some(self.policy.clone()));
         }
         let entry = |function: &String| Entry {
             module: module.clone(),
@@ -327,16 +341,21 @@ impl ShellEditor {
         };
         let entries: Vec<Entry> = names.iter().map(entry).collect();
         let candidate = match &script {
-            Some(script) => self.modules.check_script(script, &entries),
-            None => self.modules.check(manifest, lock, files, &entries),
+            Some(script) => self.modules.of(&self.identity).check_script(script, &entries),
+            None => self.modules.of(&self.identity).check(manifest, lock, files, &entries),
         }
         .map_err(refusal)?;
-        let active = self.modules.active(&module).map_or(Json::Null, |d| digest(&d));
+        let active = self.modules.of(&self.identity).active(&module).map_or(Json::Null, |d| digest(&d));
         let utf8 = |bytes: &[u8]| text(String::from_utf8_lossy(bytes));
+        let puzzle = imports::puzzle_name(&self.identity);
+        let identity = imports::identity_json(&self.identity);
         let program = json::object([
             ("module", text(module.clone())),
             ("entries", Json::Array(names.iter().map(text).collect())),
             ("author", text(self.author.name())),
+            ("profile", text(Profile::Solving.name())),
+            ("puzzle", text(puzzle)),
+            ("identity", identity.clone()),
             ("closure", digest(&candidate.digest)),
             ("source", text(self.document.digest())),
             ("file", text(SOURCE_FILE)),
@@ -352,6 +371,8 @@ impl ShellEditor {
             ("reference", digest(&candidate.reference.0)),
             ("source", text(self.document.digest())),
             ("active", active),
+            ("puzzle", text(puzzle)),
+            ("identity", identity),
         ]);
         let answer = script.iter().fold(answer, |answer, script| imports::with_imports(answer, &script.used));
         self.answer = answer.canonical();
@@ -365,8 +386,9 @@ impl ShellEditor {
         candidate: [u8; 32],
         reference: [u8; 32],
     ) -> Result<(), Failure> {
+        let modules = self.modules.of(&self.identity);
         let activation =
-            self.modules.activate_module(module, expected, candidate, CheckReference(reference)).map_err(refusal)?;
+            modules.activate_module(module, expected, candidate, CheckReference(reference)).map_err(refusal)?;
         let new = digest(&activation.new);
         let program = self.programs.get(module).filter(|program| program.get("closure") == Some(&new)).cloned();
         self.answer = json::object([
@@ -618,8 +640,13 @@ pub unsafe extern "C" fn m6e_set_modules(handle: *mut ShellEditor, stands: *cons
     // SAFETY: the contract.
     unsafe {
         with_editor(handle, |editor| {
-            let told = imports::stands(utf8(stands, stands_len, "list of modules")?);
-            editor.stands = told.ok_or_else(|| invalid("this is not the host's list of the modules in use"))?;
+            let (stands, identity) = imports::stands(utf8(stands, stands_len, "list of modules")?)
+                .ok_or_else(|| invalid("this is not the host's list of the modules in use"))?;
+            if editor.identity != identity {
+                editor.identity = identity;
+                editor.programs.clear();
+            }
+            editor.stands = stands;
             editor.read = Read::of(&editor.document, &editor.stands);
             Ok(())
         })

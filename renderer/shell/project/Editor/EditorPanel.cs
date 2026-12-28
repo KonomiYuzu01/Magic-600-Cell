@@ -80,6 +80,8 @@ public sealed class EditorPanel : IShellModule
     /// <summary>The exported commands of the text, with their places in the library's units.</summary>
     private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
     private Checked? _checked;
+    // The identity of the puzzle that the open solve is at, as the host told it with the text: a script is checked for that one.
+    private string _puzzle = string.Empty;
     /// <summary>The active version of each module in the open session, by the digest of its text.</summary>
     private readonly Dictionary<string, string> _active = new();
     /// <summary>The row of Problems that the caret goes to once the field is to be seen.</summary>
@@ -232,6 +234,7 @@ public sealed class EditorPanel : IShellModule
         RefreshPalette();
         ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
         ShellAdapters.Surfaces.Changed += Moved;
+        ShellAdapters.Lifecycle.ModeChanged += Crossed;
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -353,6 +356,9 @@ public sealed class EditorPanel : IShellModule
         Follow();
     }
 
+    // Jumble was put on or off: the text is read again for the puzzle that is there now, and a candidate for the other one goes.
+    private void Crossed(string? was, string? now) => (_dirty, _checked) = (true, null);
+
     // The field stands in another window: the host learns whose the main window's keys are now.
     private void Moved() => Focus(_focused);
 
@@ -421,11 +427,12 @@ public sealed class EditorPanel : IShellModule
         _dirty = false;
         var text = _code.Text;
         var digest = ServiceAnswers.Hash(text);
-        var (author, lineage) = (_ask?.Author, _ask?.Lineage ?? "[]");
+        var (author, lineage, puzzle) = (_ask?.Author, _ask?.Lineage ?? "[]", _puzzle);
         if (Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty) == HostLibrary.Ok)
         {
             using var told = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
             (author, lineage) = (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText());
+            _puzzle = puzzle = told.RootElement.GetProperty("identity").GetRawText();
             Tell(_whose, ScriptField.Whose(author, lineage));
             var copy = author == "forked_built_in" ? OwnModules.NameOf(text) : null;
             (_keep.Text, _keep.Visible) = ($"Keep as {copy}", copy != null);
@@ -434,8 +441,8 @@ public sealed class EditorPanel : IShellModule
                 Tell(_record, notice);
             }
         }
-        var modules = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
-        var ask = new TextAsk(text, digest, author, lineage, Modules: modules);
+        var stands = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+        var ask = new TextAsk(text, digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
         if (ask.Same(_ask))
         {
             return;
@@ -718,7 +725,7 @@ public sealed class EditorPanel : IShellModule
             root.GetProperty("candidate").GetString()!, root.GetProperty("reference").GetString()!,
             active.ValueKind == JsonValueKind.String ? active.GetString() : null);
         Say($"checked: {_checked.Names} is a candidate ({_checked.Candidate[..12]}); "
-            + $"Activate makes it the active version{ScriptImports.Line(root)}");
+            + $"Activate makes it the active version{ScriptImports.For(root)}{ScriptImports.Line(root)}");
     }
 
     private void Activate()
@@ -1000,6 +1007,7 @@ public sealed class EditorPanel : IShellModule
         // The text comes home while the session can still take it.
         ShellAdapters.Surfaces.Put(Surfaces.Editor, null);
         ShellAdapters.Surfaces.Changed -= Moved;
+        ShellAdapters.Lifecycle.ModeChanged -= Crossed;
         ShellAdapters.Services.Edits(null);
         _checks?.End();
         if (_code is { } code)

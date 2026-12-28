@@ -164,6 +164,40 @@ pub struct Modules {
     state: Mutex<State>,
 }
 
+/// A host's user modules for each session identity that it met. A solve may cross to another identity and back, and what
+/// was active for the first one is active there again.
+pub struct ModuleSets {
+    contract: Pin,
+    checker: Pin,
+    policy: Option<HostPolicy>,
+    sets: Vec<(Identity, Modules)>,
+}
+
+impl ModuleSets {
+    /// No set yet. Each one checks under `contract` and `checker` with `policy` in force, and its host grants nothing.
+    pub fn new(contract: Pin, checker: Pin, policy: Option<HostPolicy>) -> ModuleSets {
+        ModuleSets { contract, checker, policy, sets: Vec::new() }
+    }
+
+    /// Puts `policy` in force for the later checks of every set, those that come included.
+    pub fn set_policy(&mut self, policy: Option<HostPolicy>) {
+        for (_, set) in &mut self.sets {
+            set.policy.clone_from(&policy);
+        }
+        self.policy = policy;
+    }
+
+    /// The set of `identity`, empty at first.
+    pub fn of(&mut self, identity: &Identity) -> &Modules {
+        let at = self.sets.iter().position(|(one, _)| one == identity).unwrap_or_else(|| {
+            let set = Modules::new(identity.clone(), self.contract.clone(), self.checker.clone(), Grant::none());
+            self.sets.push((identity.clone(), set.with_policy(self.policy.clone())));
+            self.sets.len() - 1
+        });
+        &self.sets[at].1
+    }
+}
+
 impl Modules {
     /// An empty set for the session identity `identity`, whose checks run under `contract` and `checker` and whose
     /// host grants `grant`.

@@ -167,7 +167,10 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
         grant: Grant::none(),
         policy: Policy::interim(),
     };
-    let checked = modules(&HostPolicy::v1()).check(&manifest, &lock, &files, &[entry]).expect("the program checks");
+    let checked = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()))
+        .of(&Identity::full())
+        .check(&manifest, &lock, &files, &[entry])
+        .expect("the program checks");
     let utf8 = |bytes: Vec<u8>| text(String::from_utf8(bytes).unwrap());
     let bundle = json::object([
         ("module", text("mine")),
@@ -183,7 +186,10 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
     let (document, texts) = held.texts();
     document.tell(Some(&sha256_hex(SOURCE.as_bytes())), "typed", Vec::new(), texts);
     drop(held);
-    turns.programs.install(&bundle, runtime, None).expect("the program is installed");
+    turns
+        .programs
+        .install(&bundle, runtime, None, &Identity::full(), Profile::Solving)
+        .expect("the program is installed");
     (turns, bench)
 }
 
@@ -230,7 +236,7 @@ fn choices_and_state_survive_changes_to_the_live_layer_together() {
     let (mut turns, bench, folder) = open("copied-choices");
     let layer = turns.layer().unwrap();
     layer.set_selected_piece(Some(115)).unwrap();
-    let copy = Copied::of(layer);
+    let copy = Copied::of(layer, None);
     turns.key_down("KeyJ", false).unwrap();
     let live = turns.layer().unwrap();
     live.set_selected_piece(Some(237)).unwrap();
@@ -335,6 +341,7 @@ fn the_ends_that_are_kept_have_bounds() {
         wants: Vec::new(),
         unfilled: None,
         uses: Vec::new(),
+        identity: Identity::full(),
     };
     let mut ends = Ends::default();
     let push = |ends: &mut Ends, output: &str| {
@@ -560,4 +567,88 @@ fn program_restart_requires_checked_runtime() {
     drop(turns);
     bench.close();
     let _ = std::fs::remove_dir_all(build);
+}
+
+/// Must never happen #5: a Jumble-on run's immutable copy of poses (`JumbledCopy`) lives only for the run and is dropped
+/// once the worker ends, leaving no second copy of poses behind in `Programs` or `OwnViews`.
+#[test]
+fn jumbled_copy_is_not_retained_after_run() {
+    let program = std::env::current_exe().expect("the test program");
+    let folder = program.with_file_name(format!("p6-jcopy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut turns = session(&folder, |opening| Turns::create(opening, Puzzle::JumbleOn).expect("jumbled session"));
+    let bench = Bench::default();
+    turns.begin(&bench, false);
+    let (session_id, _) = session_context(&turns).expect("jumbled identity");
+    let source = "edition \"6cs-1\";\nmodule jcopy requires [];\n\n\
+        export command peek() -> Nat effects [snapshot] {\n\
+            let c = read_snapshot<record { n_0: Nat }>(\"height_counts\");\n\
+            return c.n_0;\n\
+        }\n";
+    let manifest = Manifest {
+        module: "jcopy".into(),
+        edition: "6cs-1".into(),
+        source: sha256(source.as_bytes()),
+        dependencies: vec![],
+        capabilities: vec![],
+        boundary: None,
+        principle: None,
+        supports: vec![session_id.clone()],
+    }
+    .bytes();
+    let files = Files::new().with("src/root.6cs", source.as_bytes());
+    let lock = resolve(&manifest, &files).expect("the lock").bytes();
+    let entry = Entry {
+        module: "jcopy".into(),
+        function: "peek".into(),
+        author: Author::Own,
+        profile: Profile::Solving,
+        grant: Grant::none(),
+        policy: Policy::interim(),
+    };
+    let checked = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()))
+        .of(&session_id)
+        .check(&manifest, &lock, &files, &[entry])
+        .expect("jumbled program checks");
+    let utf8 = |bytes: Vec<u8>| text(String::from_utf8(bytes).unwrap());
+    let bundle = json::object([
+        ("module", text("jcopy")),
+        ("entries", Json::Array(vec![text("peek")])),
+        ("author", text("own")),
+        ("profile", text("solving")),
+        ("puzzle", text("jumbling")),
+        ("identity", identity_json(&session_id)),
+        ("closure", text(hex(&checked.digest))),
+        ("file", text("src/root.6cs")),
+        ("manifest", utf8(manifest)),
+        ("lock", utf8(lock)),
+        ("text", text(source)),
+    ]);
+    let mut held = bench.lock();
+    let (document, texts) = held.texts();
+    document.tell(Some(&sha256_hex(source.as_bytes())), "typed", Vec::new(), texts);
+    drop(held);
+    turns.programs.install(&bundle, "sort", None, &session_id, Profile::Solving).expect("install");
+    turns.register_row("jcopy", "peek", "Peek", None).expect("row");
+
+    let (exact_handle, _) = turns.jumbled_snapshot().expect("jumbled snapshot");
+    let baseline = Arc::strong_count(&exact_handle);
+    let receipt = turns.invoke("tool.jcopy.peek", Json::Object(Default::default())).expect("invoke");
+    let job = match receipt.status {
+        c600_command::Status::Running(job) => job,
+        other => panic!("expected running, got {other:?}"),
+    };
+    until(&mut turns, "worker holds copy", |t| flies(t, job) && Arc::strong_count(&exact_handle) == baseline + 1);
+    cancel(&mut turns, job);
+    until(&mut turns, "cancelled", |t| t.programs.flight.is_none());
+    returned(&bench);
+    assert_eq!(
+        Arc::strong_count(&exact_handle),
+        baseline,
+        "JumbledCopy must be dropped after run ends (no second pose copy kept)"
+    );
+    drop(exact_handle);
+    drop(turns);
+    bench.close();
+    let _ = std::fs::remove_dir_all(folder);
 }

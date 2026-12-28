@@ -26,12 +26,13 @@ use std::sync::Arc;
 
 use c600_command::receipt::Revision;
 use c600_command::{Error as LayerError, HistoryPosition};
+use c600_display::jumble as display_jumble;
 use c600_display::pick::PickBinding;
 use c600_display::plan::{Mode, ObjectId, RevisionRef, SourceLink, ViewId};
 use c600_display::produce::fixture_context;
 use c600_display::validate::Context;
 use c600_kernel::json::{self, Value as Json};
-use c600_kernel::{Kernel, Snapshot};
+use c600_kernel::{IdentityBlock, Kernel, Snapshot};
 use c600_run::interp::code::HOST_EXHAUSTED;
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::step::Operation;
@@ -145,11 +146,14 @@ impl Easel {
     }
 
     /// Checks the run's drawing and builds all that the panel shows of it. `stopped` is asked between the steps.
+    /// `jumbled_identity` is `Some` when the run read a jumbled solve, binding the publication to `Mode::JumbleOn` and
+    /// that solve's exact model/menu identity and state digest.
     pub(crate) fn draw(
         &self,
         pad: Pad,
         maker: &Maker<'_>,
         (revision, state): (&Revision, &Snapshot),
+        jumbled_identity: Option<&IdentityBlock>,
         stopped: impl Fn() -> bool,
     ) -> Result<Option<Drawn>, ViewRefusal> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
@@ -161,6 +165,12 @@ impl Easel {
         }
         let checked = validate(decode_sink(&value, &bytes)?, &SubjectBounds::default(), &self.ctx.tokens)?;
         let resolved = resolve_columns(&checked)?;
+        if jumbled_identity.is_some() && resolved.layout == ViewLayout::Puzzle {
+            return Err(ViewRefusal::new(
+                RefusalKind::UnknownLayout,
+                "puzzle-surface marks are only available with Jumble off; use xy, caps or table on a jumbled solve",
+            ));
+        }
         if stopped() {
             return Ok(None);
         }
@@ -169,19 +179,34 @@ impl Easel {
             return Ok(None);
         }
         let origin = SourceOrigin::from_run_site(maker.text, maker.module, maker.entry, site.as_ref())?;
+        let (mode, digest, ctx_owned);
+        let ctx = if let Some(identity) = jumbled_identity {
+            mode = Mode::JumbleOn;
+            digest = revision.digest.clone();
+            ctx_owned = Context {
+                identity: identity.clone(),
+                support: display_jumble::support_report(&self.ctx.limits),
+                ..(*self.ctx).clone()
+            };
+            &ctx_owned
+        } else {
+            mode = Mode::JumbleOff;
+            digest = state.digest().to_owned();
+            &*self.ctx
+        };
         let base = RevisionRef {
             session: revision.session.clone(),
             epoch: revision.epoch,
-            identity: self.ctx.identity.clone(),
-            mode: Mode::JumbleOff,
+            identity: ctx.identity.clone(),
+            mode,
             head: revision.state,
             state: revision.state,
             workspace: revision.workspace,
             protection: revision.protection,
-            digest: state.digest().to_owned(),
+            digest,
         };
         let inputs = PublicationInputs::default();
-        let view = build_publication(TARGET, &base, &self.ctx, &resolved, fitted, &origin, &inputs)?;
+        let view = build_publication(TARGET, &base, ctx, &resolved, fitted, &origin, &inputs)?;
         let places = if view.layout().layout() == ViewLayout::Puzzle {
             puzzle_places(&self.kernel, state, view.layout().marks())?
         } else {
@@ -515,7 +540,8 @@ impl OwnViews {
         // A reset is a step of the move history that ends at the solved state, also when the solve was there already. A turn
         // or an undo that ends there takes an out-of-date drawing with it.
         if self.seen.replace(now.moves()) != Some(now.moves())
-            && self.easel.as_ref().is_some_and(|easel| now.digest() == easel.solved)
+            && shown.basis.mode() == now.mode()
+            && (now.is_solved() || self.easel.as_ref().is_some_and(|easel| now.digest() == easel.solved))
         {
             self.clear();
         }
