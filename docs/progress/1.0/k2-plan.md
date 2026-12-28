@@ -165,6 +165,16 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    - The six render-core changes of ADR-D03 section 9 are accepted for K2
      ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-k2-render-core.md)). Each is
      built where K2 first needs it; this step's full frame-rate gate and run 2's entry gate measure them.
+   - User shaders (owner, 27 December 2026), after run 1 and only in a solver's own views; Global and Local never take one, and they are
+     off by default.
+     - A solver writes a stage in `.6cs`, never raw HLSL (LQ7, 6 November 2026). The checker, the HLSL generator and the core's run-time
+       compile exist; the core's product frames do not run a user stage yet, and the shell has no entry for one.
+     - First the vertex stage (an own 4D to 3D projection), then the fragment stage (colour), each with two or three examples to edit.
+     - The picked light, fog and highlights are built-in shaders and not part of this item. The customisation overlay's rule that shaders
+       compile offline stays for the overlay; a user stage compiles at run time with DXC (owner, 18 November 2026).
+     - **Waits for the owner's acceptance under PHS.52:** running user stages in the core's product frames, for one view at a time. It is
+       not among the six changes above, and nothing in the core is built for it before that.
+     - It is measured with the light and the fog in this step's one full gate, as rows of that sitting. If it fails there, it is not in 1.0.
 6. **Wiring round 2.** Its engine halves may be built while step 5 runs (owner, 27 December 2026).
    - It wires what step 5 added: new data, slots and refinement behaviour.
    - It wires the parts that run 2's benchmark touches and that still run on sample data.
@@ -191,6 +201,31 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
     ([decision](../../wiki/decisions/owner-decisions-2026-12-10-promotion-film.md)).
 12. **Freeze 2.5 and stage 2.** UI/UX round 2 freezes ADR-D02's and ADR-D03's framework items and slot names. The
     owner signs off the twist menu.
+
+## Less time for the frame-rate gate
+
+The owner asked on 27 December 2026 for shorter frame-rate tests. The bars, the three cold runs per row and the 180 s window stay.
+
+Where the time goes (estimates of `presentmon_run.py`, from the pace of 27 November 2026 on the RTX 4070 Laptop GPU; not yet measured on
+the RTX 4080 Super): a run at `deep-2` takes about 14 minutes, and about 10 of them are the reopen of its 3,321 twists and the check at
+the close, which replays them twice more. The 14 PresentMon rows, eleven of ADR-D02 and three of ADR-D03, take about 9 h 10 min.
+
+In force now:
+
+- While a look or an effect is being worked on, it gets one quick look at the heaviest row, about two minutes:
+  `python -B tools/perf/d02/presentmon_run.py run --row RPI79 --short-trace --runs 1 --state wj-ia-300 --foreground --declare overclock=off --declare frame_generation=false`.
+  It finds a costly effect early and is never gate evidence.
+- The full gate runs only where this plan or an owner decision names it (step 5, run 2's entry gate, and the core change that run 1 needs:
+  [26 December](../../wiki/decisions/owner-decisions-2026-12-26-wiring-priority.md)), once for everything that landed, and unattended.
+  No single effect gets a full gate of its own.
+
+**Proposed, waits for the owner:** every row but one runs at `wj-ia-300` instead of `deep-2`.
+
+- The 14 rows then take about 3 h 35 min, and a run about 4.5 minutes.
+- The drawing load is the same: every view draws all sticker slots at 18,288,000 vertex evaluations a frame in either state, and on
+  27 November 2026 the peak VRAM of two views was 0.29 GB in both.
+- `RPI79`, the heaviest combination, stays at `deep-2`, so a long solve is still measured.
+- What is lost: the other rows no longer show whether a long history slows a twist in their own views.
 
 ## Run 2 passes the first time
 
