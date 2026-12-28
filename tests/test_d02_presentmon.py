@@ -1,5 +1,5 @@
 """ADR-D02's PresentMon route (R5 section 4): tools/perf/d02/presentmon_gate.py, gate_conditions.py and presentmon_run.py,
-and the route's gate scripts. Headless and synthetic: no test starts a process, a window, a GPU device or a capture.
+and the route's gate scripts. Headless and synthetic: no test starts a process but one Python child, a window, a GPU device or a capture.
 The PresentMon CSVs carry the header of a real PresentMon 2.6 capture (tests/fixtures/c9_measure/e2-run)."""
 from __future__ import annotations
 
