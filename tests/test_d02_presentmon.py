@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -528,22 +529,40 @@ class Conditions(unittest.TestCase):
             self.assertEqual((unknown['above_stock'], unknown['stock_unknown']), (False, ['NVIDIA GeForce RTX 9999']))
 
     def test_the_clock_and_driver_commands(self):
-        command = gate_conditions.clock_command(Path('nvidia-smi.exe'), Path('run.clocks.csv'))
+        command = gate_conditions.clock_command(Path('nvidia-smi.exe'))
         self.assertEqual(command[1], '--query-gpu=' + ','.join(gate_conditions.CLOCK_QUERY))
-        self.assertEqual(command[2:], ['--format=csv,nounits', '-lms', '5000', '-f', 'run.clocks.csv'])
+        self.assertEqual(command[2:], ['--format=csv,nounits', '-lms', '5000'])
         answered = SimpleNamespace(returncode=0, stdout='NVIDIA GeForce RTX 4070 Laptop GPU, 566.14, 00000000:01:00.0, '
                                                         '8188\n')
         self.assertEqual(gate_conditions.driver(Path('nvidia-smi.exe'), run=lambda *a, **k: answered)['gpus'][0]
                          ['driver_version'], '566.14')
         self.assertIn('error', gate_conditions.driver(None))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='d02-clocks-')))
         started = []
-        log = gate_conditions.ClockLog(Path('nvidia-smi.exe'), Path('c.csv'),
+        log = gate_conditions.ClockLog(Path('nvidia-smi.exe'), folder / 'c.csv',
                                        popen=lambda command, **options: started.append(command) or
                                        SimpleNamespace(poll=lambda: 0))
         self.assertTrue(log.start())
         log.stop()
-        self.assertEqual(started, [command[:-1] + ['c.csv']])
+        self.assertEqual(started, [command])
         self.assertFalse(gate_conditions.ClockLog(None, Path('c.csv')).start())
+
+    def test_the_clock_log_keeps_its_rows_when_the_process_is_ended(self):
+        # The first run on the RTX 4080 SUPER, 27 December 2026: nvidia-smi's own `-f` file was empty after stop().
+        # The child here writes its rows as nvidia-smi does on its standard output, and then never ends by itself.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='d02-clocks-')))
+        child = 'import sys, time; sys.stdout.write(sys.argv[1]); sys.stdout.flush(); time.sleep(120)'
+        log = gate_conditions.ClockLog(
+            Path('nvidia-smi.exe'), folder / 'clocks.csv',
+            popen=lambda command, **options: subprocess.Popen([sys.executable, '-c', child, clock_rows(3)], **options))
+        self.assertTrue(log.start())
+        self.addCleanup(log.stop)
+        deadline = time.monotonic() + 60
+        while not (folder / 'clocks.csv').stat().st_size and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNone(log.process.poll(), 'the process still runs when stop() is called')
+        log.stop()
+        self.assertEqual(gate_conditions.summarize_clocks(folder / 'clocks.csv')['samples'], 3)
 
     def test_gpu_driver_events_are_read_from_wevtutil_text(self):
         text = ('Event[0]:\n  Log Name: System\n  Source: nvlddmkm\n  Date: 2026-11-26T21:13:05.1230000Z\n'
@@ -692,7 +711,7 @@ class Runner(Temp):
         def popen(command, **options):
             started.append(command)
             if command[0] == 'nvidia-smi.exe':
-                Path(command[command.index('-f') + 1]).write_text(clock_rows(), encoding='utf-8')
+                options['stdout'].write(clock_rows().encode())
             return Process(command)
 
         def launch(name, path, out, state, build_folder, limit, foreground, env_extra):

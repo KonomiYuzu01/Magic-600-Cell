@@ -264,17 +264,18 @@ def driver(executable, run=subprocess.run):
     return {'gpus': gpus} if gpus else {'error': 'nvidia-smi listed no GPU'}
 
 
-def clock_command(executable, output, period_ms=CLOCK_PERIOD_MS):
-    """nvidia-smi's loop mode, one CSV row every `period_ms`, into `output`."""
-    return [str(executable), '--query-gpu=' + ','.join(CLOCK_QUERY), '--format=csv,nounits', '-lms', str(period_ms),
-            '-f', str(output)]
+def clock_command(executable, period_ms=CLOCK_PERIOD_MS):
+    """nvidia-smi's loop mode, one CSV row every `period_ms`, on its standard output. Never its `-f`: it holds the rows
+    of that file back, and stop() ends the process, so they are lost (27 December 2026, RTX 4080 SUPER, driver 610.88:
+    `-f` left 0 bytes after 20 s, the standard output every row)."""
+    return [str(executable), '--query-gpu=' + ','.join(CLOCK_QUERY), '--format=csv,nounits', '-lms', str(period_ms)]
 
 
 class ClockLog:
     """The clock log of one run: nvidia-smi's loop runs without a window from start() to stop()."""
 
     def __init__(self, executable, output, popen=subprocess.Popen, period_ms=CLOCK_PERIOD_MS):
-        self.command = clock_command(executable, output, period_ms) if executable is not None else None
+        self.command = clock_command(executable, period_ms) if executable is not None else None
         self.output, self._popen, self.process, self.error = Path(output), popen, None, None
 
     def start(self):
@@ -282,9 +283,10 @@ class ClockLog:
             self.error = 'nvidia-smi is missing'
             return False
         try:
-            self.process = self._popen(self.command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL,
-                                       creationflags=CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            with self.output.open('wb') as stream:  # the child keeps its own handle
+                self.process = self._popen(self.command, stdin=subprocess.DEVNULL, stdout=stream,
+                                           stderr=subprocess.DEVNULL,
+                                           creationflags=CREATE_NO_WINDOW if os.name == 'nt' else 0)
         except OSError as error:
             self.error = f'{type(error).__name__}: {error}'
             return False
