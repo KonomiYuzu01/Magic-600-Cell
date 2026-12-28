@@ -19,7 +19,7 @@ public static class ShellStyle
     /// <summary>The outline band, in barycentric units of each sticker triangle.</summary>
     public const float OutlineWidth = 0.18f;
 
-    /// <summary>A dimmed piece's colour is multiplied by 1 - DimAmount: FocusLayers.ShownPiece's quarter.</summary>
+    /// <summary>A dimmed piece keeps 1 - DimAmount of its colour, FocusLayers.ShownPiece's quarter; the rest is the ground's.</summary>
     public const float DimAmount = 0.75f;
 
     /// <summary>K2 P5: how a piece is drawn that the solve's filter leaves out: the solver's choice (<see cref="FilterRest"/>).</summary>

@@ -1401,6 +1401,30 @@ void product_style(const Options& options) {
     style.dim_amount = 0.5f;
     api(ctx, sa2_view_style_set(ctx, 1, &style));
     expect(frames.draw(2, 1, set_all, Q) != unstyled, "a focus dim did not change the frame");
+    // A dimmed colour goes toward the ground, whichever the scene look has: a whole dim leaves nothing but the ground.
+    const auto apart = [](uint32_t a, uint32_t b) {
+        int most = 0;
+        for (int shift = 0; shift < 24; shift += 8) most = std::max(most, std::abs(int((a >> shift) & 255u) - int((b >> shift) & 255u)));
+        return most;
+    };
+    sa2_scene_look paper{};
+    paper.struct_size = sizeof(paper);
+    paper.background[0] = 0.93f; paper.background[1] = 0.9f; paper.background[2] = 0.86f; paper.background[3] = 1;
+    for (const sa2_scene_look* look : {static_cast<const sa2_scene_look*>(nullptr), static_cast<const sa2_scene_look*>(&paper)}) {
+        api(ctx, sa2_scene_look_set(ctx, look));
+        uint64_t left[3]{};
+        const float amounts[3] = {0, 0.75f, 1};
+        for (int i = 0; i < 3; ++i) {
+            style.dim_amount = amounts[i];
+            api(ctx, sa2_view_style_set(ctx, 1, &style));
+            const auto drawn = frames.draw(2, 1, set_all, Q);
+            for (const auto pixel : drawn) left[i] += uint64_t(apart(pixel, drawn[0]));
+        }
+        std::cout << "dim toward " << (look ? "a light" : "the default") << " ground: distance " << left[0] << ", " << left[1] << ", " << left[2] << std::endl;
+        expect(left[1] > 0 && left[1] * 3 < left[0], "a dim of three quarters does not leave about a quarter of the contrast");
+        expect(left[2] <= total, "a whole dim is not the ground");
+    }
+    api(ctx, sa2_scene_look_set(ctx, nullptr));
     style.dim_mode = SA2_STYLE_DIM_NONE;
     style.dim_amount = 0;
     const float swap[9] = {0, 1, 0, 1, 0, 0, 0, 0, 1};
