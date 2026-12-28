@@ -486,10 +486,9 @@ impl Host for Boundary<'_> {
                 return Ok(self.propose(request, &[], Some(word), target));
             }
             Request::SnapshotWith { query, .. } => {
-                // OV-5's static facts apply to the solver's tools; a built-in tool's rows stay as its class lists
-                // them, so its keyed reads join as a state read under either policy.
-                let built_in = self.context.producer.author == Author::BuiltIn;
-                if built_in || !self.policy.as_ref().is_some_and(|p| p.state_independent_rows.contains(*query)) {
+                // OV-5's static facts and base-tier row gate apply to the solver's tools; a built-in tool's rows stay
+                // as its class lists them, so its keyed reads join as a state read under either policy.
+                if self.engine_read(query)? {
                     self.reads_state = true;
                 }
                 return self.engine.perform(request);
