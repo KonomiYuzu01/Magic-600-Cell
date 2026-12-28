@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Reflection;
 using Magic600.Chrome;
 using Magic600.Shell;
 
@@ -16,6 +18,10 @@ internal static partial class Program
         (nameof(K2PastNever5NoWritesToSolve), K2PastNever5NoWritesToSolve),
         (nameof(K2PastNever6NoLeakedOrDuplicateFilm), K2PastNever6NoLeakedOrDuplicateFilm),
         (nameof(K2PastNever7ZeroCostWithoutPane), K2PastNever7ZeroCostWithoutPane),
+        (nameof(K2PastRepair1DragTurnsGlobalLocalAndPane), K2PastRepair1DragTurnsGlobalLocalAndPane),
+        (nameof(K2PastRepair2SolveChangesAndDroppedFilm), K2PastRepair2SolveChangesAndDroppedFilm),
+        (nameof(K2PastRepair3LongSolveSampledPositions), K2PastRepair3LongSolveSampledPositions),
+        (nameof(K2PastRepair4SmallFixes), K2PastRepair4SmallFixes),
     };
 
     private sealed class FakePastHost : IPastHost
@@ -26,7 +32,7 @@ internal static partial class Program
         public string? Why;
         public string? OpenError { get; set; }
         public string? StateError { get; set; }
-        public int OpenFilms, PeakOpenFilms, TotalCalls, Reads;
+        public int OpenFilms, PeakOpenFilms, TotalCalls, Reads, AtCalls, StateCalls;
         public readonly List<(string Row, string Source)> SentCommands = new();
         private long _selectedPos;
         public PastDrawn? ConfirmedDrawn;
@@ -36,6 +42,7 @@ internal static partial class Program
             TotalCalls++;
             SentCommands.Add((HistoryViews.OpenRow, source));
             if (OpenError != null) return OpenError;
+            if (StateError == PastView.DroppedWords) StateError = null;
             OpenFilms++;
             PeakOpenFilms = Math.Max(PeakOpenFilms, OpenFilms);
             _selectedPos = 0;
@@ -52,6 +59,8 @@ internal static partial class Program
         public (PastFilmState? State, string? Error) FilmAt(string view, uint position)
         {
             TotalCalls++;
+            AtCalls++;
+            if (StateError != null) return (null, StateError);
             if (position >= FrameEntries.Length) return (null, "That step is outside the record.");
             _selectedPos = position;
             return (MakeState(view), null);
@@ -60,6 +69,7 @@ internal static partial class Program
         public (PastFilmState? State, string? Error) FilmState(string view)
         {
             TotalCalls++;
+            StateCalls++;
             if (StateError != null) return (null, StateError);
             return (MakeState(view), null);
         }
@@ -103,6 +113,8 @@ internal static partial class Program
             null, null, PictureState.Current, (ulong)moment.State, opens)
         { Opening = moment.Opening, Moment = moment };
 
+    private static void FinishSeek(PastView view, FakePastHost host) { for (int i = 0; i < 20 && !view.CanBindPane && !view.MissingEntry && view.Error == null; i++) view.Step(host, false); }
+
     private static (int? Step, int Total) TenSteps(long entry) => entry is >= 1 and <= 10 ? ((int)entry, 10) : (null, 10);
 
     // Never 1: The line names an entry that is not the one on the screen: fast clicks through ten entries,
@@ -118,6 +130,7 @@ internal static partial class Program
         Check(!view.HeadLine(TenSteps).Contains("now", StringComparison.OrdinalIgnoreCase), "head line must never say now");
 
         // Confirm entry 1 on screen.
+        FinishSeek(view, host);
         host.ConfirmCurrent();
         view.Step(host, false);
         Equal(view.HeadLine(TenSteps), "After step 1 of 10", "entry 1 confirmed");
@@ -131,6 +144,7 @@ internal static partial class Program
         }
 
         // Confirm entry 10: now line updates to 10 of 10 (and NEVER says "now").
+        FinishSeek(view, host);
         host.ConfirmCurrent();
         view.Step(host, false);
         Equal(view.HeadLine(TenSteps), "After step 10 of 10", "entry 10 confirmed");
@@ -150,10 +164,12 @@ internal static partial class Program
         Equal(view.HeadLine(e => e == 1 ? (1, 2) : e == 3 ? (2, 2) : (null, 2)), PastView.NoneDrawnWords, "answer from previous solve leaked");
 
         // Confirm M2 step 6a (entry 1) then step 8b (view.committed -> entry 3).
+        FinishSeek(view, host);
         host.ConfirmCurrent();
         view.Step(host, false);
         Equal(view.HeadLine(e => e == 1 ? (1, 2) : e == 3 ? (2, 2) : (null, 2)), "After step 1 of 2", "M2 step 6a");
         view.Committed(3, host, UserEvent.Click("palette"));
+        FinishSeek(view, host);
         host.ConfirmCurrent();
         view.Step(host, false);
         Equal(view.HeadLine(e => e == 1 ? (1, 2) : e == 3 ? (2, 2) : (null, 2)), "After step 2 of 2", "M2 step 8b");
@@ -194,6 +210,7 @@ internal static partial class Program
         var view = new PastView();
         view.Take(PastReceipt(1, PastMoment("open-1", 2), opens: true), host);
         view.Open(1, host, UserEvent.Click("history"));
+        FinishSeek(view, host);
         host.ConfirmCurrent();
         view.Step(host, false);
         Check(view.ShowsPicture, "picture shows when slot is free");
@@ -235,11 +252,14 @@ internal static partial class Program
 
         // Entry not in record -> must not keep showing an old entry without saying it.
         view.Select(99, host, UserEvent.Click("history"));
+        Check(view.Drawn == null && !view.ShowsPicture, "missing entry must drop old image immediately");
+        FinishSeek(view, host);
         Check(view.MissingEntry && !view.CanBindPane && !view.ShowsPicture && view.Drawn == null, "missing entry kept old image");
         Equal(view.StatusSentence, PastView.MissingEntryWords, "missing entry sentence");
 
         // Film stops / disappears -> must clear drawn and report reason.
         view.Select(1, host, UserEvent.Click("history"));
+        FinishSeek(view, host);
         host.ConfirmCurrent();
         view.Step(host, false);
         host.Status = "stopped";
@@ -337,5 +357,245 @@ internal static partial class Program
         for (int i = 0; i < 1000; i++) view.Step(host, false);
         bytesDelta = GC.GetAllocatedBytesForCurrentThread() - bytesBefore;
         Equal((host.TotalCalls - callsBefore, host.Reads - readsBefore, bytesDelta), (0, 0, 0L), "re-closed pane did work or allocated");
+    }
+
+    // Repair 1: press -> move -> release for Global, Local (linked and unlinked) and the past pane using the real ShellCamera.
+    private static void K2PastRepair1DragTurnsGlobalLocalAndPane()
+    {
+        using var dir = new TestFolder();
+        string shim = Path.Combine(dir.Path, "GodotShim.cs");
+        string driver = Path.Combine(dir.Path, "Driver.cs");
+        string dll = Path.Combine(dir.Path, "PastCamTest.dll");
+        File.WriteAllText(shim, @"
+using System;
+namespace Godot {
+    public enum MouseButton { None = 0, Left = 1, Right = 2 }
+    [Flags] public enum MouseButtonMask { None = 0, Left = 1, Right = 2 }
+    public struct Vector2 {
+        public float X, Y;
+        public Vector2(float x, float y) { X = x; Y = y; }
+        public static readonly Vector2 Zero = new(0, 0);
+        public static Vector2 operator +(Vector2 a, Vector2 b) => new(a.X + b.X, a.Y + b.Y);
+        public float DistanceTo(Vector2 o) => MathF.Sqrt((X - o.X) * (X - o.X) + (Y - o.Y) * (Y - o.Y));
+    }
+    public class InputEvent {}
+    public class InputEventMouseButton : InputEvent { public MouseButton ButtonIndex; public bool Pressed, CtrlPressed; public Vector2 Position; }
+    public class InputEventMouseMotion : InputEvent { public MouseButtonMask ButtonMask; public Vector2 Position, Relative; }
+}");
+        File.WriteAllText(driver, @"
+using System;
+using Godot;
+using Magic600.Chrome;
+using Magic600.Shell.D02;
+public static class PastCamRunner {
+    public static string? Run() {
+        static InputEventMouseButton Btn(MouseButton b, bool down, float x, float y, bool ctrl = false) => new() { ButtonIndex = b, Pressed = down, Position = new(x, y), CtrlPressed = ctrl };
+        static InputEventMouseMotion Mov(MouseButtonMask m, float x, float y, float dx, float dy) => new() { ButtonMask = m, Position = new(x, y), Relative = new(dx, dy) };
+        static bool InGlobal(Vector2 p) => p.X >= 0 && p.X < 400;
+        static bool InLocal(Vector2 p) => p.X >= 400 && p.X < 800;
+        bool pastOpen = false;
+        bool InPast(Vector2 p) => pastOpen && p.X >= 800 && p.X < 1200;
+        bool linked = true;
+        var globalCam = new ShellCamera();
+        var localCam = new ShellCamera();
+        var drag = new PastDrag();
+        int mainSaw = 0;
+        bool Send(InputEvent e, bool menuPointer = false) {
+            bool isPress = e is InputEventMouseButton { Pressed: true };
+            bool isRel = e is InputEventMouseButton { Pressed: false };
+            bool isMot = e is InputEventMouseMotion;
+            int btn = e is InputEventMouseButton b ? (b.ButtonIndex == MouseButton.Left ? 1 : b.ButtonIndex == MouseButton.Right ? 2 : 0) : 0;
+            bool ctrl = e is InputEventMouseButton bc && bc.CtrlPressed;
+            bool inPast = e is InputEventMouseButton bp && InPast(bp.Position);
+            bool MainTurn() {
+                if (menuPointer || drag.Owned) return false;
+                mainSaw++;
+                if (linked) return globalCam.Follow(e, p => InGlobal(p) || InLocal(p));
+                return globalCam.Follow(e, InGlobal) | localCam.Follow(e, InLocal);
+            }
+            return drag.DispatchForTest(false, isPress, isRel, isMot, btn, ctrl, inPast, MainTurn, () => globalCam.Follow(e, InPast));
+        }
+        // 1. Global drag with past pane closed.
+        Send(Btn(MouseButton.Left, true, 100, 100));
+        bool moved = Send(Mov(MouseButtonMask.Left, 120, 100, 20, 0));
+        bool released = Send(Btn(MouseButton.Left, false, 120, 100));
+        if (!moved || !released || globalCam.Turns != 1) return $""Global drag (pane closed) failed: moved={moved} released={released} turns={globalCam.Turns}"";
+        // 2. Global drag with past pane open.
+        pastOpen = true;
+        Send(Btn(MouseButton.Right, true, 100, 100));
+        moved = Send(Mov(MouseButtonMask.Right, 120, 100, 20, 0));
+        released = Send(Btn(MouseButton.Right, false, 120, 100));
+        if (!moved || !released || globalCam.Turns != 2) return $""Global drag (pane open) failed: moved={moved} released={released} turns={globalCam.Turns}"";
+        // 3. Local drag (linked -> turns globalCam).
+        Send(Btn(MouseButton.Left, true, 500, 100));
+        moved = Send(Mov(MouseButtonMask.Left, 520, 100, 20, 0));
+        released = Send(Btn(MouseButton.Left, false, 520, 100));
+        if (!moved || !released || globalCam.Turns != 3) return $""Local drag (linked) failed: moved={moved} released={released} turns={globalCam.Turns}"";
+        // 4. Local drag (unlinked -> turns localCam only).
+        linked = false;
+        Send(Btn(MouseButton.Left, true, 500, 100));
+        moved = Send(Mov(MouseButtonMask.Left, 520, 100, 20, 0));
+        released = Send(Btn(MouseButton.Left, false, 520, 100));
+        if (!moved || !released || localCam.Turns != 1 || globalCam.Turns != 3) return $""Local drag (unlinked) failed: local={localCam.Turns} global={globalCam.Turns}"";
+        // 5. Past pane drag (even moving over Global/Local, main views' Turn sees none of press/move/release).
+        int mainBefore = mainSaw;
+        Send(Btn(MouseButton.Right, true, 900, 100), menuPointer: false);
+        moved = Send(Mov(MouseButtonMask.Right, 500, 100, 20, 0), menuPointer: false);
+        released = Send(Btn(MouseButton.Right, false, 500, 100), menuPointer: false);
+        if (!moved || !released || globalCam.Turns != 4 || localCam.Turns != 1 || mainSaw != mainBefore)
+            return $""Past pane drag failed: moved={moved} released={released} global={globalCam.Turns} local={localCam.Turns} mainSaw={mainSaw - mainBefore}"";
+        // 6. Global drag again immediately after past pane release.
+        Send(Btn(MouseButton.Left, true, 100, 100));
+        moved = Send(Mov(MouseButtonMask.Left, 120, 100, 20, 0));
+        released = Send(Btn(MouseButton.Left, false, 120, 100));
+        if (!moved || !released || globalCam.Turns != 5) return $""Global drag after past release failed: turns={globalCam.Turns}"";
+        return null;
+    }
+}");
+        string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        string dotnetRoot = Directory.GetParent(Directory.GetParent(Directory.GetParent(runtimeDir)!.FullName)!.FullName)!.FullName;
+        string csc = Directory.GetFiles(Path.Combine(dotnetRoot, "sdk"), "csc.dll", SearchOption.AllDirectories).OrderByDescending(p => p).First();
+        var args = new List<string> { csc, "-nologo", "-target:library", "-out:" + dll, "-r:" + typeof(PastDrag).Assembly.Location };
+        foreach (string r in new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "System.Collections.dll", "System.Linq.dll", "netstandard.dll" }.Select(n => Path.Combine(runtimeDir, n)).Where(File.Exists))
+            args.Add("-r:" + r);
+        args.AddRange(new[] { shim, driver, Path.Combine(Root, "renderer/shell/project/D02/ShellCamera.cs") });
+        var (code, stdout, stderr) = Run("dotnet", args, workingDirectory: dir.Path);
+        Check(code == 0, "csc failed: " + stdout + stderr);
+        var asm = Assembly.Load(File.ReadAllBytes(dll));
+        string? err = (string?)asm.GetType("PastCamRunner")!.GetMethod("Run")!.Invoke(null, null);
+        Check(err == null, err ?? "");
+    }
+
+    // Repair 2: reset, mix, import, and host-dropped film (device lost) inside one opening all clear _solve and re-read once.
+    private static void K2PastRepair2SolveChangesAndDroppedFilm()
+    {
+        var host = new FakePastHost { CurrentSolve = 0, FrameEntries = new long[] { 0, 1, 2 } };
+        var view = new PastView();
+        var m0 = PastMoment("open-1", 2);
+        view.Take(PastReceipt(1, m0, opens: true, cursor: 2, length: 2), host);
+        view.Open(1, host, UserEvent.Click("history"));
+        Check(host.SentCommands.Last().Source == "record/0", "initial solve 0");
+
+        // 1. Reset inside same opening -> Close must clear _solve so reopen reads the new solve.
+        host.CurrentSolve = 5;
+        host.FrameEntries = new long[] { 5, 6, 7 };
+        view.Take(PastReceipt(2, PastMoment("open-1", 7), "session.reset", HistoryWay.Step), host);
+        int readsBefore = host.Reads;
+        view.Open(6, host, UserEvent.Click("history"));
+        Equal(host.SentCommands.Last().Source, "record/5", "reopen after reset must use new solve");
+        Equal(host.Reads - readsBefore, 1, "read new solve once after reset");
+
+        // 2. Mix (session.scramble) inside same opening while pane is open -> closes old film and reads new solve once.
+        host.CurrentSolve = 10;
+        host.FrameEntries = new long[] { 10, 11, 12 };
+        readsBefore = host.Reads;
+        view.Take(PastReceipt(3, PastMoment("open-1", 12), "session.scramble", HistoryWay.Step), host);
+        view.Step(host, false);
+        Equal(host.SentCommands.Last().Source, "record/10", "mix must switch film to new solve");
+        Equal(host.Reads - readsBefore, 1, "read new solve once after mix");
+        Equal(host.OpenFilms, 1, "no leaked film after mix");
+
+        // 3. Import (file.log.import) inside same opening while pane is open -> closes old film and reads new solve once.
+        host.CurrentSolve = 20;
+        host.FrameEntries = new long[] { 20, 21, 22 };
+        readsBefore = host.Reads;
+        view.Take(PastReceipt(4, PastMoment("open-1", 22), "file.log.import", HistoryWay.Step), host);
+        view.Step(host, false);
+        Equal(host.SentCommands.Last().Source, "record/20", "import must switch film to new solve");
+        Equal(host.Reads - readsBefore, 1, "read new solve once after import");
+        Equal(host.OpenFilms, 1, "no leaked film after import");
+
+        // 4. Host dropped film (e.g. graphics device lost): FilmState answers "Open this record first." -> reopen once.
+        view.Select(21, host, UserEvent.Click("history"));
+        FinishSeek(view, host);
+        host.ConfirmCurrent();
+        view.Step(host, false);
+        host.StateError = "Open this record first.";
+        host.OpenFilms = 0;
+        readsBefore = host.Reads;
+        int opensBefore = host.SentCommands.Count(c => c.Row == HistoryViews.OpenRow);
+        // Simulate host dropping film once, then accepting reopen (OpenView clears dropped state).
+        view.Step(host, false);
+        view.Step(host, false);
+        Equal(host.Reads - readsBefore, 1, "dropped film re-reads solve once");
+        Equal(host.SentCommands.Count(c => c.Row == HistoryViews.OpenRow) - opensBefore, 1, "dropped film reopens once");
+        // If the host STILL refuses after the single retry, Step does not spam FilmState or reopen in a loop.
+        host.StateError = "Open this record first.";
+        host.OpenError = "display awaiting recovery";
+        host.OpenFilms = 0;
+        view.Step(host, false);
+        int stateAfter = host.StateCalls;
+        for (int i = 0; i < 5; i++) view.Step(host, false);
+        Equal(host.StateCalls, stateAfter, "must stop polling after failed recovery instead of repeating Open this record first.");
+    }
+
+    // Repair 3: solve > 1,800 entries keeps 1,800 sampled positions; show nearest kept <= wanted and never name wanted over another picture.
+    private static void K2PastRepair3LongSolveSampledPositions()
+    {
+        var entries = new long[1800];
+        for (int i = 0; i < 1800; i++) entries[i] = i * 2L; // entries 0, 2, 4, ..., 3598
+        var host = new FakePastHost { FrameEntries = entries };
+        var view = new PastView();
+        view.Take(PastReceipt(1, PastMoment("open-long", 3598), opens: true, cursor: 3598, length: 3598), host);
+        view.Open(1005, host, UserEvent.Click("history"));
+        for (int i = 0; i < 12 && !view.CanBindPane && !view.MissingEntry; i++) view.Step(host, false);
+        Check(!view.MissingEntry, "long solve must not report missing entry for 1005");
+        Equal((view.SeekedPos, view.SeekedEntry), ((long?)502, (long?)1004), "must land on nearest kept entry <= 1005");
+        host.ConfirmCurrent();
+        view.Step(host, false);
+        Check(view.ShowsPicture, "must show the nearest kept picture");
+        string line = view.HeadLine(e => e is >= 1 and <= 3598 ? ((int)e, 3598) : (null, 3598));
+        Check(line.Contains("1004", StringComparison.Ordinal), "head line must name the drawn step 1004: " + line);
+        Check(!line.Contains("1005", StringComparison.Ordinal), "head line must never name wanted 1005 over picture of 1004: " + line);
+        Check(line.Contains("some", StringComparison.OrdinalIgnoreCase) || line.Contains("sampled", StringComparison.OrdinalIgnoreCase),
+            "head line must say this long solve keeps only some steps: " + line);
+    }
+
+    // Repair 4: drawn:null clears head line; unchanged error raises Changed once; Step polls FilmState while waiting and holds back only seek; search asks <= 2 positions/frame.
+    private static void K2PastRepair4SmallFixes()
+    {
+        var entries = new long[1800];
+        for (int i = 0; i < 1800; i++) entries[i] = i;
+        var host = new FakePastHost { FrameEntries = entries };
+        var view = new PastView();
+        view.Take(PastReceipt(1, PastMoment("open-4", 1799), opens: true, cursor: 1799, length: 1799), host);
+
+        // 4d: Search asks at most 2 positions per frame (Open + each Step).
+        host.AtCalls = 0;
+        view.Open(1234, host, UserEvent.Click("history"));
+        Check(host.AtCalls <= 2, $"Open asked {host.AtCalls} positions (limit 2)");
+        for (int frame = 0; frame < 15 && !view.CanBindPane; frame++)
+        {
+            int before = host.AtCalls;
+            view.Step(host, false);
+            Check(host.AtCalls - before <= 2, $"Step {frame} asked {host.AtCalls - before} positions (limit 2)");
+        }
+        Check(view.CanBindPane && view.SeekedEntry == 1234, "incremental search did not converge to 1234");
+
+        // 4c: While a turn runs (waits=true), Step still asks FilmState (picks up drawn) and holds back only seek.
+        host.ConfirmCurrent();
+        int statesBefore = host.StateCalls, atBefore = host.AtCalls;
+        view.Step(host, waits: true);
+        Check(host.StateCalls > statesBefore, "Step did not poll FilmState while a turn runs");
+        Equal(view.Drawn?.Entry, (long?)1234, "Step did not pick up drawn while a turn runs");
+        // Now select a new entry while a turn runs: Step polls FilmState, but makes 0 FilmAt calls while waits=true.
+        view.Select(42, host, UserEvent.Click("history"));
+        atBefore = host.AtCalls; statesBefore = host.StateCalls;
+        view.Step(host, waits: true);
+        Check(host.StateCalls > statesBefore, "Step did not poll FilmState during seek wait");
+        Equal(host.AtCalls - atBefore, 0, "Step must hold back seek while waits=true");
+
+        // 4a: When host answers drawn:null, the head line stops naming a state.
+        host.ConfirmedDrawn = null;
+        view.Step(host, false);
+        Equal(view.Drawn, null, "drawn:null must clear Drawn");
+        Equal(view.HeadLine(e => ((int)e, 1799)), PastView.NoneDrawnWords, "drawn:null must stop naming a state");
+
+        // 4b: Unchanged error raises Changed once, not every frame.
+        int changes = 0;
+        view.Changed += () => changes++;
+        host.StateError = "The record could not be read.";
+        for (int i = 0; i < 5; i++) view.Step(host, false);
+        Equal(changes, 1, "unchanged error raised Changed more than once");
     }
 }

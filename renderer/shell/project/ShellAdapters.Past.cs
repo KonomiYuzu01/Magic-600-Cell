@@ -65,6 +65,7 @@ internal sealed class PastAdapter : IPastHost
 
 public partial class Shell
 {
+    private readonly PastDrag _pastDrag = new();
     private PaneSpec? pastPane, _panedPast;
     private uint pastFirst;
     private bool pastWaits;
@@ -100,5 +101,12 @@ public partial class Shell
     }
 
     private bool InPast(Vector2 point) => ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
-    private bool TurnPast(InputEvent input, bool blocked) => !blocked && _camera.Follow(input, InPast);
+
+    private bool TurnPast(InputEvent input, bool blocked)
+    {
+        bool isPress = input is InputEventMouseButton { Pressed: true }, isRel = input is InputEventMouseButton { Pressed: false }, isMot = input is InputEventMouseMotion;
+        int btn = input is InputEventMouseButton b ? (b.ButtonIndex == MouseButton.Left ? 1 : b.ButtonIndex == MouseButton.Right ? 2 : 0) : 0;
+        bool ctrl = input is InputEventMouseButton bc && bc.CtrlPressed, inPast = input is InputEventMouseButton bp && _camera.Armed == D02.ShellCamera.DragKind.None && InPast(bp.Position);
+        return _pastDrag.Follow(blocked, isPress, isRel, isMot, btn, ctrl, inPast, () => _camera.Follow(input, InPast), _camera.LetGo);
+    }
 }
