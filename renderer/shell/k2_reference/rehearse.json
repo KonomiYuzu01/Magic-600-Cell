@@ -12,8 +12,8 @@
   "B2.2a": {"kind": "actions", "actions": [{"do": "drag", "x": 320, "y": 360, "to_x": 420, "to_y": 310}], "reason": "no typed camera.rotate row; drag in Global view"},
   "B2.2b": {"kind": "actions", "actions": [{"do": "scroll", "x": 320, "y": 360, "by": 2}], "reason": "no typed camera.zoom row; scroll in Global view"},
   "B4.3": {"kind": "actions", "actions": [{"do": "click", "x": 16, "y": 54, "button": "left"}, {"do": "wait", "ms": 400}, {"do": "click", "x": 88, "y": 200, "button": "left"}], "reason": "the Library's head holds the recording and its button"},
-  "B3.2a": {"kind": "confirm", "confirm": false, "reason": "orbit.switch asks on the rail; press Escape to cancel"},
-  "B3.2b": {"kind": "confirm", "confirm": true, "reason": "orbit.switch asks on the rail; press Enter to confirm"},
+  "B3.2a": {"kind": "actions", "actions": [{"do": "click", "x": 516, "y": 139, "button": "left"}, {"do": "wait", "ms": 900}], "reason": "the orbit on the rail asks"},
+  "B3.2b": {"kind": "actions", "actions": [{"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "yes to the question"},
   "B6.2b": {"kind": "editor_type", "reason": "multi-line module text typed line by line with Enter"},
   "B10.4b": {"kind": "confirm", "confirm": false, "reason": "file.log.import asks to confirm; press Escape to cancel"},
   "B10.5": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.log.import"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 642, "y": 225, "button": "left"}], "reason": "the question stands on the pane of the log, with its own Confirm"},
@@ -26,23 +26,34 @@
   "B9.1a": {"kind": "actions", "actions": [{"do": "click", "x": 167, "y": 18, "button": "left"}], "reason": "the Analyse layout by its button, since its key acts only once a view is chosen"},
   "B8.3a": {"kind": "actions", "actions": [{"do": "click", "x": 739, "y": 638, "button": "left"}, {"do": "wait", "ms": 600}, {"do": "click", "x": 710, "y": 440, "button": "left"}, {"do": "wait", "ms": 700}, {"do": "click", "x": 820, "y": 399, "button": "left"}, {"do": "wait", "ms": 300}, {"do": "press", "key": "Up", "with": []}, {"do": "wait", "ms": 600}], "reason": "Local alone, the list opens, and Up from its head goes to the last row"},
   "B8.3b": {"kind": "actions", "actions": [{"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 1500}], "reason": "Enter in the list takes the row in focus"},
-  "B8.4a": {"kind": "actions", "actions": [{"do": "wait", "ms": 500}], "reason": "the row is shown as a preview at once"}
+  "B8.4a": {"kind": "actions", "actions": [{"do": "wait", "ms": 500}], "reason": "the row is shown as a preview at once"},
+  "B5.2a": {"kind": "actions", "actions": [{"do": "press", "key": "Tab", "with": []}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 400}, {"do": "click", "x": 1180, "y": 351, "button": "left"}, {"do": "wait", "ms": 300}, {"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "the layer around a cell, in the panel of the Focus layer"},
+  "B5.4a": {"kind": "actions", "actions": [{"do": "press", "key": "F2", "with": []}, {"do": "press", "key": "J", "with": []}, {"do": "wait", "ms": 600}], "reason": "the turn is on a key of the default grip"},
+  "B5.3": {"kind": "actions", "actions": [{"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "wait", "ms": 300}, {"do": "click", "x": 1190, "y": 642, "button": "left"}, {"do": "type", "text": "{filter.name}"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 800}], "reason": "applied, then saved under its name"},
+  "B5.5a": {"kind": "actions", "actions": [{"do": "click", "x": 1166, "y": 557, "button": "left"}, {"do": "wait", "ms": 1000}], "reason": "Load"},
+  "B5.5c": {"kind": "actions", "actions": [{"do": "click", "x": 1165, "y": 605, "button": "left"}, {"do": "wait", "ms": 1000}], "reason": "Apply"},
+  "B5.6": {"kind": "actions", "actions": [{"do": "click", "x": 1170, "y": 370, "button": "left"}, {"do": "wait", "ms": 900}], "reason": "Show everything"},
+  "B3.1b": {"kind": "actions", "actions": [{"do": "type", "text": "{X}"}, {"do": "wait", "ms": 200}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}, {"do": "press", "key": "F2", "with": []}, {"do": "press", "key": "E", "with": []}, {"do": "wait", "ms": 900}], "reason": "the piece found by its name is the target"}
  },
  "before": {
   "B1.2a": [{"do": "move", "x": 1001, "y": 544}],
   "B10.4a": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.document.open files/log-2.c600log"}, {"do": "press", "key": "Enter", "with": []}],
   "B1.7b": [{"do": "press", "key": "F2", "with": []}],
-  "B7.2": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> grip.select C58"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 800}]
+  "B7.2": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> grip.select C58"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 800}],
+  "B5.2a": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> filter.open"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 700}, {"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "type", "text": "C2"}],
+  "B5.3": [{"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "wait", "ms": 400}, {"do": "click", "x": 1143, "y": 605, "button": "left"}, {"do": "wait", "ms": 900}],
+  "B5.5a": [{"do": "press", "key": "Escape", "with": []}, {"do": "wait", "ms": 200}, {"do": "press", "key": "Escape", "with": []}, {"do": "wait", "ms": 300}, {"do": "drag", "x": 1200, "y": 714, "to_x": 1150, "to_y": 714}, {"do": "wait", "ms": 400}],
+  "B5.5c": [{"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "drag", "x": 1200, "y": 714, "to_x": 1150, "to_y": 714}, {"do": "wait", "ms": 400}],
+  "B5.6": [{"do": "scroll", "x": 1190, "y": 300, "by": -10}, {"do": "scroll", "x": 1190, "y": 300, "by": -10}, {"do": "scroll", "x": 1190, "y": 300, "by": -10}, {"do": "wait", "ms": 400}],
+  "B3.1b": [{"do": "click", "x": 1095, "y": 53, "button": "left"}, {"do": "wait", "ms": 200}],
+  "B3.2a": [{"do": "wait", "ms": 200}],
+  "B3.2b": [{"do": "press", "key": "Escape", "with": []}, {"do": "wait", "ms": 400}, {"do": "click", "x": 516, "y": 139, "button": "left"}, {"do": "wait", "ms": 700}]
  },
  "missing": {
-  "B3.1b": "target.current.set has no typed piece/destination argument in live mode",
   "B3.3a": "buffer.assign has no typed role/position argument in live mode",
   "B3.3b": "buffer.assign has no typed role/position argument in live mode",
   "B3.3d": "target.current.set has no typed piece/destination argument in live mode",
   "B3.5c": "setup.row.use cannot be typed; requires Use button on a setup row",
-  "B5.2a": "structure.layer rejects typed arguments; requires Focus layer panel",
-  "B5.4a": "no typed twist.apply row for a non-grip cap or rotation",
-  "B5.6": "no typed filter-off row in live Filters adapter",
   "B9.1b": "opening a research session requires an OS folder dialog",
   "B9.2a": "research.archive.import requires an OS file dialog and open research session",
   "B9.2b": "research.claims requires an open research session",
@@ -63,6 +74,8 @@
   "object.locate": "a search is a reading of the solve and writes no row; the piece is in the picture",
   "view.committed": "the window drops the earlier state by itself and asks the host nothing",
   "B2.3": "a filter that is only shown is the window's own and writes no row",
+  "B5.5b": "the press that loads the layer counts it too, which is the step before",
+  "B5.2b": "the press that takes the layer counts it too, which is the step before",
   "B6.2b": "typed text is not written to the private record; the next step compiles it",
   "cancelled": "nothing went on to the host and the solve stands as it stood; the question is in the pictures",
   "refused": "the window refused it before the host, and the solve stands as it stood; its words are in the picture",
@@ -72,6 +85,7 @@
   "camera.rotate": "camera pose is not written to the private record or journal",
   "camera.zoom": "camera zoom is not written to the private record or journal",
   "view.reset": "camera reset is not written to the private record or journal",
+  "B5.6": "Show everything puts the filter back that shows every piece; the script names no command for it, and the picture shows it",
   "B9.1a": "workspace layout switch is not written to the private record"
  }
 }
