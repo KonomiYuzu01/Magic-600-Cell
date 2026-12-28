@@ -14,7 +14,7 @@ namespace Magic600.Shell.D02;
 internal sealed partial class ShellOwnView : VBoxContainer
 {
     private const string PanKeys = "Arrows: the next mark. Shift+arrows: mark on the way. Space: mark. Ctrl+arrows: move. Plus, Minus, 0: zoom, whole. Escape: back.\n"
-        + "Click: the mark, again for the one behind it. Ctrl+click: mark. Shift+drag: mark a box. Wheel: zoom. Middle drag: move.";
+        + "Click: the mark, again for the one behind it; a script that waits gets it, and by Enter the one in focus. Ctrl+click: mark. Shift+drag: mark a box. Wheel: zoom. Middle drag: move.";
     private readonly OwnView _view;
     private readonly Func<TokenSet> _tokens;
     private readonly Label _title = ChromeWidgets.Text("", "CodeLabel", clip: true);
@@ -26,7 +26,7 @@ internal sealed partial class ShellOwnView : VBoxContainer
     // Beside the chips and not among them: a line that wraps has no width of its own in a flow.
     private readonly VBoxContainer _notes = new() { Name = "OwnViewNotes" };
     private readonly VBoxContainer _details = new() { Name = "OwnViewDetails" };
-    private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run"), _again = new("OwnViewAgain", "Run again", ""),
+    private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run, or the wait for a click"), _again = new("OwnViewAgain", "Run again", ""),
         _with = new("OwnViewWith", "Run with marked rows", ""), _clear = new("OwnViewClear", "Clear marks", "Unmark every row"),
         _fit = new("OwnViewFit", "Fit", "Show the whole drawing"), _marks = new("OwnViewMarks", "Hide marks", "Hide or show marks on the puzzle");
     private readonly Func<bool>? _marksHidden;
@@ -74,11 +74,11 @@ internal sealed partial class ShellOwnView : VBoxContainer
         _counts.Text = _counts.TooltipText = string.Join(" ", says.Where(one => one.Kind == "count").Select(one => one.Text)) is { Length: > 0 } counts ? counts : " ";
         foreach (OwnView.Said one in says.Where(one => one.Kind != "count"))
         {
-            Label line = Line(one.Text, one.Kind switch { "error" => "severity.error", "cut" => "severity.warning", "stale" => "state.stale", "busy" => "state.pending", _ => "text.dim" });
+            Label line = Line(one.Text, one.Kind switch { "error" => "severity.error", "cut" => "severity.warning", "stale" => "state.stale", "busy" or "asks" => "state.pending", _ => "text.dim" });
             line.TooltipText = one.More ?? ""; line.MouseFilter = MouseFilterEnum.Pass; _words.AddChild(line);
         }
-        _stop.Disabled = !_view.Busy; _again.Disabled = _view.Again == null;
-        _again.TooltipText = _view.Again is { } row ? "Run " + OwnView.Name(row) + " once more" : "No program that draws is there to run again";
+        _stop.Disabled = !_view.Busy && _view.Asks == null; _again.Disabled = _view.Again == null;
+        _again.TooltipText = _view.Again is { } row ? "Run " + OwnView.Name(row) + " once more, with its last inputs" : _view.Asks != null ? "A script waits for a click" : "No program that draws is there to run again";
         _with.Disabled = _view.Again == null || _view.NoInput != null; _with.TooltipText = _view.NoInput is { } no ? "Not now: " + no : "Give the program the marked rows, in the order of the marks";
         _clear.Disabled = _view.Marked.Count == 0; _fit.Disabled = _view.Drawing == null;
         bool puzzle = _view.Drawing is { Puzzle: true } && _marksHidden != null;

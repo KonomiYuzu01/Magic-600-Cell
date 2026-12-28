@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Magic600.Chrome;
 
 namespace Magic600.Shell;
 
@@ -16,6 +17,9 @@ public sealed unsafe partial class HostLibrary
         "m6h_own_view_drawing",
         "m6h_own_view_pick",
         "m6h_own_view_input",
+        "m6h_own_view_give",
+        "m6h_own_view_again",
+        "m6h_own_view_leave",
     };
 
     /// <summary>The number of the last change of what the solver's programs drew, 0 without a session. While a batch of keys
@@ -47,4 +51,25 @@ public sealed unsafe partial class HostLibrary
             return ((delegate* unmanaged[Cdecl]<IntPtr, ulong, uint*, nuint, int>)_exports["m6h_own_view_input"])(host, generation, first, (nuint)rows.Length);
         }
     }
+
+    /// <summary>Gives the script that waits under <paramref name="number"/> what the solver clicked: <see cref="Answer"/> says in
+    /// "ready" whether its row is to be sent directly after this call.</summary>
+    public int OwnViewGive(IntPtr host, ulong number, OwnGift gift) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, uint, ulong, int>)_exports["m6h_own_view_give"])(host, number, gift.Drawing, gift.Id, gift.Revision);
+
+    /// <summary>Keeps the inputs of the last run of <paramref name="row"/>, or with "" of the script that ran last, for the run that
+    /// is asked for next: <see cref="Answer"/> has its "row".</summary>
+    public int OwnViewAgain(IntPtr host, string row)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(row);
+        fixed (byte* first = bytes)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)_exports["m6h_own_view_again"])(host, first, (nuint)bytes.Length);
+        }
+    }
+
+    /// <summary>Ends the wait, 0 for whatever waits. With <paramref name="last"/> only the last input is taken back, whose run did
+    /// not start.</summary>
+    public int OwnViewLeave(IntPtr host, ulong number, bool last) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, ulong, uint, int>)_exports["m6h_own_view_leave"])(host, number, last ? 1u : 0u);
 }

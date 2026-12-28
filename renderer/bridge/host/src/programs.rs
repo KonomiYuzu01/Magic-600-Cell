@@ -28,6 +28,8 @@
 //!   reach the overlay as one proposal ([`crate::overlay::completed`]), which the solver previews and applies.
 //! - **Drawing** ([`crate::own_views`]): a program that publishes one view record draws it, returns nothing and proposes
 //!   nothing. The run's thread builds the drawing, so the run goes on until that is done.
+//! - **Inputs** ([`inputs`]): an entry whose parameters are named for pieces, places and orbits waits for the solver's clicks
+//!   before it runs, and its last inputs are kept for the key that runs it again.
 //! - **Void:** a run counts only for the document, session, mode, state, protection and profile that it started on. A
 //!   change of one while it runs voids it, with the reason in words, also when the solver takes the change back. A run
 //!   that fails, is void or is cancelled leaves the last valid result and the puzzle as they were.
@@ -87,10 +89,12 @@ use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6
 
 mod customisation;
 mod ends;
+pub(crate) mod inputs;
 mod texts;
 
 use customisation::Collector;
 use ends::{End as RunEnd, Ends, Left};
+use inputs::{Filled, Inputs, Want};
 use texts::{Document, Texts};
 
 /// The version of this module's answers.
@@ -258,6 +262,10 @@ struct Installed {
     /// The name of its one parameter when that takes the rows that the solver marked in its drawing: a `List<Nat>` of an
     /// entry that may publish.
     takes: Option<String>,
+    /// The parameters that the solver fills with clicks; none for a program that is not the solver's own or a fork.
+    wants: Vec<Want>,
+    /// The name of a parameter that nothing here fills, so that no run can begin.
+    unfilled: Option<String>,
     /// The shipped modules that it imports by name, each with the digest of the copy that it was checked with.
     uses: Vec<(String, Option<String>)>,
 }
@@ -330,6 +338,8 @@ struct Flight {
     program: Installed,
     /// The name of the program's script at the start.
     script: Option<String>,
+    /// The inputs that the solver gave it.
+    filled: Filled,
     basis: Basis,
     /// The runtime's program that the run started with.
     path: PathBuf,
@@ -486,6 +496,8 @@ pub struct Programs {
     reader: Option<Reader>,
     /// What the programs drew.
     pub(crate) views: OwnViews,
+    /// What the script that waits asks for, and the kept inputs.
+    inputs: Inputs,
 }
 
 impl Drop for Programs {
@@ -518,6 +530,7 @@ impl Programs {
             staged: None,
             reader: reader.cloned(),
             views: OwnViews::new(),
+            inputs: Inputs::default(),
         }
     }
 
@@ -632,8 +645,13 @@ impl Programs {
         let reference = hex(&candidate.reference.0);
         let drawing = drawing(&verified.program, module, &report);
         let choices = Row::Read(kernel_rows::CHOICES.into());
+        let functions = || verified.program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
         for entry in &entries {
             let (draws, takes) = drawing.get(entry).cloned().unwrap_or_default();
+            let params = functions().find(|f| f.name == *entry).map(|f| f.params.as_slice()).unwrap_or_default();
+            let own = matches!(class, Author::Own | Author::ForkedBuiltIn);
+            let wants = if own { inputs::wants(params) } else { Vec::new() };
+            let unfilled = params.first().filter(|_| takes.is_none() && wants.is_empty()).map(|one| one.name.clone());
             let program = Installed {
                 module: module.to_owned(),
                 entry: entry.clone(),
@@ -646,10 +664,13 @@ impl Programs {
                 draws,
                 reads_choices: report.summary(module, entry).is_some_and(|s| s.rows.contains(&choices)),
                 takes,
+                wants,
+                unfilled,
                 uses: uses.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
         }
+        self.follow_inputs(true);
         let runtime = (!runtime.is_empty()).then(|| PathBuf::from(runtime));
         if runtime != self.runtime {
             self.set_idle(None);
@@ -664,6 +685,14 @@ impl Programs {
             ("previous", previous),
         ]);
         Ok((answer, reference))
+    }
+
+    /// Ends a wait whose program is no longer the active one, or whose solve has Jumble on (`off` is false).
+    fn follow_inputs(&mut self, off: bool) {
+        let active = |row: &str, closure: &str| self.installed.get(row).is_some_and(|now| now.closure == closure);
+        if self.inputs.hold(|row, closure| off && active(row, closure)) {
+            self.views.changed();
+        }
     }
 
     /// The newest run, with what it is for the panel of the solver's own views.
@@ -730,8 +759,8 @@ impl Programs {
         left: Left,
     ) {
         self.learn(flight);
-        let (program, script) = (flight.program.clone(), flight.script.clone());
-        self.ends.push(RunEnd { job: flight.job, program, script, status, left, why: error.clone() });
+        let (program, script, filled) = (flight.program.clone(), flight.script.clone(), flight.filled.clone());
+        self.ends.push(RunEnd { job: flight.job, program, script, filled, status, left, why: error.clone() });
         let error = error.filter(|_| status != "completed");
         let Installed { module, entry, closure, takes, .. } = &flight.program;
         let row = row_id(module, entry);
@@ -866,7 +895,11 @@ pub(crate) fn run_jobs(turns: &mut Turns) -> Result<(), String> {
     }
     track(turns)?;
     let live = turns.live_jobs();
-    turns.programs.views.bind(live.iter().filter_map(|job| Some((job.job, job.row.as_deref()?))));
+    let named = || live.iter().filter_map(|job| Some((job.job, job.row.as_deref()?)));
+    turns.programs.views.bind(named());
+    turns.programs.inputs.bind(named());
+    let off = turns.layer()?.jumbled().is_none();
+    turns.programs.follow_inputs(off);
     if turns.programs.flight.is_none() {
         start(turns)?;
     }
@@ -1101,17 +1134,29 @@ fn start(turns: &mut Turns) -> Result<(), String> {
     let program = turns.programs.installed.get(&row).cloned();
     let document = program.as_ref().and_then(|program| program.document.as_deref());
     let script = document.and_then(|id| turns.services().document_name(id));
-    let started = launch(turns, &job, request.unwrap_or_default(), script.clone());
+    let mut filled = Filled::new();
+    let started = ready(turns, &job).and_then(|program| {
+        // A script that has to ask first runs nothing yet.
+        let Some(values) = turns.programs.inputs.of_run(job.job, &row, &program) else { return Ok(None) };
+        filled = inputs::named(&program.wants, &values);
+        launch(turns, &job, program, filled.clone(), request.unwrap_or_default(), script.clone()).map(Some)
+    });
     let (status, error) = match started {
-        Ok(flight) => {
+        Ok(Some(flight)) => {
             turns.programs.flight = Some(flight);
             ("running", None)
+        }
+        Ok(None) => {
+            let asked = turns.programs.inputs.asked().unwrap_or_default();
+            turns.finish_job(job.job, Ok(text(asked)));
+            ("asks", None)
         }
         Err(error) => {
             turns.finish_job(job.job, Err(error.clone()));
             turns.programs.views.failed(&row, &error);
             let (left, why) = (Left::default(), Some(error.clone()));
-            let end = program.map(|program| RunEnd { job: job.job, program, script, status: "failed", left, why });
+            let end =
+                program.map(|program| RunEnd { job: job.job, program, script, filled, status: "failed", left, why });
             end.into_iter().for_each(|end| turns.programs.ends.push(end));
             ("failed", Some(error))
         }
@@ -1140,9 +1185,8 @@ fn runtime_at(program: &Path) -> Runtime {
     runtime
 }
 
-/// Binds `job` to its module's active version and starts its thread.
-fn launch(turns: &mut Turns, job: &ProgramJob, request: String, script: Option<String>) -> Result<Flight, LayerError> {
-    let closed = |detail: String| LayerError::new(RUNTIME_LOST, detail);
+/// The program of `job`, when it may run in this session.
+fn ready(turns: &Turns, job: &ProgramJob) -> Result<Installed, LayerError> {
     // The modules are checked for 600-cell-Full with Jumble off; a run never takes that identity in another session
     // (LG5.5, FREEZE-02).
     if job.revision.identity != FULL_MODEL_ID || job.revision.mode != MODE {
@@ -1158,6 +1202,26 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String, script: Option<S
     if let Some(why) = program.outdated(&turns.programs.bench.stands(), MODULE_NOT_CHECKED) {
         return Err(why);
     }
+    if let Some(name) = &program.unfilled {
+        let detail = format!(
+            "nothing gives `{name}` a value: a click fills a number named piece, place or orbit of a script of your \
+             own, and the marked rows fill one List<Nat>"
+        );
+        return Err(LayerError::new(code::ARGUMENT_FORM, detail));
+    }
+    Ok(program)
+}
+
+/// Binds `job` to the active version of its `program` and starts its thread, with the inputs `filled` by the solver.
+fn launch(
+    turns: &mut Turns,
+    job: &ProgramJob,
+    program: Installed,
+    filled: Filled,
+    request: String,
+    script: Option<String>,
+) -> Result<Flight, LayerError> {
+    let closed = |detail: String| LayerError::new(RUNTIME_LOST, detail);
     let binding = bind_job(&turns.programs.modules, job)?;
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
     let mut basis = Basis::of(turns).map_err(closed)?;
@@ -1169,7 +1233,7 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String, script: Option<S
     }
     let args = match &program.takes {
         Some(_) => vec![turns.programs.views.input(job.job, &program.closure, &basis)?],
-        None => Vec::new(),
+        None => filled.iter().map(|(_, value)| Value::int(*value)).collect(),
     };
     if !program.reads_choices {
         basis.choices = None;
@@ -1213,7 +1277,22 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String, script: Option<S
     bench.ran(&program.text, &program.came, program.document.as_deref(), turns.services());
     let (job, command) = (job.job, job.command.clone());
     let over = false;
-    Ok(Flight { job, command, request, program, script, basis, path, launch, over, messages, published, stop, bench })
+    Ok(Flight {
+        job,
+        command,
+        request,
+        program,
+        script,
+        filled,
+        basis,
+        path,
+        launch,
+        over,
+        messages,
+        published,
+        stop,
+        bench,
+    })
 }
 
 /// How a run is stopped from outside its thread.
@@ -1703,9 +1782,9 @@ pub unsafe extern "C" fn m6h_program_text(
 /// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
 /// that another session's answer never has, and `run` and `result` are null before the first.
 ///
-/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running`, `completed`, `failed`, `cancelled` or `void` (the
-///   document, session, mode, state, protection or profile changed while it ran), with the code and reason of a failed or
-///   void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
+/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running`, `completed`, `failed`, `cancelled`, `void` (the
+///   document, session, mode, state, protection or profile changed while it ran) or `asks` (nothing ran, since the script
+///   waits for its inputs first: [`inputs`]), with the code and reason of a failed or void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
 ///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]).
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
 ///   "parts", "output", "state", "preview", "label", "commit", "customisation", "code", "detail"}`: the program and the
@@ -1734,9 +1813,10 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
 
 /// The ends of the open session's last runs after the one with the number `after`, `{"version", "session", "ends"}`, the
 /// oldest first. `after` is a number of the session `session` (as [`m6h_program_result`] names it); of another open session
-/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "status", "output", "cut", "code",
-/// "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
-/// the program and `script` its file's name at the run's start, or null; `output` is what a completed run left, without the
+/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "status", "output", "cut",
+/// "code", "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
+/// the program and `script` its file's name at the run's start, or null; `inputs` are those that the solver gave the run, as
+/// `[name, number]`; `output` is what a completed run left, without the
 /// `cut` bytes that are gone; `code` and `detail` say why it failed or is void, or why what it left is no preview.
 ///
 /// # Safety

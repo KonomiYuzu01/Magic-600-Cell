@@ -856,6 +856,11 @@ public sealed class EditorPanel : IShellModule
             Say($"job {ended.GetProperty("job").GetUInt64()} ended: {code}: {ended.GetProperty("detail").GetString()}");
             return;
         }
+        if (status == "asks")
+        {
+            Say("the script waits for your click: the views say for what");
+            return;
+        }
         if (status != "completed")
         {
             Say($"job {run.GetProperty("job").GetUInt64()} ended: {status}");
