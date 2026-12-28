@@ -248,7 +248,7 @@ impl Maker {
     /// The line that a store keeps for `words`, literal digests that a run handed out: canonical JSON,
     /// `{"block", "document", "v", "words"}`, with a line end on both sides, so that a line cut before it spoils no other.
     /// It holds the digests and no letter. `None` for a line over [`HANDED_LINE`].
-    fn line<'a>(&self, words: impl Iterator<Item = &'a str>) -> Option<String> {
+    pub(super) fn line<'a>(&self, words: impl Iterator<Item = &'a str>) -> Option<String> {
         let text = |s: &str| Value::String(s.to_owned());
         let line = json::object([
             ("block", text(&self.block)),

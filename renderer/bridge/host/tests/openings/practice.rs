@@ -7,6 +7,9 @@
 //! 5. The way is shortened or computed anew, a long solve is refused without a reason, or the frame waits for its copy.
 //! 6. A copy is made of a measured run or of another copy; while a commit is in flight, see the layer's
 //!    `tests/lifecycle.rs`.
+//! 7. What the solver named (the working orbit, the Target with its wanted piece, the buffers) or a phase of the draft is
+//!    missing in the copy or is another one, a Target that the puzzle has turned away from is a fresh one there, or an undo
+//!    in the copy takes one of them. Whose the words of the draft are: the layer's `tests/setups.rs`.
 //!
 //! And practice ends where it began: nothing takes a copy back past the state that it was made with.
 
@@ -67,6 +70,59 @@ fn protection(run: &Run) -> (Value, Value) {
     run.ok(unsafe { m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
     let value = at(&run.answer(), "value").clone();
     (at(&value, "locked").clone(), at(&value, "policy").clone())
+}
+
+/// A reading of the open solve.
+fn reading(run: &Run, name: &str) -> Value {
+    let asked = json::object([("read", text(name))]).canonical();
+    run.ok(unsafe { m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+    at(&run.answer(), "value").clone()
+}
+
+/// All that the solver named, with what stands there, and the three phases of the draft: the letters of each, and the ways
+/// and the scramble that its parts name.
+fn named(run: &Run) -> (Value, Vec<(Value, Vec<Value>)>) {
+    let Value::Object(mut roles) = reading(run, "solve.roles") else { panic!("the roles are an object") };
+    roles.remove("revision");
+    let phase = |phase: &Value| {
+        assert_eq!(at(phase, "refusal"), &Value::Null, "{}", phase.canonical());
+        let marked = |part: &&Value| part.get("way").is_some() || part.get("scramble").is_some();
+        (at(phase, "letters").clone(), at(phase, "parts").as_array().unwrap().iter().filter(marked).cloned().collect())
+    };
+    let phases = reading(run, "draft.phases");
+    (Value::Object(roles), at(&phases, "phases").as_array().unwrap().iter().map(phase).collect())
+}
+
+fn edit(run: &Run, phase: &str, letters: &[i64]) {
+    let steps = if letters.is_empty() { vec![] } else { vec![word(letters)] };
+    let word = json::object([("recipe", Value::Array(steps))]);
+    run.invoke("operation.phase.edit", json::object([("phase", text(phase)), ("word", word)]));
+}
+
+/// Names the orbit 33, its buffers and a Target, with another piece as the wanted one, and puts a saved macro in Core, a way
+/// of the table to `place` around it, and a turn of the solver's own before the way.
+fn names_and_drafts(run: &Run, place: &str) {
+    let kernel = c600_kernel::Kernel::load(&repo().join("assets")).unwrap();
+    let (buffers, target) = (kernel.orbit_buffers(33).unwrap(), 431);
+    run.invoke("orbit.switch", json::object([("orbit", number(33))]));
+    for (role, position) in ["A", "B"].into_iter().zip(buffers) {
+        run.invoke("buffer.assign", json::object([("role", text(role)), ("position", number(position as u64))]));
+    }
+    run.invoke("target.current.set", json::object([("piece", number(364)), ("destination", number(target))]));
+    let saved = json::object([("recipe", Value::Array(vec![word(&[3, -4, 5])]))]);
+    let save = [("name", text("mine")), ("word", saved), ("confirm", Value::Bool(true))];
+    run.invoke("macro.save", json::object(save));
+    let pin = json::object([("record", text("macro/mine")), ("version", number(1))]);
+    run.invoke("macro.add", json::object([("macro", pin), ("phase", text("Core"))]));
+    let wanted = at(&reading(run, "solve.roles"), "target/wanted_at").as_i64().unwrap();
+    let position = if place == "wanted" { wanted } else { target as i64 };
+    let node = kernel.setup_nodes(33, position).unwrap()[0] as i64;
+    let row =
+        [("for", text(place)), ("orbit", number(33)), ("position", Value::Int(position)), ("node", Value::Int(node))];
+    run.invoke("setup.row.use", json::object([("row", json::object(row))]));
+    let Value::Array(way) = &named(run).1[0].0 else { panic!("the way undone stands in Prepare") };
+    let way: Vec<i64> = way.iter().map(|letter| letter.as_i64().unwrap()).collect();
+    edit(run, "Prepare", &[&[9][..], &way].concat());
 }
 
 /// Why the row is refused.
@@ -182,6 +238,169 @@ fn a_copy_has_the_state_the_locks_and_the_policy_of_its_solve_and_leaves_it_alon
         assert_eq!(protection(&run), kept, "{name}");
         run.close();
     }
+}
+
+/// Makes both copies of the open solve in `solve`, one beside it and one that practice goes on in, checks that they have
+/// what the solver named and the draft of it, that the solve keeps its own, and that nothing in the copy takes them away.
+fn copies_have_what_was_named(run: &Run, tmp: &Temp, solve: &Path, name: &str) {
+    let (before, mut bytes, kept) = (run.status(), contents(solve), named(run));
+    for (way, beside, worker) in [("a", false, false), ("b", false, true), ("c", true, false), ("d", true, true)] {
+        let what = format!("{name}, beside {beside}, over the worker {worker}");
+        let practice = tmp.0.join(format!("{name}-{way}"));
+        let _worker = worker.then(Beside::on);
+        let answer = run.request(copy(&practice, beside));
+        assert!(contents(solve) == bytes, "{what}: the solve's folder changed");
+        assert_eq!(named(run), kept, "{what}");
+        if !beside {
+            assert_eq!(at(&answer, "revision/digest"), at(&before, "revision/digest"), "{what}");
+            assert_eq!((at(&answer, "mechanical/cursor"), at(&answer, "mechanical/undo")), (&number(0), &Value::Null));
+            assert_eq!(notes(&practice), [""; 0], "{what}: what made the copy is no action of the solver's");
+            // Practice changes the copy, and an undo gives back what it began with and no more.
+            edit(run, "Cleanup", &[]);
+            run.invoke("orbit.switch", json::object([("orbit", number(6))]));
+            assert_ne!(named(run), kept, "{what}");
+            run.invoke("session.undo", step(&run.status(), "undo"));
+            run.invoke("session.undo", step(&run.status(), "undo"));
+            assert_eq!(named(run), kept, "{what}: after two undos");
+            assert_eq!(at(&run.status(), "mechanical/undo"), &Value::Null, "{what}");
+            same(&before, &run.request(back(&answer)));
+            assert_eq!(named(run), kept, "{what}: back in the solve");
+            bytes = contents(solve);
+        }
+    }
+    run.close();
+    for way in ["b", "c"] {
+        run.resume(&tmp.0.join(format!("{name}-{way}")));
+        assert_eq!(named(run), kept, "{name}-{way}, opened by itself");
+        run.close();
+    }
+}
+
+/// Never 7: the names and the draft go over, at the state where the solver named them and after a turn, when the Target is
+/// an old one in both.
+#[test]
+fn a_copy_has_the_names_and_the_draft_of_its_solve() {
+    let tmp = Temp::new("named");
+    let run = Run::new();
+    for (name, place, turned) in [
+        ("target", "target", false),
+        ("wanted", "wanted", false),
+        ("turned", "target", true),
+        ("home", "target", false),
+    ] {
+        let solve = tmp.0.join(name);
+        run.create(&solve);
+        presses(&run, if name == "home" { 0 } else { 3 });
+        names_and_drafts(&run, place);
+        presses(&run, usize::from(turned));
+        let (roles, phases) = named(&run);
+        assert_eq!(at(&roles, "target/current"), &Value::Bool(!turned), "{name}");
+        assert_eq!(phases.iter().map(|(_, ways)| ways.len()).collect::<Vec<_>>(), [1, 0, 1], "{name}");
+        copies_have_what_was_named(&run, &tmp, &solve, name);
+    }
+}
+
+/// Commits the draft of the closed solve in `folder`; the solve's last note.
+fn commit_draft(folder: &Path) -> String {
+    let kernel = Arc::new(c600_kernel::Kernel::load(&repo().join("assets")).unwrap());
+    let (store, secret) =
+        (JournalStore::open(Box::new(SessionDisk::existing(folder).unwrap())).unwrap(), Secret::launch());
+    let mut layer = CommandLayer::open(kernel, Table::h08().with_drafts(), secret.clone(), store).unwrap();
+    let (mut shell, args) =
+        (Shell::new(secret, "built"), json::object([("draft", c600_command::solving::draft_ref())]));
+    let receipt = shell.invoke(&mut layer, "operation.preview", args).unwrap();
+    let Status::Running(id) = receipt.status else { panic!("{receipt:?}") };
+    layer.run_jobs();
+    HeadlessFrames::after(&layer).present(&mut shell, &mut layer, id).unwrap();
+    let receipt = shell.invoke(&mut layer, "operation.execute", json::object([("preview", number(id))])).unwrap();
+    assert!(matches!(receipt.status, Status::Committed(_)), "{receipt:?}");
+    drop(layer);
+    notes(folder).into_iter().rfind(|line| !line.is_empty()).unwrap()
+}
+
+/// Never 7: a way to the wanted piece that a turn has moved since loses its mark in the copy, where the solver would have to
+/// name the piece again. Its letters are there, and a commit of them is not noted as typed.
+#[test]
+fn a_way_without_its_mark_in_the_copy_is_not_noted_as_typed() {
+    let (tmp, run) = (Temp::new("unmarked"), Run::new());
+    let (solve, practice) = (tmp.0.join("solve"), tmp.0.join("copy"));
+    run.create(&solve);
+    presses(&run, 3);
+    names_and_drafts(&run, "wanted");
+    presses(&run, 1);
+    let (roles, phases) = named(&run);
+    run.request(copy(&practice, false));
+    let copied = named(&run);
+    assert_eq!(copied.0, roles);
+    for (copied, phase) in copied.1.iter().zip(&phases) {
+        assert_eq!(copied, &(phase.0.clone(), vec![]));
+    }
+    run.close();
+    let note = commit_draft(&practice);
+    assert!(note.contains("\"origin\"") && !note.contains("typed"), "{note}");
+}
+
+/// Never 7: a scramble that stands in the draft is the same scramble in the copy, before its commit and after it, and never
+/// letters of the solver's own. The names that were given after it stay.
+#[test]
+fn a_copy_has_the_scramble_that_stands_in_the_draft() {
+    let tmp = Temp::new("scrambled");
+    let run = Run::new();
+    let solve = tmp.0.join("staged");
+    run.create(&solve);
+    presses(&run, 1);
+    let asked = [("seed", number(7)), ("length", number(40)), ("phase", text("Cleanup"))];
+    run.invoke("session.scramble", json::object(asked));
+    run.invoke("orbit.switch", json::object([("orbit", number(5))]));
+    let (_, phases) = named(&run);
+    assert_eq!(phases.iter().map(|(_, marks)| marks.len()).collect::<Vec<_>>(), [0, 0, 1]);
+    copies_have_what_was_named(&run, &tmp, &solve, "staged");
+    // Its commit from the solved state is the way there, letter for letter, and the scramble still stands in the draft.
+    let solve = tmp.0.join("mixed");
+    run.create(&solve);
+    let asked = [("seed", number(7)), ("length", number(40)), ("phase", text("Core"))];
+    run.invoke("session.scramble", json::object(asked));
+    let (_, phases) = named(&run);
+    let letters = phases[1].0.as_array().unwrap().iter().map(|letter| letter.as_i64().unwrap()).collect();
+    run.close();
+    commit(&solve, [letters]);
+    run.resume(&solve);
+    assert_eq!(named(&run).0.get("orbit"), Some(&Value::Null));
+    run.invoke("orbit.switch", json::object([("orbit", number(33))]));
+    run.invoke("target.current.set", json::object([("piece", number(364)), ("destination", number(431))]));
+    copies_have_what_was_named(&run, &tmp, &solve, "mixed");
+    // A turn later the Target is an old one, and the scramble is no longer the whole way.
+    run.resume(&solve);
+    presses(&run, 1);
+    assert_eq!(at(&named(&run).0, "target/current"), &Value::Bool(false));
+    copies_have_what_was_named(&run, &tmp, &solve, "left");
+}
+
+/// Never 7: a phase whose macro has changed gives no turns, so half a draft would go over. None does, the copy is made, and
+/// the names are there.
+#[test]
+fn a_draft_that_cannot_be_read_stays_with_its_solve() {
+    let tmp = Temp::new("stale");
+    let run = Run::new();
+    let solve = tmp.0.join("solve");
+    run.create(&solve);
+    names_and_drafts(&run, "target");
+    let saved = json::object([("recipe", Value::Array(vec![word(&[5, 7])]))]);
+    let save = [("name", text("mine")), ("word", saved), ("confirm", Value::Bool(true))];
+    run.invoke("macro.save", json::object(save));
+    let phases = |run: &Run| at(&reading(run, "draft.phases"), "phases").as_array().unwrap().to_vec();
+    assert_ne!(at(&phases(&run)[1], "refusal"), &Value::Null, "the macro in Core is another one now");
+    let (roles, kept) = (reading(&run, "solve.roles"), phases(&run));
+    let copied = run.request(copy(&tmp.0.join("copy"), false));
+    for phase in phases(&run) {
+        assert_eq!(at(&phase, "parts"), &Value::Array(vec![]), "{}", phase.canonical());
+    }
+    for key in ["orbit", "target", "buffers"] {
+        assert_eq!(at(&reading(&run, "solve.roles"), key), at(&roles, key), "{key}");
+    }
+    run.request(back(&copied));
+    assert_eq!(phases(&run), kept);
+    run.close();
 }
 
 /// A copy that nobody goes to asks nothing of the open solve: its unsaved text stays open, and its turns go on. Going

@@ -30,12 +30,9 @@ pub fn is_ej_task(task: &str) -> bool {
     EJ_TASKS.contains(&task)
 }
 
-/// The rows that a start state cannot do without, each with its package. A row leaves this list when the recipe of its
-/// task is written in [`make`].
-const NEEDS: [(&str, &str, &str); 2] = [
-    ("M2", "work.layout.set", "C2"), // the saved layout
-    ("M2", "view.open", "P3"),       // the history view in it
-];
+/// The rows that a start state cannot do without, each with its task and its package. A row leaves this list when the
+/// recipe of its task is written in [`make`]: every task has one now.
+const NEEDS: &[(&str, &str, &str)] = &[];
 
 /// What M9's research session is granted beside the pinned menu, each file under its name in the checkout: the archive's
 /// manifest, the four members that the task's claim files are, and what else the claim's binding asks for before its check
@@ -84,7 +81,7 @@ const LOGS: [&str; 2] = ["log-1.c600log", "log-2.c600log"];
 const LOOK: &str = "theme=paper\ndensity=comfortable\nscale=1.25\ncontrast=high\nscene=inspecting\ncharacter=other\n\
     motion=reduced\nrewards=off\nknob.paper.accentHue=310\nknob.paper.blackLevel=0.04\nknob.paper.contrast=1.1\n\
     knob.paper.gridIntensity=0.8\nknob.paper.tone=-0.02";
-/// The script that M10's solver has not saved.
+/// The script that the solver of M2 and of M10 has not saved.
 const UNSAVED: &str = "\
 edition \"6cs-1\";
 module notes requires [];
@@ -306,7 +303,7 @@ pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, 
     let palette = Solve::new(maker, scratch, Puzzle::JumbleOff, "scratch")?.turns.palette()?;
     let entries = palette.get("entries").and_then(Value::as_array).ok_or("the palette has no entries")?;
     let mut missing = Vec::new();
-    for &&(_, what, package) in &needs {
+    for &(_, what, package) in needs {
         let entry = entries.iter().find(|entry| entry.get("row").and_then(Value::as_str) == Some(what));
         let entry = entry.ok_or_else(|| format!("the command table has no row `{what}`"))?;
         if let Some(code) = entry.get("unavailable").and_then(Value::as_str) {
@@ -327,6 +324,7 @@ pub fn make(maker: &Maker, host: &Host, task: &str, folder: &Path) -> Result<Sta
     let start = |puzzle| Solve::new(maker, &session, puzzle, task);
     match task {
         "M1" | "M4" | "M7" => start(Puzzle::JumbleOff)?.end(vec![], vec![], vec![]),
+        "M2" => second_day(host, folder, start(Puzzle::JumbleOff)?),
         "M3" => home_block(start(Puzzle::JumbleOff)?),
         "M5" => scrambled(start(Puzzle::JumbleOff)?),
         "M6" => {
@@ -432,24 +430,25 @@ fn ended(host: &Host, row: &str, args: Value) -> Result<Value, String> {
     Err(format!("`{row}` does not end"))
 }
 
-/// M10: the solve after one turn, with preferences and an unsaved script, and beside it two logs of another solve. The
-/// program writes all of that, on solves in `folder/making`, which does not stay: a solve that the program has opened has a
-/// random epoch in its journal, so no two makings of it are equal. What the program writes beside the journal has no epoch,
-/// so the start state gets those two files from a copy of itself, byte for byte.
-fn two_logs(host: &Host, folder: &Path, mut solve: Solve) -> Result<Start, String> {
-    let (maker, making) = (solve.maker, folder.join("making"));
-    let failed = |error: std::io::Error| format!("the files beside the solve: {error}");
-    let part = |value: &Value, key: &str| value.get(key).cloned().ok_or_else(|| format!("the host names no {key}"));
-    solve.turn(5)?;
-    let start = solve.end(vec![], vec![], vec![])?;
+fn part(value: &Value, key: &str) -> Result<Value, String> {
+    value.get(key).cloned().ok_or_else(|| format!("the host names no {key}"))
+}
 
-    let (session, copy) = (folder.join(fixture::SESSION), making.join("copy"));
+/// Leaves the script [`UNSAVED`] in the closed solve in `folder` as the program leaves one that was never saved, and with
+/// `look` the preferences. The program writes both, on a copy in `folder/making`, which does not stay: a solve that the
+/// program has opened has a random epoch in its journal, so no two makings of it are equal. What the program writes beside
+/// the journal has no epoch, so the solve gets those files from the copy, byte for byte.
+fn unsaved_script(maker: &Maker, host: &Host, folder: &Path, look: Option<&str>) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("the files beside the solve: {error}");
+    let (session, copy) = (folder.join(fixture::SESSION), folder.join("making").join("copy"));
     crate::copy(&session, &copy).map_err(failed)?;
     let status = host.resume(&copy, maker.menu)?;
-    let Value::Object(mut inventory) = part(&status, "inventory")? else { return Err("no inventory".to_owned()) };
-    inventory.insert("preferences".to_owned(), text(LOOK));
-    let inventory = [("revision", part(&status, "revision")?), ("inventory", Value::Object(inventory))];
-    host.session_inventory(&json::object(inventory))?;
+    if let Some(look) = look {
+        let Value::Object(mut inventory) = part(&status, "inventory")? else { return Err("no inventory".to_owned()) };
+        inventory.insert("preferences".to_owned(), text(look));
+        let inventory = [("revision", part(&status, "revision")?), ("inventory", Value::Object(inventory))];
+        host.session_inventory(&json::object(inventory))?;
+    }
     let receipt = ended(host, "file.document.new", json::object([("kind", text("script"))]))?;
     let Value::Object(mut mark) = part(&receipt, "document")? else { return Err("no new document".to_owned()) };
     mark.retain(|key, _| ["document", "number", "edit", "sha256", "file"].contains(&key.as_str()));
@@ -460,9 +459,32 @@ fn two_logs(host: &Host, folder: &Path, mut solve: Solve) -> Result<Start, Strin
     }
     host.close()?;
     std::fs::create_dir(session.join(SAVES)).map_err(failed)?;
-    for written in [Path::new("workspace.json"), &Path::new(SAVES).join("session.c600log")] {
+    let saved = Path::new(SAVES).join("session.c600log");
+    for written in look.map(|_| Path::new("workspace.json")).into_iter().chain([&*saved]) {
         std::fs::copy(copy.join(written), session.join(written)).map_err(failed)?;
     }
+    std::fs::remove_dir_all(&copy).map_err(failed)
+}
+
+/// M2: a solve without an action, and an unsaved script. The layout L0 is the first of the shipped ones
+/// (`tools/looklab/data/design/workspaces.json`), which has the history open: a solve keeps a layout only as steps of its
+/// layout history, and that is empty here, so the window opens with that one. tests/test_k2_fixtures.py holds it to that.
+fn second_day(host: &Host, folder: &Path, solve: Solve) -> Result<Start, String> {
+    let maker = solve.maker;
+    let start = solve.end(vec![], vec![], vec![])?;
+    unsaved_script(maker, host, folder, None)?;
+    std::fs::remove_dir(folder.join("making")).map_err(|error| format!("the files beside the solve: {error}"))?;
+    Ok(start)
+}
+
+/// M10: the solve after one turn, with preferences and an unsaved script, and beside it two logs of another solve, which
+/// the program writes on that solve in `folder/making`, which does not stay.
+fn two_logs(host: &Host, folder: &Path, mut solve: Solve) -> Result<Start, String> {
+    let (maker, making) = (solve.maker, folder.join("making"));
+    let failed = |error: std::io::Error| format!("the files beside the solve: {error}");
+    solve.turn(5)?;
+    let start = solve.end(vec![], vec![], vec![])?;
+    unsaved_script(maker, host, folder, Some(LOOK))?;
 
     let (other, files) = (making.join("other"), folder.join("files"));
     let mut another = Solve::new(maker, &other, Puzzle::JumbleOff, "M10 log")?;

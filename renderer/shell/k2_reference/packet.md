@@ -23,8 +23,8 @@ the solver. Never give a solver this packet or any file beside it.
 | `private_record.py` | The private record of an attempt, if the unit's file asks for one | driver, checker |
 
 State of these files on 25 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
-All of it was tested without the program's window, a model or money, on stand-ins for them. Ten of the eleven tasks have a start state;
-M2's is still to be written. The three visible and nine hidden start states of EJ are made too. Nothing here was played yet, and nothing
+All of it was tested without the program's window, a model or money, on stand-ins for them. All eleven tasks have
+a start state. The three visible and nine hidden start states of EJ are made too. Nothing here was played yet, and nothing
 can be before the program does what section 2 asks of it: today it opens the solve that `M600_SESSION_DIR` names, but it writes neither
 `ready.json` nor `previews`. Missing besides: what section 2 wants shown before a scored unit, the measured unit (section 8), and what
 section 11 lists for the long units. The list of wiring packages that `check.py` prints for each script is the plan's: which of them have
