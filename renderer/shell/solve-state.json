@@ -197,7 +197,7 @@
   "ViewsAdapter": "_line _picked _wish"
  },
  "window": {
-  "Appearance": "Density DisplayScale FaceStep HighContrast OtherCharacter PieceButtons ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides unmarked",
+  "Appearance": "Density DisplayScale FaceStep HighContrast LeftOut OtherCharacter PieceButtons ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides unmarked",
   "AppearancePanel": "Look StartTheme marks",
   "BoundaryLedger": "Asked unasked",
   "CapCoversList": "Widths",
@@ -243,6 +243,7 @@
   "FeedbackModel": "Armed ArmsFirst Hidden Logged asked console next problems tasks",
   "FeedbackPanel": "Found drawn refreshing windowFirst",
   "FileChoice": "Folder leaving standing waited",
+  "FilterRest": "Ways",
   "FiltersAdapter": "_host _seat",
   "FiltersAdapter.Asked": "By",
   "FindAdapter": "_clicks _seat",

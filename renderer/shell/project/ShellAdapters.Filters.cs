@@ -40,7 +40,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
     private Asked? _host;
     private D02.ShellFilter? _panel;
     private Control? _jumble;
-    private readonly List<PanelContainer> _signs = new();
+    private readonly List<Control> _signs = new();
     private ulong _adopted;
     private long _styled = -1;
     private (string, string, string)? _signed;
@@ -55,7 +55,8 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
         _seat = seat;
         _host = new Asked(seat);
-        _panel = new D02.ShellFilter(_filter, () => seat.Frame.Tokens, act => Pressed(act, UserEvent.Click("focus layer")), WorkingOrbit);
+        _panel = new D02.ShellFilter(_filter, () => seat.Frame.Tokens, act => Pressed(act, UserEvent.Click("focus layer")), WorkingOrbit,
+            () => Look is { } look ? FilterRest.Word(look) : "", way => SetRest(way));
         var dock = new VBoxContainer { Name = "FocusLayerDock" };
         dock.AddChild(_panel);
         // The jumbled puzzle has an editor of its own in the same dock, which goes on as it is. It counts a sample's pieces, so
@@ -78,6 +79,14 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         D02.ShellStyle.Filtered = _filter.PictureAt;
         D02.ShellStyle.Counted = _filter.MarkedAt;
         D02.ShellStyle.CountedInk = () => seat.Frame.Tokens.Colour("lamp.active");
+        if (Look is { } own)
+        {
+            D02.ShellStyle.LeftOut = () => own;
+        }
+        if (D02.ShellJumble.Host is { } keys)
+        {
+            keys.Rest = () => SetRest(null);
+        }
         Redraw();
         Dress();
     }
@@ -91,13 +100,36 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             seat.Frame.Recoloured -= Redraw;
             seat.Frame.Rebuilt -= Dress;
             ShellAdapters.Lifecycle.ModeChanged -= OnModeChanged;
-            (D02.ShellStyle.Filtered, D02.ShellStyle.Counted, D02.ShellStyle.CountedInk) = (null, null, null);
+            (D02.ShellStyle.Filtered, D02.ShellStyle.Counted, D02.ShellStyle.CountedInk, D02.ShellStyle.LeftOut) = (null, null, null, null);
+            if (D02.ShellJumble.Host is { } keys)
+            {
+                keys.Rest = null;
+            }
         }
         _signs.Clear();
         (_seat, _host, _panel, _jumble, _adopted, _styled, _signed) = (null, null, null, null, 0, -1, null);
     }
 
     private void OnModeChanged(string? _, string? __) => Redraw();
+
+    private static Appearance? Look => GodotObject.IsInstanceValid(D03.RowsA.Look) ? D03.RowsA.Look!.Look : null;
+
+    // How the pieces outside the applied filter show, or the next way. The session hears nothing of it.
+    private void SetRest(string? way)
+    {
+        if (Look is not { } look || !FilterRest.Set(look, way))
+        {
+            return;
+        }
+        D03.RowsSettings.Kept?.Invoke();
+        D02.ShellStyle.Invalidate();
+        Redraw();
+        Dress();
+        if (_signed == null)
+        {
+            _seat?.Frame.Say("Pieces outside a focus layer: " + FilterRest.Word(look));
+        }
+    }
 
     public void Forget()
     {
@@ -233,6 +265,15 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             chip.Name = Sign;
             view.Tools.AddChild(chip);
             _signs.Add(chip);
+            if (Look is not { } look)
+            {
+                continue;
+            }
+            var rest = ChromeWidgets.Tool(FilterRest.Word(look), FilterRest.Tip);
+            rest.Name = Sign + "Rest";
+            rest.Pressed += () => SetRest(null);
+            view.Tools.AddChild(rest);
+            _signs.Add(rest);
         }
     }
 
@@ -244,9 +285,9 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && (_jumble == null || _filter.Now is { Jumble: false }) && SolveFilterRows.All.Contains(command);
+    public bool Handles(string command, string? argument) => _seat != null && (_jumble == null || _filter.Now is { Jumble: false }) && (SolveFilterRows.All.Contains(command) || command == FilterRest.Row);
 
-    public string? Unavailable(string command, string? argument) => _filter.ClosedFor(command) ?? command switch
+    public string? Unavailable(string command, string? argument) => command == FilterRest.Row ? FilterRest.Why(argument) : _filter.ClosedFor(command) ?? command switch
     {
         SolveFilterRows.Edit => _filter.NoEdit,
         SolveFilterRows.Preset => Preset(argument) is { Not: { } not } ? not : null,
@@ -264,6 +305,11 @@ internal sealed class FiltersAdapter : IFiltersAdapter
     {
         if (_seat is not { } seat || _panel is not { } panel)
         {
+            return;
+        }
+        if (command == FilterRest.Row)
+        {
+            SetRest(argument);
             return;
         }
         // The working orbit is no focus layer: its row opens no panel, and says what it set.

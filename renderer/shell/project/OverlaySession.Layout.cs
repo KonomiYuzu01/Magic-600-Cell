@@ -158,7 +158,7 @@ public sealed partial class OverlaySession
         // A prepared step holds no arrangement: the customisation file gives its look and its keys, as it stands now, and the panes
         // stay as the hand left them before it.
         for (int i = 1; i < states.Length; i++)
-            if (states[i] == null && states[i - 1] is { } before) states[i] = new[] { live[0], before[1], before[2], before[3], live[4], live[5] };
+            if (states[i] == null && states[i - 1] is { } before) states[i] = new[] { live[0], before[1], before[2], before[3], live[4], before[5] };
         // A prepared step separates two runs. Only this run has the live mark.
         int segment = steps.Take(at).Count(x => x == null), run = 0;
         var picture = new List<LayoutStep>();

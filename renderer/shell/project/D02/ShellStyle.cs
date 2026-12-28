@@ -22,9 +22,12 @@ public static class ShellStyle
     /// <summary>A dimmed piece's colour is multiplied by 1 - DimAmount: FocusLayers.ShownPiece's quarter.</summary>
     public const float DimAmount = 0.75f;
 
-    /// <summary>K2 P5: how a piece is drawn that the solve's filter leaves out: as the shell shows every piece that is left out
-    /// today. Whether it is made smaller instead is the owner's open pick, and this is the one line for it.</summary>
-    public const InactiveMode LeftOutLook = InactiveMode.Dimmed;
+    /// <summary>K2 P5: how a piece is drawn that the solve's filter leaves out: the solver's choice (<see cref="FilterRest"/>).</summary>
+    public static InactiveMode LeftOutLook => LeftOut?.Invoke().LeftOut ?? InactiveMode.Dimmed;
+    internal static Func<Appearance>? LeftOut { get; set; }
+
+    // The filter's picture for a revision, or null while the pieces outside it show as they are.
+    private static FilterPicture? Picture(ulong revision) => LeftOutLook == InactiveMode.Normal ? null : Filtered?.Invoke(revision);
 
     /// <summary>K2 P5: the palette entry of the pieces of a pressed number. No other mark is drawn beside them, so the last of
     /// the tint's entries is free.</summary>
@@ -246,7 +249,7 @@ public static class ShellStyle
         bool markedPreview = ShellPreview.Overlay != null;
         var global = stateStyle ? _global : default;
         var local = stateStyle ? _local : default;
-        var filter = Filtered?.Invoke(revision);
+        var filter = Picture(revision);
         bool same = global == local;
         global = WithFilter(global, filter, counted);
         local = same ? global : WithFilter(local, filter, counted);
@@ -373,7 +376,7 @@ public static class ShellStyle
     /// which is of the pieces; without it the first frame of each twist would show every piece.</summary>
     private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)
     {
-        var filter = Filtered?.Invoke(pending);
+        var filter = Picture(pending);
         bool stands = _leftOut.Send(pending, StyleSends.HeldFill(filter?.Outside, SentHeight),
             (ahead, fill) => library.SetPieceStyle(host, ahead, HostLibrary.StyleFill, fill, false) == HostLibrary.Ok);
         if (stands) _fillSent = true;

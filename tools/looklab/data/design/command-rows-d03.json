@@ -305,6 +305,16 @@
    ],
    "note": "Selects the unfinished piece with the next number after the selected one, and after the last the first. No advice, no Target. Argument: an orbit; none takes the working orbit.",
    "request": "K2"
+  },
+  {
+   "id": "filter.rest.set",
+   "label": "Pieces outside the focus layer",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Sets how both views draw the pieces outside the focus layer. A faded or hidden one takes no click. Argument: shown, faded or hidden; none takes the next.",
+   "request": "K2"
   }
  ]
 }

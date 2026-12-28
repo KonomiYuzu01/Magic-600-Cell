@@ -370,7 +370,7 @@ public sealed partial class JumbleHost
         }
         Dress();
         frame.Rebuilt += Dress;
-        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => { if (Layered) own[frame.Local.Focused ? "local" : "global"].Cycle(); };
+        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => { if (Layered) own[frame.Local.Focused ? "local" : "global"].Cycle(); else Safe.Raise(Rest); };
         foreach ((string id, FocusLayers layers) in own)
             layers.Changed += () =>
             {
@@ -421,6 +421,8 @@ public sealed partial class JumbleHost
 
     // K2 P7: in a live solve only the jumbled puzzle has layers to focus, so the base puzzle's views show no key for them.
     public bool Layered => Samples || Source.State.Mode;
+    // What the same key does there: the pieces outside the solve's own filter show, fade or go (FilterRest).
+    public Action? Rest { get; set; }
     private void ShowLayerKeys()
     {
         if (!GodotObject.IsInstanceValid(frame)) return;

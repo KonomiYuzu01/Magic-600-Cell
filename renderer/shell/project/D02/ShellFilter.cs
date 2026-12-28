@@ -19,7 +19,7 @@ internal sealed partial class ShellFilter : VBoxContainer
     // Words: what stands on the panel beside the numbers, the solver's own names and what the host says.
     private const string AllWord = "Show everything", EditWord = "Edit", OrbitWord = "Orbit", UnsolvedWord = "Unsolved", TurnedWord = "Misoriented",
         WorkingWord = "Working orbit", NearWord = "Near cell", AroundWord = "Layer around cell", CountWord = "Count", LoadWord = "Load", TextWord = "Expression", ApplyWord = "Apply",
-        AgainWord = "Count again", NameWord = "Name", SaveWord = "Save", ReplaceWord = "Replace", KeepWord = "Keep it", MoreWord = "More pieces";
+        AgainWord = "Count again", NameWord = "Name", SaveWord = "Save", ReplaceWord = "Replace", KeepWord = "Keep it", MoreWord = "More pieces", RestWord = "Rest";
     // End of the words.
     private static readonly Dictionary<string, (string Word, string Tip)> PresetWords = new()
     {
@@ -31,6 +31,7 @@ internal sealed partial class ShellFilter : VBoxContainer
     private readonly SolveFilter _filter;
     private readonly Func<TokenSet> _tokens;
     private readonly Action<Action<IFilterHost>> _press;
+    private readonly Func<string> _way;
     private readonly OwnedChoice _orbit = new("FilterWorkingOrbit", "");
     private readonly ScrollContainer _scroll = new() { Name = "FilterScroll", FollowFocus = true, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly VBoxContainer _rows = new() { Name = "FilterRows" };
@@ -45,21 +46,24 @@ internal sealed partial class ShellFilter : VBoxContainer
     private readonly OwnedChoice _saved = new("FilterSaved", "The saved focus layers");
     private readonly OwnedChoice _depth = new("FilterDepth", "How many faces to cross from the cell: L0 is the cell itself");
     private readonly OwnedButton _layer = new("FilterLayer", CountWord, "");
+    private readonly OwnedChoice _rest = new("FilterRest", FilterRest.Tip);
     private readonly LineEdit _around = Field("FilterAround", AroundWord), _near = Field("FilterNear", NearWord), _text = Field("FilterText", TextWord), _name = Field("FilterName", NameWord);
     private readonly TextEdit _names = new() { Name = "FilterNames", Editable = false, CustomMinimumSize = new Vector2(0, 120), WrapMode = TextEdit.LineWrappingMode.Boundary };
     private readonly OrbitGrid _orbits;
     // The count that the Apply button stands at, as it was drawn last: a press applies this one or nothing.
     private string? _drawn;
 
-    public ShellFilter(SolveFilter filter, Func<TokenSet> tokens, Action<Action<IFilterHost>> press, Action<int?> work)
+    public ShellFilter(SolveFilter filter, Func<TokenSet> tokens, Action<Action<IFilterHost>> press, Action<int?> work, Func<string> rest, Action<string> setRest)
     {
-        (_filter, _tokens, _press, Name) = (filter, tokens, press, "SolveFilter");
+        (_filter, _tokens, _press, _way, Name) = (filter, tokens, press, rest, "SolveFilter");
+        foreach (string way in FilterRest.Words) _rest.AddItem(RestWord + " " + way);
+        _rest.ItemSelected += at => setRest(FilterRest.Words[(int)at]);
         (SizeFlagsVertical, SizeFlagsHorizontal) = (SizeFlags.ExpandFill, SizeFlags.ExpandFill);
         _scroll.SizeFlagsVertical = SizeFlags.ExpandFill; _rows.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _orbits = new OrbitGrid(orbit => { _filter.Choose(orbit); Refresh(); });
         AddChild(_scroll); _scroll.AddChild(_rows);
         // What is applied: its text, its numbers, and what shows although it is left out.
-        Add(_applied, _state, Numbers("applied", "work", "reference", "left_out"), Numbers("applied", "protected", "preview", "blocked", "selected"), Row(_all, _edit), new HSeparator());
+        Add(_applied, _state, Numbers("applied", "work", "reference", "left_out"), Numbers("applied", "protected", "preview", "blocked", "selected"), Row(_all, _edit, _rest), new HSeparator());
         // The ways to another one.
         Add(_presets, _orbits, Row(_working, _orbit), Row(_near, _count), Row(_around, _depth, _layer), Row(_saved, _load), _text, new HSeparator());
         // What was counted.
@@ -137,6 +141,7 @@ internal sealed partial class ShellFilter : VBoxContainer
             Can(button, number.Not, number.Pair.Slots.ToString("N0", CultureInfo.InvariantCulture) + " stickers. Press: both views mark these pieces");
         }
         Can(_all, closed ?? _filter.NoEverything, "Count and apply the focus layer of every piece"); Can(_edit, closed ?? _filter.NoEdit, "Write the applied focus layer into the line below");
+        _rest.Select(FilterRest.Words.ToList().IndexOf(_way()));
         Presets(now?.Presets ?? Array.Empty<string>(), closed ?? _filter.NoPreset);
         _orbits.Show(_filter.Orbits);
         Say(_working, WorkingWord, "text.dim"); _orbit.Select(now?.WorkingOrbit ?? -1);

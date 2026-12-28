@@ -14,6 +14,9 @@ public sealed class RowsSettings : IShellRows
 {
     private IReadOnlyDictionary<string, bool>? _cues;
 
+    /// <summary>Writes the settings after a change that is no change of the appearance panel's.</summary>
+    internal static Action? Kept { get; private set; }
+
     /// <summary>Reads the settings and writes them after each change of the appearance, an undo's too. The window lays them
     /// (<see cref="OwnSettings.Lay"/>) once its appearance is followed.</summary>
     internal static OwnSettings Follow(ChromeFrame frame, AppearancePanel appearance, SessionFeed feed, OverlaySession overlay)
@@ -27,7 +30,8 @@ public sealed class RowsSettings : IShellRows
             frame.Say(line, true);
         }
         Say(own.Line);
-        appearance.Changed += (_, _) => Say(own.Keep(appearance.Look));
+        Kept = () => Say(own.Keep(appearance.Look));
+        appearance.Changed += (_, _) => Kept();
         return own;
     }
 

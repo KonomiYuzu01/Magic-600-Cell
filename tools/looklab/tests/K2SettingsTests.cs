@@ -195,7 +195,7 @@ internal static partial class Program
     {
         using var folder = new TestFolder(); var (window, own, _) = SettingsOpen(folder); void Press(string row) { window.Press(row); own.Keep(window.Look); }
         window.Tune(a => { a.Sound.Muted = true; a.Sound.Level = 7; a.Sound.Set("cue.lock", true); }); own.Keep(window.Look); window.Tune(a => { a.SetMark(Occasions.Insertion, false); a.HighContrast = a.ReducedMotion = true; a.PieceButtons = false; }); own.Keep(window.Look);
-        JsonNode expected = JsonNode.Parse("""{"format":"magic600-own-settings","version":1,"sound":{"on":false,"level":7,"cues":{"cue.lock":true}},"marks":{"all":true,"first_insertion":false,"first_block":true,"orbit":true,"whole":true},"high_contrast":true,"reduced_motion":true,"piece_buttons":false}""")!;
+        JsonNode expected = JsonNode.Parse("""{"format":"magic600-own-settings","version":1,"sound":{"on":false,"level":7,"cues":{"cue.lock":true}},"marks":{"all":true,"first_insertion":false,"first_block":true,"orbit":true,"whole":true},"high_contrast":true,"reduced_motion":true,"piece_buttons":false,"left_out":"faded"}""")!;
         Check(JsonNode.DeepEquals(SettingsJson(folder), expected), "the form of the file: " + File.ReadAllText(SettingsFile(folder))); string after = File.ReadAllText(SettingsFile(folder)), look = window.Look.Store();
         // One undo is one step, and the file goes back with it and forth again.
         Press(K2C1Undo); Check((bool)SettingsJson(folder)["marks"]!["first_insertion"]! && !(bool)SettingsJson(folder)["sound"]!["on"]!, "the undo is not written: " + File.ReadAllText(SettingsFile(folder)));

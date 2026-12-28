@@ -13,7 +13,7 @@ namespace Magic600.Shell;
 
 /// <summary>
 /// The program's own settings, in one small file beside the customisations (settings.json): sound, the small marks, high contrast,
-/// reduced motion and the buttons beside a piece. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
+/// reduced motion, the buttons beside a piece and how the pieces outside the focus layer show. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
 /// file is read once, at the start, and written after each change of the appearance, an undo's too. The window's appearance has
 /// the values; this class only reads and writes them.
 /// </summary>
@@ -27,8 +27,8 @@ internal sealed class OwnSettings
     public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
     public const int Version = 1;
     private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
-        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/";
-    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons" }).ToArray();
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out";
+    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons", Rest }).ToArray();
 
     private enum Found { None, Good, Damaged, Held }
     private readonly string _path;
@@ -87,6 +87,7 @@ internal sealed class OwnSettings
         {
             ["sound/on"] = Json(!look.Sound.Muted), ["sound/level"] = look.Sound.Level?.ToString(CultureInfo.InvariantCulture) ?? "null", ["marks/all"] = Json(look.Rewards),
             ["high_contrast"] = Json(look.HighContrast), ["reduced_motion"] = Json(look.ReducedMotion), ["piece_buttons"] = Json(look.PieceButtons),
+            ["left_out"] = "\"" + FilterRest.Word(look) + "\"",
         };
         foreach (var (occasion, _) in Occasions.Each) values["marks/" + occasion] = Json(look.MarkOn(occasion));
         foreach (var cue in look.Sound.Cues) values[Cues + cue.Key] = Json(cue.Value);
@@ -96,6 +97,7 @@ internal sealed class OwnSettings
     private static void Set(Appearance look, string path, JsonNode? value)
     {
         if (path == "sound/level") { look.Sound.Level = value?.GetValue<int>(); return; }
+        if (path == Rest) { FilterRest.Set(look, value!.GetValue<string>()); return; }
         bool on = value!.GetValue<bool>();
         if (path == "sound/on") look.Sound.Muted = !on;
         else if (path.StartsWith(Cues, StringComparison.Ordinal)) look.Sound.Set(path[Cues.Length..], on);
@@ -108,7 +110,7 @@ internal sealed class OwnSettings
 
     // ----- the file -----
 
-    private static bool Fits(string path, JsonNode? value) => path == "sound/level"
+    private static bool Fits(string path, JsonNode? value) => path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way) : path == "sound/level"
         ? value is null || value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && number.TryGetValue(out int level) && level is >= 0 and <= SoundChoice.Loudest
         : value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
 
