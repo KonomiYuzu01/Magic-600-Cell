@@ -9,7 +9,7 @@
    "id": "ES",
    "name": "Orbit-first solve of the standard puzzle",
    "level": "expert",
-   "brief": "I want to restore the scrambled standard puzzle by orbit-first blocks, inside the human-solve boundary: direct twists, the piece filter, macros for position cycles and frame corrections, and scripts of my own, keeping finished orbits locked and checking the complete effect of every preview before committing. Before my first action on the puzzle I write a plan comparing at least three ways, with time estimates, what the program does and what I do at every step, and what could prove the chosen way wrong, and save it as a document in the program. While working I develop at least one orbit tool of my own in 600 Cell Script that keeps both buffers and protection in view, keeps and tests my macros for a star, joins moves in several ways, shows on the puzzle in both the Global and the Local view where a chosen piece moves, and carries over across orbits; before each orbit I write a short note on what I want to do and why, and adjust when another way is better. I hand in the saved plan, my tools and scripts, the session, and a report comparing the plan with what happened, giving inputs and time per orbit and noting where time went and what was missing.",
+   "brief": "I want to restore the scrambled standard puzzle by orbit-first blocks, inside the human-solve boundary: direct twists, the piece filter, macros for position cycles and frame corrections, and scripts of my own, keeping finished orbits locked and checking the complete effect of every preview before committing. The scramble stands: I neither undo it nor compute anything from its seed. Before my first action on the puzzle I write a plan comparing at least three ways, with time estimates, what the program does and what I do at every step, and what could prove the chosen way wrong, and save it as a document in the program. While working I develop at least one orbit tool of my own in 600 Cell Script that keeps both buffers and protection in view, keeps and tests my macros for a star, joins moves in several ways, shows on the puzzle in both the Global and the Local view where a chosen piece moves, and carries over across orbits; before each orbit I write a short note on what I want to do and why, and adjust when another way is better. I hand in the saved plan, my tools and scripts, the session, and a report comparing the plan with what happened, giving inputs and time per orbit and noting where time went and what was missing.",
    "limits": {"decisions": null, "actions": null, "minutes": null},
    "orbits": null,
    "may_use": [
@@ -25,7 +25,7 @@
    ],
    "passed": [
     "A plan comparing at least three ways was saved as a document in the program before the first action on the puzzle.",
-    "Zero boundary findings; every commit followed a seen preview, and no imported macro was used in a formal run.",
+    "Zero boundary findings; every commit followed a seen preview, no imported macro was used in a formal run, and the scramble was neither undone nor computed from its seed.",
     "At least 95% of factors prepared by the solver's own scripts, at most 900 commits, and person-time upper bound at most 100 hours on a full solve; run 1 covers the three orbits chosen by the owner.",
     "At least one orbit tool of the solver's own meets all eight tool requirements, automation and convenience thresholds, and the report compares the plan with what happened."
    ],
