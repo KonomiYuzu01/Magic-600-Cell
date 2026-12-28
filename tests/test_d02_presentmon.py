@@ -1,5 +1,5 @@
 """ADR-D02's PresentMon route (R5 section 4): tools/perf/d02/presentmon_gate.py, gate_conditions.py and presentmon_run.py,
-and the route's gate scripts. Headless and synthetic: no test starts a process, a window, a GPU device or a capture.
+and the route's gate scripts. Headless and synthetic: no test starts a process but one Python child, a window, a GPU device or a capture.
 The PresentMon CSVs carry the header of a real PresentMon 2.6 capture (tests/fixtures/c9_measure/e2-run)."""
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,7 +74,7 @@ def conditions(**changes):
                                    'software': True}]},
              'driver': {'gpus': [{'name': 'NVIDIA GeForce RTX 4070 Laptop GPU', 'driver_version': '566.14'}]}}
     record = {'format': presentmon_gate.CONDITIONS_FORMAT, 'row': 'G5S', 'script': 'gate-g5s',
-              'state': 'deep-2', 'state_overridden': False,
+              'state': 'wj-ia-300', 'state_overridden': False,
               'trace': presentmon_run.trace(), 'declared': {'overclock': 'off', 'frame_generation': False},
               'window': {'resolution': '2560x1600', 'source': 'native'}, 'start': start,
               'end': {'utc': '2026-11-30T20:14:00.00Z', 'power': dict(start['power'])},
@@ -528,22 +529,40 @@ class Conditions(unittest.TestCase):
             self.assertEqual((unknown['above_stock'], unknown['stock_unknown']), (False, ['NVIDIA GeForce RTX 9999']))
 
     def test_the_clock_and_driver_commands(self):
-        command = gate_conditions.clock_command(Path('nvidia-smi.exe'), Path('run.clocks.csv'))
+        command = gate_conditions.clock_command(Path('nvidia-smi.exe'))
         self.assertEqual(command[1], '--query-gpu=' + ','.join(gate_conditions.CLOCK_QUERY))
-        self.assertEqual(command[2:], ['--format=csv,nounits', '-lms', '5000', '-f', 'run.clocks.csv'])
+        self.assertEqual(command[2:], ['--format=csv,nounits', '-lms', '5000'])
         answered = SimpleNamespace(returncode=0, stdout='NVIDIA GeForce RTX 4070 Laptop GPU, 566.14, 00000000:01:00.0, '
                                                         '8188\n')
         self.assertEqual(gate_conditions.driver(Path('nvidia-smi.exe'), run=lambda *a, **k: answered)['gpus'][0]
                          ['driver_version'], '566.14')
         self.assertIn('error', gate_conditions.driver(None))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='d02-clocks-')))
         started = []
-        log = gate_conditions.ClockLog(Path('nvidia-smi.exe'), Path('c.csv'),
+        log = gate_conditions.ClockLog(Path('nvidia-smi.exe'), folder / 'c.csv',
                                        popen=lambda command, **options: started.append(command) or
                                        SimpleNamespace(poll=lambda: 0))
         self.assertTrue(log.start())
         log.stop()
-        self.assertEqual(started, [command[:-1] + ['c.csv']])
+        self.assertEqual(started, [command])
         self.assertFalse(gate_conditions.ClockLog(None, Path('c.csv')).start())
+
+    def test_the_clock_log_keeps_its_rows_when_the_process_is_ended(self):
+        # The first run on the RTX 4080 SUPER, 27 December 2026: nvidia-smi's own `-f` file was empty after stop().
+        # The child here writes its rows as nvidia-smi does on its standard output, and then never ends by itself.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='d02-clocks-')))
+        child = 'import sys, time; sys.stdout.write(sys.argv[1]); sys.stdout.flush(); time.sleep(120)'
+        log = gate_conditions.ClockLog(
+            Path('nvidia-smi.exe'), folder / 'clocks.csv',
+            popen=lambda command, **options: subprocess.Popen([sys.executable, '-c', child, clock_rows(3)], **options))
+        self.assertTrue(log.start())
+        self.addCleanup(log.stop)
+        deadline = time.monotonic() + 60
+        while not (folder / 'clocks.csv').stat().st_size and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNone(log.process.poll(), 'the process still runs when stop() is called')
+        log.stop()
+        self.assertEqual(gate_conditions.summarize_clocks(folder / 'clocks.csv')['samples'], 3)
 
     def test_gpu_driver_events_are_read_from_wevtutil_text(self):
         text = ('Event[0]:\n  Log Name: System\n  Source: nvlddmkm\n  Date: 2026-11-26T21:13:05.1230000Z\n'
@@ -692,7 +711,7 @@ class Runner(Temp):
         def popen(command, **options):
             started.append(command)
             if command[0] == 'nvidia-smi.exe':
-                Path(command[command.index('-f') + 1]).write_text(clock_rows(), encoding='utf-8')
+                options['stdout'].write(clock_rows().encode())
             return Process(command)
 
         def launch(name, path, out, state, build_folder, limit, foreground, env_extra):
@@ -820,6 +839,18 @@ class Scripts(unittest.TestCase):
                 self.assertEqual((spec['state'], spec['panes'], spec['sweeps'], spec['script']),
                                  (theirs['state'], theirs['panes'], theirs['sweeps'], f'gate-{row.lower()}'), row)
 
+    def test_only_the_heaviest_row_runs_at_the_deep_state(self):
+        # Owner, 27 December 2026 (docs/progress/1.0/k2-plan.md, "Less time for the frame-rate gate"): the other rows
+        # run at wj-ia-300. The bars, the three cold runs and the 180 s window stay.
+        rows = presentmon_gate.ROWS
+        self.assertEqual({row for row, spec in rows.items() if spec['state'] == 'deep-2'}, {'RPI79'})
+        self.assertEqual({spec['state'] for spec in rows.values()}, {'deep-2', 'wj-ia-300'})
+        for row, spec in rows.items():
+            self.assertEqual(self.script(row)['state'], spec['state'], row)
+            if row in self.gate_d02.ROWS:
+                self.assertEqual(self.gate_d02.ROWS[row]['state'], spec['state'], row)
+        self.assertEqual((presentmon_gate.RUNS_MIN, presentmon_gate.TRACE_S - presentmon_gate.WARMUP_S), (3, 180.0))
+
     def test_new_scripts_sweep_the_named_cap_and_turn_where_the_view_turns(self):
         new = {row for row in presentmon_gate.ROWS if row not in self.gate_d02.ROWS}
         self.assertEqual(new, {'G5S', 'G10S', 'G11S', 'G7T', 'RPI79'})
@@ -832,16 +863,18 @@ class Scripts(unittest.TestCase):
                 body = steps[block]['repeat']['steps']
                 self.assertEqual(sum(s.get('wait_ms', 0) for s in body), 1000)
                 self.assertEqual([s for s in body if 'chord' in s], [{'chord': 'K'}])
-                named = [i for i, s in enumerate(steps) if s.get('text') == '> jumble.cap.name C3']
+                cap = 'C3' if row == 'RPI79' else 'C92'
+                self.assertIn(self.gate_d02.d02_run.cap_of(cap), self.gate_d02.admissible_caps(spec['state']))
+                named = [i for i, s in enumerate(steps) if s.get('text') == f'> jumble.cap.name {cap}']
                 selected = [i for i, s in enumerate(steps) if s.get('command') == 'grip.select']
                 self.assertEqual(len(named), 1)
-                self.assertEqual([steps[i]['argument'] for i in selected], ['C3'])
+                self.assertEqual([steps[i]['argument'] for i in selected], [cap])
                 self.assertTrue(named[0] < selected[0] < block)
                 drags = [s for s in body if 'drag' in s]
                 self.assertEqual(bool(drags), spec['turns'])
                 self.assertTrue(all(s['drag'][0] >= 3 * 10 and 'in' not in s for s in drags), 'drags turn Global')
-                moved = self.gate_d02.at_cap(script, 91)['steps']
-                self.assertIn('> jumble.cap.name C92', [s.get('text') for s in moved])
+                moved = self.gate_d02.at_cap(script, 150)['steps']
+                self.assertIn('> jumble.cap.name C151', [s.get('text') for s in moved])
         combination = [s.get('command') or s.get('chord') or s.get('text') for s in self.script('RPI79')['steps'][:-1]]
         for needed in ('view.preset.global.hopf_rings', '> jumble.tint.mode contact', 'Home', 'End',
                        'tuning.simulate.hold'):

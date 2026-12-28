@@ -33,8 +33,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
   RTX 4070 Laptop GPU and 11501 MHz for the RTX 4080 SUPER, the maximum that this machine's driver reports (`nvidia-smi`, 24 and
   25 December 2026). A GPU without a value is refused. `renderer/acceptance/finalize_run.py` expects the RTX 4080 SUPER unless
   `--adapter` names another card. The thresholds are unchanged.
-- The Claude Platform credit of USD 100 may pay for part of the solver agent, under a hard cap in code and after one
-  reported estimate.
+- The two formal runs together have ceilings of USD 100 (Claude Platform, Opus 5.6), USD 50 (Gemini API) and 7,000 ChatGPT Credits
+  (Astra), split 1:4 between run 1 and run 2, under hard caps in code and after one reported estimate (owner, 27 December 2026:
+  [decision](../../wiki/decisions/owner-decisions-2026-12-27-solver-runs.md)).
 
 **K2 started on 24 December 2026** (owner: [decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-start.md)): step 1 is done, with no Nexus cards.
 
@@ -164,7 +165,43 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    - The six render-core changes of ADR-D03 section 9 are accepted for K2
      ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-k2-render-core.md)). Each is
      built where K2 first needs it; this step's full frame-rate gate and run 2's entry gate measure them.
-6. **Wiring round 2.**
+   - User shaders (owner, 27 December 2026), after run 1 and only in a solver's own views; Global and Local never take one, and they are
+     off by default.
+     - A solver writes a stage in `.6cs`, never raw HLSL (LQ7, 6 November 2026). The checker, the HLSL generator and the core's run-time
+       compile exist; the core's product frames do not run a user stage yet, and the shell has no entry for one.
+     - First the vertex stage (an own 4D to 3D projection), then the fragment stage (colour), each with two or three examples to edit.
+     - The picked light, fog and highlights are built-in shaders and not part of this item. The customisation overlay's rule that shaders
+       compile offline stays for the overlay; a user stage compiles at run time with DXC (owner, 18 November 2026).
+     - **Waits for the owner's acceptance under PHS.52:** running user stages in the core's product frames, for one view at a time. It is
+       not among the six changes above, and nothing in the core is built for it before that.
+     - It is measured with the light and the fog in this step's one full gate, as rows of that sitting. If it fails there, it is not in 1.0.
+     - **Ceilings** (owner, 27 December 2026). The program allows what the gate has measured, and nothing above it.
+       - The row is `RPI79`'s workload with the built-in light, fog and highlights and one user view at its ceiling: 256 operations per
+         vertex, 256 per fragment, loops of at most 8 rounds, two deep. If 256 fails, 128 is next, then 64. The two-minute quick look finds
+         the value first, so that the row's three formal runs are made once.
+       - Known so far: a vertex stage of 9 and a fragment stage of 6 operations met the bars on the RTX 4070 Laptop GPU
+         ([C9, U5](../../wiki/evidence/c9-sitting-results.md)). It ran at the 60 Hz refresh, so it shows no headroom. 256 has never run on a GPU.
+       - The overdraw allowance of 108 was sized for a whole window. A view in a smaller pane needs a sizing of its own, or its stage stops.
+       - Only the operations of RPI.70's first tier are open today. `sqrt`, then `sin`, `cos`, `exp2` and `log2`, open when their error rules
+         are stated and tested.
+       - A ceiling found on the RTX 4080 SUPER says nothing about a weaker card, so one quick look on the RTX 4070 Laptop GPU comes before the
+         release.
+     - Not in 1.0: textures, transparency, full-screen effects and compute stages.
+   - **The crystal look** (owner, 27 December 2026), in three levels. The model is the crystal draft of the program's icon: real sticker shapes
+     as tinted glass, ray traced, about three minutes for one still. A frame has 33 ms, so the program does not reach that picture in motion.
+     1. In the solving scene the picked bright glaze stays in every view, Local near too: a sticker's colour is read at a glance.
+     2. Local near in the looking scene (hold), and the display scene, get a real-time imitation: hard facet reflections, a
+        slight colour split at the edges, thin parts clear and thick parts deep, a warm light at the centre against cool light outside, a
+        little glow. No sticker is seen through another, and there are no inner reflections and no light beams. Global gets it in the
+        display scene only.
+     3. Stills are ray traced ahead of time at the draft's quality: the opening picture, the window after a whole solve, the README and the
+        film's close-ups. A puzzle solved by its labels looks the same for every solver, so that window's still is a true picture; it is
+        rendered in the program's own sticker colours, not in the draft's five. A solve by colours alone keeps its own picture with the
+        pieces that are left. The tracer's source and inputs come into the repository with the first still that ships.
+     - The owner picks from pictures of the real renderer. The imitation's look cost is measured like any other, and it passes the one full gate
+       together with the other light. If it fails there, both scenes keep the glaze.
+     - **Waits for the owner's acceptance under PHS.52:** the imitation changes the render core and is not among the six changes above.
+6. **Wiring round 2.** Its engine halves may be built while step 5 runs (owner, 27 December 2026).
    - It wires what step 5 added: new data, slots and refinement behaviour.
    - It wires the parts that run 2's benchmark touches and that still run on sample data.
    - It wires the second batch of script customisation, if that batch stays in 1.0.
@@ -191,12 +228,39 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 12. **Freeze 2.5 and stage 2.** UI/UX round 2 freezes ADR-D02's and ADR-D03's framework items and slot names. The
     owner signs off the twist menu.
 
+## Less time for the frame-rate gate
+
+The owner asked on 27 December 2026 for shorter frame-rate tests. The bars, the three cold runs per row and the 180 s window stay.
+
+Where the time goes (estimates of `presentmon_run.py`, from the pace of 27 November 2026 on the RTX 4070 Laptop GPU; not yet measured on
+the RTX 4080 Super): a run at `deep-2` takes about 14 minutes, and about 10 of them are the reopen of its 3,321 twists and the check at
+the close, which replays them twice more. The 14 PresentMon rows, eleven of ADR-D02 and three of ADR-D03, would take about 9 h 10 min that way.
+
+In force now:
+
+- While a look or an effect is being worked on, it gets one quick look at the heaviest row, about two minutes:
+  `python -B tools/perf/d02/presentmon_run.py run --row RPI79 --short-trace --runs 1 --state wj-ia-300 --foreground --declare overclock=off --declare frame_generation=false`.
+  It finds a costly effect early and is never gate evidence.
+- The full gate runs only where this plan or an owner decision names it (step 5, run 2's entry gate, and the core change that run 1 needs:
+  [26 December](../../wiki/decisions/owner-decisions-2026-12-26-wiring-priority.md)), once for everything that landed, and unattended.
+  No single effect gets a full gate of its own.
+- Every row but one runs at `wj-ia-300` (300 twists) instead of `deep-2` (owner, 27 December 2026).
+  - The 14 rows then take about 3 h 33 min, and a run about 4.5 minutes.
+  - The drawing load is the same: every view draws all sticker slots at 18,288,000 vertex evaluations a frame in either state, and on
+    27 November 2026 the peak VRAM of two views was 0.29 GB in both.
+  - `RPI79`, the heaviest combination, stays at `deep-2`, so a long solve is still measured.
+  - What is lost: the other rows no longer show whether a long history slows a twist in their own views.
+  - A dry run of `G5S` on the RTX 4080 SUPER on 27 December 2026 was valid, so the route works there (`insufficient` by design, never gate
+    evidence). `D11`, `D13`, `D24` and `G7T` started, played and closed on a Windows runner without a GPU. How long the rows really take
+    is not measured yet.
+
 ## Run 2 passes the first time
 
 ADR-D03's runs showed that a run without a reference gate, or with an untested prompt, measures the harness instead
 of the program. So:
 
-1. One benchmark, fixed in step 2, serves both runs. Run 1 is run 2 at small scale.
+1. One benchmark, fixed in step 2, serves both runs. Run 1 is run 2 at small scale: all short tasks, three orbits of the standard expert unit, height 4 of the
+   Jumbling one. In run 2 each of the 22 short units and both expert units passes by itself (owner, 27 December 2026).
 2. Every benchmark task has a reference script that passes on the current build. The reference scripts and the
    six-flow checks run again after every merge that changes the product in step 3, the customisation overlay, step 5
    or step 6, and an art landing may not turn one red.
@@ -224,9 +288,8 @@ in the [decision](../../wiki/decisions/owner-decisions-2026-12-09-k2-waits-for-t
 - **K2's lines and step 5's split.** Recommended: prepare the art work that does not depend on run 1 on sample data,
   in parallel with step 3 and with no API: the themes and scene looks, the icon ADR, the motion table, the sound table
   and the learning text. Step 5 then keeps the landing, the refinement and the gate.
-- **Funding of the formal runs.** The order of 27 November names the API on Opus at effort max. The sprint rules put
-  solver-agent runs in Gemini's pool, and ADR-D03's runs used the subscription. The budget reservation is confirmed
-  before run 1, and the USD 300 ceiling step is not set.
+- **Funding of the formal runs.** Settled by the owner on 27 December 2026 ([decision](../../wiki/decisions/owner-decisions-2026-12-27-solver-runs.md)).
+  The USD 300 ceiling step is not set.
 - **Nexus cards.** The order of 26 November has them enter the product in K2. On 1 December the owner ruled them out
   of the program (`taste-lab-reduced-plan.md`), recorded on 9 December
   ([decision](../../wiki/decisions/owner-decisions-2026-12-01-nexus-cards.md)).

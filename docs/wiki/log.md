@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-27] decision | The two formal solver-agent runs
+
+Recorded in [owner-decisions-2026-12-27-solver-runs](decisions/owner-decisions-2026-12-27-solver-runs.md): budgets for both runs together, the scale of run 1, the pass rule of run 2, readers and hands-on scripts, readings of a jumbled solve, and engine work beside the art round.
+
 ## [2026-12-26] decision | Six open points of the wiring
 
 Recorded in [owner-decisions-2026-12-26-six-points](decisions/owner-decisions-2026-12-26-six-points.md): the owner took the recommended answer on all six.

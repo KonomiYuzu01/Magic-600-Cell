@@ -59,7 +59,7 @@ The notes:
 - **Themes.** Graphite: a grey body, what is read lies in black wells, what is pressed on the grey. Paper: cut and folded lines, in the colours of the watercolour option, warm panels and a blue-grey ground for the puzzle. Type, corners, icon strokes,
   opening and sound change with the theme (C1, C2, F4, C6, C7).
 - **Accent.** It takes the colour of the thing in hand; without one it is grey (C1.2). **Charts** have six colours of their own (C7.3).
-- **Stickers.** Bright glaze, one shallow dome each, mineral colours on black and strong ink on white, no outlines, one dark edge (C3, C4, L6.1).
+- **Stickers.** Bright glaze, one shallow dome each, mineral colours on black and strong ink on white, no outlines, one dark edge (C3, C4, L6.1). The looking scene (Local near) and the display scene add a crystal look, and stills are ray traced ([K2 plan](k2-plan.md), step 5; owner, 27 December 2026).
 - **Marks.** Selected: raised, double edge, a soft glow. Targets are frames, wanted pieces dots. Protected: a second line inside the edge. What a filter leaves out is faded and thin and cannot be picked ([decision](../../wiki/decisions/owner-decisions-2026-12-25-wiring-card.md), in place of the 80% of L4.2) (C5, I6.4).
 - **Light.** A main light with a fill light, one shade per cell in Global, four samples a pixel, a thin fog from the chosen cell outwards, one soft highlight per cell in Local, a thin line around each cell, bloom only for display (L1 to L8). On slow
   machines effects go in one fixed order (L8.5).

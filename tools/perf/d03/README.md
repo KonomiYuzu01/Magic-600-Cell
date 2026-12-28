@@ -82,19 +82,19 @@ runner: it has no GPU, so its results rehearse the flow and are never evidence),
      Global's camera turning), row 24 as `D24` (the preview view's Before and After: four panes, the camera
      turning) and the pan half of row 13 as `D13` (Global zoomed to 16 times, panned by Ctrl+left drags while it is
      measured). Their scripts are `renderer/shell/d02_scripts/gate-d11.json`, `gate-d24.json` and `gate-d13.json`
-     on the deep-2 fixture. Each row runs `gate_d02.py --row <row> --foreground` once, then, after
+     on the `wj-ia-300` fixture (owner, 27 December 2026). Each row runs `gate_d02.py --row <row> --foreground` once, then, after
      `presentmon_run.py check`, three cold runs on the PresentMon route (the same rows in
      `tools/perf/d02/presentmon_gate.py`, which also checks that each run carried the row's workload: the preview
      view staged on its side, the camera turning, or the pan at the zoom). A part passes only when both pass. About
-     2 h 40 min for the three rows.
+     45 min for the three rows.
    - ADR-D02's R5 reruns: scenes G4, G5 (route row G5S), G6, G7 (G7T), G10 (G10S) and G11 (G11S), each three cold
      runs of `tools/perf/d02/presentmon_run.py run --runs 1` (a 192 s trace with PresentMon, the gate's conditions,
      a clock log and the build identity with each run), scored together by `presentmon_gate.py`. R5 row 4 (G1, G9,
      G8 and RPI79) waits for D02-18, and row 5 has no geometry; the sitting prints both reasons. A GPU driver event
-     stops the D02 part (and, in the gate rows, their remaining PresentMon runs). About four hours.
+     stops the D02 part (and, in the gate rows, their remaining PresentMon runs). About 1 h 20 min.
 
    The estimates are `presentmon_run.py`'s own (draft, from the sitting of 27 November 2026), without the quiet
-   waits: about 6 h 45 min unattended for the two together.
+   waits: about 2 h 05 min unattended for the two together.
 
 ## Results
 

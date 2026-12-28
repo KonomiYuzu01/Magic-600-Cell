@@ -236,8 +236,8 @@ class GateScriptTest(unittest.TestCase):
 
     def test_row_limit_includes_warmup_and_deep_close(self):
         with workspace_fixture("d02-gate-test-") as folder:
-            for state, actual, expected in ((None, "deep-2", 920), ("deep-1", "deep-1", 920),
-                                            ("wj-ia-300", "wj-ia-300", 230)):
+            for state, actual, expected in ((None, "wj-ia-300", 230), ("deep-1", "deep-1", 920),
+                                            ("deep-2", "deep-2", 920)):
                 with self.subTest(state=state):
                     with patch.object(self.gate_d02, "launch_run", side_effect=RuntimeError("stop at launch")) as launch:
                         with self.assertRaisesRegex(RuntimeError, "stop at launch"):

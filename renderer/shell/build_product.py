@@ -122,6 +122,11 @@ def fixture_build_command() -> list[str]:
             "--bin", "c600-shell-session-fixture"]
 
 
+def fixture_writer() -> Path:
+    """Where `fixture_build_command` leaves the writer; build_d02_fixtures.py runs it from here too."""
+    return FIXTURE_TARGET / "release" / "c600-shell-session-fixture.exe"
+
+
 def fixture_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for building and running the fixture writer without product mode enabled."""
     return {k: v for k, v in (env or {}).items() if k != PRODUCT_BUILD_ENV}
@@ -144,7 +149,7 @@ def runtime_command() -> list[str]:
 
 def fixture_command(build: Path, puzzle: str = "jumble-off") -> list[str]:
     """The host's fixture writer of `puzzle` over the build's own model, menu and runtime."""
-    return [str(FIXTURE_TARGET / "release" / "c600-shell-session-fixture.exe"), "--assets", str(build / ASSETS),
+    return [str(fixture_writer()), "--assets", str(build / ASSETS),
             "--menu", str(build / MENU), "--out", str(build / FIXTURES[puzzle]), "--puzzle", puzzle,
             "--runtime", str(build / RUNTIME)]
 

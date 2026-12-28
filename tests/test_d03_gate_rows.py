@@ -108,7 +108,7 @@ class RowsTest(unittest.TestCase):
                 spec = gate_d02.ROWS[row]
                 self.assertIn(row, gate_d02.ORDER)
                 self.assertEqual((spec["d03"], spec["panes"], spec.get("preview"), spec["sweeps"], spec["state"]),
-                                 (framework, panes, side, False, "deep-2"))
+                                 (framework, panes, side, False, "wj-ia-300"))
                 written = script(row)
                 self.assertEqual((written["name"], written["state"]), (f"gate-{row.lower()}", spec["state"]))
                 self.assertIn(spec["state"], states)
@@ -130,7 +130,7 @@ class RowsTest(unittest.TestCase):
             with self.subTest(row=row):
                 steps = script(row)["steps"]
                 said = [step_text(step) for step in steps[:-1]]
-                named = said.index("text > jumble.cap.name C3")
+                named = said.index("text > jumble.cap.name C151")
                 focus = said.index("command jumble.repair.focus")
                 digit = said.index("text 2")
                 self.assertTrue(named < focus < digit < said.index(command), said)

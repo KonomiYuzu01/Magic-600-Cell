@@ -36,7 +36,7 @@ This guide is for the owner and any person working on the project. Agents follow
 
 **Budgets**
 - Paid API use is capped cumulatively at USD 100, then 150, then 300. Agents stop and ask before a ceiling is raised. Subscription usage never switches to paid API automatically.
-- Your Claude plan is Ultra. Agents keep Opus for planning and integration, hand broad searches to subagents, and keep reviews small; Codex, which uses your ChatGPT plan and its credits but never the paid OpenAI API, takes a large part of the work. Gemini has its own budget of about GBP 71 in three pools, and your GCP credit runs heavy jobs on Spot machines with a run-time cap.
+- Your Claude plan is Ultra. Agents keep Opus for planning and integration, hand broad searches to subagents, and keep reviews small; Codex, which uses your ChatGPT plan and its credits but never the paid OpenAI API, takes a large part of the work. Gemini has its own budget of about GBP 71, of which USD 50 is kept for the two formal solver-agent runs, and your GCP credit runs heavy jobs on Spot machines with a run-time cap.
 
 **Stopping a loop**
 - Press Esc in Claude Code to interrupt. The project's Stop hook blocks a stop at most twice per session and then lets the agent stop honestly as "inconclusive".

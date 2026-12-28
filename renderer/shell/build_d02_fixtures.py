@@ -19,10 +19,10 @@ staging folder that this run makes under `.staging/` with a unique name; the fix
 published as `<state>/`. The copy it replaces is moved to `.retired/`, never deleted (clear it by hand), and a
 `<state>/` folder without a `fixture.json` is not this script's: the state is refused and the folder left as it is. A
 failure removes only the run's own staging folder (Astra D02-03). `index.json` lists each state's letters,
-digests, write time and reopen time (risk R2: a deep fixture replays about 3,300 commits). The writer is the bridge's
-release build (`cargo build --release -p c600-shell-host`, which `build_product.py` runs). The two correction states
-(`nu-c<id>`, B26) are on-zero's empty word plus their correction's letters as the samples' `corrections.json` holds
-them from the adapter's `correction_lookup`. Nothing here launches a window or uses a GPU.
+digests, write time and reopen time (risk R2: a deep fixture replays about 3,300 commits). The writer is the
+development build that `build_product.py` makes in its own target folder (`fixture_writer`): build the product first.
+The two correction states (`nu-c<id>`, B26) are on-zero's empty word plus their correction's letters as the samples'
+`corrections.json` holds them from the adapter's `correction_lookup`. Nothing here launches a window or uses a GPU.
 """
 
 from __future__ import annotations
@@ -38,8 +38,10 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "renderer" / "bridge"
-WRITER = BRIDGE / "target" / "release" / "c600-shell-session-fixture.exe"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_product  # noqa: E402
+
+WRITER = build_product.fixture_writer()
 ASSETS = ROOT / "assets"
 SAMPLES = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble"
 OUT = ROOT / "work" / "build" / "d02-fixtures"
@@ -245,7 +247,8 @@ def main(argv: list[str] | None = None) -> int:
               + "".join(f" ({s}: built at {NOT_BUILT[s]})" for s in unknown if s in NOT_BUILT))
         return 2
     if not args.writer.is_file():
-        print(f"d02 fixtures: no writer at {args.writer}; build it with cargo build --release -p c600-shell-host")
+        print(f"d02 fixtures: no writer at {args.writer}; build the product first "
+              "(renderer/shell/build_product.py makes it)")
         return 2
     out = args.out.resolve()
     index_path = out / "index.json"

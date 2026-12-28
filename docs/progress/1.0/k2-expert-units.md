@@ -20,7 +20,8 @@ benchmark stay as they are. The expert units are two more, long ones: **ES** on 
   missing and what a change would save. These rows feed the round of changes after run 1.
 - **How it feels in the hands** is judged here too, at the first entry and after a break, as a person would feel it (owner, 25 December 2026):
   [k2-first-feel.md](k2-first-feel.md).
-- Run 1 plays both units at small scale, run 2 in full (draft).
+- Run 1 plays both units at small scale: of ES three orbits, a small, a middle and a large one, and of EJ height 4 only, through to a conclusion. Run 2 plays
+  both in full, and each must pass (owner, 27 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-27-solver-runs.md)).
 
 ## 2. ES: the standard puzzle
 
@@ -249,7 +250,9 @@ This is research inside the solver runs only. The owner stopped the research lin
 - **Four small tests come before more is built on them** ([k2-small-tests.md](k2-small-tests.md)): how many factors one preview can hold; a session with a whole solve that is closed,
   resumed, exported and replayed; a script that draws points and lines on the canvas; and the driver on the real window for one short task.
 - **The time model is calibrated on a person.** The owner plays one short stretch in the window, and the model is held against it.
-- **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes.
+- **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes. The ceilings of both runs stand in the
+  [plan](k2-plan.md).
+- **Astra and Gemini** read every unit on their own and have a short hands-on by a complete script, unscored (owner, 27 December 2026).
 - The checker needs the hidden states, the height 8 start and the time model.
 - **The program records a run for the checker.** The history alone cannot tell which program made a word, which input led to a commit, or what
   the window showed at that moment. A switch that is off in ordinary use writes these down: inputs, runs and their outputs, previews, commits and

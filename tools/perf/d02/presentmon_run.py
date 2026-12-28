@@ -383,7 +383,7 @@ def check(rows, out=print, installed=presentmon_capture.installed, is_admin=pres
     if smi is None:
         problems.append('nvidia-smi is missing')
     else:
-        out('clock log: ' + subprocess.list2cmdline(portable(gate_conditions.clock_command(smi, 'clocks.csv'))))
+        out('clock log: ' + subprocess.list2cmdline(portable(gate_conditions.clock_command(smi))))
     if newest is None:
         import build_product
         newest = build_product.newest
