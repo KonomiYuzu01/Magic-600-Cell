@@ -508,6 +508,20 @@ impl<S: Store> CommandLayer<S> {
         (blocks, again)
     }
 
+    /// Whether a word of more than one turn that the solver entered into a phase of the draft, or all that one phase holds of
+    /// them, is on the list of the words that were handed out, whoever its line names.
+    pub(super) fn enters_a_handed_word(&self) -> bool {
+        let listed = |letters: &[i64]| {
+            let word = || crate::macros::literal_digest(Alphabet::Full, letters);
+            letters.len() > 1 && self.ledger.proposed.get(&word()).is_some()
+        };
+        PHASES.iter().any(|(_, name)| {
+            let items = self.record(name).and_then(parts).unwrap_or_default();
+            let words: Vec<Vec<i64>> = items.iter().filter_map(entered).collect();
+            words.iter().any(|word| listed(word)) || listed(&words.concat())
+        })
+    }
+
     /// The origin and the block of the draft when the solver entered words into it that were handed out
     /// ([`Self::handed_out`]): of the one word that the whole draft is, or of a word made of all the draft's words. No
     /// record says so, and the solver may enter them whoever made them, so nothing is refused here. `None` for another
@@ -639,12 +653,21 @@ impl<S: Store> CommandLayer<S> {
             let around = items.split(|item| TableWay::of(item).is_some()).map(turns);
             hand(block, None, &around.chain([word.clone()]).collect::<Vec<_>>());
         }
+        // Without its mark a way would be the solver's typed word. On this list it is a word that nobody is said to have made:
+        // each way, the phase that it stands in, and the whole draft.
+        for ((_, items), word) in held.iter().zip(words) {
+            let ways: Vec<Vec<i64>> =
+                items.iter().filter(|item| TableWay::of(item).is_some()).map(|item| turns(std::slice::from_ref(item))).collect();
+            if !ways.is_empty() {
+                let phase = made(items).is_none().then(|| word.clone());
+                hand(self.inline_macro_block(), None, &ways.into_iter().chain(phase).collect::<Vec<_>>());
+            }
+        }
         let all = held.map(|(_, items)| items).concat();
         let rest: Vec<Value> = all.iter().filter(|item| TableWay::of(item).is_none()).cloned().collect();
         if let Some(maker) = self.entered_again(&rest) {
             hand(maker.block.clone(), maker.document.clone(), &[turns(&rest)]);
         }
-        // Without its mark a way would be the solver's typed word. On this list it is a word that nobody is said to have made.
         if !self.ways_in(&all).is_empty() {
             hand(self.inline_macro_block(), None, &[words.concat()]);
         }

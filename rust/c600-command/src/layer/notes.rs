@@ -617,7 +617,8 @@ impl<S: Store> CommandLayer<S> {
         let origin = saved_origin(resolved, &self.records).or_else(|| self.kept_origin(resolved))?;
         let proposed = || {
             let word = crate::macros::literal_digest(Alphabet::Full, &resolved.letters);
-            self.ledger.proposed.get(&word).is_some()
+            let drafted = resolved.source == solving::draft_ref();
+            self.ledger.proposed.get(&word).is_some() || drafted && self.enters_a_handed_word()
         };
         (origin != Origin::Typed || (self.source_of(Some(resolved)).is_none() && !proposed())).then_some(origin)
     }

@@ -336,8 +336,23 @@ fn a_way_without_its_mark_in_the_copy_is_not_noted_as_typed() {
         assert_eq!(copied, &(phase.0.clone(), vec![]));
     }
     run.close();
-    let note = commit_draft(&practice);
-    assert!(note.contains("\"origin\"") && !note.contains("typed"), "{note}");
+    // So it is with each phase by itself: the solver writes another Core, or takes one side of the way out.
+    let changed = |name: &str, phase: &str, letters: &[i64]| {
+        let folder = tmp.0.join(name);
+        run.resume(&solve);
+        run.request(copy(&folder, false));
+        edit(&run, phase, letters);
+        run.close();
+        commit_draft(&folder)
+    };
+    let notes = [commit_draft(&practice), changed("core", "Core", &[7, -8]), changed("side", "Cleanup", &[]), {
+        // A turn of the solver's own before the way stands in Prepare. Without it the phase is the way alone.
+        let way = phases[0].0.as_array().unwrap()[1..].iter().map(|letter| letter.as_i64().unwrap()).collect::<Vec<_>>();
+        changed("alone", "Prepare", &way)
+    }];
+    for note in notes {
+        assert!(note.contains("\"origin\"") && !note.contains("typed"), "{note}");
+    }
 }
 
 /// Never 7: a scramble that stands in the draft is the same scramble in the copy, before its commit and after it, and never
