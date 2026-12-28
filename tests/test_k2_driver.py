@@ -1287,10 +1287,10 @@ class Windows(Case):
     def test_a_picture_is_the_window_at_rest(self):
         self.opened()
         self.api.pixels = [self.drawn(2), self.drawn(3), self.drawn(3)]
-        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0}))  # nothing to compare with
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0, "capture": self.window.capture}))  # nothing to compare with
         self.do(press("U"))
         self.clock.sleep(1)
-        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0}))  # nothing changed
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0, "capture": self.window.capture}))  # nothing changed
         self.api.pixels = [self.drawn(n % 200 + 1) for n in range(1000)]  # it never rests
         before = self.clock.now
         self.window.see()
@@ -1322,6 +1322,19 @@ class Windows(Case):
         lines = itertools.count(1)
         self.api.draw = lambda *_: (self.count.write_bytes(b"\n" * next(lines)), self.drawn(1))[1]  # it never rests
         self.assertEqual(self.window.see()[1]["previews"], len(self.count.read_bytes()) - 2)  # the last picture is not trusted to show the last
+
+    def test_a_picture_says_when_its_last_look_was_taken(self):
+        self.opened()
+        draw, drawn = self.api.draw, []
+
+        def timed(*given):
+            drawn.append(self.clock.perf_counter_ns())
+            return draw(*given)
+        self.api.draw = timed
+        self.api.pixels = [self.drawn(2), self.drawn(3), self.drawn(3), self.drawn(3)]
+        before, after = self.window.see()[1]["capture"]
+        self.assertGreater(len(drawn), 2)
+        self.assertTrue(drawn[-2] < before < drawn[-1] < after, "it is not the last look")
 
     def test_what_moves_after_an_input_stands_in_a_row_under_the_picture(self):
         def row(*looks):
