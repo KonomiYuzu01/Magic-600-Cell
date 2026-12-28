@@ -1667,7 +1667,7 @@ class Paid(Case):
     """The paid channel up to the bytes of its requests, on a temporary ledger."""
 
     def setUp(self):
-        super().setUp()
+        Case.setUp(self)
         spend.Ledger().create()
 
     def played(self, unit, turns, faults=None, **more):
@@ -3158,7 +3158,7 @@ class Play(Case):
     """play.py: a unit from its file, on the fake Windows. The channel is one that plays turns on the port itself."""
 
     def setUp(self):
-        super().setUp()
+        Case.setUp(self)
         spend.Ledger().create()
         self.api, self.started, self.given, self.killed, self.places = fakes.Windows(), [], [], None, []
         self.api.pixels, self.logged = [Windows.drawn(1)], fakes.LOG.format(fakes.CARD)
@@ -3176,26 +3176,34 @@ class Play(Case):
             return real(command, environment, folder)
         self.api.start = start
 
-    def file(self, task="M1", **more):
+    def file(self, task=None, **more):
         """The file of a unit, its start state and its program."""
+        if task is None:
+            if more.get("long") is True:
+                task = "EJ"
+                more = {"unit": "trial/EJ/1", "limits": {"decisions": 15, "actions": 80, "minutes": 15}} | more
+            else:
+                task = "M1"
+        start_id = "EJ4" if task == "EJ" else task
         made, program, login = self.folder / "made", self.folder / "program", self.folder / "login"
-        for folder in (made / task / "session", program, login):
+        for folder in (made / start_id / "session", program, login):
             folder.mkdir(parents=True, exist_ok=True)
-        (made / task / "session" / "journal").write_bytes(b"")
+        (made / start_id / "session" / "journal").write_bytes(b"")
         if task == "M6":
             (made / task / "practice").mkdir(exist_ok=True)
             (made / task / "practice" / "fixture.json").write_text("{}")
         if not (program / "game.exe").exists():
             fakes.product(program)
-        (made / f"{task}.json").write_text(json.dumps(start(task) | {"files_digest": fixtures.digest(made / task), "state_digest": "d"}))
+        (made / f"{start_id}.json").write_text(json.dumps(start(task) | {"files_digest": fixtures.digest(made / start_id), "state_digest": "d"}))
         (self.folder / "private.txt").write_text(SECRET, encoding="utf-8")
         config = {"unit": f"run1/{task}/1", "channel": "subscription", "long": False, "start": str(made), "world": str(self.world),
                   "program": str(program), "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"],
                   "environment": {"M600_CHROME": "1"}, "safe": True, "ready": {name: start()["ready"][name] for name in ("session", "services")}, "private": str(self.folder / "private.txt"), "client": ["claude.exe"], "login": str(login)} | more
         path = self.folder / "unit.json"
         path.write_text(json.dumps(config), encoding="utf-8")
-        if spend.LEDGER.exists() and not spend.Ledger().marked("run1.program")[0]:
-            play.seal("run1", program, self.api)
+        run = config["unit"].partition("/")[0]
+        if spend.LEDGER.exists() and run in ("run1", "trial") and not spend.Ledger().marked(f"{run}.program")[0]:
+            play.seal(run, program, self.api)
         return path
 
     def plays(self, path, *turns, entry=(finish("I looked around."),), rest=bool, ask=None, prove=None):
@@ -3934,7 +3942,7 @@ class Calls(Case):
     """calls.py: how many calls of Codex a formal run may still have. Nobody calls it here."""
 
     def setUp(self):
-        super().setUp()
+        Case.setUp(self)
         spend.Ledger().create()
 
     def place(self, run="run1"):
@@ -4002,6 +4010,112 @@ class Calls(Case):
             self.assertEqual(calls.main(["call", "run1/M1/1", "--kind", "review", "--packet", "p.md"]), 3)
             self.assertEqual(calls.main(["call", "run1/M1/1", "--kind", "review", "--packet", "p.md"]), 2)
         self.assertEqual(ran, [([sys.executable, str(ROOT / "tools" / "agents" / "codex_review.py"), "--kind", "review", "--packet", "p.md"], (1, 1))])
+
+
+class LongUnits(Case):
+    """Long units ES and EJ: channel, long flag, open limits/orbits refusal, trial limits, unit names, and leaks."""
+
+    TRIAL_LIMITS = {"decisions": 10, "actions": 40, "minutes": 10}
+    setUp = Play.setUp
+    file = Play.file
+    plays = Play.plays
+
+    def test_long_unit_refused_on_paid_channel_before_start(self):
+        for task in ("ES", "EJ"):
+            with self.subTest(task=task):
+                self.setUp()
+                path = self.file(task, unit=f"trial/{task}/1", channel="paid", long=True, limits=self.TRIAL_LIMITS)
+                with mock.patch.dict(os.environ, {play.KEY: FAKE}):
+                    with self.assertRaisesRegex(Stop, "subscription"):
+                        self.plays(path, finish())
+                self.assertEqual((self.started, self.world.exists(), spend.Ledger().status()["units"]), ([], False, {}))
+
+    def test_scored_long_unit_refused_with_open_limits_or_orbits(self):
+        for task, run, expected in (
+            ("ES", "run1", ("decisions", "actions", "minutes", "orbits")),
+            ("EJ", "run1", ("decisions", "actions", "minutes")),
+            ("ES", "run2", ("decisions", "actions", "minutes")),
+            ("EJ", "run2", ("decisions", "actions", "minutes")),
+        ):
+            with self.subTest(task=task, run=run):
+                self.setUp()
+                path = self.file(task, unit=f"{run}/{task}/1", long=True)
+                with self.assertRaises(Stop) as raised:
+                    self.plays(path, finish())
+                for name in expected:
+                    self.assertIn(name, raised.exception.note)
+                self.assertEqual((self.started, self.world.exists()), ([], False))
+        # Even if ES limits are decided, run1 still refuses while orbits is null.
+        self.setUp()
+        doc = check.load_long()
+        filled = copy.deepcopy(doc)
+        filled["tasks"][0]["limits"] = dict(self.TRIAL_LIMITS)
+        path = self.file("ES", unit="run1/ES/1", long=True)
+        with mock.patch.object(check, "load_long", return_value=filled), self.assertRaisesRegex(Stop, "orbits"):
+            self.plays(path, finish())
+        # A scored unit cannot supply its own limits in the unit file.
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"run1/{task}/1", long=True, limits=self.TRIAL_LIMITS)
+            with self.assertRaisesRegex(Stop, "trial"):
+                self.plays(path, finish())
+        # A trial unit without limits is refused; with limits of its own it plays cleanly.
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=True)
+            with self.assertRaisesRegex(Stop, "decisions"):
+                self.plays(path, finish())
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=True, limits=self.TRIAL_LIMITS)
+            result = self.plays(path, finish())
+            self.assertEqual(result["reason"], "finish")
+
+    def test_long_flag_required_for_long_units_and_refused_for_m_units(self):
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=False, limits=self.TRIAL_LIMITS)
+            with self.assertRaisesRegex(Stop, "long"):
+                self.plays(path, finish())
+            self.assertEqual((self.started, self.world.exists()), ([], False))
+        for task in ("M1", "M3"):
+            self.setUp()
+            path = self.file(task, long=True)
+            with self.assertRaisesRegex(Stop, "long"):
+                self.plays(path, finish())
+            self.assertEqual((self.started, self.world.exists()), ([], False))
+
+    def test_unit_names_and_calls_accept_es_ej_and_reject_es1_mes(self):
+        calls.begin("run1", 4)
+        self.assertEqual(calls.take("run1/ES/1"), 1)
+        self.assertEqual(calls.take("run1/EJ/1"), 2)
+        for bad in ("run1/ES1/1", "run1/MES/1", "run1/EJ4/1"):
+            with self.assertRaisesRegex(Stop, "budget refused"):
+                calls.take(bad)
+            with self.assertRaisesRegex(Stop, "fixture"):
+                self.plays(self.file("ES", unit=bad, long=True))
+
+    def test_long_unit_opening_never_leaks_seed_hidden_ej_or_packet(self):
+        ej_doc = json.loads((FOLDER / "ej_words.json").read_text(encoding="utf-8"))
+        hidden_names = [row["name"] for row in ej_doc["states"] if row["hidden"]]
+        all_seeds = [str(row["how"]["seed"]) for row in ej_doc["states"]]
+        packet_lines = [line.strip() for line in (FOLDER / "packet.md").read_text(encoding="utf-8").splitlines()
+                        if len(line.strip()) >= 40 and not line.startswith("|")]
+        es_seed = check.es_seed()
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=True, limits=self.TRIAL_LIMITS)
+            self.assertEqual(self.plays(path, finish())["reason"], "finish")
+            prompt = next(p for part, p, _ in self.said if part == "task")
+            self.assertNotIn(str(es_seed), prompt)
+            for name in hidden_names:
+                self.assertNotIn(name, prompt)
+            for seed in all_seeds:
+                self.assertIsNone(re.search(rf"(?<!\d){re.escape(seed)}(?!\d)", prompt), (task, seed))
+            for line in packet_lines:
+                self.assertNotIn(line, prompt)
+            if task == "EJ":
+                self.assertIn("height 4", prompt)
+                self.assertIn("document", prompt)
 
 
 if __name__ == "__main__":

@@ -105,10 +105,16 @@ impl Host {
 
     /// The value of the reading `name`, one that takes no arguments, as the window asks for it.
     pub fn reading(&self, name: &str) -> Result<Value, String> {
-        let asked = json::object([("read", Value::String(name.to_owned()))]).canonical();
+        self.reading_with(&json::object([("read", Value::String(name.to_owned()))]))
+    }
+
+    /// The value of a reading given as its full JSON request.
+    #[allow(dead_code)] // for host/tests/k2_fixtures.rs
+    pub fn reading_with(&self, request: &Value) -> Result<Value, String> {
+        let asked = request.canonical();
         // SAFETY: a live handle and readable bytes.
         self.done(unsafe { m6h_solve_read(self.handle, asked.as_ptr(), asked.len()) })?;
-        self.answer()?.get("value").cloned().ok_or_else(|| format!("no value of `{name}`"))
+        self.answer()?.get("value").cloned().ok_or_else(|| "no value of reading".to_owned())
     }
 
     /// Sends `row` as the shell does; the answer is its receipt, a refusal's too.

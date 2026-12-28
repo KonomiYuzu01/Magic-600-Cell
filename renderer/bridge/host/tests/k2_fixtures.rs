@@ -1321,3 +1321,60 @@ fn temp_dir_reserves_atomically_and_preserves_existing_contents() {
 
     assert!(TempDir::in_dir(&root.0.join("no-such-parent"), prefix).is_err());
 }
+
+/// ES: the full standard puzzle, mixed by `session.scramble` (1,000 turns, fixed seed), committed as the program
+/// does it, draft cleared, no lock, no macro, first shipped layout, reproducible byte for byte.
+#[test]
+fn es_start_state_is_a_1000_turn_scramble_with_no_lock_no_macro_and_first_layout() {
+    let (one, lines) = made(&["ES"]);
+    let (two, again) = made(&["ES"]);
+    assert_eq!(lines, again);
+    assert_eq!(snapshot_dir(&one.0), snapshot_dir(&two.0));
+    let line = &lines[0];
+    assert_eq!(at(line, "puzzle").as_str(), Some("jumble-off"));
+    for empty in ["locks", "library", "documents"] {
+        assert_eq!(at(line, empty), &Value::Array(vec![]), "{empty}");
+    }
+    let prepared = at(line, "prepared").as_array().unwrap();
+    let rows: Vec<_> = prepared.iter().map(|s| at(s, "row").as_str().unwrap()).collect();
+    assert_eq!(rows, ["session.scramble", "operation.execute", "operation.phase.edit"]);
+    let kernel = Kernel::load(&repo().join("assets")).unwrap();
+    assert_ne!(at(line, "state_digest").as_str(), Some(kernel.solved().digest()));
+
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let status = host.resume(&one.0.join("ES/session"), &menu()).unwrap();
+    assert_eq!(at(&status, "revision/digest"), at(line, "state_digest"));
+    assert_eq!(at(&status, "protection"), &Value::Array(vec![]));
+    assert_eq!(
+        ["cursor", "length"].map(|k| at(&status, &format!("workspace/{k}")).as_i64()),
+        [Some(0), Some(0)],
+        "empty layout history uses the first shipped layout"
+    );
+    assert_eq!(["cursor", "length"].map(|k| at(&status, &format!("mechanical/{k}")).as_i64()), [Some(3), Some(3)]);
+    let completion = host
+        .reading_with(&json::object([
+            ("after", Value::Null),
+            ("at", Value::Null),
+            ("limit", Value::Int(0)),
+            ("read", Value::String("solve.completion".into())),
+        ]))
+        .unwrap();
+    assert_eq!(at(&completion, "solve/start").as_str(), Some("mixed"));
+    assert_eq!(at(&completion, "facts/complete"), &Value::Bool(false));
+    assert!(at(&completion, "facts/left").as_i64().unwrap() > 100_000);
+    let page = host
+        .reading_with(&json::object([
+            ("at", Value::Null),
+            ("before", Value::Null),
+            ("history", Value::String("moves".into())),
+            ("limit", Value::Int(10)),
+            ("read", Value::String("history.page".into())),
+        ]))
+        .unwrap();
+    let entries = at(&page, "entries").as_array().unwrap();
+    let exec = entries.iter().find(|e| at(e, "row").as_str() == Some("operation.execute")).unwrap();
+    assert_eq!(at(exec, "origin/kind").as_str(), Some("scramble"));
+    assert_eq!(at(exec, "origin/generator").as_str(), Some("c600-scramble-1"));
+    assert_eq!(at(exec, "origin/length").as_i64(), Some(1_000));
+    host.close().unwrap();
+}

@@ -424,9 +424,16 @@ they do in the paid channel. The client's summary of a long conversation is its 
 ## 11. Long units: ES and EJ
 
 The owner added two long units on 24 December 2026: ES solves the standard puzzle by orbit-first blocks, EJ does research on the
-jumbling puzzle. Their requirements are in `docs/progress/1.0/k2-expert-units.md`, and ES's three thresholds are the owner's. They run
-on the subscription. Neither has a task row or a check here yet, and ES has no start state, so neither can be played or scored. EJ's twelve
-start states are made with `fixtures.py --ej`; the nine hidden ones are named to nobody.
+jumbling puzzle. Their requirements are in `docs/progress/1.0/k2-expert-units.md`, and ES's three thresholds are the owner's.
+`long_units.json` holds both units (briefs, levels, `limits` with `null` where still open, `may_use`, `passed`, `start`, and
+`"orbits": null` for ES in run 1), checked by `check.py` with frozen digests in `SEEN`. `spend.UNIT`, `calls.py` and `play.py`
+accept `ES` and `EJ` beside `M<number>`. Both run on `subscription` only (`paid` is refused before anything starts), and `long`
+in the unit's file must be `true` for them and `false` for M1 to M11. `play.py` refuses any scored unit with an open (`null`)
+limit, and refuses run-1 ES while `"orbits"` is `null`; a trial unit may supply its own limits in the unit's file. ES's start
+state is made with `fixtures.py --task ES` (full standard puzzle scrambled by `session.scramble`, 1,000 turns from a fixed seed
+in the recipe, committed as the program does it, no lock, no macro, first shipped layout; the seed never stands in any text the
+solver reads). EJ's twelve start states are made with `fixtures.py --ej`; the visible one for height 4 is `EJ4`, and the nine
+hidden ones are named to nobody.
 
 What the driver has for them (`long` in the unit's file):
 
@@ -448,7 +455,7 @@ What is still missing before one of them can be scored:
 
 | Missing | For | Whose |
 |---|---|---|
-| A versioned list of the long units with briefs, levels, limits and start states | both | integrator, owner for the limits |
+| The limits of ES and EJ (`decisions`, `actions`, `minutes`), and ES's three run-1 orbits (`null` in `long_units.json`) | both | owner |
 | How a plan saved in the program before the first action is recognized | both | checker |
 | Which factors came from the solver's own scripts: an ordered list of factors with every commit, tied to the script's digest and run, and rules for direct twists, corrections, undone and mixed work | ES | product, checker |
 | Whether one preview holds 150 and 500 factors, and whether a whole solve can be saved, resumed, exported and replayed | ES | the small tests of `docs/progress/1.0/k2-small-tests.md` |

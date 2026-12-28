@@ -545,5 +545,49 @@ class Fixtures(unittest.TestCase):
         print(f"\nC600_K2_EJ=1: 12-word replay {replay_s:.1f}s; 4 sessions + heights total {elapsed:.1f}s", file=sys.stderr)
 
 
+class LongFixtures(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binary = build()
+        temp = tempfile.TemporaryDirectory(prefix="k2-es-fixtures-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.folder = Path(temp.name).resolve()
+
+    def test_es_start_state_is_made_checked_reproducible_and_hides_seed(self):
+        es_seed = str(check.es_seed())
+        one_dir, two_dir = self.folder / "es_one", self.folder / "es_two"
+        rec_one, miss_one = fixtures.make(self.binary, one_dir, ("ES",))
+        rec_two, miss_two = fixtures.make(self.binary, two_dir, ("ES",))
+        self.assertEqual((miss_one, miss_two), ({}, {}))
+        self.assertEqual(rec_one, rec_two)
+        self.assertEqual(fixtures.digest(one_dir), fixtures.digest(two_dir))
+        rec = rec_one["ES"]
+        self.assertEqual(json.loads((one_dir / "ES.json").read_text(encoding="utf-8")), rec)
+        self.assertEqual(rec["puzzle"], "jumble-off")
+        self.assertEqual((rec["locks"], rec["library"], rec["documents"], rec["named"], rec["operands"]), ([], [], [], {}, {}))
+        self.assertEqual(rec["history"], len(rec["prepared"]))
+        self.assertEqual([row["row"] for row in rec["prepared"]], ["session.scramble", "operation.execute", "operation.phase.edit"])
+        self.assertEqual(rec["prepared"][-1]["post"], rec["state_digest"])
+        self.assertEqual(rec["files_digest"], fixtures.digest(one_dir / "ES"))
+        self.assertFalse(list((one_dir / "ES").rglob("ES.json")))
+        # CLI makes ES and prints no seed.
+        said = io.StringIO()
+        before, sys.argv = sys.argv, ["fixtures.py", str(self.folder / "es_cli"), "--binary", str(self.binary), "--task", "ES"]
+        try:
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                code = fixtures.main()
+        finally:
+            sys.argv = before
+        self.assertEqual(code, 0, said.getvalue())
+        self.assertIn("ES: made,", said.getvalue())
+        self.assertNotIn(es_seed, said.getvalue())
+        # The ES seed never stands in any text that a solver reads or in packet.md.
+        for path in (check.HERE / "long_units.json", check.HERE / "tasks.json", check.HERE / "solver_prompt.md", check.HERE / "packet.md"):
+            self.assertNotIn(es_seed, path.read_text(encoding="utf-8"), path.name)
+        self.assertNotIn(es_seed, fixtures.told(rec))
+        for unit in check.load_long()["tasks"]:
+            self.assertNotIn(es_seed, json.dumps(check.solver_view(unit), sort_keys=True))
+
+
 if __name__ == "__main__":
     unittest.main()

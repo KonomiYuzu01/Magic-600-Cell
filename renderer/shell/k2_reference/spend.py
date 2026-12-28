@@ -133,7 +133,7 @@ ZERO_FIELDS = {"server_tool_use": ("web_search_requests", "web_fetch_requests")}
 
 LEDGER_FORMAT = "m600-k2-spend/5"
 LEDGER = Path.home() / ".magic600" / "k2-spend" / "ledger.jsonl"
-UNIT = re.compile(r"[a-z0-9-]+/(M\d+)/[1-9]\d*")
+UNIT = re.compile(r"[a-z0-9-]+/(M\d+|ES|EJ)/[1-9]\d*")
 LOCK_SECONDS = 30.0
 NO_LEDGER = "there is no ledger: `create` makes it once, and a lost one is looked for first"
 
