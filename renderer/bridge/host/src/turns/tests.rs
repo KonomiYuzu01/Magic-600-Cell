@@ -259,3 +259,53 @@ fn a_frame_never_waits_for_an_evaluation_and_no_old_one_lands() {
     drop(turns);
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn menu_turn_invoke_commits_c58_item_17_refuses_stale_and_jumble_off() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let (assets, menu) = (checkout.join("assets"), checkout.join("research/jumbling/fixtures/wj-I_a.json"));
+    let program = std::env::current_exe().expect("the test program");
+    let folder_on = program.with_file_name(format!("jturn-on-{}", std::process::id()));
+    let folder_off = program.with_file_name(format!("jturn-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder_on);
+    let _ = std::fs::remove_dir_all(&folder_off);
+    let kernel = Arc::new(Kernel::load(&assets).expect("the model"));
+
+    let mut on = Turns::open(kernel.clone(), &assets, &folder_on, &menu, Puzzle::JumbleOn).expect("jumble on opens");
+    on.follow();
+    let rev0 = on.layer.as_deref().expect("layer").revision().to_json();
+    let digest0 = on.layer.as_deref().expect("layer").revision().digest.clone();
+    let args = json::object([("cap", Value::Int(57)), ("letter", Value::Int(17)), ("revision", rev0.clone())]);
+    let answer = on.send(c600_command::JUMBLE_TWIST_ROW, args).expect("send");
+    assert!(matches!(answer, Ok(ref r) if matches!(r.status, Status::Committed(_))), "expected C58 item 17 commit, got {answer:?}");
+    let steps = on.take_steps();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].outcome, Outcome::Committed);
+    assert!(steps[0].twisted(), "committed jumble.twist.menu must count as twisted");
+    assert_eq!(steps[0].args.get("cap"), Some(&Value::Int(57)));
+    assert_ne!(on.layer.as_deref().expect("layer").revision().digest, digest0);
+
+    // Stale revision must be refused without changing state.
+    let stale = json::object([("cap", Value::Int(57)), ("letter", Value::Int(17)), ("revision", rev0)]);
+    let refused = on.send(c600_command::JUMBLE_TWIST_ROW, stale).expect("stale send");
+    assert!(
+        matches!(refused, Ok(ref r) if matches!(&r.status, Status::Refused(e) if e.code == c600_command::receipt::code::REVISION_CHANGED)),
+        "expected stale refusal, got {refused:?}"
+    );
+
+    // Undo returns to the exact starting digest.
+    on.key_down("Ctrl+KeyZ", false).expect("undo");
+    assert_eq!(on.layer.as_deref().expect("layer").revision().digest, digest0);
+    drop(on);
+    let _ = std::fs::remove_dir_all(&folder_on);
+
+    // With Jumble off, shorthand menu turn must be refused.
+    let mut off = Turns::open(kernel, &assets, &folder_off, &menu, Puzzle::JumbleOff).expect("jumble off opens");
+    off.follow();
+    let rev_off = off.layer.as_deref().expect("layer").revision().to_json();
+    let off_args = json::object([("cap", Value::Int(57)), ("letter", Value::Int(17)), ("revision", rev_off)]);
+    let off_answer = off.send(c600_command::JUMBLE_TWIST_ROW, off_args).expect("off send");
+    assert!(off_answer.is_err(), "expected Jumble-off refusal, got {off_answer:?}");
+    drop(off);
+    let _ = std::fs::remove_dir_all(&folder_off);
+}

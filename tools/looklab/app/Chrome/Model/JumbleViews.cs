@@ -94,6 +94,9 @@ public enum SliceLayer { Both = 1, Outside = 2, Inside = 3 }
 // The twist a released preview names: the cap, the menu item and the certified angle.
 public sealed record NamedTwist(int Cap, int Item, double Angle);
 
+// A released slice turn that the host found clear: committable once at the exact cap and revision checked.
+public sealed record SliceOffer(int Cap, int Item, ulong Revision, string LayerRevision);
+
 public sealed class CutSlice
 {
     // The inside layer's shrink factor (times the view's sticker shrink) and the shell's default and step, in radians
@@ -123,6 +126,8 @@ public sealed class CutSlice
     // K2 P7: the turn asked for at a cap that pieces block, while its key is held. It has no preview; its release asks the host
     // for every piece that crosses the cut.
     public NamedTwist? Barred { get; private set; }
+    public SliceOffer? Ready { get; private set; }
+    private (long Release, string Revision)? checkLayer;
 
     // Why the cap that Local draws has no turn preview in a live solve, from what the window knows of the cap. A piece that
     // crosses the cut and a locked piece that would move are two reasons, and a cap that is not known yet has neither.
@@ -166,12 +171,14 @@ public sealed class CutSlice
     // (no row) has none and says why. Nothing is named while the key is held.
     public void StepItem(int step)
     {
-        if (Previewing == null) Item = (Item + step + MenuItems) % MenuItems;
+        if (Previewing != null) return;
+        Item = (Item + step + MenuItems) % MenuItems;
+        Ready = null;
     }
 
     public bool Press(int cap, double? angle, string? unavailable = null, bool asks = false)
     {
-        (Refusal, Checking, told, Barred) = (null, null, null, null);
+        (Refusal, Checking, told, Barred, Ready, checkLayer) = (null, null, null, null, null, null);
         if (angle is not double a)
         {
             Previewing = null;
@@ -192,18 +199,28 @@ public sealed class CutSlice
         return named;
     }
 
-    public void Cancel() => (Previewing, Checking, Barred) = (null, null, null);
+    public void Cancel() => (Previewing, Checking, Barred, Ready, checkLayer) = (null, null, null, null, null);
     public void Refuse(string reason) => Refusal = reason;
     // K2 P7: the solve's locks changed. What was refused under the earlier ones may be free now.
-    public void Retire() => (Refusal, told) = (null, null);
+    public void Retire() => (Refusal, told, Ready, checkLayer) = (null, null, null, null);
 
     // K2 P2: another solve is open, in which no turn has been previewed, named or refused.
     public void Forget() { Cancel(); (Named, Refusal, told) = (null, null, null); }
 
     // K2 P7: the named turn stays in the air as release `release` until the host has judged it.
-    public void Check(ulong revision, long release, long now)
+    public void Check(ulong revision, long release, long now, string? layerRevision = null)
     {
-        if (Named is { } turn) Checking = new LetGo(turn, revision, release, now);
+        if (Named is not { } turn) return;
+        Checking = new LetGo(turn, revision, release, now);
+        checkLayer = layerRevision is { Length: > 0 } ? (release, layerRevision) : null;
+    }
+
+    // Takes the standing clear offer once, only if the cap and revision on screen still match.
+    public SliceOffer? TakeReady(int? cap, ulong revision)
+    {
+        var offer = Ready;
+        Ready = null;
+        return offer != null && offer.Cap == cap && offer.Revision == revision ? offer : null;
     }
 
     // The solver has gone on: nothing is in the air, and the kept list is as it was before the release (ADR-D02.36, J-7).
@@ -220,16 +237,27 @@ public sealed class CutSlice
     public bool Judge(int? cap, ulong revision, KeptChecks? kept, Func<LetGo, SliceAnswer> ask)
     {
         if (told is { } last && (last.Cap != cap || last.Revision != revision)) told = null;
+        if (Ready is { } ready && (ready.Cap != cap || ready.Revision != revision)) Ready = null;
         if (Checking is not { } turn) return false;
         SliceAnswer answer = turn.Twist.Cap == cap && turn.Revision == revision && kept?.Pending == turn.Release ? ask(turn) : SliceAnswer.Gone;
         if (answer.State == SliceState.Pending) return false;
-        Checking = null;
+        var layerRev = checkLayer is { } cl && cl.Release == turn.Release ? cl.Revision : null;
+        (Checking, checkLayer) = (null, null);
         if (answer is { State: SliceState.Checked, Check: { } check } && (check.TwistedCap, check.Item) == (turn.Twist.Cap, turn.Twist.Item))
         {
             kept!.Complete(turn.Release, check);
-            if (!answer.Allowed) Refuse(Blocked(turn.Twist.Item, answer.Crossing?.Count ?? 0), turn.Twist.Cap, revision, answer.Crossing);
+            if (!answer.Allowed)
+            {
+                Ready = null;
+                Refuse(Blocked(turn.Twist.Item, answer.Crossing?.Count ?? 0), turn.Twist.Cap, revision, answer.Crossing);
+            }
+            else if (turn.Twist.Item > 0 && layerRev != null)
+            {
+                Ready = new SliceOffer(turn.Twist.Cap, turn.Twist.Item, revision, layerRev);
+            }
             return true;
         }
+        Ready = null;
         kept?.Cancel(turn.Release);
         if (answer.State != SliceState.Gone) Refuse(NoCheck, turn.Twist.Cap, revision);
         return true;
@@ -278,7 +306,9 @@ public sealed class CutSlice
         string cell = CapNaming.Cell(c);
         if (!named) return $"Cut slice at cap {cell}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
         if (blocked && bar == null) return $"Cut slice at cap {cell} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
-        var twist = !blocked && Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
+        var twist = !blocked && Ready is { } ready && ready.Cap == c
+            ? $" · clear: {CapNaming.Cell(ready.Cap)} twist {ready.Item} (Enter)"
+            : !blocked && Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
         if (Checking is { } turn && turn.Twist.Cap == c && now - turn.At >= SaysAfter) twist += $" · checking twist {turn.Twist.Item}";
         if (told is { } last && last.Cap == c) twist += " · " + last.Words;
         if (blocked) return $"Cut slice at cap {cell}: {bar} · Menu item {Item} (Shift+↑/↓) · {shell} · {keys}{twist}";
