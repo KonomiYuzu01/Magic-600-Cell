@@ -16,6 +16,7 @@ public partial class Level2 : Node
     private readonly object _gate = new();
     private readonly Queue<Action> _mailbox = new();
     private Level2Arguments _args;
+    private ReferenceScene _references;
     private Level2Result _result;
     private Level2Windows _windows;
     private TextureRect _image;
@@ -385,6 +386,11 @@ public partial class Level2 : Node
         _result.presentation = new() { ["route"] = "surface", ["swap_chain"] = "0x" + chain.ToString("X16"),
             ["sync_interval"] = Native.SA2_SURFACE_SYNC_INTERVAL };
         _result.sizes.target = new(_width, _height);
+        if (_args.reference_panes != 0)
+        {
+            _result.configuration["reference_panes"] = _args.reference_panes;
+            _references = new ReferenceScene(_native, _context, Require, _args, adapter, _width, _height, _windows.Frequency);
+        }
         Post(() => { if (!Aborted) _stage = Stage.Run; });
     }
 
@@ -516,6 +522,7 @@ public partial class Level2 : Node
             Flush();
             Require("sa2_drain", _native.sa2_drain(_context, 5000));
             LoadScene();
+            _references?.Initialize();
             if (_args.stages_path != null) AttachStages();
         }
         if (_args.mode == "geometry" || _args.mode == "lattice")
@@ -546,7 +553,7 @@ public partial class Level2 : Node
                 _result.window["foreground_at_trace_start"] = foreground;
                 if (!foreground && _args.conditions == "enforce") { Fail(3, "foreground"); return; }
                 _result.sizes = ReadSizes(displayed);
-                Require("sa2_scene_trace_begin", _native.sa2_scene_trace_begin(_context));
+                if (_references == null) Require("sa2_scene_trace_begin", _native.sa2_scene_trace_begin(_context));
                 _traceBegun = true; _traceStart = Level2Windows.Clock(); _nextSample = _traceStart;
                 now = _traceStart;
             }
@@ -563,7 +570,10 @@ public partial class Level2 : Node
         {
             // Route B: the core draws and presents the frame itself; Godot shows only its transparent window.
             if (_firstProduce == 0) _firstProduce = Level2Windows.Clock();
-            Require("sa2_scene_produce", _native.sa2_scene_produce(_context, Native.SA2_TARGET_SURFACE, frame));
+            if (_references == null)
+                Require("sa2_scene_produce", _native.sa2_scene_produce(_context, Native.SA2_TARGET_SURFACE, frame));
+            else
+                _references.Draw(frame, _firstProduce, _traceStart);
             Produced(frame);
             return;
         }
@@ -753,7 +763,8 @@ public partial class Level2 : Node
     {
         if (_traceBegun && !_traceEnded)
         {
-            Require("sa2_scene_trace_end", _native.sa2_scene_trace_end(_context));
+            if (_references == null) Require("sa2_scene_trace_end", _native.sa2_scene_trace_end(_context));
+            else _references.Stop();
             _traceEnded = true;
         }
     }
@@ -797,7 +808,9 @@ public partial class Level2 : Node
                 if (_stagesAttached) FinishStages();
                 else ReleaseStages();
             }
-            if (_writeRun && !Aborted && drain == Native.SA2_OK)
+            if (_references != null && drain == Native.SA2_OK && !Aborted && _writeRun)
+                _references.Finish(_result.dll_identity);
+            else if (_writeRun && !Aborted && drain == Native.SA2_OK)
             {
                 byte[] directory = Encoding.UTF8.GetBytes(_args.out_path + "\0");
                 fixed (byte* path = directory) OutputStatus("sa2_scene_write_run", _native.sa2_scene_write_run(_context, path),

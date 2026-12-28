@@ -68,10 +68,10 @@ def godot_settings(source: str) -> dict[str, str]:
     return settings
 
 
-def rust_symbols() -> list[str]:
+def rust_symbols(table: str = "SYMBOLS") -> list[str]:
     source = text(ROOT / "renderer" / "bridge" / "src" / "lib.rs")
-    block = re.search(r"pub const SYMBOLS: \[&str; (\d+)\] = \[(.*?)\];", source, re.S)
-    assert block, "SYMBOLS in renderer/bridge/src/lib.rs"
+    block = re.search(rf"pub const {table}: \[&str; (\d+)\] = \[(.*?)\];", source, re.S)
+    assert block, f"{table} in renderer/bridge/src/lib.rs"
     names = re.findall(r'"(sa2_[a-z_]+)"', block.group(2))
     assert len(names) == int(block.group(1))
     return names
@@ -137,7 +137,19 @@ class ShellProject(unittest.TestCase):
         rust_abi = re.search(r"pub const ABI_VERSION: u32 = (\d+);", text(ROOT / "rust/c600-render/src/abi.rs"))
         header = re.search(r"#define SA2_ABI_VERSION (\d+)u", text(ROOT / "renderer/core/include/sa2_interop.h"))
         self.assertTrue(shell_abi and rust_abi and header)
-        self.assertEqual({shell_abi.group(1), rust_abi.group(1), header.group(1)}, {header.group(1)})
+        self.assertEqual({shell_abi.group(1), rust_abi.group(1), header.group(1)}, {"12"})
+
+    def test_reference_table_matches_the_bridge_and_the_header(self):
+        names = csharp_list("ReferenceSymbols")
+        self.assertEqual(names, rust_symbols("REFERENCE_SYMBOLS"))
+        self.assertEqual(len(set(names)), 9)
+        self.assertLessEqual(set(names), header_exports() - set(rust_symbols()))
+        self.assertIn("ReferenceFunctions = Resolve(handle, ReferenceSymbols);", text(PROJECT / "CoreLibrary.cs"))
+        bridge = text(ROOT / "renderer/bridge/src/lib.rs")
+        table = bridge.split("pub struct ReferenceFunctions {", 1)[1].split("}", 1)[0]
+        self.assertEqual(["sa2_" + name for name in re.findall(r"pub (\w+):", table)], names)
+        for name in names:
+            self.assertIn("self.references()?." + name[4:], bridge)
 
     def test_the_shell_calls_are_route_b_exports_outside_the_table(self):
         calls = csharp_list("ShellCalls")
@@ -176,11 +188,12 @@ class ShellProject(unittest.TestCase):
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
         for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
-            partial = text(PROJECT / f"HostLibrary.{package}.cs")
+            partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
+            partial = text(PROJECT / partial_file)
             self.assertIn("public sealed unsafe partial class HostLibrary", partial)
-            self.assertEqual(csharp_list(f"{package}Exports", f"HostLibrary.{package}.cs"),
+            self.assertEqual(csharp_list(f"{package}Exports", partial_file),
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
@@ -4885,6 +4898,7 @@ class ControlRows(unittest.TestCase):
         ("Layout", "LayoutPreviews.cs", 'ApplyRow = "work.layout.set"', "work.layout.set", "RowsA.cs", "LayoutRow or FocusRow"),
         ("Reset the layout", "RowsC.cs", 'LayoutResetRow = "work.layout.reset"', "work.layout.reset", "RowsC.cs", "LayoutResetRow =>"),
         ("Go on from here", "SolveHistoryPanel.cs", "SolveHistory.RollRow, SolveHistory.Of(target)", "session.rollback", "SolveHistory.cs", "PartialRow or RollRow"),
+        ("View after entry", "SolveHistoryPanel.cs", "PastViewPanel.Button(t,", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
         ("Orbit", "OrbitRail.cs", 'Safe.Raise(Command, "orbit.switch"', "orbit.switch", "table.rs", '"orbit.switch",'),
         ("Theme", "AppearancePanel.cs", 'Choice("Theme"', "theme.select", "ShellChrome.cs", 'case "theme.select":'),
         ("Density", "AppearancePanel.cs", 'Choice("Density"', "density.preset.set", "ShellChrome.cs", 'case "density.preset.set":'),

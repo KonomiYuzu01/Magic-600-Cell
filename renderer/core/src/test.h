@@ -10,7 +10,8 @@ struct Unsupported : std::runtime_error { using std::runtime_error::runtime_erro
 struct Options {
     std::string mode, child, vectors;
     std::filesystem::path out;
-    bool debug = false;
+    bool reference = false;
+    bool debug = false, no_debug_layer = false;
     bool stages = false; // C9 U5: --warp --stages runs only the user-stage check (run_stages)
     bool poses = false; // C9 jumble-on: --warp --poses runs only the product pose check (run_poses)
     bool shape = false; // ABI 6: --warp --shape runs only the view shape check (run_shape)
@@ -44,6 +45,7 @@ void run_stages(Suite& suite, const Options& options);
 void run_poses(Suite& suite, const Options& options);
 void run_shape(Suite& suite, const Options& options);
 void run_style(Suite& suite, const Options& options);
+void run_reference(Suite& suite, const Options& options);
 void run_panes(Suite& suite, const Options& options);
 void run_focus(Suite& suite, const Options& options);
 void run_hopf(Suite& suite, const Options& options);

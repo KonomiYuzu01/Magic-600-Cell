@@ -1,4 +1,4 @@
-//! ABI 9's product API as Rust declarations: the constants and the `#[repr(C)]` rows of
+//! ABI 12's product API as Rust declarations: the constants and the `#[repr(C)]` rows of
 //! `renderer/core/include/sa2_interop.h`, x64 layout. `tests/abi_layout.rs` checks every name, offset, size and
 //! constant against the header.
 
@@ -7,8 +7,10 @@ use std::mem::size_of;
 /// `SA2_ABI_VERSION`. ABI 6 adds a view's shape ([`Sa2ViewShape`]); ABI 7 the piece style and the style slots
 /// ([`Sa2ViewStyle`]); ABI 8 the composite frame ([`Sa2Pane`], [`Sa2PaneRow`]); ABI 9 a view's focus
 /// ([`Sa2ViewFocus`]); ABI 10 a view's layout ([`Sa2ViewLayout`]); ABI 11 a view's pan (`sa2_view_pan_set`,
-/// [`VIEW_PAN_MAX`]).
-pub const ABI_VERSION: u32 = 11;
+/// [`VIEW_PAN_MAX`]). ABI 12 adds reference images and asynchronous capture.
+pub const ABI_VERSION: u32 = 12;
+pub const REFERENCE_BYTES: usize = 12_800_000;
+pub const REFERENCE_MAX_PX: u32 = 4096;
 /// `SA2_SLOTS`: the labelled sticker slots of 600-cell-Full.
 pub const SLOTS: usize = 259_800;
 /// `SA2_PIECES`: the length of a pose index.
@@ -34,6 +36,8 @@ impl Status {
     pub const CHECK_FAILED: Status = Status(8);
     pub const IO: Status = Status(9);
     pub const UNAVAILABLE: Status = Status(10);
+    pub const REFERENCE_BUDGET: Status = Status(11);
+    pub const REFERENCE_LOST: Status = Status(12);
 
     /// The header's name without the `SA2_` prefix, or `unknown`.
     pub fn name(self) -> &'static str {
@@ -49,6 +53,8 @@ impl Status {
             8 => "E_CHECK_FAILED",
             9 => "E_IO",
             10 => "E_UNAVAILABLE",
+            11 => "E_REFERENCE_BUDGET",
+            12 => "E_REFERENCE_LOST",
             _ => "unknown",
         }
     }
@@ -331,6 +337,14 @@ rows! {
         y: u32,
     }
 
+    /// The exact state bound at submission. Zero slot means live.
+    Sa2ReferenceRow {
+        struct_size: u32,
+        pose_count: u32,
+        slot: u64,
+        revision: u64,
+        digest: [u8; 32],
+    }
     /// `sa2_pane_row` (ABI 8): one pane of a produced composite frame.
     Sa2PaneRow {
         struct_size: u32,
@@ -529,10 +543,10 @@ impl Sa2ViewStyle {
     }
 }
 
-/// Whether every byte of a piece style channel uses only that channel's bits (ABI 7).
+/// Whether every byte of a piece style channel uses only that channel's bits (ABI 7; K2 adds pattern 6 and roles).
 pub fn piece_style_valid(bytes: &[u8], channel: u32) -> bool {
     if channel == STYLE_CHANNEL_STATUS {
-        return bytes.len() == PIECES && bytes.iter().all(|&b| b & 0xc0 == 0 && b & 7 <= 5 && (b >> 3) & 7 <= 4);
+        return bytes.len() == PIECES && bytes.iter().all(|&b| b & 7 <= 6 && (b >> 3) & 7 <= 4);
     }
     let allowed = match channel {
         STYLE_CHANNEL_FILL => STYLE_INDEX | STYLE_DIM,
@@ -641,8 +655,19 @@ pub struct Sa2StatusPattern {
     pub colour: [f32; 4],
 }
 
+pub const STATUS_JUST_MOVED: u32 = 6;
 pub const STATUS_WORDS: usize = PIECES.div_ceil(32);
 pub const STATUS_CAPTURE: u32 = 1;
+pub const ROLE_NONE: u32 = 0;
+pub const ROLE_TARGET: u32 = 1;
+pub const ROLE_WANTED: u32 = 2;
+pub const ROLE_IN_THE_WAY: u32 = 3;
+pub const ROLE_ENTRIES: usize = 4;
+pub const ROLE_SOLID: u32 = 1;
+pub const ROLE_DOUBLE: u32 = 2;
+pub const ROLE_BROKEN: u32 = 3;
+pub const ROLE_WIDTH_MIN: f32 = 0.01;
+pub const ROLE_WIDTH_MAX: f32 = 0.25;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -664,9 +689,9 @@ impl Sa2StatusStyle {
         if self.struct_size as usize != size_of::<Self>() || self.flags > STATUS_CAPTURE {
             return false;
         }
-        for (entries, last, lo, hi) in [(&self.patterns, 5, 2.0, 64.0), (&self.marks, 4, 0.05, 0.45)] {
+        for (entries, last_entry, last_shape, lo, hi) in [(&self.patterns, 6, 5, 2.0, 64.0), (&self.marks, 4, 4, 0.05, 0.45)] {
             for (i, e) in entries.iter().enumerate() {
-                let max_shape = if i == 0 || i > last { 0 } else { last as u32 };
+                let max_shape = if i == 0 || i > last_entry { 0 } else { last_shape as u32 };
                 if e.shape > max_shape
                     || !(if e.shape == 0 { 0.0 } else { lo }..=hi).contains(&e.spacing)
                     || !(if e.shape == 0 { 0.0 } else { 0.05 }..=0.95).contains(&e.width)
@@ -678,5 +703,30 @@ impl Sa2StatusStyle {
             }
         }
         true
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sa2RoleEntry { pub shape: u32, pub width: f32, pub pad: [f32; 2], pub colour: [f32; 4] }
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sa2RoleStyle { pub struct_size: u32, pub reserved: u32, pub entries: [Sa2RoleEntry; ROLE_ENTRIES] }
+
+impl Default for Sa2RoleStyle {
+    fn default() -> Self { Self { struct_size: size_of::<Self>() as u32, reserved: 0, entries: Default::default() } }
+}
+
+impl Sa2RoleStyle {
+    pub fn in_range(&self) -> bool {
+        self.struct_size as usize == size_of::<Self>()
+            && self.reserved == 0
+            && self.entries.iter().enumerate().all(|(i, e)| {
+                e.shape <= if i == 0 { 0 } else { ROLE_BROKEN }
+                    && (if e.shape == 0 { 0.0 } else { ROLE_WIDTH_MIN }..=ROLE_WIDTH_MAX).contains(&e.width)
+                    && e.pad == [0.0, 0.0]
+                    && e.colour.iter().all(|c| (0.0..=1.0).contains(c))
+            })
     }
 }

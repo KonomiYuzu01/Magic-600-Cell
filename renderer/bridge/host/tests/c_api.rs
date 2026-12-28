@@ -519,7 +519,11 @@ fn status_patterns_validate_and_use_the_separate_channel() {
         assert_eq!(m6h_set_status_style(host, &style), M6H_E_INVALID_ARGUMENT);
         assert_eq!(m6h_set_piece_style(host, ENGINE_REVISION, STYLE_CHANNEL_STATUS, bytes.as_ptr(), PIECES as u32, 0), M6H_OK, "{}", last_error(host));
         assert_eq!((*shim).fake.piece_styles[STYLE_CHANNEL_STATUS as usize].as_deref(), Some(bytes.as_slice()));
-        bytes[0] = 6;
+        bytes[0] = 6 | (1 << 6);
+        assert_eq!(m6h_set_piece_style(host, ENGINE_REVISION, STYLE_CHANNEL_STATUS, bytes.as_ptr(), PIECES as u32, 0), M6H_OK);
+        bytes[0] = 7;
+        assert_eq!(m6h_set_piece_style(host, ENGINE_REVISION, STYLE_CHANNEL_STATUS, bytes.as_ptr(), PIECES as u32, 0), M6H_E_INVALID_ARGUMENT);
+        bytes[0] = 5 << 3;
         assert_eq!(m6h_set_piece_style(host, ENGINE_REVISION, STYLE_CHANNEL_STATUS, bytes.as_ptr(), PIECES as u32, 0), M6H_E_INVALID_ARGUMENT);
         assert_eq!(m6h_status_drawn(host, 0, drawn.as_mut_ptr(), STATUS_WORDS as u32), M6H_OK);
         assert!(drawn.iter().all(|&bits| bits == 0));

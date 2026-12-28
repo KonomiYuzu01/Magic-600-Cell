@@ -147,7 +147,9 @@ struct Harness {
 
     Harness(const Options& options, int32_t queue_mode, int32_t barriers, bool is_external, const Device* shared = nullptr,
             DWORD wait_ms = timeout_ms)
-        : env(shared ? *shared : Device(options)), enhanced(barriers == SA2_BARRIERS_ENHANCED), external(is_external), wait(wait_ms) {
+        : env(shared ? *shared : Device(options)), enhanced(barriers == SA2_BARRIERS_ENHANCED), external(is_external),
+          // The software consumer can take over 10 seconds on a shared machine. Keep debug and hardware waits unchanged.
+          wait(options.no_debug_layer && options.mode == "warp" ? std::max<DWORD>(wait_ms, 60000) : wait_ms) {
         sa2_device_info info{};
         info.struct_size = sizeof(info);
         api(nullptr, sa2_probe(handle(env.device.Get()), handle(env.queue.Get()), handle(env.adapter.Get()), &info));
@@ -172,7 +174,7 @@ struct Harness {
         config.barrier_api = barriers;
         config.state_before_write = config.state_after_write = SA2_STATE_ALL_SHADER_RESOURCE;
         config.wait_timeout_ms = wait;
-        config.debug_callback = 1;
+        config.debug_callback = options.no_debug_layer ? 0 : 1;
         api(nullptr, sa2_attach(handle(env.device.Get()), handle(env.queue.Get()), &config, &ctx));
     }
     ~Harness() {
@@ -938,7 +940,8 @@ struct PoseFrames {
         return read(id, slot);
     }
     // ABI 8: a composite frame of the panes at the engine revision; the frame input names the first pane.
-    std::vector<uint32_t> draw_panes(uint64_t revision, const std::vector<sa2_pane>& panes) {
+    std::vector<uint32_t> draw_panes(uint64_t revision, const std::vector<sa2_pane>& panes,
+                                     const uint64_t* references = nullptr, const std::function<void()>& submitted = {}) {
         auto* ctx = harness.ctx;
         const uint64_t expected = ++frame;
         const auto slot = uint32_t(expected % SA2_RING_SLOTS);
@@ -955,7 +958,9 @@ struct PoseFrames {
         std::copy(std::begin(panes[0].camera_matrix), std::end(panes[0].camera_matrix), std::begin(input.camera_matrix));
         api(ctx, sa2_signal_godot_free(ctx, expected - 1));
         uint64_t id = 0;
-        api(ctx, sa2_frame_submit_panes(ctx, &input, panes.data(), uint32_t(panes.size()), &id));
+        if (references) api(ctx, sa2_frame_submit_references(ctx, &input, panes.data(), references, uint32_t(panes.size()), &id));
+        else api(ctx, sa2_frame_submit_panes(ctx, &input, panes.data(), uint32_t(panes.size()), &id));
+        if (submitted) submitted();
         expect(id == expected, "a composite frame did not get the next frame ID");
         return read(id, slot);
     }
@@ -1718,8 +1723,12 @@ void product_panes(const Options& options) {
     PoseFrames frames{harness};
     // One pane covering the target draws byte-identically to sa2_frame_submit.
     const auto single = frames.draw(1, 1, set1, Q1);
+    std::cout << "panes: live RGBA SHA-256 " << sb::sha256(std::span(reinterpret_cast<const uint8_t*>(single.data()), single.size() * 4)) << std::endl;
     const auto whole = frames.draw_panes(1, {make(1, set1, 0, 0, 640, 360, Q1)});
     expect(whole == single, "one pane covering the target does not draw byte-identically to sa2_frame_submit");
+    const uint64_t live[]{0};
+    expect(frames.draw_panes(1, {make(1, set1, 0, 0, 640, 360, Q1)}, live) == single,
+        "an all-live ABI 12 submission changed the ABI 11 picture");
     // Two panes, each matching its one-view frame; outside them the clear colour.
     const auto two = frames.draw_panes(1, {make(1, set1, 10, 30, Side, Side, Q1), make(2, set2, 330, 30, Side, Side, Q2)});
     const auto composite = frames.frame;
@@ -1830,7 +1839,7 @@ ChildResult child_process(const Options& options, const std::string& child) {
     const auto directory = exe.parent_path().wstring();
     const std::wstring child_name(child.begin(), child.end());
     std::wstring command = L"\"" + exe.wstring() + L"\" --child " + child_name
-        + (options.mode == "warp" ? L" --warp" : L" --hardware") + (options.debug ? L" --debug" : L"");
+        + (options.mode == "warp" ? L" --warp" : L" --hardware") + (options.debug ? L" --debug" : options.no_debug_layer ? L" --no-debug-layer" : L"");
     PROCESS_INFORMATION process{};
     win_check(CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
         EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, directory.c_str(), &startup.StartupInfo, &process), "CreateProcessW(selftest child)");
@@ -1854,7 +1863,8 @@ void run_gpu(Suite& suite, const Options& options) {
         for (bool external : {false, true}) {
             const auto label = std::string(queue == SA2_QUEUE_SAME ? "same" : "own") + '/'
                 + (barriers == SA2_BARRIERS_LEGACY ? "legacy" : "enhanced") + '/' + (external ? "external" : "created")
-                + " (300 frames, resize, negatives, references, debug)";
+                + (options.no_debug_layer ? " (300 frames, resize, negatives, references, no debug layer)"
+                                          : " (300 frames, resize, negatives, references, debug)");
             suite.check(label, [&] { configuration(options, queue, barriers, external); });
         }
     // Reuse one stand-in device across the complete ABI 2 matrix; geometry runs
@@ -2868,6 +2878,213 @@ void run_focus(Suite& suite, const Options& options) {
 void run_panes(Suite& suite, const Options& options) {
     expect(options.mode == "warp", "the composite frame check runs on WARP only");
     suite.check("panes warp", [&] { product_panes(options); });
+}
+
+// Hold this WARP producer at a known point. Always unblock before the harness drains, even on a failed assertion.
+struct ReferenceHold {
+    ComPtr<ID3D12Fence> fence;
+    explicit ReferenceHold(Harness& harness) {
+        check(harness.env.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence(reference test)");
+        name(fence.Get(), L"SA2 reference test hold");
+        check(harness.env.queue->Wait(fence.Get(), 1), "Wait(reference test)");
+    }
+    ~ReferenceHold() { if (fence) fence->Signal(1); }
+    void release() { check(fence->Signal(1), "Signal(reference test)"); fence.Reset(); }
+};
+
+// ABI 12. Compare with independent live draws at the same pixel origins (D3D12 subpixel rounding matters).
+void run_reference(Suite& suite, const Options& options) {
+    using namespace panes_check;
+    expect(options.mode == "warp", "the reference check runs on WARP only");
+    suite.check("reference two images and moving head", [&] {
+        Harness harness(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false, nullptr, 60000);
+        load(harness, Side * 2, Side);
+        auto* ctx = harness.ctx;
+        PoseFrames frames{harness};
+        const auto q = double_rotation(0, 3, 0.35, 1, 2, 0.2);
+        const std::vector<sa2_pane> pair{make(1, 0, 0, 0, Side, Side, q), make(2, 0, Side, 0, Side, Side, q)};
+        const auto old = frames.draw_panes(1, pair);
+        std::vector<uint32_t> labels(SA2_SLOTS);
+        const auto rotate = [&](uint32_t cells) {
+            for (uint32_t i = 0; i < SA2_SLOTS; ++i) labels[i] = (i + cells * 433) % SA2_SLOTS;
+        };
+        rotate(0);
+        sa2_engine_image image{sizeof(sa2_engine_image)};
+        image.revision = 1;
+        image.labels = labels.data();
+        image.digest[31] = 91;
+        uint64_t slot = 0, adopted = 0;
+        api(ctx, sa2_reference_create(ctx, 0, &slot));
+        labels.back() = SA2_SLOTS;
+        expect(sa2_reference_prepare(ctx, slot, &image) == SA2_E_INVALID_ARGUMENT, "invalid last label accepted");
+        labels.back() = SA2_SLOTS - 1;
+        api(ctx, sa2_reference_prepare(ctx, slot, &image));
+        rotate(163);
+        expect(sa2_reference_prepare(ctx, slot, &image) == SA2_E_WRONG_STATE, "overwrote an immutable upload");
+        image.revision = 2;
+        image.digest[31] = 92;
+        api(ctx, sa2_engine_adopt(ctx, &image, &adopted));
+        const auto current = frames.draw_panes(2, pair);
+        const uint64_t bindings[]{slot, 0};
+        const auto start = std::chrono::steady_clock::now();
+        const auto mixed = frames.draw_panes(2, pair, bindings);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        const auto frame = frames.frame;
+        size_t changed = 0;
+        std::vector<uint32_t> earlier;
+        for (size_t i = 0; i < mixed.size(); ++i) {
+            const bool left = i % (2 * Side) < Side;
+            expect(mixed[i] == (left ? old[i] : current[i]), "mixed frame disagrees with independent live picture");
+            if (left) {
+                earlier.push_back(mixed[i]);
+                changed += mixed[i] != current[i];
+            }
+        }
+        std::cout << "reference: " << changed << " different pixels, two panes including consumer read "
+                  << std::chrono::duration<double, std::milli>(elapsed).count() << " ms" << std::endl;
+        expect(changed > 1000, "earlier stickers still use live colours");
+        uint64_t ticket = 0;
+        std::vector<uint32_t> rgba(Side * Side, 0xcccccccc);
+        auto* bytes = reinterpret_cast<uint8_t*>(rgba.data());
+        const auto size = uint32_t(rgba.size() * 4);
+        ReferenceHold pending(harness);
+        api(ctx, sa2_reference_render(ctx, slot, pair[0].camera_matrix, Side, Side, &ticket));
+        uint64_t extra = 0;
+        expect(sa2_reference_render(ctx, slot, pair[0].camera_matrix, Side, Side, &extra) == SA2_E_UNAVAILABLE && !extra,
+            "unbounded readback staging");
+        expect(sa2_reference_read(ctx, ticket, bytes, size) == SA2_E_UNAVAILABLE && rgba[0] == 0xcccccccc,
+            "pending readback wrote bytes or waited");
+        rotate(253);
+        image.revision = 3;
+        api(ctx, sa2_engine_adopt(ctx, &image, &adopted));
+        pending.release();
+        expect(frames.draw_panes(3, pair) != current, "live head did not move");
+        expect(sa2_reference_read(ctx, ticket, bytes, size - 1) == SA2_E_INVALID_ARGUMENT, "short read consumed the answer");
+        api(ctx, sa2_reference_read(ctx, ticket, bytes, size));
+        expect(rgba == earlier, "readback changed with the live head");
+        sa2_reference_row origin{sizeof(sa2_reference_row)};
+        api(ctx, sa2_frame_reference(ctx, frame, 0, &origin));
+        expect(origin.slot == slot && origin.revision == 1 && origin.digest[31] == 91, "lost reference digest");
+        api(ctx, sa2_frame_reference(ctx, frame, 1, &origin));
+        expect(!origin.slot && origin.revision == 2 && origin.digest[31] == 92, "live report followed a later adoption");
+        expect(sa2_reference_read(ctx, ticket, bytes, size) == SA2_E_WRONG_STATE, "consumed ticket still answered");
+        const auto point = covered_point(earlier);
+        uint64_t pick_ticket = 0;
+        api(ctx, sa2_pick_request(ctx, frame, point.first, point.second, &pick_ticket));
+        sa2_pick_row row{sizeof(sa2_pick_row)};
+        expect(sa2_pick_poll(ctx, pick_ticket, &row) == SA2_E_WRONG_STATE, "legacy poll exposed a historical pick");
+        api(ctx, sa2_drain(ctx, harness.wait));
+        api(ctx, sa2_pick_poll_reference(ctx, pick_ticket, &row, &origin));
+        expect(row.state == SA2_PICK_READY && row.instance && row.instance <= SA2_SLOTS && origin.slot == slot
+            && origin.digest[31] == 91, "reference pick lost its ID or digest");
+
+        ReferenceHold stopped(harness);
+        api(ctx, sa2_reference_render(ctx, slot, pair[0].camera_matrix, 307, 251, &ticket));
+        api(ctx, sa2_reference_stop(ctx, ticket));
+        expect(sa2_reference_render(ctx, slot, pair[0].camera_matrix, Side, Side, &extra) == SA2_E_UNAVAILABLE,
+            "stopped staging was overwritten in flight");
+        stopped.release();
+        api(ctx, sa2_drain(ctx, harness.wait));
+        api(ctx, sa2_reference_render(ctx, slot, pair[0].camera_matrix, Side, Side, &extra));
+        expect(extra != ticket && sa2_reference_read(ctx, ticket, bytes, size) == SA2_E_WRONG_STATE,
+            "a stopped ticket claimed a newer answer");
+        api(ctx, sa2_drain(ctx, harness.wait));
+        harness.clear_ring();
+        harness.make_ring(Side * 2, Side * 2);
+        api(ctx, sa2_resize(ctx, Side * 2, Side * 2));
+        api(ctx, sa2_reference_read(ctx, extra, bytes, size));
+        expect(rgba == earlier, "resize changed pending answer");
+        api(ctx, sa2_pick_request(ctx, frame, point.first, point.second, &pick_ticket));
+        api(ctx, sa2_pick_poll_reference(ctx, pick_ticket, &row, &origin));
+        expect(row.state == SA2_PICK_STALE && row.stale == SA2_PICK_STALE_TARGET && origin.slot == slot,
+            "resize did not stale an old reference pick");
+
+        // A synthetic off-lattice pose for every even piece, as in --poses. Give two different uploads the
+        // same caller digest and revision to catch any aliasing by metadata.
+        rotate(0);
+        image.revision = 1;
+        image.digest[31] = 91;
+        std::vector<int32_t> index(SA2_PIECES);
+        for (uint32_t piece = 0; piece < SA2_PIECES; ++piece) index[piece] = int32_t(piece % 2 == 0);
+        const auto rotation = double_rotation(0, 1, 0.7, 2, 3, 0.4);
+        float poses[32]{};
+        for (int i = 0; i < 16; ++i) { poses[i] = i % 5 == 0 ? 1.0f : 0.0f; poses[16 + i] = float(rotation[i]); }
+        int32_t lattice[]{0, -1};
+        image.pose_count = 2; image.pose_index = index.data(); image.poses = poses; image.pose_lattice = lattice;
+        uint64_t jumbled = 0;
+        api(ctx, sa2_reference_create(ctx, 2, &jumbled));
+        index.back() = 2;
+        expect(sa2_reference_prepare(ctx, jumbled, &image) == SA2_E_INVALID_ARGUMENT, "bad pose index accepted");
+        index.back() = 0;
+        api(ctx, sa2_reference_prepare(ctx, jumbled, &image));
+        const std::vector<sa2_pane> quad{pair[0], pair[1], make(3, 0, 0, Side, Side, Side, q),
+                                         make(4, 0, Side, Side, Side, Side, q)};
+        const uint64_t three[]{jumbled, slot, 0, slot};
+        const auto live = frames.draw_panes(3, quad);
+        const auto begin = std::chrono::steady_clock::now();
+        ReferenceHold reading(harness);
+        api(ctx, sa2_reference_render(ctx, jumbled, pair[0].camera_matrix, Side, Side, &ticket));
+        const auto four = frames.draw_panes(3, quad, three, [&] {
+            api(ctx, sa2_reference_retire(ctx, jumbled));
+            api(ctx, sa2_reference_retire(ctx, slot));
+            expect(sa2_reference_render(ctx, slot, pair[0].camera_matrix, Side, Side, &extra) == SA2_E_WRONG_STATE,
+                "retired reference was accepted");
+            reading.release();
+        });
+        std::cout << "reference: capture plus four panes including consumer read "
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count() << " ms" << std::endl;
+        api(ctx, sa2_reference_read(ctx, ticket, bytes, size));
+        expect(rgba != earlier, "equal digests aliased the posed and unposed images");
+        sa2_pane_row rows[4]{};
+        for (auto& r : rows) r.struct_size = sizeof(r);
+        uint32_t count = 0;
+        api(ctx, sa2_frame_panes(ctx, frames.frame, rows, 4, &count));
+        expect(count == 4, "four-pane report lost panes");
+        for (uint32_t i = 0; i < count; ++i) {
+            api(ctx, sa2_frame_reference(ctx, frames.frame, i, &origin));
+            expect(origin.slot == three[i] && origin.pose_count == (i ? 0u : 2u) && (!three[i] || origin.digest[31] == 91),
+                "retirement corrupted a frame source");
+            expect(rows[i].vertex_evals == 18288000, "a reference pane lost full geometry");
+        }
+        image.revision = 4;
+        api(ctx, sa2_engine_adopt(ctx, &image, &adopted));
+        const auto posed = frames.draw_panes(4, quad);
+        image.revision = 5;
+        image.pose_count = 0; image.pose_index = nullptr; image.poses = nullptr; image.pose_lattice = nullptr;
+        api(ctx, sa2_engine_adopt(ctx, &image, &adopted));
+        const auto solved = frames.draw_panes(5, quad);
+        for (size_t i = 0; i < four.size(); ++i) {
+            const size_t pane = (i % (2 * Side)) / Side + (i / (2 * Side * Side)) * 2;
+            expect(four[i] == (pane == 0 ? posed[i] : pane == 2 ? live[i] : solved[i]),
+                "four-pane draw disagrees with independent engine images");
+            if (pane == 0) expect(four[i] == rgba[i / (2 * Side) * Side + i % (2 * Side)], "posed readback mismatch");
+        }
+        api(ctx, sa2_drain(ctx, harness.wait));
+        api(ctx, sa2_scene_unload(ctx));
+        harness.finish(options.debug);
+    });
+    if (!suite.passed()) return;
+    suite.check("reference budget and device loss", [&] {
+        Harness harness(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false);
+        load(harness, Side, Side);
+        auto* ctx = harness.ctx;
+        uint64_t slot = 0;
+        for (int i = 0; i < 12; ++i) api(ctx, sa2_reference_create(ctx, 0, &slot));
+        uint64_t refused = 1;
+        expect(sa2_reference_create(ctx, 0, &refused) == SA2_E_REFERENCE_BUDGET && !refused,
+            "the thirteenth lattice allocation escaped the budget");
+        std::vector<uint32_t> labels(SA2_SLOTS);
+        for (uint32_t i = 0; i < SA2_SLOTS; ++i) labels[i] = i;
+        sa2_engine_image image{sizeof(sa2_engine_image)};
+        image.labels = labels.data();
+        api(ctx, sa2_reference_prepare(ctx, slot, &image));
+        api(ctx, sa2_remove_device(ctx));
+        expect(sa2_reference_retire(ctx, slot) == SA2_E_REFERENCE_LOST, "device removal left a usable reference");
+        api(ctx, sa2_scene_unload(ctx));
+        harness.clear_ring();
+        api(ctx, sa2_detach(ctx));
+        harness.ctx = nullptr;
+    });
 }
 
 // ABI 11's WARP check (--warp --pan): a view's pan. A zero pan draws byte-identically to no call, in a one-view frame and

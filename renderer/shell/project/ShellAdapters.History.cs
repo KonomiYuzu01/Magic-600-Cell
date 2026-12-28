@@ -53,9 +53,10 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         _seat = seat;
         panel.Command += Press;
         seat.Feed.Received += Take;
-        seat.Feed.Closed += _history.Close;
+        seat.Feed.Closed += CloseAll;
         seat.Frame.Rebuilt += panel.Refresh;
         seat.Frame.Recoloured += panel.Refresh;
+        ShellAdapters.Past.Attach(seat, DescribeEntry, () => _history.ShowsLayout ? null : _history.Opened, NewestEntry);
         if (seat.Feed.Last is { } last)
         {
             _history.Take(last);
@@ -65,11 +66,12 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 
     public void Detach()
     {
+        ShellAdapters.Past.Detach();
         if (_seat is { } seat && _panel is { } panel)
         {
             panel.Command -= Press;
             seat.Feed.Received -= Take;
-            seat.Feed.Closed -= _history.Close;
+            seat.Feed.Closed -= CloseAll;
             seat.Frame.Rebuilt -= panel.Refresh;
             seat.Frame.Recoloured -= panel.Refresh;
         }
@@ -77,9 +79,8 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         (_seat, _panel) = (null, null);
     }
 
-    public bool Handles(string command, string? argument) => SolveHistory.Handles(command, argument);
-
-    public string? Unavailable(string command, string? argument) => _history.Why(command, argument);
+    public bool Handles(string command, string? argument) => SolveHistory.Handles(command, argument) || (!ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument));
+    public string? Unavailable(string command, string? argument) => !ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument) ? ShellAdapters.Past.Unavailable(command, argument) : _history.Why(command, argument);
 
     /// <summary>At most one page, after the frame is submitted, and none while the dock is out of sight, a turn moves or a key
     /// is on its way or waits for its turn: a reading ends the keys, and the list can wait.</summary>
@@ -91,6 +92,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             Send(seat, SolveHistory.ReturnRow, press, _by);
         }
         _history.Step(this, _panel?.IsVisibleInTree() != true || D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+        ShellAdapters.Past.Step(D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
     }
 
     /// <summary>K2 P2: the host ends the keys on their way before it answers, and one of them may open another solve. The window
@@ -107,6 +109,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
+        if (!ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument)) { ShellAdapters.Past.Execute(command, argument, asked); return; }
         if (command == SolveHistory.ShowRow)
         {
             _history.Show(argument == "layout");
@@ -115,6 +118,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         if (command == SolveHistory.ToggleRow)
         {
             _history.Toggle(argument);
+            if (!_history.ShowsLayout && _history.Opened is { } chosen) ShellAdapters.Past.SelectionChanged(chosen);
             return;
         }
         if (_seat is not { } seat)
@@ -166,9 +170,19 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 
     private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("history"));
 
+    private void CloseAll() { _history.Close(); ShellAdapters.Past.Closed(); }
+    private long? NewestEntry() => _history.Moves.Shown is { Entries.Count: > 0 } page ? page.Entries[0].Entry : null;
+    private (int? Step, int Total) DescribeEntry(long entry)
+    {
+        if (_history.Moves.Shown is not { Next: null } page) return (null, 0);
+        for (int i = 0; i < page.Entries.Count; i++) if (page.Entries[i].Entry == entry) return (page.Entries.Count - i, page.Entries.Count);
+        return (null, page.Entries.Count);
+    }
+
     private void Take(CommandReceipt receipt)
     {
         _history.Take(receipt);
+        ShellAdapters.Past.Take(receipt);
         if (SolveHistory.Jumped(receipt) is { } words)
         {
             _seat?.Frame.Say(words);

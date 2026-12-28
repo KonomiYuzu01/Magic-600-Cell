@@ -571,13 +571,14 @@ impl ShellHost {
         {
             return false;
         }
-        let (panes, viewport) = (self.drawn_panes(), self.host.view(VIEW).map_or((0, 0), |view| view.viewport));
+        let ((live, references), viewport) =
+            (self.classify_panes(), self.host.view(VIEW).map_or((0, 0), |view| view.viewport));
         let shows = |pane: &Pane| {
             pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW
                 && (pane.style == 0 || !self.leaving_out[pane.style as usize - 1])
                 && !self.cropped.contains(&pane.view)
         };
-        panes.iter().all(|pane| pane.rect().inside(viewport)) && panes.iter().any(shows)
+        live.iter().chain(&references).all(|pane| pane.rect().inside(viewport)) && live.iter().any(shows)
     }
 
     /// Ends the preview's presentation once the screen cannot show it whole any more: no frame drawn until now counts,

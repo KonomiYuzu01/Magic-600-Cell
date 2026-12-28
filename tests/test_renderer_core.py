@@ -1,4 +1,4 @@
-"""Headless checks of the renderer core's product copy (renderer/core/, S-A2 with ABI 8).
+"""Headless checks of the renderer core's product copy (renderer/core/, S-A2 with ABI 12).
 
 The core builds only on Windows with MSVC (renderer/core/check_core.py). These checks need only the
 Python standard library and run anywhere. They check that:
@@ -6,7 +6,7 @@ Python standard library and run anywhere. They check that:
   work/experiments/, and every "verbatim" product file equals its source;
 - the provenance table lists exactly the files under renderer/core/;
 - the CMake build names no source outside renderer/core/;
-- the ABI header pins version 8, keeps every ABI 2 declaration, layout and constant and the ABI 3
+- the ABI header pins version 12, keeps every ABI 2 declaration, layout and constant and the ABI 3
   additions, pins the ABI 4 product declarations, struct sizes and constants, and pins ABI 5's
   route B declarations and constants (route B is accepted for now by the owner on 18 Nov 2026,
   pending three owner-machine checks), and pins C9 U5's user-stage declarations, constants and
@@ -59,7 +59,7 @@ def structs(header: str) -> dict[str, str]:
 
 
 def declarations(header: str) -> set[str]:
-    return {line.strip() for line in header.splitlines() if line.startswith("SA2_API ") and line.rstrip().endswith(";")}
+    return {" ".join(decl.split()) for decl in re.findall(r"^SA2_API [^;]+;", header, re.M)}
 
 
 def defines(header: str) -> dict[str, str]:
@@ -158,7 +158,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(values["SHADERS"], built)
         self.assertEqual(len(built), 8)
         self.assertTrue({"id_ps.dxil", "lattice_cs.dxil", "product_ps.dxil", "product_vs.dxil"} <= set(built))
-        self.assertEqual(len(values["CPU_CHECKS"]), 43)
+        self.assertEqual(len(values["CPU_CHECKS"]), 44)
+        self.assertIn("reference reservation and fences", values["CPU_CHECKS"])
         # The self-test's own check names, so a check added to selftest.cpp without its name here fails on Linux too.
         selftest = (CORE / "src" / "selftest.cpp").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r'suite\.check\("([^"]+)"', selftest)), values["CPU_CHECKS"])
@@ -297,6 +298,18 @@ ABI10 = {
 ABI11 = {
     "SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);",
 }
+ABI12 = {
+    "SA2_API int32_t sa2_reference_create(sa2_context* ctx, uint32_t pose_count, uint64_t* out_slot);",
+    "SA2_API int32_t sa2_reference_prepare(sa2_context* ctx, uint64_t slot, const sa2_engine_image* image);",
+    "SA2_API int32_t sa2_reference_retire(sa2_context* ctx, uint64_t slot);",
+    "SA2_API int32_t sa2_frame_submit_references(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes, const uint64_t* slots, uint32_t count, uint64_t* out_frame_id);",
+    "SA2_API int32_t sa2_frame_reference(sa2_context* ctx, uint64_t frame_id, uint32_t pane, sa2_reference_row* out);",
+    "SA2_API int32_t sa2_pick_poll_reference(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out, sa2_reference_row* source);",
+    "SA2_API int32_t sa2_reference_render(sa2_context* ctx, uint64_t slot, const float* camera, uint32_t width, uint32_t height, uint64_t* out_ticket);",
+    "SA2_API int32_t sa2_reference_read(sa2_context* ctx, uint64_t ticket, uint8_t* rgba, uint32_t bytes);",
+    "SA2_API int32_t sa2_reference_stop(sa2_context* ctx, uint64_t ticket);",
+    "SA2_API int32_t sa2_role_style_set(sa2_context* ctx, const sa2_role_style* style);",
+}
 ABI11_DEFINES = {"SA2_VIEW_PAN_MAX": "8191"}
 ABI10_DEFINES = {"SA2_LAYOUT_CHAIN": "0u", "SA2_LAYOUT_HOPF_RINGS": "1u", "SA2_LAYOUT_RING_SHEET": "2u", "SA2_HOPF_RINGS": "20u",
                  "SA2_STYLE_HIDE_MARKED": "3u", "SA2_STYLE_HIDE_UNMARKED": "4u", "SA2_STYLE_ERROR": "0x10u",
@@ -309,8 +322,8 @@ class AbiTests(unittest.TestCase):
         self.header = text(CORE / "include" / "sa2_interop.h")
         self.abi2 = text(SA2_HEADER)
 
-    def test_version_is_11(self):
-        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["11u"])
+    def test_version_is_12(self):
+        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["12u"])
         self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.abi2, re.M), ["2u"])
 
     def test_abi2_scene_config_layout_is_pinned(self):
@@ -337,7 +350,14 @@ class AbiTests(unittest.TestCase):
 
     def test_abi4_and_abi5_additions(self):
         added = declarations(self.header) - declarations(self.abi2)
-        self.assertEqual(added, ABI3 | ABI4 | ABI5 | ABI5_U5 | ABI6 | ABI7 | ABI8 | ABI9 | ABI10 | ABI11)
+        self.assertEqual(added, ABI3 | ABI4 | ABI5 | ABI5_U5 | ABI6 | ABI7 | ABI8 | ABI9 | ABI10 | ABI11 | ABI12)
+
+    def test_abi12_reference_limits_and_source_are_pinned(self):
+        constants = defines(self.header)
+        for name, value in {"SA2_REFERENCE_BYTES": "12800000u", "SA2_REFERENCE_MAX_PX": "4096u",
+                            "SA2_E_REFERENCE_BUDGET": "11", "SA2_E_REFERENCE_LOST": "12"}.items():
+            self.assertEqual(constants[name], value)
+        self.assertIn("static_assert(sizeof(sa2_reference_row) == 56,", self.header)
 
     def test_abi11_view_pan_is_pinned(self):
         values = defines(self.header)
@@ -449,6 +469,131 @@ class AbiTests(unittest.TestCase):
             with self.subTest(struct=name):
                 self.assertIn(f'static_assert(sizeof({name}) == {size}, "{name} requires the x64 ABI");', self.header)
                 self.assertIn(f"static_assert(sizeof({name}) == {size});", text(CORE / "src" / "product.h"))
+
+
+class CoreStatesNeverTests(unittest.TestCase):
+    def setUp(self):
+        self.header = text(CORE / "include" / "sa2_interop.h")
+
+    def test_never1_conflict_and_protection_not_replaced_by_new_states(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        self.assertIn("bool statusConflict(uint style) {\n    return statusOn != 0 && ((style >> 24) & 7u) == 2u;\n}", hlsl)
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        self.assertIn("rolesOn != 0", ps)
+        self.assertLess(ps.index("if (roled) colour.rgb = "), ps.index("if (status != 0)"),
+                        "roles must draw before status patterns and marks so conflict/protection are never replaced")
+        patterns = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn("JustMoved = 6", patterns)
+
+    def test_never2_reference_pane_carries_no_role_or_just_moved(self):
+        scene = text(CORE / "src" / "scene.cpp")
+        self.assertIn("pane.source.slot ? nullptr : plan.roles", scene)
+        self.assertIn("pane.source.slot ? nullptr : plan.status", scene)
+        product = text(CORE / "src" / "product.cpp")
+        self.assertIn("style_.reset();", product)
+
+    def test_never3_hidden_piece_never_visible_or_pickable_through_role(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        hides = hlsl[hlsl.index("bool hides("):hlsl.index("bool jumbleOptions(")]
+        self.assertNotIn("rolesOn", hides)
+        self.assertNotIn(">> 30", hides)
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        self.assertIn("role = referenceOnly ? 0 : input.style >> 30;", ps)
+        id_ps = hlsl[hlsl.index("uint styledIdPs("):]
+        self.assertNotIn("rolesOn", id_ps)
+        self.assertNotIn(">> 30", id_ps)
+
+    def test_never5_role_table_and_reserved_byte_validation(self):
+        self.assertIn("typedef struct sa2_role_style {", self.header)
+        self.assertIn("static_assert(sizeof(sa2_status_style) == 520,", self.header)
+        self.assertIn("static_assert(sizeof(sa2_role_style) == 136,", self.header)
+        self.assertIn("sa2_role_style_set(sa2_context* ctx, const sa2_role_style* style);", self.header)
+        product = text(CORE / "src" / "product.cpp")
+        self.assertIn("void Product::set_role_style(const sa2_role_style* style)", product)
+        self.assertIn("(b & 7u) <= 6", product)
+        self.assertIn("((b >> 3) & 7u) <= 4", product)
+
+    def test_never6_no_pixel_branch_without_roles_and_cbuffer_layout_fixed(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        cb = hlsl[hlsl.index("cbuffer ViewStyle : register(b1) {"):hlsl.index("};", hlsl.index("cbuffer ViewStyle : register(b1) {"))]
+        expected_fields = [
+            "float4 palette[16];",
+            "float4 matrixRows[3];",
+            "uint tintMode, dimMode;",
+            "float dimAmount, outlineWidth;",
+            "uint matrixOn, sliceMode;",
+            "float sliceShrink, shellMinCos;",
+            "float shellMaxCos;",
+            "uint statusOn, rolesOn, slicePad2;",
+            "float4 ghost;",
+            "StatusPattern patterns[8];",
+            "StatusPattern marks[8];",
+            "RoleEntry roles[4];",
+        ]
+        pos = -1
+        for field in expected_fields:
+            nxt = cb.find(field)
+            self.assertGreater(nxt, pos, f"cbuffer field missing or moved: {field}")
+            pos = nxt
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        before_roles, after_roles = ps.split("if (rolesOn != 0)", 1)
+        self.assertNotIn("roleInk", before_roles)
+        self.assertNotIn(">> 30", before_roles)
+        self.assertNotIn("roles[", before_roles)
+        self.assertIn("roles_on", text(CORE / "src" / "product.h"))
+        self.assertIn("static_assert(sizeof(ViewStyle) == 368);", text(CORE / "src" / "product.h"))
+        self.assertNotIn("rolesOn", text(CORE / "shaders" / "product.hlsl"))
+
+
+class CoreStatesRepairTests(unittest.TestCase):
+    """Failing-first regression checks for K2 core-state repair items 1, 3, 5, 6, 7, 9."""
+
+    def test_repair1_shell_status_is_hook_only(self):
+        cs = text(ROOT / "renderer" / "shell" / "project" / "D02" / "ShellStatus.cs")
+        for forbidden in ("TakeReceipt", "justMoved", "lastMoment", "rolesRead", "SetRoles", "SolveStripRequests.Roles"):
+            self.assertNotIn(forbidden, cs)
+        state = text(ROOT / "renderer" / "shell" / "solve-state.json")
+        for forbidden in ("justMoved", "lastMoment", "rolesRead"):
+            self.assertNotIn(forbidden, state)
+
+    def test_repair3_role_table_bounds_guard(self):
+        host_cs = text(ROOT / "renderer" / "shell" / "project" / "HostLibrary.cs")
+        self.assertIn("e.Code is < 1 or > 3", host_cs)
+        patterns_cs = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn("private RoleTable(", patterns_cs)
+
+    def test_repair4_six_patterns_supported(self):
+        patterns_cs = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn('"just_moved"', patterns_cs)
+        host_cs = text(ROOT / "renderer" / "shell" / "project" / "HostLibrary.cs")
+        self.assertIn("entry.Code is < 1 or > 6", host_cs)
+
+    def test_repair5_only_the_ink_of_a_role_stays_in_a_slices_opening(self):
+        hlsl = text(CORE / "shaders" / "styled.hlsl")
+        ps = hlsl[hlsl.index("float4 styledPs("):hlsl.index("uint styledIdPs(")]
+        self.assertIn("roled = role != 0 && roles[role].colour.a > 0 && roleInk(roles[role], input.corner, edge - base);", ps)
+        self.assertIn("if (sliceHole(input.style, input.corner) && !marked && !roled) discard;", ps)
+        self.assertEqual(ps.count("roleInk("), 1)  # what stays in the opening and what is inked are one question
+
+    def test_repair6_every_style_has_one_version(self):
+        # A second version for the role bits let a pick key move on without a new copy, so the newest frame answered no pick.
+        self.assertNotIn("role_version", text(CORE / "src" / "product.h") + text(CORE / "src" / "product.cpp"))
+        self.assertIn("a new pick key went without a new copy", text(CORE / "src" / "selftest.cpp"))
+
+    def test_repair7_capture_reaches_plan_for_role_only(self):
+        prod = text(CORE / "src" / "product.cpp")
+        self.assertIn("style_->any[SA2_STYLE_CHANNEL_STATUS] || has_roles", prod)
+        self.assertIn("role-only bytes with capture did not carry status table", text(CORE / "src" / "selftest.cpp"))
+
+    def test_repair9_pick_and_reference_tests_use_real_targets(self):
+        bridge = text(ROOT / "rust" / "c600-render" / "tests" / "bridge.rs")
+        never4 = bridge[bridge.index("fn never4_"):bridge.index("fn never5_")]
+        self.assertIn("set_role_style", never4)
+        self.assertIn("slot_piece", never4)
+        held = text(ROOT / "renderer" / "bridge" / "host" / "tests" / "style_held.rs")
+        never2 = held[held.index("fn never2_"):]
+        self.assertIn("references::install", never2)
+        self.assertIn("pane_source(1)", never2)
 
 
 if __name__ == "__main__":

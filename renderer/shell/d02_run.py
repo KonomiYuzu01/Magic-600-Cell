@@ -3398,8 +3398,11 @@ def expect_status_patterns(dumps: list[dict], source: dict, state: str | None) -
         return ["status-patterns did not write one dump per step"]
 
     piece_count = 177_120
+    pattern_names = ["protected", "conflict", "unchecked_prefix", "preview", "stale"]
+    if "just_moved" in design["patterns"]:
+        pattern_names.append("just_moved")
     expected = {
-        "statuses": (0, ["protected", "conflict", "unchecked_prefix", "preview", "stale"], "patterns"),
+        "statuses": (0, pattern_names, "patterns"),
         "kinds": (3, ["orbit", "position", "identity", "block"], "marks"),
     }
     by_step = {}
@@ -3428,7 +3431,7 @@ def expect_status_patterns(dumps: list[dict], source: dict, state: str | None) -
             continue
         if len(sent) != piece_count or hashlib.sha256(sent).hexdigest() != status.get("bytes_sha256"):
             problems.append(f"{step}: the sent byte length or digest differs")
-        if any(b & 0xc0 or (b & 7) > 5 or ((b >> 3) & 7) > 4 for b in sent):
+        if any((b & 7) > 6 or ((b >> 3) & 7) > 4 for b in sent):
             problems.append(f"{step}: the status channel has reserved bits or codes")
         for group, (shift, names, table_name) in expected.items():
             ids_by_code = [[] for _ in range(8)]

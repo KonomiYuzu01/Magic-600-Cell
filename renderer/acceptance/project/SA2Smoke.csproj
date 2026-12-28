@@ -1,8 +1,12 @@
 <Project Sdk="Godot.NET.Sdk/4.7.2">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
+  <ItemGroup Condition="Exists('override.cfg')">
+    <EmbeddedResource Include="turn.json" LogicalName="turn.json" />
+    <EmbeddedResource Include="slot_piece.u32" LogicalName="slot_piece.u32" />
+  </ItemGroup>
 </Project>

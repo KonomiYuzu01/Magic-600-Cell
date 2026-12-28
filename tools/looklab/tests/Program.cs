@@ -449,6 +449,7 @@ internal static partial class Program
             ("D02StickerColouring", D02StickerColouring),
             ("D02SceneLookDraftRequests", D02SceneLookDraftRequests),
             ("D02StatusPatterns", D02StatusPatterns),
+            ("D02StatusJustMovedAndRoles", D02StatusJustMovedAndRoles),
             ("D02InstrumentPlaceholders", D02InstrumentPlaceholders),
             ("D02FrameFitHeights", D02FrameFitHeights),
             ("D02FrameFitAnnotationArea", D02FrameFitAnnotationArea),
@@ -552,6 +553,8 @@ internal static partial class Program
         tests.AddRange(K2MarksTests());
         // K2: into Jumble and out again, in the window.
         tests.AddRange(K2CrossingTests());
+        // K2: look at an earlier state of the solve in the window.
+        tests.AddRange(K2PastViewTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

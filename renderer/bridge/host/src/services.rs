@@ -1066,9 +1066,9 @@ pub unsafe extern "C" fn m6h_views(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let paned = |view| shell.panes.iter().flatten().any(|pane| pane.view == view);
-            let global = paned(VIEW) || shell.panes.iter().all(Option::is_none);
-            let local = shell.local_open && shell.local_visible && paned(LOCAL);
+            let (live, _) = shell.classify_panes();
+            let global = live.iter().any(|pane| pane.view == VIEW) || shell.panes.iter().all(Option::is_none);
+            let local = shell.local_open && live.iter().any(|pane| pane.view == LOCAL);
             let services = open(shell)?;
             let views = services.views.as_ref().map(|views| views.json(global, local));
             let views = views.ok_or_else(|| services.failure("views"))?;
