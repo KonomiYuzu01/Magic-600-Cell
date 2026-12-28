@@ -46,7 +46,15 @@ public sealed class ResearchDesk
 {
     public const string OpenAction = "open", LastAction = "last", FilesAction = "files", ImportAction = "import", CloseAction = "close", AgainAction = "again", StopAction = "stop";
     public const string Word = "evidence.word", Import = "research.archive.import";
-    public const string NotOpen = "open a research folder in Analyse first", Busy = "another research job runs", Stopped = "stopped", Choose = "choose it in Research";
+    public const string OpenRow = "research.folder.open", FilesRow = "research.files.add";
+    public static readonly IReadOnlyList<ChromeCommand> WindowRows = Array.AsReadOnly(new[]
+    {
+        new ChromeCommand(OpenRow, "Open research folder", "file", new[] { "any" }, "Opens a research folder, or starts a new one in an empty folder. Type a path after the row's name, or leave it blank for the file dialog."),
+        new ChromeCommand(FilesRow, "Add research files", "file", new[] { "any" }, "Adds a file for reading in the open research session. Type a path after the row's name, or leave it blank for the file dialog."),
+    });
+    public static bool IsPathRow(string row) => row is OpenRow or FilesRow or Import;
+    public static string? RowOfAction(string action) => action switch { OpenAction => OpenRow, FilesAction => FilesRow, ImportAction => Import, _ => null };
+    public const string NotOpen = "open a research folder in Analyse first", Busy = "another research job runs", Stopped = "stopped", Choose = "choose it in Research", AlreadyOpen = "close the open research folder first";
     private const string LaneFull = "KN7:busy.lane_full", ByUser = "KN7:cancelled.by_user";
     /// <summary>How often the host is asked while something is on its way, in seconds.</summary>
     public const double Every = .2;
@@ -87,11 +95,17 @@ public sealed class ResearchDesk
     public string? Why { get; private set; }
     /// <summary>The place of the session that was open last. The window keeps it and shows it nowhere.</summary>
     public string? LastFolder { get; set; }
+    /// <summary>In a unit, typed paths resolve strictly inside the unit's `files` folder.</summary>
+    public bool UnitMode { get; set; }
+    public string? UnitRoot { get; set; }
     public LiveResearch? Model { get; private set; }
     public IReadOnlyList<ResearchFile> Files { get; private set; } = Array.Empty<ResearchFile>();
+    /// <summary>Files in the opened folder (or the unit's `files`), shown by bare name only while the session is open.</summary>
+    public IReadOnlyList<FolderFile> FolderFiles { get; private set; } = Array.Empty<FolderFile>();
     public event Action? Changed;
     public event Action<string>? Opened;
 
+    private string? BrowseRoot => UnitMode ? UnitRoot : string.IsNullOrEmpty(folder) ? null : folder;
     private bool Loading => Files.Any(f => f.State == "loading");
     public bool Awaits => Phase is DeskPhase.Opening or DeskPhase.Closing || Phase == DeskPhase.Open && (more || running != null || queue.Count > 0 || Loading);
 
@@ -100,7 +114,7 @@ public sealed class ResearchDesk
         DeskPhase.Closed => Why is { } why ? "not open: " + why : "",
         DeskPhase.Opening => "opening " + Own(folder),
         DeskPhase.Closing => "closing",
-        _ => Own(folder) + (Files.Count > 0 ? " · files " + Files.Count : "") + (busy > 1 ? " · the host is busy" : running is { } at ? $" · {(Works.TryGetValue(at.Ask.Row, out var work) ? work.Doing : "reading")} · {(long)(now - at.Since)} s" : Loading ? " · adding files" : ""),
+        _ => Own(folder) + (Files.Count > 0 ? " · files " + Files.Count : "") + (busy > 1 ? " · the host is busy" : running is { } at ? $" · {(Works.TryGetValue(at.Ask.Row, out var work) ? work.Doing : "reading")} · {(long)(now - at.Since)} s" : Loading ? " · adding files" : Why is { } refused ? " · " + refused : ""),
     };
 
     public IReadOnlyList<DeskControl> Controls()
@@ -119,7 +133,7 @@ public sealed class ResearchDesk
         return controls;
     }
 
-    private static bool Readable(ResearchFile file) => !file.Writes && file.Sha256 != null;
+    private static bool Readable(ResearchFile file) => file.State == "ready" && !file.Writes && file.Sha256 != null;
 
     // --- the session ---------------------------------------------------------------------------------------------------
 
@@ -127,10 +141,45 @@ public sealed class ResearchDesk
     /// closed, with its reason and the same two ways to open.</summary>
     public void Open(string place, bool again)
     {
-        if (Phase != DeskPhase.Closed) return;
+        if (Phase != DeskPhase.Closed) { Refuse(AlreadyOpen); return; }
         folder = place;
         ResearchReply told = host.Open(place, again);
         if ((Why = told.Error is { } error ? Clean(error) : null) == null) { opening = Started(told); Phase = DeskPhase.Opening; next = 0; }
+        Raise();
+    }
+
+    public bool OpenTyped(string? typed, Func<string, bool>? isLink = null)
+    {
+        if (Unavailable(OpenRow) is { } busyWhy) { Refuse(busyWhy); return false; }
+        var (full, why) = FileChoice.ResolveTyped(UnitRoot, null, typed, UnitMode, false, isLink);
+        if (full == null) { Refuse(why!); return false; }
+        Open(full, host.Session(full) == true);
+        return Phase != DeskPhase.Closed;
+    }
+
+    public bool AddTyped(string? typed, Func<string, bool>? isLink = null)
+    {
+        if (Unavailable(FilesRow) is { } why) { Refuse(why); return false; }
+        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, typed, UnitMode, true, isLink);
+        if (full == null) { Refuse(bad!); return false; }
+        Add(new[] { full });
+        return true;
+    }
+
+    public bool ImportTyped(string? typed, Func<string, bool>? isLink = null)
+    {
+        if (Unavailable(Import) is { } why) { Refuse(why); return false; }
+        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, typed, UnitMode, true, isLink);
+        if (full == null) { Refuse(bad!); return false; }
+        ImportBy(full);
+        return true;
+    }
+
+    private void Refuse(string why)
+    {
+        Why = Clean(why);
+        Model?.MarkEarlier();
+        say("Research: " + Why, true);
         Raise();
     }
 
@@ -164,12 +213,12 @@ public sealed class ResearchDesk
         if (Phase == DeskPhase.Opening) jobs.Add(opening);
         if (running is { } at) jobs.Add(at.Job);
         foreach (ulong job in jobs) if (host.Cancel(job).Error is { } why) say("Research: " + Clean(why), true);
-        queue.Clear(); more = true; next = 0; busy = 0; again = 0;
+        Why = null; queue.Clear(); more = true; next = 0; busy = 0; again = 0;
     }
 
-    private void Forget() { Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); Files = Array.Empty<ResearchFile>(); known.Clear(); palette.Clear(); root = ""; }
+    private void Forget() { Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); palette.Clear(); root = ""; }
 
-    private void End(string? why) { Why = why; Forget(); Phase = DeskPhase.Closed; paths.Clear(); }
+    private void End(string? why) { Why = why; Forget(); folder = ""; Phase = DeskPhase.Closed; paths.Clear(); }
 
     /// <summary>One look at the host, at most every <see cref="Every"/> seconds, and none while nothing is on its way.</summary>
     public void Step(double seconds)
@@ -195,6 +244,7 @@ public sealed class ResearchDesk
             ends[opening] = state == "open" ? TaskState.Ok : state == "cancelled" ? TaskState.Cancelled : TaskState.Failed;
             if (state != "open") { End(Told(status, "message") ?? Stopped); Raise(); return; }
             Phase = DeskPhase.Open; LastFolder = folder; Model = new LiveResearch(this, copy);
+            FolderFiles = FileChoice.ListFiles(BrowseRoot);
             Safe.Raise(Opened, folder);
             Read(ResearchRows.RowOf(Model.Tab));
         }
@@ -225,6 +275,7 @@ public sealed class ResearchDesk
     public void Add(IEnumerable<string> files)
     {
         if (Phase != DeskPhase.Open) return;
+        Why = null;
         foreach (string file in files.OrderBy(f => known.Contains(Named(f)) ? 0 : 1).ToArray()) Grant(Free(file), file, false);
         Raise();
     }
@@ -256,6 +307,7 @@ public sealed class ResearchDesk
     public void ImportBy(string file)
     {
         if (Refused(Import)) return;
+        Why = null;
         string name = Free(file);
         if (Grant(name, file, false))
             queue.Add(new Ask(Import, manifest => JsonSerializer.Serialize(new { manifest, members = Files.Where(f => Readable(f) && f.Name != manifest).Select(f => f.Name) }), Import, name));
@@ -266,6 +318,7 @@ public sealed class ResearchDesk
     public void Export(string row, string subject, string file)
     {
         if (Refused(row)) return;
+        Why = null;
         string destination = "out/" + Own(file);
         object args = row == ResearchRows.Save ? new { records = new[] { subject }, destination } : new { statement = subject, destination };
         if (Grant(destination, file, true)) queue.Add(new Ask(row, _ => JsonSerializer.Serialize(args), row, destination));
@@ -282,10 +335,17 @@ public sealed class ResearchDesk
 
     private bool Grant(string name, string file, bool writes)
     {
-        if (Files.Any(f => f.Name == name) && paths[name] != file) say($"{Own(file)}: in place of the earlier file of this name", true);
+        if (Files.Any(f => f.Name == name) && paths.GetValueOrDefault(name) != file) say($"{Own(file)}: in place of the earlier file of this name", true);
+        string? prior = paths.GetValueOrDefault(name);
         paths[name] = file;
         ResearchReply told = host.Grant(name, file, writes);
         string? why = told.Error is { } error ? Clean(error) : null;
+        if (why != null)
+        {
+            if (prior != null) paths[name] = prior; else paths.Remove(name);
+            Why = why;
+            Model?.MarkEarlier();
+        }
         var added = new ResearchFile(name, known.Contains(name) ? name : Own(name), writes, why == null ? Started(told) : 0, why == null ? "loading" : "error", null, why);
         Files = Files.Where(f => f.Name != name).Append(added).ToArray();
         if (why != null) say($"{Own(file)}: {why}", true);
@@ -302,9 +362,9 @@ public sealed class ResearchDesk
             if (state == "loading") return file;
             ends[file.Job] = state == "ready" ? TaskState.Ok : state == "cancelled" ? TaskState.Cancelled : TaskState.Failed;
             string? why = state == "error" ? Told(grant, "detail") : null;
-            if (why != null) say($"{Own(file.Shown)}: {why}", true);
-            if (grant.TryGetProperty("lists", out JsonElement lists)) Knows(lists.EnumerateArray().Select(n => n.GetString()!));
-            return file with { State = state, Sha256 = Optional(grant, "sha256"), Why = why };
+            if (why != null) { Why = why; Model?.MarkEarlier(); say($"{Own(file.Shown)}: {why}", true); }
+            if (state == "ready" && grant.TryGetProperty("lists", out JsonElement lists)) Knows(lists.EnumerateArray().Select(n => n.GetString()!));
+            return file with { State = state, Sha256 = state == "ready" ? Optional(grant, "sha256") : null, Why = why };
         }
         Files = Files.Select(Now).ToArray();
     }
@@ -330,16 +390,19 @@ public sealed class ResearchDesk
 
     // --- the rows ------------------------------------------------------------------------------------------------------
 
-    /// <summary>Whether the row is the live window's: one of the eleven, or an opening or a copy of a research object.</summary>
-    public static bool Handles(string row, string? argument) => Rows.Contains(row) || row is ResearchRows.Open or ResearchRows.Copy && ResearchModel.Handles(row, argument);
+    /// <summary>Whether the row is the live window's: the folder/file rows, one of the eleven, or an opening or a copy of a research object.</summary>
+    public static bool Handles(string row, string? argument) =>
+        row is OpenRow or FilesRow || Rows.Contains(row) || row is ResearchRows.Open or ResearchRows.Copy && ResearchModel.Handles(row, argument);
 
     /// <summary>Why the row cannot run now, or null: no session, a job that computes already, or the host's own reason.</summary>
-    public string? Unavailable(string row) => Phase != DeskPhase.Open ? NotOpen
+    public string? Unavailable(string row) => row == OpenRow ? (Phase == DeskPhase.Closed ? null : AlreadyOpen)
+        : Phase != DeskPhase.Open ? NotOpen
+        : row == FilesRow ? null
         : Works.ContainsKey(row) && queue.Select(q => q.Row).Append(running?.Ask.Row ?? "").Any(Works.ContainsKey) ? Busy
         : palette.TryGetValue(row, out string? code) && code != null ? Words(code) : null;
 
     /// <summary>Reads a list anew; what stands on the screen stays until the answer is there.</summary>
-    public void Read(string row) { if (Phase == DeskPhase.Open && !Reads(row)) { queue.Insert(0, new Ask(row, _ => "{}", row)); more = true; next = 0; Raise(); } }
+    public void Read(string row) { if (Phase == DeskPhase.Open && !Reads(row)) { Why = null; queue.Insert(0, new Ask(row, _ => "{}", row)); more = true; next = 0; Raise(); } }
 
     public bool Reads(string key) => running?.Ask.Key == key || queue.Any(q => q.Key == key);
 
@@ -347,6 +410,7 @@ public sealed class ResearchDesk
     public (bool Done, string Words) Do(string row, object args, string key)
     {
         if (Unavailable(row) is { } why) return (false, why);
+        Why = null;
         if (!Reads(key)) queue.Add(new Ask(row, _ => JsonSerializer.Serialize(args), key));
         more = true; next = 0; Raise();
         return (true, "Research: " + (Works.TryGetValue(row, out var work) ? work.Doing : "reading"));
@@ -487,6 +551,14 @@ public sealed class LiveResearch : ResearchModel
     internal void Move(string revision, string research)
     {
         string[] old = held.Where(h => !h.Value.Stale && (h.Value.Revision != revision || h.Value.Research != research)).Select(h => h.Key).ToArray();
+        foreach (string key in old) held[key] = held[key] with { Stale = true };
+        if (old.Length > 0) Raise();
+    }
+
+    // A refused file or opening marks earlier answers so prior claims never stand as if they came from the refused file.
+    internal void MarkEarlier()
+    {
+        string[] old = held.Where(h => !h.Value.Stale).Select(h => h.Key).ToArray();
         foreach (string key in old) held[key] = held[key] with { Stale = true };
         if (old.Length > 0) Raise();
     }

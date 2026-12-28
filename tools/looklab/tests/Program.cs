@@ -555,6 +555,8 @@ internal static partial class Program
         tests.AddRange(K2CrossingTests());
         // K2: look at an earlier state of the solve in the window.
         tests.AddRange(K2PastViewTests());
+        // K2 M9 and M11: research typed paths, folder file list, and F1 button help.
+        tests.AddRange(K2M9M11Tests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
