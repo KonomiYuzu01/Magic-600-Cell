@@ -1522,10 +1522,11 @@ Json Scene::lattice_error(const std::string& error) const {
 }
 
 // ABI 4.
-// The two RGBA/geometry tables follow the original b1 constants, one entry per two registers.
-static void write_style(uint8_t* target, ViewStyle view, const sa2_status_style* status, const sa2_role_style* roles) {
+// The two RGBA/geometry tables follow the original b1 constants, one entry per two registers; the ground is the last one.
+static void write_style(uint8_t* target, ViewStyle view, const sa2_status_style* status, const sa2_role_style* roles, const float (&ground)[4]) {
     constexpr size_t role_offset = sizeof(view) + 2 * SA2_STATUS_ENTRIES * sizeof(sa2_status_pattern);
-    static_assert(role_offset + SA2_ROLE_ENTRIES * sizeof(sa2_role_entry) <= 1024);
+    constexpr size_t ground_offset = role_offset + SA2_ROLE_ENTRIES * sizeof(sa2_role_entry);
+    static_assert(ground_offset + sizeof(ground) <= 1024);
     view.status_on = status ? (1u | (status->flags << 1)) : 0u;
     view.roles_on = roles ? 1u : 0u;
     std::memcpy(target, &view, sizeof(view));
@@ -1534,6 +1535,7 @@ static void write_style(uint8_t* target, ViewStyle view, const sa2_status_style*
         std::memcpy(target + sizeof(view) + sizeof(status->patterns), status->marks, sizeof(status->marks));
     }
     if (roles) std::memcpy(target + role_offset, roles->entries, sizeof(roles->entries));
+    std::memcpy(target + ground_offset, ground, sizeof(ground));
 }
 
 void Scene::product_ready(ID3D12CommandQueue* queue, DXGI_FORMAT format, bool styled, bool panes) {
@@ -1611,7 +1613,7 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
     std::memcpy(p.sticker_colours_data[ring], &product.sticker_colours(), sizeof(StickerColours));
     const Buffer* style = nullptr;
     if (plan.styled || plan.status || plan.roles) { // the slot's style, host patterns, roles, and the copy's piece style or zero buffer
-        write_style(p.style_cb_data[ring], plan.view_style, plan.status, plan.roles);
+        write_style(p.style_cb_data[ring], plan.view_style, plan.status, plan.roles, product.scene_look().background);
         style = plan.style ? &copy.style : &p.no_instances;
     }
     g.product_draw(list, pso, p.cb[ring], copy, plan.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
@@ -1718,7 +1720,8 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         if (pane.styled || ((plan.status || plan.roles) && !pane.source.slot)) {
             pso = g.styled_pipeline(format);
             write_style(p.pane_style_cb_data[slot], pane.view_style,
-                        pane.source.slot ? nullptr : plan.status, pane.source.slot ? nullptr : plan.roles);
+                        pane.source.slot ? nullptr : plan.status, pane.source.slot ? nullptr : plan.roles,
+                        product.scene_look().background);
             style = plan.style ? &copy.style : &p.no_instances;
         }
         scene_require(pso != nullptr, "no product pipeline for the frame target's format", SA2_E_WRONG_STATE);

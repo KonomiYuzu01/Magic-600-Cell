@@ -1123,7 +1123,8 @@ SA2_API int32_t sa2_view_shape_set(sa2_context* ctx, uint64_t view, const sa2_vi
  * sa2_view_style_set sets a style slot (1 to SA2_STYLE_SLOTS). A product frame drawn by sa2_frame_submit uses slot 1;
  * a composite frame's pane names its slot. A NULL style clears the slot. tint_mode says which channels draw;
  * dim_mode which pieces dim (SA2_STYLE_DIM_MARKED: those whose fill byte has SA2_STYLE_DIM; SA2_STYLE_DIM_UNMARKED:
- * every other piece, a focus); a dimmed colour is multiplied by 1 - dim_amount. A tint mixes the palette entry
+ * every other piece, a focus); a dimmed colour goes dim_amount of the way to the scene look's background, so on a
+ * light ground it gets pale and not black. A tint mixes the palette entry
  * (shaded as the label colour is) over the label colour by its alpha; an outline mixes the entry over the band of each
  * sticker triangle within outline_width of an edge (barycentric units). The row-major 3x3 matrix then maps every drawn
  * colour (a colour-vision or contrast simulation); with the identity it is skipped. Out-of-range values, non-finite
