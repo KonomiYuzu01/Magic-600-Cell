@@ -457,3 +457,18 @@ What is still missing before one of them can be scored:
 | The pass list, two readers that did not find the result, and what counts as an addition to a result that is on record | EJ | owner, checker |
 
 M1 to M11 keep their tasks, limits and meaning.
+
+## 12. Script rehearsal (`script` channel)
+
+`unit.py` builds a unit's file and disjoint folders (`unit/`, `worlds/`, `records/`) for `play.py` from a task id, a program
+folder and an empty output folder, with safe mode for M4, M6, M8 and M10 and the named overlay for the others; each `M600_*`
+variable is set in one place only.
+
+`rehearse.py TASK... --program FOLDER --out FOLDER` plays the reference scripts through the real driver, window, surroundings
+and private record on a third channel, `script`, without a model, network, API key, ledger or `run1`/`run2` seal. Its units
+are named `rehearse/<task>/<n>` and are refused by `paid` and `subscription`, so they can never be scored or resumed as a paid
+unit. The script client drives `Unit` via command search (`Space`, `> <row> <args>`, `Enter`), the script's `key`, driver
+start/restart, or the small control table `rehearse.json` (which holds no answer outside the script). After each step it checks
+the private record and journal against `expect`, marks uncomparable steps `not compared` (never `ok`), writes sanitized
+`report.json` and `report.md` without local paths, and ends with `playable: X of 11`. A task is playable only when every step
+is `ok` or `not compared` for a reason named in `rehearse.json` and its private record is kept whole.

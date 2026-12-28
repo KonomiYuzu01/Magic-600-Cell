@@ -1,0 +1,53 @@
+{
+ "twist_keys": {
+  "0:1": {"do": "press", "key": "J", "with": []},
+  "0:2": {"do": "press", "key": "K", "with": []},
+  "0:3": {"do": "press", "key": "L", "with": []},
+  "0:5": {"do": "press", "key": "K", "with": ["Shift"]},
+  "0:9": {"do": "press", "key": "L", "with": ["Shift"]}
+ },
+ "steps": {
+  "B1.3": {"kind": "draft_twist", "reason": "no typed append_twist row; route turns to draft and press grip key"},
+  "B1.7a": {"kind": "actions", "actions": [{"do": "drag", "x": 320, "y": 360, "to_x": 420, "to_y": 310}], "reason": "no typed camera.rotate row; drag in Global view"},
+  "B2.2a": {"kind": "actions", "actions": [{"do": "drag", "x": 320, "y": 360, "to_x": 420, "to_y": 310}], "reason": "no typed camera.rotate row; drag in Global view"},
+  "B2.2b": {"kind": "actions", "actions": [{"do": "scroll", "x": 320, "y": 360, "by": 2}], "reason": "no typed camera.zoom row; scroll in Global view"},
+  "B3.2a": {"kind": "confirm", "confirm": false, "reason": "orbit.switch asks on the rail; press Escape to cancel"},
+  "B3.2b": {"kind": "confirm", "confirm": true, "reason": "orbit.switch asks on the rail; press Enter to confirm"},
+  "B6.2b": {"kind": "editor_type", "reason": "multi-line module text typed line by line with Enter"},
+  "B10.4b": {"kind": "confirm", "confirm": false, "reason": "file.log.import asks to confirm; press Escape to cancel"},
+  "B10.5": {"kind": "confirm", "confirm": true, "reason": "file.log.import asks to confirm; press Enter to confirm"}
+ },
+ "missing": {
+  "B2.3": "no typed display-filter toggle row in live Filters adapter",
+  "B3.1b": "target.current.set has no typed piece/destination argument in live mode",
+  "B3.3a": "buffer.assign has no typed role/position argument in live mode",
+  "B3.3b": "buffer.assign has no typed role/position argument in live mode",
+  "B3.3d": "target.current.set has no typed piece/destination argument in live mode",
+  "B3.5c": "setup.row.use cannot be typed; requires Use button on a setup row",
+  "B5.2a": "structure.layer rejects typed arguments; requires Focus layer panel",
+  "B5.4a": "no typed twist.apply row for a non-grip cap or rotation",
+  "B5.6": "no typed filter-off row in live Filters adapter",
+  "B7.2": "no typed jumble.twist.menu row or typed grip-cap selection for a non-grip cap",
+  "B8.1": "jumble.repair.list has no live shell handler",
+  "B8.2b": "jumble.repair.list has no live shell handler",
+  "B8.3a": "jumble.repair.focus is blocked in live solving mode by SampleRows",
+  "B8.3b": "jumble.repair.stage is blocked in live solving mode by SampleRows",
+  "B8.4a": "operation.preview is disabled while Jumble is on",
+  "B9.1b": "opening a research session requires an OS folder dialog",
+  "B9.2a": "research.archive.import requires an OS file dialog and open research session",
+  "B9.2b": "research.claims requires an open research session",
+  "B9.3a": "research.check.run requires an open research session",
+  "B9.3b": "watching the research busy sign requires a running research check",
+  "B9.4a": "research.check.report requires an open research session",
+  "B9.4b": "research.run.reproduce requires an open research session",
+  "B9.5": "switching back from a research session requires an open research session"
+ },
+ "uncompared": {
+  "help.open": "help overlay visibility is not written to the private record",
+  "transient.close": "overlay close and focus return are not written to the private record",
+  "camera.rotate": "camera pose is not written to the private record or journal",
+  "camera.zoom": "camera zoom is not written to the private record or journal",
+  "view.reset": "camera reset is not written to the private record or journal",
+  "B9.1a": "workspace layout switch is not written to the private record"
+ }
+}

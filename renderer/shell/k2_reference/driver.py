@@ -275,9 +275,10 @@ class Unit:
     and `rest` whether a person wants a pause."""
 
     def __init__(self, name: str, task: dict, cards: str, start: dict, window, evidence: record.Evidence,
-                 search: Callable[[], list[str]] = list, long: bool = False, rest: Callable[[], bool] = bool, clock=time) -> None:
+                 search: Callable[[], list[str]] = list, long: bool = False, rest: Callable[[], bool] = bool, clock=time,
+                 allow_restart: bool = False) -> None:
         self.name, self.task, self.start, self.window, self.evidence = name, task, start, window, evidence
-        self.search, self.long, self.rest, self.clock = search, long, rest, clock
+        self.search, self.long, self.rest, self.clock, self.allow_restart = search, long, rest, clock, allow_restart
         self.prompt, self.tools = opening(task, cards, start), tools(long)
         self.pins = {"unit": name, "long": long, "limits": task["limits"], "program": start.get("program"), **{
             what: record.sha(json.dumps(value, sort_keys=True).encode())
@@ -441,7 +442,7 @@ class Unit:
         self.let_go()
         if gone.code or not self.sent:
             raise Stop("crash", f"exit code {gone.code}")
-        if "close the program" not in self.task["brief"]:
+        if not self.allow_restart and "close the program" not in self.task["brief"]:
             raise Stop("the solver closed the program")
         self.open()
 
