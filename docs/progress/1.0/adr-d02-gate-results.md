@@ -34,10 +34,12 @@ or rerun.
   pass) in three cases: its window's pane count is not the row's, a sweeping row committed no twist in the window, or
   the owner's window rule was broken.
 - Sweeps: each sweeping row (G1, G9, G4, G6, G8) selects its grip cap with `grip.select` before the repeat block, so the
-  router's twist keys turn that cap. The scripts name cap 2, which is admissible at `deep-2` and `wj-ia-end`. At another
-  state (a dry run) `gate_d02.py` moves the selection and the cap naming to an admissible cap of that state, read from
-  its sample `rim.json`: the lowest admissible cap with its own `cap-<n>.json`. At `wj-ia-300` that is cap 91.
-  `gate.json` records the cap as `grip_cap`.
+  router's twist keys turn that cap. Since 27 December 2026 the scripts name cap 91 (C92), which is admissible at their state
+  `wj-ia-300`; before that they named cap 2 for `deep-2`, as `RPI79`'s script still does. At another state (a dry run) `gate_d02.py`
+  moves the selection and the cap naming to an admissible cap of that state, read from its sample `rim.json`: the
+  lowest admissible cap with its own `cap-<n>.json`. At `deep-2` that is cap 2. `gate.json` records the cap as
+  `grip_cap`. `D11` and `D24` do not sweep, so their cap 150 is not moved: it is blocked at `deep-2`, and a run of
+  theirs with `--state deep-2` is invalid.
 - One pane: G1 runs `view.local`, the Local hide. Local's opening closes and Global draws alone. The row shows Local
   again on its cap, with the camera still shared. In a live session the key L stays the router's twist key, so the row
   runs from the palette or from a script.
@@ -57,7 +59,8 @@ or rerun.
 How to run a sitting:
 
 1. Write the fixtures first: `python -B renderer/shell/build_d02_fixtures.py --state deep-2`, then `--state wj-ia-end`
-   and `--state wj-ia-300` (sitting 1 needs all three; sitting 2 needs `deep-2`). The writer is Rust.
+   and `--state wj-ia-300` (G5, G7, G10, G11 and `RPI79` need
+   `deep-2`, G2 needs `wj-ia-end`, every other row `wj-ia-300`). The writer is Rust.
 2. Build the product once: `python -B renderer/shell/build_product.py`.
 3. Run each row from a PowerShell on the desktop:
    `python -B renderer/shell/gate_d02.py --row G1 --foreground` (drop `--foreground` if the owner chose the background
@@ -69,6 +72,9 @@ How to run a sitting:
 Dry runs (not gate evidence, never recorded as results), 27 November 2026, at `wj-ia-300`, 10 s window, background
 window at 2560x1600, cap 91: G1 drew one pane in all 435 window frames and committed 7 twists; G9 drew two panes in all
 428 and committed 7. Both runs were valid, and the System log showed no GPU event after either.
+
+The tables of sittings 1 and 2 are the record of 27 November 2026. G1, G9, G4, G6 and G8 ran at `deep-2` then; the same commands run at
+`wj-ia-300` now (owner, 27 December 2026).
 
 ## Sitting 1 (B19, about 35 minutes with the owner at the start)
 
@@ -174,6 +180,12 @@ D02's reruns and R5's admission runs for its rows 1 to 4 (`docs/architecture/1.0
 section 4). Row 5, the exposed-face tint, has no geometry to draw yet, so it has no run. The results of 27 November 2026
 above stay as they are; this sitting's records go into a new table.
 
+**The gate state, 27 December 2026 (owner).** Every row but `RPI79` runs at `wj-ia-300` (300 twists) instead of `deep-2` (3,321), so that a
+run spends about half a minute instead of about ten on the reopen and the close
+([K2 plan](k2-plan.md), "Less time for the frame-rate gate"). Each view still draws every sticker slot at full detail. `RPI79`, the heaviest
+combination, stays at `deep-2`. The bars, the three cold runs and the 180 s window are unchanged. The sweeping rows turn cap C92 there, `D11`
+and `D24` preview repair row 2 of cap C151. The changed scripts have not run on Windows yet: step 4's dry run and the first row show it.
+
 ### How a run goes on the PresentMon route
 
 - `tools/perf/d02/presentmon_run.py` runs each row three times, each run cold: it waits until no product process runs
@@ -214,14 +226,14 @@ above stay as they are; this sitting's records go into a new table.
 4. The integrator's dry run, not evidence: from an administrator PowerShell on the desktop,
    `python -B tools/perf/d02/presentmon_run.py run --row G5S --short-trace --runs 1 --state wj-ia-300 --declare overclock=off --declare frame_generation=false`
    (a 30 s trace at a quick state, about 2 minutes). It must print `runs=1/1` and `verdict=insufficient`: the run is
-   valid, and its record's reasons name only the dry run (`insufficient-runs`, `short-trace`, `state-overridden`).
+   valid, and its record's reasons name only the dry run (`insufficient-runs`, `short-trace`).
 5. C1's rescore of the 27 November records settles two items:
    - Occlusion, to be settled by the rescore: if the rescore leaves the occlusion run unsettled, it runs again at the
      end, `python -B renderer/shell/gate_d02.py --occlusion --foreground --out work/gate-d02/occlusion` (about 17
      minutes).
    - Rows without an in-window VRAM reading: none known (R5's re-read found samples in every window). G1, G3, G8 and G9
      rerun here in any case. A row of the old route that the rescore finds without one runs again with
-     `python -B renderer/shell/gate_d02.py --row <id> --foreground` (about 11 minutes at `deep-2`, 2 at `wj-ia-end`).
+     `python -B renderer/shell/gate_d02.py --row <id> --foreground` (about 11 minutes at `deep-2`, 2 at `wj-ia-300`).
 
 ### Pre-sitting checklist
 
@@ -247,18 +259,18 @@ trace. `python -B tools/perf/d02/presentmon_run.py plan` prints this list and it
 | # | Row | State | Panes | Workload (script) | Covers | Minutes | Command |
 |---|---|---|---|---|---|---|---|
 | 1 | G3 | `wj-ia-300` | 2 | the blocked grip with the most certificate points (`gate-g3`) | D02 rerun | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G3 --foreground --declare overclock=off --declare frame_generation=false` |
-| 2 | G1 | `deep-2` | 1 | Local hidden, Global with the contact-class tint, twists swept (`gate-g1`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G1 --foreground --declare overclock=off --declare frame_generation=false` |
-| 3 | G9 | `deep-2` | 2 | G1 with Local shown (`gate-g9`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G9 --foreground --declare overclock=off --declare frame_generation=false` |
-| 4 | G8 | `deep-2` | 2 | the simulation matrix held on G9's views, with the core simulation matrix (`gate-g8`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G8 --foreground --declare overclock=off --declare frame_generation=false` |
-| 5 | G4 | `deep-2` | 2 | Global chain, Local slice, twists swept (`gate-g4`) | R5 row 2 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G4 --foreground --declare overclock=off --declare frame_generation=false` |
-| 6 | G6 | `deep-2` | 2 | Global ring sheet, Local chain carrying the sweeps (`gate-g6`) | R5 row 1 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G6 --foreground --declare overclock=off --declare frame_generation=false` |
-| 7 | G11S | `deep-2` | 3 | Global ring sheet, Local raw view with the antipode, twists swept (`gate-g11s`) | R5 rows 1 and 2 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G11S --foreground --declare overclock=off --declare frame_generation=false` |
-| 8 | G5S | `deep-2` | 2 | Global chain, Local raw view, twists swept, camera turning (`gate-g5s`) | R5 row 2 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G5S --foreground --declare overclock=off --declare frame_generation=false` |
-| 9 | G10S | `deep-2` | 3 | Global chain, Local slice with the split held, twists swept, camera turning (`gate-g10s`) | R5 row 2 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G10S --foreground --declare overclock=off --declare frame_generation=false` |
-| 10 | G7T | `deep-2` | 2 | Global Hopf rings, Local chain, twists swept, camera turning (`gate-g7t`) | R5 row 3 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G7T --foreground --declare overclock=off --declare frame_generation=false` |
+| 2 | G1 | `wj-ia-300` | 1 | Local hidden, Global with the contact-class tint, twists swept (`gate-g1`) | D02 rerun; R5 row 4 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G1 --foreground --declare overclock=off --declare frame_generation=false` |
+| 3 | G9 | `wj-ia-300` | 2 | G1 with Local shown (`gate-g9`) | D02 rerun; R5 row 4 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G9 --foreground --declare overclock=off --declare frame_generation=false` |
+| 4 | G8 | `wj-ia-300` | 2 | the simulation matrix held on G9's views, with the core simulation matrix (`gate-g8`) | D02 rerun; R5 row 4 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G8 --foreground --declare overclock=off --declare frame_generation=false` |
+| 5 | G4 | `wj-ia-300` | 2 | Global chain, Local slice, twists swept (`gate-g4`) | R5 row 2 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G4 --foreground --declare overclock=off --declare frame_generation=false` |
+| 6 | G6 | `wj-ia-300` | 2 | Global ring sheet, Local chain carrying the sweeps (`gate-g6`) | R5 row 1 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G6 --foreground --declare overclock=off --declare frame_generation=false` |
+| 7 | G11S | `wj-ia-300` | 3 | Global ring sheet, Local raw view with the antipode, twists swept (`gate-g11s`) | R5 rows 1 and 2 | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G11S --foreground --declare overclock=off --declare frame_generation=false` |
+| 8 | G5S | `wj-ia-300` | 2 | Global chain, Local raw view, twists swept, camera turning (`gate-g5s`) | R5 row 2 | 13.6 | `python -B tools/perf/d02/presentmon_run.py run --row G5S --foreground --declare overclock=off --declare frame_generation=false` |
+| 9 | G10S | `wj-ia-300` | 3 | Global chain, Local slice with the split held, twists swept, camera turning (`gate-g10s`) | R5 row 2 | 13.6 | `python -B tools/perf/d02/presentmon_run.py run --row G10S --foreground --declare overclock=off --declare frame_generation=false` |
+| 10 | G7T | `wj-ia-300` | 2 | Global Hopf rings, Local chain, twists swept, camera turning (`gate-g7t`) | R5 row 3 | 13.6 | `python -B tools/perf/d02/presentmon_run.py run --row G7T --foreground --declare overclock=off --declare frame_generation=false` |
 | 11 | RPI79 | `deep-2` | 3 | the advertised combination: Global Hopf rings turning, the contact-class tint, Local raw view with the antipode, the simulation matrix held, twists swept (`gate-rpi79`) | RPI.79; R5 rows 3 and 4 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row RPI79 --foreground --declare overclock=off --declare frame_generation=false` |
 
-Total: about 427 minutes (7 h 07 min) for the eleven rows; with an occlusion rerun about 444 minutes (7 h 24 min).
+Total: about 173 minutes (2 h 53 min) for the eleven rows; with an occlusion rerun about 190 minutes (3 h 10 min).
 
 One command runs the eleven rows in this order and stops at the first GPU event:
 `python -B tools/perf/d02/presentmon_run.py sitting --foreground --declare overclock=off --declare frame_generation=false`.

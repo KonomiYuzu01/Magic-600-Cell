@@ -1835,7 +1835,7 @@
      2
     ],
     "script": "gate-g4",
-    "state": "deep-2",
+    "state": "wj-ia-300",
     "panes": 2,
     "sweeps": true,
     "turns": false,
@@ -1850,7 +1850,7 @@
      2
     ],
     "script": "gate-g5s",
-    "state": "deep-2",
+    "state": "wj-ia-300",
     "panes": 2,
     "sweeps": true,
     "turns": true,
@@ -1865,7 +1865,7 @@
      1
     ],
     "script": "gate-g6",
-    "state": "deep-2",
+    "state": "wj-ia-300",
     "panes": 2,
     "sweeps": true,
     "turns": false,
@@ -1880,7 +1880,7 @@
      3
     ],
     "script": "gate-g7t",
-    "state": "deep-2",
+    "state": "wj-ia-300",
     "panes": 2,
     "sweeps": true,
     "turns": true,
@@ -1895,7 +1895,7 @@
      2
     ],
     "script": "gate-g10s",
-    "state": "deep-2",
+    "state": "wj-ia-300",
     "panes": 3,
     "sweeps": true,
     "turns": true,
@@ -1911,7 +1911,7 @@
      2
     ],
     "script": "gate-g11s",
-    "state": "deep-2",
+    "state": "wj-ia-300",
     "panes": 3,
     "sweeps": true,
     "turns": false,

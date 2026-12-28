@@ -89,10 +89,12 @@ FORMAT = "magic600-d02-gate-v1"
 # must show with its bound sample and legend (tint_problems), and every head its sweeps adopt in the window shows
 # drawn (adoption_problems, R5 row 4). "simulation" and "env" (D02-17): the held simulation
 # whose matrix must reach the core, and the shell environment that sends it there (ShellStyle.CoreSimulation).
+# The state of G1, G9, G4, G6, G8 and ADR-D03's rows is wj-ia-300 since 27 December 2026 (owner: a short gate state,
+# docs/progress/1.0/k2-plan.md); G5, G7, G10 and G11 keep deep-2: the PresentMon route's rows replaced them.
 ROWS = {
-    "G1": {"sitting": 1, "state": "deep-2", "panes": 1, "sweeps": True, "tint": "contact",
+    "G1": {"sitting": 1, "state": "wj-ia-300", "panes": 1, "sweeps": True, "tint": "contact",
            "views": "Local hidden, Global with the contact-class tint, twist sweeps repeating: the one-view baseline"},
-    "G9": {"sitting": 1, "state": "deep-2", "panes": 2, "sweeps": True, "tint": "contact",
+    "G9": {"sitting": 1, "state": "wj-ia-300", "panes": 2, "sweeps": True, "tint": "contact",
            "views": "G1's script with Local shown"},
     "G2": {"sitting": 1, "state": "wj-ia-end", "panes": 2, "sweeps": False,
            "views": "two views, a blocked cap named (cap 0), with all line layers"},
@@ -102,10 +104,10 @@ ROWS = {
                          "none of them: the core has no call that draws a point glyph on the product's frame path "
                          "(sa2_interop.h; its draws keep W-J's overlay 'none'). B19's glyph workload, at least S1's "
                          "1,654 points in both views, is not measured here; it is the owner's item"},
-    "G4": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": True, "local": "default",
+    "G4": {"sitting": 2, "state": "wj-ia-300", "panes": 2, "sweeps": True, "local": "default",
            "views": "Global chain, Local slice, twists of the named cap"},
     "G5": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": False, "views": "Global chain, Local raw"},
-    "G6": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": True, "local": "3.14",
+    "G6": {"sitting": 2, "state": "wj-ia-300", "panes": 2, "sweeps": True, "local": "3.14",
            "views": "Global ring sheet, Local chain carrying the sweeps"},
     "G7": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": False, "local": "3.14",
            "views": "Global Hopf rings, Local chain"},
@@ -113,27 +115,27 @@ ROWS = {
             "views": "Global chain, Local slice with the split held: three panes"},
     "G11": {"sitting": 2, "state": "deep-2", "panes": 3, "sweeps": False,
             "views": "Global ring sheet, Local raw with the antipode: three panes, the heaviest case"},
-    "G8": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": True, "tint": "contact", "simulation": "deutan",
+    "G8": {"sitting": 2, "state": "wj-ia-300", "panes": 2, "sweeps": True, "tint": "contact", "simulation": "deutan",
            "env": {"M600_D02_CORE_SIMULATION": "1"},
            "views": "the simulation matrix held (B14's view style), on G9's two views"},
 }
 # ADR-D03's gate rows on this method (docs/progress/1.0/adr-d03-build-framework.md: section 2's GS row 11 and section
 # 12.6's rows 24 and 13; ADR-D03 section 9 owes the four-pane row). The full chrome is the --d02 flag every row runs
 # with (framework F4). "d03": the framework row. "preview" (ADR-D01.10, ADR-D03.17): the side of the preview view's
-# stage the script sets (preview.side.*) after it stages repair row 2 at cap 2 (jumble.repair.focus, then the digit),
+# stage the script sets (preview.side.*) after it stages repair row 2 at cap 150 (jumble.repair.focus, then the digit),
 # which the last dump must show, the preview ready and its pane open; on two views the side "After" adds one pane and
 # "Both" two, the core's four (SA2_PANES_MAX). "turns": Global's camera turns during the motion (left drags in Global,
 # as gate-g5s.json's; the preview panes draw Global's view). "pan" (ADR-D03.13, .14): the motion is a Ctrl+left drag
 # pan in Global, zoomed to "zoom" times its opening, and the camera does not turn.
 ROWS.update({
-    "D11": {"sitting": "D03", "state": "deep-2", "panes": 3, "sweeps": False, "d03": "GS 11", "preview": "After",
+    "D11": {"sitting": "D03", "state": "wj-ia-300", "panes": 3, "sweeps": False, "d03": "GS 11", "preview": "After",
             "turns": True,
             "views": "the full chrome, two views and the preview view (its After side), Global's camera turning"},
-    "D24": {"sitting": "D03", "state": "deep-2", "panes": 4, "sweeps": False, "d03": "12.6 row 24", "preview": "Both",
+    "D24": {"sitting": "D03", "state": "wj-ia-300", "panes": 4, "sweeps": False, "d03": "12.6 row 24", "preview": "Both",
             "turns": True,
             "views": "the full chrome, two views and the preview view's Before and After: four panes, Global's camera "
                      "turning"},
-    "D13": {"sitting": "D03", "state": "deep-2", "panes": 2, "sweeps": False, "d03": "12.6 row 13", "pan": True,
+    "D13": {"sitting": "D03", "state": "wj-ia-300", "panes": 2, "sweeps": False, "d03": "12.6 row 13", "pan": True,
             "zoom": 16.0,
             "views": "the full chrome and two views, Global zoomed to 16 times and panned by Ctrl+left drags"},
 })

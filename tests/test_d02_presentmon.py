@@ -73,7 +73,7 @@ def conditions(**changes):
                                    'software': True}]},
              'driver': {'gpus': [{'name': 'NVIDIA GeForce RTX 4070 Laptop GPU', 'driver_version': '566.14'}]}}
     record = {'format': presentmon_gate.CONDITIONS_FORMAT, 'row': 'G5S', 'script': 'gate-g5s',
-              'state': 'deep-2', 'state_overridden': False,
+              'state': 'wj-ia-300', 'state_overridden': False,
               'trace': presentmon_run.trace(), 'declared': {'overclock': 'off', 'frame_generation': False},
               'window': {'resolution': '2560x1600', 'source': 'native'}, 'start': start,
               'end': {'utc': '2026-11-30T20:14:00.00Z', 'power': dict(start['power'])},
@@ -820,6 +820,18 @@ class Scripts(unittest.TestCase):
                 self.assertEqual((spec['state'], spec['panes'], spec['sweeps'], spec['script']),
                                  (theirs['state'], theirs['panes'], theirs['sweeps'], f'gate-{row.lower()}'), row)
 
+    def test_only_the_heaviest_row_runs_at_the_deep_state(self):
+        # Owner, 27 December 2026 (docs/progress/1.0/k2-plan.md, "Less time for the frame-rate gate"): the other rows
+        # run at wj-ia-300. The bars, the three cold runs and the 180 s window stay.
+        rows = presentmon_gate.ROWS
+        self.assertEqual({row for row, spec in rows.items() if spec['state'] == 'deep-2'}, {'RPI79'})
+        self.assertEqual({spec['state'] for spec in rows.values()}, {'deep-2', 'wj-ia-300'})
+        for row, spec in rows.items():
+            self.assertEqual(self.script(row)['state'], spec['state'], row)
+            if row in self.gate_d02.ROWS:
+                self.assertEqual(self.gate_d02.ROWS[row]['state'], spec['state'], row)
+        self.assertEqual((presentmon_gate.RUNS_MIN, presentmon_gate.TRACE_S - presentmon_gate.WARMUP_S), (3, 180.0))
+
     def test_new_scripts_sweep_the_named_cap_and_turn_where_the_view_turns(self):
         new = {row for row in presentmon_gate.ROWS if row not in self.gate_d02.ROWS}
         self.assertEqual(new, {'G5S', 'G10S', 'G11S', 'G7T', 'RPI79'})
@@ -832,16 +844,18 @@ class Scripts(unittest.TestCase):
                 body = steps[block]['repeat']['steps']
                 self.assertEqual(sum(s.get('wait_ms', 0) for s in body), 1000)
                 self.assertEqual([s for s in body if 'chord' in s], [{'chord': 'K'}])
-                named = [i for i, s in enumerate(steps) if s.get('text') == '> jumble.cap.name C3']
+                cap = 'C3' if row == 'RPI79' else 'C92'
+                self.assertIn(self.gate_d02.d02_run.cap_of(cap), self.gate_d02.admissible_caps(spec['state']))
+                named = [i for i, s in enumerate(steps) if s.get('text') == f'> jumble.cap.name {cap}']
                 selected = [i for i, s in enumerate(steps) if s.get('command') == 'grip.select']
                 self.assertEqual(len(named), 1)
-                self.assertEqual([steps[i]['argument'] for i in selected], ['C3'])
+                self.assertEqual([steps[i]['argument'] for i in selected], [cap])
                 self.assertTrue(named[0] < selected[0] < block)
                 drags = [s for s in body if 'drag' in s]
                 self.assertEqual(bool(drags), spec['turns'])
                 self.assertTrue(all(s['drag'][0] >= 3 * 10 and 'in' not in s for s in drags), 'drags turn Global')
-                moved = self.gate_d02.at_cap(script, 91)['steps']
-                self.assertIn('> jumble.cap.name C92', [s.get('text') for s in moved])
+                moved = self.gate_d02.at_cap(script, 150)['steps']
+                self.assertIn('> jumble.cap.name C151', [s.get('text') for s in moved])
         combination = [s.get('command') or s.get('chord') or s.get('text') for s in self.script('RPI79')['steps'][:-1]]
         for needed in ('view.preset.global.hopf_rings', '> jumble.tint.mode contact', 'Home', 'End',
                        'tuning.simulate.hold'):
