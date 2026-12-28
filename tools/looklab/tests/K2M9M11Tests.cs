@@ -40,6 +40,9 @@ internal static partial class Program
         return proc?.ExitCode == 0 && Directory.Exists(linkPath);
     }
 
+    // A recursive delete of a folder with a junction in it needs rights that a plain account has not: the junction goes first, by itself.
+    private sealed class Junction(string path) : IDisposable { public void Dispose() => Directory.Delete(path); }
+
     // Never 1: a file outside the opened folder or the unit's `files` is taken through .., a drive, a link or a device name.
     private static void K2M9RelativePathNeverEscapesRoot()
     {
@@ -52,6 +55,7 @@ internal static partial class Program
         File.WriteAllText(Path.Combine(filesDir, "ok.c600log"), "good");
         File.WriteAllText(Path.Combine(secretDir, "escape.c600log"), "secret");
         bool hasRealLink = MakeJunction(linkedSub, secretDir);
+        using Junction? link = hasRealLink ? new Junction(linkedSub) : null;
         if (!hasRealLink)
         {
             Directory.CreateDirectory(linkedSub);
@@ -81,7 +85,7 @@ internal static partial class Program
             "files/CLOCK$",
             "ok.c600log:stream",
             "files/ok.c600log.",
-            "files/ok.c600log ",
+            "files/sub /ok.c600log",
             "files/sub./ok.c600log",
         };
         Func<string, bool> linkDetector = p => FileChoice.IsLink(p) || string.Equals(Path.TrimEndingDirectorySeparator(p), linkedSub, StringComparison.OrdinalIgnoreCase);
