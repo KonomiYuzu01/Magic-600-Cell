@@ -56,7 +56,10 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     for (i, picture) in info[1].as_array().unwrap().iter().enumerate() {
         let pair = picture.as_array().unwrap();
         let index = num(&pair[0]);
-        let ack = deliveries[index as usize - 1];
+        // A standing picture has no rows after its first delivery: the newest one up to this frame shows the same.
+        let mut own = deliveries.iter().filter(|r| v(r, "launch") == &pair[2]);
+        let first = num(v(own.clone().next().expect("a delivery in each launch"), "frame"));
+        let ack = own.rfind(|r| num(v(r, "frame")) < first + num(&pair[3])).unwrap();
         let key = ["epoch","id","row","frame"].map(|k| num(v(ack, k)));
         pictures.push((i as u64 + 1, text(&sha256_hex(index.to_string().as_bytes())), key, num(&pair[1])));
     }

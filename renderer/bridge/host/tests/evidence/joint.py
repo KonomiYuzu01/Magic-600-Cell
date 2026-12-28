@@ -67,8 +67,8 @@ def play(folder, twin, host, maker):
         phases = ["undo", "redo"] if twin != "M2_again" else ["undo", "look", "redo"]
     if twin in ("M4_unbroken", "M4_reopen"):
         phases = ["save"]
-    for phase in phases:
-        line = record.launched()
+    for launch, phase in enumerate(phases, 1):
+        line, before = record.launched(), pictures[-1][0] if pictures else 0
         env = os.environ | line.environment | dict(M600_SCENE="m1", M600_SCENE_ROOT=str(world), J4_CASE=twin,
                                                     J5_PHASE=phase, J5_OPERANDS=json.dumps(operands))
         with subprocess.Popen([host, "--exact", "scene", "--nocapture", "--test-threads=1"], env=env, **line.given,
@@ -88,7 +88,8 @@ def play(folder, twin, host, maker):
                         tell("became", events=[1], outcome=outcome)
                         pending = False
                     frame = (pictures[-1][0] if pictures else 0) + (message.strip() != ">> held")
-                    pictures.append([frame, solve(journal.read_bytes())["frames"]])
+                    # The picture's number, the journal's length, and which frame of which launch it is.
+                    pictures.append([frame, solve(journal.read_bytes())["frames"], launch, frame - before])
                     image = sha(str(frame).encode())
                     tell("seen", frame=image, previews=0)
                     tell("told", frame=image, seen=n)
