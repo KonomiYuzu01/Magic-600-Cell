@@ -379,6 +379,8 @@ internal static partial class Program
         Sequence(FilterPicture.Among(view, mask, marked)!, new[] { false, true, false, true }); Sequence(FilterPicture.Among(null, mask, null)!, new[] { true, true, false, false });
         Check(FilterPicture.Among(null, null, marked) == null && ReferenceEquals(FilterPicture.Among(view, null, null), view), "a view without a filter is another one");
         Check(FilterPicture.Among(new[] { true }, mask, null)!.Length == 4, "a view of another length counts");
+        // The piece that was selected a moment ago shows before the host has learned of it; the view's own layer still leaves it out.
+        Sequence(FilterPicture.Among(null, mask, null, 1)!, new[] { true, false, false, false }); Sequence(FilterPicture.Among(new[] { false, true, false, false }, mask, null, 1)!, new[] { true, true, false, false });
     }
 
     private static void K2P5OnePressShowsEverything()

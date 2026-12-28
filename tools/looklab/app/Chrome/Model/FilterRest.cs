@@ -9,6 +9,8 @@ namespace Magic600.Chrome;
 public static class FilterRest
 {
     public const string Row = "filter.rest.set", Key = "F10", Tip = "The pieces outside the focus layer: shown, faded or hidden (" + Key + ": the next). Faded and hidden pieces take no click";
+    /// <summary>What the key map calls the key in a solve, and what the row answers while the jumbled puzzle's layers have it.</summary>
+    public const string KeyWord = "Pieces outside a focus layer", Layers = Key + " shows, fades or hides the Jumble layers here";
     private static readonly (InactiveMode Mode, string Word)[] Ways = { (InactiveMode.Normal, "shown"), (InactiveMode.Dimmed, "faded"), (InactiveMode.Hidden, "hidden") };
 
     /// <summary>The three words, in the order of the key.</summary>

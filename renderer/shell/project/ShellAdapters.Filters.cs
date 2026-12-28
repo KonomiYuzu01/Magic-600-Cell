@@ -285,9 +285,9 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && (_jumble == null || _filter.Now is { Jumble: false }) && (SolveFilterRows.All.Contains(command) || command == FilterRest.Row);
+    public bool Handles(string command, string? argument) => _seat != null && (command == FilterRest.Row || (_jumble == null || _filter.Now is { Jumble: false }) && SolveFilterRows.All.Contains(command));
 
-    public string? Unavailable(string command, string? argument) => command == FilterRest.Row ? FilterRest.Why(argument) : _filter.ClosedFor(command) ?? command switch
+    public string? Unavailable(string command, string? argument) => command == FilterRest.Row ? Jumbled ? FilterRest.Layers : FilterRest.Why(argument) : _filter.ClosedFor(command) ?? command switch
     {
         SolveFilterRows.Edit => _filter.NoEdit,
         SolveFilterRows.Preset => Preset(argument) is { Not: { } not } ? not : null,

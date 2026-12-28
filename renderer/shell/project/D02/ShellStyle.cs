@@ -39,10 +39,11 @@ public static class ShellStyle
     internal static Func<ulong, bool[]?>? Counted { get; set; }
     internal static Func<Rgb>? CountedInk { get; set; }
     private static Rgb? _countedInk;
+    private static bool[]? _counted;
 
     // A view that leaves out pieces by itself shows the filter's as it shows its own.
     private static (InactiveMode Mode, bool[]? Outside) WithFilter((InactiveMode Mode, bool[]? Outside) view, FilterPicture? filter, bool[]? counted) =>
-        filter == null ? view : (view.Mode == InactiveMode.Normal ? LeftOutLook : view.Mode, FilterPicture.Among(view.Outside, filter, counted));
+        filter == null ? view : (view.Mode == InactiveMode.Normal ? LeftOutLook : view.Mode, FilterPicture.Among(view.Outside, filter, counted, Picked().Selected));
 
     private static ulong _revision;
     private static bool _dirty = true;
@@ -221,6 +222,7 @@ public static class ShellStyle
         // K2 P5: the pieces of a pressed number stand alone, without the tint and the outline of an earlier move.
         bool[]? counted = Counted?.Invoke(revision);
         if (counted?.Length != PieceCount) counted = null;
+        _counted = counted;
         _countedInk = counted == null ? null : CountedInk?.Invoke();
         if (counted != null)
         {
@@ -373,11 +375,12 @@ public static class ShellStyle
     }
 
     /// <summary>K2 P5: what the solve's filter leaves out goes ahead too. Until the new state is counted it is the picture before,
-    /// which is of the pieces; without it the first frame of each twist would show every piece.</summary>
+    /// which is of the pieces; without it the first frame of each twist would show every piece. A pressed number's pieces and the
+    /// selected one stay, as in the frame before.</summary>
     private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)
     {
         var filter = Picture(pending);
-        bool stands = _leftOut.Send(pending, StyleSends.HeldFill(filter?.Outside, SentHeight),
+        bool stands = _leftOut.Send(pending, StyleSends.HeldFill(FilterPicture.Among(null, filter, _counted, Picked().Selected), SentHeight),
             (ahead, fill) => library.SetPieceStyle(host, ahead, HostLibrary.StyleFill, fill, false) == HostLibrary.Ok);
         if (stands) _fillSent = true;
     }

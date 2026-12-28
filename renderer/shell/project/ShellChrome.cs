@@ -1082,10 +1082,10 @@ public sealed class ShellChrome
                 {
                     bool picks = !ShellLocal.Plan.Jumble;
                     host.ShowPicks(picks);
-                    // K2 P7: a live solve has layers to focus on the jumbled puzzle alone.
+                    // K2 P7: a live solve has layers to focus on the jumbled puzzle alone. On the other one the key is the filter's.
                     if (keyMap != null && !host.Samples)
                     {
-                        if (picks) keyMap.Host.Remove("F10"); else keyMap.Host["F10"] = "Inactive cells";
+                        keyMap.Host["F10"] = picks ? FilterRest.KeyWord : "Inactive cells";
                     }
                     if (keyMap != null)
                         foreach (var layer in FocusLayers.Layers)
