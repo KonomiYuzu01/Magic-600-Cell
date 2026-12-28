@@ -207,30 +207,71 @@ pub(crate) struct Record {
     state: Mutex<State>,
 }
 
+/// An earlier state in a pane: the film, the position in it, the entry and the digest of the state. Two entries may have the
+/// same state, and each is told.
+pub(crate) type Earlier = (u64, u64, u64, Digest);
+
 /// What a frame shows, as far as the record tells of it: its device, surface and generation, the numbers and the digest of
-/// its row, and the digest of the earlier state in a pane.
+/// its row, and the earlier state in a pane.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Picture {
     surface: [u64; 3],
+    /// The revision, the whole preview and the panes.
     counts: [u64; 3],
     camera: Digest,
-    past: Option<Digest>,
+    past: Option<Earlier>,
+}
+
+impl Picture {
+    fn row(&self, key: [u64; 4]) -> Row {
+        let [revision, preview, panes] = self.counts;
+        Row::Drawn { key, revision, preview, camera: self.camera, panes }
+    }
 }
 
 /// The frames that a confirmation or an earlier state can still belong to, at most.
 const FRAMES: usize = 256;
 
+/// The picture that stands since the last other row.
+#[derive(Clone, Copy)]
+struct Standing {
+    picture: Picture,
+    /// The number of its first frame since then, and whether that one or a later one is confirmed.
+    first: u64,
+    confirmed: bool,
+}
+
 /// Which frames the record tells of. A frame is left out only while the same picture is confirmed already, its earlier
 /// state is told, and nothing else was told since; so each picture has a frame and a delivery, and so has each press.
+///
+/// The display may pass a frame over, and nobody hears of it. When it passed over the last ones that were told, the first
+/// one that is confirmed after them is told with its confirmation, so a standing picture ends with a confirmed frame.
 #[derive(Default)]
 struct Shown {
-    /// The picture of the newest frame that was told, and whether such a frame is confirmed. `None` after any other row.
-    now: Option<(Picture, bool)>,
+    now: Option<Standing>,
     /// The earlier state in a pane, and whether a row told of it since it came up.
-    past: (Option<Digest>, bool),
-    /// The frames that were told and wait for their confirmation, and those that have it.
+    past: (Option<Earlier>, bool),
+    /// The frames that were told and those that were left out, as long as they wait for their confirmation, and the
+    /// confirmed ones that were told.
     told: VecDeque<([u64; 4], Picture)>,
+    left: VecDeque<([u64; 4], Picture)>,
     confirmed: VecDeque<[u64; 4]>,
+}
+
+/// What the record says when a frame is confirmed.
+#[derive(Debug, PartialEq, Eq)]
+enum Confirmed {
+    Nothing,
+    Delivery,
+    /// The frame was left out: its own row comes first.
+    FrameToo,
+}
+
+fn keep<T>(all: &mut VecDeque<T>, one: T) {
+    all.push_back(one);
+    if all.len() > FRAMES {
+        all.pop_front();
+    }
 }
 
 impl Shown {
@@ -239,35 +280,44 @@ impl Shown {
         if self.past.0 != picture.past {
             self.past = (picture.past, false);
         }
-        if self.now == Some((picture, true)) && (picture.past.is_none() || self.past.1) {
+        let same = self.now.filter(|now| now.picture == picture);
+        if same.is_some_and(|now| now.confirmed) && (picture.past.is_none() || self.past.1) {
+            keep(&mut self.left, (key, picture));
             return false;
         }
-        if self.now.is_none_or(|(before, _)| before != picture) {
-            self.now = Some((picture, false));
+        if same.is_none() {
+            self.now = Some(Standing { picture, first: key[3], confirmed: false });
         }
-        self.told.push_back((key, picture));
-        if self.told.len() > FRAMES {
-            self.told.pop_front();
-        }
+        keep(&mut self.told, (key, picture));
         true
     }
 
-    /// Whether the record tells that the frame `key` is confirmed: when it told of the frame.
-    fn delivery(&mut self, key: [u64; 4]) -> bool {
-        let Some(at) = self.told.iter().position(|(told, _)| *told == key) else { return false };
-        let picture = self.told.remove(at).map(|(_, picture)| picture);
-        if let Some((now, confirmed)) = &mut self.now {
-            *confirmed |= Some(*now) == picture;
+    /// What the record tells of the confirmation of the frame `key`.
+    fn delivery(&mut self, key: [u64; 4]) -> Confirmed {
+        let of = |all: &VecDeque<([u64; 4], Picture)>| all.iter().find(|(one, _)| *one == key).map(|(_, picture)| *picture);
+        let (told, left) = (of(&self.told), of(&self.left));
+        // The display goes forward: what is older on this surface is confirmed no more.
+        let older = |one: &[u64; 4]| one[..3] == key[..3] && one[3] <= key[3];
+        let passed = self.told.iter().any(|(one, _)| older(one) && *one != key);
+        let stands = |picture: Picture| self.now.is_some_and(|now| now.picture == picture && key[3] >= now.first);
+        let answer = match (told, left) {
+            (Some(_), _) => Confirmed::Delivery,
+            (None, Some(picture)) if passed && stands(picture) => Confirmed::FrameToo,
+            _ => Confirmed::Nothing,
+        };
+        if let (Some(now), Some(picture)) = (&mut self.now, told) {
+            now.confirmed |= now.picture == picture && key[3] >= now.first;
         }
-        self.confirmed.push_back(key);
-        if self.confirmed.len() > FRAMES {
-            self.confirmed.pop_front();
+        if told.is_some() || answer == Confirmed::FrameToo {
+            self.told.retain(|(one, _)| !older(one));
+            keep(&mut self.confirmed, key);
         }
-        true
+        self.left.retain(|(one, _)| !older(one));
+        answer
     }
 
     /// Whether the record tells of the earlier state `state` in the frame `key`: when it told of the frame's delivery.
-    fn earlier(&mut self, key: [u64; 4], state: Digest) -> bool {
+    fn earlier(&mut self, key: [u64; 4], state: Earlier) -> bool {
         let Some(at) = self.confirmed.iter().position(|told| *told == key) else { return false };
         self.confirmed.remove(at);
         self.past.1 |= self.past.0 == Some(state);
@@ -526,13 +576,13 @@ impl Host {
         r.state().tell(Row::Adopted(revision, hash));
     }
 
-    /// `past` is the digest of the earlier state that a pane of the frame shows.
+    /// `past` is the earlier state that a pane of the frame shows.
     pub(crate) fn drawn(
         &self,
         s: &c600_display::pick::FrameStamp,
         preview: &crate::preview::PreviewDrawing,
         panes: &[crate::Pane],
-        past: Option<Digest>,
+        past: Option<Earlier>,
     ) {
         let Some((r, view)) = self.0.zip(self.1.as_ref()) else { return };
         let live = |p: &crate::Pane| p.flags & c600_render::abi::PANE_PREVIEW == 0;
@@ -544,23 +594,28 @@ impl Host {
         let picture = Picture { surface: [key[0], key[1], key[2]], counts: [revision, preview, panes], camera, past };
         let mut state = r.state();
         if state.shown.frame(key, picture) {
-            state.tell(Row::Drawn { key, revision, preview, camera, panes });
+            state.tell(picture.row(key));
         }
     }
 
     pub(crate) fn confirmed(&self, s: &c600_display::pick::FrameStamp) {
         let Some(r) = self.0 else { return };
-        let mut state = r.state();
-        if state.shown.delivery(key(s)) {
-            state.tell(Row::Confirmed(key(s)));
+        let (mut state, key) = (r.state(), key(s));
+        let standing = state.shown.now.map(|now| now.picture);
+        let said = state.shown.delivery(key);
+        if let (Confirmed::FrameToo, Some(picture)) = (&said, standing) {
+            state.tell(picture.row(key));
+        }
+        if said != Confirmed::Nothing {
+            state.tell(Row::Confirmed(key));
         }
     }
 
-    pub(crate) fn past(&self, s: &c600_display::pick::FrameStamp, entry: u64, state: &[u8; 32]) {
+    pub(crate) fn past(&self, s: &c600_display::pick::FrameStamp, state: Earlier) {
         let Some(r) = self.0 else { return };
         let mut record = r.state();
-        if record.shown.earlier(key(s), *state) {
-            record.tell(Row::Past { key: key(s), entry, state: *state });
+        if record.shown.earlier(key(s), state) {
+            record.tell(Row::Past { key: key(s), entry: state.2, state: state.3 });
         }
     }
 }
@@ -935,10 +990,11 @@ pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
 
 #[cfg(test)]
 mod shown {
-    use super::{Picture, Shown};
+    use super::{Confirmed::*, Picture, Shown};
 
-    fn picture(revision: u64, past: Option<u8>) -> Picture {
-        Picture { surface: [1, 1, 1], counts: [revision, 0, 3], camera: [0; 32], past: past.map(|one| [one; 32]) }
+    fn picture(revision: u64, past: Option<u64>) -> Picture {
+        let past = past.map(|entry| (1, entry, entry, [4; 32]));
+        Picture { surface: [1, 1, 1], counts: [revision, 0, 3], camera: [0; 32], past }
     }
 
     fn key(frame: u64) -> [u64; 4] {
@@ -949,31 +1005,51 @@ mod shown {
     fn frames_are_told_until_one_is_confirmed() {
         let mut shown = Shown::default();
         assert!((1..=3).all(|n| shown.frame(key(n), picture(7, None))));
-        assert!(shown.delivery(key(1)) && !shown.frame(key(4), picture(7, None)));
+        assert!(shown.delivery(key(1)) == Delivery && !shown.frame(key(4), picture(7, None)));
         // The other two are confirmed too, and the one that was left out has no delivery.
-        assert!(shown.delivery(key(2)) && shown.delivery(key(3)) && !shown.delivery(key(4)) && !shown.delivery(key(3)));
+        assert_eq!([2, 3, 4, 3].map(|n| shown.delivery(key(n))), [Delivery, Delivery, Nothing, Nothing]);
         // Another picture, and the first one again.
         assert!(shown.frame(key(5), picture(8, None)) && shown.frame(key(6), picture(7, None)));
         // The delivery of another picture does not end the frames of this one.
-        assert!(shown.delivery(key(5)) && shown.frame(key(7), picture(7, None)));
-        assert!(shown.delivery(key(6)) && !shown.frame(key(8), picture(7, None)));
-        // Another row was told: the picture is told again.
+        assert!(shown.delivery(key(5)) == Delivery && shown.frame(key(7), picture(7, None)));
+        assert!(shown.delivery(key(6)) == Delivery && !shown.frame(key(8), picture(7, None)));
+        // Another row was told: the picture is told again, and the delivery of a frame of before does not end that.
         shown.now = None;
         assert!(shown.frame(key(9), picture(7, None)));
+        assert!(shown.delivery(key(7)) == Delivery && shown.frame(key(10), picture(7, None)));
+        assert!(shown.delivery(key(9)) == Delivery && !shown.frame(key(11), picture(7, None)));
+    }
+
+    #[test]
+    fn a_standing_picture_ends_with_a_confirmed_frame() {
+        let mut shown = Shown::default();
+        assert!((1..=3).all(|n| shown.frame(key(n), picture(7, None))) && shown.delivery(key(1)) == Delivery);
+        assert!((4..=9).all(|n| !shown.frame(key(n), picture(7, None))));
+        // The display passed over 2 to 5. The first one after them is told with its confirmation, and no other one.
+        assert_eq!([6, 7, 8, 3].map(|n| shown.delivery(key(n))), [FrameToo, Nothing, Nothing, Nothing]);
+        // A frame that was left out before another row does not come after it.
+        assert!(!shown.frame(key(10), picture(7, None)));
+        shown.now = None;
+        assert!(shown.frame(key(11), picture(7, None)) && shown.delivery(key(10)) == Nothing);
+        assert!(shown.delivery(key(11)) == Delivery);
     }
 
     #[test]
     fn an_earlier_state_is_told_before_the_frames_end() {
         let mut shown = Shown::default();
-        assert!(shown.frame(key(1), picture(7, Some(4))) && shown.delivery(key(1)));
-        assert!(shown.frame(key(2), picture(7, Some(4))) && shown.delivery(key(2)));
+        let state = |entry| picture(7, Some(entry)).past.unwrap();
+        assert!(shown.frame(key(1), picture(7, Some(4))) && shown.delivery(key(1)) == Delivery);
+        assert!(shown.frame(key(2), picture(7, Some(4))) && shown.delivery(key(2)) == Delivery);
         // Its frame has to be confirmed, and one row of it is enough, whatever the camera does then.
-        assert!(!shown.earlier(key(3), [4; 32]) && shown.earlier(key(2), [4; 32]) && !shown.earlier(key(2), [4; 32]));
+        assert!(!shown.earlier(key(3), state(4)) && shown.earlier(key(2), state(4)) && !shown.earlier(key(2), state(4)));
         assert!(!shown.frame(key(3), picture(7, Some(4))));
-        assert!(shown.frame(key(4), picture(8, Some(4))) && shown.delivery(key(4)) && !shown.frame(key(5), picture(8, Some(4))));
-        // Another one, and the same one after the pane was away.
-        assert!(shown.frame(key(6), picture(8, Some(5))) && shown.delivery(key(6)) && shown.frame(key(7), picture(8, Some(5))));
-        assert!(shown.frame(key(8), picture(8, None)) && shown.frame(key(9), picture(8, Some(5))) && shown.delivery(key(9)));
-        assert!(shown.frame(key(10), picture(8, Some(5))));
+        assert!(shown.frame(key(4), picture(8, Some(4))) && shown.delivery(key(4)) == Delivery);
+        assert!(!shown.frame(key(5), picture(8, Some(4))));
+        // Another entry with the same state, and the same one after the pane was away.
+        assert!(shown.frame(key(6), picture(8, Some(5))) && shown.delivery(key(6)) == Delivery);
+        assert!(shown.frame(key(7), picture(8, Some(5))) && shown.earlier(key(6), state(5)));
+        assert!(!shown.frame(key(8), picture(8, Some(5))));
+        assert!(shown.frame(key(9), picture(8, None)) && shown.frame(key(10), picture(8, Some(5))));
+        assert!(shown.delivery(key(10)) == Delivery && shown.frame(key(11), picture(8, Some(5))));
     }
 }
