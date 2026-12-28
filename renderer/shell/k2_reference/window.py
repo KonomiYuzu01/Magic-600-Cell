@@ -17,6 +17,7 @@ import contextlib
 import ctypes
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -43,6 +44,8 @@ RUNS = ((0x01, "Escape 1 2 3 4 5 6 7 8 9 0 Minus Equal Backspace Tab Q W E R T Y
 SCAN = {name: first + number for first, names in RUNS for number, name in enumerate(names.split())}
 BUTTONS = {"left": (0x0002, 0x0004, 1), "right": (0x0008, 0x0010, 2)}  # the flags for down and up, and the virtual key
 POINTER = ("move", "button", "wheel")
+CLASS = "Engine"  # of every window that Godot opens: a tooltip of Windows on the title bar is none
+CARD = re.compile(r"Using Device #\d+: .*? - (.+?)\s*$", re.M)  # how the program's own log names the card that it draws with
 
 
 def events(action: dict) -> list[tuple]:
@@ -108,11 +111,15 @@ def side_by_side(frames: list[bytes]) -> bytes:
 
 class Window:
     """`program` answers for each start the command, the whole environment, the folder, and the file in which the program says that
-    it is ready."""
+    it is ready.
+
+    A practice copy is a second process of the program in the same job, with a window of the same size and a folder `practice-<n>` of its own
+    beside that file. `handle` is the window of the last picture, and `home` the unit's own. Input goes only into the window of the last
+    picture: one that came up since then is shown first."""
 
     def __init__(self, program: Callable[[], tuple[list[str], dict, Path, Path]], api=None, clock=time) -> None:
         self.program, self.api, self.clock = program, api or Api(), clock
-        self.process, self.handle, self.down, self.sent = None, None, [], []
+        self.process, self.handle, self.home, self.down, self.sent = None, None, None, [], []
         self.counted = Path()  # where the program counts its previews
         self.touched, self.shown = 0.0, None  # when the last event went in, and the last picture's pixels
         self.record = None  # the attempt's private record (private_record.py), which hears of each start and each end
@@ -145,7 +152,7 @@ class Window:
 
         def there() -> tuple | None:
             self.alive()
-            found = self.api.windows(self.process.pid)
+            found = self.api.windows()
             try:
                 return (found[0], json.loads(ready.read_text(encoding="utf-8"))) if len(found) == 1 else None
             except (OSError, ValueError):
@@ -153,7 +160,7 @@ class Window:
         found = self.until(OPEN, there)
         if not found:
             raise Stop("no answer from the program", "it did not get ready with one window")
-        self.handle = found[0]
+        self.handle = self.home = found[0]
         if self.api.keyboard(self.handle) != US:
             raise Stop("wrong keyboard", "the keyboard is no US one, or the mouse buttons are swapped")
         self.api.bring_to_front(self.handle)
@@ -162,22 +169,58 @@ class Window:
         self.touched, self.shown = self.clock.monotonic(), None
         return found[1]
 
+    def facts(self) -> dict:
+        """What this start shows of itself besides `ready.json`: the graphics card that its log names, and the screen that its window is on."""
+        def named() -> re.Match | None:
+            with contextlib.suppress(OSError):
+                return CARD.search(self.counted.with_name("godot.log").read_text(encoding="utf-8", errors="replace"))
+            return None
+        card, screen = self.until(STEP, named), self.api.screen(self.home)
+        return {"card": card and card[1], "screen": {name: value for name, value in screen.items() if name != "card"}}
+
     def previews(self) -> int:
-        """How many previews the program has put up since this start: the whole lines of its file. Nobody looks at what stands in them."""
+        """How many previews the program and its practice copies have put up since this start: the whole lines of their files. Nobody looks
+        at what stands in them."""
         try:
-            return self.counted.read_bytes().count(b"\n")
+            return sum(path.read_bytes().count(b"\n") for path in (self.counted, *self.counted.parent.glob("practice-*/previews")))
         except OSError:
             raise Stop("incomplete evidence", "the program does not say when it puts up a preview") from None
 
-    def clean(self, pid: int | None = None) -> None:
+    def clean(self, own: bool = False) -> None:
         """Nothing is on the clipboard but what the program itself put there: a paste would show it."""
-        if not self.until(STEP, lambda: self.api.empty_clipboard(pid)):
+        if not self.until(STEP, lambda: self.api.empty_clipboard(own)):
             raise Stop("private text in reach", "the clipboard cannot be emptied")
 
     # -- pictures --
 
+    def follow(self) -> None:
+        """The next picture is that of the program's window in front: the unit's own or a practice copy's. When a copy has closed, the unit's
+        own comes to the front again, as a person would click on it."""
+        own, front = self.api.windows(), self.api.front()
+        if front in own:
+            if front not in (self.home, self.handle):
+                self.copied(front)
+            self.handle = front
+        elif self.handle not in own and self.home in own:
+            self.handle = self.home
+            self.api.bring_to_front(self.home)
+            self.until(STEP, lambda: self.api.front() == self.home)
+
+    def copied(self, window: int) -> None:
+        """Waits until the practice copy takes input, as `open` does for the program. It has to count its previews too."""
+        folder = max(self.counted.parent.glob("practice-*"), key=lambda one: int(one.name[9:]), default=None)
+
+        def there() -> bool:
+            self.alive()
+            return folder is not None and (folder / "ready.json").exists() or not self.api.exists(window)
+        if not self.until(OPEN, there):
+            raise Stop("no answer from the program", "its practice copy did not get ready")
+        if self.api.exists(window) and not (folder / "previews").exists():
+            raise Stop("incomplete evidence", "the practice copy does not say when it puts up a preview")
+
     def shot(self) -> bytes:
         self.alive()
+        self.follow()
         if not self.api.exists(self.handle):  # it closed its window, and has to end by itself now
             self.until(CLOSE, lambda: self.process.poll() is not None)
             self.alive()
@@ -195,7 +238,8 @@ class Window:
     def see(self) -> tuple[bytes, dict]:
         """The window at rest, with the row under it, and in seconds after the last input: when the window first looked different
         from the picture before (`answer`), and the moment of each small picture (`row`). `previews` counts those that had come up one
-        look before the last, so that the large picture had the time to show them. A new one is a change too."""
+        look before the last, so that the large picture had the time to show them. A new one is a change too. `copy` stands there only if the
+        window is a practice copy's."""
         began = changed = self.clock.monotonic()
         before = count = self.previews()
         steps = [(began, self.shot())]  # each look that differs from the one before
@@ -217,7 +261,8 @@ class Window:
         if way:
             last, height = last + side_by_side([pixels for _, pixels in way]), height + height // ROW
         times = [round(at - self.touched, 3) for at, _ in [*fresh[:1], *way]]
-        return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:], "previews": before}
+        return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:], "previews": before} | (
+            {} if self.handle == self.home else {"copy": True})
 
     # -- input --
 
@@ -244,13 +289,14 @@ class Window:
     def do(self, action: dict, until: float) -> str:
         """Does an action as far as it goes until the moment `until` of the clock."""
         self.alive()
-        self.clean(self.process.pid)
+        self.clean(True)
         for number, event in enumerate(events(action)):
             before = PART if number else NOTHING
             if self.clock.monotonic() >= until:
                 return before
-            if self.api.front() != self.handle:
-                if self.process.poll() is not None or not self.api.exists(self.handle):  # `see` finds out what became of it
+            if (front := self.api.front()) != self.handle:
+                # `see` finds out what became of it, or shows the other window of the program first
+                if self.process.poll() is not None or not self.api.exists(self.handle) or front in self.api.windows():
                     return before
                 raise Stop("lost focus", f"after {number} events of {action['do']}")
             if event[0] == "move":
@@ -278,19 +324,22 @@ class Window:
         return list(self.down)
 
     def close(self) -> dict:
-        """Asks the window to close, as its cross does. A program that is not gone in its time is ended with all that it started."""
+        """Asks the window to close, as its cross does; the program asks its practice copy itself. What is not gone in its time is ended with
+        all that it started."""
         if self.process is None:
             return {"code": None, "ended": False}
-        if self.handle and self.process.poll() is None:
-            self.api.ask_to_close(self.handle)
-            self.until(CLOSE, lambda: self.process.poll() is not None)
-        ended = self.process.poll() is None
+        def there() -> bool:
+            return self.process.poll() is None or bool(self.api.windows())
+        if self.home and self.process.poll() is None:
+            self.api.ask_to_close(self.home)
+            self.until(CLOSE, lambda: not there())
+        ended = there()
         self.api.end_job()
         self.until(STEP, lambda: self.process.poll() is not None)
         code = self.process.poll()
         if code is None:
             raise Stop("program still runs", f"process {self.process.pid}")
-        self.process = self.handle = None
+        self.process = self.handle = self.home = None
         if self.record:
             self.record.exit(code)
         return {"code": code, "ended": ended}
@@ -315,6 +364,7 @@ class Job:
         for library, name, result, *arguments in (
                 (self.system, "CreateJobObjectW", handle, out, ctypes.c_wchar_p), (self.system, "CloseHandle", number, handle),
                 (self.system, "SetInformationJobObject", number, handle, number, out, number),
+                (self.system, "QueryInformationJobObject", number, handle, number, out, number, out),
                 (self.system, "AssignProcessToJobObject", number, handle, handle),
                 (self.system, "TerminateJobObject", number, handle, number), (native, "NtResumeProcess", number, handle)):
             getattr(library, name).restype, getattr(library, name).argtypes = result, arguments
@@ -332,6 +382,15 @@ class Job:
             self.end()
             raise
         return self.process
+
+    def processes(self) -> list[int]:
+        """The numbers of all processes that are in the job now."""
+        if not self.handle:
+            return []
+        listed = (ctypes.c_size_t * 1025)()  # JOBOBJECT_BASIC_PROCESS_ID_LIST: two numbers of four bytes, and then the list
+        if not self.system.QueryInformationJobObject(self.handle, 3, listed, ctypes.sizeof(listed), None):
+            raise OSError(ctypes.get_last_error(), "the job does not name its processes")
+        return list(listed[1:1 + (listed[0] >> 32)])
 
     def end(self) -> None:
         if self.handle:
@@ -364,7 +423,10 @@ class Api:
                 "SendMessageTimeoutW": (long, handle, number, long, long, number, number, out),
                 "PrintWindow": (number, handle, handle, number), "GetDC": (handle, handle), "ReleaseDC": (number, handle, handle),
                 "OpenClipboard": (number, handle), "EmptyClipboard": (number,), "CloseClipboard": (number,),
-                "GetClipboardOwner": (handle,), "CountClipboardFormats": (number,)},
+                "GetClipboardOwner": (handle,), "CountClipboardFormats": (number,), "GetClassNameW": (number, handle, out, number),
+                "MonitorFromWindow": (handle, handle, number), "GetMonitorInfoW": (number, handle, out),
+                "EnumDisplaySettingsW": (number, text, ctypes.c_uint, out), "EnumDisplayDevicesW": (number, text, ctypes.c_uint, out, ctypes.c_uint)},
+            "shcore": {"GetDpiForMonitor": (long, handle, number, out, out)},
             "gdi32": {
                 "CreateCompatibleDC": (handle, handle), "CreateDIBSection": (handle, handle, out, number, out, handle, number),
                 "SelectObject": (handle, handle, handle), "DeleteObject": (number, handle), "DeleteDC": (number, handle),
@@ -388,18 +450,39 @@ class Api:
     def end_job(self) -> None:
         self.job.end()
 
-    def windows(self, pid: int) -> list[int]:
-        """The visible top windows of a process."""
-        found = []
+    def windows(self) -> list[int]:
+        """The visible top windows that the program and all that it started have opened by its own engine."""
+        found, own = [], self.job.processes()
 
         def one(window: int, _: int) -> int:
             hidden = ctypes.c_int()
             self.DwmGetWindowAttribute(window, 14, ctypes.byref(hidden), 4)
-            if self.owner(window) == pid and self.IsWindowVisible(window) and not hidden.value:
+            name = ctypes.create_unicode_buffer(16)
+            if self.owner(window) in own and self.IsWindowVisible(window) and not hidden.value and self.GetClassNameW(window, name, 16) and name.value == CLASS:
                 found.append(window)
             return 1
         self.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)(one), 0)
         return found
+
+    def screen(self, window: int | None = None) -> dict:
+        """The screen that this window is on, or the first one: its card, its size in pixels, how often it draws in a second, and its scale."""
+        def text(data: bytearray, at: int, size: int) -> str:
+            return bytes(data[at:at + 2 * size]).decode("utf-16-le").split("\0")[0]
+
+        def asked(size: int, at: int, form: str, call: Callable) -> bytearray:
+            data = bytearray(size)
+            struct.pack_into(form, data, at, size)
+            if not call((ctypes.c_char * size).from_buffer(data)):
+                raise OSError(ctypes.get_last_error(), "Windows does not describe the screen")
+            return data
+        monitor = self.MonitorFromWindow(window, 1)
+        name = text(asked(104, 0, "<I", lambda data: self.GetMonitorInfoW(monitor, data)), 40, 32)
+        mode = asked(220, 68, "<H", lambda data: self.EnumDisplaySettingsW(name, 0xFFFFFFFF, data))
+        cards = (asked(840, 0, "<I", lambda data, number=number: self.EnumDisplayDevicesW(None, number, data, 0)) for number in range(64))
+        card, dpi = next(one for one in cards if text(one, 4, 32) == name), (ctypes.c_uint * 2)()
+        self.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi), ctypes.byref(dpi, 4))
+        (width, height), hertz = struct.unpack_from("<II", mode, 172), struct.unpack_from("<I", mode, 184)[0]
+        return {"card": text(card, 68, 128), "width": width, "height": height, "hertz": hertz, "dpi": dpi[0]}
 
     def owner(self, window: int | None) -> int:
         pid = ctypes.c_uint()
@@ -470,10 +553,10 @@ class Api:
     def ask_to_close(self, window: int) -> None:
         self.PostMessageW(window, 0x10, 0, 0)
 
-    def empty_clipboard(self, pid: int | None) -> bool:
-        """Whether the clipboard is empty now, or holds what this process put there."""
+    def empty_clipboard(self, own: bool) -> bool:
+        """Whether the clipboard is empty now, or, if that may stay, holds what the program put there."""
         owner = self.GetClipboardOwner()
-        if not self.CountClipboardFormats() or pid and owner and self.owner(owner) == pid:
+        if not self.CountClipboardFormats() or own and owner and self.owner(owner) in self.job.processes():
             return True
         if self.OpenClipboard(None):
             self.EmptyClipboard()

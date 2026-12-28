@@ -22,7 +22,7 @@ conversation that gets the prompt, a picture and the solver's own last note. All
     open() -> dict       starts the program on the unit's session, and answers what the program says of itself (READY)
     see() -> bytes, dict the inside of the window at rest, as an RGB PNG of SIZE, or of ROWED if a row of small pictures stands under
                          it; in seconds after the last input its first `answer` and the moments of the `row`; and in `previews` how
-                         many previews the program had put up before the large picture was taken
+                         many previews the program had put up before the large picture was taken; `copy` only if it is a practice copy's
     previews() -> int    how many previews the program has put up since it started
     do(action, until)    does one action of tools.json, and nothing after the moment `until`: DONE, NOTHING or, if nobody knows,
                          PART; it raises `Exited` only as long as it has sent nothing
@@ -214,7 +214,7 @@ def tools(long: bool) -> list[dict]:
 
 def opening(task: dict, cards: str, start: dict) -> str:
     """The prompt with its three places filled. The names of the start state stand on lines of their own under the brief. Without a
-    brief it is the entry's, which tells the level's cards alone."""
+    brief it is the entry's, which tells the level's cards alone. In a `formal` run a last line says what does not count there."""
     if not task["brief"]:
         return check.marked(MESSAGES, "entry").replace("{cards of your level}", cards or "No prior lessons")
     named, wanted, brief = start.get("named"), task.get("named", {}), task["brief"]
@@ -233,7 +233,8 @@ def opening(task: dict, cards: str, start: dict) -> str:
                 raise Stop("fixture", f"{name} is not {what}")
         brief += f"{name}: {text}\n"
     places = {"{brief}": brief, "{cards of your level}": cards or "No prior lessons", "{n}": str(start["history"])}
-    return re.sub("|".join(map(re.escape, places)), lambda place: places[place[0]], check.marked(MESSAGES, "prompt"))
+    said = re.sub("|".join(map(re.escape, places)), lambda place: places[place[0]], check.marked(MESSAGES, "prompt"))
+    return f"{said}\n{check.marked(MESSAGES, 'formal')}" if start.get("formal") else said
 
 
 def unready(ready: object, wanted: dict) -> list[Stop]:
@@ -250,6 +251,15 @@ def unready(ready: object, wanted: dict) -> list[Stop]:
     return found
 
 
+def unlike(facts: dict, wanted: dict) -> list[Stop]:
+    """All that this start shows of itself and that is not as the run's seal has it. What a start does not show is not proven."""
+    others = {name: facts.get(name) for name in wanted if facts.get(name) != wanted[name]}
+    silent = [name for name, value in others.items() if value is None]
+    found = [Stop("incomplete evidence", f"the program does not show its {', '.join(silent)}")] if silent else []
+    others = {name: value for name, value in others.items() if value is not None}
+    return ([Stop("wrong identity", f"not as sealed: {json.dumps(others)}")] if others else []) + found
+
+
 # ---- the unit ----------------------------------------------------------------------------------------------------------
 
 def unproven(rows: list[dict]) -> bool:
@@ -260,7 +270,8 @@ def unproven(rows: list[dict]) -> bool:
 class Unit:
     """A unit named `name` (`<run>/<task>/<number>`). `task` is what `check.solver_view` answers, or ENTRY, `cards` the text of
     cards.py and `start` the start state: `named`, `history` and `practice_fixture` of fixtures.py's record, in `ready` what the
-    program has to say of itself, and in `program` the digest of the list of its files. `search` answers where a private text stands,
+    program has to say of itself, in `program` the digest of the list of its files, in `shows` what each start has to show of itself,
+    and in `formal` whether the run is one of the two that count. `search` answers where a private text stands,
     and `rest` whether a person wants a pause."""
 
     def __init__(self, name: str, task: dict, cards: str, start: dict, window, evidence: record.Evidence,
@@ -284,6 +295,7 @@ class Unit:
         self.shown, self.given = {}, None  # the last look, and the last one that the solver was told of
         self.ends, self.unknown, self.dead = [], None, None
         self.report = None  # whether the report on the feel is there, once it was asked for
+        self.facts = dict  # what the start that has just been shows of itself
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
         self.record = None  # the attempt's private record (private_record.py), if the unit's file asks for one
         if rows:
@@ -399,9 +411,9 @@ class Unit:
     def open(self) -> None:
         self.let_go()  # a driver that was killed may have held something
         ready = self.window.open()
-        self.opened = True
-        self.note("opened", ready=ready)
-        self.meet(unready(ready, self.start["ready"]) + self.private())
+        self.opened, facts = True, self.facts()
+        self.note("opened", ready=ready, facts=facts)
+        self.meet(unready(ready, self.start["ready"]) + unlike(facts, self.start.get("shows", {})) + self.private())
         self.window.previews()  # a program that does not count them is played no further
 
     def look(self) -> bytes:

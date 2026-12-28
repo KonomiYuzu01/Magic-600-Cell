@@ -24,7 +24,8 @@ internal static class FileDialogs
 
     private static string? Show(FileQuestion question, string? folder, Action<System.Collections.Generic.IReadOnlyList<string>, int> answer)
     {
-        if (!DisplayServer.HasFeature(DisplayServer.Feature.NativeDialogFile))
+        // A unit's solver sees only the program's window, and the system's dialog would show the person's own folders.
+        if (!DisplayServer.HasFeature(DisplayServer.Feature.NativeDialogFile) || System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1")
         {
             return FileChoice.NoDialog;
         }

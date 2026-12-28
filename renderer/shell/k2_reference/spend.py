@@ -67,6 +67,7 @@ USD = 1_000_000_000
 CAP = 100 * USD
 # The share of the second formal run, and the one that the first draws on with every other run, a rehearsal or a trial included.
 RUN_CAPS, OTHER_CAP = {"run2": 80 * USD}, 20 * USD
+FORMAL = ("run1", "run2")
 UNIT_CAPS = {"M3": 8 * USD, "M6": 4 * USD}
 OUTPUT_LIMIT = 16_000
 MAX_TOKENS = 10**12
@@ -195,6 +196,15 @@ def why(error: BaseException) -> str:
     if isinstance(error, Answered):
         return f"HTTP {error.status}, {error.kind}"
     return str(error) if isinstance(error, Failure) else type(error).__name__
+
+
+def run_of(name: str) -> str:
+    """The run that a unit of this name, or a run of this name, belongs to. The formal ones are run1 and run2. A name that only looks like one
+    is refused: it would draw on another run's share and look like that run in every row."""
+    run = name.partition("/")[0]
+    if run.startswith("run") and run not in FORMAL:
+        raise Refused(f"{run!r} is no name of a run: a formal one is {' or '.join(FORMAL)}, and no other begins with 'run'")
+    return run
 
 
 def price(model: str) -> dict[str, int]:
@@ -694,6 +704,7 @@ class Ledger:
         if not task or task[1] not in UNIT_CAPS:
             raise Refused(f"{unit!r} is no paid unit; a unit is named run/task/number, and the paid tasks are "
                           f"{' and '.join(UNIT_CAPS)}")
+        run_of(unit)
         if asked["metadata"]["user_id"] != unit:
             raise Refused("metadata.user_id must equal the unit")
         with locked(self.path):

@@ -106,7 +106,8 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     {
         var window = ((SceneTree)Engine.GetMainLoop()).Root;
         var events = PracticeWindow.Events(System.Environment.GetEnvironmentVariable("M600_EVENTS_DIR") is { Length: > 0 } run ? run : null);
-        var at = PracticeWindow.Beside(Place(new(window.Position, window.Size)), Place(DisplayServer.ScreenGetUsableRect(window.CurrentScreen)), window.Position.Y - window.GetPositionWithDecorations().Y);
+        var at = PracticeWindow.Beside(Place(new(window.Position, window.Size)), Place(DisplayServer.ScreenGetUsableRect(window.CurrentScreen)), window.Position.Y - window.GetPositionWithDecorations().Y,
+            System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1");
         return new(OS.GetExecutablePath(), PracticeWindow.Arguments(OS.HasFeature("template") ? null : ProjectSettings.GlobalizePath("res://"), events, at),
             PracticeWindow.Variables(System.Environment.GetEnvironmentVariables().Keys.Cast<string>(), folder, events, ShellAdapters.Overlay.Session.SafeMode));
     }

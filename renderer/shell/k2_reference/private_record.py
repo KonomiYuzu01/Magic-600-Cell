@@ -78,12 +78,37 @@ WORKS = ("dispatch", "job")
 # All names and words that a row may hold beside numbers and digests: those of the two formats, and nobody's own.
 WORDS = frozenset((*WORKS, *"""at from kind launch seq driver host nonce exit code opening epoch genesis closing begin command id work action order
     state end fate running committed completed refused failed cancelled superseded unknown_outcome stop lost look frame previews row delivery
-    decision handed press pressed events outcome done undone unknown dropped actions last rows""".split()))
+    decision handed press pressed events outcome done undone unknown dropped actions last rows past""".split()))
 DIGEST = re.compile("[0-9a-f]{64}")
 # The copies of a solve that the program keeps in a solve's folder (`renderer/bridge/host/src/lifecycle.rs`).
 COPY = re.compile("start|previous|recovery-[0-9a-f]{64}")
-# What the unit's file says of the record: its folder, and what the judge's `replay` has to be told of the build.
-OPTION = {"folder": str, "identity": dict, "kernel": str, "jumble": dict}
+OPTION = {"folder": str}  # what the unit's file says of the record
+PINS = ("identity", "kernel", "jumble")  # what the judge's `replay` has to be told of the build (facts.py)
+LOG_IMPORT = "file.log.import"  # its import is no macro's: it takes up a whole log (task M10)
+BACK = ("session.undo", "session.redo")  # take such a log back, and put it back
+
+
+def foreign(folder: Path, blocks: tuple) -> list[str]:
+    """The solves under this folder that are of another model than those of `blocks`, by what their first frame says."""
+    found = {path: frames(path.read_bytes())[:1] for path in sorted(folder.rglob(JOURNAL)) if path.is_file()}
+    return [path.parent.relative_to(folder).as_posix() for path, first in found.items() if first and first[0][1].get("identity") not in blocks]
+
+
+def imported(reports: list[Path]) -> list[str]:
+    """Every action of these reports of `c600-k2-judge replay` that used a macro from another person's file, or took one in. A unit of a
+    formal run that has one is not passed (owner, 26 December 2026). A report that does not say it of each action is no proof."""
+    found = []
+    for path in reports:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        rows = [row for row in report.get("entries") or [] if "row" in row]  # the others are openings and recordings
+        if report.get("exit") != 0 or len(rows) != report.get("actions") or not all("import" in row and row["import"] in (None, "whole", "parts") for row in rows):
+            raise Stop("incomplete evidence", f"{path.name} does not say of each action whether it used an imported macro")
+        logs = {row["number"] for row in rows if row["row"] == LOG_IMPORT}
+        found += [f"{path.name}, action {row['number']}: {row['row']}" for row in rows
+                  if row["import"] and row["number"] not in logs and not (row["row"] in BACK and row.get("target") in logs)]
+    if not reports:
+        raise Stop("incomplete evidence", "there is no report of a replay")
+    return found
 
 
 def apart(folder: Path, others: list[Path]) -> Path:
@@ -107,24 +132,31 @@ def fit(fields: dict) -> dict:
     return fields
 
 
-def solve(journal: bytes) -> dict:
-    """What a solve's journal comes to, up to its last whole frame: this is what a copy of it is held against later."""
-    found, at = {"frames": 0, "genesis": "", "last": "", "length": 0, "session": "", "journal": sha(journal)}, 0
+def frames(journal: bytes) -> list[tuple[bytes, dict]]:
+    """The whole frames of a journal, each as its text and what stands in it."""
+    found, at = [], 0
     while len(journal) >= at + 40:
         size, complement = struct.unpack_from("<II", journal, at)
         text = journal[at + 8:at + 8 + size]
         if size ^ complement != 0xFFFFFFFF or hashlib.sha256(text).digest() != journal[at + 8 + size:at + 40 + size]:
             break
         try:
-            frame = dict(json.loads(text))
+            found.append((text, dict(json.loads(text))))
         except (ValueError, TypeError):
-            frame = {}
+            found.append((text, {}))
+        at += size + 40
+    return found
+
+
+def solve(journal: bytes) -> dict:
+    """What a solve's journal comes to, up to its last whole frame: this is what a copy of it is held against later."""
+    found = {"frames": 0, "genesis": "", "last": "", "length": 0, "session": "", "journal": sha(journal)}
+    for text, frame in frames(journal):
         if not found["frames"]:
             found |= {"genesis": sha(text), "last": frame.get("start", ""), "session": frame.get("session", "")}
         if action := frame.get("transaction"):
             found |= {"last": action["post"], "length": found["length"] + 1}
         found["frames"] += 1
-        at += size + 40
     return found
 
 
@@ -262,6 +294,8 @@ class Record:
 
     def write(self) -> list[str]:
         """The ends as they are now, and the folders of the solves in their order."""
+        if other := foreign(self.world, (self.pins["identity"], self.pins["jumble"])):
+            raise Damaged(f"{len(other)} solves are of another model than the program's")
         journals = self.journals()
         replaced(self.paths["ends"], {"format": ENDS, "header": self.head(STREAM), "launches": self.launches, "solves": [
             self.pins | found | {"start": self.starts.get(name, 0)} for name, found in journals.items()]})

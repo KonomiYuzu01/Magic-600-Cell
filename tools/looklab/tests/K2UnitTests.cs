@@ -275,17 +275,27 @@ internal static partial class Program
         var copyVars = PracticeWindow.Variables(
             new[] { "M600_UNIT", "M600_EVENTS_DIR", "M600_SESSION_DIR", "M600_CHROME", "M600_BUILD_IDENTITY" },
             Path.Combine(folder.Path, "copy-solve"), copyEvents, false);
-        Equal(copyVars[UnitSignals.Variable], null, "practice copy inherited M600_UNIT");
+        Check(!copyVars.ContainsKey(UnitSignals.Variable), "a unit's practice copy is no unit's window");
         Equal(copyVars[PracticeWindow.Variable], "1", "practice copy missing M600_PRACTICE=1");
         Equal(copyVars["M600_EVENTS_DIR"], copyEvents, "practice copy kept first window's events folder");
 
-        // First window opens unit signals; even if M600_UNIT=1 were forced beside M600_PRACTICE=1, practice refuses.
+        // A copy counts its previews in its own folder. In the first window's folder it opens nothing.
         var firstEnv = K2UnitEnv(firstEvents, unit: "1");
         using UnitSignals? first = UnitSignals.TryOpen(name => firstEnv.GetValueOrDefault(name));
         Check(first != null, "first window did not open unit signals");
         Check(first!.RecordPreview(new UnitFrame(true, false, 3, true, 1, 1)), "first window preview not written");
         var forced = K2UnitEnv(firstEvents, unit: "1", practice: "1");
-        Equal(UnitSignals.TryOpen(name => forced.GetValueOrDefault(name)), null, "practice window opened unit signals");
+        Equal(UnitSignals.TryOpen(name => forced.GetValueOrDefault(name)), null, "practice window opened the first window's signals");
+        var copyEnv = K2UnitEnv(copyEvents, unit: "1", practice: "1");
+        using (UnitSignals? copy = UnitSignals.TryOpen(name => copyEnv.GetValueOrDefault(name)))
+            Check(copy?.RecordPreview(new UnitFrame(true, false, 3, true, 1, 7)) == true, "a unit's practice copy does not count its previews");
+        Equal(K2UnitReadShared(Path.Combine(copyEvents, UnitSignals.PreviewsFile)), "7\n", "the practice copy counted elsewhere");
+        // Its window has the size of a unit's, whole on the screen.
+        var screen = new CopyPlace(0, 0, 2560, 1392);
+        Equal(PracticeWindow.Beside(new CopyPlace(0, 40, 1280, 720), screen, 32, true), new CopyPlace(1280, 40, 1280, 720));
+        Equal(PracticeWindow.Beside(new CopyPlace(640, 40, 1280, 720), screen, 32, true), new CopyPlace(1280, 672, 1280, 720));
+        Check(Repo("renderer/shell/project/ShellAdapters.Practice.cs").Contains("System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == \"1\");"), "a unit's practice copy has another size");
+        Check(Repo("renderer/shell/project/FileDialogs.cs").Contains("|| System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == \"1\")"), "a unit opens a dialog that shows the person's folders");
         Equal(K2UnitReadShared(Path.Combine(firstEvents, UnitSignals.PreviewsFile)), "1\n", "practice window touched first window's previews");
     }
 

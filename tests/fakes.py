@@ -130,10 +130,42 @@ if __name__ == "__main__":  # before the imports, which take their time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "renderer" / "shell" / "k2_reference"))
 
 import driver  # noqa: E402
+import facts  # noqa: E402
 import spend  # noqa: E402
 import window  # noqa: E402
 
 READY = {"build": "b" * 64, "session": "session-5c1e", "epoch": 1, "sample": False, "services": ["engine", "journal"]}
+SCREEN = {"width": 2560, "height": 1440, "hertz": 60, "dpi": 96}
+CARD = "Card 1"
+LOG = "Godot Engine v4\nD3D12 12_0 - Forward+ - Using Device #0: Maker - {}\n"  # as the program's own log names its graphics card
+FULL, JUMBLE = ({"contract_rev": None, "model_id": "58c8", "puzzle": "full"}, {"contract_rev": "A6", "model_id": "58c8", "puzzle": "jumbling"})
+
+
+def frame(**fields):
+    """A frame of a journal."""
+    text = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+    return struct.pack("<II", len(text), len(text) ^ 0xFFFFFFFF) + text + hashlib.sha256(text).digest()
+
+
+@functools.lru_cache(maxsize=None)
+def host():
+    """The bytes of a host library, as far as it holds the kernel's sources and the tables of this checkout word for word."""
+    kernel = facts.KERNEL / "src" / "lib.rs"
+    return b"\0".join([*(path.read_bytes() for path in facts.sources(kernel.read_text(encoding="utf-8")).values()),
+                       *((facts.ROOT / place).read_bytes() for place in facts.TABLES.values())])
+
+
+def product(program):
+    """A program's folder with all files that a product build is known by."""
+    build = program / "build"
+    for path in (*facts.build_product.part_paths(build).values(), program / "game.exe"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(path.name.encode())
+    (build / facts.build_product.HOST_DLL).write_bytes(host())
+    for puzzle, frames in (("jumble-off", ()), ("jumble-on", (frame(record="command_action", transaction={"crossing": {"identity": JUMBLE}, "post": "p"}),))):
+        folder = build / facts.build_product.fixture_session(puzzle)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "journal").write_bytes(b"".join([frame(record="command_session", identity=FULL, session="s", start="0"), *frames]))
 
 
 class Clock:
@@ -272,13 +304,14 @@ class Program(Faulty):
 
 
 class Windows(Faulty):
-    """window.Api with one window of one program, which draws what the test puts into `pixels`, and another window beside it."""
-    OURS, OTHER = 11, 22
+    """window.Api with one window of one program, which draws what the test puts into `pixels`, and another window beside it. COPY is the
+    window of a practice copy: a second process of the program."""
+    OURS, OTHER, COPY = 11, 22, 33
 
     def __init__(self, faults=None):
         self.faults, self.log, self.down, self.place, self.exit = faults or {}, [], set(), (0, 0), None
         self.focus, self.pixels, self.found, self.language = self.OTHER, [], [self.OURS], window.US
-        self.pid = 77
+        self.pid, self.drawn, self.shows = 77, None, SCREEN | {"card": CARD}
 
     def poll(self):
         return self.exit
@@ -292,8 +325,12 @@ class Windows(Faulty):
         self.log.append("end job")
         self.exit = 1 if self.exit is None and self.at("end job") is None else self.exit
 
-    def windows(self, pid):
-        return self.found if pid == self.pid else []
+    def windows(self):
+        return [one for one in self.found if one != self.OURS or self.exit is None]
+
+    def screen(self, handle=None):
+        self.at("screen")
+        return self.shows
 
     def exists(self, handle):
         return handle in self.found
@@ -318,7 +355,7 @@ class Windows(Faulty):
         return self.at("pointer") or self.place
 
     def under(self, x, y):
-        return self.at("under") or self.OURS
+        return self.at("under") or (self.focus if self.focus in self.found else self.OURS)
 
     def send(self, event):
         if self.at("send") is not None:
@@ -338,14 +375,15 @@ class Windows(Faulty):
 
     def draw(self, handle, width, height):
         self.at("draw")
+        self.drawn = handle
         return self.pixels.pop(0) if len(self.pixels) > 1 else self.pixels[0]
 
     def ask_to_close(self, handle):
         self.log.append("ask to close")
         self.exit = 0 if self.at("ask to close") is None else None
 
-    def empty_clipboard(self, pid):
-        self.log.append(("empty clipboard", pid))
+    def empty_clipboard(self, own):
+        self.log.append(("empty clipboard", own))
         return self.at("empty clipboard") is None
 
 
