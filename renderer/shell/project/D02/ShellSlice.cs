@@ -25,8 +25,14 @@ public static class ShellSlice
     private static ulong _previewAt;
     // K2 P7: the solve's locks that the turn in the air and the last refusal were read under.
     private static ulong? _locks;
+    private static ulong _revision;
     private static int _insideCount;
     private static int _code = HostLibrary.Ok;
+
+    /// <summary>Live-window callbacks for committing a clear slice offer (wired by ShellChrome).</summary>
+    internal static Func<bool>? CanEnter { get; set; }
+    internal static Func<string?>? LayerRevision { get; set; }
+    internal static Action<int, int, string, UserEvent>? Commit { get; set; }
 
     /// <summary>The pure model: the split, the shell, the preview and the named twist.</summary>
     public static CutSlice Model { get; } = new();
@@ -86,6 +92,16 @@ public static class ShellSlice
             else if (preview && (Model.Previewing ?? Model.Barred) != null) Finish(library, host, cap, revision);
             return true;
         }
+        if (key.PhysicalKeycode is Key.Enter or Key.KpEnter
+            && !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed
+            && Model.Ready is { } ready && ready.Cap == cap && ready.Revision == revision
+            && CanEnter is { } ok && ok())
+        {
+            if (!key.Pressed) return false;
+            if (key.Echo) return true;
+            CommitReady(UserEvent.Key("Enter"));
+            return true;
+        }
         if (!split && !preview) return false;
         if (key.Pressed && (key.CtrlPressed || key.AltPressed || key.ShiftPressed || key.MetaPressed))
         {
@@ -138,9 +154,19 @@ public static class ShellSlice
         if (chrome.CheckSliceTwist(twist, revision, out var owed) is { } reason) Model.Refuse(reason, cap, revision);
         else if (owed is { } release)
         {
-            Model.Check(revision, release, System.Environment.TickCount64);
+            string? layerRev = LayerRevision is { } read ? read() : null;
+            Model.Check(revision, release, System.Environment.TickCount64, layerRev);
             Judge(library, host, revision);
         }
+    }
+
+    /// <summary>Commits the clear slice offer once, only if the cap and revision on screen still match.</summary>
+    public static bool CommitReady(UserEvent asked)
+    {
+        if (ShellRaw.On || Model.TakeReady(ShellTurn.Cap, _revision) is not { } offer || Commit is not { } send) return false;
+        send(offer.Cap, offer.Item, offer.LayerRevision, asked);
+        Restyle = true;
+        return true;
     }
 
     /// <summary>K2 P7: asks for the verdict on the turn that was let go. The host answers at once, with the verdict or that it
@@ -164,7 +190,7 @@ public static class ShellSlice
     /// <summary>K2 P7: whether this Esc takes down the turn that is checked.</summary>
     public static bool Escape()
     {
-        if (Model.Checking == null) return false;
+        if (Model.Checking == null && Model.Ready == null) return false;
         Drop();
         return Restyle = true;
     }
@@ -193,6 +219,7 @@ public static class ShellSlice
     /// </summary>
     public static int Apply(HostLibrary library, IntPtr host, ulong revision)
     {
+        _revision = revision;
         // K2 P7: other locks are another verdict on each turn of the same state, so nothing of the earlier one stays.
         if (_locks != ShellJumble.Locks)
         {

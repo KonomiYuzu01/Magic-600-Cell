@@ -1086,6 +1086,7 @@ public sealed class ShellChrome
                     if (keyMap != null && !host.Samples)
                     {
                         if (picks) keyMap.Host.Remove("F10"); else keyMap.Host["F10"] = "Inactive cells";
+                        keyMap.Seats = picks ? null : _seatKeys;
                     }
                     if (keyMap != null)
                         foreach (var layer in FocusLayers.Layers)
@@ -1094,11 +1095,20 @@ public sealed class ShellChrome
                             else keyMap.Host.Remove(PickLayer.KeyOf(layer.Id));
                         }
                     host.SetDrawnWithoutCap(live && picks);
+                    _liveSeats.Cancel();
                     ShellSlice.Forget();
                     if (picks) ShellRaw.Forget();
                 }
                 ShellLocal.PuzzleChanged += FollowPuzzle;
                 frame.TreeExiting += () => ShellLocal.PuzzleChanged -= FollowPuzzle;
+                _seatKeys = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
+                host.Naming.Changed += _ => _liveSeats.Cancel();
+                Feed.Closed += () => _liveSeats.Cancel();
+                Feed.Received += receipt => { if (receipt.Opens) _liveSeats.Cancel(); };
+                ShellSlice.CanEnter = () => Routes.Place() is InputPlace.View or InputPlace.Nowhere
+                    && !ShellAdapters.Record.InView && ShellLocal.Plan.Jumble && _sessionOpen();
+                ShellSlice.LayerRevision = () => ShellAdapters.CrossingTurn.LayerRevision;
+                ShellSlice.Commit = (cap, item, rev, asked) => ShellAdapters.CrossingTurn.CommitMenuTurn(cap, item, rev, asked);
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             // A held seat's twelve checks are a sample's, so the solver's key map names no seat.
@@ -1111,6 +1121,7 @@ public sealed class ShellChrome
             frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);
             // A key that types runs no row while a text field holds the focus.
             frame.TextFocusKeepsKeys = true;
+            if (keyMap != null && !host.Samples && ShellLocal.Plan.Jumble) keyMap.Seats = _seatKeys;
             // ADR-D03.36: on a rail cell a view key goes to Global although no view was hovered yet, so X there is the
             // orbit's lock from the first press. Nothing else changes the chain: a run driven by keys alone keeps its keys.
             frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;
@@ -1193,7 +1204,7 @@ public sealed class ShellChrome
             ChromeIcons.Apply(find, "command.find", frame.Tokens, frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.open", frame.Tokens, frame.Tokens.Px("icon.small"));
             ChromeIcons.Apply(preset, "theme.select", frame.Tokens, frame.Tokens.Px("icon.small"), "preset.next");
         }
-        frame.Rebuilt += () => { Icons(); Dress(); };
+        frame.Rebuilt += () => { _liveSeats.Cancel(); Icons(); Dress(); };
         frame.Recoloured += Dress;
         ShellExplore.Changed += Describe;
         frame.TreeExiting += () => ShellExplore.Changed -= Describe;
@@ -1393,11 +1404,19 @@ public sealed class ShellChrome
         ViewLine.Set(Frame.Local, "LocalPlanLine", words, LocalPlan.Hint, Frame.Tokens.C("text.dim"));
     }
 
+    private (string? Words, string? Tip, string? Action)? _sliceShown;
+
     internal void SliceLine(string? words)
     {
         if (Jumble is { Samples: false } host) words = host.SliceWords(words);
-        if (Frame.Local.Readouts.GetNodeOrNull<Label>("CutSliceLine")?.Text == words) return;
-        ViewLine.Set(Frame.Local, "CutSliceLine", words, ShellSlice.Model.Crossing, Frame.Tokens.C("text.dim"));
+        var ready = words != null && !SampleOn && ShellSlice.Model.Ready is { } offer && offer.Cap == ShellTurn.Cap ? offer : null;
+        string? action = ready != null ? "Apply" : null;
+        var state = (words, ShellSlice.Model.Crossing, action);
+        if (state == _sliceShown) return;
+        _sliceShown = state;
+        ViewLine.SetAction(Frame.Local, "CutSliceLine", words, ShellSlice.Model.Crossing, Frame.Tokens.C("text.dim"),
+            action, ready != null ? $"Apply twist {ready.Item} at {CapNaming.Cell(ready.Cap)} (Enter)" : null,
+            ready != null ? () => ShellSlice.CommitReady(UserEvent.Click("slice apply")) : null);
     }
 
     /// <summary>The window pixels of the Global view's opening; empty while the view is not on screen.</summary>
@@ -1478,11 +1497,15 @@ public sealed class ShellChrome
     // release, from the preview, the host keys, the keymap and the session.
     private readonly TypedRun _typed = new();
     private readonly HashSet<Key> _stray = new();
+    private readonly LiveSeatHold _liveSeats = new();
+    private SeatKeys? _seatKeys;
+    private string? _seatWorkspace;
     // When the last frame's process step began: a key is timed when it is handled, so a long frame hides when it was pressed.
     private double _steppedAt;
     internal void FrameBegan()
     {
         _steppedAt = Time.GetTicksMsec() / 1000.0;
+        if (_seatWorkspace != Frame.Workspace) { _seatWorkspace = Frame.Workspace; _liveSeats.Cancel(); }
         Routes.Follow();
     }
 
@@ -1497,7 +1520,7 @@ public sealed class ShellChrome
         // A twist key is the session's.
         var own = ShellTurn.ItemOf(PhysicalChord(name)) != null
             || (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is { } binding && KeyMapModel.IsTwist(binding.Command));
-        var other = !field && (Frame.KeyCapture != null || Frame.OpenOverlay != null || owner is IOwnKeys || ShellJumble.Host?.SeatHeld == true);
+        var other = !field && (Frame.KeyCapture != null || Frame.OpenOverlay != null || owner is IOwnKeys || ShellJumble.Host?.SeatHeld == true || _liveSeats.Active);
         var ran = _typed.Running; var now = Time.GetTicksMsec() / 1000.0;
         if (!_typed.Press(now, name, KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode), field, own, other, now - _steppedAt)) return;
         _stray.Add(key.PhysicalKeycode);
@@ -1510,6 +1533,7 @@ public sealed class ShellChrome
     {
         _owners.LetGo();
         _previewKeys.Clear();
+        _liveSeats.Reset();
         _typed.End();
         _stray.Clear();
         Routes.LetGo();
@@ -1537,6 +1561,32 @@ public sealed class ShellChrome
     // The rows a pending preview takes a key for: its own, and the commit row.
     internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;
 
+    private bool CanUseSeat() =>
+        !SampleOn && _live && _seatKeys != null && _sessionOpen() && ShellLocal.Plan.Jumble
+        && Jumble?.Naming.Named != null && !ShellAdapters.Record.InView && _preview is not { Holds: true }
+        && Routes.Place() == InputPlace.View && Frame.KeyCapture == null && Frame.OpenOverlay == null;
+
+    private bool TakeSeatKey(InputEventKey key)
+    {
+        if (_seatKeys == null || SampleOn) return false;
+        if (_seatWorkspace != Frame.Workspace) { _seatWorkspace = Frame.Workspace; _liveSeats.Cancel(); }
+        string? seatKey = LiveSeatHold.NormalizeKey(KeyChord.Code(key.PhysicalKeycode), OS.GetKeycodeString(key.Keycode));
+        bool modified = key.CtrlPressed || key.AltPressed || key.ShiftPressed || key.MetaPressed;
+        SeatResult result = _liveSeats.Key(_seatKeys, seatKey, key.Pressed, key.Echo, modified, CanUseSeat());
+        switch (result.Act)
+        {
+            case SeatAct.Consume: return true;
+            case SeatAct.Commit:
+                if (Jumble?.Naming.Named is int cap)
+                    ShellAdapters.CrossingTurn.CommitMenuTurn(cap, result.Item, null, UserEvent.Key(result.Chord!));
+                return true;
+            case SeatAct.PlainRelease:
+                if (result.PlainKey is { } plain && CanUseSeat()) Frame.Press(plain);
+                return true;
+            default: return false;
+        }
+    }
+
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.
     internal bool TakePreviewKey(InputEventKey key)
     {
@@ -1544,11 +1594,15 @@ public sealed class ShellChrome
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
         if (!key.Pressed)
         {
-            if (!_previewKeys.Remove(key.PhysicalKeycode, out var pressed)) return false;
-            _ownKey?.Invoke(key, name, pressed);
-            return true;
+            if (_previewKeys.Remove(key.PhysicalKeycode, out var pressed))
+            {
+                _ownKey?.Invoke(key, name, pressed);
+                return true;
+            }
+            return TakeSeatKey(key);
         }
         if (_previewKeys.ContainsKey(key.PhysicalKeycode)) return true;
+        if (_preview is not { Holds: true } && TakeSeatKey(key)) return true;
         if (_preview is not { Holds: true }) return false;
         // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
         // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.

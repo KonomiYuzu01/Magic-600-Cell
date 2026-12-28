@@ -178,6 +178,7 @@ public static class ShellTurn
     }
 
     private static HostLibrary.TwistRow? _armed;
+    private static int? _armedCap;
     /// <summary>K2 P4: whether a committed turn is being drawn on its way.</summary>
     internal static bool Runs => _motion is not null;
     private static Motion? _motion;
@@ -202,9 +203,23 @@ public static class ShellTurn
     public static void Arm(HostLibrary library, IntPtr host, string chord)
     {
         _armed = null;
+        _armedCap = null;
         if (ItemOf(chord) is ulong item && library.TwistTransform(host, ActiveGripCap, item, out var row, out _) == HostLibrary.Ok)
         {
             _armed = row;
+            _armedCap = (int)ActiveGripCap;
+        }
+    }
+
+    /// <summary>Before a menu-turn invoke reaches the session: arms its certified row at the explicit cap and item.</summary>
+    public static void ArmCap(HostLibrary library, IntPtr host, int cap, int item)
+    {
+        _armed = null;
+        _armedCap = null;
+        if (cap >= 0 && item > 0 && library.TwistTransform(host, (uint)cap, (ulong)item, out var row, out _) == HostLibrary.Ok)
+        {
+            _armed = row;
+            _armedCap = cap;
         }
     }
 
@@ -213,7 +228,7 @@ public static class ShellTurn
     public static (uint Cap, ulong Item)? ArmFor(string chord) => ItemOf(chord) is ulong item ? (ActiveGripCap, item) : null;
 
     /// <summary>Brief SF2: the row the host read for the answered key (null: none, or not admissible).</summary>
-    public static void Armed(HostLibrary.TwistRow? row) => _armed = row;
+    public static void Armed(HostLibrary.TwistRow? row) { _armed = row; _armedCap = null; }
 
     /// <summary>
     /// A committed press at engine revision <paramref name="revision"/>. The armed row is that twist's when the press
@@ -224,7 +239,9 @@ public static class ShellTurn
     public static void Committed(ulong revision, bool staticMotion)
     {
         var row = _armed;
+        var armedCap = _armedCap ?? (int)ActiveGripCap;
         _armed = null;
+        _armedCap = null;
         End("next twist");
         _outline = null;
         if (row is null || revision != row.Revision + 1 || MotionRow is null)
@@ -243,7 +260,7 @@ public static class ShellTurn
         {
             var (outlineSeconds, _) = MotionRow(MotionUses.HalfTurn);
             _outline = outlineSeconds > 0 ? new Outline(revision, row.Moving, outlineSeconds) : null;
-            if (Cap != (int)ActiveGripCap)
+            if (Cap != armedCap)
             {
                 kind = "static";
             }
@@ -297,6 +314,7 @@ public static class ShellTurn
     public static void Refused()
     {
         _armed = null;
+        _armedCap = null;
         _refused++;
     }
 

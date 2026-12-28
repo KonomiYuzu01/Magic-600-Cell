@@ -62,7 +62,6 @@ public static class Instead
         ["view.local.configure"] = "select a sticker: Local shows its cell",
         ["jumble.survey"] = "the cap map shows which caps can turn",
         ["jumble.observe"] = "the cap map and the two views show the facts",
-        ["jumble.twist.menu"] = "use \"Name a cap\", then turn with the keys",
         ["jumble.twist.append"] = "use \"Name a cap\", then turn with the keys",
         ["jumble.release.check"] = Try,
         ["jumble.certificate.inspect"] = Try,

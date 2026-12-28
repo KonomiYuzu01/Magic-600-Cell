@@ -567,6 +567,8 @@ internal static partial class Program
         tests.AddRange(K2M9M11Tests());
         // K2 M4: a recording becomes a macro in the window.
         tests.AddRange(K2RecordingTests());
+        // k2-jturn: jumbling turns by hand in the live window.
+        tests.AddRange(K2JTurnTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
