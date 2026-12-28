@@ -68,7 +68,7 @@ use c600_kernel::{IdentityBlock, Kernel, ProtectedSet, ProtectionMode, Puzzle as
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
 use c600_module::fork::{Script, Stands};
 use c600_module::{
-    resolve, verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Manifest, Modules, RunContext,
+    resolve, verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Manifest, ModuleSets, RunContext,
     FULL_MODEL_ID,
 };
 use c600_overlay::Came;
@@ -559,9 +559,8 @@ pub struct Programs {
     /// The session's token ([`Bench::begin`]).
     session: u64,
     policy: HostPolicy,
-    /// The puzzle identity that `modules` checks for.
-    identity: Identity,
-    modules: Modules,
+    /// What was checked and is active, for each puzzle by itself.
+    modules: ModuleSets,
     installed: BTreeMap<String, Installed>,
     /// The program jobs that this host took and does not run yet: another program's wait for [`Turns::take_job`].
     taken: VecDeque<ProgramJob>,
@@ -589,20 +588,14 @@ impl Drop for Programs {
     }
 }
 
-fn modules(identity: &Identity, policy: &HostPolicy) -> Modules {
-    Modules::new(identity.clone(), contract(), checker(), Grant::none()).with_policy(Some(policy.clone()))
-}
-
 impl Programs {
     /// The programs of a session whose layer has `reader` as its provenance reader.
     pub fn over(reader: Option<&Reader>) -> Programs {
         let policy = HostPolicy::v1();
-        let identity = Identity::full();
         Programs {
             bench: Bench::default(),
             session: 0,
-            modules: modules(&identity, &policy),
-            identity,
+            modules: ModuleSets::new(contract(), checker(), Some(policy.clone())),
             policy,
             installed: BTreeMap::new(),
             taken: VecDeque::new(),
@@ -734,16 +727,12 @@ impl Programs {
         if !told.iter().map(Json::as_str).eq(entries.iter().map(|entry| Some(&**entry))) {
             return Err(differs(format!("the program's entries are not what `{module}` exports")));
         }
-        if self.identity != *session_identity {
-            self.identity = session_identity.clone();
-            self.modules = modules(&self.identity, &self.policy);
-        }
         if class == Author::ForkedBuiltIn {
             let lineage: Vec<&str> = texts::lineage(&came).iter().map(String::as_str).collect();
             self.policy = self.policy.clone().with_lineage(module, &lineage);
-            let held = std::mem::replace(&mut self.modules, modules(&self.identity, &self.policy));
-            self.modules = held.with_policy(Some(self.policy.clone()));
+            self.modules.set_policy(Some(self.policy.clone()));
         }
+        let modules = self.modules.of(session_identity);
         let entry = |function: &String| Entry {
             module: module.to_owned(),
             function: function.clone(),
@@ -754,8 +743,8 @@ impl Programs {
         };
         let checked: Vec<Entry> = entries.iter().map(entry).collect();
         let candidate = match &script {
-            Some(script) => self.modules.check_script(script, &checked),
-            None => self.modules.check(manifest, lock, files, &checked),
+            Some(script) => modules.check_script(script, &checked),
+            None => modules.check(manifest, lock, files, &checked),
         }
         .map_err(refused)?;
         let closure = hex(&candidate.digest);
@@ -768,9 +757,8 @@ impl Programs {
             return Err(differs(why));
         }
         let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
-        let expected = self.modules.active(module);
-        let activation = self
-            .modules
+        let expected = modules.active(module);
+        let activation = modules
             .activate_module(module, expected, candidate.digest, CheckReference(candidate.reference.0))
             .map_err(refused)?;
         // An entry that the new version does not export has no program any more.
@@ -1371,7 +1359,7 @@ fn launch(
     let closed = |detail: String| LayerError::new(RUNTIME_LOST, detail);
     let (session_identity, _) = session_context(turns)?;
     let jumbled_mode = job.revision.mode == JUMBLE_ON_MODE;
-    let binding = bind_job(&turns.programs.modules, job)?;
+    let binding = bind_job(turns.programs.modules.of(&session_identity), job)?;
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
     let mut basis = Basis::of(turns).map_err(closed)?;
     let jumbled_copy = if jumbled_mode {

@@ -134,7 +134,7 @@ mod form;
 mod policy;
 mod run;
 
-pub use activate::{Activation, Binding, BoundRun, Candidate, CheckReference, Modules, CHECK_REFERENCE_FORMAT};
+pub use activate::{Activation, Binding, BoundRun, Candidate, CheckReference, ModuleSets, Modules, CHECK_REFERENCE_FORMAT};
 pub use approval::{admit_program, admit_program_under, approve, approve_under, Admitted, Approval, Entry};
 pub use c600_run::interp::Refusal;
 pub use closure::{resolve, verify, Closure, Files};

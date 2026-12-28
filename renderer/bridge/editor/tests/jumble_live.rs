@@ -351,6 +351,33 @@ fn mnh2_cross_puzzle_check_is_stale_both_ways() {
     assert_eq!(field(&run, "code"), "KN1:input.identity_mismatch", "{}", run.canonical());
 }
 
+/// Must never happen #1 and #4, the other way: a script that was active before a crossing is gone after another one was
+/// activated on the other puzzle, or after that other one was refused.
+#[test]
+fn a_script_of_one_puzzle_outlives_an_activation_on_the_other() {
+    let (host, editor) = (Host::open_puzzle("mnh2-outlives", Puzzle::JumbleOff), Editor::new());
+    let other = JOURNAL_DRAW.replace("module jplot ", "module kplot ");
+    let runs = |row: &str| {
+        let (receipt, _) = host.invoke(row);
+        assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+        let (run, _) = host.ran();
+        assert_eq!(field(&run, "status"), "completed", "{row}: {}", run.canonical());
+    };
+    install_for_open(&host, &editor, JOURNAL_DRAW);
+    runs(DRAW_ROW);
+
+    cross(&host, "jumble.on");
+    install_for_open(&host, &editor, &other);
+    runs("tool.kplot.draw");
+
+    // The first one is there again with its puzzle, and so is the second one after an activation for the first.
+    cross(&host, "jumble.off");
+    runs(DRAW_ROW);
+    install_for_open(&host, &editor, JOURNAL_DRAW);
+    cross(&host, "jumble.on");
+    runs("tool.kplot.draw");
+}
+
 /// Must never happen #3:
 /// A script reaches a turn, a word, a preview, a draft, a macro or a record through a jumbled run,
 /// directly, through an imported module, or by a function exported for the standard puzzle.
