@@ -734,9 +734,10 @@ public class ResearchModel
         verdict.Kind == VerdictKind.NotChecked ? verdict.Reason ?? ResearchWords.NotChecked : ResearchWords.VerdictLine(verdict, "");
 
     // Why a research row is unavailable, or null. The two CR-17 rows wait for the command table; opening a derived
-    // state is also refused past the four-view envelope. A start waits for its declaration.
+    // state is also refused past the four-view envelope. The live pane says what to do instead (Instead). A start waits for its declaration.
     public string? Unavailable(string row, string? argument) => row switch
     {
+        ResearchRows.RunView or ResearchRows.Trace when Live => Instead.Of(row),
         ResearchRows.RunView => OpenViews() >= ViewPanes.MaxPanes ? ResearchWords.Cr17 + "; " + ResearchWords.Envelope : ResearchWords.Cr17,
         ResearchRows.Trace => ResearchWords.Cr17,
         ResearchRows.Start => StartRefusal(),

@@ -1591,7 +1591,7 @@ class A22PaletteSelection(unittest.TestCase):
         self.assertIn("            PaletteSelection.ShowAllRow => commands.Selection != null ? null : PaletteSelection.NotOver,\n", lab)
         self.assertIn("            PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,\n", shell)
         # The finder with an argument opens over the selection it names; outside sample mode the shell has none.
-        self.assertIn('            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,\n', shell)
+        self.assertIn('            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : "it takes no argument here; type what you look for",\n', shell)
         self.assertIn('                case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;\n', shell)
         self.assertLess(shell.index('"command.find" when argument != null =>'), shell.index('"command.find" or "transient.close" or "help.open"'))
         self.assertLess(shell.index("PaletteSelection.ShowAllRow => listed?.Selection"), shell.index("_ when ShellRows.Answers(command, argument)"))

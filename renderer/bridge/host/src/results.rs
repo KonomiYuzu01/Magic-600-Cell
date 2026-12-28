@@ -34,7 +34,7 @@
 //! | `preview` | int or null | The preview the command made or used. |
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
-//! | `moments` | `[{moment, entry, left}]` | The moments of a finished puzzle that the command earned, at most one: `moment` is `colours_restored` or `complete`, `entry` the action that earned it, `left` the pieces still away from home. Each moment stands on one receipt. |
+//! | `moments` | `[{moment, entry, left, orbit}]` | What a turn of the solver brought home by the labels, in this order: `piece_placed`, when a piece is home for the first time in the solve; `orbit_finished`, one for each `orbit` that has every piece home for the first time; and at most one of the whole puzzle, `colours_restored` or `complete`. `entry` is the action that earned it, `left` the pieces still away from home, and `orbit` is null but for `orbit_finished`. Each moment stands on one receipt. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
 //! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
@@ -364,6 +364,7 @@ pub(crate) fn moment_json(moment: &Moment) -> Value {
         ("moment", text(Some(moment.kind.name()))),
         ("entry", number(moment.entry)),
         ("left", number(moment.left as u64)),
+        ("orbit", moment.kind.orbit().map_or(Value::Null, |orbit| Value::Int(orbit.into()))),
     ])
 }
 

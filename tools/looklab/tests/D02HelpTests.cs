@@ -114,7 +114,7 @@ internal static partial class Program
         Equal(cell.Learn, new HelpLearnLink("workspace.set", "layout:reference", "cell"));
         Equal(cell.Reading.FigureLine, "One of the 600 cells (bold) and its four neighbours.");
         Equal(help.Card(help.Resolve("cap")!).Reading.FigureLine, "A grip: the pole of one cell.");
-        Equal(help.Card(help.Resolve("orbit")!).Reading.FigureLine, "No geometry figure for this term yet.");
+        Equal(help.Card(help.Resolve("orbit")!).Reading.FigureLine, "No figure for this term; the text tells it.");
         Check(learn.Select(cell.Learn.TopicId) && learn.Selected?.Topic.Title == "Cell" && learn.LevelName == "Turning the puzzle", "the Learn link does not select Cell");
         Sequence(learn.Selected!.Topic.LinkedTermIds, new[] { "sticker-slot" });
         Check(!learn.Select("unknown-topic") && learn.Selected?.Topic.Id == "cell", "an unknown selection changed Learn");

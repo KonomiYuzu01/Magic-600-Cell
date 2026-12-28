@@ -41,6 +41,8 @@ public sealed class ShellChrome
         ("orbits", "Orbits"), ("record", "Record"),
     };
     public const string NotHere = "not in this build yet";
+    // K2: what an empty place says in the solver's start.
+    private static string Stands(string place) => ShellJumble.Solving ? Instead.At(place) : NotHere;
 
     public ChromeFrame Frame { get; }
     /// <summary>Runs a row as the palette does (unavailable reason, echo, then the row): the D02 script player's command step.</summary>
@@ -202,7 +204,7 @@ public sealed class ShellChrome
         {
             // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
-                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + NotHere));
+                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands(panel.Id)));
         }
         var appearance = new AppearancePanel(look);
         frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
@@ -233,7 +235,7 @@ public sealed class ShellChrome
             // The preview view is a free view bound to the preview (ADR-D01.10, ADR-D01.42), drawn or not.
             // The live editor stands in its own pane; sample mode puts the sample's there.
             frame.AddPane(pane.Id, pane.Title, pane.Id == Editor.EditorPlace.Pane ? ShellAdapters.Editor.Content(frame, pane.Title)
-                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + NotHere),
+                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + Stands(pane.Id)),
                 pane.Id == "preview" ? ViewBinding.Preview : null);
         }
         // The core draws one view, beneath the window: the Global view is an opening. The Local view is not drawn yet.
@@ -335,7 +337,7 @@ public sealed class ShellChrome
             _ when ShellStatus.Handles(command) => null,
             // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
             // the "Show all" switch is a row of a palette that is open over a selection.
-            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,
+            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : "it takes no argument here; type what you look for",
             PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" or "workspace.reset" => null,
             "menu.context.open" when contextMenus != null => null,
@@ -374,7 +376,9 @@ public sealed class ShellChrome
         // K2 P1: whoever wrote a reason, it reaches the solver in plain words (RowWords).
         _carries = Unavailable;
         var explored = ShellExplore.State.Compose(Unavailable, registry);
-        string? gated(string command, string? argument) => RowWords.Plain(explored(command, argument));
+        // K2: and in the solver's start a row that this build has not says what to do instead (Instead).
+        string? gated(string command, string? argument) =>
+            ShellJumble.Solving ? Instead.Told(command, RowWords.Plain(explored(command, argument))) : RowWords.Plain(explored(command, argument));
         _unavailable = gated;
         // K2 P4-02: what the preview asks besides, such as a repair's list, is no call of the row that staged it.
         long besides = 0;

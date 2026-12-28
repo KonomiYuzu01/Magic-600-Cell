@@ -68,6 +68,15 @@ fn reached(letters: &[i64]) -> Snapshot {
     }
 }
 
+/// The letters that take three pieces of `orbit` from their places and leave every other orbit alone.
+fn star(orbit: i64, node: i64) -> Vec<i64> {
+    let fields =
+        [("kind", text("star")), ("node", Value::Int(node)), ("orbit", Value::Int(orbit)), ("sign", Value::Int(1))];
+    let k = kernel();
+    let recipe = k.recipe(&Value::Array(vec![json::object(fields)])).unwrap();
+    k.letters(&recipe).unwrap().into_iter().map(i64::from).collect()
+}
+
 /// The 234 letters that exchange three pieces of orbit 33 and restore every colour (`c600-kernel`'s completion).
 fn colours_word() -> Vec<i64> {
     let star = |node: i64, sign: i64| {
@@ -381,9 +390,20 @@ impl Solve {
         self.done(JUMBLE_TWIST_ROW, args)
     }
 
-    /// The moments of the present solve: which, and the entry that earned each.
+    /// The moments of the finished puzzle in the present solve: which, and the entry that earned each.
     fn moments(&self) -> Vec<(MomentKind, u64)> {
+        self.told().into_iter().filter(|(kind, _)| matches!(kind, ColoursRestored | Complete)).collect()
+    }
+
+    /// Every moment of the present solve: which, and the entry that earned each.
+    fn told(&self) -> Vec<(MomentKind, u64)> {
         self.layer.completion().moments.iter().map(|moment| (moment.kind, moment.entry)).collect()
+    }
+
+    /// The moving orbits whose every piece is home.
+    fn finished(&self) -> Vec<i32> {
+        let facts = self.layer.completion().facts.expect("the facts are known");
+        facts.orbits.iter().filter(|row| row.orbit >= 0 && row.home == row.pieces).map(|row| row.orbit).collect()
     }
 
     /// Requires the kept facts to be the full scan's, at the head they name.
@@ -408,7 +428,7 @@ impl Solve {
     }
 }
 
-use MomentKind::{ColoursRestored, Complete};
+use MomentKind::{ColoursRestored, Complete, OrbitFinished, PiecePlaced};
 
 /// 1. Only a turn that the solver committed earns a moment. A new solve, a reset, an import, a practice copy, an undo, a
 /// redo, a partial undo, a rollback and a reopen earn none, each time they come to stand at a finished puzzle.
@@ -438,8 +458,8 @@ fn nothing_but_a_committed_turn_earns_a_moment() {
     let hint = f.layer.rollback_hint(first).unwrap();
     f.done(ROLLBACK_ROW, json::object([("hint", hint.to_json())]));
     assert_eq!(f.moments(), [], "a rollback");
-    let reset = f.reopened();
-    assert_eq!(reset.layer.position().moments, []);
+    let kept = f.reopened().layer.position().moments;
+    assert!(kept.iter().all(|moment| moment.kind == PiecePlaced && moment.entry == entry), "{kept:?}");
     let hint = f.layer.rollback_hint(entry).unwrap();
     f.done(ROLLBACK_ROW, json::object([("hint", hint.to_json())]));
     f.session("session.reset");
@@ -468,7 +488,7 @@ fn a_practice_copy_earns_nothing() {
         (f.layer.completion().practice, f.layer.position().moments.len())
     };
     assert_eq!(play("session.practice"), (true, 0));
-    assert_eq!(play("session.new"), (false, 2), "the same in a solve");
+    assert!(play("session.new").1 > 0, "the same in a solve");
 }
 
 /// Never: a role of one solve is shown for another (`layer/roles.rs`). An import begins a solve without one and its undo
@@ -513,7 +533,9 @@ fn the_colours_alone_earn_the_small_moment() {
     let import = f.import(&mixed);
     let small = f.turn(&[-5]);
     let moment = Moment { kind: ColoursRestored, entry: small, solve: import, left: 3 };
-    assert_eq!(f.layer.completion().moments, [moment]);
+    assert_eq!(f.layer.completion().moments.last(), Some(&moment));
+    // The colours do not finish an orbit whose pieces are exchanged.
+    assert!(!f.finished().contains(&33) && !f.told().contains(&(OrbitFinished { orbit: 33 }, small)));
     f.agrees("three left");
     let left = f.layer.completion_left(None, 2).unwrap();
     assert_eq!((left.0.iter().map(|left| left.piece).collect::<Vec<_>>(), left.1), (vec![35611, 35686], true));
@@ -521,11 +543,130 @@ fn the_colours_alone_earn_the_small_moment() {
     assert_eq!((rest.0.iter().map(|left| left.piece).collect::<Vec<_>>(), rest.1), (vec![35778], false));
     let full = f.turn(&back(&three));
     assert_eq!(f.moments(), [(ColoursRestored, small), (Complete, full)]);
+    assert!(f.told().contains(&(OrbitFinished { orbit: 33 }, full)));
     f.reopens("both");
 
     let import = f.import(&[1]);
     let turn = f.turn(&[-1]);
-    assert_eq!(f.layer.completion().moments, [Moment { kind: Complete, entry: turn, solve: import, left: 0 }]);
+    let moment = Moment { kind: Complete, entry: turn, solve: import, left: 0 };
+    assert_eq!(f.layer.completion().moments.last(), Some(&moment));
+}
+
+/// K2 hook 4. A turn that brings pieces home by their labels says so, and one that brings an orbit's last piece home says
+/// that this orbit is finished. An orbit with a piece away is not, and of the turns that placed pieces the newest is
+/// kept, so that a long solve carries no list of them.
+#[test]
+fn a_turn_tells_the_pieces_and_the_orbits_that_it_brings_home() {
+    let (last, next, first) = (star(33, 1), star(33, 2), star(27, 1));
+    let mut f = Solve::new();
+    let import = f.import(&[last.clone(), next.clone(), first.clone()].concat());
+    assert_eq!((f.told(), f.finished().len()), (vec![], 33), "a mixed log brings nothing home");
+    let one = f.turn(&back(&first));
+    assert_eq!(f.told(), [(PiecePlaced, one), (OrbitFinished { orbit: 27 }, one)]);
+    let left = f.layer.completion().facts.unwrap().left;
+    assert!(
+        f.layer.completion().moments.iter().all(|moment| (moment.solve, moment.left) == (import, left)) && left > 3
+    );
+    let two = f.turn(&back(&next));
+    assert!(!f.finished().contains(&33));
+    assert_eq!(f.told(), [(OrbitFinished { orbit: 27 }, one), (PiecePlaced, two)]);
+    let three = f.turn(&back(&last));
+    let every = [
+        (OrbitFinished { orbit: 27 }, one),
+        (PiecePlaced, three),
+        (OrbitFinished { orbit: 33 }, three),
+        (Complete, three),
+    ];
+    assert_eq!(f.told(), every);
+    f.reopens("every orbit");
+    assert_eq!(f.layer.position().moments.len(), every.len());
+}
+
+/// K2 hook 4. Never: a piece or an orbit is told of twice in a solve, whatever took it away and brought it back, and what
+/// was home when the solve began is never told of.
+#[test]
+fn a_piece_and_an_orbit_are_told_of_once() {
+    let (other, mine) = (star(33, 1), star(27, 1));
+    let mixed = [other, mine.clone()].concat();
+    let mut f = Solve::new();
+    // Home at the end of the log, and away once the solver steps back inside it.
+    let import = f.import(&[mixed.clone(), back(&mine)].concat());
+    let part = [("entry", Value::Int(import as i64)), ("move", Value::Int(mixed.len() as i64))];
+    f.done(PARTIAL_UNDO_ROW, json::object(part));
+    assert!(!f.finished().contains(&27));
+    f.turn(&back(&mine));
+    assert_eq!((f.told(), f.finished().contains(&27)), (vec![], true), "home when the solve began");
+
+    f.import(&mixed);
+    f.turn(&[5]);
+    f.turn(&[-5]);
+    assert_eq!(f.told(), [], "home since the solve began");
+    let turn = f.turn(&back(&mine));
+    let told = [(PiecePlaced, turn), (OrbitFinished { orbit: 27 }, turn)];
+    assert_eq!(f.told(), told);
+    f.undo();
+    f.redo();
+    assert_eq!(f.told(), told, "an undo and its redo");
+    f.undo();
+    f.turn(&back(&mine));
+    assert_eq!(f.told(), told, "the same turn again");
+    f.turn(&mine);
+    f.turn(&back(&mine));
+    assert_eq!(f.told(), told, "away and back");
+    f.reopens("told once");
+}
+
+/// K2 hook 4. Never: an import, a reset, a practice copy or a step back that brings pieces home tells of them. What such a
+/// step brought home is not told of by the next turn either, and a turn that brings it home itself still is.
+#[test]
+fn only_a_turn_tells_that_something_came_home() {
+    let (other, mine) = (star(33, 1), star(27, 1));
+    let mixed = [other.clone(), mine.clone()].concat();
+    let mut f = Solve::new();
+    f.import(&mixed);
+    f.import(&other);
+    assert!(f.finished().contains(&27));
+    assert_eq!(f.told(), [], "an import");
+    f.undo();
+    f.session("session.reset");
+    assert_eq!((f.told(), f.finished().len()), (vec![], 35), "a reset");
+    f.undo();
+
+    let back_home = back(&mine);
+    let entry = f.turn(&[back_home.clone(), vec![5]].concat());
+    let part = json::object([("entry", Value::Int(entry as i64)), ("move", Value::Int(back_home.len() as i64))]);
+    f.done(PARTIAL_UNDO_ROW, part);
+    assert!(f.finished().contains(&27));
+    assert!(!f.told().iter().any(|(kind, _)| *kind == OrbitFinished { orbit: 27 }), "a partial undo");
+    let before = f.told();
+    f.turn(&[7]);
+    f.turn(&[-7]);
+    assert_eq!(f.told(), before, "it was home before these turns");
+    f.reopens("a partial undo");
+
+    let mut f = Solve::new();
+    f.import(&mixed);
+    let entry = f.turn(&[back_home.clone(), vec![5]].concat());
+    let part = json::object([("entry", Value::Int(entry as i64)), ("move", Value::Int(back_home.len() as i64))]);
+    f.done(PARTIAL_UNDO_ROW, part);
+    f.undo();
+    f.undo();
+    let turn = f.turn(&back_home);
+    assert!(f.told().contains(&(OrbitFinished { orbit: 27 }, turn)), "the solver's own turn");
+
+    let mut f = Solve::new();
+    f.session("session.practice");
+    f.import(&mixed);
+    f.turn(&back_home);
+    assert_eq!((f.told(), f.finished().contains(&27)), (vec![], true), "a practice copy");
+    assert_eq!(f.layer.position().moments, []);
+
+    // A puzzle that the solver mixed by hand from home.
+    let mut f = Solve::new();
+    f.session("session.new");
+    f.turn(&mine);
+    f.turn(&back_home);
+    assert_eq!(f.told(), []);
 }
 
 /// 2. A moment comes once: not again after a restart, after an uncertain write, or when the turn is undone and made again.
@@ -550,19 +691,22 @@ fn a_moment_is_earned_once() {
         }
         let earned = f.moments();
         assert_eq!(earned.len(), 1);
+        // What came home with it, too.
+        let told = f.told();
+        assert!(told.len() > 2 && told.iter().all(|(_, entry)| *entry == earned[0].1), "{told:?}");
         f.undo();
         f.turn(&[-2, -1]);
-        assert_eq!(f.moments(), earned, "the same turn again");
+        assert_eq!(f.told(), told, "the same turn again");
         f.undo();
         f.redo();
         f.layer.restart(secret());
         f.shell.restart(secret());
-        assert_eq!(f.moments(), earned, "after a restart");
+        assert_eq!(f.told(), told, "after a restart");
         f.reopens("once");
         let mut again = f.reopened();
         again.undo();
         again.turn(&[-2, -1]);
-        assert_eq!(again.moments(), earned, "after a reopen");
+        assert_eq!(again.told(), told, "after a reopen");
     }
 }
 
@@ -612,7 +756,7 @@ fn a_moment_is_not_lost() {
     f.turn(&[9]);
     let since: Vec<u64> =
         f.layer.position().moments.iter().map(|moment| moment.entry).filter(|&entry| entry > before).collect();
-    assert_eq!(since, [turn]);
+    assert!(!since.is_empty() && since.iter().all(|entry| *entry == turn), "{since:?}");
 }
 
 /// 3. With Jumble on the puzzle is finished by its own facts: the solve goes on through the crossing, a piece off the
@@ -632,10 +776,11 @@ fn a_solve_is_finished_with_jumble_on() {
     assert!(facts.off_lattice > 0 && !facts.complete && !facts.colours_restored);
     f.reopens("off the lattice");
     f.twist(0, undone);
-    assert_eq!(f.moments(), []);
+    assert_eq!(f.told(), [], "what was home when the solve began is home again");
     let turn = f.twist(0, 1);
     f.agrees("finished");
     assert_eq!(f.moments(), [(Complete, turn)]);
+    assert!(matches!(f.told()[..], [(PiecePlaced, _), (OrbitFinished { .. }, _), .., (Complete, _)]));
     f.jumble(false);
     f.agrees("off");
     f.turn(&[1]);
@@ -663,7 +808,8 @@ fn the_undo_of_the_opening_leaves_the_first_solve() {
     assert_eq!(written.load(Ordering::Relaxed), 3, "one gesture");
     let reading = f.layer.completion();
     assert_eq!((reading.solve, reading.start, reading.moments), (0, SolveStart::AtHome, vec![]));
-    assert_eq!(f.layer.position().moments.iter().map(|moment| moment.entry).collect::<Vec<_>>(), [turn]);
+    let entries: Vec<_> = f.layer.position().moments.iter().map(|moment| moment.entry).collect();
+    assert!(!entries.is_empty() && entries.iter().all(|entry| *entry == turn), "{entries:?}");
     f.agrees("the opening undone");
     f.reopens("the opening undone");
 }

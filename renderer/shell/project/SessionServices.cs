@@ -315,11 +315,11 @@ internal sealed class SessionServices
                 }
                 return command == Play && call.Beside != null && call.Step == null ? NoStep
                     : command == Convert && call.Beside is not ("draft" or "source") ? $"{NoTarget}: {(call with { Beside = "draft" }).Line(Convert)}" : null;
-            // The renderer has no surface for a further view; one that a program opened can be closed.
+            // The renderer has no surface for a further view (a past state is History's); one that a program opened can be closed.
             case OpenView:
-                return RowWords.NotBuilt;
+                return HistoryViews.NeedsEntry;
             case CloseView:
-                return argument != null && _views.Contains(argument.Trim()) ? null : RowWords.NotBuilt;
+                return argument != null && _views.Contains(argument.Trim()) ? null : HistoryViews.NoSuchView;
             // The host says whether a path is free. Its store saves the session's own log too, which a set with a store of its
             // own does not.
             case SaveAs:

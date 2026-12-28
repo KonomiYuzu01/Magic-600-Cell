@@ -1877,9 +1877,18 @@ fn a_finished_puzzle_is_told_once_on_its_receipt() {
     let receipts = run.receipts();
     let last: Vec<_> = receipts.iter().rev().take(2).map(told).collect();
     let entry = field(&receipts[receipts.len() - 2], "after/head");
-    assert_eq!((last[0].len(), last[1].len(), all().len()), (0, 1, 1));
-    assert_eq!((word(&last[1][0], "moment"), field(&last[1][0], "left")), ("complete".to_owned(), int(0)));
-    assert_eq!(string(&format!("e{}", field(&last[1][0], "entry").as_i64().unwrap())), entry);
+    assert_eq!((last[0].len(), all().len()), (0, last[1].len()));
+    // The same turn brought the last pieces home and finished the orbits that the log had mixed (K2 hook 4).
+    let names: Vec<_> = last[1].iter().map(|one| word(one, "moment")).collect();
+    let orbits: Vec<_> = last[1].iter().filter_map(|one| field(one, "orbit").as_i64()).collect();
+    assert_eq!((&*names[0], &**names.last().unwrap()), ("piece_placed", "complete"));
+    assert!(names[1..names.len() - 1].iter().all(|name| name == "orbit_finished") && orbits.is_sorted());
+    assert_eq!(orbits.len(), names.len() - 2);
+    assert!(!orbits.is_empty() && orbits.iter().all(|orbit| (0..35).contains(orbit)));
+    for one in &last[1] {
+        assert_eq!(string(&format!("e{}", field(one, "entry").as_i64().unwrap())), entry);
+        assert_eq!(field(one, "left"), int(0));
+    }
     assert_eq!(complete().1, Value::Array(last[1].clone()));
 
     // The write of the last turn lands, and the store does not say so.
@@ -1893,7 +1902,7 @@ fn a_finished_puzzle_is_told_once_on_its_receipt() {
     run.settle();
     assert_eq!(all(), before, "nothing is told while the write is uncertain");
     run.reopen(|| ());
-    assert_eq!(all().len(), before.len() + 1);
+    assert_eq!(all().len(), before.len() + last[1].len());
     assert_eq!(told(run.receipts().last().unwrap()), complete().1.as_array().unwrap());
     let after = all();
     run.reopen(|| ());

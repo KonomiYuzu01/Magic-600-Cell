@@ -17,7 +17,7 @@ pub const PAGE_BYTES: usize = 128 * 1024;
 const NO_SCRAMBLE: &str = "A scramble is not saved as a macro.";
 const NO_WORD: &str = "Only turns that the solver committed with Jumble off become a macro: no start, reset or import.";
 const NO_RUN: &str = "These entries do not follow each other.";
-const NO_BRANCH: &str = "session.branch.select is not built.";
+const NO_BRANCH: &str = "A branch is not continued here: go back to a place that you marked on it.";
 /// What the page says when an action of this opening has no note because the note could not be written.
 const NO_TIME: &str = "Time not recorded.";
 

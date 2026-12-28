@@ -58,7 +58,7 @@ public sealed class PastView
     private static bool IsSelf(string? arg) => string.IsNullOrWhiteSpace(arg) || arg.Trim() is HistoryViews.Source or HistoryViews.Pane;
     public static bool AllowsPointerAction(bool isCameraDrag) => isCameraDrag;
     public static int? AllocatePaneSlot(int livePaneCount, bool wantPast, int maxPanes = ViewPanes.MaxPanes) => wantPast && livePaneCount >= 0 && livePaneCount < maxPanes ? livePaneCount : null;
-    public string? Unavailable(string command, string? arg, bool hasSession) => !hasSession ? SessionRows.NoSession : !Handles(command, arg) ? RowWords.NotBuilt : command == HistoryViews.OpenRow || IsOpen ? null : NoViewWords;
+    public string? Unavailable(string command, string? arg, bool hasSession) => !hasSession ? SessionRows.NoSession : !Handles(command, arg) ? command == HistoryViews.OpenRow ? HistoryViews.NeedsEntry : NoViewWords : command == HistoryViews.OpenRow || IsOpen ? null : NoViewWords;
 
     // Strictly from the host's drawn field; never says "now" and never names an unconfirmed entry.
     public string HeadLine(Func<long, (int? Step, int Total)> describe)

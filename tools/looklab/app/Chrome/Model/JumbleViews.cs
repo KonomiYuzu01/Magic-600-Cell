@@ -70,7 +70,7 @@ public static class JumbleViews
         else if (Chain(state, view) is { } chain)
             marks.Add(new ViewMark(ChainGlyph, chain, "text.dim", "Global keeps " + Puzzle + "'s projection chain until the render contract admits a chart"));
         if (Exposed(state) is { } exposed)
-            marks.Add(new ViewMark(ExposedGlyph, exposed, ExposedRole, "Nothing is drawn in a hole: the exposed-face geometry does not exist yet (" + ExposedReason + ")"));
+            marks.Add(new ViewMark(ExposedGlyph, exposed, ExposedRole, "A hole stays empty: its inner faces are not known. Turn the view to see past it (" + ExposedReason + ")"));
         return marks;
     }
 
