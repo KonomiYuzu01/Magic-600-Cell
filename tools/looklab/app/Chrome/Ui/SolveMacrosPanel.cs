@@ -54,7 +54,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
         AddChild(new HSeparator()); AddChild(copy); AddChild(blocks = new(macros.Blocks, argument => Send(SolveMacros.EmptyRow, argument), () => Copy(tokens()))); AddChild(below);
         Filter.TextChanged += text => { scroll.ScrollVertical = 0; macros.SetFilter(text); };
-        RecName.TextChanged += text => macros.Recordings.SetName(text);
+        RecName.TextChanged += text => { macros.Recordings.SetName(text); Recorder(tokens()); };
         Filter.GuiInput += Key;
         Filter.FocusEntered += () => Callable.From(() => { if (Filter.HasFocus()) Filter.Edit(); }).CallDeferred();
         NameField.TextChanged += _ => Ask();

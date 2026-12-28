@@ -206,7 +206,8 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
     if not wids:
         if reason := table["uncompared"].get(cmd) or table["uncompared"].get(sid):
             return "not compared", reason
-        return "failed", f"host record showed no dispatch for {cmd}"
+        where = " (the record has no row of a practice copy)" if step.get("in") == "practice" else ""
+        return "failed", f"host record showed no dispatch for {cmd}{where}"
     ends = [b for b in bodies if b.get("kind") == "end" and b.get("id") in wids]
     if not ends:
         return "failed", f"host record showed no end fate for {cmd}"
@@ -224,7 +225,8 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
     if want_state and after_j.get("last"):
         if want_state in state_map and after_j["last"] != state_map[want_state]:
             return "failed", f"journal state did not match earlier state {want_state}"
-        if prev_state and want_state != prev_state and after_j["last"] == before_j.get("last"):
+        stood = before_j.get("last") == state_map.get(prev_state, before_j.get("last"))  # not where the step before was in another journal
+        if prev_state and stood and want_state != prev_state and after_j["last"] == before_j.get("last"):
             return "failed", f"expected state change to {want_state} but journal state did not move"
         if prev_state and want_state == prev_state and after_j["last"] != before_j.get("last"):
             return "failed", f"expected state {want_state} unchanged but journal moved"

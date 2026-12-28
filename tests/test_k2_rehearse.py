@@ -673,6 +673,17 @@ class RehearseTest(unittest.TestCase):
             self.assertEqual(rehearse.journal_state(world), {"read": b"main"})
             self.assertEqual(rehearse.journal_state(world, True), {"read": b"new"})
 
+    def test_going_back_to_the_solve_is_held_against_the_solve(self) -> None:
+        import rehearse
+        table, step = rehearse.load_table(), {"id": "6", "command": "session.practice", "expect": {"state": "o0", "moves": ["prepared"]}}
+        rows = [{"body": {"from": "host", "kind": "dispatch", "id": 1, "row": rehearse.sha("session.practice")}},
+                {"body": {"from": "host", "kind": "end", "id": 1, "fate": "completed"}}]
+
+        def verify(last: str) -> str:
+            solve = {"frames": 1, "last": last, "length": 0, "session": "s"}
+            return rehearse.verify_step("B6", step, rows, solve, solve, 1, 1, {"o0": "a", "o1": "b"}, {"state": "o1", "moves": ["own word"]}, table, [])[0]
+        self.assertEqual((verify("a"), verify("b")), ("ok", "failed"))
+
     def test_every_step_without_a_command_says_why_nothing_is_compared(self) -> None:
         import rehearse
         table = rehearse.load_table()
