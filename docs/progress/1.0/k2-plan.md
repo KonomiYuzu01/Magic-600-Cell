@@ -153,6 +153,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
    proposes refinements. It is run 2's dress rehearsal at small scale, with the same benchmark and driver. Every
    shortfall becomes a row with a test that reproduces it.
+   - Before it starts, the program's parts for it are finished, and each of the eleven short tasks is played from start to end by a script in the real
+     window. The remaining automatic judges may follow the run and judge from its kept record (owner, 28 December 2026:
+     [decision](../../wiki/decisions/owner-decisions-2026-12-28-run-1-order.md)).
 5. **Art and refinement** (the largest step).
    - First the delta wiring and its six-flow checks, then the art and refinement landing, then one full frame-rate
      gate. Each art candidate carries its measured look cost.
