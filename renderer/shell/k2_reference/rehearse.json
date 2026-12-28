@@ -39,7 +39,7 @@
   "B1.2a": [{"do": "move", "x": 1001, "y": 544}],
   "B10.4a": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.document.open files/log-2.c600log"}, {"do": "press", "key": "Enter", "with": []}],
   "B1.7b": [{"do": "press", "key": "F2", "with": []}],
-  "B7.2": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> grip.select C58"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 800}],
+  "B7.2": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> jumble.cap.name C58"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 800}],
   "B5.2a": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> filter.open"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 700}, {"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "press", "key": "Tab", "with": ["Shift"]}, {"do": "type", "text": "C2"}],
   "B5.3": [{"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "scroll", "x": 1190, "y": 500, "by": 10}, {"do": "wait", "ms": 400}, {"do": "click", "x": 1143, "y": 605, "button": "left"}, {"do": "wait", "ms": 900}],
   "B5.5a": [{"do": "press", "key": "Escape", "with": []}, {"do": "wait", "ms": 200}, {"do": "press", "key": "Escape", "with": []}, {"do": "wait", "ms": 300}, {"do": "drag", "x": 1200, "y": 714, "to_x": 1150, "to_y": 714}, {"do": "wait", "ms": 400}],
