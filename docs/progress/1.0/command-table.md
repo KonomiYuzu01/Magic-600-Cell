@@ -188,7 +188,7 @@ The old busy-bearing rows now have lanes. Commit rows use `commit`; `session.res
   - It is a workspace row on no lane without an undo: the words are in no history, so a write of them leaves the redo of the turns as it was. The text before stays readable with the record. Only the solver's hand writes them, no program reads them, and no log has them. It has no default key.
 - **CM.27 [D]** K2's row of the record as a file (SM-03, SM-11; owner, 25 December 2026) stands in [command-rows-28c.json](command-rows-28c.json), the last delta. It is an ordinary addition, not a PHS.52 change and not part of `013900ff`.
   - `file.solve.record.export {record: CompletionRecordRef, destination, words}` writes the record of a solve, or of the stretch that ended with a step that finished an orbit, as one JSON document. It is a job on the exclusive lane, as `file.log.export` is, and asks the same question about a file that is there.
-  - The file is of the moment when the row was admitted. It has no text that the solver typed unless `words` is true: then it has the words on the record and the names of the macros, and the answer says how many texts those are. It never has a path, a name of a document or of the solve, or a time of day. It has no default key.
+  - The file is of the moment when the row was admitted. It has no text that the solver typed unless `words` is true: then it has the words on the record and the names of the macros, and the answer says how many texts those are. It lists the ten macros of the most commits and says how many others there are (`macros_omitted`). It never has a path, a name of a document or of the solve, or a time of day. It has no default key.
 
 ## 3. What the table shows now
 

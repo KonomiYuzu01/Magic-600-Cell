@@ -1082,7 +1082,7 @@ mod os {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[test]
 fn j5_list_without_a_value_keeps_recording() {

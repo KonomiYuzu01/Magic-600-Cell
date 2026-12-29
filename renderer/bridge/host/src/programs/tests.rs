@@ -14,6 +14,7 @@ use c600_module::{resolve, Manifest};
 use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
 
 use super::*;
+use crate::evidence;
 use crate::preload::load_exact;
 use crate::turns::{Opening, Puzzle};
 
@@ -475,6 +476,56 @@ fn a_session_admits_a_word_by_the_blocks_that_its_run_kept() {
     }
     drop(turns);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The private record tells the same of a run and of the solver's commit of its word, whether the frame thread computed the
+/// word or the worker did.
+#[test]
+fn the_record_keeps_its_rows_when_the_worker_computes_a_runs_word() {
+    let told = |name: &str, beside: bool| {
+        let (mut turns, _bench, folder) = open(name);
+        let (record, reader) = evidence::tests::recorded();
+        turns.solve = evidence::tests::solve(record, 1);
+        let producer = provenance::Producer {
+            contract: contract(),
+            checker: Some(checker()),
+            author: Author::Own,
+            module: sha256(SOURCE.as_bytes()),
+            entry: "shown".into(),
+            profile: Profile::Solving,
+        };
+        let block = String::from_utf8(provenance::canonical(&provenance::program(&producer, false, &[]))).unwrap();
+        turns.register_row("mine", "shown", "Shown", None).expect("the row");
+        let (id, command, _) = invoke(&mut turns);
+        let layer = turns.layer().unwrap();
+        let job = layer.take_program_job().expect("the row's job");
+        let (revision, profile) = (job.revision.clone(), layer.profile());
+        let word = RunWord { command, revision, profile, letters: vec![1, 3], block, document: None };
+        let end = if beside {
+            assert!(turns.hand_run(id, &word), "the worker has the word");
+            until(&mut turns, "the worker", |turns| turns.run_preview(id).is_some());
+            turns.end_run(id, Json::Null)
+        } else {
+            turns.finish_run(id, Json::Null, word)
+        };
+        let preview = end.expect("the run's end").preview.expect("a preview");
+        let shown = turns.layer().unwrap().preview().expect("the pending preview");
+        let frame = HeadlessFrames::new().built_in(shown);
+        assert_eq!(turns.present(&frame).expect("the frame"), Some(preview));
+        thread::sleep(Duration::from_millis(300));
+        let args = json::object([("preview", Json::Int(preview as i64))]);
+        let receipt = turns.invoke("operation.execute", args).expect("the commit row");
+        assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+        drop(turns);
+        let _ = std::fs::remove_dir_all(folder);
+        evidence::tests::told(record, reader)
+    };
+    let (here, beside) = (told("record-here", false), told("record-beside", true));
+    assert_eq!(here, beside);
+    // The key, its job and the commit: each begins once and ends once.
+    let run = ["opening 1", "begin 1", "dispatch 1", "end 1running", "begin 1", "end 1completed"];
+    let commit = ["begin 1", "dispatch 2", "action 2", "end 2committed", "closing 1", "stop 0", ""];
+    assert_eq!(here, [&run[..], &commit[..]].concat());
 }
 
 /// Neither a frame nor the end of a session waits for a run that is being stopped, however long its process takes to end.
