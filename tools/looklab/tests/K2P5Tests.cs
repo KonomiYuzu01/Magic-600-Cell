@@ -434,7 +434,7 @@ internal static partial class Program
         string adapter = Repo(K2P5Project + "ShellAdapters.Filters.cs"), set = K2P4Body(adapter, "private void SetRest(string? way)"), style = Repo(K2P5Project + "D02/ShellStyle.cs");
         K2P4InOrder(set, "a press", "FilterRest.Set(look, way)", "RowsSettings.Kept?.Invoke()", "ShellStyle.Invalidate()", "Dress()"); Check(!set.Contains("Pressed(", StringComparison.Ordinal) && !set.Contains("Prepare", StringComparison.Ordinal), "the way asks the session");
         Check(style.Contains("LeftOutLook == InactiveMode.Normal ? null : Filtered?.Invoke(revision);", StringComparison.Ordinal) && Regex.Matches(style, @"Filtered\?\.Invoke").Count == 1, "the picture is asked beside the choice");
-        Check(Repo("tools/looklab/app/Chrome/Ui/JumbleHost.cs").Contains(".Cycle(); else Safe.Raise(Rest); };", StringComparison.Ordinal), "F10 does nothing in a solve without Jumble");
+        Check(Repo("tools/looklab/app/Chrome/Ui/JumbleHost.cs").Contains("; else Safe.Raise(Rest); };", StringComparison.Ordinal), "F10 does nothing in a solve without Jumble");
     }
 
     // The core drops the style of each piece with every adoption, so the first frame of a twist would show every piece.

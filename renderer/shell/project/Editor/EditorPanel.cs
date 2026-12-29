@@ -72,6 +72,7 @@ public sealed class EditorPanel : IShellModule
     private readonly OfferedWords _offered = new();
     /// <summary>How often the status line was told something, the same words again included.</summary>
     private uint _says;
+    private readonly ClickWait _wait = new();
     /// <summary>The field had the focus when its place was taken out of the window (<see cref="Return"/>).</summary>
     private bool _left;
     /// <summary>The text that the field shows, as the library is asked about it, or null; whether its diagnosis is here, whether a
@@ -686,7 +687,7 @@ public sealed class EditorPanel : IShellModule
         }
         // K2 P3: the one way of a row to the session, for the session that the window shows.
         var call = ShellAdapters.Services.Invoke(row);
-        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job is { } job ? $"{row}: job {job} is running"
+        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job != null ? $"{row} is running"
             : $"{row}: {(call.Receipt is { } receipt ? receipt.Message ?? receipt.Outcome.ToString() : SessionFeed.OutcomeUnknown)}");
     }
 
@@ -819,6 +820,10 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Says how the host's newest run ended, and refuses a job whose program the host does not hold.</summary>
     private void Pump()
     {
+        if (_wait.Over(ShellAdapters.Views.Waits, _says))
+        {
+            Say(EditorWords.WaitsNoMore);
+        }
         var host = Context.Host;
         while (host.TakeJob(Context.HostHandle, out var job) == HostLibrary.Ok && job != 0)
         {
@@ -830,7 +835,7 @@ public sealed class EditorPanel : IShellModule
             {
                 return;
             }
-            Say($"job {job} ended: {code}: {detail}");
+            Say(EditorWords.Ended("failed", detail));
             var row = named.RootElement.GetProperty("row").GetString()!;
             D03.DocumentProblems.Ran(RunLines.Of(null, row, job, null, $"{code}: {detail}", true));
         }
@@ -877,17 +882,25 @@ public sealed class EditorPanel : IShellModule
         var ended = status == "completed" ? result : run;
         if (ended.GetProperty("code").GetString() is { } code)
         {
-            Say($"job {ended.GetProperty("job").GetUInt64()} ended: {code}: {ended.GetProperty("detail").GetString()}");
+            var detail = ended.GetProperty("detail").GetString();
+            Say(EditorWords.Ended(status, detail));
+            // The Console has a run's end since it ended. A later change that made its result void is an entry of its own.
+            if (status == "completed" && result.GetProperty("state").GetString() == "void")
+            {
+                D03.DocumentProblems.Ran(RunLines.Of(null, $"tool.{result.GetProperty("module").GetString()}.{result.GetProperty("entry").GetString()}",
+                    result.GetProperty("job").GetUInt64(), null, $"{code}: {detail}", true));
+            }
             return;
         }
         if (status == "asks")
         {
-            Say("the script waits for your click: the views say for what");
+            Say(EditorWords.Waits);
+            _wait.Begins(_says);
             return;
         }
         if (status != "completed")
         {
-            Say($"job {run.GetProperty("job").GetUInt64()} ended: {status}");
+            Say(EditorWords.Ended(status, null));
             return;
         }
         if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)

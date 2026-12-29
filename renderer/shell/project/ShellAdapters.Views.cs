@@ -11,6 +11,9 @@ internal interface IViewsAdapter : IShellAdapter
 {
     /// <summary>Esc: a script waits for a click no more. False when none did.</summary>
     bool Escape();
+
+    /// <summary>Whether a script waits for a click, as the views last read it.</summary>
+    bool Waits { get; }
 }
 
 internal static partial class ShellAdapters
@@ -24,7 +27,7 @@ internal static partial class ShellAdapters
 /// last script once more with its inputs. Both send the script's own row; neither commits.</summary>
 internal sealed class ViewsAdapter : IViewsAdapter
 {
-    private const string Panel = "slot.1", AgainRow = "program.again", Line = "OwnViewAsks";
+    private const string Panel = "slot.1", AgainRow = OwnView.AgainRow, Line = "OwnViewAsks";
     private readonly OwnView _view = new();
     private readonly PuzzleMarksOverlay _marks = new();
     private AdapterSeat? _seat;
@@ -190,6 +193,8 @@ internal sealed class ViewsAdapter : IViewsAdapter
     }
 
     private void Undress() => _line = null;
+
+    public bool Waits => _view.Asks != null;
 
     public bool Escape()
     {

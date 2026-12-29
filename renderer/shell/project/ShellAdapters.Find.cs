@@ -16,7 +16,7 @@ internal static partial class ShellAdapters
 /// unfinished piece of an orbit in the same way.</summary>
 internal sealed class FindAdapter : IShellAdapter
 {
-    private const string NextRow = "orbit.unfinished.next";
+    private const string NextRow = Found.NextRow;
     private readonly SolveFind _find = new();
     private AdapterSeat? _seat;
     private StripMarks? _ring;
