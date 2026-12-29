@@ -171,7 +171,7 @@ class Window:
         self.api.bring_to_front(self.handle)
         if not self.until(STEP, lambda: self.api.front() == self.handle):
             raise Stop("lost focus", "the window does not come to the front")
-        self.touched, self.shown, self.seen = self.clock.monotonic(), None, 0
+        self.touched, self.shown, self.seen, self.held = self.clock.monotonic(), None, 0, 0.0
         return found[1]
 
     def facts(self) -> dict:
@@ -244,7 +244,13 @@ class Window:
 
     def taken(self) -> bytes:
         if not self.api.answers(self.handle):
-            raise Stop("no answer from the program", "its window does not answer")
+            # A solve with a long history is played through when somebody goes back to it, and the unit's own window answers nobody until that
+            # is done. So it has the time that an opening has, and only then it hangs. The picture says how long that took (`answer`).
+            if self.handle != self.home or not self.until(OPEN, lambda: self.process.poll() is not None or not self.api.exists(self.handle)
+                                                          or self.api.answers(self.handle)):
+                raise Stop("no answer from the program", "its window does not answer")
+            self.held = self.clock.monotonic()
+            self.alive()
         if self.api.size(self.handle) != SIZE:
             raise Stop("wrong size", "the window has another size")
         before = self.clock.perf_counter_ns()
@@ -263,7 +269,7 @@ class Window:
         began = changed = self.clock.monotonic()
         before = count = self.previews()
         steps = [(began, self.shot())]  # each look that differs from the one before
-        while (now := self.clock.monotonic()) < began + REST and now < max(began + FIRST, changed + STILL):
+        while (now := self.clock.monotonic()) < (start := max(began, self.held)) + REST and now < max(start + FIRST, changed + STILL):
             self.clock.sleep(NEXT)
             before, count, pixels = count, self.previews(), self.shot()
             if pixels != steps[-1][1] or count != before:

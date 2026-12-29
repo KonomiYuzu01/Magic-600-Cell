@@ -348,8 +348,19 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
             if let Some(u) = unit.as_mut() {
                 if n(route,"press")? == 0 && n(route,"events")? == 0 && s(e,"row")? != "operation.execute" {
                     u.unpressed.insert(order);
-                    // The window stores its own layout later than the press that changed it, and names none (`FlushLayout`).
-                    u.checks.insert(order, if s(e,"row")? == "work.layout.set" { Unprovable } else { Failed });
+                    let layout = s(e,"row")? == "work.layout.set";
+                    // The window stores its own layout just after the press that changed it, and names none (`FlushLayout`). That press is
+                    // the last one that the window heard before, if nothing else has run since and the driver sent it.
+                    let mut by = route.clone();
+                    let heard = scoped.iter().rfind(|r| (is(r,"press") || is(r,"dispatch")) && n(r,"seq").ok()<n(route,"seq").ok());
+                    let own = match (heard,&mut by) {
+                        (Some(press),Value::Object(fields)) if layout && is(press,"press") => {
+                            fields.insert("press".into(),press.get("id").ok_or(Unprovable)?.clone());
+                            input(&by,Some((n(e,"frame")?,action))).is_ok()
+                        }
+                        _ => false,
+                    };
+                    u.checks.insert(order, if own { Passed } else if layout { Unprovable } else { Failed });
                     continue
                 }
             }

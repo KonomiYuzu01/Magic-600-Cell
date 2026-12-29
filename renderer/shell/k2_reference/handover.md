@@ -11,7 +11,8 @@ read for a hint before its digest is renewed in `check.py` (`SEEN`).
 Scripts of your own. The Modules list of the script editor begins with two examples for the open puzzle: one with every read that your
 scripts may make here, each with its result type written out, and one that draws. Each opens as a script of your own and runs as it is. Copy
 what you need from it, and change it. A read whose type is written differently is refused, so copy the type too.
-What stands behind a # is a comment. The only loop is `repeat(times, start, fn(state) -> state)`: the state is a record that you hand on. A function
+What stands behind a # is a comment. The only loop is `repeat(times, start, fn(state) -> state)`: the state is a record that you hand on. The
+fields of a record stand in the order in which its type names them. A function
 is `fn`, a command that you can run is `export command`, and a drawing is `export view`. A run ends after 2,097,152 steps or 60 seconds,
 so go through groups and counts, not through a hundred thousand pieces one by one.
 A script either reads the state of the puzzle or prepares a preview, never both. So write two: the reader works out what to do and returns it
@@ -21,7 +22,8 @@ calls `propose(word, target("operation.preview"))`. The builder may still read w
 or more. A script can import the program's own modules but not another file of yours, so copy the functions that you need again.
 After the program was closed, or another solve was open, a script has to be opened, checked and activated again before it runs.
 Plans, notes and reports are documents too: a new script document takes any text, whether it is a program or not, and `file.document.save_as`
-keeps it under a name. Save after every change. What is not saved is gone when the program closes.
+keeps it under a name. Save after every change. What is not saved is gone when the program closes. Opening another solve closes the
+tabs, and asks first about what is not saved.
 A drawing is one record that `publish_view` gets, and the run then returns nothing else. Its `layout` is `xy`, `table` or `caps`. `rows` is
 a list of records of your own; `x`, `y`, `size`, `value`, `label` and `status` each name the column of `rows` that they show, or are "".
 `value` colours the marks: `cuts` are its rising limits and `ink` has one colour more than `cuts`. `radii` are the limits for `size`. `kind`
@@ -38,8 +40,8 @@ The method, orbit by orbit. A solve takes one orbit at a time, and a finished or
 finished. A commutator of two turns whose caps share little is the first thing to try; a commutator of such a word with a further turn is the
 next. A script that reads `effect` tries thousands of pairs in one run. What the word does to orbits that are not finished does not matter,
 so an orbit whose word disturbs another comes before that other one. `seed_report` of the module `seeds` says what a word moves in one orbit
-and which others it touches. A turn has a number from 1 to 1,200, and no function makes a turn from its number: type `word[1], word[2]` and
-so on into a list once, and go through the list.
+and which others it touches. A turn has a number from 1 to 1,200, and no function makes a turn from its number: type `word[n]`
+for each number `n` that you want into a list once, and go through the list.
 2. The buffers. Two places of the orbit, A and B, are kept free for the work. The star of a target X carries A to B, B to X and X to A; its
 inverse carries A to X, X to B and B to A. It is the setup undone, then the seed, then the setup, where the setup carries the seed's third
 place to X and leaves A and B alone. `star_word(setup, relocation, seed)` of the module `recipes` puts such a word together, and with

@@ -1727,7 +1727,7 @@ class Windows(Case):
 
     def test_without_the_windows_own_picture_there_is_none(self):
         for state, faults, error in ((dict(pixels=[None]), {}, "no answer"), (dict(pixels=[bytes(4 * 1280 * 720)]), {}, "empty"),
-                                     ({}, {"answers_1": True}, "does not answer"), ({}, {"size_1": (1280, 700)}, "wrong size"),
+                                     (dict(answers=lambda *at: False), {}, "does not answer"), ({}, {"size_1": (1280, 700)}, "wrong size"),
                                      (dict(found=[]), {}, "still runs")):
             with self.subTest(error):
                 self.setUp()
@@ -1739,6 +1739,22 @@ class Windows(Case):
         self.opened()
         self.api.exit = 0
         self.assertRaises(Exited, self.window.see)
+
+    def test_a_window_that_opens_a_long_solve_is_waited_for(self):
+        """It answers nobody until the solve is there, and changes then. One that never answers again is a fault, after the time of an opening."""
+        self.opened()
+        self.window.see()
+        self.do(click(3, 4))
+        there, sent = self.clock.monotonic() + 40, self.window.touched
+        self.api.pixels = [self.drawn(1), self.drawn(1), self.drawn(2)]
+        self.api.answers = lambda *at: self.clock.monotonic() >= there
+        _, moved = self.window.see()
+        self.assertTrue(there - sent <= moved["answer"] < there - sent + 1, moved)
+        began = self.clock.monotonic()
+        self.api.answers = lambda *at: False
+        with self.assertRaisesRegex(Stop, "does not answer"):
+            self.window.see()
+        self.assertGreaterEqual(self.clock.monotonic(), began + window.OPEN)
 
     def test_an_action_is_sent_to_the_window_alone(self):
         self.opened()
