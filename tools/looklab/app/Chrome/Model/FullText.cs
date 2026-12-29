@@ -17,8 +17,12 @@ public static class FullText
     public static string? Of(string? text, double needed, double drawn)
     {
         if (string.IsNullOrWhiteSpace(text) || needed <= drawn + Slack) return null;
-        return string.Join(" ", text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).Select(line => line.Trim()).Where(line => line.Length > 0));
+        return OneLine(text);
     }
+
+    /// <summary>A text on one line, as the status line shows it.</summary>
+    public static string OneLine(string text) =>
+        string.Join(" ", text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).Select(line => line.Trim()).Where(line => line.Length > 0));
 
     /// <summary>What a view's status line shows: a key's notice first, then a shortened label's full text, then the
     /// line the view composes.</summary>
