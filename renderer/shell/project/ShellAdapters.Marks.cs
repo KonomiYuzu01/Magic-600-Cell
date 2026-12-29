@@ -147,8 +147,9 @@ internal sealed partial class PuzzleMarksLayer : Control
             if ((m.ShowLabel || i == _hovered) && !string.IsNullOrEmpty(m.Label))
             {
                 Vector2 pos = at + new Vector2(d + 5f, fontSize * .35f);
-                DrawStringOutline(font, pos, m.Label, HorizontalAlignment.Left, -1, fontSize, 3, ground);
-                DrawString(font, pos, m.Label, HorizontalAlignment.Left, -1, fontSize, m.Stressed ? strong : text);
+                string label = NumberKeeper.Words(this, font, fontSize, m.Label, pos.X);
+                DrawStringOutline(font, pos, label, HorizontalAlignment.Left, -1, fontSize, 3, ground);
+                DrawString(font, pos, label, HorizontalAlignment.Left, -1, fontSize, m.Stressed ? strong : text);
             }
         }
     }

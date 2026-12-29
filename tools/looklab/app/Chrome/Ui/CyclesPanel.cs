@@ -119,7 +119,7 @@ public sealed partial class CyclesPaneView : Control
         {
             Vector2 point = at[place.Slot];
             DrawCircle(point, dot, t.C("text.dim"));
-            if (TextAt(place.Slot) is { } words) DrawString(font, point + new Vector2(dot + 1, -dot), words, HorizontalAlignment.Left, -1, size, t.C("text"));
+            if (TextAt(place.Slot) is { } words) DrawString(font, point + new Vector2(dot + 1, -dot), NumberKeeper.Words(this, font, size, words, point.X + dot + 1, Size.X - point.X - dot - 1), HorizontalAlignment.Left, -1, size, t.C("text"));
         }
     }
 }

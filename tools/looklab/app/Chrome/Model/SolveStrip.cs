@@ -345,7 +345,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
                 typed = null;
                 if (found.Kind is not ("piece" or "position")) why = $"{found.Name} is neither a piece nor a place";
                 else if (asked.Row == BufferRow && found.Kind == "piece") why = $"{found.Name} is a piece, and a buffer is a place: @{found.Name}";
-                else if (Settled(asked.Row) != null) Send(asked.Row, asked.Row == BufferRow ? BufferArgs(asked.Role, found.Id) : TargetArgs(found.Id, found.Id));
+                else if (Settled(asked.Row) != null && Send(asked.Row, asked.Row == BufferRow ? BufferArgs(asked.Role, found.Id) : TargetArgs(found.Id, found.Id)) && found.Also(asked.Name) is { } also) host.Tell(asked.Row, also);
                 break;
             case SolveUntold<Tuple<Found?>> { Reason: { Code: not SolveRequests.Stale } reason }: (typed, why) = (null, reason.Why); break;
             default: if (++waited >= SolveFind.Patience) (typed, why) = (null, SolveFind.NoAnswer); break;
@@ -383,10 +383,12 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         return null;
     }
 
-    private void Send(string row, string args)
+    // Whether the row ran.
+    private bool Send(string row, string args)
     {
-        SentCall sent = host.Send(row, args, false);
+        SentCall sent = host.Send(row, args, false); string? not = SolveHistory.NotRun(sent);
         // A receipt says its own refusal.
-        if (sent.Receipt is null && SolveHistory.NotRun(sent) is { } not) host.Say(row, not);
+        if (sent.Receipt is null && not != null) host.Say(row, not);
+        return not == null;
     }
 }

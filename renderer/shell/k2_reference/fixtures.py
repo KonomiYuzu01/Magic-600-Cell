@@ -16,10 +16,12 @@ For a task that was made it holds then:
   The session itself is not there: the program makes a new, empty one beside `M9/session`, and the files are granted to it then.
 - `M10/files/`, for M10 alone: the two logs. The folder is granted to the solve, and in the program's list each name begins with
   the folder's, as in `files/log-1.c600log`. The preferences and the unsaved script are in `M10/session`, where the program keeps them.
-- `M3.json`: the record, which no solver sees. `named` (the text of each name in the brief) and `history` (the number of
-  prepared actions) are what the driver puts into the prompt. `files_digest` is `digest` of the folder `M3`, `state_digest` the
-  head's. `prepared` lists every entry of the move history with its order and the state after it, and with its `event`, the
-  journal's name for it, where it made a new state. `operands` holds the values that the reference script waits for, and
+- `M11/session/` has one step of the layout history, which leaves the window at the density preset Default. The shipped preset is
+  the densest one, and the window reads no density from a solve's preferences.
+- `M3.json`: the record, which no solver sees. `named` (the text of each name in the brief) and `history` (the number of prepared
+  entries of the move history) are what the driver puts into the prompt. `files_digest` is `digest` of the folder `M3`,
+  `state_digest` the head's. `prepared` lists every entry of both histories with its order and the state after it, and with its
+  `event`, the journal's name for it, where it made a new state. `operands` holds the values that the reference script waits for, and
   `locks`, `library` and `documents` what else the start state holds; a document is a file of `files/`, with its digest.
 
 `--ej` makes the twelve start states of the Jumbling expert unit instead and reads the heights of each again. The screen

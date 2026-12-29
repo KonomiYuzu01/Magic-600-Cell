@@ -28,6 +28,8 @@ internal sealed class ResearchLive : IResearchHost
             LastFolder = FileDialogs.Kept(Last),
             UnitMode = FileDialogs.InUnit,
             UnitRoot = SessionServices.StartFolder,
+            Replaces = (words, yes) => ShellAdapters.Services.Asks(new SolveQuestion(SolveAsks.Row, ResearchRows.Save, QuestionSheet.Replace, new[] { words },
+                new[] { QuestionSheet.ReplaceWord, QuestionSheet.StayWord }), () => { if (!_shut) yes(); }, () => { }),
         };
         Desk.Opened += Keep;
         pane.Asked += Act;
@@ -46,15 +48,15 @@ internal sealed class ResearchLive : IResearchHost
     {
         switch (action)
         {
-            case ResearchDesk.OpenAction: Choose(FileAsk.Folder, "Research folder", files => Desk.Open(files[0], Session(files[0]) == true)); break;
+            case ResearchDesk.OpenAction: Choose(ResearchDesk.OpenRow, FileAsk.Folder, "Research folder", files => Desk.Open(files[0], Session(files[0]) == true)); break;
             case ResearchDesk.LastAction: Desk.OpenLast(); break;
             case ResearchDesk.CloseAction: Desk.Close(); break;
             case ResearchDesk.StopAction: Desk.Halt(); break;
-            case ResearchDesk.FilesAction: Choose(FileAsk.OpenMany, "Files", files => Desk.Add(files)); break;
+            case ResearchDesk.FilesAction: Choose(ResearchDesk.FilesRow, FileAsk.OpenMany, "Files", files => Desk.Add(files)); break;
             case ResearchDesk.AllAction: Desk.AddAll(); break;
             case ResearchDesk.ImportAction:
                 if (Desk.Unavailable(ResearchDesk.Import) is { } busy) _seat.Frame.Say("Research: " + busy, true);
-                else Choose(FileAsk.Open, "Manifest", files => Desk.ImportBy(files[0]));
+                else Choose(ResearchDesk.Import, FileAsk.Open, "Manifest", files => Desk.ImportBy(files[0]));
                 break;
             case ResearchDesk.AgainAction when Desk.Model is { } model: Desk.Read(ResearchRows.RowOf(model.Tab)); break;
         }
@@ -64,11 +66,11 @@ internal sealed class ResearchLive : IResearchHost
     public bool? Session(string folder) => !Directory.Exists(folder) ? null : File.Exists(Path.Combine(folder, "journal")) || File.Exists(Path.Combine(folder, "research", "session"));
 
     // What the dialog gives is for the opening that it was asked in: after a close it is dropped.
-    private void Choose(FileAsk ask, string title, Action<string[]> chosen, string? name = null)
+    private void Choose(string row, FileAsk ask, string title, Action<string[]> chosen, string? name = null)
     {
         var opening = Desk.Model;
-        if (FileDialogs.Files.Ask(new FileQuestion(ask, title, name), files => { if (!_shut && ReferenceEquals(Desk.Model, opening)) chosen(files.ToArray()); }) is { } why)
-            _seat.Frame.Say("Research: " + why, true);
+        Desk.UnitRoot = SessionServices.StartFolder;
+        FileDialogs.Ask(_seat, row, new FileQuestion(ask, title, name), files => { if (!_shut && ReferenceEquals(Desk.Model, opening)) chosen(files.ToArray()); }, Desk.PathOf);
     }
 
     public string? Unavailable(string row, string? argument) => row is ResearchRows.Open or ResearchRows.Copy && Desk.Phase == DeskPhase.Open ? null : Desk.Unavailable(row);
@@ -92,7 +94,7 @@ internal sealed class ResearchLive : IResearchHost
             if (string.IsNullOrWhiteSpace(argument)) Act(ResearchDesk.ImportAction);
             else Desk.ImportTyped(argument);
         }
-        else if (model.Exported(row, argument) is { } export) Choose(FileAsk.Save, "Save", files => Desk.Export(row, export.Subject, files[0]), export.File);
+        else if (model.Exported(row, argument) is { } export) Choose(row, FileAsk.Save, "Save", files => Desk.Export(row, export.Subject, files[0]), export.File);
         else
         {
             var (done, words) = model.Execute(row, argument);

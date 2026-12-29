@@ -4,6 +4,7 @@ again by the host, and nothing in their visible part that the solver is asked to
 It builds `c600-k2-fixtures` (cargo, offline) and makes every start state twice, in about a minute. Headless source evidence:
 no window, no GPU. renderer/bridge/host/tests/k2_fixtures.rs judges the states themselves.
 """
+import base64
 import contextlib
 import copy
 import hashlib
@@ -142,9 +143,10 @@ class Fixtures(unittest.TestCase):
                 self.assertFalse(list((folder / name).rglob(f"{name}.json")), "the record lies beside the folder")
                 start = BY_TASK[name]["start"]["sessions"]["solve"]
                 self.assertEqual(record["puzzle"], "jumble-on" if start.get("jumble") else "jumble-off")
-                self.assertEqual(record["history"], len(record["prepared"]))
                 self.assertEqual(record["history"], len(start["moves"]), "every prepared entry has its name in the script")
-                self.assertEqual([row["order"] for row in record["prepared"]], [*range(1, record["history"] + 1)])
+                layouts = [row["row"] for row in record["prepared"][record["history"]:]]
+                self.assertEqual(layouts, ["work.layout.set"] * len(start["layout"]), "and so has every step of the layout history")
+                self.assertEqual([row["order"] for row in record["prepared"]], [*range(1, len(record["prepared"]) + 1)])
                 if record["prepared"]:
                     self.assertEqual(record["prepared"][-1]["post"], record["state_digest"])
                 digests.setdefault(start["state"], set()).add(record["state_digest"])
@@ -184,6 +186,28 @@ class Fixtures(unittest.TestCase):
         self.assertEqual([path.name for path in folder.iterdir()], ["session"], "no solve that made the script is left")
         self.assertTrue((folder / "session" / "saves" / "session.c600log").is_file(), "the unsaved script")
 
+    def test_the_window_opens_the_tools_task_one_preset_from_the_densest(self):
+        self.assertEqual([name for name, script in BY_TASK.items() if script["start"]["sessions"].get("solve", {}).get("layout")], ["M11"])
+        design = ROOT / "tools/looklab/data/design"
+        shipped = json.loads((design / "workspaces.json").read_text(encoding="utf-8"))["workspaces"][0]
+        found = []
+        contents = [path.read_bytes() for path in (self.folder / "one" / "M11" / "session" / "objects").iterdir()]
+        for record in [json.loads(content) for content in contents if content.startswith(b"{")]:
+            payload = record.get("payload")
+            if isinstance(payload, str) and len(payload) > 100:
+                found.append(base64.b64decode(payload, validate=True))
+        self.assertEqual(len(found), 1)
+        plain = found[0][3:-1]
+        self.assertEqual(int.from_bytes(found[0][:3], "little"), (len(plain) - 1) << 4 | 1 << 20, "one uncompressed Brotli block")
+        name, *parts = plain.decode("utf-8").split("\n\x1e\n")
+        looks = [dict(line.split("=") for line in parts[at].split("\n")) for at in (0, 6)]
+        self.assertEqual((name, [look["density"] for look in looks]), ("Appearance: density default", ["compact", "default"]))
+        self.assertEqual({**looks[0], "density": "default"}, looks[1])
+        self.assertEqual(parts[1:6], parts[7:12])
+        self.assertEqual((parts[1], json.loads(parts[2])), (shipped["id"], shipped["arrangement"]), "the window's first layout")
+        system = json.loads((design / "system.json").read_text(encoding="utf-8"))["density"]
+        self.assertEqual((system["shipped"], system["presets"][:2]), ("compact", ["compact", "default"]), "from the densest on")
+
     def test_the_two_logs_lie_beside_the_solve_and_differ_in_one_digit(self):
         folder = self.folder / "one" / "M10"
         files = {path.relative_to(folder / "files").as_posix(): path.read_bytes()
@@ -216,7 +240,7 @@ class Fixtures(unittest.TestCase):
 
     def test_the_earlier_entry_is_a_name_of_the_journal(self):
         record = self.records["M11"]
-        first, *_, last = record["prepared"]
+        first, *_, last = record["prepared"][:record["history"]]
         self.assertEqual((record["operands"]["earlier"], first["event"]), ("e1", "e1"))
         self.assertEqual(last["post"], record["state_digest"])
         self.assertNotEqual(first["post"], record["state_digest"])

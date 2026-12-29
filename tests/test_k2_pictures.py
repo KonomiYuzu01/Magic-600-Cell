@@ -122,7 +122,7 @@ def make_unit(
             "journal": [0, sha(b"")],
             "previews": entry.get("previews", 0),
         }
-        for key in ("capture", "device", "surface", "launch"):
+        for key in ("capture", "device", "surface", "launch", "copy"):
             if key in entry:
                 seen_row[key] = entry[key]
         log_rows.append(seen_row)
@@ -388,6 +388,25 @@ class NeverTests(unittest.TestCase):
         self.assertFalse(out.exists())
         self.assertIsNone(PRIVATE_RE.search(err.getvalue()))
 
+    def test_a_lost_tail_leaves_only_the_pictures_before_it(self) -> None:
+        pictures = self._pictures()
+        events = [frame_row(100_000_000, seq_no=1), delivery_row(110_000_000, seq_no=1), {"at": 600_000_000, "kind": "press", "id": 1}]
+        rows = host_launch(1, events, lost=9)
+        rows[-2]["seq"] += 9
+        # The last capture ends when the last row that arrived was written, and a later frame may be among the lost ones.
+        cap = [{"capture": [200_000_000, 205_000_000]}, {"capture": [590_000_000, 600_000_000]}]
+        early, late = pictures.match_unit(make_unit(self.tmp / "tail", rows, cap))
+        self.assertEqual((early["frame"]["sequence"], early["reason"]), (1, None))
+        self.assertEqual((late["frame"], late["reason"]), (None, "the host lost its rows from here on"))
+        # The rows that are missing are as many as the host says, and no other reader of the stream takes a loss.
+        for more in (1, -1):
+            rows[-2]["seq"] += more
+            with self.assertRaises(pictures.StreamError):
+                pictures.match_unit(make_unit(self.tmp / f"miscounted{more}", rows, cap))
+            rows[-2]["seq"] -= more
+        with self.assertRaises(pictures.StreamError):
+            pictures.parse_stream(self.tmp / "tail/unit/stream.jsonl")
+
     def test_never_counts_repeated_task_text_as_said(self) -> None:
         statements = self._statements()
         # M5: solver repeats M5 brief verbatim (which contains "in that layer" and "cell 1").
@@ -522,6 +541,29 @@ class PicturesBehaviorTests(unittest.TestCase):
         self.assertIsNone(data[2]["frame"])
         self.assertIn("capture", data[2]["reason"])
 
+    def test_a_picture_of_a_copy_belongs_to_the_copy_that_was_open(self) -> None:
+        import pictures  # noqa: PLC0415
+
+        def copy(number: int, shown_at: int, stop_at: int) -> list[dict]:
+            rows = [frame_row(shown_at, order=number), delivery_row(shown_at + 10_000_000), {"at": stop_at, "kind": "stop", "lost": 0}]
+            return [{"from": "host", "launch": 1 << 32 | number, "seq": seq, **row} for seq, row in enumerate(rows, 1)]
+
+        def look(at: int, of_copy: bool = True) -> dict:
+            return {"capture": [at, at + 5_000_000], **({"copy": True} if of_copy else {})}
+
+        main = host_launch(1, [frame_row(50_000_000, order=9), delivery_row(60_000_000)])
+        looks = [look(200_000_000), look(350_000_000), look(500_000_000), look(760_000_000, False)]
+        for name, first_stops, wanted in (("after", 300_000_000, [1, None, 2, 9]), ("beside", 600_000_000, [1, 1, None, 9])):
+            with self.subTest(name):
+                stream = main[:-2] + copy(1, 100_000_000, first_stops) + copy(2, 400_000_000, 700_000_000) + main[-2:]
+                found = pictures.match_unit(make_unit(self.tmp / name, stream, looks))
+                self.assertEqual([row["frame"] and row["frame"]["order"] for row in found], wanted)
+                self.assertTrue(all(row["reason"] for row in found if row["frame"] is None))
+                self.assertEqual([row["launch"] for row in found if row["frame"]], [no if no == 9 else 1 << 32 | no for no in wanted if no][:-1] + [1])
+        cut = main[:-2] + copy(1, 100_000_000, 300_000_000)[:-1] + main[-2:]
+        with self.assertRaises(pictures.StreamError):
+            pictures.match_unit(make_unit(self.tmp / "cut", cut, looks))
+
 
 class StatementsBehaviorTests(unittest.TestCase):
     def test_m5_notation_negation_and_conflict(self) -> None:
@@ -616,6 +658,17 @@ class StatementsBehaviorTests(unittest.TestCase):
         t_conflict = "Claim R01 passed and failed. Claim R02 did not fail."
         r_c = {r["item"]: r for r in statements.read_statement(t_conflict, table, task_text=BRIEF["M9"])}
         self.assertEqual((r_c["R01"]["verdict"], r_c["R02"]["verdict"]), ("unclear", "not said"))
+
+    def test_m9_verdict_beside_the_sentence_that_names_the_claim(self) -> None:
+        import statements  # noqa: PLC0415
+
+        table = {"task": "M9", "items": [{"name": "verdict", "kind": "status", "expected": "pass"}]}
+        for text, wanted in (
+            ("I ran the check of claim R01 twice. The verdict is pass.", "said"),
+            ("I ran the check of claim R01 twice. The verdict is fail.", "said otherwise"),
+            ("I ran the check of claim R01 twice.", "not said"),
+        ):
+            self.assertEqual(statements.read_statement(text, table, task_text=BRIEF["M9"])[0]["verdict"], wanted, text)
 
     def test_m11_help_meaning(self) -> None:
         import statements  # noqa: PLC0415

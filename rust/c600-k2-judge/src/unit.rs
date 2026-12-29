@@ -3,6 +3,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+/// The program closed over unsaved text, as `driver.py` names it.
+pub(crate) const UNSAVED_EXIT: u64 = 4;
+
 /// The call was wrong and nothing was judged. 0, 2 and 4 are verdicts, and the README reserves 1 and 3.
 pub const USAGE: u8 = 64;
 
@@ -31,6 +34,8 @@ struct Verdict {
     reasons: Vec<String>,
     missing: Vec<String>,
     statement: Value,
+    /// What the judge of a long unit hands out beside its lines.
+    facts: Value,
 }
 
 impl Verdict {
@@ -38,7 +43,7 @@ impl Verdict {
         match self.verdict { "Passed" => 0, "Failed" => 2, _ => 4 }
     }
     fn to_json(&self) -> Value {
-        object([
+        let mut said = object([
             ("format", text("c600-k2-unit-1")),
             ("unit", self.unit.as_deref().map_or(Value::Null, text)),
             ("task", self.task.as_deref().map_or(Value::Null, text)),
@@ -51,7 +56,9 @@ impl Verdict {
             ("reasons", Value::Array(self.reasons.iter().map(|s| text(s)).collect())),
             ("missing", Value::Array(self.missing.iter().map(|s| text(s)).collect())),
             ("statement", self.statement.clone()),
-        ])
+        ]);
+        if let (Value::Object(said), true) = (&mut said, self.facts != Value::Null) { said.insert("facts".into(), self.facts.clone()); }
+        said
     }
 }
 
@@ -61,16 +68,16 @@ fn label(o: m1::Outcome) -> &'static str {
 
 // The program and the driver write every field that is read here. One that is absent, null or of another shape is missing
 // evidence, and only two sources that say different things make a unit `Failed`.
-fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
+pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
     v.get(k).filter(|x| **x != Value::Null).ok_or_else(|| missing(format!("missing {k}")))
 }
-fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+pub(crate) fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     field(v, k)?.as_str().ok_or_else(|| missing(format!("unreadable {k}")))
 }
-fn nat(v: &Value, k: &str) -> Result<u64> {
+pub(crate) fn nat(v: &Value, k: &str) -> Result<u64> {
     field(v, k)?.as_i64().and_then(|n| n.try_into().ok()).ok_or_else(|| missing(format!("unreadable {k}")))
 }
-fn list<'a>(v: &'a Value, k: &str) -> Result<&'a [Value]> {
+pub(crate) fn list<'a>(v: &'a Value, k: &str) -> Result<&'a [Value]> {
     field(v, k)?.as_array().ok_or_else(|| missing(format!("unreadable {k}")))
 }
 /// `[size, sha256]`, as the driver and `handoff.py` write it.
@@ -78,11 +85,11 @@ fn pair(v: &Value) -> Option<(u64, &str)> {
     let [size, sha] = v.as_array()? else { return None };
     Some((u64::try_from(size.as_i64()?).ok()?, sha.as_str().filter(|s| digest(s))?))
 }
-fn known(ok: bool, detail: &str) -> Result<()> {
+pub(crate) fn known(ok: bool, detail: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(missing(detail)) }
 }
 
-fn read_capped(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_capped(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => missing(format!("missing {what}")),
         k => missing(format!("cannot read {what} ({k:?})")),
@@ -198,20 +205,20 @@ fn keys(action: &Value) -> Option<Value> {
     }
 }
 
-fn safe_rel(rel: &str) -> Result<&Path> {
+pub(crate) fn safe_rel(rel: &str) -> Result<&Path> {
     let p = Path::new(rel);
     ensure(!rel.is_empty() && !p.is_absolute() && !rel.contains(':') && !rel.starts_with(['/', '\\'])
         && p.components().all(|c| matches!(c, std::path::Component::Normal(_))), "invalid relative solve path")?;
     Ok(p)
 }
 
-fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
+pub(crate) fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
     let (len, sha) = pair(seal).ok_or_else(|| missing(format!("unreadable seal of the {name}")))?;
     known(bytes.len() as u64 >= len, &format!("the {name} is cut"))?;
     ensure(bytes.len() as u64 == len && sha256_hex(bytes) == sha, &format!("the {name} is damaged or altered"))
 }
 
-fn check_imported(report: &Value) -> Result<()> {
+pub(crate) fn check_imported(report: &Value) -> Result<()> {
     let rows: Vec<&Value> = list(report, "entries")?.iter().filter(|e| e.get("row").is_some()).collect();
     if rows.len() as u64 != nat(report, "actions")? { return Err(missing("replay report does not cover all actions")); }
     let mut logs = BTreeSet::new();
@@ -232,6 +239,16 @@ fn check_imported(report: &Value) -> Result<()> {
     Ok(())
 }
 
+/// No action after the `prepared` ones takes back one of the first `moves`. The steps of the layout history that were prepared come
+/// after the moves, and nobody told the solver to leave those alone.
+pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Result<()> {
+    let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= moves);
+    for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
+        ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
+    }
+    Ok(())
+}
+
 fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
     let (mut map, mut at, mut count, mut hasher) = (BTreeMap::from([((0u64, sha256_hex(b"")), 0u64)]), 0usize, 0u64, Sha256::new());
     while bytes.len() >= at + 40 {
@@ -248,14 +265,50 @@ fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
     Ok(map)
 }
 
-/// G4 and G5: a refusal changed nothing, and every commit has one press of the solver of its own. What contradicts that is found
-/// first, also behind a commit of which something is missing.
-fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64) -> Result<()> {
-    fn is(r: &Value, kind: &str) -> bool { r.get("kind") == Some(&text(kind)) }
-    known(!rows.iter().any(|r| is(r, "end") && string(r, "fate").ok() == Some("unknown_outcome")
-        || is(r, "exit") && nat(r, "code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
+pub(crate) fn is(r: &Value, kind: &str) -> bool { r.get("kind") == Some(&text(kind)) }
+
+/// The launches that ended over unsaved text because the driver closed the program for a rest of the unit (`UNSAVED_EXIT`,
+/// `driver.py`). Each launch of the stream has its `opened` in the log. Where one has none, nothing says which is which.
+pub(crate) fn rested(log: &[Value], rows: &[Value]) -> BTreeSet<u64> {
+    let opened: Vec<usize> = (0..log.len()).filter(|&at| is(&log[at], "opened")).collect();
+    let launches = rows.iter().filter(|r| is(r, "launch")).count();
+    if opened.len() != launches { return BTreeSet::new() }
+    let ends = opened.iter().skip(1).copied().chain([log.len()]);
+    let over = opened.iter().zip(ends).map(|(&from, to)| &log[from..to]);
+    let rest = |part: &[Value]| {
+        let mut ends = part.iter().filter(|r| matches!(r.get("kind").and_then(Value::as_str), Some("exit" | "end" | "closed")));
+        ends.next().is_some_and(|r| is(r, "end") && r.get("class") == Some(&text("paused")))
+            && ends.next().is_some_and(|r| is(r, "closed") && r.get("code") == Some(&int(UNSAVED_EXIT)) && r.get("ended") == Some(&Value::Bool(false)))
+    };
+    over.zip(1..).filter(|(part, _)| rest(part)).map(|(_, launch)| launch).collect()
+}
+
+/// G4: everything ended in a known way, and a refusal changed nothing.
+fn general_ends(rows: &[Value], choices: &[Value], rested: &BTreeSet<u64>) -> Result<()> {
+    let ended = |r: &Value| nat(r, "code").is_ok_and(|code| code == 0
+        || code == UNSAVED_EXIT && nat(r, "launch").is_ok_and(|launch| rested.contains(&launch)));
+    known(!rows.iter().any(|r| (is(r, "end") || is(r, "rend")) && string(r, "fate").ok() == Some("unknown_outcome")
+        || is(r, "exit") && !ended(r) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
     known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")?;
-    ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")?;
+    ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")
+}
+
+/// The one gate before `Passed`, whatever a task's own judge asked: everything ended in a known way (`general_ends`). ES alone bears a
+/// tail of rows that were lost behind its exit, and its judge asks for the rest itself.
+fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -> Result<()> {
+    if overall == m1::Outcome::Passed && task != "ES" { ends() } else { Ok(()) }
+}
+
+/// Whether what the window heard at `at` came from an input of the solver: the driver's last press before it put something in.
+/// `choices` are those of one launch.
+fn sent(choices: &[&Value], at: u64) -> bool {
+    let last = choices.iter().rfind(|r| is(r, "press") && nat(r, "at").is_ok_and(|t| t <= at));
+    last.is_some_and(|press| choices.iter().any(|r| is(r, "pressed") && r.get("press") == press.get("press") && nat(r, "events").is_ok_and(|n| n > 0)))
+}
+
+/// G5: every commit has one press of the solver of its own. What contradicts that is found first, also behind a commit of which
+/// something is missing.
+fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64) -> Result<()> {
     let (mut used, mut rollback, mut open) = (BTreeSet::new(), None::<(String, u64)>, None);
     let mut commit = |e: &Value| -> Result<()> {
         let (order, name) = (nat(e, "number")?, string(e, "row")?);
@@ -283,19 +336,23 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
         let press = if ticket == 0 { nat(route, "press")? } else {
             nat(find(&|r| is(r, "pressed") && nat(r, "id").ok() == Some(ticket)).ok_or_else(|| gone("posted key"))?, "press")?
         };
+        // The window stores its layout beside the input that changed it, or some time after it and names none then. It uses no press up.
+        let stored = name == "work.layout.set" && e.get("before") == e.get("after");
         if press != 0 {
-            ensure(used.insert((launch, 0, press)), "a press that another commit has")?;
+            ensure(stored || used.insert((launch, 0, press)), "a press that another commit has")?;
             return known(find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).is_some(), "no row of its press");
         }
-        ensure(ticket == 0 && matches!(name, "operation.execute" | "work.layout.set"), "no press of the solver")?;
-        // The code editor's own key, or the window's store of its layout, which can wait for some time and names no press then.
         let mine: Vec<&Value> = choices.iter().filter(|r| nat(r, "launch").ok() == Some(launch)).collect();
         let at = nat(route, "at")?;
-        let looks = mine.iter().filter(|r| is(r, "look")).filter_map(|r| nat(r, "at").ok()).filter(|&t| t <= at);
-        let lo = if name == "operation.execute" { looks.max().unwrap_or(0) } else { 0 };
         let heard: Vec<u64> = own.iter().filter(|r| is(r, "press")).filter_map(|r| nat(r, "at").ok()).collect();
+        if ticket == 0 && stored {
+            return known(heard.iter().any(|&t| t <= at && sent(&mine, t)), "a layout that was stored before any input of the solver");
+        }
+        ensure(ticket == 0 && name == "operation.execute", "no press of the solver")?;
+        // The code editor's own key.
+        let lo = mine.iter().filter(|r| is(r, "look")).filter_map(|r| nat(r, "at").ok()).filter(|&t| t <= at).max().unwrap_or(0);
         match m1::taken(mine.into_iter().filter(|r| is(r, "press")), &heard, lo, at) {
-            Ok(press) if name == "operation.execute" => ensure(used.insert((launch, 1, nat(press, "press")?)), "a press that another commit has"),
+            Ok(press) => ensure(used.insert((launch, 1, nat(press, "press")?)), "a press that another commit has"),
             Err(m1::Outcome::Failed) => Err(bad("no press of the solver")),
             _ => Err(missing("the window named no press")),
         }
@@ -319,20 +376,23 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
     if m1::unsure(choices.iter(), choices, rows) { said.push("an input without a known outcome".into()); }
     if unsure > 0 && matches!(task, "M1" | "M3" | "M4" | "M8") { said.push(format!("nobody knows that the solver had the last picture handed over ({unsure} of {} decisions)", decisions().count())); }
     if matches!(task, "M1" | "M3" | "M4" | "M8") && of(rows, "previews") > 0 && of(rows, "look") == 0 { said.push("the window never told that a preview was shown whole (no look row)".into()); }
+    if task == "M10" && of(rows, "checked") == 0 { said.push("no row says which file a check read, nor what it answered (checked)".into()); }
     said
 }
 
 fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scratch: &Path) -> Verdict {
     let mut v = Verdict {
         unit: None, task: None, channel: None, end: None, verdict: "Unprovable", general: "Unprovable", task_judge: "none",
-        lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null,
+        lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null, facts: Value::Null,
     };
     let mut short = false;
     let mut run = |v: &mut Verdict| -> Result<()> {
         let start = read_json(start_path, 1 << 20, "start facts")?;
         known(string(&start, "format")? == "m600-k2-fixture/1", "unknown start facts format")?;
         let (start_task, start_digest) = (string(&start, "task")?.to_owned(), field(&start, "state_digest")?.clone());
-        let (start_files, prepared) = (string(&start, "files_digest")?, nat(&start, "history")?);
+        // The solver's own entries follow the `prepared` ones. Of those only the first `history`, the moves, are the actions that the
+        // solver was told to leave alone; the steps of the layout history come after them.
+        let (start_files, history, prepared) = (string(&start, "files_digest")?, nat(&start, "history")?, list(&start, "prepared")?.len() as u64);
         known(start_digest.as_str().is_some_and(digest) && digest(start_files), "unreadable start digests")?;
         v.task = Some(start_task.clone());
 
@@ -412,14 +472,21 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             folders.push(folder);
             rels.push(rel);
         }
-        let ev_out = crate::evidence(&stream_p, &ends_p, &folders)?;
+        let (ev_out, lost) = if task == "ES" { evidence::evidence_to_exit(&stream_p, &ends_p, &folders)? } else { (crate::evidence(&stream_p, &ends_p, &folders)?, vec![]) };
         if field(&ev_out, "works")?.get("dispatch") == Some(&Value::Null) || field(&ev_out, "works")?.get("job") == Some(&Value::Null) {
             return Err(missing("unconfirmed work counts in evidence"));
         }
 
         let main_idx = rels.iter().position(|&r| r == "session").or_else(|| rels.iter().position(|r| r.ends_with("/session"))).unwrap_or(0);
-        let (mut main_rep, pid) = (Value::Null, std::process::id());
+        let (mut main_rep, pid, mut research) = (Value::Null, std::process::id(), Vec::new());
         for (i, (folder, seal)) in folders.iter().zip(end_solves.iter()).enumerate() {
+            if task == "M6" && m6::is_practice(folder)? { continue }
+            let first = input::frame(&mut BufReader::new(File::open(folder.join("journal"))?))?;
+            if first.is_some_and(|frame| evidence::is_research(&frame.value)) {
+                // It has no turns to replay. `evidence` has followed its journal.
+                research.push(folder.as_path());
+                continue;
+            }
             let mut expect = seal.clone();
             if task == "M3" && i == main_idx {
                 let ops = field(&start, "operands")?;
@@ -443,12 +510,9 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let base_e = if prepared == 0 { entries.first() } else { entries.iter().find(|e| nat(e, "number").ok() == Some(prepared)) }
             .ok_or_else(|| bad("start prepared entry missing in replay"))?;
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
-        for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
-            let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= prepared);
-            ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
-        }
+        check_targets(entries, prepared, history)?;
 
-        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M7" | "M8");
+        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES");
         let (mut pictures, mut unm) = (Vec::new(), Vec::new());
         if let Some(hp) = opts.handoff {
             let ho = read_json(hp, 32 << 20, "handoff file")?;
@@ -473,9 +537,12 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             }
         } else if judged { return Err(missing("no handoff of matched pictures was given")); }
 
+        // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
+        let ends = || general_ends(&sbodies, &cbodies, &rested(&log, &sbodies));
+        let general = || ends().and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared));
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
-            general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+            general()?;
             v.general = "Passed";
             return Ok(());
         }
@@ -486,11 +553,54 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             "M2" => { v.task_judge = "M2"; let (o, l) = m1::m2(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M3" => { v.task_judge = "M3"; let (o, l) = m1::m3(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), field(&start, "operands")?); (o, l.to_vec()) }
             "M4" => { v.task_judge = "M4"; let (o, l) = m1::m4(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
+            "M5" | "M11" => {
+                let named = field(&start, "operands")?;
+                let found = if task == "M5" {
+                    v.task_judge = "M5";
+                    let (filters, finished) = (m5::filters(&folders[main_idx])?, v.end.as_deref() == Some("finish"));
+                    m5::m5(&main_rep, &sbodies, &cbodies, &filters, prepared, named, finished, &v.statement)
+                } else {
+                    v.task_judge = "M11";
+                    m5::m11(&main_rep, &sbodies, &cbodies, &pictures, prepared, named)
+                };
+                v.lines = found.lines.iter().map(|&o| text(label(o))).collect();
+                v.missing.extend(found.open);
+                general()?;
+                (found.outcome, found.lines)
+            }
             "M7" => { v.task_judge = "M7"; let (o, l) = m1::m7(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M8" => { v.task_judge = "M8"; let (o, l) = m1::m8(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
+            "M6" | "M10" => {
+                let solves = rels.iter().zip(&folders).zip(end_solves).map(|((rel, folder), seal)| (*rel, folder, seal)).collect();
+                let kept = m6::kept(&m6::Place { world: &world, sealed: sealed_f, start: start_path, facts: &start, log: &log, solves, main: main_idx, scratch })?;
+                let (name, judge) = if task == "M6" { ("M6", m6::m6 as m6::Judge) } else { ("M10", m6::m10 as m6::Judge) };
+                v.task_judge = name;
+                let (o, l) = judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), &kept);
+                (o, l.to_vec())
+            }
+            "ES" => {
+                v.task_judge = "ES";
+                let lost: Vec<_> = lost.iter().map(|l| (l.launch, l.rows, l.commands)).collect();
+                let made = es::made(&folders[main_idx])?;
+                let unit = es::Unit { run: parts[0], report: &main_rep, rows: &sbodies, choices: &cbodies, pictures: &pictures, log: &log, prepared, made: &made, lost: &lost };
+                let said = es::judge(&unit, &es::Model::load()?);
+                (v.facts, v.reasons, v.missing) = (said.facts, said.failed, said.open);
+                (said.outcome, said.lines.to_vec())
+            }
+            "M9" => {
+                v.task_judge = "M9";
+                general()?;
+                let played = m9::Played { report: &main_rep, rows: &sbodies, choices: &cbodies, start: &start, prepared, genesis: string(&end_solves[main_idx], "genesis")?, statement: &v.statement, research: &research };
+                let lines = m9::judge(&played)?;
+                for (i, f) in lines.iter().enumerate().filter_map(|(i, line)| Some((i + 1, line.as_ref().err()?))) {
+                    if f.exit == 2 { &mut v.reasons } else { &mut v.missing }.push(format!("line {i}: {}", f.detail));
+                }
+                m9::outcome(&lines)
+            }
             _ => unreachable!(),
         };
         v.lines = lines.iter().map(|&o| text(label(o))).collect();
+        passes(&task, overall, ends)?;
         match overall {
             m1::Outcome::Passed => v.verdict = "Passed",
             m1::Outcome::Failed => {
@@ -538,5 +648,35 @@ pub fn unit(unit_folder: &Path, start: &Path, out: &Path, opts: UnitOptions<'_>)
         0 => Ok(payload),
         2 => Err(bad(verdict.reasons.join("; "))),
         _ => Err(missing(verdict.missing.join("; "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_passes_over_an_end_that_nobody_knows() {
+        let row = |kind: &str, own: &[(&str, Value)]| {
+            let fields = [("kind", text(kind)), ("launch", int(2))].into_iter().chain(own.iter().cloned());
+            Value::Object(fields.map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let ends = |rows: &[Value], choices: &[Value]| general_ends(rows, choices, &BTreeSet::new());
+        let whole = [row("stop", &[("lost", int(0))]), row("exit", &[("code", int(0))])];
+        let cases = [
+            (vec![row("exit", &[("code", int(1))])], vec![]),
+            (vec![row("stop", &[("lost", int(3))])], vec![]),
+            (vec![row("end", &[("fate", text("unknown_outcome"))])], vec![]),
+            (whole.to_vec(), vec![row("press", &[("press", int(1)), ("at", int(5)), ("outcome", text("unknown"))])]),
+        ];
+        for n in 1..=11 {
+            let task = format!("M{n}");
+            passes(&task, m1::Outcome::Passed, || ends(&whole, &[])).unwrap();
+            for (rows, choices) in &cases {
+                assert_eq!(passes(&task, m1::Outcome::Passed, || ends(rows, choices)).unwrap_err().exit, 4, "{task}");
+                // What failed stays failed, and what is not proven stays so.
+                for other in [m1::Outcome::Failed, m1::Outcome::Unprovable, m1::Outcome::Contradiction] { passes(&task, other, || ends(rows, choices)).unwrap() }
+            }
+        }
     }
 }

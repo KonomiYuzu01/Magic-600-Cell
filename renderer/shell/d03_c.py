@@ -557,14 +557,14 @@ FIT_STAGED, FIT_COMMITTED = 7, 9
 
 def fit_defects(dump: dict) -> list[str]:
     """The recorded defects among one dump's texts that do not fit (d03.c_fit): a view's status line shortened, the
-    Preview pending chip's text at its top edge, a History row of a repair shortened."""
+    Preview ready chip's text at its top edge, a History row of a repair shortened."""
     found = []
     for entry in dump.get("d03", {}).get("c_fit") or []:
         group, name, text, fault = (entry.get(key) or "" for key in ("group", "name", "text", "fault"))
         if group.startswith("view:") and name == "Status" and fault == "shortened":
             found.append(f"{group}'s status line is shortened: {text!r}")
-        elif text.startswith("Preview pending") and fault.startswith("touches"):
-            found.append(f"the Preview pending chip's text touches its top edge ({group})")
+        elif text.startswith("Preview ready") and fault.startswith("touches"):
+            found.append(f"the Preview ready chip's text touches its top edge ({group})")
         elif text.startswith("Repair") and fault == "shortened":
             found.append(f"{text!r} is shortened in {group}")
     return found
@@ -1181,7 +1181,7 @@ LINES = "d03-c-view-lines"
 LINES_STEPS = ["start", "wait 2500 ms", "wheel 3", "wait 800 ms", "wheel 40 in local", "wait 1200 ms",
                "wheel -80 in local", "wait 1200 ms", "wheel -3", "wait 800 ms"]
 # The shell's gestures in a view (D03/ViewLines.cs), in the row's order, and Global's twist keys after them.
-LINES_POINTER = ["drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select",
+LINES_POINTER = ["drag: turn view", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select",
                  "right click: menu", "selection drag: reference"]
 LINES_KEYS = ["J K L: twist", "Shift: inverse"]
 LINES_CAP, LINES_JOIN, LINES_NOTCH, LINES_MOST = 96, "  \u00b7  ", 1.1, 16

@@ -180,7 +180,7 @@ fn a_receipt_acts_once_and_in_its_order() {
         let status = Status::Committed(commit);
         let receipt = Receipt { command: named("c"), request: named("r"), job: None, status };
         let work = open.dispatch(Some("c"));
-        assert!(!open.ends(&[], work, Some(&receipt), after).is_told());
+        assert!(!open.ends(None, &[], work, Some(&receipt), after).is_told());
         open.stands(after);
         record.state().lost > 0
     };
@@ -308,4 +308,169 @@ fn research_evidence_no_work_without_variable_and_no_frame_hashing() {
     assert!(prod.contains("evidence::active()"), "research.rs must gate evidence file gathering on evidence::active()");
     assert!(!prod.contains("std::fs::read"), "research.rs must never read files directly on the frame thread");
     assert!(!prod.contains("c600_digest::sha256("), "research.rs must not re-hash files on the frame thread");
+}
+
+/// A document service for the exit row alone, which lets the solver leave or, for its unsaved text, does not.
+struct Leave(bool);
+
+macro_rules! not_here {
+    ($($name:ident($($of:ty),*) -> $gives:ty;)*) => {
+        $(fn $name(&mut self, $(_: $of),*) -> Result<$gives, LayerError> {
+            Err(LayerError::new("test:not_here", "not in this test"))
+        })*
+    };
+}
+
+impl c600_command::Documents for Leave {
+    not_here! {
+        create(c600_command::DocumentKind) -> Value;
+        open(&str) -> Value;
+        save(&str) -> Value;
+        save_as(&str, &str) -> Value;
+        compile(&str) -> Value;
+        close(&str, bool) -> Value;
+        check(&str) -> Value;
+        reserve(c600_command::LogFormat, &str) -> c600_command::Reserved;
+        export_reserved(&c600_command::Reserved) -> Value;
+        import_plan(&c600_command::CheckedFile) -> c600_command::ImportPlan;
+        checkpoint() -> String;
+    }
+
+    fn exit(&mut self) -> Result<Value, LayerError> {
+        self.0.then(|| json::object([])).ok_or_else(|| LayerError::new("test:unsaved", "unsaved text"))
+    }
+}
+
+/// The seconds of the solve's clock, which its own worker reads too.
+struct Watch(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl c600_command::Clock for Watch {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+struct Timed {
+    turns: crate::turns::Turns,
+    seconds: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Timed {
+    fn send(&mut self, row: &str) {
+        let _ = self.turns.send(row, json::object([])).unwrap();
+    }
+
+    fn refuses_exits(&mut self) {
+        self.turns.layer().unwrap().set_documents(Box::new(Leave(false)));
+    }
+
+    fn runs(&mut self) -> bool {
+        self.turns.layer().unwrap().timer_open()
+    }
+}
+
+/// Plays a solve of its own, and gives how its record tells every command: the actions and the end, and
+/// for a refusal whether it changed something. The record lost nothing, and its actions are those of the journal, each once.
+fn timed(name: &str, play: impl FnOnce(&mut Timed)) -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let (assets, menu) = (root.join("assets"), root.join("research/jumbling/fixtures/wj-I_a.json"));
+    let folder = std::env::current_exe().unwrap().with_file_name(format!("j9-{name}-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let kernel = std::sync::Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    let turns = crate::turns::Turns::open(kernel, &assets, &folder, &menu, crate::turns::Puzzle::JumbleOff).unwrap();
+    let mut timed = Timed { turns, seconds: Default::default() };
+    let (record, reader) = recorded();
+    timed.turns.solve = solve(record, 1);
+    let layer = timed.turns.layer().unwrap();
+    layer.set_clock(Box::new(Watch(timed.seconds.clone())));
+    layer.set_documents(Box::new(Leave(true)));
+    play(&mut timed);
+    drop(timed);
+    record.stop();
+    let rows = rows(reader);
+    let word = |row: &Value, name: &str| row.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut actions = Vec::new();
+    for row in rows.iter().filter(|row| word(row, "kind") == "action") {
+        actions.push((number(row, "order"), word(row, "state")));
+    }
+    let frames = c600_session::journal::scan(&std::fs::read(folder.join("journal")).unwrap()).payloads;
+    std::fs::remove_dir_all(folder).unwrap();
+    let durable = frames.iter().map(|frame| json::parse(frame).unwrap()).filter_map(|frame| {
+        let tx = frame.get("transaction")?;
+        Some((number(tx, "order"), word(tx, "post")))
+    });
+    assert_eq!(rows.iter().find_map(|row| row.get("lost")?.as_i64()), Some(0), "{name}: the record lost something");
+    assert_eq!(actions, durable.collect::<Vec<_>>(), "{name}: the rows and the journal");
+    let of = |row: &Value| match &*word(row, "kind") {
+        "action" => Some(format!("{} action {}", number(row, "id"), number(row, "order"))),
+        "refused" => Some(format!("{} changed {}", number(row, "id"), number(row, "actions"))),
+        "end" => Some(format!("{} {}", number(row, "id"), word(row, "fate"))),
+        _ => None,
+    };
+    rows.iter().filter_map(of).collect()
+}
+
+const START: &str = "session.timer.start";
+const EXIT: &str = "app.exit";
+
+/// Never: a record that an exit loses, because it paused the running time and no row said so; and a pause that is told twice.
+#[test]
+fn an_exit_tells_once_that_it_paused_the_time() {
+    let told = timed("exit", |solve| {
+        for row in [START, EXIT, EXIT] {
+            solve.send(row);
+        }
+    });
+    assert_eq!(told, ["1 action 1", "1 completed", "2 action 2", "2 completed", "3 completed"]);
+}
+
+/// Never: a lost record, or a second pause, when the exit is refused after it paused the time. The pause is no change that the
+/// refused exit made to the solve.
+#[test]
+fn an_exit_that_is_refused_after_its_pause_tells_the_pause_once() {
+    let told = timed("refused", |solve| {
+        solve.refuses_exits();
+        for row in [START, EXIT, EXIT] {
+            solve.send(row);
+        }
+        assert!(!solve.runs());
+    });
+    let (start, exit, again) = (["1 action 1", "1 completed"], ["2 changed 0", "2 action 2", "2 failed"], ["3 changed 0", "3 refused"]);
+    assert_eq!(told, [&start[..], &exit, &again].concat());
+}
+
+/// Never: a pause that is told of an exit that paused nothing, because no time ran, because the exit was refused before the
+/// pause, or because the pause could not be written.
+#[test]
+fn an_exit_that_paused_nothing_tells_no_pause() {
+    let still = timed("still", |solve| {
+        solve.refuses_exits();
+        solve.send(EXIT);
+    });
+    assert_eq!(still, ["1 changed 0", "1 refused"]);
+    let gate = timed("gate", |solve| {
+        solve.send(START);
+        let _ = solve.turns.send(EXIT, json::object([("now", Value::Bool(true))])).unwrap();
+        assert!(solve.runs(), "refused for its form, before the pause");
+    });
+    assert_eq!(gate, ["1 action 1", "1 completed", "2 changed 0", "2 refused"]);
+    let unwritten = timed("unwritten", |solve| {
+        solve.send(START);
+        c600_session::command_store::fail_journal_sync(1, false);
+        solve.send(EXIT);
+        assert!(solve.runs(), "the pause was not written");
+    });
+    assert_eq!(unwritten, ["1 action 1", "1 completed", "2 completed"]);
+}
+
+/// Never: a lost record when a command pauses the time first and then lands an action of its own.
+#[test]
+fn a_pause_before_another_action_is_told_before_it() {
+    let told = timed("before", |solve| {
+        solve.send(START);
+        // The clock stood still for longer than a run of the time may: the next start pauses the old stretch first.
+        solve.seconds.store(3600, std::sync::atomic::Ordering::Relaxed);
+        solve.send(START);
+    });
+    assert_eq!(told, ["1 action 1", "1 completed", "2 action 2", "2 action 3", "2 completed"]);
 }

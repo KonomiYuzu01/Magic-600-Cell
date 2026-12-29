@@ -100,6 +100,7 @@ namespace Magic600.Shell.D02
             // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.
             preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build,
                 protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing);
+            preview.Left += jumble.LeaveRepair;
             Model.Truth = () => waits() ? HostPreview.KeysFirst : HostPreview.Refusal(HostNow(), preview.Facts?.Id ?? 0, Away());
             panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };
             panel.Command += execute;

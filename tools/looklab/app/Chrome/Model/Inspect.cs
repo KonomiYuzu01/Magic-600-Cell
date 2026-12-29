@@ -62,7 +62,7 @@ public sealed class InspectField
 }
 
 // ADR-D02 B17: the session pick's identity and cell, with domain and height from a bound sample when available.
-public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumble, (string Domain, int Height)? Sample)
+public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumble, (int Domain, string Key, int Height)? Sample)
 {
     // The sticker by its cell in the solved puzzle, once the names are there; and the cell where it is now.
     public string Named => PlaceNames.Known((int)Id) != null ? "sticker " + CapNaming.Cell(PiecePlace.CellOf((int)Sticker)) : FormattableString.Invariant($"sticker {Sticker}");
@@ -78,6 +78,8 @@ public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumb
                 : Why != null ? " · domain and height " + Why : Awaits ? " · draft · domain pending · height pending" : "") + (Turns is { } turns ? " · " + turns.Line : "");
         }
     }
+    // ADR-D02.21: the domain's stable id is its key, which the line has no room for.
+    public string Tip => Jumble && Sample is { } known ? Line + "\nDomain key: " + known.Key : Line;
     // K2: whether a sample's domain and height may still come. In a live solve none does, and the line does not name them.
     public bool Awaits { get; init; } = true;
     // K2 P7: whether the domain and the height are the open solve's, and why they are not there, or null.

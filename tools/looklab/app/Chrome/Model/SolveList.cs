@@ -32,8 +32,11 @@ public sealed class SolveFolders
     private string? picked;
     // Why the window opened the list by itself, until the next look.
     private string? told;
-    // The folder of the solve that this window has open.
+    // The folder of the solve that this window has open, and of every one that it had, the last one first.
     private string? stands;
+    private readonly List<string> stood = new();
+    // The program's own folder of solves, from the first page that has one.
+    private string? home;
 
     public IReadOnlyList<ListedSolve> Solves => solves;
     // How many more there are.
@@ -41,10 +44,12 @@ public sealed class SolveFolders
     // Why the list is not whole, or null.
     public string? Why { get; private set; }
     // What stands under the title, or null.
-    public string? State => (told, Why ?? (waits ? Looking : solves.Count == 0 ? None : null)) switch { (null, var of) => of, (var over, null) => over, var (over, of) => over + "\n" + of };
+    public string? State => (told, Why ?? (waits ? Looking : solves.Count == 0 && Elsewhere.Count == 0 ? None : null)) switch { (null, var of) => of, (var over, null) => over, var (over, of) => over + "\n" + of };
     // The folder of the solve that this window had open before that one. The list holds only the solves in the program's own folder,
     // so without this a solve from elsewhere had no way back after a new one.
     public string? Before { get; private set; }
+    // The other solves that this window had open and that are not in the program's own folder, the last one first.
+    public IReadOnlyList<string> Elsewhere => waits && home == null ? Array.Empty<string>() : stood.Where(folder => folder != stands && Parent(folder) != home).ToArray();
     public event Action? Changed;
 
     // What the host is asked now, or null: for one page, until it is there.
@@ -59,7 +64,9 @@ public sealed class SolveFolders
     // Takes the folder of the solve that the window has open now. Between two solves there is none.
     public void Stands(string? folder)
     {
-        if (folder != null && folder != stands) (Before, stands) = (stands, folder);
+        if (folder == null || folder == stands) return;
+        (Before, stands) = (stands, folder);
+        stood.Remove(folder); stood.Insert(0, folder);
     }
 
     public void Tell(string why) { told = why; Safe.Raise(Changed); }
@@ -87,6 +94,7 @@ public sealed class SolveFolders
             if (root.GetProperty("look").GetInt64() != look || root.GetProperty("status").GetString() == "pending" || root.GetProperty("from").GetInt32() != solves.Count) return;
             ListedSolve[] page = root.GetProperty("solves").EnumerateArray().Select(Read).ToArray();
             solves.AddRange(page);
+            home ??= page.Select(solve => Parent(solve.Folder)).FirstOrDefault();
             (total, waits) = (page.Length == 0 ? solves.Count : root.GetProperty("total").GetInt32(), false);
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { Refused(Unlike); return; }
@@ -106,6 +114,8 @@ public sealed class SolveFolders
         string whole = folder.TrimEnd('/', '\\');
         return whole[(whole.LastIndexOfAny(new[] { '/', '\\' }) + 1)..];
     }
+
+    private static string Parent(string folder) => folder.TrimEnd('/', '\\') is var whole ? whole[..Math.Max(0, whole.LastIndexOfAny(new[] { '/', '\\' }))].Replace('\\', '/').ToUpperInvariant() : "";
 
     // Takes a folder that the solver picked, and gives the name that a row is run with.
     public string Pick(string folder) => NameOf(picked = folder);

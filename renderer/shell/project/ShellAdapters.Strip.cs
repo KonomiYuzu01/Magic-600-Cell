@@ -196,6 +196,8 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         if (_seat is { } seat) seat.Frame.Say($"{seat.Registry.Commands[row].Label}: {RowWords.Plain(why)}", true);
     }
 
+    public void Tell(string row, string words) => _seat?.Frame.Say($"{_seat.Registry.Commands[row].Label}: {words}");
+
     /// <summary>The host ends the keys on their way before it answers, and one of them may open another solve. The window goes
     /// over to it before the answer is used.</summary>
     public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class

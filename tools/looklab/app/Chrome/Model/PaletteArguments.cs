@@ -86,8 +86,10 @@ public static class SampleArguments
         ["buffer.assign"] = new("the role A or B and a position p####", "role:p####", new[] { "A|B", "PositionId" }) { Parts = new[] { "the role A or B", "a position p####" } },
         [ObjectRows.LocateRow] = new("a piece pc#### or a position p#### of the working orbit", "pc####", new[] { "CanonicalObjectRef" }),
         ["orbit.switch"] = new("an orbit O##", "O##", new[] { "OrbitId" }, false),
-        ["jumble.cap.name"] = new("a cap " + CapNaming.Form, CapNaming.Form, new[] { ArgumentReader.CapNumber }, false),
+        [CapRow] = Cap,
     };
+    internal const string CapRow = "jumble.cap.name";
+    internal static ArgumentForm Cap => new("a cap " + CapNaming.Form, CapNaming.Form, new[] { ArgumentReader.CapNumber }, false);
 
     public static ArgumentForm? Form(string command) => Forms.TryGetValue(command, out ArgumentForm? form) ? form : null;
 }
@@ -102,6 +104,7 @@ public static class LiveArguments
         SolveStrip.TargetRow => new(Found.Form, "O##.C##.abc", new[] { ArgumentReader.ObjectName }, false),
         SolveStrip.BufferRow => new("the role A or B and a place @O##.C##.abc", "role:@O##.C##.abc", new[] { "A|B", ArgumentReader.ObjectName }) { Parts = new[] { "the role A or B", "a place @O##.C##.abc" } },
         OwnView.PoseTreeRow => new("a piece O##.C##.abc and optionally left or right", "O##.C##.abc", new[] { ArgumentReader.ObjectName }, false),
+        SampleArguments.CapRow => SampleArguments.Cap,
         "file.document.new" => new("log or script", "script", new[] { "log|script" }),
         _ => null,
     };

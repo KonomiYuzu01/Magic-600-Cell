@@ -498,7 +498,8 @@ internal sealed class SessionLifecycle
     // What the question of a row says that the row does.
     private IReadOnlyList<string> Tells(string command, string? given, MixWish? mix = null) => (command switch
     {
-        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + (WayOf(PuzzleOf(given) ?? Standard) ?? MixWay.Standard).Words(mix.Turns ?? MixWish.Usual, mix.Seed) }.Where(line => line.Length > 0).ToArray(),
+        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + (WayOf(PuzzleOf(given) ?? Standard) ?? MixWay.Standard).Words(mix.Turns ?? MixWish.Usual, mix.Seed),
+            Open.IsOpen ? $"The open solve stays as it is. {Label(Resume)} opens it again from {Open.Folder}." : "" }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),

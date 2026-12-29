@@ -27,6 +27,8 @@ internal static partial class Program
         ("K2P4APreviewStaysInItsSolve", K2P4APreviewStaysInItsSolve),
         ("K2P4OnlyTheSolverCommits", K2P4OnlyTheSolverCommits),
         ("K2P4APreviewPaneLiesInTheWindow", K2P4APreviewPaneLiesInTheWindow),
+        ("K2P4ACancelledRepairLetsItsRowGo", K2P4ACancelledRepairLetsItsRowGo),
+        ("K2P4TheProtectionLineIsReadWhole", K2P4TheProtectionLineIsReadWhole),
     };
 
     private const string K2P4PreviewSource = K2P4Shell + "D02/ShellPreview.cs";
@@ -157,9 +159,9 @@ internal static partial class Program
         Check(!run.Follow(K2P4State(9, true)), "the host's preview is taken again"); run.Stage.Word.Clear(); Equal(run.Preview.Facts?.Id, 9UL, "the end of the staged word takes another preview along");
         run.Preview.Cancel(); Equal((run.Preview.Facts, run.Model.Pending), ((RepairPreviewFacts?)null, (Preview?)null), "the host's preview cannot be dropped");
         // What the views and the bar call it.
-        run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview pending"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
+        run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview ready"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
         run.Model.Work(null); run.Model.MarkDone(); Equal(PreviewWords.Of(run.Model).Text, "Preview committed"); run = new K2P4Preview(); run.Model.MarkStale("old"); Equal(PreviewWords.Of(run.Model).Text, "Preview out of date");
-        string dress = K2P4Method("private void Dress()"); Check(dress.Contains("PreviewWords.Of(Model)", StringComparison.Ordinal) && !dress.Contains("\"Preview pending\"", StringComparison.Ordinal), "the views call an old preview pending");
+        string dress = K2P4Method("private void Dress()"); Check(dress.Contains("PreviewWords.Of(Model)", StringComparison.Ordinal) && !dress.Contains("\"Preview ready\"", StringComparison.Ordinal), "the views call an old preview pending");
         K2P4InOrder(K2P4Method("internal void Tick()"), "a frame", "if (!waits() && HostNow() is { } now) Take(now);", "bar.FollowSettle();", "library.ScrubPreview(");
         Check(Read("app/Chrome/Ui/SessionPanels.cs").Contains("if (Model.Pending is not { Status: PreviewStatus.Ready }) yield break;", StringComparison.Ordinal), "an old preview keeps its picture");
     }
@@ -294,6 +296,28 @@ internal static partial class Program
         Check(K2P4Method("private void Changed()").Contains("if (!leaves && !Clear())", StringComparison.Ordinal), "the earlier solve's end drops a preview of this one");
         // The numbers of the previews start again in each solve: the host answers for the solve that is open, so nothing of an earlier one is kept.
         foreach (string kept in new[] { @"\bmade\s*=", @"\.Received\b", @"\bDigest\)\?" }) Check(!System.Text.RegularExpressions.Regex.IsMatch(Repo(K2P4PreviewSource), kept), "a result of the earlier solve can be shown for this one's preview: " + kept);
+    }
+
+    // F29: after Esc the views still outlined the moving set of the picked row, for its focus outlived its preview.
+    private static void K2P4ACancelledRepairLetsItsRowGo()
+    {
+        var run = new K2P4Preview(); int left = 0; run.Preview.Left += () => left++;
+        run.StageAgain(); Equal(left, 0, "another pick lets the row go");
+        run.Preview.Cancel(); Equal(left, 1, "the cancel keeps the row"); run.Preview.Cancel(); Equal(left, 1, "no preview to cancel");
+        // The preview of another word was no row's; its cancel brings the staged repair back.
+        run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!); run.Preview.Cancel(); Equal(left, 1, "a program's word");
+        run.StageAgain(); run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!); run.Preview.Cancel(); Equal((left, run.Model.Pending?.WholeOnly), (1, true), "the staged repair is shown again");
+        run.Preview.Leave(); Equal(left, 2, "the closed pane keeps the row");
+        Check(Repo(K2P4PreviewSource).Contains("preview.Left += jumble.LeaveRepair;", StringComparison.Ordinal) && Read("app/Chrome/Ui/JumbleHost.cs").Contains("public void LeaveRepair() => Scrub.ClearFocus(Repair);", StringComparison.Ordinal), "the list does not hear it");
+    }
+
+    // F26: the orbits stand last in the protection line, and the line was cut before them. It wraps.
+    private static void K2P4TheProtectionLineIsReadWhole()
+    {
+        string panels = Read("app/Chrome/Ui/SessionPanels.cs"), line = K2P4Between(panels, "Label protection = ", "Effects.AddChild(guard);");
+        Check(line.StartsWith("ChromeWidgets.Text(p.Protection);", StringComparison.Ordinal) && line.Contains("protection.AutowrapMode = TextServer.AutowrapMode.WordSmart; protection.SizeFlagsHorizontal = SizeFlags.ExpandFill;", StringComparison.Ordinal), "the line is cut");
+        // F33 in this file: a button that is cut ends at a word with a mark, so that no number loses a part of its digits.
+        Equal(panels.Split("ClipText = true;").Length, panels.Split("ClipText = true; read.TextOverrunBehavior = TextServer.OverrunBehavior.TrimWordEllipsisForce;").Length, "a button is cut without a mark");
     }
 
     // Line 13: the program commits, chooses, ranks or steps by itself.

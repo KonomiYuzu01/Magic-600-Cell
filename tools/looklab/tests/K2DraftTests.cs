@@ -47,6 +47,7 @@ internal static partial class Program
         (nameof(K2DraftACloseNamesATypedWordAndNothingElse), K2DraftACloseNamesATypedWordAndNothingElse),
         (nameof(K2DraftALongWordsFieldLetsNoKeyThrough), K2DraftALongWordsFieldLetsNoKeyThrough),
         (nameof(K2DraftTheStepsOfAPreviewAreTheDraftsTurns), K2DraftTheStepsOfAPreviewAreTheDraftsTurns),
+        (nameof(K2DraftAnInputMethodTakesNoKeyOfAWord), K2DraftAnInputMethodTakesNoKeyOfAWord),
     };
 
     private static JsonNode K2DraftRecorded(string name) => JsonNode.Parse(Repo("renderer/bridge/host/tests/data/solve-readings.json"))!["cases"]!.AsArray().Single(one => (string)one!["name"]! == name)!["answer"]!["value"]!.DeepClone();
@@ -681,7 +682,7 @@ internal static partial class Program
         K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { "Core: a typed word that is not entered" };
         foreach (var (row, argument, does) in new[] { (SessionLifecycle.Resume, two, two), (SessionLifecycle.New, SessionLifecycle.Standard, "Puzzle: Standard"), (SessionLifecycle.Practice, @"C:\f\fixture.json", @"C:\f\fixture.json") })
         {
-            window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines, new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
+            window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines.Where(said => said != K2FaultsKept(window.Life)), new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
             window.Asks(row, argument); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice"); Equal(window.Host.Rows.Count, 1);
             window = Begin(); window.Text("let a = 1;"); window.Asks(row, argument); Equal((window.Life.Question!.Texts.Count, window.Life.Question.Lines[^1]), (1, line), "with an unsaved text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice with a text");
         }
@@ -693,6 +694,15 @@ internal static partial class Program
     private static void K2DraftALongWordsFieldLetsNoKeyThrough()
     {
         K2P4InOrder(Read("app/Chrome/Ui/DraftLine.cs"), "the field's keys", "if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) } key) return;", "if (!field.Editable) { if (KeyMapModel.FieldKeeps(", "field.AcceptEvent(); }", "else if (!field.IsEditing()) field.Edit();");
+    }
+
+    // Fault F9 of run 1: a Chinese input method held the letter U and took the minus signs of "1 8 -1 -8". The engine switches the input
+    // method on at each drawing of an edited field, before the signal Draw, and when the mouse button goes up, without a drawing.
+    // Only the window with such an input method shows that it stays off.
+    private static void K2DraftAnInputMethodTakesNoKeyOfAWord()
+    {
+        string line = Read("app/Chrome/Ui/DraftLine.cs"); K2P4InOrder(line[line.IndexOf("private PhaseBox Box(string name)", StringComparison.Ordinal)..], "the word field", "new LineEdit { Name = \"Word\" + name",
+            "field.Draw += () => { if (field.IsEditing()) field.GetWindow().SetImeActive(false); };", "if (e is InputEventMouseButton) field.QueueRedraw();", "return new(name");
     }
 
     // A preview of the draft names its turns; any other word keeps its numbers alone.

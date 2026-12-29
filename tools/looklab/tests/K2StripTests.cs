@@ -34,6 +34,7 @@ internal static partial class Program
         (nameof(K2StripANameThatIsStillReadEndsWithItsSolve), K2StripANameThatIsStillReadEndsWithItsSolve),
         (nameof(K2StripThePickedPieceGoesHome), K2StripThePickedPieceGoesHome),
         (nameof(K2StripATypedSearchNamesWhereItGoes), K2StripATypedSearchNamesWhereItGoes),
+        (nameof(K2StripAnotherNameOfAPieceIsSaid), K2StripAnotherNameOfAPieceIsSaid),
     };
 
     // The host and the layer behind it, as far as the strip sees them.
@@ -48,10 +49,12 @@ internal static partial class Program
         public string? Fails, Busy;
         // What a name names (find.rs), and for how many readings the host still makes its names.
         public readonly Dictionary<string, (string Kind, int Id)> Names = new() { ["O33.C64.d"] = ("piece", 20616), ["@O33.C64.d"] = ("position", 20616), ["@O33.C7.d"] = ("position", 2712), ["@O12.C1.a"] = ("position", 9000), ["C3"] = ("cell", 2) };
+        // The name that the program writes where the solver typed another one of the same piece.
+        public readonly Dictionary<string, string> Written = new();
         public int NamesWait;
         public Action? OnPrepare, Meanwhile;
         public SolveStrip Strip = null!;
-        public readonly List<string> Sent = new(), Said = new(), Asked = new();
+        public readonly List<string> Sent = new(), Said = new(), Told = new(), Asked = new();
         private (string Named, int Position, int A, int B)? search;
 
         private JsonObject Revision => new() { ["session"] = "solve", ["epoch"] = 1, ["identity"] = "full", ["mode"] = Mode, ["head"] = "e" + State, ["state"] = State, ["workspace"] = Workspace, ["protection"] = 0, ["digest"] = "d" + State };
@@ -62,6 +65,7 @@ internal static partial class Program
 
         public string? Prepare() { Action? now = OnPrepare; OnPrepare = null; now?.Invoke(); return Busy; }
         public void Say(string row, string why) => Said.Add(row + ": " + why);
+        public void Tell(string row, string words) => Told.Add(row + ": " + words);
 
         // setups.rs, setup_place: the sentences are the layer's own (K2StripTheReasonsAreTheHosts).
         private string? No(string named, out int position)
@@ -92,7 +96,7 @@ internal static partial class Program
             string? name = (string?)asked["text"]; JsonNode? refused = name != null && NamesWait <= 0 && !Names.ContainsKey(name) ? new JsonObject { ["code"] = "KN5:argument.form", ["message"] = "no name has this form" } : null;
             JsonNode? value = refused != null ? null : read switch
             {
-                "object.find" => NamesWait-- > 0 ? new JsonObject { ["pending"] = true } : new JsonObject { ["object"] = new JsonObject { ["kind"] = Names[name!].Kind, ["id"] = Names[name!].Id, ["name"] = name }, ["places"] = null },
+                "object.find" => NamesWait-- > 0 ? new JsonObject { ["pending"] = true } : new JsonObject { ["object"] = new JsonObject { ["kind"] = Names[name!].Kind, ["id"] = Names[name!].Id, ["name"] = Written.GetValueOrDefault(name!, name!) }, ["places"] = null },
                 "setup.rows" => Ways((string)asked["for"]!), "draft.phases" => new JsonObject { ["phases"] = new JsonArray(Phase("Prepare", []), Phase("Core", Core), Phase("Cleanup", [])) },
                 _ => new JsonObject { ["orbit"] = Orbit, ["target"] = Target is { } target ? new JsonObject { ["position"] = target, ["occupant"] = Holds, ["wanted"] = Wanted, ["wanted_at"] = WantedAt, ["current"] = NamedAt == State } : null,
                     ["buffers"] = new JsonObject { ["a"] = Role(A, AHolds), ["b"] = Role(B, B) }, ["certified"] = new JsonArray(2712, 175618, 35778), ["locked"] = new JsonArray(), ["policy"] = "net" },
@@ -402,6 +406,23 @@ internal static partial class Program
         // With the names there a press is answered at once, and the call form reads as the bare one.
         K2StripHost now = K2StripOpen(); now.Strip.Type("target.current.set", "O33.C64.d"); Equal(now.Sent.Count, 1); now.Frames(); Equal(K2StripSays(now, "target"), "Target 20616 holds 77");
         foreach (string line in new[] { "> buffer.assign B @O33.C7.d", "buffer.assign(\"B\", \"@O33.C7.d\");" }) { TypedCall call = CallLine.Read(line, LabRegistry())!; Equal((call.Command, call.Argument), ("buffer.assign", "B:@O33.C7.d")); }
+    }
+
+    // Fault F34 of run 1: a role that was named by another of the piece's names came back under the written one, and nothing said that the
+    // two are one piece. It is said once the role stands, and not where the host refused it.
+    private static void K2StripAnotherNameOfAPieceIsSaid()
+    {
+        void Named(K2StripHost one) { one.Names["O34.C50.a"] = ("piece", 13070); one.Names["@O34.C50.a"] = ("position", 13070); one.Names["C64.d"] = ("piece", 20616); (one.Written["O34.C50.a"], one.Written["@O34.C50.a"], one.Written["C64.d"]) = ("O34.C40.b", "@O34.C40.b", "O33.C64.d"); }
+        foreach ((string row, string typed, string? told) in new[]
+        {
+            ("target.current.set", "O34.C50.a", "O34.C50.a is O34.C40.b"), ("target.current.set", "@O34.C50.a", "@O34.C50.a is @O34.C40.b"), ("buffer.assign", "A:@O34.C50.a", "@O34.C50.a is @O34.C40.b"),
+            ("target.current.set", "O33.C64.d", null), ("target.current.set", "C64.d", (string?)null),
+        })
+        { K2StripHost host = K2StripOpen(one => { Named(one); one.NamesWait = 2; }); host.Strip.Type(row, typed); host.Frames(); Equal((host.Sent.Count, host.Said.Count), (1, 0), typed); Sequence(host.Told, told == null ? [] : new[] { row + ": " + told }, typed); }
+        K2StripHost refused = K2StripOpen(one => { Named(one); one.Orbit = 12; }); refused.Strip.Type("buffer.assign", "A:@O34.C50.a"); refused.Frames(); Equal((refused.Sent.Count, refused.Told.Count), (1, 0), "a refused role is named twice");
+        // The two names are the model's own: one piece, by its place in two of its cells.
+        StripPlaces places = StripPlaces.Load(Path.Combine(Root, "assets")); Equal(places.Position(places.Lowest(13070)!.Value), 13070); Sequence(new[] { "O34.C40.b", "O34.C50.a" }.Except(places.Slots(13070).Select(slot => PlaceNames.Spell(places.Orbit(13070), slot))), [], "two pieces");
+        Check(Repo(K2P4Shell + "ShellAdapters.Strip.cs").Contains("public void Tell(string row, string words) => _seat?.Frame.Say(", StringComparison.Ordinal), "it is said as a refusal");
     }
 
     // Never: a wrong or unknown name, a piece as a buffer, a role alone, or the next one of a list that is sent; and another orbit's

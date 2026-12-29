@@ -23,6 +23,14 @@ public sealed record Found(string Kind, int Id, string Name, IReadOnlyList<int> 
         return new(new Found(named.GetProperty("kind").GetString()!, named.GetProperty("id").GetInt32(), named.GetProperty("name").GetString()!, Slots("home") ?? [], Slots("slots"), Number("cell"), Number("occupant")));
     });
 
+    // A piece has a name in each of its cells, and the program writes the one of the lowest. What to say where the solver typed another
+    // one, or null. The same name in other letters, without its orbit or as a copied address is no other name.
+    public string? Also(string typed)
+    {
+        string given = typed[(typed.LastIndexOf('|') + 1)..].Trim(), name = given.TrimStart('@'), written = Name.TrimStart('@');
+        return written.EndsWith(name, StringComparison.OrdinalIgnoreCase) ? null : $"{given} is {Name}";
+    }
+
     // What the window says of it, of the state that was read.
     public string Line => Name + ": " + (Kind == "position" ? Holds is not { } piece ? "what stands there is not known" : piece == Id ? "its own piece stands there" : $"{PieceWord(piece)} stands there"
         : Slots == null ? "off the lattice, so it has no cell. " + AtHome : Slots.SequenceEqual(Home) ? $"at home on {CapNaming.Cell(Cell!.Value)}" : $"on {CapNaming.Cell(Cell!.Value)}. {AtHome}");
@@ -79,7 +87,7 @@ public sealed class SolveFind
                 if (found.Kind is not ("piece" or "position")) return Refuse($"{found.Name} is neither a piece nor a place");
                 if (!show(found, wanted.View)) break;
                 (asked, Place) = (null, found.Kind == "position" ? found : null);
-                return (found.Line, false);
+                return (found.Also(wanted.Name) is { } also ? also + found.Line[found.Name.Length..] : found.Line, false);
             case SolveUntold<Tuple<Found?>> { Reason: { Code: not SolveRequests.Stale } reason }: return Refuse(reason.Why);
         }
         return Wait();

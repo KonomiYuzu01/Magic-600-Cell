@@ -74,7 +74,7 @@ internal static class D03UiC
             Require(!view.Status.Text.Contains(own[0].Words, StringComparison.Ordinal), fault, $"{view.ViewName}'s status line still carries its gesture: {view.Status.Text}");
         }
         ViewFrame shown = frame.Local; var before = shown.StatusSet;
-        string[] written = { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" };
+        string[] written = { "drag: turn view", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" };
         string values = ViewValues.Join("revision 3", ViewValues.Zoom(16, 14.222))!;
         try
         {

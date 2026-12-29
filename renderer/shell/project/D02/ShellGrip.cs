@@ -98,7 +98,7 @@ public static partial class ShellGrip
             if (error != null) return error;
             if (selected is not int)
             {
-                if (ShellPick.Selection is not { } selection || selection.Revision != _adopted())
+                if (ShellPick.NowAt(_adopted()) is not { } selection)
                     return "Pick a sticker at the current revision";
                 if (selection.Cell is not int cell) return "The picked piece has no cell";
                 selected = cell;

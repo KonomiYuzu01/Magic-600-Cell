@@ -34,6 +34,8 @@ internal static partial class Program
         ("K2P7LiveWithNoCapNamedLocalHasOneLine", K2P7LiveWithNoCapNamedLocalHasOneLine),
         ("K2P7LiveTheLegendStandsOnce", K2P7LiveTheLegendStandsOnce),
         ("K2P7LiveNoValueIsUndefined", K2P7LiveNoValueIsUndefined),
+        ("K2P7LiveTheNamedBlockedCapHasItsCount", K2P7LiveTheNamedBlockedCapHasItsCount),
+        ("K2P7LiveACountThatIsNotThereSaysWhy", K2P7LiveACountThatIsNotThereSaysWhy),
     };
 
     private static readonly Lazy<JsonNode> K2P7Answers = new(() => JsonNode.Parse(Read("tests/host_observation_answers.json"))!);
@@ -68,6 +70,9 @@ internal static partial class Program
         public ulong? Ask(ulong known) { Asked++; if (AskFails != null) throw AskFails; return Refuses ? null : Number; }
         public string Answer() { Read++; if (ReadFails != null) throw ReadFails; return Says; }
         public int[]? Poses(ulong number) => number == Number ? Rows : null;
+        public Func<string, string?> Details = _ => null;
+        public readonly List<string> Questions = new();
+        public string? Detail(string request) { Questions.Add(request); return Details(request); }
     }
 
     // A pose row for each piece, as many of each as the real answer counts.
@@ -142,7 +147,7 @@ internal static partial class Program
         Check(new CutSlice().Bar(CapClass.Pending) == "no turn preview; whether pieces cross the cut is not known yet at this state", "an unknown cap is called blocked or free");
         var piece = new PieceInspection(4021, 17, 57, true, null) { Awaits = false, Observed = true, Why = reads.Now.Why };
         Equal(piece.Line, "piece 4021 · sticker 17 · cell C58 · domain and height not known yet at this state");
-        Equal((piece with { Sample = ("d2", 4), Why = null }).Line, "piece 4021 · sticker 17 · cell C58 · domain d2 · height 4", "the solve's own numbers are called a sample's");
+        Equal((piece with { Sample = (2, "d2", 4), Why = null }).Line, "piece 4021 · sticker 17 · cell C58 · domain 2 · height 4", "the solve's own numbers are called a sample's");
         Equal(string.Join("|", PinnedCards.Observed(null, null).Select(f => f.Value)), string.Join("|", Enumerable.Repeat(LiveJumble.NotYet, 3)), "a card's domain");
         // Every cap undecided: no cap is closed or blocked, the count is said, and what was counted stands.
         (reads, _) = K2P7Shown("incomplete");
@@ -184,21 +189,76 @@ internal static partial class Program
         K2P4InOrder(cut, "the turn in the air goes before it is judged", "if (_locks != ShellJumble.Locks)", "Drop();", "Model.Retire();", "_locks = ShellJumble.Locks;", "Judge(library, host, revision);");
     }
 
-    // Never (4) and (5): a cap that is named, hovered or opened starts a search, or a frame waits for a read. One place asks,
-    // once a frame, and it names no cap; the host's worker computes (its own tests hold that no call waits).
+    // Never (4) and (5): a cap that is hovered or opened starts a search, or a frame waits for a read. One place asks, once a
+    // frame, and it names no cap; the host's worker computes (its own tests hold that no call waits). Beside it stands one question
+    // about the named cap: how many pieces block it (F6).
     private static void K2P7LiveTheWindowAsksOneQuestionAndNamesNoCap()
     {
         string shell = string.Concat(System.IO.Directory.GetFiles(System.IO.Path.Combine(Root, K2P4Shell), "*.cs", System.IO.SearchOption.AllDirectories)
             .Where(path => !path.Replace('\\', '/').Contains("/obj/", StringComparison.Ordinal) && !path.Replace('\\', '/').Contains("/.godot/", StringComparison.Ordinal)).Select(System.IO.File.ReadAllText));
         Equal(shell.Split("library.Observation(").Length - 1, 1, "the places that ask"); Equal(shell.Split("_exports[\"m6h_observation\"]").Length - 1, 1);
         Check(shell.Contains("_exports[\"m6h_observation\"])(host, None, known, &n);", StringComparison.Ordinal), "the question names a cap");
-        Equal(shell.Split("D02.ShellJumble.Follow(host);").Length - 1, 1, "more than one question a frame");
+        Equal(shell.Split("D02.ShellJumble.Follow(host);").Length - 1, 1, "more than one question a frame"); Equal(shell.Split("library.JumbleDetail(").Length - 1, 1, "the places that ask about one cap");
         string surface = string.Concat(new[] { "JumbleHost", "JumbleLegend", "JumbleSurface", "CapMapControl", "CapPromptOverlay" }.Select(name => Read("app/Chrome/Ui/" + name + ".cs")));
         Check(!surface.Contains("Observation", StringComparison.Ordinal) && !surface.Contains("ILiveHost", StringComparison.Ordinal), "a control asks the host");
         // No sample answers for the covers, the repair list or the record of a named cap in a live solve, and nothing else does.
         string jumble = Repo(K2P4Shell + "D02/ShellJumble.cs");
         Check(jumble.Contains("private static bool Sampled(string path) => Watched && File.Exists(path);", StringComparison.Ordinal), "a live solve reads a sample's file");
         var reads = new LiveReads(); var idle = new K2P7Host().Gives(K2P7Real("complete")); reads.Follow(idle); Equal(idle.Asked, 0, "asked with no jumbled state on the screen");
+    }
+
+    // The envelope of m6h_jumble_observe (renderer/bridge/host/src/jumble/mod.rs, format_envelope) for the count at one cap.
+    private static string K2P7Count(int cap, string state, string result = "null", ulong revision = 2, string digest = K2P7Digest, string cut = "null", string refusal = "null", string message = "null") =>
+        $"{{\"counter\":1,\"cut_off\":{cut},\"key\":{{\"cap\":{cap},\"digest\":\"{digest}\",\"epoch\":1,\"menu\":\"m\",\"opening\":\"1\",\"session\":\"s\"}},\"kind\":\"straddlers\",\"message\":{message},\"protection_revision\":0,\"refusal\":{refusal},\"result\":{result},\"revision\":{revision},\"state\":\"{state}\",\"version\":1}}";
+    private static int K2P7Blocked(CapMapModel caps, int after = -1) => Enumerable.Range(after + 1, 599 - after).First(cap => caps.Class(cap) == CapClass.Blocked);
+
+    // F6: "u pending" stood for ever at a named blocked cap (ADR-D02.22). The host is asked for that cap alone, once at each state.
+    private static void K2P7LiveTheNamedBlockedCapHasItsCount()
+    {
+        var (reads, host) = K2P7Shown(); LiveJumble now = reads.Now; CapMapModel caps = now.Facts!.Caps; int cap = K2P7Blocked(caps), other = K2P7Blocked(caps, cap);
+        Equal(caps.Readout(cap).U, Numeral.Pending);
+        host.Details = _ => K2P7Count(cap, "pending"); Check(!CapStraddlers.Follow(now, cap, host) && !CapStraddlers.Follow(now, cap, host), "a count that is on its way is news");
+        host.Details = _ => K2P7Count(cap, "complete", "{\"blocked\":true,\"cap\":" + cap + ",\"next\":17,\"rows\":[{}],\"total\":123}");
+        Check(CapStraddlers.Follow(now, cap, host), "the count is not taken"); Equal(caps.Readout(cap).U, Numeral.Of(123)); Equal(CapStraddlers.Line(caps, cap), null);
+        Check(ReadoutSlot.Line(ReadoutSlot.Known(caps.Readout(cap).Slots("seams"))).EndsWith("u 123", StringComparison.Ordinal), "Local's line");
+        int asked = host.Questions.Count; Check(!CapStraddlers.Follow(now, cap, host), "it is news twice"); Equal(host.Questions.Count, asked, "a count that is there is asked for again");
+        using (var question = System.Text.Json.JsonDocument.Parse(host.Questions[0])) Equal((question.RootElement.GetProperty("kind").GetString(), question.RootElement.GetProperty("cap").GetInt32(), question.RootElement.GetProperty("limit").GetInt32()), ("straddlers", cap, 1));
+        // An answer of another cap, another state or another revision is not this cap's.
+        foreach (string late in new[] { K2P7Count(cap, "complete", "{\"total\":5}"), K2P7Count(other, "complete", "{\"total\":5}", revision: 3), K2P7Count(other, "complete", "{\"total\":5}", digest: new string('0', 64)) })
+        { host.Details = _ => late; Check(!CapStraddlers.Follow(now, other, host), "an answer of something else is taken"); }
+        Equal(caps.Readout(other).U, Numeral.Pending);
+        // Only a named blocked cap asks: no name, an open cap and a state without facts ask for nothing.
+        asked = host.Questions.Count; int open = Enumerable.Range(0, 600).First(at => caps.Class(at) == CapClass.AboveFloor);
+        foreach (var (at, of) in new[] { ((int?)null, now), (open, now), (cap, LiveJumble.Unknown) }) Check(!CapStraddlers.Follow(of, at, host), "asked");
+        Equal(host.Questions.Count, asked, "a cap that no solver named, or that nothing blocks, is asked for");
+        string jumble = Repo(K2P4Shell + "D02/ShellJumble.cs"), envelope = Repo("renderer/bridge/host/src/jumble/mod.rs");
+        Check(jumble.Contains("CapStraddlers.Follow(Live, _host?.Naming.Named, host)", StringComparison.Ordinal), "the window does not ask");
+        Check(Repo(K2P4Shell + "ShellAdapters.Observation.cs").Contains("library.JumbleDetail(host, request) == HostLibrary.Ok ? library.Answer(host) : null;", StringComparison.Ordinal), "the question does not reach the host");
+        foreach (string part in new[] { "\\\"rows\\\":{rows_json},\\\"total\\\":{}", "\\\"state\\\":\\\"{state}\\\"", "(\"cap\", cap.map_or" }) Check(envelope.Contains(part, StringComparison.Ordinal), "the host's answer has another form: " + part);
+    }
+
+    private static void K2P7LiveACountThatIsNotThereSaysWhy()
+    {
+        foreach (var (state, cut, refusal, message, shown, why) in new[]
+        {
+            ("cut_off", "{\"reason\":\"eval_budget\"}", "null", "null", Numeral.Incomplete, "the exact check stopped at its limit"),
+            ("refused", "null", "{\"code\":\"x\",\"message\":\"no such cap\"}", "null", Numeral.Undefined, "no such cap"),
+            ("failed", "null", "null", "\"worker did not start\"", Numeral.Undefined, "worker did not start"),
+        })
+        {
+            var (reads, host) = K2P7Shown(); CapMapModel caps = reads.Now.Facts!.Caps; int cap = K2P7Blocked(caps);
+            host.Details = _ => K2P7Count(cap, state, cut: cut, refusal: refusal, message: message);
+            Check(CapStraddlers.Follow(reads.Now, cap, host), state); Equal(caps.Readout(cap).U, shown);
+            Equal(CapStraddlers.Line(caps, cap), "No count of u at cap " + CapNaming.Cell(cap) + ": " + why + ".");
+            Check(!CapStraddlers.Follow(reads.Now, cap, host), state + " is asked again");
+        }
+        // A question that the host does not take, and an answer that does not read, end too.
+        foreach (string? says in new[] { null, "{}" })
+        {
+            var (reads, host) = K2P7Shown(); int cap = K2P7Blocked(reads.Now.Facts!.Caps); host.Details = _ => says;
+            Check(CapStraddlers.Follow(reads.Now, cap, host) && CapStraddlers.Line(reads.Now.Facts!.Caps, cap) != null && !CapStraddlers.Follow(reads.Now, cap, host), "it is asked for ever");
+        }
+        Check(Read("app/Chrome/Ui/JumbleHost.cs").Contains("\"JumbleStraddlers\", Source.State.Mode && Naming.Named is int at ? CapStraddlers.Line(map, at) : null", StringComparison.Ordinal), "Local does not say why");
     }
 
     // Never (6): the pieces that cross a turn's cut and the pieces off the lattice are taken for each other, or one of them for all.
@@ -354,7 +414,7 @@ internal static partial class Program
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         K2P4InOrder(frame, "the opening waits", "ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need)", "steady.Next(wanted, (int)Size.Y, Held)", "if (steady.Waits && !Held) QueueSort();");
         Check(frame.Contains("private bool Held => Input.GetMouseButtonMask() != 0 || frame.LocalBusy();", StringComparison.Ordinal), "what holds it");
-        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("frame.LocalBusy = () => ShellSlice.Previews;", StringComparison.Ordinal), "a previewed turn holds nothing");
+        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("frame.LocalBusy = () => ShellSlice.Previews || _liveSeats.Active;", StringComparison.Ordinal), "a previewed turn holds nothing");
         Check(Repo(K2P4Shell + "D02/ShellSlice.cs").Contains("public static bool Previews => (Model.InAir ?? Model.Barred) != null;", StringComparison.Ordinal), "what a preview is");
     }
 

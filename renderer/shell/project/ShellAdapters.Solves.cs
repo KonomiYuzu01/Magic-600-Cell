@@ -59,13 +59,12 @@ internal sealed class SolvesAdapter : ISolvesAdapter
     // The system's dialog. Its answer comes later, when the window may have another host.
     private void Other(AdapterSeat seat)
     {
-        var why = FileDialogs.Files.Ask(new FileQuestion(FileAsk.Folder, "Solve folder"), folders =>
+        FileDialogs.Ask(seat, SessionLifecycle.Resume, new FileQuestion(FileAsk.Folder, "Solve folder"), folders =>
         {
             if (!ReferenceEquals(_seat, seat)) return;
             _panel?.Close();
             Resume(seat, _solves.Pick(folders[0]));
         });
-        if (why is not null) seat.Frame.Say(why, true);
     }
 
     // The folder stays out of the row: the Console repeats what a row was run with.

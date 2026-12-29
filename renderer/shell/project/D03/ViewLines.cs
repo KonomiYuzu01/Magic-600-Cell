@@ -16,7 +16,7 @@ namespace Magic600.Shell.D03;
 public static class ViewLines
 {
     /// <summary>The pointer's gestures in a view with D02 on.</summary>
-    public static readonly string[] Pointer = { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan" };
+    public static readonly string[] Pointer = { "drag: turn view", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan" };
 
     /// <summary>The pointer's gestures that need an open session: the pick and the context menu.</summary>
     public static readonly string[] WithSession = { "click: select", "right click: menu", "selection drag: reference" };

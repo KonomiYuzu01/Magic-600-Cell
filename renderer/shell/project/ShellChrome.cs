@@ -1135,7 +1135,7 @@ public sealed class ShellChrome
             // ADR-D03.36: on a rail cell a view key goes to Global although no view was hovered yet, so X there is the
             // orbit's lock from the first press. Nothing else changes the chain: a run driven by keys alone keeps its keys.
             frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;
-            frame.LocalBusy = () => ShellSlice.Previews;
+            frame.LocalBusy = () => ShellSlice.Previews || _liveSeats.Active;
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
             host.RequestSource = ShellJumble.Request;
@@ -1421,15 +1421,18 @@ public sealed class ShellChrome
     internal void SliceLine(string? words)
     {
         if (Jumble is { Samples: false } host) words = host.SliceWords(words);
-        var ready = words != null && !SampleOn && ShellSlice.Model.Ready is { } offer && offer.Cap == ShellTurn.Cap ? offer : null;
+        string? seat = _liveSeats.Words;
+        words = seat ?? words;
+        var tip = seat == null ? ShellSlice.Model.Crossing : null;
+        var ready = seat == null && words != null && !SampleOn && ShellSlice.Model.Ready is { } offer && offer.Cap == ShellTurn.Cap ? offer : null;
         string? action = ready != null ? "Apply" : null;
-        var state = (words, ShellSlice.Model.Crossing, action);
+        var state = (words, tip, action);
         if (state == _sliceShown) return;
         _sliceShown = state;
-        ViewLine.SetAction(Frame.Local, "CutSliceLine", words, ShellSlice.Model.Crossing, Frame.Tokens.C("text.dim"),
+        ViewLine.SetAction(Frame.Local, "CutSliceLine", words, tip, Frame.Tokens.C("text.dim"),
             action, ready != null ? $"Apply twist {ready.Item} at {CapNaming.Cell(ready.Cap)} (Enter)" : null,
             ready != null ? () => ShellSlice.CommitReady(UserEvent.Click("slice apply")) : null,
-            words != null ? ShellSlice.Brief : null);
+            seat == null && words != null ? ShellSlice.Brief : null);
     }
 
     /// <summary>The window pixels of the Global view's opening; empty while the view is not on screen.</summary>

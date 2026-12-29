@@ -1022,7 +1022,7 @@ impl Turns {
         let at = layer.position();
         let mut solve = Solve::of(place.folder, at.order);
         if !place.pending {
-            solve.open(at.revision.epoch);
+            solve.opened(&layer);
         }
         Ok(Turns {
             kernel: place.kernel.clone(),
@@ -1206,8 +1206,9 @@ impl Turns {
         if let Some(Sent { source, input, row, args, answer, work }) = sent {
             let after = played.first().map_or(&now, |child| &child.before).clone();
             work.route(input.as_ref(), &row, &args);
-            work.refusal(answer.as_ref(), &at, &after);
-            let work = self.solve.answer(layer, work, answer.as_ref().ok(), after.order);
+            let paused = work.paused(layer, &at, &after);
+            work.refusal(answer.as_ref(), paused.as_ref().unwrap_or(&at), &after);
+            let work = self.solve.answer(layer, work, answer.as_ref().ok(), paused.as_ref(), after.order);
             match answer {
                 Ok(receipt) if goes_on(&receipt) => {
                     let Receipt { command, request, job, .. } = receipt;
@@ -1231,7 +1232,8 @@ impl Turns {
             self.played = child.number;
             let work = self.solve.dispatch(Some(&child.command));
             let Some(receipt) = layer.outcome(&child.command, &child.request) else { continue };
-            let work = self.solve.answer(layer, work, Some(&receipt), child.after.order);
+            let paused = work.paused(layer, &child.before, &child.after);
+            let work = self.solve.answer(layer, work, Some(&receipt), paused.as_ref(), child.after.order);
             if goes_on(&receipt) {
                 let Receipt { command, request, job, .. } = receipt;
                 let (source, made) = (Source::Playback, child.before.revision.clone());
@@ -1274,7 +1276,7 @@ impl Turns {
                 open.work.refusal(Ok(&receipt), &at, if sibling { &after } else { &now });
             }
             self.solve.preview(layer, open.job);
-            let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
+            let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), None, now.order);
             let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
             steps.push(open.step(receipt, result, std::mem::replace(&mut at, after.clone()), after));
         }
@@ -2165,7 +2167,7 @@ impl Turns {
         .map(Box::new)
         .map_err(|error| format!("the reopen: {error:?}"))?;
         let at = layer.position();
-        Solve::of(&self.folder, at.order).open(at.revision.epoch);
+        Solve::of(&self.folder, at.order).opened(&layer);
         recovered(&layer)?;
         Ok(head_digest(&layer))
     }

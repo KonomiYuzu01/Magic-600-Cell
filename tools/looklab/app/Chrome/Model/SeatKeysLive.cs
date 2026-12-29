@@ -87,6 +87,11 @@ public sealed class LiveSeatHold
 
     public SeatEntry? Held { get; private set; }
     public bool Active => Held != null;
+    // ADR-D02.42: the held seat's keys with the orders of their turns. The seat key's own turn has no key in a live solve: alone
+    // it runs its plain row.
+    public string? Words => Held is not { } held ? null
+        : held.Label + " (" + held.Key + " held) · second key and the order of its turn: " + string.Join(" · ", held.Twists.Where(t => t.With != null)
+            .Select(t => KeyMapModel.Rows.SelectMany(row => row).First(k => k.Key == t.With).Legend + " " + t.Order.ToString(CultureInfo.InvariantCulture)));
 
     // Maps W3C physical key codes (KeyChord.Code) to keymap.json's seat/retained key names.
     public static string? NormalizeKey(string? code, string? keyName)

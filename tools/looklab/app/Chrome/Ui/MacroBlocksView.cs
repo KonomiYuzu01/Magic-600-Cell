@@ -46,7 +46,7 @@ public sealed partial class MacroBlocksView : ScrollContainer, IOwnKeys
             MacroBlock block = blocks.Blocks[i]; bool on = blocks.At == i; var box = new Rect2(i % Columns * cell.X, i / Columns * cell.Y, cell.X - gap, cell.Y - gap);
             sheet.DrawRect(box, t.C(block.Muted ? "surface.sunken" : "surface.raised")); sheet.DrawRect(box, t.C(on ? HasFocus() ? "focus.ring" : "state.selected" : "border.subtle"), false, t.Px(on ? "focus.width" : "border.width"));
             foreach ((string words, int line) in new[] { ($"{i + 1} · {block.Turn.Cell}", 0), (block.Turn.Turn, 1) })
-                sheet.DrawString(font, box.Position + new Vector2(gap, gap + font.GetAscent(size) + line * font.GetHeight(size)), words, HorizontalAlignment.Left, box.Size.X - 2 * gap, size, t.C(block.Muted ? "text.dim" : "text.primary"));
+                sheet.DrawString(font, box.Position + new Vector2(gap, gap + font.GetAscent(size) + line * font.GetHeight(size)), NumberKeeper.Words(sheet, font, size, words, box.Position.X + gap, box.Size.X - 2 * gap), HorizontalAlignment.Left, -1, size, t.C(block.Muted ? "text.dim" : "text.primary"));
             if (block.Muted) sheet.DrawLine(box.Position, box.End, t.C("text.dim"), t.Px("border.width"));
         }
     }

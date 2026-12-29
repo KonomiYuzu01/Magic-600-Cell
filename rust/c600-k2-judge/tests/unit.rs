@@ -1,5 +1,6 @@
 //! Tests for M1 open points and `c600-k2-judge unit`: all "What must never happen" guards plus end-to-end units.
 mod support;
+mod m9;
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{self, Outcome::*};
 use std::fs;
@@ -121,7 +122,24 @@ impl Played {
         fs::create_dir_all(&record_dir).unwrap();
 
         let mut solve = Solve::new(&solve_dir);
-        if mode.starts_with("m1") || mode == "m5_editor" {
+        let hand = |layout: &str| object([("layout", object([("hand1", text(layout))]))]);
+        // M11's start has moves and then a layout step. The unit opens it again.
+        let (moves, prepared) = if mode.starts_with("m11_") { (3, 4) } else { (0, 0) };
+        if prepared > 0 {
+            [1, 2, 5].into_iter().for_each(|letter| solve.turn(letter));
+            solve.send("work.layout.set", hand("YWJj"));
+            solve = solve.reopen();
+            match mode {
+                "m11_set" => _ = solve.send("work.layout.set", hand("ZGVm")),
+                "m11_undo" => solve.step("layout.undo"),
+                "m11_redo" => {
+                    solve.step("layout.undo");
+                    solve.step("layout.redo");
+                    solve.send("work.layout.set", hand("ZGVm"));
+                }
+                _ => solve.step("session.undo"),
+            }
+        } else if mode.starts_with("m1") || mode == "m5_editor" {
             let (cap, rot) = solve.jumble_binding(0, 2);
             solve.send("operation.phase.append_twist", object([("cap", cap), ("rotation", rot), ("phase", text("Core"))]));
             solve.play_draft(c600_command::solving::draft_ref());
@@ -130,8 +148,14 @@ impl Played {
             if mode.starts_with("m1_layout") {
                 solve.layout();
             }
+            if mode == "m1_stored" {
+                solve.send("work.layout.set", hand("YWJj"));
+            }
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
             solve.turn(1);
+        } else if mode.ends_with("_stored") {
+            if mode == "m5_beside_stored" { solve.turn(1); }
+            solve.send("work.layout.set", object([("layout", object([("hand1", text("YWJj"))]))]));
         } else if mode == "m4_unsaid" {
             solve.record("take", |s| {
                 s.turn(1);
@@ -140,6 +164,13 @@ impl Played {
             solve.convert("take", "draft");
             solve.save("mine", object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", Value::Array(vec![int(1), int(3)]))])]))]));
             solve.play_saved("mine");
+        } else if mode.starts_with("es") {
+            solve.send("session.timer.start", object([]));
+            solve.turn(1);
+            if mode == "es_exit" {
+                solve.layer.enable_journal_exit();
+                solve.send("app.exit", object([]));
+            }
         }
         let mut seal = solve.close();
         let journal_bytes = fs::read(solve_dir.join("journal")).unwrap();
@@ -158,9 +189,13 @@ impl Played {
             fs::write(&notes_path, edited.as_bytes()).unwrap();
         }
         let (prefixes, frames) = journal_prefixes(&journal_bytes);
-        let initial = v(&frames[0], "start").clone();
+        // The frames before the unit's opening: none, or the first one and those of the start's actions.
+        let ahead = if prepared == 0 { 0 } else { 1 + prepared };
+        let post = |order: usize| v(v(&frames[order], "transaction"), "post").clone();
+        let initial = if prepared == 0 { v(&frames[0], "start").clone() } else { post(prepared) };
+        let earlier = (prepared > 0).then(|| post(2));
         let genesis = sha256_hex(frames[0].canonical().as_bytes());
-        let epoch = v(&frames[0], "epoch").clone();
+        let epoch = v(&frames[ahead], "epoch").clone();
 
         // Build host stream and driver choices with exact monotonic clocks and sequence numbers.
         let program_sha = sha256_hex(b"sealed-program");
@@ -189,7 +224,7 @@ impl Played {
         let nonce = sha256_hex(&[1u8]);
         raw_stream.push(drv(1, "launch", 10_000, [("nonce", text(&nonce))]));
         raw_stream.push(host(1, "opening", [("opening", int(1)), ("genesis", text(&genesis)), ("epoch", epoch.clone())]));
-        raw_stream.push(host(1, "handed", [("opening", int(1)), ("order", int(0)), ("id", int(10))]));
+        raw_stream.push(host(1, "handed", [("opening", int(1)), ("order", int(prepared)), ("id", int(10))]));
         raw_stream.push(host(1, "done", [("id", int(10)), ("state", initial.clone())]));
 
         let mut next_frame = 1usize;
@@ -211,6 +246,10 @@ impl Played {
             *clock += 1000;
             let deliv_at = *clock;
             raw_stream.push(host(1, "delivery", [("epoch", int(7)), ("id", int(8)), ("row", int(9)), ("frame", int(fno))]));
+            if let Some(state) = &earlier {
+                let own = [("epoch", int(7)), ("id", int(8)), ("row", int(9)), ("frame", int(fno)), ("order", int(2)), ("state", state.clone())];
+                raw_stream.push(host(1, "past", own));
+            }
             (fno, submit_at, deliv_at)
         };
 
@@ -274,6 +313,7 @@ impl Played {
         let txs: Vec<(u64, &Value)> = frames
             .iter()
             .enumerate()
+            .skip(ahead)
             .filter_map(|(idx, f)| f.get("transaction").map(|tx| ((idx + 1) as u64, tx)))
             .collect();
 
@@ -281,6 +321,8 @@ impl Played {
             let order = v(tx, "order").as_i64().unwrap() as usize;
             let row_name = v(tx, "row").as_str().unwrap();
             let cmd = v(tx, "command").as_str().unwrap();
+            // The pause of the exit has no row. `lose` cuts the stream before it.
+            if cmd.starts_with("pause/") { continue }
             let post = v(tx, "post").clone();
             let before_frames = frame_no - 1;
             record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, cur_prev, cur_cam, cur_s, cur_d, before_frames, true);
@@ -304,7 +346,8 @@ impl Played {
 
             dispatches += 1;
             let did = dispatches;
-            let is_job = v(tx, "job") != &Value::Null;
+            // The window's own layout has the number of a job in the journal, and the dispatch itself stores it.
+            let is_job = v(tx, "job") != &Value::Null && row_name != "work.layout.set";
             raw_stream.push(host(1, "begin", [
                 ("work", text("dispatch")), ("id", int(did)), ("opening", int(1)), ("command", hash(cmd)),
             ]));
@@ -371,7 +414,7 @@ impl Played {
         }
 
         // Camera move away and back for M1
-        let final_frames = frames.len() as u64;
+        let final_frames = frames.len() as u64 - u64::from(mode == "es_exit");
         if mode.starts_with("m1") {
             let turned = if mode == "m1_layout_home" { "home" } else { "away" };
             if mode != "m1_layout_camera" {
@@ -507,7 +550,7 @@ impl Played {
         let stream_last = sha256_hex(stream_bytes.split(|&b| b == b'\n').rev().nth(1).unwrap());
 
         let Value::Object(ref mut seal_fields) = seal else { panic!() };
-        seal_fields.insert("start".into(), int(0));
+        seal_fields.insert("start".into(), int(ahead));
         let ends = object([
             ("format", text("c600-k2-ends-1")),
             ("header", stream_header.clone()),
@@ -546,7 +589,7 @@ impl Played {
                 ("active", int(0)),
                 ("state", text("began")),
                 ("segment", int(1)),
-                ("starts", object([("session", int(0))])),
+                ("starts", object([("session", int(ahead))])),
             ]),
         ];
         log_rows.extend(seen_rows);
@@ -596,8 +639,8 @@ impl Played {
             ("session", text(&format!("{task}/session"))),
             ("puzzle", text("jumble-off")),
             ("state_digest", initial),
-            ("history", int(0)),
-            ("prepared", Value::Array(vec![])),
+            ("history", int(moves)),
+            ("prepared", Value::Array(vec![Value::Null; prepared])),
             ("locks", Value::Array(vec![])),
             ("library", Value::Array(vec![])),
             ("documents", Value::Array(vec![])),
@@ -622,6 +665,11 @@ impl Played {
 
     /// The unit's own rows changed, and everything that was sealed over them sealed again.
     fn edit(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>)) {
+        self.edit_with(change_rows, 0);
+    }
+
+    /// [`Self::edit`] of a program that lost its last rows, as many as its last one says, and `commands` commands among them.
+    fn edit_with(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>), commands: usize) {
         let (stream_path, choices_path) = (self.record_dir.join("stream.jsonl"), self.record_dir.join("choices.jsonl"));
         let ((stream_header, mut stream), (choices_header, mut choices)) = (bodies(&stream_path), bodies(&choices_path));
         let mut log = self.log();
@@ -629,7 +677,7 @@ impl Played {
         let mut counts = std::collections::BTreeMap::new();
         for r in stream.iter_mut() {
             let seq: &mut usize = counts.entry((v(r, "launch").canonical(), v(r, "from").canonical())).or_default();
-            *seq += 1;
+            *seq += 1 + r.get("lost").and_then(Value::as_i64).unwrap_or(0) as usize;
             set(r, "seq", int(*seq));
         }
         for (i, r) in choices.iter_mut().enumerate() {
@@ -645,14 +693,15 @@ impl Played {
             };
             let (driver, host) = (mine("driver"), mine("host"));
             let own = |rows: &[&Value]| {
-                object([("rows", int(rows.len())), ("last", text(&sha256_hex(rows.last().unwrap().canonical().as_bytes())))])
+                object([("rows", rows.last().unwrap().get("seq").unwrap().clone()), ("last", text(&sha256_hex(rows.last().unwrap().canonical().as_bytes())))])
             };
-            let works = |work: &str| int(host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count());
+            let researched = int(host.iter().filter(|r| is(r, "rbegin")).count());
+            let works = |work: &str| host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count();
             object([
                 ("nonce", v(driver[0], "nonce").clone()), ("exit", v(exit, "code").clone()), ("rows", int(i + 1)),
                 ("last", text(&sha256_hex(lines[i]))),
                 ("producers", object([("driver", own(&driver)), ("host", own(&host))])),
-                ("works", object([("dispatch", works("dispatch")), ("job", works("job"))])),
+                ("works", object([("dispatch", int(works("dispatch") + commands)), ("job", int(works("job"))), ("research", researched)])),
             ])
         });
         *change(&mut ends, "launches") = Value::Array(launches.collect());
@@ -720,6 +769,28 @@ impl Drop for Played {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// Ends the program's rows of a unit behind a completed `app.exit`, with `rows` of them lost and `commands` begun among those.
+fn lose(p: &Played, rows: usize, commands: usize, fate: &str) {
+    p.edit_with(|stream, _, _| {
+        let closing = stream.iter().position(|r| is(r, "closing")).unwrap();
+        let at = v(&stream[closing], "at").clone();
+        let id = int(stream.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text("dispatch"))).count() + 1);
+        let left = [
+            host(1, "begin", [("work", text("dispatch")), ("id", id.clone()), ("opening", int(1)), ("command", hash("quit"))]),
+            host(1, "dispatch", [
+                ("id", id.clone()), ("press", int(0)), ("events", int(0)), ("row", hash("app.exit")),
+                ("previews", int(0)), ("look", int(0)), ("decision", int(0)),
+            ]),
+            host(1, "end", [("work", text("dispatch")), ("id", id), ("fate", text(fate))]),
+            host(1, "stop", [("lost", int(rows))]),
+        ];
+        stream.splice(closing..=closing + 1, left.into_iter().map(|mut r| {
+            set(&mut r, "at", at.clone());
+            r
+        }));
+    }, commands);
 }
 
 // ---- M1 open points ----------------------------------------------------------------------------------------------------
@@ -885,7 +956,7 @@ fn never_passes_null_or_unsaid_fact() {
 
 #[test]
 fn never_passes_commit_without_solver_press() {
-    let p = Played::new("never-unpressed", "run1/M5/1", "M5", "m5_unpressed");
+    let p = Played::new("never-unpressed", "run1/EJ/1", "EJ", "m5_unpressed");
     let (code, val, _) = p.run_unit("verdict.json");
     assert_eq!(code, 2, "unpressed commit must fail: {}", val.canonical());
     assert_eq!(v(&val, "verdict"), &text("Failed"));
@@ -931,20 +1002,72 @@ fn never_passes_evidence_of_another_unit_start_or_run() {
 
 #[test]
 fn never_passes_task_without_judge_and_catches_imported_macro() {
-    let p = Played::new("never-unjudged", "run1/M5/1", "M5", "m5_ok");
+    let p = Played::new("never-unjudged", "run1/EJ/1", "EJ", "m5_ok");
     let (code, val, err) = p.run_unit("verdict.json");
-    assert_eq!(code, 4, "M5 has no task judge -> Unprovable: stderr={err} verdict={}", val.canonical());
+    assert_eq!(code, 4, "EJ has no task judge -> Unprovable: stderr={err} verdict={}", val.canonical());
     assert_eq!(v(&val, "verdict"), &text("Unprovable"));
     assert_eq!(v(&val, "general"), &text("Passed"));
     assert_eq!(v(&val, "task_judge"), &text("none"));
     assert!(v(&val, "missing").as_array().unwrap().iter().any(|m| m.as_str().is_some_and(|s| s.contains("no task"))));
 
     // Imported macro on an unjudged task MUST Fail (general part fails!).
-    let p_imp = Played::new("never-unjudged-imp", "run1/M5/1", "M5", "m5_imported");
+    let p_imp = Played::new("never-unjudged-imp", "run1/EJ/1", "EJ", "m5_imported");
     let (code_i, val_i, _) = p_imp.run_unit("verdict_imp.json");
     assert_eq!(code_i, 2, "imported macro must fail: {}", val_i.canonical());
     assert_eq!(v(&val_i, "verdict"), &text("Failed"));
     assert_eq!(v(&val_i, "general"), &text("Failed"));
+}
+
+#[test]
+fn m5_and_m11_get_their_operands_filters_and_general_part() {
+    let (passed, failed, unprovable) = (text("Passed"), text("Failed"), text("Unprovable"));
+    let answer = |p: &Played, task: &str, operands: Value| {
+        let mut start = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+        *change(&mut start, "operands") = operands;
+        fs::write(&p.start_file, start.canonical() + "\n").unwrap();
+        let (code, val, _) = p.run_unit("verdict.json");
+        assert_eq!((code, v(&val, "task_judge")), (2, &text(task)), "{}", val.canonical());
+        val
+    };
+    let judged = |name: &str, unit: &str, task: &str, mode: &str, operands: Value| answer(&Played::new(name, unit, task, mode), task, operands);
+    // The first letter moves the piece whose home is 9426. No filter was used, and the statement was not read.
+    let val = judged("arm-m5", "run1/M5/1", "M5", "m5_ok", object([("Q", int(9426))]));
+    assert_eq!(v(&val, "general"), &passed, "{}", val.canonical());
+    let lines = [&unprovable, &passed, &failed, &failed, &unprovable, &passed].map(Value::clone);
+    assert_eq!(v(&val, "lines"), &Value::Array(lines.to_vec()));
+    let missing = v(&val, "missing").canonical();
+    assert!(missing.contains("line 1: ") && missing.contains("line 5: "), "{missing}");
+    // Its general part still asks for the solver's press.
+    let val = judged("arm-m5-unpressed", "run1/M5/1", "M5", "m5_unpressed", object([("Q", int(9426))]));
+    assert_eq!(v(&val, "general"), &failed, "{}", val.canonical());
+
+    let control = || object([("control", text("protection.orbit.unlock"))]);
+    let val = judged("arm-m11", "run1/M11/1", "M11", "m1", control());
+    let lines = [&unprovable, &failed, &failed, &failed].map(Value::clone);
+    assert_eq!(v(&val, "lines"), &Value::Array(lines.to_vec()));
+    // The window stored its layout by itself. The general part does not ask for a press of the solver there.
+    let p = Played::new("arm-m11-layout", "run1/M11/1", "M11", "m1_stored");
+    p.edit(|stream, _, _| {
+        let stored = hash("work.layout.set");
+        set(stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &stored).unwrap(), "press", int(0));
+    });
+    let val = answer(&p, "M11", control());
+    assert_eq!((v(&val, "general"), &v(&val, "lines").as_array().unwrap()[1]), (&passed, &unprovable), "{}", val.canonical());
+}
+
+/// The brief calls the moves of the start prepared, and M11's start also has a layout step, which is not the solver's own.
+#[test]
+fn m11_may_undo_the_layout_of_its_start_and_no_move_of_it() {
+    let (passed, unprovable) = (text("Passed"), text("Unprovable"));
+    for mode in ["m11_set", "m11_undo", "m11_redo"] {
+        let (code, val, _) = Played::new(mode, "run1/M11/1", "M11", mode).run_unit("verdict.json");
+        // The program's record has no rows yet for the help and the density.
+        let lines = [&unprovable, &unprovable, &passed, &passed].map(Value::clone);
+        assert_eq!((code, v(&val, "general"), v(&val, "lines")), (4, &passed, &Value::Array(lines.to_vec())), "{mode}: {}", val.canonical());
+    }
+    let (code, val, _) = Played::new("m11-move", "run1/M11/1", "M11", "m11_move").run_unit("verdict.json");
+    assert_eq!((code, v(&val, "general")), (2, &text("Failed")), "{}", val.canonical());
+    assert!(v(&val, "reasons").canonical().contains("action targeted a prepared entry"), "{}", val.canonical());
 }
 
 #[test]
@@ -1038,6 +1161,60 @@ fn an_end_by_anything_else_is_unprovable() {
     }
 }
 
+/// A unit of two parts, whose first launch ended with `code` as the driver's log tells of it.
+fn rested(name: &str, task: &str, code: usize, told: &[Value]) -> (Value, String) {
+    let p = Played::new(name, &format!("run1/{task}/1"), task, "m5_ok");
+    p.edit(|stream, _, log| {
+        let last = stream.last_mut().unwrap();
+        set(last, "code", int(code));
+        let at = v(last, "at").as_i64().unwrap() as usize;
+        let mut stop = host(2, "stop", [("lost", int(0))]);
+        set(&mut stop, "at", int(at + 20));
+        stream.extend([drv(2, "launch", at + 10, [("nonce", hash("second"))]), stop, drv(2, "exit", at + 30, [("code", int(0))])]);
+        let opened = object([("kind", text("opened"))]);
+        let part = [std::slice::from_ref(&opened), told, &[log[0].clone(), opened.clone()]].concat();
+        let at = log.iter().position(|r| is(r, "end")).unwrap();
+        log.splice(at..at, part);
+    });
+    let (_, val, _) = p.run_unit("verdict.json");
+    (v(&val, "general").clone(), val.canonical())
+}
+
+/// The driver closes the program for a rest, and the program says that the solver left unsaved text. Nothing else that ends with an
+/// error is known by it.
+#[test]
+fn a_rest_over_unsaved_text_is_a_known_end() {
+    let end = |class: &str| object([("kind", text("end")), ("class", text(class))]);
+    let closed = |code: usize, ended: bool| object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]);
+    let left = object([("kind", text("exit")), ("code", int(4))]);
+    let (general, said) = rested("rest-unsaved", "EJ", 4, &[end("paused"), closed(4, false)]);
+    assert_eq!(general, text("Passed"), "{said}");
+    for (tag, code, told) in [
+        ("finished", 4, vec![end("finished"), closed(4, false)]),
+        ("solver", 4, vec![end("solver"), closed(4, false)]),
+        ("other-code", 1, vec![end("paused"), closed(1, false)]),
+        ("other-codes", 1, vec![end("paused"), closed(4, false)]),
+        ("killed", 4, vec![end("paused"), closed(4, true)]),
+        ("untold", 4, vec![end("paused")]),
+        ("left-before", 4, vec![left, end("paused"), closed(4, false)]),
+    ] {
+        let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);
+        assert_eq!(general, text("Unprovable"), "{tag}: {said}");
+        assert!(said.contains("without a known end"), "{tag}: {said}");
+    }
+}
+
+/// A task with a judge of its own passes no crash either: its judge asks, or the general part does.
+#[test]
+fn a_crash_is_never_passed_whatever_the_task() {
+    for n in 1..=11 {
+        let task = format!("M{n}");
+        let (general, said) = rested(&format!("crash-m{n}"), &task, 1, &[object([("kind", text("closed")), ("code", int(1)), ("ended", Value::Bool(false))])]);
+        assert!(!said.contains(r#""verdict":"Passed""#), "{task}: {said}");
+        if matches!(n, 5 | 9 | 11) { assert!(general != text("Passed") && said.contains("without a known end"), "{task}: {said}") }
+    }
+}
+
 #[test]
 fn a_log_without_its_last_row_is_unprovable() {
     let p = Played::new("ended-cut", "run1/M1/1", "M1", "m1");
@@ -1089,7 +1266,7 @@ fn unpressed(p: &Played) {
 
 #[test]
 fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
-    let p = Played::new("editor-m5", "run1/M5/1", "M5", "m5_editor");
+    let p = Played::new("editor-ej", "run1/EJ/1", "EJ", "m5_editor");
     let (code, val, err) = p.run_unit("right.json");
     assert_eq!((code, v(&val, "general")), (4, &text("Passed")), "stderr={err} {}", val.canonical());
     // The window heard each key of that press, so the commit came from something else, and nobody knows from what.
@@ -1101,10 +1278,53 @@ fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
     });
     let (code, val, _) = p.run_unit("heard.json");
     assert_eq!((code, v(&val, "general")), (4, &text("Unprovable")), "{}", val.canonical());
-    let p = Played::new("editor-m5-none", "run1/M5/1", "M5", "m5_editor");
+    let p = Played::new("editor-ej-none", "run1/EJ/1", "EJ", "m5_editor");
     unpressed(&p);
     let (code, said) = p.verdict("none.json");
     assert_eq!(code, 2, "no press of the solver: {said}");
+}
+
+#[test]
+fn a_layout_that_the_window_stored_needs_an_input_before_it() {
+    let twice = |rows: &mut Vec<Value>, kind: &str, name: &str| {
+        let at = rows.iter().position(|r| is(r, kind)).unwrap();
+        let mut second = rows[at].clone();
+        set(&mut second, name, int(77));
+        rows.insert(at + 1, second);
+    };
+    type Change<'a> = &'a dyn Fn(&mut Vec<Value>, &mut Vec<Value>);
+    let cases: [(&str, Change, &str); 5] = [
+        ("one", &|_, _| (), "Passed"),
+        ("several", &|stream, choices| {
+            twice(stream, "press", "id");
+            for kind in ["press", "pressed"] { twice(choices, kind, "press"); }
+        }, "Passed"),
+        ("none", &|stream, _| stream.retain(|r| !is(r, "press")), "Unprovable"),
+        // The window heard something before the driver put anything in.
+        ("other", &|stream, choices| {
+            let heard = v(stream.iter().find(|r| is(r, "press")).unwrap(), "at").as_i64().unwrap() as usize;
+            set(choices.iter_mut().find(|r| is(r, "press")).unwrap(), "at", int(heard + 1));
+        }, "Unprovable"),
+        // The driver only waited then.
+        ("wait", &|_, choices| set(choices.iter_mut().find(|r| is(r, "pressed")).unwrap(), "events", int(0)), "Unprovable"),
+    ];
+    for (name, change_rows, wanted) in cases {
+        let p = Played::new(&format!("stored-{name}"), "run1/M5/1", "M5", "m5_stored");
+        p.edit(|stream, choices, _| {
+            set(stream.iter_mut().find(|r| is(r, "dispatch")).unwrap(), "press", int(0));
+            change_rows(stream, choices);
+        });
+        let (_, val, err) = p.run_unit("verdict.json");
+        assert_eq!(v(&val, "general"), &text(wanted), "{name}: {err} {}", val.canonical());
+    }
+    // It was stored beside a turn and names the press of that turn.
+    let p = Played::new("stored-beside", "run1/M5/1", "M5", "m5_beside_stored");
+    p.edit(|stream, _, _| {
+        let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
+        set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+    });
+    let (_, val, err) = p.run_unit("verdict.json");
+    assert_eq!(v(&val, "general"), &text("Passed"), "beside: {err} {}", val.canonical());
 }
 
 #[test]
@@ -1161,7 +1381,7 @@ fn a_file_cut_after_its_seal_is_unprovable_and_an_altered_one_failed() {
 fn a_missing_field_is_unprovable() {
     let p = Played::new("field-gone", "run1/M1/1", "M1", "m1");
     let start = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
-    for (at, key) in ["history", "files_digest", "state_digest", "task", "format"].iter().enumerate() {
+    for (at, key) in ["history", "prepared", "files_digest", "state_digest", "task", "format"].iter().enumerate() {
         let Value::Object(mut less) = start.clone() else { panic!() };
         less.remove(*key);
         fs::write(&p.start_file, Value::Object(less).canonical()).unwrap();
@@ -1335,4 +1555,35 @@ fn the_handoff_has_no_default() {
     let (code, val, _) = p.run_with("verdict.json", None);
     assert_eq!(code, 4, "{}", val.canonical());
     assert!(v(&val, "missing").canonical().contains("handoff"));
+}
+
+// ---- ES ----------------------------------------------------------------------------------------------------------------
+
+/// The program can lose the rows behind its exit, where the running time is paused. A long unit bears that where the journal has the
+/// pause and nothing else, and its verdict names the gap.
+#[test]
+fn a_long_unit_bears_the_rows_that_were_lost_behind_the_exit() {
+    let p = Played::new("es-exit", "run1/ES/1", "ES", "es_exit");
+    lose(&p, 9, 2, "completed");
+    let (_, val, err) = p.run_unit("verdict.json");
+    assert_eq!((v(&val, "general"), v(&val, "task_judge")), (&text("Passed"), &text("ES")), "{err} {}", val.canonical());
+    let gaps = v(v(&val, "facts"), "gaps").as_array().unwrap();
+    let gap: Vec<_> = ["launch", "rows", "commands", "name"].iter().map(|key| v(&gaps[0], key).clone()).collect();
+    assert_eq!((gaps.len(), gap), (1, vec![int(1), int(9), int(2), text("rows.1")]));
+}
+
+#[test]
+fn every_other_loss_leaves_a_long_unit_unprovable() {
+    let refused = |name: &str, task: &str, mode: &str, rows: usize, commands: usize, fate: &str, why: &str| {
+        let p = Played::new(name, &format!("run1/{task}/1"), task, mode);
+        lose(&p, rows, commands, fate);
+        let (code, val, err) = p.run_unit("verdict.json");
+        assert_eq!((code, v(&val, "general")), (4, &text("Unprovable")), "{name} {err} {}", val.canonical());
+        assert!(val.canonical().contains(why), "{name} {}", val.canonical());
+    };
+    let (lost, count) = ("rows of launch 1 did not arrive", "launch 1 began 6 of the kind dispatch");
+    refused("es-no-pause", "ES", "es", 9, 2, "completed", lost);
+    refused("es-no-exit", "ES", "es_exit", 9, 2, "failed", lost);
+    refused("es-commands", "ES", "es_exit", 5, 3, "completed", count);
+    refused("m5-exit", "M5", "es_exit", 9, 2, "completed", lost);
 }

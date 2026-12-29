@@ -172,17 +172,24 @@ internal sealed partial class ShellOwnView : PanelContainer
             if (points.Count > 0) DrawMultiline(points.ToArray(), colour, width);
         }
 
-        // A cell that does not fit is shortened; its whole text is in the details of its row.
+        private OwnDrawing? measured;
+        private IReadOnlyList<int> digits = Array.Empty<int>();
+
+        // The numbers' columns have their room first. A cell that does not fit is shortened, never inside a number; its whole text is in the details of its row.
         private void Rows(OwnDrawing table, TokenSet t, Font font, int size)
         {
-            float wide = Size.X / Math.Max(1, table.Columns.Count), high = (float)view.RowHeight;
+            float high = (float)view.RowHeight;
+            float Wide(string words) => font.GetStringSize(words, HorizontalAlignment.Left, -1, size).X + 8;
+            if (!ReferenceEquals(measured, table)) (measured, digits) = (table, table.Digits());
+            double[] wide = WholeNumbers.Columns(digits.Select(length => length == 0 ? 0 : (double)Wide(new string('0', length))).ToArray(), Size.X, Wide(WholeNumbers.More));
             void Row(IEnumerable<string?> cells, float top, Color colour)
             {
-                int at = 0;
+                int at = 0; float x = 4;
                 foreach (string? cell in cells)
                 {
-                    using var text = new TextLine { Width = Math.Max(1, wide - 8), TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
-                    text.AddString(cell ?? "none", font, size); text.Draw(GetCanvasItem(), new Vector2(wide * at++ + 4, top + 2), colour);
+                    if (at == wide.Length) break;
+                    float room = (float)wide[at++];
+                    DrawString(font, new Vector2(x, top + 2 + font.GetAscent(size)), NumberKeeper.Words(this, font, size, cell ?? "none", x, room - 8), HorizontalAlignment.Left, -1, size, colour); x += room;
                 }
             }
             (int first, int last) = view.TableRows;

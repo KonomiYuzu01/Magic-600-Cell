@@ -42,6 +42,18 @@ impl Full {
         self.pieces.iter().enumerate().all(|(d,&p)| i64::from(p) != piece || self.pieces[labels[d] as usize] == p)
     }
 
+    /// What a word puts at each slot, by the slot that it came from.
+    pub fn net(&self, letters: &[i32]) -> Result<Vec<i32>> {
+        let mut net = (0..SLOTS as i32).collect::<Vec<_>>();
+        self.apply(&mut net, letters, &[], false)?;
+        Ok(net)
+    }
+
+    /// The orbit and the piece that a slot belongs to. The fixed centres have an orbit beyond the moving ones.
+    pub fn owner(&self, slot: usize) -> (usize, i32) {
+        (self.orbit[slot], self.pieces[slot])
+    }
+
     pub fn apply(&self, labels: &mut [i32], letters: &[i32], locks: &[usize], strict: bool) -> Result<usize> {
         let mut old = Vec::new();
         let mut net: Vec<i32> = (0..SLOTS as i32).collect();

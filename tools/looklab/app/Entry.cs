@@ -26,6 +26,7 @@ public partial class Entry : Node
                 if (mode == "interactive") { Magic600.Chrome.ChromeErrors.Install(System.IO.Path.Combine(args[0], "work/loop-memory/looklab/errors.log")); AddChild(new Live.LiveSession(args[0], System.IO.Path.Combine(args[0], "work/loop-memory/looklab"))); return; }
                 if (mode == Live.Sweep.LookMode) { await Live.Sweep.Look(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.Sweep.Mode) { await Live.Sweep.Run(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2NumbersUi.Mode) { await Live.K2NumbersUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == D03UiChecks.Mode) { D03UiChecks.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (Live.LiveChecks.Handles(mode)) { Live.LiveChecks.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 var app = new LabApp(args[0]); AddChild(app);

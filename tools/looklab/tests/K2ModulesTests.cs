@@ -29,6 +29,10 @@ internal static partial class Program
         Equal(EditorWords.Of("checked", 0, "words.once", true), "no mistakes; Check makes words.once a candidate");
         Equal(EditorWords.Of("checked", 0, "words.once", false), "no mistakes; Check makes words.once a candidate. Once it is active, Ctrl+Enter runs the command at the cursor");
         Equal(EditorWords.RunKey, "Ctrl+Enter runs the command at the cursor");
+        foreach (string empty in new[] { "", "\n \t\n", "# to do", "# one\n\n  # two # three\n", new string('#', 200_000) }) Check(EditorWords.IsEmpty(empty), "something to run: " + empty[..Math.Min(empty.Length, 20)]);
+        foreach (string some in new[] { "module a requires [];", "# one\nm", "\"# no comment\"" }) Check(!EditorWords.IsEmpty(some), "nothing to run: " + some);
+        string found = Repo(K2ModulesPanel).Split("private void Diagnosed(string diagnosis)")[1].Split("private void Late()")[0];
+        K2P4InOrder(found, "a text without anything to run", "EditorWords.IsEmpty(_ask!.Text)", "GetProperty(\"diagnostics\").EnumerateArray().Where(_ => !empty)", "Say(empty ? EditorWords.Empty : EditorWords.Of(");
     }
 
     // C 5: the other way round of ShellChrome.PhysicalChord, for every key that the host has a name for (KeyChord.cs).

@@ -16,7 +16,6 @@ public static class Instead
         ["session.report"] = "use \"Read recorded completion\"",
         ["session.scramble"] = "choose Mixed in \"New solve\"",
         ["jumble.scramble"] = "choose Mixed in \"New solve\"",
-        ["session.history"] = "open the History panel",
         ["session.branch.select"] = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch",
         ["solve.open"] = "use \"Resume\"",
         ["file.session.backup"] = "use \"Export C600 or MPUlt log\": the file holds the whole solve",

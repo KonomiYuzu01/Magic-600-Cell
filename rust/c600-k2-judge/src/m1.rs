@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use Outcome::*;
 
 mod jumble;
-mod library;
+pub(crate) mod library;
 pub use library::{m2,m3,m4};
+pub(crate) use library::Proof;
 pub use jumble::{m7, m8};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,19 +15,19 @@ pub enum Outcome { Passed, Failed, Unprovable, Contradiction }
 /// Look number, image digest, independently matched full picture's (device, surface, generation, sequence),
 /// and frame count of the checked journal prefix at that look. Never choose a frame by proximity.
 pub type Picture = (u64, Value, [u64; 4], u64);
-type Check<T> = std::result::Result<T, Outcome>;
+pub(crate) type Check<T> = std::result::Result<T, Outcome>;
 
-fn n(r: &Value, k: &str) -> Check<u64> { nat(r, k).map_err(|_| Unprovable) }
-fn s<'a>(r: &'a Value, k: &str) -> Check<&'a str> { string(r, k).map_err(|_| Unprovable) }
-fn is(r: &Value, kind: &str) -> bool { s(r, "kind") == Ok(kind) }
-fn one<'a>(mut it: impl Iterator<Item = &'a Value>) -> Check<&'a Value> {
+pub(crate) fn n(r: &Value, k: &str) -> Check<u64> { nat(r, k).map_err(|_| Unprovable) }
+pub(crate) fn s<'a>(r: &'a Value, k: &str) -> Check<&'a str> { string(r, k).map_err(|_| Unprovable) }
+pub(crate) fn is(r: &Value, kind: &str) -> bool { s(r, "kind") == Ok(kind) }
+pub(crate) fn one<'a>(mut it: impl Iterator<Item = &'a Value>) -> Check<&'a Value> {
     let r = it.next().ok_or(Unprovable)?;
     if it.next().is_some() { return Err(Contradiction) }
     Ok(r)
 }
 
 /// The rows of one launch. A practice copy's rows, which have a number of their own, stand among those of the launch that opened it.
-fn launch(rows:&[Value], id:u64) -> Vec<Value> {
+pub(crate) fn launch(rows:&[Value], id:u64) -> Vec<Value> {
     rows.iter().filter(|r| n(r,"launch") == Ok(id)).cloned().collect()
 }
 
@@ -75,7 +76,7 @@ pub fn judge(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Pictu
     prove(report, rows, driver, pictures, boundary, every_commit, &mut [])
 }
 
-fn history(moved: &[&Value], initial: &Value) -> Check<bool> {
+pub(crate) fn history(moved: &[&Value], initial: &Value) -> Check<bool> {
     let &[commit, undo, redo] = moved else { return Ok(false) };
     let number = n(commit, "number")?;
     Ok(s(undo,"row")? == "session.undo" && is(undo,"undo") && n(undo,"target")? == number
@@ -102,7 +103,7 @@ fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
     opening(report,&launch(rows,id),&launch(driver,id),pictures,boundary,every_commit,lines,None)
 }
 
-fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
+pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
            boundary: Result<&Value>, every_commit: bool, lines: &mut [Outcome], mut unit: Option<&mut library::Proof>) -> Outcome {
     let library = unit.is_some();
     let check = || -> Check<Outcome> {

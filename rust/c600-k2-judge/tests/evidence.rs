@@ -28,6 +28,11 @@ fn customised(launch: usize, laid: Option<&str>, file: Option<&str>) -> Value {
     row(launch, "overlay", [("last", digest(file)), ("look", look), ("rows", int(0)), ("state", digest(laid))])
 }
 
+fn set(row: &mut Value, k: &str, to: Value) {
+    let Value::Object(fields) = row else { panic!() };
+    fields.insert(k.into(), to);
+}
+
 fn is(row: &Value, kind: &str) -> bool {
     v(row, "kind") == &text(kind)
 }
@@ -45,6 +50,12 @@ struct Run {
 
 /// Tells a launch: each opening of a solve in turn with its actions, a job that fails and a command that is refused.
 fn tell(launch: usize, openings: &[(&[Value], usize)]) -> (Vec<Value>, [Value; 2]) {
+    tell_pauses(launch, openings, |first| first)
+}
+
+/// A pause is a command of its own where `own` says so, given whether it is the first action of its opening. Otherwise it
+/// belongs to the command after it.
+fn tell_pauses(launch: usize, openings: &[(&[Value], usize)], own: fn(bool) -> bool) -> (Vec<Value>, [Value; 2]) {
     let mut rows = vec![row(launch, "launch", [("nonce", text(&sha256_hex(&[launch as u8])))])];
     let (mut dispatches, mut jobs) = (0, 0);
     let mut work = |rows: &mut Vec<Value>, of: usize, name: &str, command: &str, fate: &str, landed: &[&Value]| {
@@ -74,17 +85,22 @@ fn tell(launch: usize, openings: &[(&[Value], usize)]) -> (Vec<Value>, [Value; 2
         rows.push(row(launch, "opening", [("opening", int(of)), ("epoch", epoch), ("genesis", genesis)]));
         // A rollback is one command with an action for each step.
         let mut commands: Vec<(&str, Vec<&Value>)> = Vec::new();
+        let mut paused = None;
         for tx in frames[starts[*nth]..end].iter().filter_map(|frame| frame.get("transaction")) {
             let id = v(tx, "command").as_str().unwrap();
+            if id.starts_with("pause/") && !own(commands.is_empty()) {
+                paused = Some(tx);
+                continue;
+            }
             let id = if v(tx, "row") == &text("session.rollback") { id.rsplit_once('#').unwrap().0 } else { id };
             match commands.last_mut() {
                 Some((last, steps)) if *last == id => steps.push(tx),
-                _ => commands.push((id, vec![tx])),
+                _ => commands.push((id, paused.take().into_iter().chain([tx]).collect())),
             }
         }
         for (id, steps) in commands {
             // A command that started a job is answered before the job's action lands.
-            if v(steps[0], "job") == &Value::Null {
+            if id.starts_with("pause/") || v(steps[steps.len() - 1], "job") == &Value::Null {
                 work(&mut rows, of, "dispatch", id, "completed", &steps);
             } else {
                 work(&mut rows, of, "dispatch", id, "running", &[]);
@@ -550,6 +566,83 @@ fn j1_actions_in_both_directions() {
     unprovable(fate(nth("end", 0), "refused"), "does not fit what it did");
     unprovable(fate(refusal, "committed"), "does not fit what it did");
     unprovable(run.told(&without(refusal)), "without an end");
+}
+
+/// A run that made one solve and played `play` in it, with the pauses told as [`tell_pauses`] does.
+fn alone(name: &str, play: impl FnOnce(Solve) -> Solve, own: fn(bool) -> bool) -> Run {
+    let copy = Copy::new(name);
+    fs::create_dir(&copy.folder).unwrap();
+    let folder = copy.folder.join("a");
+    let mut seal = play(Solve::named(&folder, "proof-a")).close();
+    set(&mut seal, "start", int(0));
+    let payloads = scan(&fs::read(folder.join("journal")).unwrap()).payloads;
+    let frames: Vec<Value> = payloads.iter().map(|payload| json::parse(payload).unwrap()).collect();
+    let epochs = frames.iter().filter(|frame| frame.get("epoch").is_some()).count();
+    let openings: Vec<_> = (0..epochs).map(|nth| (&frames[..], nth)).collect();
+    let (mut rows, works) = tell_pauses(1, &openings, own);
+    rows.insert(1, customised(1, None, None));
+    rows.insert(2, customised(1, Some("laid"), None));
+    Run { copy, seals: vec![seal], folders: vec![folder], rows, works: vec![works] }
+}
+
+fn times(mut solve: Solve) -> Solve {
+    solve.turn(1);
+    solve.send("session.timer.start", object([]));
+    solve.reset();
+    solve
+}
+
+/// The program pauses a running time by itself before a command that ends the work, and tells both actions as that command's.
+#[test]
+fn k2_a_pause_belongs_to_the_command_that_it_came_with() {
+    let run = alone("k2-pause", times, |first| first);
+    run.told(&run.rows).unwrap();
+
+    let actions: Vec<usize> = (0..run.rows.len()).filter(|&at| is(&run.rows[at], "action")).collect();
+    let &[.., started, pause, reset] = &actions[..] else { panic!() };
+    assert_eq!(pause + 1, reset, "one command has both");
+    let without = |drop: usize| -> Vec<Value> {
+        run.rows.iter().enumerate().filter(|(at, _)| *at != drop).map(|(_, row)| row.clone()).collect()
+    };
+    unprovable(run.told(&without(pause)), "journal of solve 1");
+    unprovable(run.told(&without(reset)), "journal of solve 1");
+    // Told twice, or as something that came after an action of its command.
+    let mut twice = run.rows.clone();
+    twice.insert(reset, run.rows[pause].clone());
+    unprovable(run.told(&twice), "journal of solve 1");
+    let mut late = run.rows.clone();
+    let mut moved = late.remove(pause);
+    for k in ["id", "work"] {
+        set(&mut moved, k, v(&run.rows[started], k).clone());
+    }
+    late.insert(started + 1, moved);
+    unprovable(run.told(&late), "journal of solve 1");
+}
+
+/// An opening pauses the time of a solve that was left with it running. Only there, before any other action, a pause has a
+/// command of its own.
+#[test]
+fn k2_a_pause_of_its_own_stands_first_in_its_opening() {
+    let left = |mut solve: Solve| {
+        solve.turn(1);
+        solve.send("session.timer.start", object([]));
+        let mut solve = solve.reopen();
+        solve.turn(3);
+        solve
+    };
+    let run = alone("k2-opening-pause", left, |first| first);
+    run.told(&run.rows).unwrap();
+    let at = run.rows.iter().position(|r| is(r, "action") && v(r, "order") == &int(3)).unwrap();
+    assert!(is(&run.rows[at - 2], "opening") && is(&run.rows[at + 1], "end"), "the pause is the opening's");
+    let mut twice = run.rows.clone();
+    twice.insert(at, run.rows[at].clone());
+    unprovable(run.told(&twice), "journal of solve 1");
+    let mut untold = run.rows.clone();
+    untold.remove(at);
+    unprovable(run.told(&untold), "journal of solve 1");
+
+    let run = alone("k2-later-pause", times, |_| true);
+    unprovable(run.told(&run.rows), "journal of solve 1");
 }
 
 /// A stream in a bad form is refused before anything is counted, whatever else is wrong with it.

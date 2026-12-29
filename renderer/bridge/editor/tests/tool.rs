@@ -766,6 +766,47 @@ fn a_cancelled_run_leaves_the_last_result_and_the_puzzle() {
     assert_eq!(field(&host.programs().1, "state"), "committed");
 }
 
+/// A run that left nothing says in words which limit or which error ended it, and at which line of the script. One that
+/// the solver stopped has no reason, and the window says that they did it.
+#[test]
+fn a_run_that_left_nothing_says_why_and_at_which_line() {
+    let (host, editor) = (Host::open("why"), Editor::new());
+    let failing = [
+        ("Nat effects []", "return index(list<Nat>(1, 2), 5);", "the list has nothing at that index"),
+        ("Unit effects []", "return assert(exact_less(3, 2));", "the script's own check was false"),
+        // This ends in an `assert` too, which is not the script's.
+        ("Q5 effects []", "return q5_of(1, 0, 0);", "the Console has the code of the reason"),
+        (
+            "List<Int> effects [snapshot]",
+            "return read_snapshot<List<Int>>(\"labels\", \"all\");",
+            "the argument does not fit this read, or is missing",
+        ),
+    ];
+    let mut script = SPIN.to_owned();
+    for (n, (returns, body, _)) in failing.iter().enumerate() {
+        script += &format!("\nexport command fails{n}() -> {returns} {{\n    {body}\n}}\n");
+    }
+    install(&host, &editor, &script);
+    let ended = |entry: &str, stop: bool| {
+        begin(&host, &format!("tool.slow.{entry}"));
+        let job = host.programs().0.get("job").and_then(Value::as_i64).unwrap();
+        assert!(!stop || host.cancel(job as u64), "{}", host.answer().canonical());
+        let run = host.ran().0;
+        (field(&run, "status").to_owned(), run.get("detail").and_then(Value::as_str).map(str::to_owned))
+    };
+    let (status, limit) = ended("forever", false);
+    let limit = limit.expect("a reason");
+    let line = limit.strip_prefix("it reached a limit at line ").and_then(|rest| rest.split(':').next());
+    assert!(status == "failed" && line.is_some_and(|line| ["5", "6"].contains(&line)), "{limit}");
+    assert!(limit.ends_with(": one run may take 2,097,152 steps. Do less in one run"), "{limit}");
+    for (n, (_, body, words)) in failing.iter().enumerate() {
+        let line = 1 + script.lines().position(|line| line.trim() == *body).unwrap();
+        let detail = format!("it failed at line {line}: {words}");
+        assert_eq!(ended(&format!("fails{n}"), false), ("failed".to_owned(), Some(detail)));
+    }
+    assert_eq!(ended("forever", true), ("cancelled".to_owned(), None));
+}
+
 /// The reason of a run or a result that a change of `what` voided.
 fn void(what: &str) -> String {
     format!("the {what} changed after the run started, so its result is void")
