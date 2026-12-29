@@ -23,7 +23,7 @@ internal static partial class Program
     {
         "block.add_current", "block.remove", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
         "keymap.defaults", "macro.metadata.set", "macro.replace", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.position.protect",
-        "protection.position.release", "radial.edit", "session.branch.select", "session.history", "session.scramble", "structure.filter.compose", "target.frame.set", "target.next.activate",
+        "protection.position.release", "radial.edit", "session.branch.select", "session.scramble", "structure.filter.compose", "target.frame.set", "target.next.activate",
         "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
     };
 

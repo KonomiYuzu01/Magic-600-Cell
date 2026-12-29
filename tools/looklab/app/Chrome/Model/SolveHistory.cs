@@ -114,7 +114,7 @@ public sealed record SolvePress(long Entry, bool Layout, string? Row = null, str
 public sealed class SolveHistory
 {
     public const int PageSize = 50;
-    public const string ShowRow = "history.show", ToggleRow = "history.entry.toggle", RollRow = "session.rollback", PartialRow = "session.undo.partial", MarkRow = "session.checkpoint.save", ReturnRow = "session.checkpoint.restore";
+    public const string OpenRow = "session.history", ShowRow = "history.show", ToggleRow = "history.entry.toggle", RollRow = "session.rollback", PartialRow = "session.undo.partial", MarkRow = "session.checkpoint.save", ReturnRow = "session.checkpoint.restore";
     // Before a name that the solver was asked about. No name has it, so the first press on a taken one agrees to nothing.
     internal const string Agreed = "\n", NeedsMark = "choose a marked place in History";
     // A return is one call to the host, and no frame comes before it ends: 14 s for the longest one (3,000,000 turns). From so
@@ -162,7 +162,7 @@ public sealed class SolveHistory
 
     // Whether a row with this argument is the history's. The three that need an entry are its without one too, to say so.
     public static bool Handles(string row, string? argument) =>
-        row is ShowRow or ToggleRow or PartialRow or RollRow or MarkRow or ReturnRow or HistoryWord.CopyRow || ActionOf(row) != null && HistoryWord.Names(argument);
+        row is OpenRow or ShowRow or ToggleRow or PartialRow or RollRow or MarkRow or ReturnRow or HistoryWord.CopyRow || ActionOf(row) != null && HistoryWord.Names(argument);
 
     // ----- the solve -----
 
@@ -253,6 +253,7 @@ public sealed class SolveHistory
     // Why a row of the history cannot run now, in words, or null.
     public string? Why(string row, string? argument)
     {
+        if (row == OpenRow) return null;
         if (row == ShowRow) return argument is null or "moves" or "layout" ? null : NoEntry;
         if (row is MarkRow or ReturnRow)
             return Present == null ? SessionRows.NoSession : row == MarkRow ? null : unread ? Again : Unmarked ?? (MarkOf(row, argument) is { } mark ? mark.Why : NeedsMark);
@@ -384,7 +385,7 @@ public sealed class SolveHistory
 // What a row of the list says of its entry.
 public static class SolveHistoryWords
 {
-    public const string Reading = "Reading the history", NoSolve = "No session is open", None = "No entry yet", NoStep = "No layout step yet", Start = "Start of the session", ReadAgain = "Read again", Stay = "Stay";
+    public const string Reading = "Reading the history", NoSolve = "No session is open", None = "No entry yet", NoStep = "No layout step yet", Start = "Start of the session", ReadAgain = "Read again", Stay = "Stay", Stands = "History is open already";
     public static string Failed(SolveRefusal why) => "The history cannot be read: " + why.Why;
     public static string RestFailed(SolveRefusal why) => "The rest of the history cannot be read: " + why.Why;
     public static string Copied(long entry) => "Copied the moves of entry " + entry.ToString(CultureInfo.InvariantCulture);

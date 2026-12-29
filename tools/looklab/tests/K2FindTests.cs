@@ -22,6 +22,7 @@ internal static partial class Program
         (nameof(K2FindThePaletteAsksForAName), K2FindThePaletteAsksForAName),
         (nameof(K2FindALayerIsCountedByTheHost), K2FindALayerIsCountedByTheHost),
         (nameof(K2FindTheWindowKeepsToTheRules), K2FindTheWindowKeepsToTheRules),
+        (nameof(K2FindAnotherNameOfAPieceIsSaid), K2FindAnotherNameOfAPieceIsSaid),
     };
 
     private const string K2FindOwn = "renderer/shell/project/ShellAdapters.Find.cs";
@@ -64,6 +65,23 @@ internal static partial class Program
         Check(!own.Contains("found.Slots", StringComparison.Ordinal) && !own.Contains("found.Cell", StringComparison.Ordinal), "a slot of the head is taken for one of the picture");
         // As a click: the clicks before it are ended, it counts as one, and what is selected already may be chosen again.
         string pick = Repo("renderer/shell/project/D02/ShellPick.cs"); K2P4InOrder(pick[pick.IndexOf("public static void Choose(Picked? found)", StringComparison.Ordinal)..], "a found piece", "DropClicks();", "Clicks++;", "if (Selection == found) return;", "Selection = found;", "SelectionChanged?.Invoke();", "Changed?.Invoke();");
+    }
+
+    // Fault F34 of run 1: a piece has a name in each of its cells, and one of them is written. The solver who typed another reads that both
+    // are one piece. The same name in other letters, without its orbit or as a copied address is no other name.
+    private static void K2FindAnotherNameOfAPieceIsSaid()
+    {
+        Found piece = K2FindTold("find piece", "O30.C1.bad") with { Name = "O34.C40.b" }, place = K2FindTold("find place", "@O30.C1.bad") with { Name = "@O34.C40.b" };
+        foreach ((string typed, Found found, string? said) in new[]
+        {
+            ("O34.C50.a", piece, "O34.C50.a is O34.C40.b"), ("C50.a", piece, "C50.a is O34.C40.b"), ("@O34.C50.a", place, "@O34.C50.a is @O34.C40.b"),
+            ("O34.C40.b", piece, null), ("o34.c40.B", piece, null), ("C40.b", piece, null), ("@C40.b", place, null), ("Magic600.Piece|corner-letters-v1|58c8|O34.C40.b", piece, (string?)null),
+            ("Magic600.Piece|corner-letters-v1|58c8|O34.C50.a", piece, "O34.C50.a is O34.C40.b"),
+        })
+        {
+            Equal(found.Also(typed), said, typed); SolveFind find = K2FindOpen(typed);
+            Equal(find.Step((_, _) => K2FindSays(found), (_, _) => true), ((said == null ? "" : typed.Split('|')[^1] + " is ") + found.Line, false), typed);
+        }
     }
 
     // Never: what was asked for in one solve, or a place that was found there, stands in the next one.

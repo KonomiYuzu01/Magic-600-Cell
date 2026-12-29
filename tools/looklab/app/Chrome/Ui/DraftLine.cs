@@ -150,6 +150,10 @@ public sealed partial class DraftLine : PanelContainer
         var entry = new HBoxContainer { Name = "Entry" }; column.AddChild(entry);
         var field = new LineEdit { Name = "Word" + name, PlaceholderText = "word[+1, -12]", SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = $"Enter replaces {name}; with Shift it previews too" }; entry.AddChild(field);
         field.TextChanged += text => source.Type(name, text);
+        // A word is digits, signs and plain letters. An input method, as for Chinese, would hold the letters back and take the minus signs, so
+        // it is off here. The engine switches it on at each drawing of an edited field, before this signal, and when the mouse button goes up.
+        field.Draw += () => { if (field.IsEditing()) field.GetWindow().SetImeActive(false); };
+        field.GuiInput += e => { if (e is InputEventMouseButton) field.QueueRedraw(); };
         // With Shift the draft is previewed as soon as the word is in it.
         field.GuiInput += e => NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name));
         // Every key of a text but the two that leave the field is the field's. One that it does not use would go on to the window's rows,

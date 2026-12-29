@@ -125,6 +125,11 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         {
             return;
         }
+        if (command == SolveHistory.OpenRow)
+        {
+            Open(seat);
+            return;
+        }
         // The keys on their way come first: what they did is in the receipts, and the press is not for that solve.
         if (seat.Prepare() is { } busy)
         {
@@ -140,6 +145,19 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         }
         _by = asked;
         Send(seat, command, _history.Press(command, argument, this), asked);
+    }
+
+    // The panel has no field for the keys, so they stay where they are: with the focus on its list, an arrow key would go on to a field.
+    private void Open(AdapterSeat seat)
+    {
+        if (_panel?.IsVisibleInTree() == true)
+        {
+            seat.Frame.Say(SolveHistoryWords.Stands);
+            return;
+        }
+        // Focus mode shows the two views alone.
+        if (seat.Frame.Model.FocusMode) seat.Frame.Model.SetFocusMode(false);
+        seat.Frame.Reveal(DockSide.Right, "history");
     }
 
     private void Send(AdapterSeat seat, string command, SolvePress press, UserEvent? asked)

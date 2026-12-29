@@ -47,6 +47,7 @@ internal static partial class Program
         (nameof(K2DraftACloseNamesATypedWordAndNothingElse), K2DraftACloseNamesATypedWordAndNothingElse),
         (nameof(K2DraftALongWordsFieldLetsNoKeyThrough), K2DraftALongWordsFieldLetsNoKeyThrough),
         (nameof(K2DraftTheStepsOfAPreviewAreTheDraftsTurns), K2DraftTheStepsOfAPreviewAreTheDraftsTurns),
+        (nameof(K2DraftAnInputMethodTakesNoKeyOfAWord), K2DraftAnInputMethodTakesNoKeyOfAWord),
     };
 
     private static JsonNode K2DraftRecorded(string name) => JsonNode.Parse(Repo("renderer/bridge/host/tests/data/solve-readings.json"))!["cases"]!.AsArray().Single(one => (string)one!["name"]! == name)!["answer"]!["value"]!.DeepClone();
@@ -693,6 +694,15 @@ internal static partial class Program
     private static void K2DraftALongWordsFieldLetsNoKeyThrough()
     {
         K2P4InOrder(Read("app/Chrome/Ui/DraftLine.cs"), "the field's keys", "if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) } key) return;", "if (!field.Editable) { if (KeyMapModel.FieldKeeps(", "field.AcceptEvent(); }", "else if (!field.IsEditing()) field.Edit();");
+    }
+
+    // Fault F9 of run 1: a Chinese input method held the letter U and took the minus signs of "1 8 -1 -8". The engine switches the input
+    // method on at each drawing of an edited field, before the signal Draw, and when the mouse button goes up, without a drawing.
+    // Only the window with such an input method shows that it stays off.
+    private static void K2DraftAnInputMethodTakesNoKeyOfAWord()
+    {
+        string line = Read("app/Chrome/Ui/DraftLine.cs"); K2P4InOrder(line[line.IndexOf("private PhaseBox Box(string name)", StringComparison.Ordinal)..], "the word field", "new LineEdit { Name = \"Word\" + name",
+            "field.Draw += () => { if (field.IsEditing()) field.GetWindow().SetImeActive(false); };", "if (e is InputEventMouseButton) field.QueueRedraw();", "return new(name");
     }
 
     // A preview of the draft names its turns; any other word keeps its numbers alone.
