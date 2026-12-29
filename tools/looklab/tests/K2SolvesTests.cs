@@ -94,6 +94,10 @@ internal static partial class Program
         Equal(list.Pick(@"D:\kept\one\"), "one"); Equal((list.Folder("one"), list.Folder("two"), list.Folder("three")), (@"D:\kept\one\", K2SolvesRoot + "two", null));
         Equal(list.Pick("/mnt/kept/three"), "three"); Equal((list.Folder("three"), list.Folder("one")), ("/mnt/kept/three", K2SolvesRoot + "one"));
         list.Look(); Equal(list.Folder("three"), null);
+        // The solve that the window had open before has a way back, wherever its folder is, and no solve open is no solve before.
+        Equal(list.Before, null); list.Stands(null); list.Stands(@"D:\kept\one"); list.Stands(@"D:\kept\one"); Equal(list.Before, null, "a solve is its own way back");
+        list.Stands(null); list.Stands(K2SolvesRoot + "new"); Equal(list.Before, @"D:\kept\one"); list.Look(); Equal(list.Before, @"D:\kept\one", "a look forgets the way back");
+        Equal((list.Pick(list.Before!), list.Folder("one")), ("one", @"D:\kept\one")); list.Stands(@"D:\kept\one"); Equal(list.Before, K2SolvesRoot + "new");
         // The adapter runs a row with a name alone and writes nothing down.
         string adapter = Repo(K2P2Source + "ShellAdapters.Solves.cs"), panel = Repo("tools/looklab/app/Chrome/Ui/SolveListPanel.cs");
         Sequence(Regex.Matches(adapter, @"seat\.Run\(([^;]*)\);").Select(m => m.Groups[1].Value), new[] { "SessionLifecycle.Resume, name, UserEvent.Click(\"solve list\")" }, "a row is run with something else");
@@ -119,7 +123,7 @@ internal static partial class Program
         // A page that is empty before the end leaves nothing to ask for, so the window does not go round for ever.
         list.Take(K2SolvesPage(list, 5)); Equal((list.Left, list.Request), (0, null));
         string step = Repo(K2P2Source + "ShellAdapters.Solves.cs").Split("public void Step(ulong adopted)")[1].Split("\n    }\n")[0];
-        Check(Regex.IsMatch(step, @"^\s*\{\s*if \(_panel is not \{ IsOpen: true \} \|\| [^;]*\) return;") && Regex.Matches(step, @"library\.SolveList\(").Count == 1 && !Regex.IsMatch(step, @"\b(while|for|foreach)\b"), "a frame waits for the list, or asks while it is closed");
+        Check(Regex.IsMatch(step, @"^\s*\{\s*_solves\.Stands\(ShellAdapters\.Lifecycle\.Folder\);\s*if \(_panel is not \{ IsOpen: true \} \|\| [^;]*\) return;") && Regex.Matches(step, @"library\.SolveList\(").Count == 1 && !Regex.IsMatch(step, @"\b(while|for|foreach)\b"), "a frame waits for the list, or asks while it is closed");
     }
 
     // The practice copies stand below the solves, in the host's order: by what the journal says, or by the name where it says nothing.

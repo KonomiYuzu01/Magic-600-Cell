@@ -1,0 +1,16 @@
+edition "6cs-1";
+module example_points requires [];
+
+# A drawing is one record with these fifteen fields. layout is "xy", "caps" or "table".
+# kind says what a row stands for: "piece", "cap", "step" or "none". x, y, value, size, label, link
+# and status each name a field of the rows, or are "".
+# value is coloured by ink, which has one more entry than cuts. size is drawn by radii.
+export view draw() -> Unit effects [snapshot, view] {
+    let table = read_snapshot<record { lattice_key: Text, poses: Map<Text, record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> }>("heights");
+    let poses = entries(table.poses, ascending);
+    let rows = repeat(length(poses), list<record { count: Nat, left: Nat, right: Nat }>(), fn(done: List<record { count: Nat, left: Nat, right: Nat }>) -> List<record { count: Nat, left: Nat, right: Nat }> {
+        let pose = index(poses, length(done)).value;
+        return push(done, record { count = pose.count, left = index(pose.heights, 0), right = index(pose.heights, 1) });
+    });
+    return publish_view(record { cuts = list<Nat>(2, 4, 6, 7), edges = list<List<Nat>>(), ink = list<Text>("text.dim", "tint.jumble.height.2", "tint.jumble.height.4", "tint.jumble.height.6", "tint.jumble.height.above"), kind = "none", label = "count", layout = "xy", link = "", radii = list<Nat>(1, 10, 100), rows = rows, size = "count", status = "", v = 1, value = "left", x = "left", y = "right" });
+}

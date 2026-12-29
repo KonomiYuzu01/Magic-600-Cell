@@ -124,6 +124,17 @@ fn install(host: &Host, editor: &Editor, source: &str) -> String {
     document
 }
 
+/// [`install`] for the puzzle that is open.
+fn install_for(host: &Host, editor: &Editor, source: &str) {
+    host.text(field(&editor.set_text(source), "digest"));
+    let identity = host.answer().get("identity").expect("the open puzzle").clone();
+    let modules = json::object([("identity", identity)]).canonical();
+    // SAFETY: a live handle and readable bytes.
+    let code = unsafe { c600_shell_editor::m6e_set_modules(editor.0, modules.as_ptr(), modules.len()) };
+    assert_eq!(code, c600_shell_editor::M6E_OK, "{}", editor.error());
+    install(host, editor, source);
+}
+
 /// The number that says whether the panel has something to read, from `before`.
 fn change(host: &Host, before: u64) -> u64 {
     let mut change = before;
@@ -368,6 +379,74 @@ fn a_run_that_draws_does_nothing_else() {
         shows_nothing(&host, why);
         assert_eq!(host.commit(), M6H_PRESS_NONE, "{why}: no preview");
         assert_eq!(host.digest(), state, "{why}");
+    }
+}
+
+/// The end of a run whose drawing has not the form of one names the field that is missing, unknown or of another type, and the
+/// fields that a drawing has. The codes stay: a value without a layout is no drawing, and a record with one is a refused one.
+/// A jumbled solve says the same.
+#[test]
+fn a_refused_drawing_says_which_field_is_wrong() {
+    const FIELDS: &str =
+        "A drawing has the fields cuts, edges, ink, kind, label, layout, link, radii, rows, size, status, \
+                          v, value, x and y.";
+    let drawing = |from: &str, to: &str| {
+        let changed = DRAW.replace(from, to);
+        assert_ne!(changed, DRAW, "{from}");
+        changed
+    };
+    let published = |value: &str| plot("", "view", &format!("return publish_view({value});"));
+    let (form, refused) = ("KN5:input.argument_form", "m6h:view.refused");
+    let cases = [
+        (published("\"hello\""), form, "a drawing is one record. "),
+        (published("list<record { n: Nat }>(record { n = 1 })"), form, "a drawing is one record. "),
+        (published("record { kind = \"text\", text = \"hello\" }"), form, "a drawing has no field `text`. "),
+        (published("record { kind = \"none\", v = 1 }"), form, "the drawing's field `cuts` is missing. "),
+        (drawing("size = \"\", ", ""), refused, "the drawing's field `size` is missing. "),
+        (drawing("size = \"\"", "size = \"\", title = \"mine\""), refused, "a drawing has no field `title`. "),
+        (drawing("size = \"\"", "size = 1"), refused, "the drawing's field `size` must be a text. "),
+        (
+            drawing("radii = list<Nat>()", "radii = \"\""),
+            refused,
+            "the drawing's field `radii` must be a list of exact numbers. ",
+        ),
+    ];
+    let of_jumble = Host::open_puzzle("form-jumbled", Puzzle::JumbleOn);
+    for (host, jumbled) in [(Host::open("form"), false), (of_jumble, true)] {
+        let editor = Editor::new();
+        for (source, code, why) in &cases {
+            // A jumbled solve refuses every other value of a script by one code.
+            let code = if jumbled && *code == form { "LG3:capability.not_granted" } else { *code };
+            install_for(&host, &editor, source);
+            let run = run(&host);
+            assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", code), "{why}: {}", run.canonical());
+            assert_eq!(field(&run, "detail"), format!("{why}{FIELDS}"), "jumbled: {jumbled}");
+            shows_nothing(&host, why);
+        }
+    }
+}
+
+/// A script that imports draws too, on both puzzles, and its drawing links to the script's own text.
+#[test]
+fn a_script_with_an_import_draws() {
+    let source = DRAW.replacen("export ", "import q \"quadratic\";\n\nexport ", 1);
+    let source = source.replace("cuts = list<Nat>(2)", "cuts = list<Int>(q.compare_q5(q5(1/1, 0/1), q5(0/1, 0/1)))");
+    assert!(source.contains("import q") && source.contains("q.compare_q5"));
+    for (name, puzzle) in [("import", Puzzle::JumbleOff), ("import-jumbled", Puzzle::JumbleOn)] {
+        let (host, editor) = (Host::open_puzzle(name, puzzle), Editor::new());
+        install_for(&host, &editor, &source);
+        let run = run(&host);
+        assert_eq!(
+            (field(&run, "status"), part(&host).as_deref()),
+            ("completed", Some("drawn")),
+            "{}",
+            run.canonical()
+        );
+        // The text that ran names its import by digest, so a mark leads to the place in the text by its line.
+        let picked = pick(&host, generation(&host), 0).expect("a mark");
+        let from = picked.get("source").expect("a place");
+        let line = source.lines().position(|line| line.starts_with("export ")).expect("the entry's line") + 1;
+        assert_eq!(from.get("line").and_then(Value::as_i64), Some(line as i64), "{name}: {}", picked.canonical());
     }
 }
 

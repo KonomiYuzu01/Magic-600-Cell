@@ -1300,6 +1300,7 @@ public sealed class ShellChrome
             if (console != null || !place.IsVisibleInTree()) return;
             console = new FeedbackPanel(Feed.Console, FeedbackPanel.Kind.Console, () => frame.Tokens) { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
             console.Input.Visible = false;
+            console.Copies = left => { var said = left.Copy(DisplayServer.ClipboardSet); frame.Say(said, said == RunLeft.Gone); };
             place.AddChild(console);
         };
         frame.SetContent("console", place);

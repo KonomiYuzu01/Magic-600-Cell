@@ -171,7 +171,7 @@ class Window:
         self.api.bring_to_front(self.handle)
         if not self.until(STEP, lambda: self.api.front() == self.handle):
             raise Stop("lost focus", "the window does not come to the front")
-        self.touched, self.shown, self.seen = self.clock.monotonic(), None, 0
+        self.touched, self.shown, self.seen, self.held = self.clock.monotonic(), None, 0, 0.0
         return found[1]
 
     def facts(self) -> dict:
@@ -236,6 +236,12 @@ class Window:
                 if not self.until(CLOSE, lambda: self.alive() or not self.api.exists(copy)):
                     raise
             self.follow()
+        if self.api.exists(self.handle) and not self.api.answers(self.handle):
+            # A solve with a long history is played through when somebody goes back to it, and the window answers nobody until that is done.
+            # So it has the time that an opening has, and only then it hangs. The picture says how long that took (`answer`).
+            self.until(OPEN, lambda: self.process.poll() is not None or not self.api.exists(self.handle) or self.api.answers(self.handle))
+            self.held = self.clock.monotonic()
+            self.alive()
         if not self.api.exists(self.handle):  # it closed its window, and has to end by itself now
             self.until(CLOSE, lambda: self.process.poll() is not None)
             self.alive()
@@ -262,8 +268,9 @@ class Window:
         looks was taken, from and to: it shows what the large picture shows. `copy` stands there only if the window is a practice copy's."""
         began = changed = self.clock.monotonic()
         before = count = self.previews()
-        steps = [(began, self.shot())]  # each look that differs from the one before
-        while (now := self.clock.monotonic()) < began + REST and now < max(began + FIRST, changed + STILL):
+        first = self.shot()
+        steps = [(self.clock.monotonic(), first)]  # each look that differs from the one before, and when it was there
+        while (now := self.clock.monotonic()) < (start := max(began, self.held)) + REST and now < max(start + FIRST, changed + STILL):
             self.clock.sleep(NEXT)
             before, count, pixels = count, self.previews(), self.shot()
             if pixels != steps[-1][1] or count != before:

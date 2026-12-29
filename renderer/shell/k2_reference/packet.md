@@ -11,7 +11,8 @@ the solver. Never give a solver this packet or any file beside it.
 | `solver_prompt.md`, `tools.json` | The prompts of task and entry, the reminder, the first words of a new conversation, the questions, the form of the report; the solver's tools | driver, which sends them |
 | `feel.json`, `feel.py` | How the program feels: people, moments, questions, form and measures; takes the report back, and reads out what a unit left about it | driver, second reader |
 | `feel_list.py` | Makes one list from all reports of a run, and says what of it is still open (section 7) | whoever drives the runs |
-| `cards.py` | The public cards and glossary of each level | driver |
+| `cards.py` | The public cards and glossary of each level; for a long unit also its hand-over | driver |
+| `handover.md` | The method and the tools that the solver of a long unit knows, without a seed, a place or a result | driver |
 | `scripts/` | One reference script for each task: solutions | reference player and checker only |
 | `check.py` | Checks tasks and scripts, prints what each script waits for; `solver_view` is what a solver sees of a task | everyone |
 | `checking.md` | What a checker of a played unit needs | whoever builds the checker |
@@ -517,6 +518,13 @@ What is still missing. Run 1 may be played before the parts of the checker are t
 | How long a whole solve takes when every input is the solver's own (section 2), and the limits of both units for run 2 | both | run 1, then the owner | before run 2 |
 
 M1 to M11 keep their tasks, limits and meaning.
+
+- **Run 1's later part, `run1b`.** The short units of run 1 and its first ES showed on 29 December 2026 that the program did not serve all
+  that the rules allow a solver's scripts, and that nobody had told the solver of a long unit the method and the tools. A sealed program is
+  never changed, so the long units are played on a repaired one under the name `run1b`, with a seal of its own, run 1's limits and its share
+  of the money. `play.py` refuses any other task there. What run 1 recorded before stays as it is, and is reported apart.
+- **The hand-over** (`handover.md`) stands behind the level's cards of ES and EJ: the method and the tools, without a seed, a place or a
+  result. `check.py` holds its digests like those of every other text that a solver sees.
 
 ## 12. Script rehearsal (`script` channel)
 

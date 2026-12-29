@@ -50,6 +50,7 @@ internal sealed class SolvesAdapter : ISolvesAdapter
 
     public void Step(ulong adopted)
     {
+        _solves.Stands(ShellAdapters.Lifecycle.Folder);
         if (_panel is not { IsOpen: true } || _solves.Request is not { } request || _seat is not { Library: { } library } seat) return;
         if (library.SolveList(seat.Host, request) == HostLibrary.Ok) _solves.Take(library.Answer(seat.Host));
         else _solves.Refused(SessionLifecycle.Plain(library.LastError(seat.Host)));

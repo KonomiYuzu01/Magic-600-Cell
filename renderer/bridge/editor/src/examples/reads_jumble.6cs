@@ -1,0 +1,154 @@
+edition "6cs-1";
+module example_reads requires [];
+
+import quadratic "quadratic";
+
+# Each command shows one read: its name, its argument and the type of its answer.
+export command heights_of_poses() -> record { lattice_key: Text, poses: Map<Text, record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> } effects [snapshot] {
+    return read_snapshot<record { lattice_key: Text, poses: Map<Text, record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> }>("heights");
+}
+
+export command counts_by_height() -> record { max_above_6: List<Nat>, n_0: Nat, n_2: Nat, n_4: Nat, n_6: Nat, n_above_6: Nat } effects [snapshot] {
+    return read_snapshot<record { max_above_6: List<Nat>, n_0: Nat, n_2: Nat, n_4: Nat, n_6: Nat, n_above_6: Nat }>("height_counts");
+}
+
+export command nu_of_the_state() -> record { reason: List<Text>, values: List<Int> } effects [snapshot] {
+    return read_snapshot<record { reason: List<Text>, values: List<Int> }>("nu");
+}
+
+export command rim_of_every_cap() -> record { complete: Bool, rows: List<record { N_c: List<Nat>, cap: Nat, status: Text }> } effects [snapshot] {
+    return read_snapshot<record { complete: Bool, rows: List<record { N_c: List<Nat>, cap: Nat, status: Text }> }>("rim_summary");
+}
+
+export command covers_of_a_cap() -> record { answers: List<record { cap: Nat }>, status: Text } effects [snapshot] {
+    return read_snapshot<record { answers: List<record { cap: Nat }>, status: Text }>("covers", 0);
+}
+
+export command straddlers_of_a_cap() -> record { cap: Nat, pieces: List<Nat>, status: Text, uncertain: Nat } effects [snapshot] {
+    return read_snapshot<record { cap: Nat, pieces: List<Nat>, status: Text, uncertain: Nat }>("straddlers", 0);
+}
+
+export command units_of_all_pieces() -> record { complete: Bool, units: List<record { branches: List<Int>, domain: Text, heights: List<Nat>, members: List<Nat>, pose: Text }> } effects [snapshot] {
+    return read_snapshot<record { complete: Bool, units: List<record { branches: List<Int>, domain: Text, heights: List<Nat>, members: List<Nat>, pose: Text }> }>("units", "all");
+}
+
+export command journal_entries() -> record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text } effects [snapshot] {
+    return read_snapshot<record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text }>("journal", record { cursor = "", from = "", limit = 4 });
+}
+
+# menu[] is the empty word. Its letters are written cap:item, as in menu[0:1, 5:0].
+export command protection_of_pieces_from_a_word() -> record { first_refused_prefix: List<Nat>, level: Text, mode: Text, pieces: List<Nat>, protected: List<Nat>, verdict: Text } effects [snapshot] {
+    return read_snapshot<record { first_refused_prefix: List<Nat>, level: Text, mode: Text, pieces: List<Nat>, protected: List<Nat>, verdict: Text }>("protection", record { mode = "net", pieces = list<Nat>(0, 1), word = menu[] });
+}
+
+export command replay_of_a_word() -> record { complete: Bool, first_refused: List<Nat>, rows: List<record { after: Text, max_left_height: List<Nat>, phi_after: List<Nat> }>, start: record { digest: Text, max_left_height: Nat, phi: Nat } } effects [snapshot] {
+    return read_snapshot<record { complete: Bool, first_refused: List<Nat>, rows: List<record { after: Text, max_left_height: List<Nat>, phi_after: List<Nat> }>, start: record { digest: Text, max_left_height: Nat, phi: Nat } }>("replay", menu[]);
+}
+
+export command digest_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match project<poses>(state) {
+        total(value) => match exact_eq(digest(value), digest(value)) {
+            true => "same digest";
+            _ => "other digest";
+        };
+        partial(_, _) => "partial";
+        undefined(_) => "undefined";
+    };
+}
+
+export command compare_two_states() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match compare<poses>(state, state) {
+        total(verdict) => match verdict {
+            yes(_) => "yes";
+            no(_) => "no";
+            unknown(_) => "unknown";
+        };
+        partial(_, _) => "partial";
+        undefined(_) => "undefined";
+    };
+}
+
+export command state_after_a_word() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match derive(state, menu[]) {
+        derived(_) => "derived";
+        refused(_) => "refused";
+    };
+}
+
+export command reachability_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match reachability(state) {
+        witnessed(_) => "witnessed";
+        by_theorem(_) => "by theorem";
+        promised(_) => "promised";
+        refuted(_) => "refuted";
+        open(_) => "open";
+    };
+}
+
+export command exact_pose_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match check<exact_pose>(state) {
+        yes(_) => "yes";
+        no(_) => "no";
+        unknown(_) => "unknown";
+    };
+}
+
+export command sticker_test_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match check<sticker_test>(state) {
+        yes(_) => "yes";
+        no(_) => "no";
+        unknown(_) => "unknown";
+    };
+}
+
+export command lattice_placement_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match check<lattice_placement>(state) {
+        yes(_) => "yes";
+        no(_) => "no";
+        unknown(_) => "unknown";
+    };
+}
+
+export command low_height_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match check<low_height>(state, 4) {
+        yes(_) => "yes";
+        no(_) => "no";
+        unknown(_) => "unknown";
+    };
+}
+
+export command retained_checkpoint_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match check<retained_checkpoint>(state) {
+        yes(_) => "yes";
+        no(_) => "no";
+        unknown(_) => "unknown";
+    };
+}
+
+export command label_checkpoint_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Jumbling>();
+    return match check<label_checkpoint>(state) {
+        yes(_) => "yes";
+        no(_) => "no";
+        unknown(_) => "unknown";
+    };
+}
+
+# A line of the twist menu names its rotation. The answer is a word with one letter: here its length.
+export command letters_of_a_menu_line() -> Nat effects [snapshot] {
+    return length(resolve(rotation<menu_direct>(0, "LX9B1|H|1:0|0:0|0:0\n")));
+}
+
+# This calls the function of a shipped module.
+export command library_compare_q5() -> Int effects [] {
+    return quadratic.compare_q5(q5(1/1, 0/1), q5(0/1, 1/1));
+}

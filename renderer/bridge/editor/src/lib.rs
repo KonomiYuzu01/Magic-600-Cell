@@ -35,11 +35,14 @@ use c600_editor::{complete, diagnose, parse, Document, Envelope, OutlineKind, So
 use c600_kernel::json::{self, Value as Json};
 use c600_module::code::{DEPENDENCY_MISSING, MODULE_NOT_CHECKED};
 use c600_module::fork::{Materialized, Misplaced, Stands};
-use c600_module::{resolve, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, ModuleSets, Refusal};
+use c600_module::{
+    resolve, Candidate, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, ModuleSets, Modules, Refusal,
+};
 use c600_run::provenance::{Author, Profile};
 use c600_tools::tool::{checker, contract};
 
 pub mod customisation;
+pub mod examples;
 mod imports;
 
 use imports::Read;
@@ -47,14 +50,14 @@ use imports::Read;
 /// The version of this C interface. The shell refuses a library that answers another. Version 2 runs no program: the
 /// host does (`m6h_set_program`), on the active version that [`m6e_activate`] answers. Version 3 checks every exported
 /// command at once, so [`m6e_check`] names no entry, and [`m6e_set_author`] takes a fork's lineage. Version 4 adds
-/// [`m6e_set_modules`].
-pub const M6E_ABI_VERSION: u32 = 4;
+/// [`m6e_set_modules`]. Version 5 adds [`m6e_examples`].
+pub const M6E_ABI_VERSION: u32 = 5;
 
 pub const M6E_OK: i32 = 0;
 /// A null or malformed argument, or a buffer too small for a text.
 pub const M6E_E_INVALID_ARGUMENT: i32 = 1;
 /// A service, the module set or a binding refused the request; [`m6e_last_error`] gives `{"code", "detail"}`, the
-/// refusal's stable code and its account.
+/// refusal's stable code and its account. Of a check, `entries` beside them has every entry that was refused by itself.
 pub const M6E_E_REFUSED: i32 = 2;
 /// The library did not start. The shell tells it apart from a refused text.
 pub const M6E_E_RUNTIME: i32 = 3;
@@ -307,6 +310,28 @@ impl ShellEditor {
         Ok(Materialized { files, manifest, lock, effective: Vec::new() })
     }
 
+    /// The refusal of a check with every entry that is refused by itself, since the module set stops at the `first`. Each
+    /// is checked in a set of its own, which is dropped, so nothing becomes a candidate here.
+    fn refused_entries(
+        &self,
+        first: Refusal,
+        entries: &[Entry],
+        check: &dyn Fn(&Modules, &[Entry]) -> Result<Candidate, Refusal>,
+    ) -> Failure {
+        let found = entries.iter().filter_map(|entry| {
+            let alone = Modules::new(self.identity.clone(), contract(), checker(), Grant::none());
+            let why = check(&alone.with_policy(Some(self.policy.clone())), std::slice::from_ref(entry)).err()?;
+            // What does not name the entry is of the whole script, or of a function that several entries call.
+            let own = why.detail.strip_prefix(&format!("{}.{} at ", entry.module, entry.function));
+            let detail = own.and_then(|rest| rest.split_once(": ")).map_or(&*why.detail, |(_, detail)| detail);
+            let told = [("entry", text(&*entry.function)), ("code", text(why.code)), ("detail", text(detail))];
+            Some(json::object(told))
+        });
+        let told =
+            [("code", text(first.code)), ("detail", text(first.detail)), ("entries", Json::Array(found.collect()))];
+        (M6E_E_REFUSED, json::object(told).canonical())
+    }
+
     /// Checks the buffer as the module its header names, with the texts that it imports and its [`Self::entries`].
     fn check(&mut self) -> Result<(), Failure> {
         let module = self.diagnosed()?;
@@ -340,11 +365,12 @@ impl ShellEditor {
             policy: Policy::interim(),
         };
         let entries: Vec<Entry> = names.iter().map(entry).collect();
-        let candidate = match &script {
-            Some(script) => self.modules.of(&self.identity).check_script(script, &entries),
-            None => self.modules.of(&self.identity).check(manifest, lock, files, &entries),
-        }
-        .map_err(refusal)?;
+        let check = |modules: &Modules, entries: &[Entry]| match &script {
+            Some(script) => modules.check_script(script, entries),
+            None => modules.check(manifest, lock, files, entries),
+        };
+        let candidate = check(self.modules.of(&self.identity), &entries)
+            .map_err(|first| self.refused_entries(first, &entries, &check))?;
         let active = self.modules.of(&self.identity).active(&module).map_or(Json::Null, |d| digest(&d));
         let utf8 = |bytes: &[u8]| text(String::from_utf8_lossy(bytes));
         let puzzle = imports::puzzle_name(&self.identity);
@@ -737,7 +763,8 @@ pub unsafe extern "C" fn m6e_answer(
 }
 
 /// The reason for the handle's last failed call, NUL-terminated and sized as [`m6e_answer`] sizes its text: after
-/// [`M6E_E_REFUSED`] the JSON `{"code", "detail"}`, otherwise plain text.
+/// [`M6E_E_REFUSED`] the JSON `{"code", "detail"}`, otherwise plain text. A check that refused entries adds
+/// `"entries": [{"entry", "code", "detail"}]`, where a detail does not name its entry again.
 ///
 /// # Safety
 ///
@@ -758,6 +785,24 @@ pub unsafe extern "C" fn m6e_last_error(
         // SAFETY: the contract.
         Some(editor) => unsafe { copy_text(&editor.error, buffer, capacity, out_size) },
         None => M6E_E_INVALID_ARGUMENT,
+    }
+}
+
+/// The example scripts ([`examples::EXAMPLES`]) as a JSON array of `{"name", "puzzle", "text"}`, NUL-terminated and sized
+/// as [`m6e_answer`] sizes its text. It takes no handle, so any thread may ask at any time.
+///
+/// # Safety
+///
+/// `buffer` points to `capacity` writable bytes (or is null); `out_size` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn m6e_examples(buffer: *mut u8, capacity: u32, out_size: *mut u32) -> i32 {
+    if out_size.is_null() {
+        return M6E_E_INVALID_ARGUMENT;
+    }
+    match catch_unwind(examples::answer) {
+        // SAFETY: the contract.
+        Ok(answer) => unsafe { copy_text(&answer, buffer, capacity, out_size) },
+        Err(_) => M6E_E_RUNTIME,
     }
 }
 

@@ -298,7 +298,7 @@ def gathered(units: dict[str, Path], verdicts: dict[str, str], released: set[tup
     if name in spend.FORMAL:
         played = {one.split("/")[1] for one in units}
         whole["missing"] += [{"id": f"{name}.{task}.no-unit", "unit": f"{name}/{task}", "level": level, "why": "no unit of this task is there", "closed": None}
-                             for task, level in LEVEL.items() if task not in played]
+                             for task, level in LEVEL.items() if task not in played and (name not in spend.PART_OF or task in check.LONG_IDS)]
     return whole
 
 

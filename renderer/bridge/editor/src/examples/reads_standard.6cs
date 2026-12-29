@@ -1,0 +1,147 @@
+edition "6cs-1";
+module example_reads requires [];
+
+import completion "completion";
+import macros "macros";
+import protection "protection";
+import quadratic "quadratic";
+import recipes "recipes";
+import seeds "seeds";
+import setups "guarded_setups";
+
+# Each command shows one read: its name, its argument and the type of its answer.
+export command positions_of_pieces() -> List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }> effects [snapshot] {
+    return read_snapshot<List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }>>("positions", list<Nat>(0, 115));
+}
+
+export command labels_of_slots() -> List<Nat> effects [snapshot] {
+    return read_snapshot<List<Nat>>("labels", list<Nat>(0, 1, 2));
+}
+
+export command pieces_of_orbits() -> List<record { orbit: Int, pieces: List<Nat> }> effects [snapshot] {
+    return read_snapshot<List<record { orbit: Int, pieces: List<Nat> }>>("orbits", list<Int>(0));
+}
+
+export command effect_of_a_word() -> record { moved_pieces: Nat, moved_stickers: Nat, support: List<record { orbit: Int, pieces: Nat, stickers: Nat }> } effects [snapshot] {
+    return read_snapshot<record { moved_pieces: Nat, moved_stickers: Nat, support: List<record { orbit: Int, pieces: Nat, stickers: Nat }> }>("effect", word[1]);
+}
+
+export command protection_of_slots_from_a_word() -> record { checked: Nat, conflicts: List<Nat>, expansion_sha256: Text, level: Text, primitive_count: Nat, refused_prefix: Int } effects [snapshot] {
+    let slots = list<Nat>(0, 1);
+    let lock = record { kind = "position", labels = read_snapshot<List<Nat>>("labels", slots), slots = slots };
+    return read_snapshot<record { checked: Nat, conflicts: List<Nat>, expansion_sha256: Text, level: Text, primitive_count: Nat, refused_prefix: Int }>("protection", record { lock = lock, mode = "net", recipe = word[1] });
+}
+
+export command replay_of_a_word() -> record { conflicts: List<Int>, expansion_sha256: Text, level: Text, net_sha256: Text, primitive_count: Nat, protected: List<Int>, refused_prefix: Int } effects [snapshot] {
+    return read_snapshot<record { conflicts: List<Int>, expansion_sha256: Text, level: Text, net_sha256: Text, primitive_count: Nat, protected: List<Int>, refused_prefix: Int }>("replay", word[1]);
+}
+
+export command setups_of_a_position() -> record { buffers: List<Nat>, family: Text, orbit: Nat, position: Nat, setups: List<record { frame: List<Nat>, node: Nat, setup: Word }>, table_sha256: Text } effects [snapshot] {
+    return read_snapshot<record { buffers: List<Nat>, family: Text, orbit: Nat, position: Nat, setups: List<record { frame: List<Nat>, node: Nat, setup: Word }>, table_sha256: Text }>("setups", record { orbit = 0, position = 6290 });
+}
+
+export command steps_between_two_cells() -> record { first: Nat, second: Nat, steps: Nat } effects [snapshot] {
+    return read_snapshot<record { first: Nat, second: Nat, steps: Nat }>("structure.compare", record { first = 0, second = 1 });
+}
+
+export command size_of_a_layer() -> record { cell: Nat, layer: Nat, pieces: Nat, slots: Nat } effects [snapshot] {
+    return read_snapshot<record { cell: Nat, layer: Nat, pieces: Nat, slots: Nat }>("filter.preview", record { cell = 0, layer = 0 });
+}
+
+export command pieces_of_a_layer() -> record { cell: Nat, layer: Nat, pieces: List<Nat>, slots: List<Nat> } effects [snapshot] {
+    return read_snapshot<record { cell: Nat, layer: Nat, pieces: List<Nat>, slots: List<Nat> }>("structure.layer", record { cell = 0, layer = 0 });
+}
+
+export command journal_entries() -> record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text } effects [snapshot] {
+    return read_snapshot<record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text }>("journal", record { cursor = "", from = "", limit = 4 });
+}
+
+export command choices_in_the_window() -> record { buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, orbit: List<Nat>, picked: List<Nat>, target: List<Nat>, wanted: List<Nat> } effects [snapshot] {
+    return read_snapshot<record { buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, orbit: List<Nat>, picked: List<Nat>, target: List<Nat>, wanted: List<Nat> }>("choices", ());
+}
+
+export command digest_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Full>();
+    return match project<labels>(state) {
+        total(value) => match exact_eq(digest(value), digest(value)) {
+            true => "same digest";
+            _ => "other digest";
+        };
+        partial(_, _) => "partial";
+        undefined(_) => "undefined";
+    };
+}
+
+export command compare_two_states() -> Text effects [snapshot] {
+    let state = snapshot<Full>();
+    return match compare<labels>(state, state) {
+        total(verdict) => match verdict {
+            yes(_) => "yes";
+            no(_) => "no";
+            unknown(_) => "unknown";
+        };
+        partial(_, _) => "partial";
+        undefined(_) => "undefined";
+    };
+}
+
+export command state_after_a_word() -> Text effects [snapshot] {
+    let state = snapshot<Full>();
+    return match derive(state, word[1]) {
+        derived(_) => "derived";
+        refused(_) => "refused";
+    };
+}
+
+export command reachability_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Full>();
+    return match reachability(state) {
+        witnessed(_) => "witnessed";
+        by_theorem(_) => "by theorem";
+        promised(_) => "promised";
+        refuted(_) => "refuted";
+        open(_) => "open";
+    };
+}
+
+export command sticker_test_of_the_state() -> Text effects [snapshot] {
+    let state = snapshot<Full>();
+    return match check<sticker_test>(state) {
+        yes(_) => "yes";
+        no(_) => "no";
+        unknown(_) => "unknown";
+    };
+}
+
+# These call the functions of shipped modules.
+export command library_exact_completion() -> Bool effects [snapshot] {
+    let rows = read_snapshot<List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }>>("positions", list<Nat>(0));
+    return completion.exact_completion(list<Nat>(0), index(rows, 0).home);
+}
+
+export command library_macro_report() -> record { moved_pieces: Nat, moved_stickers: Nat } effects [snapshot] {
+    let report = macros.macro_report("example", list<record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }>(recipes.word_step(word[1])));
+    return record { moved_pieces = report.moved_pieces, moved_stickers = report.moved_stickers };
+}
+
+export command library_net_check() -> Text effects [snapshot] {
+    return protection.net_check(protection.position_lock(list<Nat>(0, 1)), list<record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }>(recipes.word_step(word[1]))).verdict;
+}
+
+export command library_effect_report() -> record { moved_pieces: Nat, primitive_count: Nat } effects [snapshot] {
+    let report = recipes.effect_report(list<record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }>(recipes.word_step(word[1])));
+    return record { moved_pieces = report.moved_pieces, primitive_count = report.primitive_count };
+}
+
+export command library_seed_report() -> record { collateral: List<Int>, moved_pieces: Nat } effects [snapshot] {
+    let report = seeds.seed_report(0, list<record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }>(recipes.word_step(word[1])));
+    return record { collateral = report.collateral, moved_pieces = report.moved_pieces };
+}
+
+export command library_setups_for() -> Nat effects [snapshot] {
+    return length(setups.setups_for(record { orbit = 0, position = 6290 }).setups);
+}
+
+export command library_compare_q5() -> Int effects [] {
+    return quadratic.compare_q5(q5(1/1, 0/1), q5(0/1, 1/1));
+}

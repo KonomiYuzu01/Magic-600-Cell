@@ -6,7 +6,7 @@ using Godot;
 namespace Magic600.Chrome;
 
 // K2 gap 26w: the list of the program's modules, in the form of OwnChangesSheet: one line for each, with what stands in its place, the solver's
-// copies under it, and what may be pressed. It draws ModuleList and decides nothing; Escape closes it.
+// copies under it, and what may be pressed. The examples stand before them. It draws ModuleList and decides nothing; Escape closes it.
 public sealed partial class OwnModulesSheet : ChromeOverlay
 {
     public const string SheetName = "OwnModulesSheet", RowsName = "OwnModulesRows";
@@ -14,10 +14,10 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
 
     public OwnModulesSheet(Func<TokenSet> tokens) : base(tokens, .5f, .12f) { Name = SheetName; }
 
-    public void Show(ModuleList? list) { Fill(list, 0); Open(); }
-    public void Refresh(ModuleList? list) { if (IsOpen) Fill(list, Panel.FindChildren("*", nameof(ScrollContainer), true, false).OfType<ScrollContainer>().FirstOrDefault()?.ScrollVertical ?? 0); }
+    public void Show(ModuleList? list, IReadOnlyList<ModuleLine> samples) { Fill(list, samples, 0); Open(); }
+    public void Refresh(ModuleList? list, IReadOnlyList<ModuleLine> samples) { if (IsOpen) Fill(list, samples, Panel.FindChildren("*", nameof(ScrollContainer), true, false).OfType<ScrollContainer>().FirstOrDefault()?.ScrollVertical ?? 0); }
 
-    private void Fill(ModuleList? list, int at)
+    private void Fill(ModuleList? list, IReadOnlyList<ModuleLine> samples, int at)
     {
         TokenSet t = Tokens(); SessionWidgets.Clear(Panel);
         var column = new VBoxContainer(); Panel.AddChild(column);
@@ -25,7 +25,7 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
         foreach (string line in list?.Told ?? new[] { OwnModules.Reading }) { Label told = ChromeWidgets.Text(line, "DimLabel", true); told.TooltipText = line; column.AddChild(told); }
         if (list == null) return;
         var rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        foreach (ModuleLine line in list.Lines) rows.AddChild(Line(line, t));
+        foreach (ModuleLine line in samples.Concat(list.Lines)) rows.AddChild(Line(line, t));
         var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         scroll.AddChild(rows); column.AddChild(scroll);
         // As high as its rows are in this theme, as far as the window has room.

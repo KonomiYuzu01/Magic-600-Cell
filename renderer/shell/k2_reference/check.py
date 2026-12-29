@@ -164,7 +164,9 @@ SEEN = {
     "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
     "ES": "fc46aff4153d490f342bfd699b1a22011043eedc05259aba9b795a1f3ba0d535",
-    "EJ": "5da6a726d516816cd874a1c46f4668fc4f7907ef1b56d213889c30b26c043954",
+    "EJ": "e8948ddac57bd1f9fa168b06c347e8eecdba5c518e8c8a254df8abdf8805e69d",
+    "handover ES": "ea3f916a23ab2ad42133dc396db07a8009a560a09468ee0653d650779e75f8c7",
+    "handover EJ": "f82f85f42ed5dfc50b4d62a3e4228b1cd9a8e3a1a244b613da5dc27652ccfc33",
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
     "formal": "f997875d5608c9f27e99bddf2d504c6878b12a3e9174919876de8a676dd444e0",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
@@ -349,6 +351,12 @@ def load_long(folder: Path = HERE) -> dict:
     return load(folder / "long_units.json")
 
 
+def handover(name: str, folder: Path = HERE) -> tuple[str, str]:
+    """What the solver of a long unit knows besides its level's cards: the way of its work, and what its own scripts can do."""
+    text = (folder / "handover.md").read_text(encoding="utf-8")
+    return marked(text, name), marked(text, "scripts")
+
+
 @cache
 def es_seed() -> int:
     match = re.search(r"const ES_SEED:\s*i64\s*=\s*([0-9_]+)\s*;", START_RS.read_text(encoding="utf-8"))
@@ -368,6 +376,7 @@ def digests(tasks: dict, prompt: str, long_units: dict | None = None) -> dict[st
     units = tasks["tasks"] + (long_units or load_long())["tasks"]
     texts = {task["id"]: json.dumps(solver_view(task), sort_keys=True) for task in units}
     texts |= {name: marked(prompt, name) for name in MESSAGES}
+    texts |= {f"handover {name}": "\n".join(handover(name)) for name in LONG_IDS}
     texts["tools"] = json.dumps(load(HERE / "tools.json"), sort_keys=True)
     return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
 
@@ -1024,7 +1033,7 @@ def check_leaks(tasks: dict, scripts: list[dict], folder: Path = HERE) -> list[s
     errors, public = [], public_forms(scripts)
     prompt = (folder / "solver_prompt.md").read_text(encoding="utf-8")
     seed_text = str(es_seed())
-    for name in ("tasks.json", "long_units.json", "packet.md", "solver_prompt.md", "tools.json"):
+    for name in ("tasks.json", "long_units.json", "packet.md", "solver_prompt.md", "handover.md", "tools.json"):
         path = folder / name
         if not path.is_file():
             continue

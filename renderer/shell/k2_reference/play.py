@@ -9,7 +9,7 @@ session, and then the task. When a long unit goes on, the entry comes again.
 the ledger, which holds the digest of this list from then on. The folder is compared with the list before the first start of a unit, and
 after the entry and the task have closed the program. A file that is changed, new or gone stops the run. The seal also holds what the
 program is by its own files (facts.py), and the graphics card and the screen of this machine, which the person reads in the answer. Every
-start is held against all of it before its first picture. The formal runs are `run1` and `run2`, and the seal says whether it is one of them;
+start is held against all of it before its first picture. The formal runs are `run1` with its later part `run1b`, and `run2`, and the seal says whether it is one of them;
 no other name begins with "run". The program's folder gets the file `run.json` with the name, so that no unit plays another run's program.
 
 `imported` reads the reports of `c600-k2-judge replay` for a unit's solves and names each action that used a macro from another person's file:
@@ -109,6 +109,8 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     if run in spend.FORMAL and not kept:
         raise Stop("fixture", "a unit of a formal run has a private record: its file has to name the folder in `record`")
     is_long = named[1] in check.LONG_IDS
+    if run in spend.PART_OF and not is_long:
+        raise Stop("fixture", f"{run} is the later part of {spend.PART_OF[run]} and has its long units only")
     if is_long and config["channel"] != "subscription":
         raise Stop("fixture", f"{named[1]} uses the subscription channel only; paid is refused")
     if config["channel"] == "paid" and named[1] != PAID:
@@ -130,9 +132,10 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         if list(given_limits) != ["decisions", "actions", "minutes"] or not all(type(n) is int and n > 0 for n in given_limits.values()):
             raise Stop("fixture", "trial limits must give positive whole decisions, actions and minutes")
         task = task | {"limits": given_limits}
-    others = is_long and run in spend.FORMAL and run != pool.get("run")  # the limits in the file are those of the other formal run
+    whole = spend.PART_OF.get(run, run)
+    others = is_long and run in spend.FORMAL and whole != pool.get("run")  # the limits in the file are those of the other formal run
     open_fields = [name for name, value in task["limits"].items() if value is None or others]
-    if run == "run1" and "orbits" in task and task["orbits"] is None:
+    if whole == "run1" and "orbits" in task and task["orbits"] is None:
         open_fields.append("orbits")
     if open_fields:
         raise Stop("fixture", f"{task['id']} cannot start: open {', '.join(open_fields)} must be decided by the owner")
@@ -162,7 +165,7 @@ def named_run(name: str) -> str:
     try:
         return spend.run_of(name)
     except spend.Refused:
-        raise Stop("fixture", "this is no name of a run: the formal ones are run1 and run2, and no other begins with 'run'") from None
+        raise Stop("fixture", f"this is no name of a run: the formal ones are {', '.join(spend.FORMAL)}, and no other begins with 'run'") from None
 
 
 def seal(run: str, program: Path, api=None) -> dict:
@@ -301,7 +304,7 @@ class Parts:
             return seat.facts() | {"overlay": "laid aside" if aside else self.known["shows"]["overlay"], "customised": None if self.config["safe"] else customised}
         seat = window.Window(started, self.api, self.clock)
         seat.record = self.recorder(world, evidence)
-        unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, seat, evidence, long=long, rest=rest, clock=self.clock,
+        unit = Unit(self.config["unit"], task, cards.known(self.task), self.known, seat, evidence, long=long, rest=rest, clock=self.clock,
                     allow_restart=self.config["channel"] == "script", channel=self.config["channel"], recorder=seat.record)
         unit.back = unit.back if back is None else back
 

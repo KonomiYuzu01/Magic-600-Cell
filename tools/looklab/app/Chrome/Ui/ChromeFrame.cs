@@ -11,11 +11,14 @@ public interface IOwnKeys { }
 
 public static class ChromeWidgets
 {
-    public static Label Text(string text, string variation = "", bool clip = false)
+    public static Label Text(string text, string variation = "", bool clip = false) =>
+        clip ? Clipped(new Label(), text, variation) : new Label { Text = text, ThemeTypeVariation = variation, VerticalAlignment = VerticalAlignment.Center };
+
+    // No text slot has a fixed width: a label that does not fit is shortened and keeps its full text on hover (ADR-D01.7).
+    public static Label Clipped(Label label, string text, string variation)
     {
-        var label = new Label { Text = text, ThemeTypeVariation = variation, VerticalAlignment = VerticalAlignment.Center };
-        // No text slot has a fixed width: a label that does not fit is shortened and keeps its full text on hover (ADR-D01.7).
-        if (clip) { label.ClipText = true; label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; label.TooltipText = text; label.MouseFilter = Control.MouseFilterEnum.Pass; label.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; }
+        label.Text = text; label.ThemeTypeVariation = variation; label.VerticalAlignment = VerticalAlignment.Center;
+        label.ClipText = true; label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; label.TooltipText = text; label.MouseFilter = Control.MouseFilterEnum.Pass; label.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         return label;
     }
 

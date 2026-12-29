@@ -10,7 +10,8 @@ namespace Magic600.Chrome;
 // pressed there. Nothing here puts a copy in use: a press prepares a change of the customisations, which the solver applies like any other.
 
 // One thing to press: its word, what goes to the host for it, the name of the change, and the module whose text changes by it, or null for all.
-public sealed record ModulePress(string Word, string Request, string Name, string? Module, string Help);
+// Sample: the text of an example, which the window has already; nothing goes to the host for it.
+public sealed record ModulePress(string Word, string Request, string Name, string? Module, string Help, string? Sample = null);
 
 // A line of the list: a module and what stands in its place, or under it a copy and its state. Why: the host's reason, for the pointer.
 public sealed record ModuleLine(string Name, string Stands, string? Why, bool Under, IReadOnlyList<ModulePress> Presses);
@@ -81,11 +82,23 @@ public static class OwnModules
 {
     // A draft row: the command table has none for it. What is pressed in the list is no row, so no key, script or macro reaches it.
     public const string OpenRow = "work.modules.open", Title = "Modules", AllBack = "All built-in";
-    public const string Help = "Lists the program's modules and your own copies of them", Reading = "reading your copies…";
+    public const string Help = "Lists the program's modules, your own copies of them and example scripts", Reading = "reading your copies…";
     public const string CopyHelp = "Opens a new copy of this text in a new script. Nothing uses it yet.", OpenHelp = "Opens this text in a new script. The copy stays as it is.";
     public const string UseHelp = "Prepares the change: this copy in the place of the built-in module. Apply puts it in use.", BackHelp = "Prepares the change: the built-in text again. Apply puts it in use.";
+    public const string SampleStands = "example", SampleHelp = "Opens this example as a new script of your own.";
     public const string Moved = "your modules changed meanwhile: look at the list and press again", Typed = "the text changed meanwhile, so press again", Busy = "the press before this one is still on its way", Lost = "no answer came; press again";
     public static readonly IReadOnlyList<ChromeCommand> Rows = new[] { new ChromeCommand(OpenRow, Title, "view", new[] { "any" }, Help) };
+
+    // The examples of the editor's library (m6e_examples) that run on the puzzle with Jumble on or off, as lines of the list.
+    public static IReadOnlyList<ModuleLine> Samples(string examples, bool jumble)
+    {
+        using JsonDocument all = JsonDocument.Parse(examples);
+        return all.RootElement.EnumerateArray().Where(one => one.GetProperty("puzzle").GetString() == (jumble ? "jumbling" : "full")).Select(one =>
+        {
+            string name = one.GetProperty("name").GetString()!;
+            return new ModuleLine(name, SampleStands, null, false, new[] { new ModulePress("Open", "", name, null, SampleHelp, one.GetProperty("text").GetString()) });
+        }).ToArray();
+    }
 
     // The name in the head of a script, or null; and whether a script imports a module by its bare name, whose text a change of the module changes.
     public static string? NameOf(string text) => Regex.Match(text, @"^\s*module\s+(\w+)\s+requires\b", RegexOptions.Multiline) is { Success: true } head ? head.Groups[1].Value : null;
@@ -94,7 +107,7 @@ public static class OwnModules
 }
 
 // What the list needs of the window. Ask: a request to the host, whose answer or reason comes at once. Script: the text of the script that the field
-// shows, as the session has it. Fresh: a new script with a text, or why there is none. Save: the script's own save; the caller goes on once it stands.
+// shows, as the session has it. Fresh: a new script with a text, or why there is none; Own: the same with a text that is the solver's own there. Save: the script's own save; the caller goes on once it stands.
 public interface IModulesWindow
 {
     (string? Answer, string? Why) Ask(string request);
@@ -102,6 +115,7 @@ public interface IModulesWindow
     string? Script { get; }
     IReadOnlyList<(string Name, string Text)> Scripts { get; }
     string? Fresh(string text);
+    string? Own(string text);
     void Save(Action<string?> then);
     void Prepare(string request, string name, IReadOnlyList<string> scripts);
     void Say(string words, bool warns);
@@ -136,6 +150,7 @@ public sealed class ModuleDesk
 
     public void Press(ModulePress press)
     {
+        if (press.Sample is { } sample) { if (Free() && window.Own(sample) is { } not) window.Say(not, true); return; }
         if (List is not { } seen || !Free()) return;
         if (press.Request.StartsWith("{\"do\":\"remove\"", StringComparison.Ordinal)) Ask(press.Request, false, true, answer => Shows(ModuleList.Of(answer)));
         else if (press.Request.StartsWith("{\"do\":", StringComparison.Ordinal)) Ask(press.Request, false, true, answer =>

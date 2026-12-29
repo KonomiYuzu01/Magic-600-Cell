@@ -297,6 +297,20 @@ class Openings(Case):
             self.assertNotRegex(text, r"\[\[|\]\]")
         self.assertIn("\nSticker slot: A fixed place for one sticker;", cards.cards("practitioner"))
         self.assertNotIn("\nFree mode: ", cards.cards("expert"))  # it never reaches the interface
+        for word in ("Straddler", "Height counts", "Alignment domain", "Domain ID"):  # the jumbling puzzle's words, of the first and the last level
+            self.assertIn(f"\n{word}: ", cards.cards("researcher"))
+
+    def test_a_long_unit_is_handed_the_method_and_the_tools_and_a_short_one_is_not(self):
+        texts = {task["id"]: cards.known(task) for task in check.load_long()["tasks"]}
+        for name, text in texts.items():
+            for part in check.handover(name):
+                self.assertIn(part, text)
+            self.assertTrue(text.startswith(cards.cards({"ES": "expert", "EJ": "researcher"}[name])))
+            self.assertNotRegex(text, r"[0-9a-f]{64}|\bword\[\d|\bO\d\d\b|<!--")  # no word, no orbit and no digest is given away
+        self.assertNotIn(check.handover("ES")[0], texts["EJ"])
+        self.assertNotIn(check.handover("EJ")[0], texts["ES"])
+        for task in TASK.values():
+            self.assertEqual(cards.known(task), cards.cards(task["level"]))
 
     def test_only_a_newcomer_has_no_card(self):
         self.assertEqual(cards.cards("newcomer"), "")
@@ -1713,7 +1727,7 @@ class Windows(Case):
 
     def test_without_the_windows_own_picture_there_is_none(self):
         for state, faults, error in ((dict(pixels=[None]), {}, "no answer"), (dict(pixels=[bytes(4 * 1280 * 720)]), {}, "empty"),
-                                     ({}, {"answers_1": True}, "does not answer"), ({}, {"size_1": (1280, 700)}, "wrong size"),
+                                     (dict(answers=lambda *at: False), {}, "does not answer"), ({}, {"size_1": (1280, 700)}, "wrong size"),
                                      (dict(found=[]), {}, "still runs")):
             with self.subTest(error):
                 self.setUp()
@@ -1725,6 +1739,33 @@ class Windows(Case):
         self.opened()
         self.api.exit = 0
         self.assertRaises(Exited, self.window.see)
+
+    def test_a_window_that_opens_a_long_solve_is_waited_for(self):
+        """It answers nobody until the solve is there, and changes then. One that never answers again is a fault, after the time of an opening."""
+        self.opened()
+        self.window.see()
+        self.do(click(3, 4))
+        there, sent = self.clock.monotonic() + 40, self.window.touched
+        for looks in ([self.drawn(1), self.drawn(1), self.drawn(2)], [self.drawn(3)]):  # the solve is drawn a little later, or at once
+            self.api.pixels = looks
+            self.api.answers = lambda *at: self.clock.monotonic() >= there
+            _, moved = self.window.see()
+            self.assertTrue(there - sent <= moved["answer"] < there - sent + 1, moved)
+            self.do(click(3, 4))
+            there, sent = self.clock.monotonic() + 40, self.window.touched
+        began = self.clock.monotonic()
+        self.api.answers = lambda *at: False
+        with self.assertRaisesRegex(Stop, "does not answer"):
+            self.window.see()
+        self.assertGreaterEqual(self.clock.monotonic(), began + window.OPEN)
+        ends = self.clock.monotonic() + 9
+
+        def ended(*at):  # nobody answers, and then the program is gone
+            self.api.exit = 0 if self.clock.monotonic() >= ends else None
+            return False
+        self.api.answers = ended
+        self.assertRaises(Exited, self.window.see)
+        self.assertLess(self.clock.monotonic(), ends + 1)
 
     def test_an_action_is_sent_to_the_window_alone(self):
         self.opened()
@@ -4053,7 +4094,9 @@ class Play(Case):
         for part in ("entry-1", "evidence"):
             self.assertEqual(self.log(part, "began")[0]["pins"]["program"], digest)
         self.assertEqual(spend.Ledger().marked("run1.program"), [1, digest])
-        for bad in ("Run 1", "run1/M1", "", "run", "run3", "run-1", "run01", "run1b"):  # a formal run is run1 or run2 and nothing else
+        self.assertRaisesRegex(Stop, "nobody has sealed", self.plays, self.file("ES", unit="run1b/ES/1", long=True), finish())  # run 1's seal is not its part's
+        self.assertRaisesRegex(Stop, "long units only", self.plays, self.file(unit="run1b/M1/1"), finish())
+        for bad in ("Run 1", "run1/M1", "", "run", "run3", "run-1", "run01", "run1c"):  # the formal ones are run1, its later part and run2
             self.assertRaisesRegex(Stop, "no name of a run", play.seal, bad, self.folder / "program", self.api)
         other = self.folder / "empty"
         other.mkdir()

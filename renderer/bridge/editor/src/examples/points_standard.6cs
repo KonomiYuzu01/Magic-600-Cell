@@ -1,0 +1,14 @@
+edition "6cs-1";
+module example_points requires [];
+
+# A drawing is one record with these fifteen fields. layout is "xy", "caps", "table" or "puzzle".
+# kind says what a row stands for: "piece", "cap", "step" or "none". x, y, value, size, label, link
+# and status each name a field of the rows, or are "".
+export view draw() -> Unit effects [snapshot, view] {
+    let read = read_snapshot<List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }>>("positions", list<Nat>(0, 1, 2, 3, 4, 5, 6, 7));
+    let rows = repeat(length(read), list<record { piece: Nat, position: Int }>(), fn(done: List<record { piece: Nat, position: Int }>) -> List<record { piece: Nat, position: Int }> {
+        let at = index(read, length(done));
+        return push(done, record { piece = at.piece, position = at.position });
+    });
+    return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = "piece", label = "piece", layout = "xy", link = "piece", radii = list<Nat>(), rows = rows, size = "", status = "", v = 1, value = "", x = "piece", y = "position" });
+}
