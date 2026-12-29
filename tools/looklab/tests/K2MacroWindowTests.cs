@@ -244,7 +244,7 @@ internal static partial class Program
     {
         // Turns that undo each other, or could be one, stay as the solver has them; the blocks are one for each turn, in the word's order.
         K2MwSession at = K2MwCopy(5, -5, 7, 7, 7, 5); Equal(K2MwSeen(at), "5 -5 7 7 7 5"); Equal(at.Macros.Blocks.At, null, "a block is chosen by nobody"); Equal(K2MwDo(at, "move:5:0"), null); Equal(K2MwSeen(at), "5 5 -5 7 7 7"); Sequence(at.Word(), new[] { 5, 5, -5, 7, 7, 7 }); Equal(at.Macros.Blocks.At, 0, "the moved block is not the chosen one");
-        Equal(at.Macros.Blocks.Blocks[2].Turn, new SolveTurn(-5, 4, "(0 2 1)"), "a turn that the host did not tell"); Equal(MacroBlocks.Tip(at.Macros.Blocks.Blocks[2], 2), "Turn 3: cell 4, (0 2 1)");
+        Equal(at.Macros.Blocks.Blocks[2].Turn, new SolveTurn(-5, 4, "(0 2 1)"), "a turn that the host did not tell"); Equal(MacroBlocks.Tip(at.Macros.Blocks.Blocks[2], 2), "Turn 3: cell C5, (0 2 1)");
         foreach (string path in new[] { K2MwModel, K2MwView }) Check(!Regex.IsMatch(Repo(path), @"OrderBy|\.Sort\(|MaxBy|MinBy|\bRank|Recommend|Suggest|Shorten|Simplif|Reduce|Inverse|operation\.execute|commit"""), path + " puts turns in an order, or commits");
     }
 

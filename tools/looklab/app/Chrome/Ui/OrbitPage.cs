@@ -70,7 +70,7 @@ public sealed partial class OrbitPageView : MarginContainer
         if (page.Seeds is not [var fact, ..]) return;
         roles.AddChild(Wrapped("Ways are listed for these two"));
         HFlowContainer certified = Row("OrbitCertified");
-        foreach ((string role, int at) in new[] { ("A", fact.A), ("B", fact.B) }) Press(certified, $"Buffer {role}: {at}", $"Name position {at} as buffer {role}", () => page.Certified(role), false);
+        foreach ((string role, int at) in new[] { ("A", fact.A), ("B", fact.B) }) Press(certified, $"Buffer {role}: {PlaceNames.Place(at)}", $"Name the place {PlaceNames.Place(at)} as buffer {role}", () => page.Certified(role), false);
         facts.AddChild(ChromeWidgets.Text($"{OrbitAtlas.Name(fact.Orbit)} · {SolveOrbit.Counted(fact.Pieces, "piece")} · {SolveOrbit.Counted(fact.Orientations, "orientation")}{(fact.Orientations > 1 ? $" ({fact.Group})" : "")}", "AccentLabel", true));
         foreach (OrbitSeed seed in page.Seeds)
         {
@@ -92,12 +92,18 @@ internal sealed partial class OrbitLines : Control
     public OrbitLines(SolveOrbit page, Func<TokenSet> tokens, ScrollContainer scroll)
     {
         this.page = page; this.tokens = tokens; this.scroll = scroll; Name = OrbitPageView.LinesName; SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        TooltipText = "Press: mark it in both views";
+        TooltipText = Press;
         MouseExited += () => Hover(-1); scroll.GetVScrollBar().ValueChanged += _ => QueueRedraw(); scroll.Resized += QueueRedraw;
     }
 
     private IReadOnlyList<OrbitLine> Rows => page.Lines ?? Array.Empty<OrbitLine>();
-    private void Hover(int row) { if (hovered != row) { hovered = row; QueueRedraw(); } }
+    private const string Press = "Press: mark it in both views";
+    private void Hover(int row)
+    {
+        if (hovered == row) return;
+        hovered = row; QueueRedraw();
+        TooltipText = hovered >= 0 && hovered < Rows.Count ? Rows[hovered].Text + "\n" + Press : Press;
+    }
     public void Refresh() { CustomMinimumSize = new Vector2(0, Rows.Count * tokens().Px("row.height")); QueueRedraw(); }
 
     public override void _GuiInput(InputEvent @event)
@@ -115,7 +121,9 @@ internal sealed partial class OrbitLines : Control
         (int first, int count) = VirtualRows.Range(rows.Count, high, scroll.ScrollVertical, scroll.Size.Y);
         for (int i = first; i < first + count; i++)
         {
-            DrawString(font, new Vector2(pad, i * high + (high + font.GetAscent(size) - font.GetDescent(size)) / 2), rows[i].Text, HorizontalAlignment.Left, Size.X - 2 * pad, size, t.C(page.Earlier ? "state.stale" : "text.primary"));
+            using var line = new TextLine { Width = Size.X - 2 * pad, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
+            line.AddString(rows[i].Text, font, size);
+            line.Draw(GetCanvasItem(), new Vector2(pad, i * high + (high - line.GetSize().Y) / 2), t.C(page.Earlier ? "state.stale" : "text.primary"));
             bool own = page.Chosen?.Position == rows[i].Position;
             if (own || i == hovered) DrawRect(new Rect2(1, i * high + 1, Size.X - 2, high - 2), t.C(own ? "strip.link" : "panel.border"), false, 1);
         }

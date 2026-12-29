@@ -9,7 +9,7 @@ namespace Magic600.Chrome;
 // tabular numeral in a slot of fixed width, so a numeral that changes never moves its neighbours. A slot that holds
 // no value says its state's word (undefined, pending, incomplete) in that state's role; nothing is coloured by value
 // and nothing is a gauge.
-public sealed partial class ReadoutRow : HFlowContainer
+public sealed partial class ReadoutRow : HFlowContainer, IFolds
 {
     // The widest numeral a slot keeps room for: 259,800 slots and 600 caps fit in six digits.
     public const string WidestNumeral = "000000";
@@ -18,7 +18,25 @@ public sealed partial class ReadoutRow : HFlowContainer
 
     public ReadoutRow(string name, Func<TokenSet> tokens)
     {
-        Name = name; this.tokens = tokens; MouseFilter = MouseFilterEnum.Pass;
+        Name = name; this.tokens = tokens; MouseFilter = MouseFilterEnum.Pass; Resized += Fit;
+    }
+
+    // Folded, the row keeps the slots of its first line, in their order; the others are there, and come back when it unfolds.
+    private bool folded;
+    public void Fold(bool on) { folded = on; Fit(); }
+
+    private void Fit()
+    {
+        int count = GetChildCount();
+        if (count == 0 || Size.X <= 0) return;
+        int line = count;
+        if (folded)
+        {
+            var widths = new int[count];
+            for (int i = 0; i < count; i++) widths[i] = (int)Math.Ceiling(GetChild<Control>(i).GetCombinedMinimumSize().X);
+            line = FrameFit.OnOneLine(widths, GetThemeConstant("h_separation"), (int)Size.X);
+        }
+        for (int i = 0; i < count; i++) { Control slot = GetChild<Control>(i); if (slot.Visible != i < line) slot.Visible = i < line; }
     }
 
     // SF3 (27 Nov 2026): what the row shows. The same slots and marks again change nothing, and slots with the same
@@ -76,6 +94,7 @@ public sealed partial class ReadoutRow : HFlowContainer
             if (i < slots.Count - 1) group.AddChild(new VSeparator());
         }
         Remember(slots, marked, t);
+        Fit();
     }
 
     private bool SameShape(IReadOnlyList<ReadoutSlot> slots)

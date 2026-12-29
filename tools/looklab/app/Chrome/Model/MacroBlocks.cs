@@ -46,7 +46,7 @@ public sealed class MacroBlocks
 
     public string Words => Name == null ? "" : now == null ? $"Reading the turns of {Name}" : $"Copy of {Name} in {Phase}: {SolveHistory.Counted(now.Length - Muted, "turn")}"
         + (Muted == 0 ? "" : $". {SolveHistory.Counted(Muted, "muted block")} {(Muted == 1 ? "does not count, and goes" : "do not count, and go")} when this copy, the solve or the program closes");
-    public static string Tip(MacroBlock block, int at) => $"Turn {SolveMacroWords.Number(at + 1)}{(block.Muted ? ", muted" : "")}: cell {SolveMacroWords.Number(block.Turn.Cell)}, {block.Turn.Turn}";
+    public static string Tip(MacroBlock block, int at) => $"Turn {SolveMacroWords.Number(at + 1)}{(block.Muted ? ", muted" : "")}: cell {CapNaming.Cell(block.Turn.Cell)}, {block.Turn.Turn}";
     public static string? WhyNot(SolveMacro macro) => macro.Refusal?.Why ?? (macro.Word!.Alphabet != "full" ? NotHere : macro.Word.Length > Most ? TooLong : null);
 
     public void Close()

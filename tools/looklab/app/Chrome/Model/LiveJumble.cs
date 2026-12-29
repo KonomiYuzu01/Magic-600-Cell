@@ -190,7 +190,7 @@ public sealed class ExitRefusal
         if (at != revision || now.Facts is not { OffLattice: { Count: > 0 } pieces } || now.Revision != revision) return null;
         string more = pieces.Count > Listed ? "\nand " + LiveJumble.N(pieces.Count - Listed) + " more. The off-lattice tint marks every one in the views." : "";
         return ("Jumble stays on: " + (pieces.Count == 1 ? "1 piece is" : LiveJumble.N(pieces.Count) + " pieces are") + " off the lattice.",
-            "Pieces off the lattice: " + string.Join(" ", pieces.Take(Listed).Select(OrbitAtlas.Piece)) + more);
+            "Pieces off the lattice: " + string.Join(" ", pieces.Take(Listed).Select(PlaceNames.Listed)) + more);
     }
 }
 

@@ -359,7 +359,9 @@ class D4CaretAndPicks(unittest.TestCase):
         self.assertIn('Inspector.SetFact(PickFacts.Slots, "Sticker slots", slots);', inspect)
         self.assertEqual(inspect.count('"Chosen by"'), 1)
         model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
-        self.assertIn('piece.Cell is int cell ? FormattableString.Invariant($"cell {cell}") : "off lattice"', model)
+        # K2: the pick's own words, with the cells by their names (C1 to C600).
+        self.assertIn(": (piece.Where, piece.Named);", model)
+        self.assertIn('public string Where => Cell is int cell ? "cell " + CapNaming.Cell(cell) : "off lattice";', model)
         self.assertIn("OrbitAtlas.Name(orbit), rail!.Tip(orbit)", text(PROJECT / "D03" / "RowsD.cs"))
 
     def test_track_d_has_no_focus_none_site(self):

@@ -204,6 +204,8 @@ public sealed partial class DraftLine : PanelContainer
             if (box.Field.Text != text) box.Field.Text = text;
             box.Field.Editable = whole;
         }
+        // After Use the filled phase and Preview would stand below the edge of a low window.
+        if (source.Filled()) InSight.Bring(this, boxes[^1].Head, Preview);
     }
 }
 

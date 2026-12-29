@@ -138,6 +138,8 @@ public sealed partial class OrbitRail : PanelContainer
             question.AddChild(button);
         }
         column.AddChild(question); column.MoveChild(question, cells.GetIndex() + 1);
+        // The question is read before it is answered: neither a tooltip nor the scroll of the rail hides it.
+        TipWatch.Clear(this); InSight.Bring(this, question);
         if (no.IsVisibleInTree()) no.GrabFocus();
     }
 
@@ -294,6 +296,8 @@ public sealed partial class OrbitRail : PanelContainer
 
     public string Tip(int orbit)
     {
+        // The hover text opens right under the cells, where the question stands and is pressed.
+        if (source.Question != null) return "";
         if (source.Tip(orbit, cells.OnLock) is { } own) return own;
         SolvingState s = Demo.State; OrbitFacts f = s.Atlas.Orbits[orbit]; OrbitResidual r = s.Residuals[orbit];
         // The acceptance run of 8 December 2026 (A11, A12): the residual in the strip's words ("n of N not exact"),

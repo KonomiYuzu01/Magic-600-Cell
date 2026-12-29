@@ -64,15 +64,15 @@ public sealed class InspectField
 // ADR-D02 B17: the session pick's identity and cell, with domain and height from a bound sample when available.
 public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumble, (string Domain, int Height)? Sample)
 {
+    // The sticker by its cell in the solved puzzle, once the names are there; and the cell where it is now.
+    public string Named => PlaceNames.Known((int)Id) != null ? "sticker " + CapNaming.Cell(PiecePlace.CellOf((int)Sticker)) : FormattableString.Invariant($"sticker {Sticker}");
+    public string Where => Cell is int cell ? "cell " + CapNaming.Cell(cell) : "off lattice";
     public string Line
     {
         get
         {
-            string line = FormattableString.Invariant($"piece {Id} · sticker {Sticker}")
-                + (Cell is int cell ? FormattableString.Invariant($" · cell {cell}") : " · off lattice");
+            string line = (PlaceNames.Known((int)Id) ?? FormattableString.Invariant($"piece {Id}")) + " · " + Named + " · " + Where;
             if (!Jumble) return line;
-            // K2 P7: on the jumbled puzzle the cell is a cap, which has a name everywhere and never a number from 0.
-            if (Cell is int cap) line = FormattableString.Invariant($"piece {Id} · sticker {Sticker} · cell {CapNaming.Cell(cap)}");
             return line + (Sample is { } sample
                 ? FormattableString.Invariant($"{(Observed ? "" : " · sample")} · domain {sample.Domain} · height {sample.Height}")
                 : Why != null ? " · domain and height " + Why : Awaits ? " · draft · domain pending · height pending" : "") + (Turns is { } turns ? " · " + turns.Line : "");
@@ -398,8 +398,7 @@ public static class PickFacts
 
     /// <summary>The Cells and Sticker slots facts' words for a pick, or null for no pick.</summary>
     public static (string Cells, string Slots)? Of(PieceInspection? piece) => piece is null ? null
-        : (piece.Cell is int cell ? FormattableString.Invariant($"cell {cell}") : "off lattice",
-           FormattableString.Invariant($"sticker {piece.Sticker}"));
+        : (piece.Where, piece.Named);
 }
 
 // ADR-D03 D5 (D03-P-41, D03-P-35): the rows of a long list that are built, and the room left above and below them, so

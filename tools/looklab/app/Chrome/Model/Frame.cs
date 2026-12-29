@@ -515,6 +515,11 @@ public sealed class WorkspaceSet
     // program's own parts. Only the program's file says it, so the frame asks the set that the program ships.
     public bool InBar(string id) => !unlisted.Contains(id);
     private readonly IReadOnlySet<string> unlisted;
+    // K2: the page of the program's own parts (Gallery.cs), which Look Lab and the sample have and a solver's start does not.
+    public const string Parts = "gallery";
+    // The same layouts without this one.
+    public WorkspaceSet Without(string id) => new(Order.Where(one => one != id).ToList(), Stored.Where(one => one.Key != id).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal),
+        Names.Where(one => one.Key != id).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal), unlisted.Where(one => one != id).ToHashSet(StringComparer.Ordinal));
     // Whether a stored arrangement has this pane. It holds no text but the names of panes and panels.
     public static bool Holds(string? arrangement, string pane) => arrangement?.Contains('"' + pane + '"', StringComparison.Ordinal) == true;
 

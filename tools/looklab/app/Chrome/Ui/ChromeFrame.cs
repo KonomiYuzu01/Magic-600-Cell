@@ -76,6 +76,9 @@ public static class ChromeWidgets
     public static void Detach(Node? node) { if (node != null && GodotObject.IsInstanceValid(node)) node.GetParent()?.RemoveChild(node); }
 }
 
+// A panel of a side dock that can stand in the narrow dock of a small window, over the fold.
+public interface INarrow { void Narrow(bool on); }
+
 // One main view in its frame: the surface, the marks drawn over it by the host, and its own status line (ADR-D01.45).
 public sealed partial class ViewFrame : PanelContainer
 {
@@ -126,8 +129,27 @@ public sealed partial class ViewFrame : PanelContainer
         gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);
         var row = new HBoxContainer(); lines.AddChild(row);
         var pad = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.2"), 0) }; row.AddChild(pad);
-        row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);
+        row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools); Tools.AddChild(more);
+        more.Pressed += () => { if (!Unfolded.Remove(name)) Unfolded.Add(name); Fold(); };
+        Readouts.ChildEnteredTree += part => { if (part is IFolds) { parts++; Fold(); } };
+        Readouts.ChildExitingTree += part => { if (part is IFolds) { parts--; Fold(); } };
+        Resized += Fold;
         Marks.Position = new Vector2(tokens.Px("space.3"), tokens.Px("space.3")); Marks.AddThemeConstantOverride("separation", tokens.Px("space.2"));
+    }
+
+    // K2: in a low view the lines of numbers are one line, and the picture and an open list have the rest. A press among the
+    // view's tools, which wrap with it, shows every line until the next press; the views that a solver unfolded stay so when the frame is built anew.
+    public HashSet<string> Unfolded { get; init; } = new();
+    private readonly Button more = Numbers(ChromeWidgets.Tool("", ""));
+    private static Button Numbers(Button button) { button.Name = "MoreNumbers"; button.Visible = false; return button; }
+    private int parts;
+    private void Fold()
+    {
+        bool low = FrameFit.Folds((int)Size.Y), fold = low && !Unfolded.Contains(ViewName);
+        foreach (Node part in Readouts.GetChildren()) if (part is IFolds folds) folds.Fold(fold);
+        if (more.Visible != (low && parts > 0)) more.Visible = low && parts > 0;
+        if (Gestures.Visible == (fold && parts > 0)) Gestures.Visible = !(fold && parts > 0);
+        (more.Text, more.TooltipText) = fold ? ("more", "Show every line of " + ViewName + ": its numbers and what the mouse does") : ("less", "Fold the lines of " + ViewName + " to one");
     }
 
     public void SetContent(Control content)
@@ -314,7 +336,7 @@ public sealed partial class ViewFrame : PanelContainer
 // around the locked Global and Local pair. Look Lab and the product shell fill it with their own views and panels.
 public sealed partial class ChromeFrame : Control
 {
-    private sealed record DockPanel(DockSide Side, string Id, string Title, string Glyph, Control Content);
+    private sealed record DockPanel(DockSide Side, string Id, string Title, string Glyph, PanelStateBox Content);
     private sealed record Pane(string Id, string Title, Control Content, ViewBinding? Binding, Func<IEnumerable<Rect2>>? Openings);
 
     public FrameModel Model { get; } = new();
@@ -1354,6 +1376,8 @@ public sealed partial class ChromeFrame : Control
             Control panelBody = PanelBody(open); panelBody.SizeFlagsHorizontal = SizeFlags.ExpandFill; scroll.AddChild(panelBody);
             // O-2: over the fold the panel may be narrower than its contents' least width; they scroll sideways then.
             if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px("dock.width"))), panelBody.CustomMinimumSize.Y);
+            // K2: a panel that knows how to stand in that width does, instead of being cut at the dock's edge.
+            if (open.Content.Content is INarrow fits) { fits.Narrow(folds); if (folds) panelBody.CustomMinimumSize = panelBody.CustomMinimumSize with { X = 0 }; }
             holder.AddChild(scroll); content = holder;
             layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
         }
@@ -1413,9 +1437,10 @@ public sealed partial class ChromeFrame : Control
         return layout;
     }
 
+    private readonly HashSet<string> unfoldedNumbers = new(StringComparer.Ordinal);
     private ViewFrame View(string name, Control? content)
     {
-        var view = new ViewFrame(name, Tokens) { ShowLabels = Labels };
+        var view = new ViewFrame(name, Tokens) { ShowLabels = Labels, Unfolded = unfoldedNumbers };
         if (content != null) view.SetContent(content); else view.Slot.AddChild(ChromeWidgets.Empty("pane.close", "No view attached"));
         return view;
     }

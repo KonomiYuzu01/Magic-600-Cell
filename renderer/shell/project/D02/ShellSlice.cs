@@ -281,9 +281,21 @@ public static class ShellSlice
 
     // The acceptance run of 8 December 2026 (A10): `named` is false while Local draws its default cap and no cap is named.
     // The slice's own state dump keeps its line as it was (named by default).
-    public static string? Line(int? cap, bool named = true) => cap == null ? null
-        : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named, System.Environment.TickCount64,
-        ShellJumble.Solving ? Model.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision)) : null);
+    public static string? Line(int? cap, bool named = true)
+    {
+        _said = (cap, named);
+        return Words(false);
+    }
+
+    /// <summary>K2: the same line for a low view, of the cap that the whole one was asked for last.</summary>
+    public static string? Brief => Words(true);
+    private static (int? Cap, bool Named) _said;
+    private static string? Words(bool brief)
+    {
+        (int? cap, bool named) = _said;
+        return cap == null ? null : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named, System.Environment.TickCount64,
+            ShellJumble.Solving ? Model.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision)) : null, brief);
+    }
 
     /// <summary>Local's slots: 2 draws both layers (or the outside copy while split), 3 the inside copy.</summary>
     public static unsafe void Style(ref HostLibrary.ViewStyle style, uint slot, float[]? palette)

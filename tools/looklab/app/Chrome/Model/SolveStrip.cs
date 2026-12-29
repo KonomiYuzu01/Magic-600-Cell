@@ -99,14 +99,15 @@ public static class SolveStripRequests
 // The orbit of each position and the slots that show it, from the model's own tables, read once.
 public sealed class StripPlaces
 {
-    private readonly int[] pieces, orbits = new int[CorePlaces.Pieces];
+    private readonly int[] pieces, orbits = new int[CorePlaces.Pieces], lowest = new int[CorePlaces.Pieces];
     private readonly Dictionary<int, IReadOnlyList<int>> slots = new();
     public CorePlaces Core { get; }
 
     private StripPlaces(CorePlaces core, int[] pieces)
     {
         (Core, this.pieces) = (core, pieces);
-        Array.Fill(orbits, -1);
+        Array.Fill(orbits, -1); Array.Fill(lowest, -1);
+        for (int slot = pieces.Length - 1; slot >= 0; slot--) lowest[pieces[slot]] = slot;
         for (int orbit = 0; orbit < core.Orbits; orbit++) for (int at = 0; at < core.PiecesOf(orbit); at++) orbits[pieces[core.Slot(orbit, at)!.Value]] = orbit;
     }
 
@@ -117,6 +118,8 @@ public sealed class StripPlaces
     // The position that a slot is of.
     public int? Position(int slot) => slot >= 0 && slot < pieces.Length ? pieces[slot] : null;
     public int? Orbit(int position) => position >= 0 && position < orbits.Length && orbits[position] is >= 0 and var orbit ? orbit : null;
+    // The first slot that shows it, which gives the place its name (PlaceNames).
+    public int? Lowest(int position) => position >= 0 && position < lowest.Length && lowest[position] is >= 0 and var slot ? slot : null;
     public IReadOnlyList<int> Slots(int position) => slots.TryGetValue(position, out var known) ? known
         : slots[position] = Enumerable.Range(0, pieces.Length).Where(slot => pieces[slot] == position).ToArray();
 }
@@ -211,9 +214,9 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     public IReadOnlyList<StripCell> Cells()
     {
         StripRoles? now = Off ? null : roles.Shown; IReadOnlyList<TupleProblem> wrong = Problems();
-        StripCell Cell(string slot, string word, int? value, string detail) => new(slot, word, now == null ? SolveRail.NotKnown : value is { } number ? Number(number) : NotNamed, value == null ? "" : detail,
+        StripCell Cell(string slot, string word, int? value, string detail) => new(slot, word, now == null ? SolveRail.NotKnown : value is { } number ? slot == "wanted" ? PlaceNames.Piece(number) : PlaceNames.Place(number) : NotNamed, value == null ? "" : detail,
             wrong.Any(one => one.Slots.Contains(slot)) ? "invalid" : value == null ? "unset" : "set");
-        static string Holds(StripPlace? place) => place?.Piece is { } piece ? "holds " + Number(piece) : "holds: " + SolveRail.NotKnown;
+        static string Holds(StripPlace? place) => place?.Piece is { } piece ? "holds " + PlaceNames.Piece(piece) : "holds: " + SolveRail.NotKnown;
         return new[]
         {
             Cell("target", "Target", now?.Target?.Place.Position, Holds(now?.Target?.Place)), Cell("wanted", "Wanted", now?.Target?.Wanted, now == null ? "" : Where(now)),
@@ -222,7 +225,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     }
 
     private static string Where(StripRoles now) => now.Target?.WantedAt is not { } at ? "place " + SolveRail.NotKnown
-        : at == now.Target.Place.Position ? "in the Target" : at == now.A?.Position ? "in A" : at == now.B?.Position ? "in B" : "at " + Number(at);
+        : at == now.Target.Place.Position ? "in the Target" : at == now.A?.Position ? "in A" : at == now.B?.Position ? "in B" : "at " + PlaceNames.Place(at);
 
     // The row that names a role checks neither the other two nor the orbit, so the strip says which role is wrong.
     public IReadOnlyList<TupleProblem> Problems()
@@ -265,7 +268,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // The list of the last search, while the strip shows the place and the buffers that it is for.
     public StripWays? Ways => Off ? null : ways?.Shown is { Why: null } list && roles.Shown is { A: { } a, B: { } b, Target: { } target } && list.Position == (named == ToTarget ? target.Place.Position : target.WantedAt)
         && list.Buffers.SequenceEqual([a.Position, b.Position]) ? list : null;
-    public string? Head => Ways is { } list ? $"{SolveHistory.Counted(list.Ways.Count, "way")} to {Number(list.Position)}, " + (named == ToTarget ? "the Target" : "where the wanted piece is") : null;
+    public string? Head => Ways is { } list ? $"{SolveHistory.Counted(list.Ways.Count, "way")} to {PlaceNames.Place(list.Position)}, " + (named == ToTarget ? "the Target" : "where the wanted piece is") : null;
     public string? Reason => Ways != null ? null : refused ?? ways?.Shown?.Why ?? ways?.Untold?.Why;
     public string? NoUse => draft.Shown?.Core.Parts is { Count: 0 } ? EmptyCore : null;
 

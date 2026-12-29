@@ -845,11 +845,11 @@ internal static partial class Program
     // host's own word for a view (not drawn) wins; with nothing under the pointer the line says nothing is hovered.
     private static void D03CStatusLineNamesTheHoveredSticker()
     {
-        Equal(StatusLine.PickName(12, 900, 2), "piece 12 · sticker 900 · cell 2", "a hovered sticker's name");
+        Equal(StatusLine.PickName(12, 900, 2), "piece 12 · sticker 900 · cell C3", "a hovered sticker's name");
         Equal(StatusLine.PickName(12, 900, null), "piece 12 · sticker 900 · off lattice", "an off-lattice sticker's name");
         Equal(StatusLine.PickName(7, 41, 0), new PieceInspection(7, 41, 0, false, null).Line, "the inspector's words");
         string hovered = StatusLine.Compose(StatusLine.Hovered(null, StatusLine.PickName(7, 41, 0)), new[] { "J K L: twist" }, "revision 3");
-        Check(hovered.StartsWith("piece 7 · sticker 41 · cell 0" + StatusLine.Separator, StringComparison.Ordinal), "the line does not open with the hover: " + hovered);
+        Check(hovered.StartsWith("piece 7 · sticker 41 · cell C1" + StatusLine.Separator, StringComparison.Ordinal), "the line does not open with the hover: " + hovered);
         Equal(StatusLine.Hovered("not drawn", StatusLine.PickName(7, 41, 0)), "not drawn", "the host's word for the view");
         Check(StatusLine.Compose(StatusLine.Hovered(null, null), Array.Empty<string>(), null).StartsWith("nothing hovered", StringComparison.Ordinal),
             "with nothing hovered the line does not say so");
