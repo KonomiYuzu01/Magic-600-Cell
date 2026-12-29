@@ -84,7 +84,10 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (library.OwnViewPoseTree(seat.Host, piece, right, out _) != HostLibrary.Ok)
         {
             seat.Frame.Say(RowWords.Plain(library.LastError(seat.Host)), true);
+            return;
         }
+        // The solver asked for the tree, so the panel that shows it opens, over the fold too.
+        seat.Frame.Reveal(DockSide.Right, Panel);
     }
 
     public void Attach(AdapterSeat seat)
