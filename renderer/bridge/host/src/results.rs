@@ -846,6 +846,8 @@ impl ShellHost {
         if let Some(research) = Refusal::optional(crate::research::jobs(&self.research)).map_err(refused)? {
             jobs.extend(research);
         }
+        self.poll_pose_trees();
+        jobs.extend(self.trees.jobs());
         self.land_opening();
         jobs.extend(self.openings.job());
         Ok(jobs)
@@ -922,6 +924,13 @@ impl ShellHost {
                 }
             }
             M6H_JOB_VIEW => {
+                if self.trees.holds_live(job) {
+                    let cancelled = self.trees.cancel(job);
+                    self.poll_pose_trees();
+                    let why = (!cancelled)
+                        .then(|| Refusal::new("m6h:job.not_live", format!("the view job {job} is not live")));
+                    return Ok((cancelled, why));
+                }
                 self.host.cancel(c600_display::plan::CommandId(job));
                 self.settle_views();
             }

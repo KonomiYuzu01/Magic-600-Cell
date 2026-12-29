@@ -101,6 +101,7 @@ public static class LiveArguments
         // K2 task M3: the bare row takes the selected piece, so it asks for no name.
         SolveStrip.TargetRow => new(Found.Form, "O##.C##.abc", new[] { ArgumentReader.ObjectName }, false),
         SolveStrip.BufferRow => new("the role A or B and a place @O##.C##.abc", "role:@O##.C##.abc", new[] { "A|B", ArgumentReader.ObjectName }) { Parts = new[] { "the role A or B", "a place @O##.C##.abc" } },
+        OwnView.PoseTreeRow => new("a piece O##.C##.abc and optionally left or right", "O##.C##.abc", new[] { ArgumentReader.ObjectName }, false),
         "file.document.new" => new("log or script", "script", new[] { "log|script" }),
         _ => null,
     };
