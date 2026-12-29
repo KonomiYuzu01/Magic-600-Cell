@@ -70,7 +70,7 @@ public sealed partial class ChartView : Control
             points[i] = new Vector2(i * (w + gap) + w / 2, h - tall);
             if (Chart.Form == "bars") DrawRect(new Rect2(i * (w + gap), h - tall, w, tall), colour);
             else DrawCircle(points[i], thin * 2.5f, colour);
-            if (w > text * 2.5f) DrawString(font, new Vector2(i * (w + gap), h - tall - gap), Chart.Points[i].Label, HorizontalAlignment.Center, w, text, t.C("text.dim"));
+            if (w > text * 2.5f) DrawString(font, new Vector2(i * (w + gap), h - tall - gap), NumberKeeper.Words(this, font, text, Chart.Points[i].Label, i * (w + gap), w), HorizontalAlignment.Center, w, text, t.C("text.dim"));
         }
         if (Chart.Form == "line" && n > 1) DrawPolyline(points, colour, thin * 1.5f, true);
     }

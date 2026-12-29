@@ -379,7 +379,7 @@ internal sealed partial class RailCells : Control
         {
             RailCell cell = all[i]; float x = i * step; var box = new Rect2(x + 1, 1, step - 2, h - 2); float mid = x + step / 2;
             float line = fontSize + 2;
-            if (RailTicks.Named(i, working, name, step))
+            if (RailTicks.Named(i, working, name, step) && NumberKeeper.Whole(this, font, fontSize, cell.Id[cut..], RailTicks.From(i, name, step, Size.X)))
                 DrawString(font, new Vector2(RailTicks.From(i, name, step, Size.X), line - 1), cell.Id[cut..], HorizontalAlignment.Left, -1, fontSize, t.C("rail.cell.id"));
             // D15: the orientation glyph, the placeholder instrument, in the box of the rail's own group glyph; a
             // pixel higher, so its ticks end above the track.

@@ -297,7 +297,7 @@ class DraftNotes(unittest.TestCase):
 
 class FitDefects(unittest.TestCase):
     def test_the_chip_text_keeps_off_the_edge_and_the_history_name_takes_the_width(self):
-        """Track C's C6 fit check (GS row 8) found the "Preview pending" chip's text on its top edge and a History name
+        """Track C's C6 fit check (GS row 8) found the "Preview ready" chip's text on its top edge and a History name
         cut to "Repai". The chip's label keeps its own room above and below; the History row's name takes the middle
         width, with its id and time on a line below. The window lane confirms both (d03-c-fit-1280, d03-c-fit-2000)."""
         panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")

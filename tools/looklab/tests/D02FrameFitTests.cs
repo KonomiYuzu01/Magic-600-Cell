@@ -24,6 +24,14 @@ internal static partial class Program
         var short_ = FrameFit.Heights(new[] { new FrameFit.Part(40, 20), new FrameFit.Part(300, 128), new FrameFit.Part(60, 30) }, 1, 200);
         Check(short_.SequenceEqual(new[] { 20, 150, 30 }), "below its wish the main part takes the rest above its floor: " + string.Join(",", short_));
         Check(FrameFit.PairShare > 0 && FrameFit.PairShare < .5, "the pair would like part of the centre, not all of it");
+        // F22 of run 1: a part of lines ends below a whole one, and the main part has what is left.
+        int[] lines = { 18, 33, 48, 63 }; bool stepped = false;
+        for (int height = 128; height <= 260; height++)
+        {
+            var whole = FrameFit.Heights(new[] { new FrameFit.Part(0, 128), new FrameFit.Part(63, 18, lines) }, 0, height);
+            Check(lines.Contains(whole[1]), $"a line is cut at {whole[1]} in {height}"); Check(whole[0] >= 128 && whole.Sum() == Math.Max(height, 146), $"{height}: {string.Join(",", whole)}"); stepped |= whole[1] is 33 or 48;
+        }
+        Check(stepped, "the part has all its lines or one");
         var noMain = FrameFit.Heights(new[] { new FrameFit.Part(50, 10), new FrameFit.Part(50, 10) }, -1, 60);
         Equal(noMain.Sum(), 60, "a column without a main part fits its parts to the height");
         Equal(FrameFit.BottomDockBody(300, 720), 180, "the bottom dock's body takes at most a quarter of 720");

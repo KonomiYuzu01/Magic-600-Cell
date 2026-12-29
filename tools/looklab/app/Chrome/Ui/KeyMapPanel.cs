@@ -291,7 +291,7 @@ public sealed partial class KeyMapPanel : PanelContainer
                         float corner = Math.Min(10, box.Size.Y * .3f);
                         DrawColoredPolygon(new[] { box.End with { Y = box.Position.Y } - new Vector2(corner, 0), box.End with { Y = box.Position.Y }, box.End with { Y = box.Position.Y + corner } }, t.C("text"));
                     }
-                    DrawString(font, box.Position + new Vector2(5, size + 2), cap.Legend, HorizontalAlignment.Left, box.Size.X - 8, size, cap.Label == null ? colour : t.C("text"));
+                    DrawString(font, box.Position + new Vector2(5, size + 2), NumberKeeper.Words(this, font, size, cap.Legend, box.Position.X + 5, box.Size.X - 8), HorizontalAlignment.Left, box.Size.X - 8, size, cap.Label == null ? colour : t.C("text"));
                     if (cap.Grip is { } turn)
                     {
                         // ADR-D01.74: the cap stamps the twist's cycle over the grip's marks with the views' own mark.
@@ -304,7 +304,7 @@ public sealed partial class KeyMapPanel : PanelContainer
                     if (cap.Label == null) continue;
                     string said = cap.State == KeyCapState.OutOfContext && cap.Context != null && KeyMapModel.Where.TryGetValue(cap.Context, out string? place) ? cap.Label + " (" + place + ")"
                         : cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label : cap.State == KeyCapState.Armed ? EscArm.Word + " · " + cap.Label : cap.Label;
-                    DrawMultilineString(font, box.Position + new Vector2(5, size * 2 + 4), said, HorizontalAlignment.Left, box.Size.X - 8, size - 1, 2, cap.State == KeyCapState.OutOfContext ? colour : t.C("text.dim"));
+                    DrawMultilineString(font, box.Position + new Vector2(5, size * 2 + 4), NumberKeeper.Flow(font, size - 1, said, box.Size.X - 8, 2), HorizontalAlignment.Left, box.Size.X - 8, size - 1, 2, cap.State == KeyCapState.OutOfContext ? colour : t.C("text.dim"));
                 }
             }
         }

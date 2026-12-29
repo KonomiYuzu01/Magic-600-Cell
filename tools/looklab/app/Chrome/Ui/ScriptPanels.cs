@@ -414,6 +414,7 @@ public sealed partial class SixCsEditor : VBoxContainer
         TokenSet t = tokens(); Font font = Code.GetThemeFont("font"); int size = Math.Max(8, Code.GetThemeFontSize("font_size") - 2);
         float gap = t.Px("space.4"), lift = t.Px("space.1"), thin = Math.Max(1, t.Px("border.width")); int count = Code.GetLineCount();
         var taken = new HashSet<int>();
+        void Note(Vector2 at, string words, Color ink) => notesOverlay.DrawString(font, at, NumberKeeper.Words(notesOverlay, font, size, words, at.X, notesOverlay.Size.X - t.Px("scrollbar.width") - at.X), HorizontalAlignment.Left, -1, size, ink);
         foreach (ScriptDiagnostic d in Diagnostics.Where(d => d.Line <= count))
         {
             Color colour = t.C(FeedbackPanel.Shapes[d.Severity].Colour);
@@ -422,7 +423,7 @@ public sealed partial class SixCsEditor : VBoxContainer
             notesOverlay.DrawRect(new Rect2(notesOverlay.Size.X - t.Px("scrollbar.width") - gap / 2, y - thin, gap / 2, thin * 2), colour);
             Rect2I end = EndOf(d.Line - 1);
             if (end.Position.X < 0 || end.Position.Y < 0 || !taken.Add(d.Line)) continue;
-            notesOverlay.DrawString(font, new Vector2(end.End.X + gap, end.End.Y - lift), d.Text, HorizontalAlignment.Left, -1, size, colour);
+            Note(new Vector2(end.End.X + gap, end.End.Y - lift), d.Text, colour);
         }
         // The first error line is underlined.
         if (Diagnostics.FirstOrDefault(d => d.Severity == Severity.Error && d.Line <= count) is { } first)
@@ -438,7 +439,7 @@ public sealed partial class SixCsEditor : VBoxContainer
             if (end.Position.Y >= 0)
             {
                 float x = end.End.X + gap * (taken.Contains(Ghost.Line) ? 12 : 1);
-                notesOverlay.DrawString(font, new Vector2(x, end.End.Y - lift), $"Tab ⇥ {Ghost.Title}:  {Ghost.NewLine.Trim()}", HorizontalAlignment.Left, -1, size, t.C("text.off"));
+                Note(new Vector2(x, end.End.Y - lift), $"Tab ⇥ {Ghost.Title}:  {Ghost.NewLine.Trim()}", t.C("text.off"));
             }
         }
         // A read result sits under its region; the one of the caret's region is the bright one.
@@ -454,7 +455,7 @@ public sealed partial class SixCsEditor : VBoxContainer
             Vector2 at = new(Math.Max(end.End.X, 0) + gap, end.End.Y - lift);
             MarkShapes.Draw(notesOverlay, shape, at + new Vector2(size * .4f, -size * .35f), size * .4f, t.C(stale ? "state.stale" : colour));
             string text = (result.Collapsed ? "…" : result.Text) + (stale ? "   · before " + result.Since : "");
-            notesOverlay.DrawString(font, at + new Vector2(size * 1.2f, 0), "⇒ " + text, HorizontalAlignment.Left, -1, size, t.C(stale ? "state.stale" : here ? "text" : "text.dim"));
+            Note(at + new Vector2(size * 1.2f, 0), "⇒ " + text, t.C(stale ? "state.stale" : here ? "text" : "text.dim"));
         }
         // The wait before the host follows the caret, drawn.
         if (!follow.IsStopped() && follow.WaitTime > 0)
@@ -777,7 +778,7 @@ public sealed partial class CanvasSurface : Control
             if (m.Shape == "line") DrawLine(At(m.X, m.Y), At(m.A, m.B), colour, thin, true);
             else if (m.Shape == "circle") DrawArc(At(m.X, m.Y), (float)(m.A * unit), 0, Mathf.Tau, 64, colour, thin, true);
             else if (m.Shape == "dot") DrawCircle(At(m.X, m.Y), (float)(m.A * unit), colour);
-            else DrawString(font, At(m.X, m.Y), m.Text ?? "", HorizontalAlignment.Left, -1, text, colour);
+            else DrawString(font, At(m.X, m.Y), NumberKeeper.Words(this, font, text, m.Text ?? "", At(m.X, m.Y).X, size.X - At(m.X, m.Y).X), HorizontalAlignment.Left, -1, text, colour);
         }
     }
 }

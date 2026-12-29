@@ -199,13 +199,13 @@ public static class PreviewWords
     public static string CommitTip(string? refusal, string what, string keys) => refusal is null or HostPreview.KeysFirst ? $"Commit whole {what} ({keys})" : "Commit is off: " + refusal;
 
     /// <summary>What the bar, the panel and the views call the preview now, with its colour. Only a preview that stands is
-    /// called pending.</summary>
+    /// called ready, as the preview's own pane says it.</summary>
     public static (string Text, string Colour) Of(PreviewModel model) => model switch
     {
         { Working: { } word, Pending: null } => (HostPreview.WorkingOut(word.Letters), "text.dim"),
         { Working: not null } => ("Older preview", "state.stale"),
         { Done: true } => ("Preview committed", "severity.ok"),
-        { Pending: { Status: PreviewStatus.Ready } } => ("Preview pending", "state.preview"),
+        { Pending: { Status: PreviewStatus.Ready } } => ("Preview ready", "state.preview"),
         { Pending: { Status: PreviewStatus.Stale } } => ("Preview out of date", "state.stale"),
         { Pending: not null } => ("Preview refused", "severity.error"),
         _ => ("No preview", "text.dim"),
