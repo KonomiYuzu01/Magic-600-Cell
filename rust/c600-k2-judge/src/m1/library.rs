@@ -8,7 +8,7 @@ const TARGET: &str = "solving/target";
 const BUFFERS: [&str;2] = ["solving/buffer/a","solving/buffer/b"];
 
 #[derive(Default)]
-pub(super) struct Proof {
+pub(crate) struct Proof {
     pub prepared: u64,
     pub start_order: u64,
     pub epoch: u64,

@@ -122,7 +122,7 @@ def make_unit(
             "journal": [0, sha(b"")],
             "previews": entry.get("previews", 0),
         }
-        for key in ("capture", "device", "surface", "launch"):
+        for key in ("capture", "device", "surface", "launch", "copy"):
             if key in entry:
                 seen_row[key] = entry[key]
         log_rows.append(seen_row)
@@ -521,6 +521,29 @@ class PicturesBehaviorTests(unittest.TestCase):
         self.assertEqual(data[1]["frame"]["past"], [{"order": 1, "state": f"{101:064x}"}])
         self.assertIsNone(data[2]["frame"])
         self.assertIn("capture", data[2]["reason"])
+
+    def test_a_picture_of_a_copy_belongs_to_the_copy_that_was_open(self) -> None:
+        import pictures  # noqa: PLC0415
+
+        def copy(number: int, shown_at: int, stop_at: int) -> list[dict]:
+            rows = [frame_row(shown_at, order=number), delivery_row(shown_at + 10_000_000), {"at": stop_at, "kind": "stop", "lost": 0}]
+            return [{"from": "host", "launch": 1 << 32 | number, "seq": seq, **row} for seq, row in enumerate(rows, 1)]
+
+        def look(at: int, of_copy: bool = True) -> dict:
+            return {"capture": [at, at + 5_000_000], **({"copy": True} if of_copy else {})}
+
+        main = host_launch(1, [frame_row(50_000_000, order=9), delivery_row(60_000_000)])
+        looks = [look(200_000_000), look(350_000_000), look(500_000_000), look(760_000_000, False)]
+        for name, first_stops, wanted in (("after", 300_000_000, [1, None, 2, 9]), ("beside", 600_000_000, [1, 1, None, 9])):
+            with self.subTest(name):
+                stream = main[:-2] + copy(1, 100_000_000, first_stops) + copy(2, 400_000_000, 700_000_000) + main[-2:]
+                found = pictures.match_unit(make_unit(self.tmp / name, stream, looks))
+                self.assertEqual([row["frame"] and row["frame"]["order"] for row in found], wanted)
+                self.assertTrue(all(row["reason"] for row in found if row["frame"] is None))
+                self.assertEqual([row["launch"] for row in found if row["frame"]], [no if no == 9 else 1 << 32 | no for no in wanted if no][:-1] + [1])
+        cut = main[:-2] + copy(1, 100_000_000, 300_000_000)[:-1] + main[-2:]
+        with self.assertRaises(pictures.StreamError):
+            pictures.match_unit(make_unit(self.tmp / "cut", cut, looks))
 
 
 class StatementsBehaviorTests(unittest.TestCase):

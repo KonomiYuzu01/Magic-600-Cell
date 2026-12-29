@@ -31,10 +31,19 @@ import record  # noqa: E402
 STREAM_FMT, CHOICES_FMT = "c600-k2-evidence-1", "c600-k2-choices-1"
 HEADER_KEYS = frozenset({"attempt", "build", "fixture", "format", "unit"})
 MAX_BYTES, MAX_LINE, UNCERTAINTY_NS = 256 << 20, 4_096, 5_000_000
+COPY_SHIFT = 32  # the k-th practice copy of launch n writes its rows as launch (n << 32) | k
 
 
 class StreamError(ValueError):
     """Stream, choices, or evidence is damaged, cut, or contradictory."""
+
+
+class Scope:
+    """What the rows of one launch, or of one practice copy that it opened, have said so far."""
+
+    def __init__(self, at: int) -> None:
+        self.heads, self.stopped = {"driver": (1, at), "host": (0, 0)}, False
+        self.by_key, self.last_sub, self.last_del = {}, {}, {}
 
 
 def canonical(value: object) -> bytes:
@@ -87,12 +96,13 @@ def read_chain(path: Path, expected_fmt: str) -> tuple[dict, list[dict]]:
     return header, bodies
 
 
-def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list[dict]]]]:
+def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list[dict]]], dict[int, int]]:
+    """The header, the frames of each launch and of each practice copy, and when each of them stopped."""
     header, bodies = read_chain(path, STREAM_FMT)
     if not bodies:
         raise StreamError("stream has no launches")
     launches: dict[int, dict[tuple[int, int], list[dict]]] = {}
-    lno, stopped, open_launch, heads, by_key, last_sub, last_del = 0, False, False, {}, {}, {}, {}
+    lno, open_launch, scopes, stops = 0, False, {}, {}
     for body in bodies:
         kind, sender = body.get("kind"), body.get("from")
         if sender not in ("driver", "host") or type(kind) is not str:
@@ -101,13 +111,16 @@ def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list
         if not open_launch:
             if (sender, kind, launch, seq) != ("driver", "launch", lno + 1, 1):
                 raise StreamError("launch does not begin with driver launch row")
-            lno, open_launch, stopped = launch, True, False
-            heads, by_key, last_sub, last_del, launches[lno] = {"driver": (1, at), "host": (0, 0)}, {}, {}, {}, {}
+            lno, open_launch, launches[lno], scopes = launch, True, {}, {launch: Scope(at)}
             continue
-        p_seq, p_at = heads[sender]
-        if launch != lno or (stopped and (sender, kind) != ("driver", "exit")) or seq != p_seq + 1 or at < p_at:
+        if launch >> COPY_SHIFT == lno and sender == "host" and launch not in scopes:
+            scopes[launch], launches[launch] = Scope(0), {}
+        scope = scopes.get(launch)
+        if scope is None or (scope.stopped and (sender, kind) != ("driver", "exit")) or seq != scope.heads[sender][0] + 1 \
+                or at < scope.heads[sender][1]:
             raise StreamError("stream sequence, launch, or clock order error")
-        heads[sender] = (seq, at)
+        scope.heads[sender] = (seq, at)
+        by_key, last_sub, last_del = scope.by_key, scope.last_sub, scope.last_del
         if sender == "host" and kind in ("frame", "delivery", "past"):
             key = (_nat(body, "epoch"), _nat(body, "id"), _nat(body, "row"), _nat(body, "frame"))
             ds, gs = (key[0], key[1]), (key[2], key[3])
@@ -119,7 +132,7 @@ def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list
                        "order": _nat(body, "order"), "previews": _nat(body, "previews"), "state": _hex64(body, "state"),
                        "actions": _nat(body, "actions"), "submit_at": at, "delivery_at": None, "past": []}
                 by_key[key] = rec
-                launches[lno].setdefault(ds, []).append(rec)
+                launches[launch].setdefault(ds, []).append(rec)
             elif kind == "delivery":
                 rec = by_key.get(key)
                 if rec is None or rec["delivery_at"] is not None or at < rec["submit_at"] or (ds in last_del and gs <= last_del[ds]):
@@ -132,14 +145,14 @@ def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list
         elif sender == "host" and kind == "stop":
             if _nat(body, "lost") != 0:
                 raise StreamError("host lost rows in launch")
-            stopped = True
+            scope.stopped, stops[launch] = True, at
         elif sender == "driver" and kind == "exit":
-            if not stopped:
+            if not all(scope.stopped for scope in scopes.values()):
                 raise StreamError("launch exited without host stop row")
             open_launch = False
     if open_launch:
         raise StreamError("stream cut off before launch exit")
-    return header, launches
+    return header, launches, stops
 
 
 def parse_choices(path: Path, stream_header: dict, launches: dict) -> dict[int, dict]:
@@ -185,6 +198,16 @@ def _match_one(surfaces: dict[tuple[int, int], list[dict]], capture: object, unc
     return dict(only), None
 
 
+def _copy_on_screen(launches: dict, stops: dict[int, int], parent: int, capture: object, uncertainty_ns: int) -> int | None:
+    """The one practice copy of `parent` that can have been open while the driver looked at a copy's window: it had delivered a picture
+    by then, and it had not stopped before."""
+    if not (isinstance(capture, list) and len(capture) == 2 and all(type(t) is int for t in capture)):
+        return None
+    shown = [no for no, surfaces in launches.items() if no >> COPY_SHIFT == parent and stops[no] + uncertainty_ns >= capture[0] and any(
+        rec["delivery_at"] is not None and rec["delivery_at"] <= capture[1] for frames in surfaces.values() for rec in frames)]
+    return shown[0] if len(shown) == 1 else None
+
+
 def match_unit(unit_folder: Path, *, stream: Path | None = None, choices: Path | None = None,
                uncertainty_ns: int = UNCERTAINTY_NS) -> list[dict]:
     if type(uncertainty_ns) is not int or uncertainty_ns <= 0:
@@ -201,7 +224,7 @@ def match_unit(unit_folder: Path, *, stream: Path | None = None, choices: Path |
         record.pictures(ev_dir, rows)
     except record.Damaged:
         raise StreamError("evidence log or picture digest is damaged") from None
-    stream_header, launches = parse_stream(stream_path)
+    stream_header, launches, stops = parse_stream(stream_path)
     looks = parse_choices(choices_path, stream_header, launches) if choices_path else {}
     out, opened = [], 0
     for row in rows:
@@ -216,9 +239,11 @@ def match_unit(unit_folder: Path, *, stream: Path | None = None, choices: Path |
         cap = row.get("capture")
         if look_row is not None and isinstance(cap, list) and len(cap) == 2 and all(type(t) is int for t in cap) and look_row["at"] < cap[1]:
             raise StreamError("choices look time precedes capture end")
-        matched, reason = _match_one(launches[launch], cap, uncertainty_ns, row.get("device"), row.get("surface")) if launch in launches else (None, "no stream data for launch")
+        own = _copy_on_screen(launches, stops, launch, cap, uncertainty_ns) if row.get("copy") is True else launch
+        matched, reason = _match_one(launches[own], cap, uncertainty_ns, row.get("device"), row.get("surface")) if own in launches else \
+            (None, "no stream data for launch" if own is not None else "not exactly one practice copy was open")
         out.append({"capture": cap if isinstance(cap, list) else None, "frame": matched, "image": row["frame"],
-                    "launch": launch, "look": look_no, "reason": reason})
+                    "launch": own if own in launches else launch, "look": look_no, "reason": reason})
     return out
 
 
