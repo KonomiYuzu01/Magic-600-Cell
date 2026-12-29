@@ -82,7 +82,7 @@ fn known(ok: bool, detail: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(missing(detail)) }
 }
 
-fn read_capped(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_capped(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
     let file = File::open(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => missing(format!("missing {what}")),
         k => missing(format!("cannot read {what} ({k:?})")),
@@ -198,20 +198,20 @@ fn keys(action: &Value) -> Option<Value> {
     }
 }
 
-fn safe_rel(rel: &str) -> Result<&Path> {
+pub(crate) fn safe_rel(rel: &str) -> Result<&Path> {
     let p = Path::new(rel);
     ensure(!rel.is_empty() && !p.is_absolute() && !rel.contains(':') && !rel.starts_with(['/', '\\'])
         && p.components().all(|c| matches!(c, std::path::Component::Normal(_))), "invalid relative solve path")?;
     Ok(p)
 }
 
-fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
+pub(crate) fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
     let (len, sha) = pair(seal).ok_or_else(|| missing(format!("unreadable seal of the {name}")))?;
     known(bytes.len() as u64 >= len, &format!("the {name} is cut"))?;
     ensure(bytes.len() as u64 == len && sha256_hex(bytes) == sha, &format!("the {name} is damaged or altered"))
 }
 
-fn check_imported(report: &Value) -> Result<()> {
+pub(crate) fn check_imported(report: &Value) -> Result<()> {
     let rows: Vec<&Value> = list(report, "entries")?.iter().filter(|e| e.get("row").is_some()).collect();
     if rows.len() as u64 != nat(report, "actions")? { return Err(missing("replay report does not cover all actions")); }
     let mut logs = BTreeSet::new();
@@ -228,6 +228,15 @@ fn check_imported(report: &Value) -> Result<()> {
         let back = matches!(string(r, "row")?, "session.undo" | "session.redo")
             && r.get("target").and_then(Value::as_i64).and_then(|t| u64::try_from(t).ok()).is_some_and(|t| logs.contains(&t));
         ensure(r.get("import") == Some(&Value::Null) || logs.contains(&num) || back, "unit used an imported macro")?;
+    }
+    Ok(())
+}
+
+/// No action takes back one of the `prepared` ones.
+pub(crate) fn check_targets(entries: &[Value], prepared: u64) -> Result<()> {
+    let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= prepared);
+    for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
+        ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
     }
     Ok(())
 }
@@ -319,6 +328,7 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
     if m1::unsure(choices.iter(), choices, rows) { said.push("an input without a known outcome".into()); }
     if unsure > 0 && matches!(task, "M1" | "M3" | "M4" | "M8") { said.push(format!("nobody knows that the solver had the last picture handed over ({unsure} of {} decisions)", decisions().count())); }
     if matches!(task, "M1" | "M3" | "M4" | "M8") && of(rows, "previews") > 0 && of(rows, "look") == 0 { said.push("the window never told that a preview was shown whole (no look row)".into()); }
+    if task == "M10" && of(rows, "checked") == 0 { said.push("no row says which file a check read, nor what it answered (checked)".into()); }
     said
 }
 
@@ -420,6 +430,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let main_idx = rels.iter().position(|&r| r == "session").or_else(|| rels.iter().position(|r| r.ends_with("/session"))).unwrap_or(0);
         let (mut main_rep, pid) = (Value::Null, std::process::id());
         for (i, (folder, seal)) in folders.iter().zip(end_solves.iter()).enumerate() {
+            if task == "M6" && m6::is_practice(folder)? { continue }
             let mut expect = seal.clone();
             if task == "M3" && i == main_idx {
                 let ops = field(&start, "operands")?;
@@ -443,12 +454,9 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let base_e = if prepared == 0 { entries.first() } else { entries.iter().find(|e| nat(e, "number").ok() == Some(prepared)) }
             .ok_or_else(|| bad("start prepared entry missing in replay"))?;
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
-        for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
-            let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= prepared);
-            ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
-        }
+        check_targets(entries, prepared)?;
 
-        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M7" | "M8");
+        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M6" | "M7" | "M8" | "M10");
         let (mut pictures, mut unm) = (Vec::new(), Vec::new());
         if let Some(hp) = opts.handoff {
             let ho = read_json(hp, 32 << 20, "handoff file")?;
@@ -488,6 +496,14 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             "M4" => { v.task_judge = "M4"; let (o, l) = m1::m4(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M7" => { v.task_judge = "M7"; let (o, l) = m1::m7(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M8" => { v.task_judge = "M8"; let (o, l) = m1::m8(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
+            "M6" | "M10" => {
+                let solves = rels.iter().zip(&folders).zip(end_solves).map(|((rel, folder), seal)| (*rel, folder, seal)).collect();
+                let kept = m6::kept(&m6::Place { world: &world, sealed: sealed_f, start: start_path, facts: &start, log: &log, solves, main: main_idx, scratch })?;
+                let (name, judge) = if task == "M6" { ("M6", m6::m6 as m6::Judge) } else { ("M10", m6::m10 as m6::Judge) };
+                v.task_judge = name;
+                let (o, l) = judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), &kept);
+                (o, l.to_vec())
+            }
             _ => unreachable!(),
         };
         v.lines = lines.iter().map(|&o| text(label(o))).collect();

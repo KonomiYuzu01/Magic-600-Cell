@@ -159,6 +159,7 @@ J4 uses the driver's existing vocabulary and header. These additional host bodie
 | `rows` | The host hands a repair result to the window in `m6h_job_result`. Session job `id`, command ID digest `command`, cap `look`, base digest `state`, state and protection counters `order` and `epoch`, row count `rows`, SHA-256 of the canonical row array `last`, and `actions` (0 complete, 1 stale, 2 stopped or incomplete). A cancelled job with no value has only its existing terminal fate. |
 | `events` | The window mounts the list for job `id`. The first 60 bits of the displayed tuples' SHA-256 are `row`. An initial mark sets `actions`. A bare sample has no job and cannot prove display of a session result. |
 | `actions` | The window successfully stages a pick at `press` from job `id`. One-based index `row`, x, d, y, z in `look`, `order`, `decision`, `frame`, and the positive magnitude of the drop in `events`. |
+| `checked` | A completed `file.log.check` job `id` read a file with the SHA-256 `last` and answered in `actions`, 1 for passed and 0 for not. No program writes it yet. |
 | `copy` | The parent launch starts a practice-copy process with derived launch `id` (`(parent << 32) \| k`). Copy rows share the same pipe in whole-row writes `<= 4096` bytes, keep their own `seq`, openings and works apart from the solve, and require both an `opening` and a `stop` with matching summary in `ends.launches[*].copies`. |
 | `ropen` | A research session starts with research opening `opening` (counting from 1 per launch, apart from solve openings) and `epoch` (`0` new, `1` reopen), so M9 sessions stay separate from solves. |
 | `rclose` | Research opening `opening` closed after all its research jobs ended; an unclosed research session at `stop` fails completeness. |
@@ -174,6 +175,29 @@ For a repair request the host's `dispatch` holds the cap and its presence bit in
 `m1::m7` and `m1::m8` take the same checked inputs as `m1::judge` through the start digest. They return the overall outcome and the sentences in task order. The same stream, input, adoption and whole-preview checks apply. Frames submitted outside the opening do not belong to it, even when confirmation crosses an opening boundary. A history change between camera looks leaves the gesture unprovable unless the camera row itself wrote it.
 
 M7 uses the replay's exact off-lattice flag and checked exit projection. M8 starts after three prepared actions. It rebuilds the pinned state from checked matrices, verifies the state digest and re-enumerates the requested list once in kernel order, without a budget or ranking. The kernel takes the state, menu and cap. Protection is bound by its revision and checked on the word by replay. The comparison uses the length and full ordered digest. Two independent all-cap rim summaries give grip N before and after the word. This work runs in the judge only. A mounted list and a matched delivery still require an independent picture match. A host-only test cannot prove window wiring or pixel content.
+
+### M6 and M10
+
+`m6::m6` and `m6::m10` take the checked inputs of `m1::judge` through the start digest and `m6::Kept`, which `m6::kept` reads from the closed world, the folder of the start and the driver's log. They return the overall outcome and six sentences in task order. M6 starts after three prepared actions, M10 after one. Every file is checked against its seal first. The folder of the start counts only where it has the `files_digest` of its facts.
+
+| Task and sentence | What decides it |
+| --- | --- |
+| M6 1 | The completed `session.practice`, the `copy` row and the copy's own `opening`, with the genesis of a journal that is not the main solve's and whose profile is `solving` |
+| M6 2 | The source begins with `edition "6cs-1"`, and the driver typed each of its lines. Of a source that was mended, the copy's `workspace-record.json` has to say `own`, and nothing may have been pasted |
+| M6 3 | The program runs an entry only from text that it has just compiled without a finding, by its digest. The sealed file in `files/` has that digest, and it was closed and opened after its last save |
+| M6 4 | The `previews` row inside the completed job of `tool.<module>.<entry>`, and the block in the copy's `handed` that it was made for: author `own`, the entry and the digest of the source. A word gets a new line there when its maker changes. The preview's `command` is the digest of the letters with the block, so it names the one |
+| M6 5 | One word of two steps with the literal of that preview, which the solver had on the screen and pressed for |
+| M6 6 | The main journal ends at the start digest, and after the prepared entries it has none but those of the layout history. Those do not count, as in `left()` of `beside.py`: the solver opens the editor in the original, which moves its panes, and the window stores that |
+| M10 1 | A completed `file.log.export`, and a log outside the solve's folder that is none of the start's and whose moves reach the start digest on the judge's own arrays |
+| M10 2 | A `checked` row for the damaged log with 0. The judge shows itself that the two logs differ in nothing but the saved state. **No program writes `checked` yet**, so the sentence stays unprovable. The reader knows its fields: `id` the job of `file.log.check`, `last` the SHA-256 of the checked bytes, `actions` 1 for passed and 0 for not |
+| M10 3 | The journal's `request` of the import is made again from the file's name, its SHA-256 and the confirmation. A check was completed before it in the same launch, and a checkpoint that reaches the state before the import, without an import of its own, is in `saves` |
+| M10 4 | `preferences` of `workspace.json` equal those of the start. Each `state` row holds the digest of the start's unsaved scripts, or those scripts stand in the session log that was kept at last |
+| M10 5 | Undo and redo of the import, pressed for in a later launch, back to the start digest and forth to the log's state |
+| M10 6 | No import that ended without a commit wrote an action, and every step after the first completed check was asked for |
+
+The program writes no note for the two actions that prepare a practice copy, and `replay` refuses an action without one. `m6` therefore replays the copies of M6 itself and lets only the actions before the first `command_epoch` go without an origin. The common checks hold in every copy, also in one that was given up: no imported macro, and no action that takes back a prepared one. Of several copies the one that proves most sentences counts, and among equals one whose own checks hold. A copy's pictures are matched against the rows of the copy that was open then. Its journal prefix at a picture follows from its `action` rows, because the driver counts the frames of the main journal only.
+
+### The checked inputs
 
 `m1::judge` takes the replay output, validated stream and choice bodies, and independently matched pictures with journal prefix lengths counted in frames. Supply the checked start digest only after the external checks in its contract. An absent or ambiguous picture match leaves the unit unprovable. The last flag requires coverage even for a head superseded before adoption.
 
