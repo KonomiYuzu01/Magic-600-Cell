@@ -188,6 +188,8 @@ internal static partial class Program
         (bool, string, string) IServiceHost.OpenFolder(string folder) => (true, """{"version":1,"folder":"logs"}""", "");
         (bool, string, string) IServiceHost.Documents() => (true, JsonSerializer.Serialize(new { version = 1, session = "s", epoch = 1, folders = new[] { "logs" }, session_file = "session.c600log", active = (string?)null, documents = docs.Keys.Select(Told), drafts = new { back = Array.Empty<string>(), kept = Array.Empty<string>() }, moved = Array.Empty<string>(), recordings = Array.Empty<object>(), opening = Opening }), "");
         (bool, string, string) IServiceHost.Document(string id) { Dictionary<string, object?> told = Told(id); (told["version"], told["opening"], told["contents"]) = (1, Opening, Encoding.UTF8.GetString(docs[id].Bytes)); return (true, JsonSerializer.Serialize(told), ""); }
+        (bool, string, string) IServiceHost.DocumentFile(string id) => throw new Exception("no file here has another text");
+        (bool, string, string) IServiceHost.Choose(string expect, string digest, string version) => throw new Exception("no file here has another text");
         (bool, string, string) IServiceHost.Edit(string expect, string contents) => throw new Exception("the window edited a document");
         (bool, string, string) IServiceHost.Views() => (true, """{"version":1,"views":[]}""", "");
         (bool, string, string) IServiceHost.Result(string command, string request, string digest) => results.FirstOrDefault(one => "d" + one.Key == digest) is { Value: { } value } ? (true, JsonSerializer.Serialize(value), "") : (false, "", "no such result");

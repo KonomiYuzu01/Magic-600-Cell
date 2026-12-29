@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
 using Magic600.Shell;
+using Magic600.Shell.Editor;
 
 // K2 P4-30: opening and saving files as a person does. A row of files without a file asks the system's file dialog (FileChoice),
 // a document has its file again after a restart, and one that has not says why. The rules are run against K2P3Host.cs; the host's
@@ -15,7 +16,8 @@ internal static partial class Program
     {
         K2FilesARowWithoutAFileAsksForOne, K2FilesACancelDoesNothing, K2FilesOneDialogStands, K2FilesTheAnswerIsForWhatAskedForIt,
         K2FilesOnlyTheNamedFileIsWritten, K2FilesAnImportOpensItsLog, K2FilesADocumentKeepsItsFile, K2FilesAFolderThatIsGoneIsSaid,
-        K2FilesAFileThatChangedOutsideStays, K2FilesAnotherWindowsTextStays, K2FilesTheImportSaysWhatIsTrue, K2FilesNoPathIsShownOrSent,
+        K2FilesAFileThatChangedOutsideStays, K2FilesAnotherWindowsTextStays, K2FilesAChoiceIsForWhatIsShown, K2FilesAFileThatIsNoTextIsNotChosen,
+        K2FilesAChoiceStandsInItsPane, K2FilesTheImportSaysWhatIsTrue, K2FilesNoPathIsShownOrSent,
         K2FilesTheWindowHasOneDialog, K2FilesSavedMeansInItsFile, K2FilesTheWindowGoesAfterItsDialog, K2FilesADialogThatDoesNotAnswerKeepsNoWindow,
         K2FilesEveryWayOutWaitsForTheDialog, K2FilesTheIconIsTheOneDrawnForTheSize,
     }.Select(run => (run.Method.Name, run));
@@ -162,27 +164,114 @@ internal static partial class Program
         host = K2Restart(K2Left(), null, K2P3Folder); host.Show(K2Script(host).Id); host.Picks(K2SaveAs); Equal(host.Dialog!.Name, "a.6cs"); string far = Path.Combine(K2P3Other, "a.6cs"); host.Picked(far); Equal((host.Disk[far], host.Tabs), ("one", "Session, a.6cs"), "Save as");
     }
 
-    // Never 1: a file that another program wrote stays until the solver says that it goes, and the text here stays too.
+    // K2 A-01, the two texts of a document whose file has another one (the host's half: rust/c600-session/tests/recovery.rs).
+    //   1. A newer file is never written over before the solver could see its text here: no row does it, and no yes to a question.
+    //   2. A choice writes no file, and a text that it leaves out goes from the tab only with the host's word that it was done.
+    //   3. A choice never reaches another document, another text, another opening or another file than the ones shown.
+    //   4. A file that changed again is shown again before it is chosen about.
+    //   5. A file that is no text, or does not read, is said, and neither taken nor given up; the other documents are read all the same.
+    // Why nothing was chosen, or null.
+    private static string? K2Disk(K2P3Host host, string word)
+    {
+        int said = host.Said.Count;
+        return host.Run(DiskChoice.Row, word, UserEvent.Click(DiskChoice.BarInput)) ?? (host.Said.Count > said && host.Said[^1].StartsWith("refused: ", StringComparison.Ordinal) ? host.Said[^1]["refused: ".Length..] : null);
+    }
+    private static K2P3Host K2Parted(string theirs = "theirs") { var host = K2Restart(K2Left(), disk => disk[K2P3Path("a.6cs")] = theirs); host.Show(K2Script(host).Id); return host; }
+
+    // Never 1 and 2: both texts are here, the solver looks at each, and goes on with one.
     private static void K2FilesAFileThatChangedOutsideStays()
     {
-        string at = K2P3Path("a.6cs"); var host = K2Restart(K2Left(), disk => disk[at] = "theirs"); Document script = K2Script(host); host.Show(script.Id);
-        Equal((host.Tabs, script.Text, host.Disk[at]), ("Session, a.6cs*", "one", "theirs"), "a file that changed between two starts");
-        Equal(host.Set.Problems().Single().Text, "its file changed on disk · the text here is the session's · Save asks before it replaces the file", "what the document says");
-        Equal(host.Picks(K2Save), null); Replacing? asked = null; Equal((host.Asks(), host.Disk[at]), ("solves/a.6cs", "theirs"), "a save wrote over it"); asked = host.Asked; Equal(asked!.Words, "solves/a.6cs changed on disk since this document read or saved it.");
-        host.No(); Equal((host.Disk[at], K2Script(host).Text, host.Tabs), ("theirs", "one", "Session, a.6cs*"), "the solver's no");
-        host.Picks(K2Save); host.Asks(); host.Yes(); Equal((host.Disk[at], host.Tabs, host.Set.Problems().Count), ("one", "Session, a.6cs", 0), "the solver's yes");
+        string at = K2P3Path("a.6cs"); var host = K2Parted(); Document script = K2Script(host);
+        Equal((host.Tabs, script.Text, script.DiskText, script.Shown, host.Disk[at]), ("Session, a.6cs*", "one", "theirs", "one", "theirs"), "a file that changed between two starts");
+        Equal(host.Set.Problems().Single().Text, "its file changed on disk · the text here is the session's · choose a version first", "what the document says"); Equal(DiskChoice.Line(script), "Changed on disk · showing the session's text", "what the bar says");
+        Equal(host.Picks(K2Save), "its file changed on disk · choose a version first"); Equal((host.Asks(), host.Disk[at], host.Rows(K2Save)), (null, "theirs", 0), "a save before the choice");
+        string before = host.Picture; Equal(K2Disk(host, "show"), null); Equal((script.Shown, host.Said[^1], DiskChoice.Line(script), DiskChoice.ShowLabel(script)), ("theirs", "showing the file on disk · a.6cs", "Changed on disk · showing the file on disk", "Show session's text"), "the other text");
+        Equal(K2Disk(host, "show"), null); Equal((script.Shown, host.Said[^1], host.Picture), ("one", "showing the session's text · a.6cs", before), "a look changes something");
+        Equal(K2Disk(host, "keep"), null); Equal((host.Disk[at], script.Text, script.DiskText, host.Tabs, host.Set.Problems().Count, host.Said[^1]), ("theirs", "one", null, "Session, a.6cs*", 0, "kept the session's text · a.6cs is not written until Save"), "the session's text");
+        Equal(K2Disk(host, "file"), DiskChoice.LiveNotChanged, "a second choice"); Equal(host.Picks(K2Save), null); Equal((host.Disk[at], host.Tabs), ("one", "Session, a.6cs"), "the save after the choice");
+        // The file's text: the editor has it, as another one than was typed there, and nothing is left to be saved.
+        host = K2Parted(); script = K2Script(host); var box = new K2P3Box(host); K2Disk(host, "show"); Equal(K2Disk(host, "file"), null);
+        Equal((host.Disk[at], script.Text, script.DiskText, box.Text, host.Tabs, host.Said[^1]), ("theirs", "theirs", null, "theirs", "Session, a.6cs", "took the file on disk · the session's text of a.6cs is dropped"), "the file's text");
+        box.Type("theirs, and mine"); Equal(host.Picks(K2Save), null); Equal((host.Disk[at], host.Tabs), ("theirs, and mine", "Session, a.6cs"), "a save after the file was taken");
+        // A choice stands over a restart, for that file and for no later one.
+        foreach (var (word, text, tabs) in new[] { ("keep", "one", "Session, a.6cs*"), ("file", "theirs", "Session, a.6cs") })
+        {
+            host = K2Parted(); K2Disk(host, word); host = K2Restart(host); script = K2Script(host); Equal((script.Text, script.DiskText, host.Tabs, host.Disk[at]), (text, null, tabs, "theirs"), word + " and a restart");
+            host = K2Restart(host, disk => disk[at] = "newest"); script = K2Script(host); Equal((script.Text, script.DiskText, host.Tabs, host.Disk[at]), (text, "newest", "Session, a.6cs*", "newest"), word + " and a file that changed after it");
+        }
+        // A log is checked again with the text that it has then.
+        host = new K2P3Host(); host.Opened("m.c600log", "a good log"); host.Finish(1); host = K2Restart(host, disk => disk[K2P3Path("m.c600log")] = "a good log, longer"); Document log = host.Set.Documents[1]; host.Show(log.Id); Equal(K2Disk(host, "file"), null); host.Finish(host.Feed.Jobs.Live.Single().Job); Equal((log.Text, log.Binding), ("a good log, longer", "saved"), "a log");
         // A file that is not there any more has nothing to lose.
-        host = K2Restart(K2Left(), disk => disk.Raw.Remove(at)); Equal((host.Tabs, host.Set.Problems().Single().Text.Split(" · ")[0]), ("Session, a.6cs*", "its file does not open"), "a file that is gone"); host.Show(K2Script(host).Id); host.Picks(K2Save); Equal((host.Disk[at], host.Tabs, host.Asks()), ("one", "Session, a.6cs", null), "it is written again");
+        host = K2Restart(K2Left(), disk => disk.Raw.Remove(at)); Equal((host.Tabs, host.Set.Problems().Single().Text), ("Session, a.6cs*", "its file does not open · the text here is the session's"), "a file that is gone"); host.Show(K2Script(host).Id); host.Picks(K2Save); Equal((host.Disk[at], host.Tabs, host.Asks()), ("one", "Session, a.6cs", null), "it is written again");
     }
 
-    // Never 1, two windows: what the other one saved since is not written over, and what is typed here stays.
+    // Never 1 and 4, two windows: what the other one saved since is not written over, and what is typed here stays.
     private static void K2FilesAnotherWindowsTextStays()
     {
-        string at = K2P3Path("a.6cs"); var host = K2Left(); var box = new K2P3Box(host); host.Show("solves/a.6cs"); box.Type("mine"); host.Disk[at] = "the other window's";
-        host.Picks(K2Save); Equal((host.Disk[at], host.Asks(), host.Tabs), ("the other window's", "solves/a.6cs", "Session, a.6cs*"), "a save wrote over another window's text");
-        // The yes is for the text that the solver saw then.
-        box.Type("mine, later"); host.Yes(); Equal((host.Disk[at], K2Script(host).Text), ("the other window's", "mine, later"), "a yes for an earlier text");
-        host.Picks(K2SaveAs); host.Picked(at); Equal((host.Disk[at], host.Asks()), ("the other window's", "solves/a.6cs"), "Save as onto the document's own file"); host.Yes(); Equal((host.Disk[at], host.Tabs), ("mine, later", "Session, a.6cs"), "the yes for it");
+        string at = K2P3Path("a.6cs"); var host = K2Left(); var box = new K2P3Box(host); host.Show("solves/a.6cs"); box.Type("mine"); host.Disk[at] = "the other window's"; Document script = K2Script(host);
+        host.Picks(K2Save); Equal((host.Disk[at], host.Asks(), host.Tabs, script.DiskText), ("the other window's", null, "Session, a.6cs*", "the other window's"), "a save wrote over another window's text, or does not show it");
+        Check(host.Said.Any(said => said.EndsWith("`solves/a.6cs` changed on disk since this document read or saved it", StringComparison.Ordinal)), "the refused save says nothing");
+        // A Save as onto the document's own file is the same save, and one onto another file leaves both.
+        host.Picks(K2SaveAs); host.Picked(at); Equal((host.Disk[at], host.Asks(), script.Text), ("the other window's", null, "mine"), "Save as onto the document's own file");
+        // What is typed before the choice is the session's text then.
+        box.Type("mine, later"); Equal((script.Text, script.DiskText), ("mine, later", "the other window's"), "an edit loses the file's text");
+        foreach (var (word, next) in new[] { ("file", "their next one"), ("keep", "their last one") })
+        {
+            host.Disk[at] = next; Equal(K2Disk(host, word), DiskChoice.Moved, word + " for a file that changed again"); Equal((host.Disk[at], script.Text, script.DiskText, box.Text), (next, "mine, later", next, "mine, later"), "the newer text is not shown");
+        }
+        Equal(K2Disk(host, "keep"), null, "the text that is shown"); host.Picks(K2Save); Equal((host.Disk[at], host.Tabs), ("mine, later", "Session, a.6cs"), "the save after the choice");
+        box.Type("mine again"); host.Disk[at] = "theirs again"; host.Picks(K2Save); host.Picks(K2SaveAs); host.Picked(K2P3Path("b.6cs")); Equal((host.Disk[at], host.Disk[K2P3Path("b.6cs")], script.DiskText, host.Tabs), ("theirs again", "mine again", null, "Session, b.6cs"), "Save as to another file");
+        // The folder was gone at the start: a Save as onto the file that the document had is no new file.
+        host = K2Restart(K2Left(), disk => disk[at] = "theirs", K2P3Folder); host.Gone.Clear(); host.Show(K2Script(host).Id); host.Picks(K2SaveAs); host.Picked(at); Equal((host.Disk[at], host.Asks(), K2Script(host).DiskText, K2Script(host).Text), ("theirs", null, "theirs", "one"), "a file that is found again");
+    }
+
+    // Never 3 and 2: the choice goes to the document that its bar stands on, at the text shown, and an answer that does not read drops nothing.
+    private static void K2FilesAChoiceIsForWhatIsShown()
+    {
+        string at = K2P3Path("a.6cs"), beside = K2P3Path("b.6cs");
+        foreach (string word in new[] { "keep", "file" })
+        {
+            K2P3Host Two() { var made = K2Left(); made.Opened("b.6cs", "b"); made = K2Restart(made, disk => (disk[at], disk[beside]) = ("theirs", "b, theirs")); made.Show("solves/b.6cs"); return made; }
+            var host = Two(); Equal(K2Disk(host, "solves/a.6cs:" + word), null); Document a = host.Doc("solves/a.6cs"), b = host.Doc("solves/b.6cs");
+            Equal((a.DiskText, b.Text, b.DiskText, host.Set.Active.Id), (null, "b", "b, theirs", b.Id), word + " reached the document that was shown"); Equal(K2Disk(host, "solves/c.6cs:" + word), "no open document `solves/c.6cs`");
+            // The session has another text of it, and another solve is open: nothing is chosen.
+            host = Two(); a = host.Doc("solves/a.6cs"); host.Writes(a.Id, "a program's"); Equal(K2Disk(host, a.Id + ":" + word), DiskChoice.Moved); Equal((host.Doc(a.Id).Text, host.Doc(a.Id).DiskText, host.Disk[at]), ("a program's", "theirs", "theirs"), word + " for another text");
+            host = Two(); host.Key("s2"); string texts = host.Texts; K2Disk(host, "solves/a.6cs:" + word); Equal((host.Texts.Contains("theirs", StringComparison.Ordinal), host.Disk[at]), (false, "theirs"), word + " for another solve"); Check(texts == "one|b", "the texts before: " + texts);
+            // The answer is lost: the session is asked what it has.
+            foreach (bool done in new[] { false, true })
+            {
+                host = Two(); if (done) host.Change("choose " + (word == "keep" ? "text" : "file") + " solves/a.6cs", answer => answer["sha256"] = new string('0', 64)); else host.Fail("choose " + (word == "keep" ? "text" : "file") + " solves/a.6cs");
+                Check(K2Disk(host, "solves/a.6cs:" + word) != null, "a lost answer says nothing"); host.Services.Settle(); a = host.Doc("solves/a.6cs");
+                Equal((a.Text, a.DiskText, host.Disk[at]), done ? (word == "keep" ? "one" : "theirs", null, "theirs") : ("one", "theirs", "theirs"), $"{word}, done: {done}");
+            }
+        }
+        Equal(K2Disk(K2Parted(), "both"), DiskChoice.Words); Equal(K2Disk(K2Parted(), ""), DiskChoice.Words);
+    }
+
+    // Never 5.
+    private static void K2FilesAFileThatIsNoTextIsNotChosen()
+    {
+        string at = K2P3Path("a.6cs"); var host = K2Left(); host.Opened("b.6cs", "b"); host = K2Restart(host, disk => disk.Raw[at] = new byte[] { 0xff, 0xfe }); Document script = host.Doc("solves/a.6cs"); host.Show(script.Id);
+        const string none = "its file changed on disk and is no text · the text here is the session's · use Save as", shut = "its file changed on disk and does not open now · the text here is the session's · use Save as";
+        foreach (string word in new[] { "show", "keep", "file" }) Equal(K2Disk(host, word), none);
+        host.Picks(K2Save); host.Picks(K2SaveAs); host.Picked(at); Equal((host.Asks(), script.Text, script.DiskText, host.Disk.Raw[at].Length), (null, "one", null, 2), "a file that is no text"); Equal(host.Set.Problems().Single().Text, none);
+        host.Picks(K2SaveAs); host.Picked(K2P3Path("c.6cs")); Equal((host.Disk[K2P3Path("c.6cs")], host.Disk.Raw[at].Length, host.Tabs), ("one", 2, "Session, c.6cs, b.6cs"), "Save as");
+        // Another program holds the file: the documents are read, and the next look has its text.
+        host = K2Left(); host.Opened("b.6cs", "b"); host.Show("solves/a.6cs"); host.Put("solves/a.6cs", "mine"); host.Disk[at] = "theirs"; host.Locked.Add(at); host.Picks(K2Save); script = host.Doc("solves/a.6cs");
+        Equal((host.Tabs, script.Text, script.DiskText, host.Services.Unread), ("Session, a.6cs*, b.6cs", "mine", null, null), "a file that does not read keeps the documents away"); Equal(host.Set.Problems().Single().Text, shut); Equal(K2Disk(host, "file"), shut);
+        host.Locked.Clear(); host.Show("solves/b.6cs"); host.Show(script.Id); host.Services.Settle(); Equal((script.DiskText, host.Disk[at]), ("theirs", "theirs"), "the next look");
+    }
+
+    // The bar stands on the document's own pane, also of a script that the editor shows else, and its press names that document.
+    private static void K2FilesAChoiceStandsInItsPane()
+    {
+        string documents = Repo("renderer/shell/project/D02/ShellDocuments.cs");
+        Check(documents.Contains("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here && document.DiskText == null)", StringComparison.Ordinal), "a script that waits for a choice has no pane with the bar");
+        Check(documents.Contains("Run?.Invoke(DiskChoice.Row, Shown.TryGetValue(pane, out Document? of) ? of.Id + \":\" + word : word, UserEvent.Click(DiskChoice.BarInput))", StringComparison.Ordinal), "a press of the bar does not name its document");
+        Check(documents.Contains("Shown.Where(one => !set.Documents.Contains(one.Value) || PaneOf(one.Value) != one.Key)", StringComparison.Ordinal), "the pane of a script stays with its old text after the choice");
+        Equal(EditorPlace.PaneOf(K2Script(K2Parted()), false), "document:solves/a.6cs", "the pane of the script");
+        // The words name no exit: the file may have changed while the solve was open.
+        Document live = K2Script(K2Parted()); foreach (string words in new[] { DiskChoice.Line(live), DiskChoice.ShowLabel(live), DiskChoice.Keep(live).Label, DiskChoice.Keep(live).Tip, DiskChoice.Take(live).Tip, DiskChoice.Said("keep", live), DiskChoice.Said("file", live), live.Held!.PlaceNote! }) Check(!words.Contains("exit", StringComparison.Ordinal), "an exit that was none: " + words);
     }
 
     // Wanted 4: the import says why the log is in no file.
@@ -194,7 +283,7 @@ internal static partial class Program
         {
             ("nothing changed", null, Array.Empty<string>(), null),
             ("the folder is gone", null, new[] { K2P3Folder }, "its folder does not open: open the file again or use Save as"),
-            ("the file changed", disk => disk[K2P3Path("m.c600log")] = "a good log of another", Array.Empty<string>(), "its file changed on disk: save it first"),
+            ("the file changed", disk => disk[K2P3Path("m.c600log")] = "a good log of another", Array.Empty<string>(), "its file changed on disk: choose a version first"),
             ("the file is gone", disk => disk.Raw.Remove(K2P3Path("m.c600log")), Array.Empty<string>(), "its file does not open: save it first"),
         })
         {

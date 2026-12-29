@@ -163,6 +163,8 @@ internal static partial class Program
         (bool, string, string) IServiceHost.OpenFolder(string folder) => (true, """{"version":1,"folder":"macros"}""", "");
         (bool, string, string) IServiceHost.Documents() => (true, JsonSerializer.Serialize(new { version = 1, session = "s", epoch = openings, folders = new[] { "macros" }, session_file = "session.c600log", active = (string?)null, documents = Array.Empty<object>(), drafts = new { back = Array.Empty<string>(), kept = Array.Empty<string>() }, moved = Array.Empty<string>(), recordings = Array.Empty<object>(), opening = Opening }), "");
         (bool, string, string) IServiceHost.Document(string id) => (false, "", "none");
+        (bool, string, string) IServiceHost.DocumentFile(string id) => (false, "", "none");
+        (bool, string, string) IServiceHost.Choose(string expect, string digest, string version) => (false, "", "none");
         (bool, string, string) IServiceHost.Edit(string expect, string contents) => (false, "", "none");
         (bool, string, string) IServiceHost.Views() => (true, """{"version":1,"views":[]}""", "");
         (bool, string, string) IServiceHost.Result(string command, string request, string digest) => results.FirstOrDefault(o => "d" + o.Key == digest) is { Value: { } value } ? (true, JsonSerializer.Serialize(value), "") : (false, "", "no such result");
