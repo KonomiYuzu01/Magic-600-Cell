@@ -71,7 +71,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
   into the wiring now and what waits for step 5. Functions that are not built are not shown, and everything that is there gets its backend.
 - Every level of both runs, the short tasks included, also judges how the program feels to a real person who has just entered it, and gives its
   suggestions from there (owner, 25 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-25-solver-run-first-feel.md)).
-  The working form is [k2-first-feel.md](k2-first-feel.md); the suggestions feed step 5.
+  The working form is [k2-first-feel.md](k2-first-feel.md); the suggestions feed step 5. They mainly propose changes to the ADRs, the UI and the UX,
+  large ones included (owner, 28 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-28-solver-feedback.md)).
 
 ## The steps, in order
 
@@ -153,6 +154,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
    proposes refinements. It is run 2's dress rehearsal at small scale, with the same benchmark and driver. Every
    shortfall becomes a row with a test that reproduces it.
+   - Before it starts, the program's parts for it are finished, and each of the eleven short tasks is played from start to end by a script in the real
+     window. The remaining automatic judges may follow the run and judge from its kept record (owner, 28 December 2026:
+     [decision](../../wiki/decisions/owner-decisions-2026-12-28-run-1-order.md)).
 5. **Art and refinement** (the largest step).
    - First the delta wiring and its six-flow checks, then the art and refinement landing, then one full frame-rate
      gate. Each art candidate carries its measured look cost.
