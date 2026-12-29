@@ -7,9 +7,9 @@ use std::path::PathBuf;
 pub const USAGE: u8 = 64;
 
 /// What the solver or the product ended, as `driver.py` names it (REASONS). Only `finish` is the end of a whole unit.
-const SHORT: [(&str, &str); 7] = [
+const SHORT: [(&str, &str); 8] = [
     ("decisions used up", "solver"), ("actions used up", "solver"), ("minutes used up", "solver"),
-    ("two replies without a call", "solver"), ("the solver closed the program", "solver"),
+    ("two replies without a call", "solver"), ("the solver closed the program", "solver"), ("closed over unsaved text", "solver"),
     ("crash", "product"), ("no answer from the program", "product"),
 ];
 
@@ -22,6 +22,7 @@ pub struct UnitOptions<'a> {
 struct Verdict {
     unit: Option<String>,
     task: Option<String>,
+    channel: Option<String>,
     end: Option<String>,
     verdict: &'static str,
     general: &'static str,
@@ -41,6 +42,7 @@ impl Verdict {
             ("format", text("c600-k2-unit-1")),
             ("unit", self.unit.as_deref().map_or(Value::Null, text)),
             ("task", self.task.as_deref().map_or(Value::Null, text)),
+            ("channel", self.channel.as_deref().map_or(Value::Null, text)),
             ("end", self.end.as_deref().map_or(Value::Null, text)),
             ("verdict", text(self.verdict)),
             ("general", text(self.general)),
@@ -169,6 +171,20 @@ fn ended(log: &[Value], unit: &str) -> Result<(String, bool)> {
     known(string(last, "record")? == "kept", "the private record was not kept")?;
     let short = said[0].iter().find(|name| **name != "finish");
     Ok((short.unwrap_or(&"finish").to_string(), short.is_some()))
+}
+
+/// Who played the unit, by the log and by `unit.json` beside it. Only a rehearsal of a time when the log did not say it yet may have it
+/// from `unit.json` alone. A script plays the runs named `rehearse` and no other, so that nobody takes its unit for a solver's.
+fn channel(v: &mut Verdict, run: &str, pins: &Value, cfg: Option<&Value>) -> Result<()> {
+    let word = |from: Option<&Value>| from.and_then(|r| r.get("channel")).and_then(Value::as_str).map(str::to_owned);
+    let (own, beside, script) = (word(Some(pins)), word(cfg), run == "rehearse");
+    v.channel = own.clone().or_else(|| beside.clone().filter(|_| script));
+    known(own.is_none() || beside.is_none() || own == beside, "the log and unit.json name two channels")?;
+    match v.channel.as_deref() {
+        Some("script") => known(script, "a script played this unit, and its name is that of a solver's run"),
+        Some("paid" | "subscription") => known(!script, "a rehearsal that no script played"),
+        _ => Err(missing("nobody says who played the unit")),
+    }
 }
 
 /// How many keys an action of the solver put down, or null where it put nothing down.
@@ -308,7 +324,7 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
 
 fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scratch: &Path) -> Verdict {
     let mut v = Verdict {
-        unit: None, task: None, end: None, verdict: "Unprovable", general: "Unprovable", task_judge: "none",
+        unit: None, task: None, channel: None, end: None, verdict: "Unprovable", general: "Unprovable", task_judge: "none",
         lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null,
     };
     let mut short = false;
@@ -330,6 +346,8 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let task = parts[1].to_owned();
         known(task == start_task || (task == "EJ" && start_task.starts_with("EJ")), "the start facts are those of another task")?;
         v.task = Some(task.clone());
+        let cfg = unit_folder.join("unit.json").is_file().then(|| read_json(&unit_folder.join("unit.json"), 1 << 20, "unit.json").ok()).flatten();
+        channel(v, parts[0], field(began, "pins")?, cfg.as_ref())?;
         let (end, early) = ended(&log, &unit_name)?;
         (v.end, short) = (Some(end), early);
         if log.iter().any(|r| string(r, "kind").ok() == Some("record") && string(r, "state").ok() == Some("lost")) { return Err(missing("private record was lost")); }
@@ -341,7 +359,6 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let solve_names = list(kept, "solves")?;
         known(!solve_names.is_empty(), "kept record lists no solves")?;
 
-        let cfg = unit_folder.join("unit.json").is_file().then(|| read_json(&unit_folder.join("unit.json"), 1 << 20, "unit.json").ok()).flatten();
         let world = opts.world.map(PathBuf::from)
             .or_else(|| cfg.as_ref().and_then(|c| c.get("world")).and_then(Value::as_str).map(PathBuf::from))
             .unwrap_or_else(|| if unit_folder.join("world").is_dir() { unit_folder.join("world") } else { unit_folder.to_path_buf() });

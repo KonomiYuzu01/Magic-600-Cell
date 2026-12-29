@@ -2,7 +2,7 @@ use super::*;
 use c600_k2_judge::m1::{Outcome,Picture};
 
 pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], pictures:&[Picture], initial:&Value) {
-    let mut errors = vec![];
+    let (mut errors,mut wrong) = (vec![],0);
     let steps:Vec<_> = actions(report).into_iter().map(|e|v(e,"row").as_str().unwrap()).collect();
     assert!(steps.contains(&"layout.redo") && steps.contains(&"session.redo"),"{steps:?}");
     let digest = sha256_hex(b"edition \"6cs-1\";\n// unsaved M2 fixture");
@@ -16,6 +16,23 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
         }
     };
     check("joint",1,Passed,report,rows);
+    // One press makes one commit. A step whose press another one had already used fails the unit, also where the task needs no such
+    // step, and so does one without any press. Only a layout can change by itself, and names no press then.
+    let own = |r:&Value,name:&str| v(r,"row")==&text(&sha256_hex(name.as_bytes()));
+    for (i,step) in rows.iter().enumerate().filter(|(_,r)| is(r,"dispatch") && !own(r,"work.layout.set")) {
+        let acted = |r:&Value| rows.iter().any(|a| is(a,"action") && v(a,"work")==&text("dispatch") && v(a,"launch")==v(r,"launch") && v(a,"id")==v(r,"id"));
+        if !acted(step) { continue }
+        let before = rows[..i].iter().rfind(|r| is(r,"dispatch") && v(r,"launch")==v(step,"launch") && acted(r) && v(r,"press")!=&int(0));
+        for (name,press) in [("a used press",before.map(|r| v(r,"press").clone())),("no press",Some(int(0)))] {
+            let Some(press) = press else { continue };
+            if press==int(0) && own(step,"density.preset.set") { continue }
+            let mut stream = rows.to_vec();
+            *change(&mut stream[i],"press") = press;
+            *change(&mut stream[i],"events") = int(0);
+            let (all,lines) = c600_k2_judge::m1::m2(report,&stream,choices,pictures,Ok(initial));
+            if all!=Failed { eprintln!("{twin} {name} at row {i}: {all:?} {lines:?}"); wrong += 1; }
+        }
+    }
     if twin=="M2" {
         for (line,name) in [(1,"twist.apply"),(1,"density.preset.set"),(3,"session.undo"),
                             (3,"layout.undo"),(5,"session.redo"),(5,"layout.redo")] {
@@ -90,4 +107,5 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
         }
     }
     assert!(errors.is_empty(),"{}",errors.join("\n"));
+    assert_eq!(wrong,0,"{twin}: steps without a press of their own that failed nothing");
 }

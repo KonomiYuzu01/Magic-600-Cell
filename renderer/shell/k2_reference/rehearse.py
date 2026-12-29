@@ -25,6 +25,7 @@ import check  # noqa: E402
 import driver  # noqa: E402
 import facts  # noqa: E402
 import fixtures  # noqa: E402
+import paid  # noqa: E402
 import play  # noqa: E402
 import private_record  # noqa: E402
 import record  # noqa: E402
@@ -416,13 +417,21 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             seat.record = u.record
         u.facts = lambda: seat.facts() | {"overlay": "safe mode" if config["safe"] else parts.is_["overlay"]}
     step_reports, failed_ids, failed_critical, stopped_at, started, seq = [], set(), False, None, False, itertools.count(1)
+    messages: list[dict] = []  # the answers that the script got, in the form of a model's
+
+    def got(answer: list) -> None:
+        messages.append({"role": "user", "content": paid.blocks(answer)})
 
     def send_call(name: str, payload: dict) -> tuple[list, bool]:
         n = next(seq)
         cid = f"script_{n}"
+        # As before a paid request: which picture the script holds is read back from what it got.
+        u.note("asked", messages=len(messages), picture=paid.picture(messages))
         u.decide({"id": f"msg_{n}", "stop_reason": "tool_use",
                   "content": [{"type": "tool_use", "id": cid, "name": name, "input": payload}]})
-        return u.serve(cid)
+        said, refused = u.serve(cid)
+        got(said)
+        return said, refused
 
     def pic(frame: str | None) -> str:
         return f"{task_id}/unit/evidence/frames/{frame}.png" if frame else ""
@@ -434,7 +443,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
         nonlocal started, failed_critical, stopped_at
         state_map, prev_exp, made, side, places = {}, {}, {}, beside.Beside(parts.world), beside.places(script["steps"])
         bs, bj, bo = len(read_stream_rows(u.record)), journal_state(parts.world), sum(r["kind"] == "opened" for r in ev_rows())
-        u.begin()
+        got(u.begin())
         started = True
         step0 = script["steps"][0]
         cur_ev = ev_rows()

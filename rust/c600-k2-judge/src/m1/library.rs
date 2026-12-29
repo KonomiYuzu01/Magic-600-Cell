@@ -14,6 +14,7 @@ pub(super) struct Proof {
     pub epoch: u64,
     pub launches: BTreeMap<u64, u64>,
     pub checks: BTreeMap<u64,Outcome>,
+    pub unpressed: BTreeSet<u64>, // the steps that name no press
     pub previews: BTreeMap<u64,Value>,
     pub automatic_selection: bool,
     pub histories: bool,
@@ -80,7 +81,15 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
         }
         if actions.is_empty() { lines.fill(Failed); return Err(Failed) }
         if proof.histories {
-            return histories::judge(&mut lines,entries,&actions,&proof,rows)
+            let said = histories::judge(&mut lines,entries,&actions,&proof,rows)?;
+            // Each step needs a press of its own, also one that no line needs. Only a layout can change without the solver: it names no
+            // press then, or the last one where the window stores its own.
+            for e in &actions {
+                let (number,layout) = (n(e,"number")?,is(e,"layout_change"));
+                let automatic = layout && (s(e,"row")? == "work.layout.set" || proof.unpressed.contains(&number));
+                if !automatic && proof.checks.get(&number) == Some(&Failed) { return Ok(Failed) }
+            }
+            return Ok(said)
         }
         if let Task::Home(named) = task {
             if actions.iter().any(|e| n(e,"target").is_ok_and(|v| v<=5)

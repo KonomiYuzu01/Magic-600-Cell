@@ -276,15 +276,15 @@ class Unit:
     cards.py and `start` the start state: `named`, `history` and `practice_fixture` of fixtures.py's record, in `ready` what the
     program has to say of itself, in `program` the digest of the list of its files, in `shows` what each start has to show of itself,
     and in `formal` whether the run is one of the two that count. `search` answers where a private text stands,
-    and `rest` whether a person wants a pause."""
+    `rest` whether a person wants a pause, and `channel` names who plays: a script's unit is never a solver's."""
 
     def __init__(self, name: str, task: dict, cards: str, start: dict, window, evidence: record.Evidence,
                  search: Callable[[], list[str]] = list, long: bool = False, rest: Callable[[], bool] = bool, clock=time,
-                 allow_restart: bool = False) -> None:
+                 allow_restart: bool = False, channel: str | None = None) -> None:
         self.name, self.task, self.start, self.window, self.evidence = name, task, start, window, evidence
         self.search, self.long, self.rest, self.clock, self.allow_restart = search, long, rest, clock, allow_restart
         self.prompt, self.tools = opening(task, cards, start), tools(long)
-        self.pins = {"unit": name, "long": long, "limits": task["limits"], "program": start.get("program"), **{
+        self.pins = {"unit": name, "channel": channel, "long": long, "limits": task["limits"], "program": start.get("program"), **{
             what: record.sha(json.dumps(value, sort_keys=True).encode())
             for what, value in (("prompt", self.prompt), ("tools", self.tools), ("start", start))}}
         rows, decisions = evidence.rows, [row for row in evidence.rows if row["kind"] == "decision"]

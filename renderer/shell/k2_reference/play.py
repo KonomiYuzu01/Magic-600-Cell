@@ -284,7 +284,7 @@ class Parts:
             return seat.facts() | {"overlay": "laid aside" if aside else self.known["shows"]["overlay"], "customised": None if self.config["safe"] else customised}
         seat = window.Window(started, self.api, self.clock)
         unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, seat, evidence, long=long, rest=rest, clock=self.clock,
-                    allow_restart=self.config["channel"] == "script")
+                    allow_restart=self.config["channel"] == "script", channel=self.config["channel"])
         if kept := self.config.get("record"):
             unit.record = seat.record = private_record.Record(Path(kept["folder"]), self.named(evidence.folder.name), evidence.folder, {
                 "build": self.known["program"], "fixture": self.state["files_digest"], "unit": self.config["unit"]},
