@@ -8,7 +8,7 @@ namespace Magic600.Chrome;
 // below. A press gives the name of its solve on and closes the list, and so does Escape, without one.
 public sealed partial class SolveListPanel : ChromeOverlay
 {
-    public const string PanelName = "SolveListPanel", CopiesWord = "Practice copies", MoreWord = "Show more", OtherWord = "Another folder…";
+    public const string PanelName = "SolveListPanel", CopiesWord = "Practice copies", MoreWord = "Show more", OtherWord = "Another folder…", BackWord = "Back to";
     private const int Rows = 12;
     private readonly SolveFolders list;
     private readonly Func<string?> here;
@@ -16,7 +16,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
     private readonly Label title = ChromeWidgets.Text("", "TitleLabel", true), state = ChromeWidgets.Text("", "DimLabel"), copiesTitle = ChromeWidgets.Text(CopiesWord, "MicroLabel", true);
     private readonly VBoxContainer column = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, FollowFocus = true };
-    private readonly Button more, other;
+    private readonly Button back, more, other;
     // How many entries have their row.
     private int shown;
 
@@ -31,7 +31,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
         scroll.AddChild(column);
         column.AddChild(solves); column.AddChild(copiesTitle); column.AddChild(copies);
         var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; body.AddChild(buttons);
-        buttons.AddChild(more = Press("", list.More)); buttons.AddChild(other = Press(OtherWord, () => Safe.Raise(Other)));
+        buttons.AddChild(back = Press("", Back)); buttons.AddChild(more = Press("", list.More)); buttons.AddChild(other = Press(OtherWord, () => Safe.Raise(Other)));
         list.Changed += Fill; TreeExiting += () => list.Changed -= Fill;
     }
 
@@ -41,6 +41,12 @@ public sealed partial class SolveListPanel : ChromeOverlay
         title.Text = words;
         Open(); other.GrabFocus();
         list.Look();
+    }
+
+    private void Back()
+    {
+        if (list.Before is not { } folder) return;
+        Close(); Safe.Raise(Chosen, list.Pick(folder));
     }
 
     // Adds the rows of a new page. The first one takes the keyboard, so the arrow keys go on from there.
@@ -59,6 +65,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
             if (solve.Opens) first ??= button;
         }
         (state.Text, state.Visible, copiesTitle.Visible) = (list.State ?? "", list.State != null, copies.GetChildCount() > 0);
+        (back.Text, back.Visible) = ($"{BackWord} {SolveFolders.Short(SolveFolders.NameOf(list.Before ?? ""))}", list.Before != null);
         (more.Text, more.Visible) = ($"{MoreWord} ({list.Left})", list.Left > 0);
         // As high as its rows really are, a row's frame included, and at most `Rows` of them.
         float most = solves.GetChildren().Concat(copies.GetChildren()).OfType<Control>().Select(r => r.GetCombinedMinimumSize().Y).DefaultIfEmpty().Max() + 4;

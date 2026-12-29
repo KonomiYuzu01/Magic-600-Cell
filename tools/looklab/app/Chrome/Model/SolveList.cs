@@ -32,6 +32,8 @@ public sealed class SolveFolders
     private string? picked;
     // Why the window opened the list by itself, until the next look.
     private string? told;
+    // The folder of the solve that this window has open.
+    private string? stands;
 
     public IReadOnlyList<ListedSolve> Solves => solves;
     // How many more there are.
@@ -40,6 +42,9 @@ public sealed class SolveFolders
     public string? Why { get; private set; }
     // What stands under the title, or null.
     public string? State => (told, Why ?? (waits ? Looking : solves.Count == 0 ? None : null)) switch { (null, var of) => of, (var over, null) => over, var (over, of) => over + "\n" + of };
+    // The folder of the solve that this window had open before that one. The list holds only the solves in the program's own folder,
+    // so without this a solve from elsewhere had no way back after a new one.
+    public string? Before { get; private set; }
     public event Action? Changed;
 
     // What the host is asked now, or null: for one page, until it is there.
@@ -49,6 +54,12 @@ public sealed class SolveFolders
     {
         solves.Clear(); look++; (total, picked, told, Why, waits) = (0, null, null, null, true);
         Safe.Raise(Changed);
+    }
+
+    // Takes the folder of the solve that the window has open now. Between two solves there is none.
+    public void Stands(string? folder)
+    {
+        if (folder != null && folder != stands) (Before, stands) = (stands, folder);
     }
 
     public void Tell(string why) { told = why; Safe.Raise(Changed); }
