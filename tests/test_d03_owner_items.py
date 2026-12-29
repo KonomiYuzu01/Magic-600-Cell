@@ -435,7 +435,8 @@ class Windowed(unittest.TestCase):
         self.assertIn("return (int)Math.Min(width, Math.Floor(windowWidth * share));", FIT)
         self.assertIn("FrameFit.SideDockFolds(Tokens.Px(\"dock.width\"), Window.X, Window.Y, side == DockSide.Right ? "
                       "RightDockBelow : LeftDockBelow);", FRAME)
-        self.assertIn("FrameFit.SideDockWidth(Tokens.Px(\"dock.width\"), window.X, window.Y, DockShare, folds)", FRAME)
+        self.assertIn("int rule = SideDockWidth(tokenWidth, windowWidth, windowHeight, share, overFold);", FIT)
+        self.assertIn("FrameFit.SidePanelOf(Tokens.Px(\"dock.width\"), window.X, window.Y, DockShare, folds, ", FRAME)
         # The d02 dump's "folded" follows the frame's own rule.
         self.assertIn('json.WriteBoolean("folded", _frame.Folds(DockSide.Right));', text(D02 / "ShellJumble.cs"))
 
@@ -479,6 +480,9 @@ class Windowed(unittest.TestCase):
             self.assertGreaterEqual(width, math.ceil(token * HAND_FLOOR), size)
         # Where the panel is narrower than its contents' least width, they scroll sideways.
         self.assertEqual([size for size, width in widths.items() if width < least], [(1280, 720), (1500, 600), (640, 360)])
+        # K2, 28 December 2026: that rule gave a script's drawing a hundred pixels, so a panel opened by hand has what its
+        # content needs now (FrameFit.SidePanels), and the rule holds for a panel that the frame shows by itself.
+        self.assertIn("return new SidePanel(Math.Max(least, dragged > 0 ? dragged : overFold ? tokenWidth : rule), least);", FIT)
         # The views gain what the panel gives up.
         self.assertGreater(layout(1280, 720, revealed=True)["share"], layout(1280, 720, revealed=True, rule="before")["share"])
 

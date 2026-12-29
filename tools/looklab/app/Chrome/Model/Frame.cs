@@ -24,6 +24,9 @@ public sealed class PaneNode
 
     public static PaneNode Group(params string[] panes) { var n = new PaneNode(); n.Tabs.AddRange(panes); return n; }
     public static PaneNode Split(bool horizontal, double ratio, PaneNode a, PaneNode b) => new() { Horizontal = horizontal, Ratio = ratio, A = a, B = b };
+    // K2: the least width of this part of the centre, for a free pane's and the pair's, with `edge` between two parts side by side.
+    public int Least(int pane, int pair, int edge) => !IsSplit ? Tabs.Contains(FrameModel.Pair) ? pair : pane
+        : Horizontal ? A!.Least(pane, pair, edge) + edge + B!.Least(pane, pair, edge) : Math.Max(A!.Least(pane, pair, edge), B!.Least(pane, pair, edge));
     public IEnumerable<string> Panes() => IsSplit ? A!.Panes().Concat(B!.Panes()) : Tabs;
     public PaneNode Clone()
     {
@@ -39,6 +42,8 @@ public sealed class DockState
     // B31: the panel an explicit open showed while the dock was folded to its rail; it shows over the fold until the
     // dock's open panel changes. The fold rule itself is the frame's.
     public string? Revealed { get; set; }
+    // The panel that is on the screen: a folded dock shows only the one that was opened over the fold. Its icon alone is lit.
+    public string? Shown(bool folded) => !folded || Revealed == Open ? Open : null;
 }
 
 // The app-owned dock model (ADR-D01.33, ADR-D01.36): a fixed frame of three docks around a centre pane group.
@@ -145,7 +150,8 @@ public sealed class FrameModel
     {
         DockState dock = Docks[side];
         if (!dock.Panels.Contains(id)) return Refuse($"{id} is not a panel of the {side.ToString().ToLowerInvariant()} dock");
-        if (folded && dock.Revealed != id) { dock.Revealed = id; dock.Open = id; return Accept(own => own.ShowDock(side, id)); }
+        // K2: another layout can have opened another panel since: then this one is not shown, and the press shows it.
+        if (folded && dock.Shown(true) != id) { dock.Revealed = id; dock.Open = id; return Accept(own => own.ShowDock(side, id)); }
         dock.Revealed = null;
         return ToggleDock(side, id);
     }
@@ -169,6 +175,8 @@ public sealed class FrameModel
     public bool SetPairMaximised(bool on) { PairMaximised = on; return Accept(own => own.SetPairMaximised(on)); }
     public bool SetFocusMode(bool on) { FocusMode = on; return Accept(own => own.SetFocusMode(on)); }
     public bool OnlyPairShown => FocusMode || PairMaximised;
+    // The least width of the two main views together, as they are arranged.
+    public int PairLeast => PairArrangement == "side" ? 2 * FrameFit.MinViewWidth + FrameFit.Divider : FrameFit.MinViewWidth;
 
     private static PaneNode? Find(PaneNode node, string pane) =>
         node.IsSplit ? Find(node.A!, pane) ?? Find(node.B!, pane) : node.Tabs.Contains(pane) ? node : null;
