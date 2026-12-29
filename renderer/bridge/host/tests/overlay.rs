@@ -1430,9 +1430,9 @@ fn a_script_binds_a_key_to_an_activated_entry() {
             m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ptr::null(), 0)
         });
     };
-    // One press of F8 runs the entry once where the palette says that it has the key, and never where it does not.
+    // One press of F8 runs the entry once where the palette says that it has the key, and never where it does not. The
+    // state is not read for it: that would mend a key that is missing.
     let f8 = |run: &Run, bound: bool, when: &str| {
-        run.state();
         let keys: &[&str] = if bound { &["F8"] } else { &[] };
         assert_eq!(run.palette_keys("tool.mine.see"), keys, "{when}");
         run.press("F8");
@@ -1458,25 +1458,38 @@ fn a_script_binds_a_key_to_an_activated_entry() {
     f8(&run, true, "bound");
     f8(&run, true, "a second press");
     run.press(UNDO);
+    run.state();
     f8(&run, false, "undone");
     run.press(REDO);
+    run.state();
     f8(&run, true, "redone");
     // Another write leaves the key, and the file without it takes it away; so does another window's file.
     run.apply(&density("compact"), None).unwrap();
     f8(&run, true, "after another change");
     let with = Overlay::parse(&run.file().unwrap()).unwrap();
     external(&run, Overlay { keymap: Vec::new(), ..with.clone() });
+    run.state();
     f8(&run, false, "removed");
     external(&run, with);
+    run.state();
     f8(&run, true, "back");
     // A session that has not registered the entry yet has no key for it, and gets it with the entry.
-    run.enter("two");
-    run.press("F8");
-    see(&run);
-    f8(&run, true, "in another session");
-    run.enter("one");
-    see(&run);
-    f8(&run, true, "in the first one again");
+    let opened = |run: &Run, name: &str, when: &str| {
+        run.enter(name);
+        run.state();
+        run.press("F8");
+        see(run);
+        f8(run, true, when);
+        assert_eq!(field(&run.state(), "applied/keymap/bindings"), keys, "{when}: the window is told");
+    };
+    opened(&run, "two", "in another session");
+    opened(&run, "one", "in the first one again");
+    // Neither has a start again with the kept file.
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    opened(&run, "one", "after a start");
+    opened(&run, "two", "in another session after a start");
     run.refused(&bind("session.undo"), "session.undo");
     let malformed = density("tiny");
     assert_eq!(run.preview(&malformed).0, M6H_E_INVALID_ARGUMENT);
