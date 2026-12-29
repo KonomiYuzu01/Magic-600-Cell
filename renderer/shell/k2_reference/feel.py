@@ -41,7 +41,7 @@ def taken(answer: str) -> tuple[dict | None, list[str]]:
     except (ValueError, RecursionError):
         return None, ["it holds no JSON object"]
     if set(report) != set(FORM):
-        return None, [f"the object has other parts than {' and '.join(FORM)}"]
+        return None, [f"the object has other parts than {', '.join(FORM)}"]
     faults = []
     for part, wanted in FORM.items():
         rows, fields = report[part], wanted["fields"]

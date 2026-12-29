@@ -81,11 +81,15 @@ answer that does not fit is asked for once more, with what is wrong with it in p
 
 <!-- report:start -->
 One last thing, for the people who build this program: a report on how it feels in the hands. Think of a person who knew what you knew when
-you began. Use no tool, and answer with one JSON object and nothing else. It has two lists.
-`suggestions` holds at most 10 changes, the weightiest first; large changes are welcome. Each has `moment` (when it was), `seen` (what the
-picture showed, or a number or a note of yours), `feels` (what this person feels there: "lost", "slowed", "tired", "bored" or "pleased"),
-`cause` (the likely cause), `change` (what you would change), `helped` (how one would see that it helped) and `gives_up` (true if this person
-would give up there, false if not).
+you began. Use no tool, and answer with one JSON object and nothing else. It has three lists.
+`suggestions` holds at most 10 changes to the design, the weightiest first: how the window is laid out, how one finds one's way, what hands
+and keys do, what is shown and said, and the rules behind these. Large changes are welcome, also one that would rebuild a whole part or turn
+a rule of the design round. Each has `moment` (when it was), `seen` (what the picture showed, or a number or a note of yours), `feels` (what
+this person feels there: "lost", "slowed", "tired", "bored" or "pleased"), `cause` (the likely cause), `change` (what you would change),
+`size` ("large" if it rebuilds a part or changes a rule of the design, "small" if not), `rule` (the rule of the design that would have to
+give way, in your own words, or "none"), `helped` (how one would see that it helped) and `gives_up` (true if this person would give up
+there, false if not).
+`broken` holds at most 20 things that are plainly broken; they take no place among the changes. Each has `moment`, `seen` and `expected`.
 `keep` holds at most 20 things that feel right already and must not change. Each has `moment`, `seen` and `why`.
 A list may be empty.
 <!-- report:end -->

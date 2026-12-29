@@ -39,6 +39,7 @@ NAME = "Ada Lovelace"  # stands on the list of the person's private texts
 COMMIT = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 DONE = {"commit": COMMIT, "test": "tests/test_k2_feel.py::Never"}
 CHOSEN = {"is": "later", "by": "the owner, 2 January 2027"}
+CLAUSE = "ADR-D03.16"
 
 
 def sha(text: str) -> str:
@@ -48,15 +49,19 @@ def sha(text: str) -> str:
 def one(moment="the first turn", gives_up=False, **more) -> dict:
     """A suggestion."""
     return {"moment": moment, "seen": "nothing moved", "feels": "slowed", "cause": "no sign of work", "change": "show that it computes",
-            "helped": "nobody presses twice", "gives_up": gives_up} | more
+            "size": "small", "rule": "none", "helped": "nobody presses twice", "gives_up": gives_up} | more
+
+
+def broken(moment="the entry", **more) -> dict:
+    return {"moment": moment, "seen": "Escape did nothing", "expected": "the menu closes"} | more
 
 
 def keep(moment="the task", **more) -> dict:
     return {"moment": moment, "seen": "undo", "why": "it takes back what I did"} | more
 
 
-def form(*suggestions: dict, keeps: tuple = ()) -> dict:
-    return {"suggestions": list(suggestions), "keep": list(keeps)}
+def form(*suggestions: dict, breaks: tuple = (), keeps: tuple = ()) -> dict:
+    return {"suggestions": list(suggestions), "broken": list(breaks), "keep": list(keeps)}
 
 
 def unescaped(text: str) -> str:
@@ -145,20 +150,22 @@ class Case(unittest.TestCase):
 class Never(Case):
     def test_a_word_of_a_report_is_changed_or_lost(self):
         odd = "  a | b\nc `d` *e* _f_ <g> & #h \\ \u00e9\u4e2d \"i\" [j](k) $l$  "
-        reports = [form(*(one(seen=f"{odd}{who}{number}", moment=f"{odd}{who}{number}") for number in range(10)),
+        reports = [form(*(one(seen=f"{odd}{who}{number}", moment=f"{odd}{who}{number}", rule=f"{odd}{who}{number}") for number in range(10)),
+                        breaks=tuple(broken(f"{odd}{who}b{number}", expected=f"{odd}{who}{number}") for number in range(20)),
                         keeps=tuple(keep(why=f"{odd}{who}{number}") for number in range(20))) for who in ("s", "r")]
         self.unit(report=reports[0], second=reports[1])
         whole, shown = self.gather(), unescaped((self.out / "list.md").read_text(encoding="utf-8"))
         for who, report in zip(("solver", "second reader"), reports):
-            for part, name in (("suggestions", "rows"), ("keep", "keep")):
-                found = [{field: row[field] for field in feel.FORM[part]["fields"]} for row in whole[name] if row["by"] == who]
+            for part, letter in (("suggestions", ""), ("broken", "b"), ("keep", "k")):
+                found = [{field: row[field] for field in feel.FORM[part]["fields"]} for row in [*whole["rows"], *whole["keep"]]
+                         if re.fullmatch(rf"{feel_list.READERS[who]}{letter}\d+", row["id"][11:])]
                 self.assertEqual(found, report[part])
-            for row in [*report["suggestions"], *report["keep"]]:
+            for row in [*report["suggestions"], *report["broken"], *report["keep"]]:
                 for text in row.values():
                     self.assertTrue(type(text) is bool or text in shown, text)
         for line in (self.out / "list.md").read_text(encoding="utf-8").splitlines():
             if line.startswith("| ") and "---" not in line:  # nothing of a text acts as Markdown
-                self.assertRegex(re.sub(r"\\[!-/:-@\[-`{-~]|<br>", "", line), r"^\|[^|`*_{}\[\]<>#~&$\\]*(\|[^|`*_{}\[\]<>#~&$\\]*){1,2}\|$")
+                self.assertRegex(re.sub(r"\\[!-/:-@\[-`{-~]|<br>", "", line), r"^\|[^|`*_{}\[\]<>#~&$\\]*(?:(\|[^|`*_{}\[\]<>#~&$\\]*){1,2}|(\|[^|`*_{}\[\]<>#~&$\\]*){6})\|$")
         for change in ({"seen": "something moved"}, {"kind": "suggestion", "gives_up": False}, {"feels": "pleased"}):
             self.edit(s1=change if "kind" not in change else change | {"kind": "fault"})
             self.refused("trial.M1.1.s1 says something else")
@@ -178,19 +185,19 @@ class Never(Case):
         self.refused("trial.M1.1.s1 of the old list")
 
     def test_a_fault_is_shown_as_a_suggestion(self):
-        self.unit(report=form(one(), one(gives_up=True)), second=form(one(gives_up=True)))
+        self.unit(report=form(one(), one(gives_up=True), breaks=(broken(),)), second=form(one(gives_up=True), breaks=(broken(),)))
         self.unit("trial/M2/1", form(), ("solver", "minutes used up"), second=form())
         self.unit("trial/M3/1", None, ("product", "crash"))
         self.unit("trial/M4/1", None, ("infrastructure", "lost focus"))
         self.unit("trial/M5/1", form(), second=form())
         whole = self.gather("--failed", "trial/M5/1")
         self.assertEqual({row["id"][6:]: row["kind"] for row in whole["rows"]}, {
-            "M1.1.s1": "suggestion", "M1.1.s2": "fault", "M1.1.r1": "fault", "M2.1.end": "fault", "M3.1.end": "fault", "M4.1.end": "fault",
+            "M1.1.s1": "suggestion", "M1.1.s2": "fault", "M1.1.sb1": "fault", "M1.1.r1": "fault", "M1.1.rb1": "fault", "M2.1.end": "fault", "M3.1.end": "fault", "M4.1.end": "fault",
             "M5.1.end": "fault"})
         self.assertEqual((self.row("M2.1.end")["end"], self.row("M5.1.end")["by"]), ("solver: minutes used up", "checker"))
         self.gather()  # what the checker said once stays
         self.assertEqual(self.row("M5.1.end")["kind"], "fault")
-        for row, change in (("s2", {"kind": "suggestion", "choice": CHOSEN}), ("end", {"kind": "suggestion", "choice": CHOSEN})):
+        for row, change in (("s2", {"kind": "suggestion", "choice": CHOSEN}), ("sb1", {"kind": "suggestion", "choice": CHOSEN, "clause": CLAUSE}), ("end", {"kind": "suggestion", "choice": CHOSEN})):
             self.gather()
             self.edit(**{row: change})
             self.assertRegex(self.check()[1], rf"\.{row}: its kind is not the one")
@@ -202,16 +209,20 @@ class Never(Case):
         self.unit("trial/M2/1", None, None)
         first = self.gather()
         self.assertEqual({row.get("closed", row.get("choice")) for row in [*first["rows"], *first["missing"]]}, {None})
-        self.edit(s1={"choice": CHOSEN}, s2={"closed": DONE}, not_begun={"closed": {"owner": "not played, 2 January 2027"}})
+        self.assertEqual({row["clause"] for row in first["rows"]}, {None})
+        self.edit(s1={"choice": CHOSEN}, s2={"closed": DONE, "clause": "none"}, s3={"clause": CLAUSE}, not_begun={"closed": {"owner": "not played, 2 January 2027"}})
         kept = self.list()
         self.unit("trial/ES/1", form(one()), second=form(one()))  # it stands before the others
         whole = self.gather()
         for part in ("rows", "missing", "keep"):
             self.assertEqual([row for row in whole[part] if ".ES." not in row["id"]], kept[part])
         self.assertEqual([row["id"][6:] for row in whole["rows"] if row.get("closed") or row.get("choice")], ["M1.1.s1", "M1.1.s2"])
+        self.assertEqual([row["clause"] for row in whole["rows"] if ".M1." in row["id"]], [None, "none", CLAUSE, None, None])
         self.edit(s2={"closed": "yes"})  # not what `check` wants, and still not this program's to change
         self.assertEqual(self.gather()["rows"], self.list()["rows"])
         self.assertEqual(self.row("M1.1.s2")["closed"], "yes")
+        self.edit(s3={"clause": ["ADR-D03.16"]})
+        self.assertEqual((self.gather()["rows"], self.row("M1.1.s3")["clause"]), (self.list()["rows"], ["ADR-D03.16"]))
 
     def test_the_output_names_a_path_the_account_or_a_key(self):
         drive, home = "D:" + "\\w\\secret", "/ho" + "me/ada/x"
@@ -240,12 +251,13 @@ class Never(Case):
         self.assertEqual(said, (2, "a folder of the run cannot be read\n"))
 
     def test_what_a_person_writes_into_the_list_is_kept_or_refused(self):
-        self.unit(report=form(one(gives_up=True), one()), second=form())
+        self.unit(report=form(one(gives_up=True), one(), breaks=(broken(),)), second=form())
         self.unit("trial/M2/1", None, None)
         self.gather()
         whole = (self.out / "list.json").read_bytes()
         for fields, words in (({"s1": {"choice": CHOSEN}}, "trial.M1.1.s1 says something else"), ({"s2": {"closed": DONE}}, "trial.M1.1.s2 says something else"),
                               ({"s1": {"closed": {"owner": "see D:" + "/w/x"}}}, "trial.M1.1.s1: `closed` names a path"),
+                              ({"sb1": {"clause": CLAUSE}}, "trial.M1.1.sb1 says something else"), ({"s2": {"clause": "D:" + "/w/x"}}, "trial.M1.1.s2: `clause` names a path"),
                               ({"s2": {"choice": CHOSEN | {"by": NAME}}}, "trial.M1.1.s2: `choice` names a path"),
                               ({"not_begun": {"closed": {"owner": NAME}}}, "trial.M2.1.not-begun: `closed` names a path")):
             with self.subTest(words):
@@ -412,7 +424,7 @@ class Never(Case):
         self.assertEqual((code, said), (1, "trial/M1/1: the solver's list is held back; gather once more\n"))
         self.assertEqual([row["id"] for row in self.gather()["rows"]], ["trial.M1.1.s1", "trial.M1.1.s2"])
         self.assertEqual(self.check()[1].count("trial.M1.1.s"), 2)
-        self.edit(s1={"closed": DONE}, s2={"choice": CHOSEN})
+        self.edit(s1={"closed": DONE, "clause": CLAUSE}, s2={"choice": CHOSEN, "clause": CLAUSE})
         self.assertEqual((self.check()[0], self.gather()["rows"]), (0, self.list()["rows"]))
 
     def test_a_second_list_is_taken_after_the_solvers_was_shown(self):
@@ -484,7 +496,7 @@ class Never(Case):
         self.unit("trial/M2/1", form(one()), second=form())
         self.unit("trial/M3/1", None, None)
         self.gather()
-        self.edit(s1={"choice": CHOSEN})
+        self.edit(s1={"choice": CHOSEN, "clause": CLAUSE})
         folder.parent.rename(self.folder / "gone")
         for _ in range(2):
             whole = self.gather()
@@ -536,6 +548,46 @@ class Gather(Case):
         self.assertRegex(text, r"\| +\| trial\.M1\.1\.s1 \(solver\) \| trial\.M1\.1\.r1 \(second reader\) \|")
         self.assertNotIn("score", text)
         self.assertEqual(whole["rows"][3]["evidence"], {"unit": "trial/M1/1", "part": "second.json", "row": None, "number": 1})
+
+    def test_the_owner_reads_the_large_changes_first(self):
+        """Large before small over the whole run, and in each the weightiest of every report first."""
+        self.unit(report=form(one(change="a", size="small"), one(change="b", size="large", rule="one window"), one(change="c", size="large")),
+                  second=form(one("elsewhere", change="d", size="large", gives_up=True)))
+        self.unit("trial/M2/1", form(one(change="e"), one(change="f", size="large"), breaks=(broken(),)), second=form())
+        whole = self.gather()
+        self.edit(s2={"choice": CHOSEN, "clause": "ADR-D01.4, ADR-D03.16"})
+        self.gather()
+        text = (self.out / "list.md").read_text(encoding="utf-8")
+        part = text[text.index("## Changes to the design"):text.index("## trial/M1/1")]
+        large, small = part.split("### Small")
+        self.assertIn("### Large", large)
+        self.assertEqual([re.findall(r"^\| trial\.(\S+) \((solver|second reader)\) \| \w+ \| (\w) \|", half, re.M) for half in (large, small)], [
+            [("M1.1.r1", "second reader", "d"), ("M1.1.s2", "solver", "b"), ("M2.1.s2", "solver", "f"), ("M1.1.s3", "solver", "c")],
+            [("M1.1.s1", "solver", "a"), ("M2.1.s1", "solver", "e")]])
+        lines = {line.split()[1]: line for line in part.splitlines() if line.startswith("| trial")}
+        self.assertIn("| one window | no | ADR-D01.4, ADR-D03.16 | ", lines["trial.M1.1.s2"])
+        self.assertIn("later", lines["trial.M1.1.s2"])
+        self.assertIn("| none | yes | not named yet | open |", lines["trial.M1.1.r1"])
+        self.assertNotIn("sb1", part)
+        self.assertEqual([row["id"][6:] for row in whole["rows"]], ["M1.1.s1", "M1.1.s2", "M1.1.s3", "M1.1.r1", "M2.1.s1", "M2.1.s2", "M2.1.sb1"])
+        self.setUp()
+        self.unit(report=form(breaks=(broken(),)), second=form())
+        self.gather()
+        self.assertNotIn("Changes to the design", (self.out / "list.md").read_text(encoding="utf-8"))
+
+    def test_what_is_broken_has_its_own_rows(self):
+        self.unit(report=form(one("the entry"), breaks=(broken(), broken("the task"))), second=form(breaks=(broken("after the free time"),), keeps=(keep(),)))
+        whole = self.gather()
+        self.assertEqual([(row["id"][11:], row["kind"], row["whose"], [name[11:] for name in row["beside"]]) for row in whole["rows"]], [
+            ("s1", "suggestion", "both", ["rb1"]), ("sb1", "fault", "both", ["rb1"]), ("sb2", "fault", "both", ["rk1"]), ("rb1", "fault", "both", ["s1", "sb1"])])
+        row = self.row(".sb2")
+        self.assertEqual((row["expected"], row["evidence"]["number"], row["closed"], "choice" in row, "clause" in row), ("the menu closes", 2, None, False, False))
+        self.assertEqual(whole["units"][0]["rows"], 4)
+        self.assertRegex((self.out / "list.md").read_text(encoding="utf-8"), r"\| expected \|.* the menu closes \|")
+        self.edit(s1={"choice": CHOSEN, "clause": "none"}, sb1={"closed": DONE}, rb1={"closed": {"commit": COMMIT, "walk": "walk 3 of 2 January 2027"}})
+        self.assertEqual(self.check(), (1, "trial.M1.1.sb2: not closed\n"))
+        self.edit(sb2={"closed": DONE})
+        self.assertEqual(self.check()[0], 0)
 
     def test_the_moments_that_have_a_name(self):
         """The driver asks about its moments by a name and the text calls them by another, and both are the same moment."""
@@ -657,16 +709,30 @@ class Check(Case):
         self.gather()
         code, said = self.check()
         self.assertEqual((code, re.findall(r"^(trial\S+): (.*)$", said, re.M)), (1, [
-            ("trial.M1.1.s1", "not closed"), ("trial.M1.1.s2", "nobody has chosen"), ("trial.M1.1.r1", "not closed")]))
-        self.edit(s1={"closed": DONE}, s2={"choice": CHOSEN}, r1={"closed": {"owner": "it stays so, 2 January 2027"}})
+            ("trial.M1.1.s1", "not closed; no clause is named"), ("trial.M1.1.s2", "nobody has chosen; no clause is named"),
+            ("trial.M1.1.r1", "not closed; no clause is named")]))
+        self.edit(s1={"closed": DONE, "clause": CLAUSE}, s2={"choice": CHOSEN, "clause": "none"}, r1={"closed": {"owner": "it stays so, 2 January 2027"}, "clause": "none"})
         code, said = self.check()
         self.assertEqual((code, said.strip()), (0, "nothing is open: 2 faults are closed, and 1 suggestion has its choice"))
         self.gather()
         self.assertEqual(self.check()[0], 0)
         self.assertNotIn("nothing moved", said)
 
+    def test_a_suggestion_names_the_clause_that_it_would_change(self):
+        self.unit(report=form(one(), one(gives_up=True)), second=form())
+        self.gather()
+        self.edit(s1={"choice": CHOSEN}, s2={"closed": DONE})
+        self.assertEqual(self.check(), (1, "trial.M1.1.s1: no clause is named\ntrial.M1.1.s2: no clause is named\n"))
+        words = "`clause` is `none` or names clauses as in ADR-D03.16"
+        for clause, right in (("none", True), ("ADR-D03.16", True), ("ADR-L05.2", True), ("ADR-D01.4, ADR-D03.16", True), ("", False), ("None", False), ("ADR-D03", False),
+                              ("D03.16", False), ("ADR-D03.16 or so", False), ("none, ADR-D03.16", False), (["ADR-D03.16"], False), (True, False)):
+            with self.subTest(clause):
+                self.edit(s1={"clause": clause}, s2={"clause": "none"})
+                code, said = self.check()
+                self.assertEqual((code, words in said), (int(not right), not right), said)
+
     def test_what_closes_a_fault(self):
-        self.unit(report=form(one(gives_up=True)), second=form())
+        self.unit(report=form(breaks=(broken(),)), second=form())
         self.gather()
         for closed, words in ((DONE, ""), ({"commit": COMMIT[:9], "walk": "walk 3 of 2 January 2027"}, ""), ({"owner": "yes, 2 January 2027"}, ""),
                               ({"commit": COMMIT}, "needs `commit`"), ({"commit": "0" * 40, "walk": "x"}, "no commit of this checkout"),
@@ -683,7 +749,7 @@ class Check(Case):
                                   "Check::test_that_" + "nobody_wrote", "test_what_" + "closes", "", "Check::", "Check::*", "Never,Take")),
                               ({"owner": ""}, "needs `commit`"), (True, "needs `commit`"), ("done", "needs `commit`"), ({}, "needs `commit`")):
             with self.subTest(closed):
-                self.edit(s1={"closed": closed})
+                self.edit(sb1={"closed": closed})
                 code, said = self.check()
                 self.assertEqual(code, int(bool(words)), said)
                 self.assertIn(words, said)
@@ -694,7 +760,7 @@ class Check(Case):
         for choice, code in ((CHOSEN, 0), (CHOSEN | {"is": "taken"}, 0), (CHOSEN | {"is": "no"}, 0), (CHOSEN | {"is": "maybe"}, 1), ({"is": "no"}, 1),
                              (CHOSEN | {"by": " "}, 1), ("no", 1), (DONE, 1), ({"is": [], "by": "x"}, 1)):
             with self.subTest(choice):
-                self.edit(s1={"choice": choice})
+                self.edit(s1={"choice": choice, "clause": "none"})
                 self.assertEqual(self.check()[0], code)
 
     def test_a_row_that_somebody_took_out_is_missed(self):
