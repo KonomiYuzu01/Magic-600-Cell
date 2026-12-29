@@ -76,6 +76,11 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         let mut revisions = BTreeMap::new();
         let mut previews = BTreeMap::new();
         let mut scoped = Vec::new();
+        for r in rows.iter().filter(|r| is(r, "handed")) {
+            if !mine(r) {
+                revisions.entry(n(r, "id")?).or_insert(false);
+            }
+        }
         for r in rows.iter().filter(|r| n(r,"seq").is_ok_and(|seq| range.contains(&seq))) {
             let kind = s(r,"kind")?;
             if matches!(kind, "handed" | "previews") {
@@ -112,7 +117,9 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         let mut confirmed = BTreeMap::new();
         let mut outside = BTreeSet::new();
         for f in rows.iter().filter(|r| is(r,"frame")) {
-            if !range.contains(&n(f,"seq")?) || revisions.get(&n(f,"order")?) == Some(&false) {
+            let ord = n(f,"order")?;
+            if !range.contains(&n(f,"seq")?) || revisions.get(&ord) == Some(&false)
+                || (ord == 0 && !revisions.contains_key(&0)) {
                 outside.insert(key(f)?);
             }
         }
@@ -120,7 +127,8 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         for r in rows {
             if !is(r,"delivery") && !range.contains(&n(r,"seq")?) { continue }
             if is(r, "frame") {
-                if revisions.get(&n(r,"order")?) == Some(&false) { continue }
+                let ord = n(r,"order")?;
+                if revisions.get(&ord) == Some(&false) || (ord == 0 && !revisions.contains_key(&0)) { continue }
                 if outside.contains(&key(r)?) { return Err(Unprovable) }
                 if frames.insert(key(r)?, r).is_some() { return Err(Contradiction) }
             }
@@ -144,7 +152,16 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         for look in choices("look") {
             let id = n(look,"look")?;
             let mut matched = pictures.iter().filter(|p| p.0 == id);
-            let &(_, ref image, key, prefix) = matched.next().ok_or(Unprovable)?;
+            let Some(&(_, ref image, key, prefix)) = matched.next() else {
+                let at = n(look, "at")?;
+                let outside_time = at < n(opening, "at")? || at > n(close, "at")?;
+                let used_in_open = choices("delivery").filter(|d| n(d, "look") == Ok(id)).any(|d| {
+                    choices("decision").any(|dec| dec.get("delivery") == d.get("delivery")
+                        && n(dec, "at").is_ok_and(|t| active.contains(&t)))
+                });
+                if outside_time && !used_in_open { continue }
+                return Err(Unprovable);
+            };
             if matched.next().is_some() { return Err(Unprovable) }
             if outside.contains(&key) { continue }
             if look.get("frame") != Some(image) { return Err(Contradiction) }
@@ -160,38 +177,59 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
             let ticket = if is(route,"dispatch") { n(route,"events")? } else { 0 };
             let by = if ticket == 0 { route } else { one(host("pressed").filter(|r| n(r,"id") == Ok(ticket)))? };
             let event = n(by,"press")?;
-            if event == 0 { return Err(Unprovable) }
-            if durable.is_some() && !used.insert(event) { return Err(Failed) }
-            let received = one(host("press").filter(|r| n(r,"id") == Ok(event)))?;
-            let sent_at = n(received,"at")?;
+            let editor_commit = event == 0 && ticket == 0 && durable.is_some() && is(route, "dispatch")
+                && s(route, "row") == Ok(&sha256_hex(b"operation.execute"));
+            if event == 0 && !editor_commit { return Err(Unprovable) }
+            let (sent_at, rec_seq) = if editor_commit {
+                (n(route, "at")?, n(route, "seq")?)
+            } else {
+                if durable.is_some() && !used.insert(event) { return Err(Failed) }
+                let r = one(host("press").filter(|r| n(r,"id") == Ok(event)))?;
+                (n(r, "at")?, n(r, "seq")?)
+            };
             let span = seen.windows(2).find(|w| match durable {
                 Some((journal,_)) => w[0].2 < journal && journal <= w[1].2,
                 None => w[0].3 <= sent_at && sent_at < w[1].3,
             }).ok_or(Unprovable)?;
             let (lo, hi) = (span[0].3, span[1].3);
-            let mut candidates = choices("press").filter(|r| n(r,"at").is_ok_and(|t| lo <= t && t < hi));
-            let press = candidates.next().ok_or(Unprovable)?;
-            if candidates.next().is_some() { return Err(Unprovable) }
+            if editor_commit && host("press").any(|r| n(r, "at").is_ok_and(|t| lo <= t && t <= sent_at)) {
+                return Err(Unprovable);
+            }
+            let cands: Vec<_> = choices("press").filter(|r| n(r,"at").is_ok_and(|t| lo <= t && t < hi)).collect();
+            let press = if cands.len() == 1 {
+                cands[0]
+            } else if cands.len() > 1 {
+                let mut narrowed = cands.into_iter().filter(|p| {
+                    n(p, "at").is_ok_and(|t| t <= sent_at)
+                        && choices("pressed").find(|s| s.get("press") == p.get("press"))
+                            .and_then(|s| n(s, "at").ok()).is_some_and(|t| sent_at <= t)
+                });
+                let only = narrowed.next().ok_or(Unprovable)?;
+                if narrowed.next().is_some() { return Err(Unprovable) }
+                only
+            } else {
+                return Err(Unprovable);
+            };
             if durable.is_some() && !pressed.insert(n(press,"press")?) { return Err(Failed) }
             let decision = one(choices("decision").filter(|d| d.get("decision") == press.get("decision")))?;
             let sent = one(choices("pressed").filter(|r| r.get("press") == press.get("press")))?;
             if s(sent,"outcome")? != "done" || n(sent,"events")? == 0 || sent_at < n(press,"at")?
-                || n(received,"seq")? >= n(route,"seq")? || n(route,"at")? > hi
+                || (!editor_commit && rec_seq >= n(route,"seq")?) || n(route,"at")? > hi
                 || n(decision,"at")? > n(press,"at")? { return Err(Unprovable) }
             if let Some((_,action)) = durable {
                 if n(action,"at")? > hi || n(route,"seq")? >= n(action,"seq")? { return Err(Unprovable) }
             }
-            Ok((received,decision,press))
+            Ok((rec_seq,decision,press))
         };
         if !lines.is_empty() {
             let mut by_solver = |r: &Value| {
-                let (received,decision,_) = input(r,None)?;
+                let (rec_seq,decision,_) = input(r,None)?;
                 if !is(r,"actions") || n(decision,"delivery")? == 0 { return Ok(0) }
                 let delivery = one(choices("delivery").filter(|d| d.get("delivery")==decision.get("delivery")))?;
                 let id = n(delivery,"look")?;
                 let &(_,frame,_,at) = seen.iter().find(|v| v.0==id).ok_or(Unprovable)?;
                 if at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
-                    || n(frame,"seq")? >= n(received,"seq")? { return Err(Unprovable) }
+                    || n(frame,"seq")? >= rec_seq { return Err(Unprovable) }
                 n(frame,"seq")
             };
             match jumble::sentences(lines, entries, &moved, &scoped, initial, &mut by_solver) {
@@ -248,12 +286,14 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
                 rollback = Some(key);
             }
             if let Some(u) = unit.as_mut() {
-                if n(route,"press")? == 0 && n(route,"events")? == 0 {
+                let is_exec = s(route, "row") == Ok(&sha256_hex(b"operation.execute"));
+                let has_host_press = host("press").any(|r| n(r, "at").is_ok_and(|t| t <= n(route, "at").unwrap_or(0)));
+                if n(route,"press")? == 0 && n(route,"events")? == 0 && (!is_exec || has_host_press) {
                     u.checks.insert(order,Failed);
                     continue
                 }
             }
-            let (received,decision,press) = input(route,Some((n(e,"frame")?,action)))?;
+            let (rec_seq,decision,press) = input(route,Some((n(e,"frame")?,action)))?;
             if let Some(u) = unit.as_mut() {
                 u.checks.insert(order,Passed);
                 if target && !library::target_matches(e,route)? { u.checks.insert(order,Failed); }
@@ -294,11 +334,11 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
                     let look = n(delivery,"look")?;
                     let &(_, frame, _, at) = seen.iter().find(|v| v.0 == look).ok_or(Unprovable)?;
                     if n(frame,"previews")? != id || n(frame,"order")? != base || n(p,"order")? < draft
-                        || n(p,"seq")? >= n(frame,"seq")? || n(frame,"seq")? >= n(received,"seq")?
+                        || n(p,"seq")? >= n(frame,"seq")? || n(frame,"seq")? >= rec_seq
                         || at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
                         || n(decision,"at")? > n(press,"at")? { return Err(Failed) }
                     let shown = one(host("look").filter(|r| n(r,"previews") == Ok(id)))?;
-                    let before = n(received,"seq")?;
+                    let before = rec_seq;
                     let (visible, _) = confirmed.values().filter(|(_,ack)| n(ack,"seq").is_ok_and(|t| t < before))
                         .max_by_key(|(_,ack)| n(ack,"seq").ok()).ok_or(Unprovable)?;
                     if n(shown,"seq")? >= before || n(visible,"previews")? != id || n(visible,"order")? != base {
@@ -349,13 +389,34 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
             if n(frame,"actions")? & 2 == 0 { continue }
             if s(frame,"state")? != s(previous.0,"state")? {
                 moved_view = true;
-                // Neither Global drag nor Reset view writes a journal row. Check the change of
-                // direction, not intervening presses while the camera was stationary.
+                // Camera/view rows never belong in history. A stream-attributed non-camera moves/layout
+                // action between two camera looks is allowed; an unattributed history entry is unprovable.
                 for entry in entries {
                     let at = n(entry,"frame")?;
                     if previous.1 < at && at <= prefix {
-                        if matches!(s(entry,"row"), Ok("view.reset" | "camera.rotate")) { return Err(Failed) }
-                        ambiguous |= matches!(s(entry,"history"), Ok("layout" | "moves"));
+                        let row = s(entry,"row").ok();
+                        if row.is_some_and(|r| r.starts_with("camera.") || r.starts_with("view.")) {
+                            return Err(Failed);
+                        }
+                        if matches!(s(entry,"history"), Ok("layout" | "moves")) {
+                            let attributed = entry.get("number").is_some()
+                                && n(entry, "number").ok().is_some_and(|ord| {
+                                    host("action").find(|a| n(a, "order") == Ok(ord)).is_some_and(|act| {
+                                        let by_id = (s(act, "work") == Ok("dispatch"))
+                                            .then(|| host("dispatch").find(|d| d.get("id") == act.get("id")))
+                                            .flatten();
+                                        let by_cmd = host("begin")
+                                            .find(|b| b.get("work") == act.get("work") && b.get("id") == act.get("id"))
+                                            .and_then(|b| host("begin").find(|d| s(d, "work") == Ok("dispatch") && d.get("command") == b.get("command")))
+                                            .and_then(|b| host("dispatch").find(|d| d.get("id") == b.get("id")));
+                                        by_id.or(by_cmd).is_some_and(|d| {
+                                            row.is_some_and(|r| s(d, "row").ok() == Some(&sha256_hex(r.as_bytes())))
+                                                && (n(d, "press").unwrap_or(0) != 0 || n(d, "events").unwrap_or(0) != 0)
+                                        })
+                                    })
+                                });
+                            ambiguous |= !attributed;
+                        }
                     }
                 }
             }

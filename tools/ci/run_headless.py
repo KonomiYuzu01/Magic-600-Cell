@@ -151,6 +151,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_pictures.py"],
     # The reports on how the program feels: the measures from its own record, and the one list that is worked off.
     ["tests/test_k2_feel.py"],
+    ["tests/test_k2_handoff.py"],
     # The solver's start beside the watched one: a verdict on every place that asks which start this is.
     ["tests/test_k2_start.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
