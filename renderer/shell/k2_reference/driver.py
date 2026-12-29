@@ -269,9 +269,147 @@ def unlike(facts: dict, wanted: dict) -> list[Stop]:
 
 # ---- the unit ----------------------------------------------------------------------------------------------------------
 
-def unproven(rows: list[dict]) -> bool:
-    """Whether the evidence says that its private record was lost. Such a unit never goes on."""
-    return any(row["kind"] == "record" and row["state"] == "lost" for row in rows)
+def worth(reply: dict, ids: set[str]) -> tuple[str, list[str]]:
+    """As which decision `Unit.decide` counts this whole reply, and the ids of its calls. It raises where that ends the unit."""
+    why = reply.get("stop_reason")
+    if why == "refusal":
+        raise Stop("refusal by the model")
+    if why == "schema_enforcement_failed" or why in CUT:
+        return "cut off" if why in CUT else "broken", []
+    found = [one["id"] for one in calls(reply)]
+    if ids & set(found):
+        raise Stop("unusable reply", "a call has the id of an earlier one")
+    return "call" if found else "silent", found
+
+
+class Before:
+    """What the drivers before this one have left of an attempt, a task or an entry, by the rows of its evidence. Nothing else reads those
+    rows for whoever goes on: neither the unit, nor play.py, nor the private record. What must never happen after a pause, a death or a
+    restart:
+
+    1. A client or the program starts after a stop that the rows of the last driver tell of: in its `end`, in a row after that (the first
+       `end` is only what was known before the keys were let go and the program was closed), or in one before an `end` that never came.
+    2. A unit goes on in files, or beside a private record, that are not as they were sealed.
+    3. A whole reply on the disk costs no decision, or two, or somebody gets a third silent turn.
+    4. How late somebody starts again changes what the unit has left.
+    5. What a dead driver left half copied keeps the unit from going on, or somebody plays in it (play.both).
+
+    `start` is the unit's start state, and `reopens` whether the solver may close the program."""
+
+    def __init__(self, rows: list[dict], start: dict | None = None, reopens: bool = True) -> None:
+        self.rows, last = rows, rows[-1] if rows else {"kind": None, "active": 0.0}
+        self.ended = last["kind"] == "result" and last["class"] != "paused"
+        # What the evidence says of a driver that died, or None if the last one wrote down its result.
+        self.died = None if last["kind"] in (None, "result") else f"after row {last['n']}" + (
+            "; a request had left, and only the ledger knows what became of it"
+            if next((row["kind"] for row in reversed(rows) if row["kind"] in ("sent", "reply", "no reply")), None) == "sent" else "")
+        self.used, self.quiet, self.ids = {"decisions": 0, "actions": sum(row["kind"] == "input" for row in rows)}, 0, set()
+        self.refused = sum(row["kind"] == "refused" for row in rows)
+        self.back = next((row["text"] for row in reversed(rows) if row["kind"] == "note"), "") if rows else None
+        # The picture of each moment, and none once it was asked about.
+        self.moments = {row["moment"]: row.get("frame") for row in rows if row["kind"] in ("moment", "answer")}
+        action = next((row for row in reversed(rows) if row["kind"] == "input"), None)
+        self.unknown = action["n"] if action and not any(
+            row["kind"] == "became" and row["outcome"] is not None for row in rows[action["n"]:]) else None
+
+        here = rows[max((number for number, row in enumerate(rows) if row["kind"] == "began"), default=0):]
+        timed = any(row["kind"] == "told" for row in here) and all(row["kind"] != "end" for row in here)
+        # Nobody knows when a driver died. Its last row is the one witness, so each death costs the same minute after it.
+        self.active, self.charge = last["active"], ACTION if self.died and timed else 0
+
+        sealed = next((row for row in reversed(rows) if row["kind"] == "sealed"), None)
+        after = [row["kind"] for row in rows[sealed["n"]:]] if sealed else []
+        self.sealed = sealed["files"] if sealed and "opened" not in after else None  # the program's files, as long as nobody opened it again
+        self.tried = "began" in after  # a driver after the seal, which may have died while the program opened
+
+        own = [row for row in rows if row["kind"] == "record"]
+        self.recorded, self.lost = bool(own), any(row["state"] == "lost" for row in own)
+        self.segment, self.starts = max((row["segment"] for row in own), default=0), next((row["starts"] for row in reversed(own) if "starts" in row), {})
+        self.segments = {}  # each segment that was sealed: its files then, and whether they have to be the same still or only began so
+        for row in own:
+            if row["state"] == "kept":
+                self.segments[row["segment"]] = (row["files"], True)
+            elif row["segment"] in self.segments:
+                self.segments[row["segment"]] = (self.segments[row["segment"]][0], False)
+        self.resumes = bool(own) and own[-1]["state"] == "kept" and all(row["kind"] != "opened" for row in rows[own[-1]["n"]:])
+
+        found = self.count(rows)
+        self.ends = (self.stops(here, start, reopens) if self.died else []) + (found if self.died and all(row["kind"] != "end" for row in here) else [])
+        for reason, note, so in (("two replies without a call", "", self.quiet > 1), ("incomplete evidence", UNPROVEN, self.lost)):
+            if so and all(one.reason != reason for one in self.ends):
+                self.ends.append(Stop(reason, note))
+        told = [row for row in rows if row["kind"] == "told" and row["frame"]]
+        self.numbers = {"looks": sum(row["kind"] == "seen" for row in rows), "deliveries": len(told), "decisions": self.used["decisions"],
+                        "presses": self.used["actions"]}
+
+    def decision(self, what: str, ids: list[str]) -> None:
+        self.used["decisions"] += 1
+        self.quiet = self.quiet + 1 if what == "silent" else 0
+        self.ids |= set(ids)
+
+    def count(self, rows: list[dict]) -> list[Stop]:
+        """Counts the decisions, and answers how the last reply ends the unit, if it does. A whole reply that the solver gave to the unit, not
+        to the greeting or a question, is on the disk before its decision is. If its driver died in between, or somebody interrupted it, it is
+        one all the same. Any other end that follows it directly is what the driver made of it, and then it is none."""
+        decided = {row["reply"] for row in rows if row["kind"] == "decision"}
+        told, alone, found = False, None, []
+        for row in [*rows, {"kind": "began"}]:
+            kind = row["kind"]
+            if kind in ("began", "end"):
+                if alone and (kind == "began" or {"interrupted", "driver died", "incomplete evidence"} & {row["reason"], *(one for one, _ in row["also"])}):
+                    try:
+                        self.decision(*worth(alone, self.ids))
+                    except Stop as stop:
+                        found = [stop]
+                told, alone = False, None
+            elif kind == "told":
+                told = True
+            elif kind == "decision":
+                self.decision(row["what"], row["ids"])
+            elif kind == "reply" and told and row["reply"].get("id") not in decided:
+                alone = row["reply"]
+        return found
+
+    @staticmethod
+    def stops(here: list[dict], start: dict | None, reopens: bool) -> list[Stop]:
+        """All that had stopped a driver which died, as far as its rows show it: its last `end`, and each fault in a row after that, or in any
+        row if there is no `end`."""
+        found, opened, sent, closed = [], False, False, False
+        for row in here:
+            kind, met = row["kind"], []
+            if kind == "end":
+                found, closed = [Stop(reason, note) for reason, note in ([row["reason"], row["note"]], *row["also"])], False
+            elif kind == "opened":
+                opened, met = True, unready(row["ready"], start["ready"]) + unlike(row["facts"], start.get("shows", {})) if start else []
+            elif kind in ("seen", "became"):
+                sent = kind == "became" and (sent or bool(row["events"]))
+            elif kind == "let go" and row["outcome"] != []:
+                met = [Stop("keys still down", ", ".join(row["outcome"] or ["nobody knows which"]))]
+            elif kind == "exit":  # as `Unit.come_back` takes it
+                opened, code = False, row["code"]
+                if code or not sent or not reopens:
+                    met = [Stop(UNSAVED if code == UNSAVED_EXIT and sent else "crash" if code or not sent else "the solver closed the program",
+                                f"exit code {code}")]
+            elif kind == "closed":  # as `Unit.close` does
+                if opened and (row["code"] or row["ended"]):
+                    met = [Stop(UNSAVED if row["code"] == UNSAVED_EXIT and not row["ended"] else "crash",
+                                f"at the end: code {row['code']}, ended {row['ended']}")]
+                opened, closed = False, True
+            elif kind == "sealed" and not closed:
+                met = [Stop("program still runs", "nobody saw it end")]
+            elif kind == "no answer":  # a question that a stop of the run broke off
+                reason, _, note = row["why"].partition(": ")
+                met = [Stop(reason, note)] if REASONS.get(reason, ("", False))[1] else []
+            found += met
+        return found
+
+
+def bereft(was: Before, kept) -> str | None:
+    """Why the private record of an attempt proves nothing any more: something of it that was sealed is gone or changed. `kept` is the record
+    as the next driver has it (private_record.py), or None if the unit's file asks for none."""
+    if kept is None:
+        return "the unit's file asks for no private record any more" if was.recorded else None
+    return kept.gone(was)
 
 
 class Unit:
@@ -283,56 +421,53 @@ class Unit:
 
     def __init__(self, name: str, task: dict, cards: str, start: dict, window, evidence: record.Evidence,
                  search: Callable[[], list[str]] = list, long: bool = False, rest: Callable[[], bool] = bool, clock=time,
-                 allow_restart: bool = False, channel: str | None = None) -> None:
+                 allow_restart: bool = False, channel: str | None = None, recorder=None) -> None:
         self.name, self.task, self.start, self.window, self.evidence = name, task, start, window, evidence
         self.search, self.long, self.rest, self.clock, self.allow_restart = search, long, rest, clock, allow_restart
         self.prompt, self.tools = opening(task, cards, start), tools(long)
         self.pins = {"unit": name, "channel": channel, "long": long, "limits": task["limits"], "program": start.get("program"), **{
             what: record.sha(json.dumps(value, sort_keys=True).encode())
             for what, value in (("prompt", self.prompt), ("tools", self.tools), ("start", start))}}
-        rows, decisions = evidence.rows, [row for row in evidence.rows if row["kind"] == "decision"]
-        self.used = {"decisions": len(decisions), "actions": sum(row["kind"] == "input" for row in rows)}
-        self.refused = sum(row["kind"] == "refused" for row in rows)
-        self.quiet = int(bool(decisions) and decisions[-1]["what"] == "silent")
-        self.ids, self.waiting = {one for row in decisions for one in row["ids"]}, []  # of every call, and the calls not yet served
-        self.back = next((row["text"] for row in reversed(rows) if row["kind"] == "note"), "") if rows else None
-        # The picture of each moment, and none once it was asked about.
-        self.moments = {row["moment"]: row.get("frame") for row in rows if row["kind"] in ("moment", "answer")}
-        self.earlier, self.began, self.until = rows[-1]["active"] if rows else 0.0, None, 0.0
+        was = Before(evidence.rows, start, allow_restart or "close the program" in task["brief"])
+        self.used, self.refused, self.quiet = was.used, was.refused, was.quiet
+        self.ids, self.waiting = was.ids, []  # of every call, and the calls not yet served
+        self.back, self.moments, self.unknown = was.back, was.moments, was.unknown
+        self.earlier, self.began, self.until = was.active, None, 0.0
         self.sent, self.opened, self.told, self.frame, self.size = False, False, "", None, 0
         self.shown, self.given = {}, None  # the last look, and the last one that the solver was told of
-        self.ends, self.unknown, self.dead = [], None, None
+        self.ends, self.dead = [], None
         self.report = None  # whether the report on the feel is there, once it was asked for
         self.facts = dict  # what the start that has just been shows of itself
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
-        self.record = None  # the attempt's private record (private_record.py), if the unit's file asks for one
-        if rows:
-            self.again(rows)
+        self.record = recorder  # the attempt's private record (private_record.py), if the unit's file asks for one
+        if was.rows:
+            self.again(was)
 
-    def again(self, rows: list[dict]) -> None:
-        """What became of the driver before this one. If its unit has neither ended nor rests it was killed: then `dead` is its end,
-        or, for a long unit that nothing had stopped, the unit goes on. A lost record had stopped it."""
-        last, here = rows[-1], rows[max((number for number, row in enumerate(rows) if row["kind"] == "began"), default=0):]
-        ended = next((row for row in here if row["kind"] == "end"), None)
-        if last["kind"] == "result" and last["class"] != "paused":
+    def again(self, was: Before) -> None:
+        """What becomes of a unit that has rows. A long one that nothing had stopped goes on, if all that was sealed is as it was. Any other
+        gets its end now, which is `dead`: "driver died", or that its private record is lost, which stops this unit and not the run."""
+        if was.ended:
             raise Stop("incomplete evidence", "the unit has ended")
-        if not self.long or ended and ended["class"] != "paused" or unproven(rows):
-            self.ends = [Stop(ended["reason"], ended["note"])] if ended else []
-            request = next((row["kind"] for row in reversed(rows) if row["kind"] in ("sent", "reply", "no reply")), None)
-            self.dead = Stop("driver died", f"after row {last['n']}" + (
-                "; a request had left, and only the ledger knows what became of it" if request == "sent" else ""))
-            return
-        if rows[0]["pins"] != self.pins:
+        self.ends = was.ends
+        stopped = not self.long or bool(self.ends) and self.became()["class"] != "paused"
+        if not (stopped and was.died) and was.rows[0]["pins"] != self.pins:
             raise Stop("damaged evidence", "it is not the unit that began")
+        if stopped:
+            self.dead = Stop("driver died", was.died) if was.died else self.ends.pop()
+            return
         self.kept(self.evidence.journal)
-        if last["kind"] == "result":
-            if self.kept(self.evidence.files) != next(row["files"] for row in reversed(rows) if row["kind"] == "sealed"):
-                raise Stop("damaged evidence", "somebody changed the program's files during the pause")
-        elif not ended and any(row["kind"] == "told" for row in here):  # its time ran, for as long as one action may take
-            self.earlier += min(max(0.0, time.time() - last["at"]), ACTION)
-        action = next((row for row in reversed(rows) if row["kind"] == "input"), None)
-        if action and next((row["outcome"] for row in rows[action["n"]:] if row["kind"] == "became"), None) is None:
-            self.unknown = action["n"]
+        if was.sealed is not None and self.kept(self.evidence.files) != was.sealed and not (was.tried and self.started(was.sealed)):
+            raise Stop("damaged evidence", "somebody changed the program's files during the pause")
+        if why := bereft(was, self.record):
+            self.dead = Stop("incomplete evidence", why)
+            return
+        self.ends, self.earlier = [], was.active + was.charge
+
+    def started(self, sealed: dict) -> bool:
+        """Whether the program was started after this seal, by a driver that died before it could say so: play.py makes a folder for each start
+        first of all. Then the program's files are its own work."""
+        there = {path.name for path in (self.evidence.world / "events").glob("*")}
+        return bool(there - {name.split("/")[1] for name in sealed if name.startswith("events/")})
 
     # -- the evidence --
 

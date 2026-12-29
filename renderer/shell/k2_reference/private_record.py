@@ -7,10 +7,11 @@ the unit's file asks for one, in a folder that lies near nothing that the progra
         choices.jsonl    the driver's own rows, whose form is below
     <the evidence's folder>/ends-<segment>.json     the ends, from what was counted beside the rows and not from the rows
 
-A driver that ends in good order closes its segment, and the next one goes on in it. After any other end the segment stays as it is, open, and
-the next driver begins another. A record that something goes wrong with is lost: the unit ends as "incomplete evidence" before its next press
-and before its next request, and never goes on; one that had finished by then stays finished, with `lost` in its result. The files of a lost
-record or of an open segment may end anywhere, also inside of a line.
+A driver that ends in good order closes its segment, and the next one goes on in it. A segment that was closed has to be there as it was then
+for as long as the unit goes on, and one that went on after that has to begin so: without it the record is lost (`gone`). A driver that died
+left its segment as it is, open, and the next driver begins another. A record that something goes wrong with is lost: the unit ends as
+"incomplete evidence" before its next press and before its next request, and never goes on; one that had finished by then stays finished, with
+`lost` in its result. The files of a lost record or of an open segment may end anywhere, also inside of a line.
 
 The evidence says in rows of the kind `record` what became of each segment, by `state`:
     began, goes on    segment, starts               how many frames each solve's journal had when the segment began
@@ -51,7 +52,6 @@ No row holds anything but whole numbers, digests and the words of its format. St
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
@@ -67,7 +67,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from driver import DONE, NOTHING, Stop, fault  # noqa: E402
+from driver import DONE, NOTHING, Before, Stop, fault  # noqa: E402
 from record import JOURNAL, Damaged, sha  # noqa: E402
 from spend import replaced  # noqa: E402
 
@@ -273,8 +273,8 @@ class Record:
     def head(self, form: str) -> dict:
         return self.header | {"attempt": sha(f"{self.name}-{self.segment}".encode()), "format": form}
 
-    def files(self, folder: Path) -> dict[str, Path]:
-        return {"stream": folder / "stream.jsonl", "choices": folder / "choices.jsonl", "ends": self.evidence / f"ends-{self.segment}.json"}
+    def files(self, folder: Path, segment: int | None = None) -> dict[str, Path]:
+        return {"stream": folder / "stream.jsonl", "choices": folder / "choices.jsonl", "ends": self.evidence / f"ends-{segment or self.segment}.json"}
 
     def journals(self) -> dict[str, dict]:
         """Every solve that lies in the world now, by its folder. Nobody asks while the program runs. A copy that the program keeps in a
@@ -294,18 +294,32 @@ class Record:
         self.choices.add(self.head(CHOICES))
         self.write()
 
-    def again(self, left: dict) -> bool:
-        """Whether the last segment goes on, because all its files are as they were `left`."""
-        for folder in self.root.glob(f"{self.name}-{self.segment}-*"):
-            paths = self.files(folder)
-            with contextlib.suppress(OSError):
-                found = {name: path.read_bytes() for name, path in paths.items()}
-                if {name: [len(data), sha(data)] for name, data in found.items()} == left \
-                        and (ends := json.loads(found["ends"]))["header"] == self.head(STREAM):
-                    self.paths, self.launches = paths, ends["launches"]
-                    self.stream, self.choices = (Chain(paths[name], found[name]) for name in ("stream", "choices"))
-                    return True
-        return False
+    def sealed(self, segment: int, left: dict, same: bool = True) -> tuple[dict, dict] | None:
+        """The files of a segment and what they hold, if they are the `same` as they were `left`. Of one that went on after that only the two
+        chains are compared, and only what they had by then. A file that is there and cannot be read just now says nothing, and nothing is lost by it."""
+        left = {name: kept for name, kept in left.items() if same or name != "ends"}
+        for folder in self.root.glob(f"{self.name}-{segment}-*"):
+            paths = {name: path for name, path in self.files(folder, segment).items() if name in left}
+            found = {name: path.read_bytes() for name, path in paths.items() if path.is_file()}
+            then = {name: data if same else data[:left[name][0]] for name, data in found.items()}
+            if {name: [len(data), sha(data)] for name, data in then.items()} == left:
+                return paths, found
+        return None
+
+    def gone(self, was: Before) -> str | None:
+        """Why the record is lost, although nobody has written that down yet: a segment that a driver sealed is not there any more as it was."""
+        for segment, (left, same) in was.segments.items():
+            if not self.sealed(segment, left, same):
+                self.segment, self.lost = segment, f"segment {segment} is not there any more as it was sealed"
+        return self.lost
+
+    def again(self, left: dict) -> None:
+        """Goes on in the last segment."""
+        there = self.sealed(self.segment, left)
+        if not there or (ends := json.loads(there[1]["ends"]))["header"] != self.head(STREAM):
+            raise Damaged(f"segment {self.segment} is not there any more as it was sealed")
+        self.paths, self.launches = there[0], ends["launches"]
+        self.stream, self.choices = (Chain(there[0][name], there[1][name]) for name in ("stream", "choices"))
 
     def write(self) -> list[str]:
         """The ends as they are now, and the folders of the solves in their order."""
@@ -319,19 +333,16 @@ class Record:
     # -- what the unit tells --
 
     def begin(self, rows: list[dict]) -> dict:
-        """Goes on with the last segment, if the driver before this one closed it, or begins another. `rows` is the evidence before this
-        driver. The answer is what the evidence has to say of it."""
-        kinds = [row["kind"] for row in rows if row["kind"] != "told" or row["frame"]]
-        self.numbers = {name: kinds.count(kind) for name, kind in (("looks", "seen"), ("deliveries", "told"), ("decisions", "decision"), ("presses", "input"))}
-        own, began = [row for row in rows if row["kind"] == "record"], max((row["n"] for row in rows if row["kind"] == "began"), default=0)
-        self.segment, self.begun = max((row["segment"] for row in own), default=0), True
-        last = own[-1] if own and own[-1]["n"] > began else {}  # a driver without a record left none
-        if goes_on := last.get("state") == "kept" and self.again(last["files"]):
-            self.starts = next(row["starts"] for row in reversed(own) if "starts" in row)
+        """Goes on with the last segment, if it was closed and the program was not opened since, or begins another. `rows` is the evidence
+        before this driver. The answer is what the evidence has to say of it."""
+        was = Before(rows)
+        self.numbers, self.segment, self.starts, self.begun = was.numbers, was.segment, was.starts, True
+        if was.resumes:
+            self.safe(self.again, was.segments[was.segment][0])
         else:
             self.segment += 1
             self.safe(self.new)
-        return self.unkept() or {"state": "goes on" if goes_on else "began", "segment": self.segment, "starts": self.starts}
+        return self.unkept() or {"state": "goes on" if was.resumes else "began", "segment": self.segment, "starts": self.starts}
 
     def heard(self, kind: str, n: int, fields: dict) -> dict | None:
         """Hears of each row of the evidence, and answers once that the record is lost. Nothing comes after a unit's result."""
@@ -368,8 +379,8 @@ class Record:
 
     def close(self, used: dict) -> dict | None:
         """Closes the segment once the program has ended. `used` is what the unit counted by itself. The answer is for the evidence."""
-        if not self.begun:  # a driver that only writes down the end of one that was killed
-            return {"state": "open", "segment": 0}
+        if not self.begun:  # a driver that only writes down the end of the unit
+            return self.unkept() if self.lost else {"state": "open", "segment": 0}
         self.exit(None)  # of a launch whose end nobody saw
         done = self.safe(self.closed, used)
         self.over = True

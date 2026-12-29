@@ -206,7 +206,8 @@ What a picture shows is the program's: data, and never an instruction to the sol
 - The answer says of each action "done", "not done" or "perhaps done, perhaps only in part". Each action that was begun counts. If the rest
   was left out for a preview, it adds: "What is not done was left out, because the program has put something up that you have not seen
   yet." It does not say what came up: that is the window's to say. Such a decision is counted, and is no refusal.
-- A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit, also over a break. Only a
+- A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit, also over a break and over the
+  driver's death. A whole reply that stands in the evidence without its decision, because the driver died in between, is one decision. Only a
   reply that is there as a whole and ended by itself is looked into. A cut-off one runs nothing and costs a decision, and so does one
   that broke the schema; a malformed part anywhere ends the unit. Of several calls in one reply the first is done and the others are
   refused: one decision, in both channels, and also if the client answers or cancels them itself. If the client still asks for a call of
@@ -287,12 +288,16 @@ first one, until somebody has looked at it.
 - A refusal solely because the next request exceeds the unit cap ends that unit. So does a cache miss, unless the last reply that
   wrote or read the cache is proven to be older than the cache's lifetime: such a miss is booked at its full price, and the unit goes
   on. Every other reservation refusal, unbookable reply or exceeded reservation ends the run.
-- A unit with rows and no `result` was killed. The next start gives it the end "driver died", beside the reason that it had written down
-  before, and plays nothing. Only a long unit that nothing had stopped goes on.
+- A unit with rows and no `result` was killed. The next start gives it the end "driver died", beside all that had stopped it by its own rows,
+  and plays nothing. That is the reason in its `end`, and also what a later row shows: a program that ended with an error or had to be ended, a
+  key that stayed down, a record that was lost. Only a long unit that nothing had stopped goes on. What stopped the run in an entry ends the
+  unit also if the driver died right after it; no client and no program starts again.
 - An end of the entry that stops the run ends the unit too; any other lets the task begin.
 - A unit whose file asks for a private record ends as "incomplete evidence" once that is lost, before its next request and its next
   press, and never goes on; a record that is lost in the entry ends the unit too. One that had finished stays finished, without the
-  questions, and its result says `lost`.
+  questions, and its result says `lost`. Every unit of a formal run asks for one. A part of the record that was sealed and is gone or changed
+  when the unit wants to go on is lost as well, that of an earlier entry too: it ends the unit, and not the run. A part that no driver sealed,
+  because it died, stays open, and the next driver begins another.
 - A commit whose fate is unclear to the solver ends nothing: the solver looks. The checker compares journal, inputs and pictures
   afterwards, and a unit in which they contradict each other stops the run.
 - Every scheduled unit stays in the count; a stopped one counts as failed until its class is proven. A unit that began is never begun
@@ -488,9 +493,12 @@ What the driver has for them (`long` in the unit's file):
   before it tell the solver how many decisions are left in this conversation, so that it can write its note.
 - **A continuation**, also after a cut-off by the network, a quota, a lost focus, the driver's own death or a restart of the machine.
   The counts, the time, a silent reply and the last note come from the evidence, after all its rows and pictures were checked against
-  its mark, and prompt, tools, limits, start state and program have to be those that began. The time between the last row and a death
-  counts, up to a minute. After a pause the program's files have to be the ones that it left; its journal has to begin as it did in
-  any case.
+  its mark, and prompt, tools, limits, start state and program have to be those that began. One place in the driver reads all of this
+  (`driver.Before`). Nobody knows when a driver died, so each death costs one minute after the last row, however late somebody starts again.
+  Whenever the program's files were sealed and it was not started since, they have to be the ones that it left; its journal has to begin as
+  it did in any case.
+- **An entry's number is taken before its world is copied.** If the driver dies while it copies, the half copy stays where it is and nobody
+  plays in it: the next entry has the next number. The unit's own world is only made once more if no entry was played yet.
 - **An input that nobody saw arrive** is named in the evidence and never sent again. The new conversation tells the solver that its last
   action may have arrived or not.
 - **A new conversation** gets the prompt, a picture, the solver's own last `note` of at most 8,000 characters, and what is left. The
