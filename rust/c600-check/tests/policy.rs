@@ -13,8 +13,8 @@ use c600_ir::build::*;
 use c600_ir::{ChildCaps, Expr, Goal, KernelOp, Level, Lit, Program, Puzzle, ReceiptField, Ty};
 use support::tool;
 
-const TABLE_DIGEST: &str = "a230ce2aea80e853e7f2bb9dfc59caf4290d1b8d71b3808f7e6ac9a19fb032a5";
-const BASE_DIGEST: &str = "d8fa5fd5240a1cbc172bd60ee6e576aff4ffe9ac2c4cc6f9c65bfcf273f372a5";
+const TABLE_DIGEST: &str = "d8bcfda26bd9554b040c6467987734e3f79aa262372785de7c5aeff4075a85cf";
+const BASE_DIGEST: &str = "0e137d33b67321e45fba24f44a7ffd93c8afcd6bcfe7cdde3f270176ebeaa8be";
 /// An engine row outside the base tier: repair_list stays out (owner ruling of 27 December 2026).
 const OUTSIDE: &str = "repair_list";
 const TOOL_CLASSES: [AuthorClass; 4] =
