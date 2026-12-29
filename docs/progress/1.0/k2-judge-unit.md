@@ -14,7 +14,7 @@ Why the optional flags exist: `play.py` keeps the program's `world` and the priv
 ## What goes in
 
 - `UNIT_FOLDER`: the driver's `evidence/log-*.jsonl` hash chain, `evidence/ends-1.json`, `evidence/frames/`, and optionally `unit.json`.
-- `START_FACTS` (`--start`): the `m600-k2-fixture/1` JSON written by `fixtures.py` (`task`, `state_digest`, `history`, `files_digest`, and `operands` for M3).
+- `START_FACTS` (`--start`): the `m600-k2-fixture/1` JSON written by `fixtures.py` (`task`, `state_digest`, `history`, `prepared`, `files_digest`, and `operands` for M3, M5 and M11). G3 protects the first `history` entries, the moves. The solver's own entries follow all of `prepared`, so M11 may undo the layout step of its start.
 - `HANDOFF.json` (`--handoff`): the `c600-k2-handoff-1` JSON written by `handoff.py` from `pictures.py` and (when a wanted table is given) `statements.py`, carrying each `seen` row's `[journal_bytes, journal_sha256]` prefix so frame counts come from verified journal bytes rather than proximity.
 - The closed solve folder(s) under `WORLD_DIR` and `stream.jsonl` + `choices.jsonl` under `RECORD_DIR`.
 - The judge builds every `EXPECT.json` for `replay` strictly from `ends-1.json` (checked against the driver's `record` `kept` file seals and closing `sealed` row) and `START_FACTS`, never from the judged solve copy.
@@ -26,7 +26,7 @@ Why the optional flags exist: `play.py` keeps the program's `world` and the priv
 - `unit`, `task`: unit name and task ID (or `null` if unreadable); `channel`: who played it, by the log's `pins` (`script`, `paid` or `subscription`; a rehearsal from before the log said it has it from `unit.json`); `end`: the reason that ended the unit, as `driver.py` names it, or `null` if nobody can trust the evidence.
 - `verdict`: `"Passed"`, `"Failed"`, or `"Unprovable"`.
 - `general`: verdict of the common checks (log chain, private record, `evidence`, `replay`, start binding, G3 prepared-entry protection, solver presses, no imported macro).
-- `task_judge`: `"M1"`, `"M2"`, `"M3"`, `"M4"`, `"M7"`, `"M8"`, or `"none"`; `lines`: its verdict for each sentence of the task (`[]` for M1 or `"none"`).
+- `task_judge`: `"M1"`, `"M2"`, `"M3"`, `"M4"`, `"M5"`, `"M7"`, `"M8"`, `"M11"`, or `"none"`; `lines`: its verdict for each sentence of the task (`[]` for M1 or `"none"`).
 - `reasons` and `missing`: in plain English, why the unit is `"Failed"` and what is missing.
 - `statement`: `null` or the `statements.py` item verdicts from `HANDOFF.json`.
 
@@ -36,7 +36,7 @@ Why the optional flags exist: `play.py` keeps the program's `world` and the priv
 | --- | ---: | --- |
 | `Passed` | 0 | The solver ended the unit with `finish`, and every general check and the task's own judge passed with complete, matching evidence. |
 | `Failed` | 2 | Two sources contradict each other, a file was altered, a commit has no press of the solver, a macro was imported, G3 is broken, a sentence of the task does not hold, or the unit ended before its `finish`. |
-| `Unprovable` | 4 | Something is missing, null, cut or not confirmed, a given file belongs to another unit or start, a script played a unit with the name of a solver's run (or a model a rehearsal, or nobody says who), or the task (`M5`, `M6`, `M9`, `M10`, `M11`, `ES`, `EJ`) has no judge of its own yet (its general part is still judged). |
+| `Unprovable` | 4 | Something is missing, null, cut or not confirmed, a given file belongs to another unit or start, a script played a unit with the name of a solver's run (or a model a rehearsal, or nobody says who), or the task (`M6`, `M9`, `M10`, `ES`, `EJ`) has no judge of its own yet (its general part is still judged). |
 | none | 64 | The call was wrong: usage, or an output file that exists or cannot be made. Nothing was judged and no `OUT.json` was written. |
 
 ## How the unit ended

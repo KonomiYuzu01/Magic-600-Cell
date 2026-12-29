@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use c600_command::customisation::LAYOUT_SET_ROW;
 use c600_command::macros::macro_record;
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status};
 use c600_jumble::twist::Twist;
@@ -72,7 +73,9 @@ const ORBIT: i64 = 33;
 const LOCKED: i64 = 6;
 const OTHER: i64 = 25;
 /// The layer that M5's solver looks at, by its cell and its number (`filter.cell` and `filter.layer` of the reference).
-const LAYER: (i64, i64) = (1, 2);
+const LAYER: (i64, i64) = (0, 2);
+/// The letter of the reference's turn there.
+const TURN: i64 = 1;
 /// The letters of M5's scramble.
 const SCRAMBLE: usize = 100;
 /// The library's names. They say nothing about what a macro does.
@@ -85,6 +88,19 @@ const LOGS: [&str; 2] = ["log-1.c600log", "log-2.c600log"];
 const LOOK: &str = "theme=paper\ndensity=comfortable\nscale=1.25\ncontrast=high\nscene=inspecting\ncharacter=other\n\
     motion=reduced\nrewards=off\nknob.paper.accentHue=310\nknob.paper.blackLevel=0.04\nknob.paper.contrast=1.1\n\
     knob.paper.gridIntensity=0.8\nknob.paper.tone=-0.02";
+/// M11's layout: the window's first one, with the density changed from the shipped preset to the next, as the window keeps a
+/// change by hand (`hand1` of OverlaySession.Layout.cs): its name, then the layout before and after it in six parts each. The
+/// shipped preset is the densest one, so from there no solver could make the panels denser.
+const LAYOUT: [&str; 3] = ["Appearance: density default", "compact", "default"];
+/// The parts of such a layout for one density: the look, the name, the panes, the labels, the key set and the pane that fills all.
+const PARTS: [&str; 6] = [
+    "theme=paper\ndensity={density}\nscale=1\nscene=solving",
+    "solve",
+    r#"{"docks":{"left":"library","right":"history","bottom":null},"pair":{"arrangement":"side","ratio":0.5},"focus":false,"centre":{"tabs":["pair"],"active":0}}"#,
+    "off",
+    "default",
+    "",
+];
 /// The script that the solver of M2 and of M10 has not saved.
 const UNSAVED: &str = "\
 edition \"6cs-1\";
@@ -122,6 +138,14 @@ pub struct Start {
     /// For EJ tasks: the exact off-lattice piece count and left-height histogram.
     pub off: Option<usize>,
     pub heights: Option<BTreeMap<i64, usize>>,
+}
+
+impl Start {
+    /// How many of the prepared entries stand in the move history, and how many in the layout history.
+    pub fn histories(&self) -> (usize, usize) {
+        let layouts = self.prepared.iter().filter(|entry| entry.get("row") == Some(&text(LAYOUT_SET_ROW))).count();
+        (self.prepared.len() - layouts, layouts)
+    }
 }
 
 fn text(value: impl Into<String>) -> Value {
@@ -358,7 +382,16 @@ pub fn make(maker: &Maker, host: &Host, task: &str, folder: &Path) -> Result<Sta
             Ok(Start { documents, ..solve.end(vec![], vec![], vec![])? })
         }
         "M10" => two_logs(host, folder, start(Puzzle::JumbleOff)?),
-        "M11" => three_turns(start(Puzzle::JumbleOff)?),
+        "M11" => {
+            let mut solve = start(Puzzle::JumbleOff)?;
+            [1, 2, 5].into_iter().try_for_each(|letter| solve.turn(letter))?;
+            solve.commit(
+                LAYOUT_SET_ROW,
+                json::object([("layout", json::object([("hand1", text(hand_layout()))]))]),
+                vec![],
+            )?;
+            solve.end(vec![], vec![], vec![])
+        }
         ES_TASK => es_scramble(start(Puzzle::JumbleOff)?),
         task if is_ej_task(task) => {
             let (menu, _) = load_menu_file(&maker.exact, maker.menu)?;
@@ -542,6 +575,28 @@ fn es_scramble(mut solve: Solve) -> Result<Start, String> {
     solve.end(vec![], vec![], vec![])
 }
 
+/// [`LAYOUT`] as the window reads it: Brotli in base64, here with its text uncompressed.
+fn hand_layout() -> String {
+    let [name, before, after] = LAYOUT;
+    let layouts = [before, after].into_iter().flat_map(|density| PARTS.map(|part| part.replace("{density}", density)));
+    let plain = std::iter::once(name.to_owned()).chain(layouts).collect::<Vec<_>>().join("\n\u{1e}\n");
+    // A window of 16 bits, one block of so many bytes as they are, and the empty last block (RFC 7932, section 9).
+    let head = ((plain.len() as u32 - 1) << 4 | 1 << 20).to_le_bytes();
+    base64(&[&head[..3], plain.as_bytes(), &[3]].concat())
+}
+
+/// Standard base64 with padding.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut written = String::new();
+    for three in bytes.chunks(3) {
+        let all = three.iter().chain(&[0; 2]).take(3).fold(0, |all, &byte| all << 8 | usize::from(byte));
+        let digit = |n: usize| if n <= three.len() { char::from(DIGITS[all >> (18 - 6 * n) & 63]) } else { '=' };
+        written.extend((0..4).map(digit));
+    }
+    written
+}
+
 /// The word [1, 2, 5] as three live turns. A practice copy replays live turns and no word (P2, `lifecycle::practice`).
 fn three_turns(mut solve: Solve) -> Result<Start, String> {
     [1, 2, 5].into_iter().try_for_each(|letter| solve.turn(letter))?;
@@ -566,8 +621,9 @@ fn practice(maker: &Maker, folder: &Path) -> Result<(), String> {
 }
 
 /// M5: a fixed legal scramble, committed as one word. The named piece lies in the layer that the task looks at, and the
-/// reference's turn takes it out of there, so what was true before the turn is wrong after it. The piece has one sticker, so
-/// one cell and one layer. No orbit is locked: every turn moves every orbit, so a lock refuses each single turn.
+/// reference's turn moves it. That turn is the first of cap C1, the only cap whose turns have keys without Jumble. It turns
+/// the layer around its own cell in itself, so the piece has another place then, in the same layer. The piece has one sticker,
+/// so one cell and one layer. No orbit is locked: every turn moves every orbit, so a lock refuses each single turn.
 fn scrambled(mut solve: Solve) -> Result<Start, String> {
     let kernel = solve.maker.kernel.clone();
     let refused = |refusal: c600_kernel::Refusal| format!("{}: {}", refusal.code, refusal);
@@ -580,28 +636,25 @@ fn scrambled(mut solve: Solve) -> Result<Start, String> {
     solve.word(&(0..SCRAMBLE).map(letter).collect::<Result<Vec<i32>, String>>()?)?;
 
     let state = solve.turns.state()?;
+    let turn = kernel.word(&[TURN]).map_err(refused)?;
+    let Derivation::Derived(after) =
+        kernel.derive(&state, &turn, &ProtectedSet::none()).map_err(|error| format!("the kernel: {error:?}"))?
+    else {
+        return Err("a turn is refused without a lock".to_owned());
+    };
     let layer = kernel.layer_members(LAYER.0, LAYER.1).map_err(refused)?.pieces;
-    let inside = |place: Option<usize>| place.is_some_and(|place| layer.contains(&place));
     let all: Vec<i64> = (0..PIECES as i64).collect();
-    let places = kernel.positions(&state, &all).map_err(refused)?;
-    let one_sticker = |orbit: i32, home: &[i32]| i64::from(orbit) == ORBIT && home.len() == 1;
-    let named =
-        places.iter().find(|place| one_sticker(place.orbit, &place.home) && !place.solved() && inside(place.position));
-    let named = named.ok_or("no scrambled piece of the orbit lies in the layer")?.piece as i64;
-    for letter in 1..=c600_kernel::GENERATORS as i64 {
-        let turn = kernel.word(&[letter]).map_err(refused)?;
-        let Derivation::Derived(after) =
-            kernel.derive(&state, &turn, &ProtectedSet::none()).map_err(|error| format!("the kernel: {error:?}"))?
-        else {
-            return Err("a turn is refused without a lock".to_owned());
-        };
-        if !inside(kernel.positions(&after.state, &[named]).map_err(refused)?[0].position) {
-            let (cap, item) = solve.letter_item(letter)?;
-            let [cap, item] = [cap as i64, item as i64].map(Value::Int);
-            return solve.end(vec![], vec![], vec![("Q", Value::Int(named)), ("T.cap", cap), ("T.rotation", item)]);
-        }
-    }
-    Err("no turn takes the piece out of the layer".to_owned())
+    let [places, moved] = [&state, &after.state].map(|state| kernel.positions(state, &all).map_err(refused));
+    let (places, moved) = (places?, moved?);
+    let named = places.iter().zip(&moved).find(|(place, moved)| {
+        let one_sticker = i64::from(place.orbit) == ORBIT && place.home.len() == 1;
+        let inside = place.position.is_some_and(|place| layer.contains(&place));
+        one_sticker && !place.solved() && inside && place.position != moved.position
+    });
+    let named = named.ok_or("the turn moves no scrambled piece of the orbit in the layer")?.0.piece as i64;
+    let (cap, item) = solve.letter_item(TURN)?;
+    let [cap, item] = [cap as i64, item as i64].map(Value::Int);
+    solve.end(vec![], vec![], vec![("Q", Value::Int(named)), ("T.cap", cap), ("T.rotation", item)])
 }
 
 /// M3: a library of three macros, a locked orbit, and the inverse of a certified star of [`ORBIT`], so that one star
