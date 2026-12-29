@@ -30,6 +30,7 @@ internal static partial class Program
         ("K2PointerAnotherButtonIsNobodys", K2PointerAnotherButtonIsNobodys),
         ("K2PointerWhatALeftDragIs", K2PointerWhatALeftDragIs),
         ("K2PointerAPieceDroppedOnLocal", K2PointerAPieceDroppedOnLocal),
+        ("K2PointerLocalStaysWithThePieceThatATurnMoves", K2PointerLocalStaysWithThePieceThatATurnMoves),
         ("K2EscOneThingFromTheInsideOut", K2EscOneThingFromTheInsideOut),
         ("K2EscStopsOnlyWhatWasSeenReady", K2EscStopsOnlyWhatWasSeenReady),
         ("K2EscAnyOtherKeyEndsTheReadiness", K2EscAnyOtherKeyEndsTheReadiness),
@@ -272,6 +273,24 @@ internal static partial class Program
         plan = new LocalPlan(jumble: false) { AutoFrame = false };
         Equal(plan.Follow(null, null, 7), 0); plan.Aim(7); Equal(plan.Follow(null, null, 7), 7, "with auto-framing off");
         Equal(plan.Follow(null, null, 9), 0, "a later pick with auto-framing off"); Equal(plan.Follow(null, null, null), 0);
+    }
+
+    // F17: after a turn Local fell back to C1, though the selected piece still had a cell. A turn moves the piece and is no new pick.
+    private static void K2PointerLocalStaysWithThePieceThatATurnMoves()
+    {
+        object pick = "a pick", later = "a later pick";
+        var plan = new LocalPlan(jumble: false);
+        Equal(plan.Follow(null, null, 27, pick), 27); Equal(plan.Follow(null, null, null, pick, awaited: true), 27, "Local jumps while the host is asked where the piece is");
+        Equal(plan.Follow(null, null, 27, pick), 27, "the turn left the piece in its cell"); Equal(plan.Follow(null, null, 40, pick), 40, "the turn took the piece to another cell");
+        Equal(plan.Follow(null, null, null, pick), 0, "a piece off the lattice has no cell"); Equal(plan.Follow(null, null, 41, pick), 41, "it is back on the lattice"); Equal(plan.Follow(null, null, null), 0, "the selection is cleared");
+        // A cap that was named after the pick stays, whatever a turn does to the piece; the next pick takes Local, in the same cell too.
+        plan = new LocalPlan(jumble: true); plan.Follow(null, 0, 27, pick); Equal(plan.Follow(91, 91, 27, pick), 91); Equal(plan.Follow(91, 91, null, pick, awaited: true), 91); Equal(plan.Follow(91, 91, 40, pick), 91, "a turn takes Local from the named cap");
+        Equal(plan.Follow(91, 91, 40, later), 40, "a new pick");
+        plan = new LocalPlan(jumble: false) { AutoFrame = false }; plan.Follow(null, null, 7, pick); plan.Aim(7, pick); Equal(plan.Follow(null, null, 7, pick), 7, "the drop");
+        // The three places that ask where the selected piece is now ask in one way.
+        string local = Repo(K2P4Shell + "D02/ShellLocal.cs"), grip = Repo(K2P4Shell + "D02/ShellGrip.cs"), rows = Repo(K2P4Shell + "D03/RowsD.cs");
+        Check(local.Contains("ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision)?.Cell", StringComparison.Ordinal) && grip.Contains("if (ShellPick.NowAt(_adopted()) is not { } selection)", StringComparison.Ordinal)
+            && rows.Contains("ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision) is { } picked", StringComparison.Ordinal), "a place of another state is compared by its revision");
     }
 
     private static void K2EscOneThingFromTheInsideOut()

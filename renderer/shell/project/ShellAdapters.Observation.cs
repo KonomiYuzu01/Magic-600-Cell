@@ -54,5 +54,7 @@ internal sealed class ObservationAdapter : IShellAdapter
         public string Answer() => library.Answer(host);
 
         public int[]? Poses(ulong number) => library.ObservationPoses(host, number);
+
+        public string? Detail(string request) => library.JumbleDetail(host, request) == HostLibrary.Ok ? library.Answer(host) : null;
     }
 }

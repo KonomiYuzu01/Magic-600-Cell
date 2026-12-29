@@ -19,6 +19,7 @@ internal static partial class Program
         ("K2JTurnNeverRunsViewRowOnSeatKey", K2JTurnNeverRunsViewRowOnSeatKey),
         ("K2JTurnNeverProposesOrChoosesItem", K2JTurnNeverProposesOrChoosesItem),
         ("K2JTurnNeverDropsRowAnswer", K2JTurnNeverDropsRowAnswer),
+        ("K2JTurnAHeldSeatShowsItsKeys", K2JTurnAHeldSeatShowsItsKeys),
     };
 
     private static string JTurnModelPath => Path.Combine(Root, "tools/looklab/app/Chrome/Model/SeatKeysLive.cs");
@@ -42,6 +43,20 @@ internal static partial class Program
     private static SliceAnswer BarredAnswer(int cap, int item) => SliceAnswer.Read(K2P7No(cap, "42"), item);
 
     private static KeptChecks JTurnKept() => new(new ReleaseRecord(), 57, 5);
+
+    // F18: a held seat showed nothing (ADR-D02.42). The line has the keys that turn, and the orders of their turns.
+    private static void K2JTurnAHeldSeatShowsItsKeys()
+    {
+        var (hold, seats) = (new LiveSeatHold(), JTurnSeats());
+        Equal(hold.Words, null);
+        hold.Key(seats, "Z", true, false, false, true);
+        Equal(hold.Words, "Seat 1 (Z held) · second key and the order of its turn: I 5 · ; 2 · ' 5 · , 5 · . 5 · / 5 · [ 3 · ] 3 · - 2 · = 3 · ` 2");
+        Equal(hold.Key(seats, "Semicolon", true, false, false, true).Item, 25); Check(hold.Words != null, "the line goes with the first turn");
+        hold.Key(seats, "Semicolon", false, false, false, true); hold.Key(seats, "Z", false, false, false, true); Equal(hold.Words, null, "the seat is let go");
+        hold.Key(seats, "X", true, false, false, true); Check(hold.Words!.StartsWith("Seat 2 (X held)", StringComparison.Ordinal), hold.Words); hold.Cancel(); Equal(hold.Words, null);
+        string chrome = Repo(K2P4Shell + "ShellChrome.cs");
+        K2P4InOrder(chrome, "Local's line", "internal void SliceLine(string? words)", "string? seat = _liveSeats.Words;", "words = seat ?? words;", "ViewLine.SetAction(Frame.Local, \"CutSliceLine\", words,");
+    }
 
     // 1. Never a turn committed without a press for it.
     private static void K2JTurnNeverCommitsWithoutAPress()

@@ -612,7 +612,8 @@ public sealed partial class PreviewPanel : VBoxContainer
             if (!drawn) count.CustomMinimumSize = new Vector2(t.Px("dock.width") * .5f, 0); count.HorizontalAlignment = HorizontalAlignment.Right; line.AddChild(count);
             Effects.AddChild(line);
         }
-        Label protection = ChromeWidgets.Text(p.Protection, "", true);
+        Label protection = ChromeWidgets.Text(p.Protection);
+        protection.AutowrapMode = TextServer.AutowrapMode.WordSmart; protection.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         protection.AddThemeColorOverride("font_color", t.C(p.Status == PreviewStatus.Impossible ? "state.invalid" : "state.protected"));
         var guard = new HBoxContainer(); Label lockMark = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(lockMark, "mark.protected", t.Px("icon.small"));
         lockMark.AddThemeColorOverride("font_color", t.C("state.protected")); guard.AddChild(lockMark); guard.AddChild(protection);
@@ -980,7 +981,7 @@ public sealed partial class HistoryPanel : VBoxContainer
         string text = CompletionLog.Line(entry) + (entry.Sample ? " · sample" : "");
         Button read = ChromeWidgets.Tool(text, text + "\nRead recorded completion");
         read.Alignment = HorizontalAlignment.Left;
-        read.ClipText = true;
+        read.ClipText = true; read.TextOverrunBehavior = TextServer.OverrunBehavior.TrimWordEllipsisForce;
         read.Flat = true;
         read.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         read.Pressed += () => Send("session.completion", entry.Name);

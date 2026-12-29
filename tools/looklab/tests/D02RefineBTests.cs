@@ -59,12 +59,16 @@ internal static partial class Program
         int row = Enumerable.Range(0, style.RowCount).First(i => style.RowDomain(i) == 5);
         string id = style.Domains[5];
         var inspection = new PieceInspection(79606, 112151, null, true, style.InspectRow(row));
-        Check(inspection.Line.EndsWith($"domain {id} · height {style.RowHeight(row)}", StringComparison.Ordinal), inspection.Line);
+        // F20: the line has the domain's number, which the focus row takes, and the tooltip its whole key (ADR-D02.21).
+        Check(inspection.Line.EndsWith($"domain 5 · height {style.RowHeight(row)}", StringComparison.Ordinal) && !inspection.Line.Contains(id, StringComparison.Ordinal), inspection.Line);
+        Equal(inspection.Tip, inspection.Line + "\nDomain key: " + id);
+        Equal((inspection with { Sample = null }).Tip, (inspection with { Sample = null }).Line);
+        Check(Read("app/Chrome/Ui/InspectorPanels.cs").Contains("Selection.TooltipText = Model.Piece?.Tip ?? \"What is selected\";", StringComparison.Ordinal), "the strip does not show the key on hover");
 
         string reversed = JsonSerializer.Serialize(new { domains = new[] { id, "other" }, lattice_domain = 1,
             rows = new[] { new { domain = 0, heights = new[] { style.RowHeight(row) }, count = 1 } } });
         var moved = PoseStyle.Read(reversed);
-        Equal(moved.InspectRow(0), style.InspectRow(row));
+        Equal((moved.InspectRow(0).Key, moved.InspectRow(0).Height), (id, style.RowHeight(row)));
         Equal(moved.DomainIndex(id), (int?)0);
         Equal(style.DomainIndex(id), (int?)5);
         Check(RefineShell("project/D02/ShellJumble.cs").Contains("sample = style.InspectRow(row)"), "the shell uses the inspected row's ID");

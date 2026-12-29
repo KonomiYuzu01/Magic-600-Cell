@@ -22,6 +22,8 @@ public interface ILiveHost
     string Answer();
     // Each piece's row among the poses of the answer with this number, or null once another one is the present one.
     int[]? Poses(ulong number);
+    // The answer to one question about one cap (m6h_jumble_observe), or null where the host refuses it.
+    string? Detail(string request);
 }
 
 // The numbers of one observed state. Contact is null where the host gave no contact graph.

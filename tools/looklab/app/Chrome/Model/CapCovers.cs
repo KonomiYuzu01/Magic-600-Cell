@@ -212,7 +212,7 @@ public sealed class PoseStyle
     public int RowCount => rows.Length;
     public int RowDomain(int row) => rows[row].Domain;
     public int RowHeight(int row) => rows[row].Height;
-    public (string Domain, int Height) InspectRow(int row) => (Domains[RowDomain(row)], RowHeight(row));
+    public (int Domain, string Key, int Height) InspectRow(int row) => (RowDomain(row), Domains[RowDomain(row)], RowHeight(row));
     public int? DomainIndex(string? id)
     {
         for (int i = 0; i < Domains.Count; i++) if (Domains[i] == id) return i;

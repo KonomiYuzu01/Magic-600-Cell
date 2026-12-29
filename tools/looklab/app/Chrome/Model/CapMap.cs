@@ -54,6 +54,48 @@ public sealed class CapLayout
     }
 }
 
+// How many pieces block the named cap (its u, ADR-D02.22). The host's observation says only that a cap is blocked, so the window
+// asks for the count at the cap that the solver named, once at each state; the same question is asked until its answer is there.
+public static class CapStraddlers
+{
+    public const string AtLimit = "the exact check stopped at its limit";
+    private const string NoReason = "the host gives no reason";
+
+    // True when the named cap has its count, or the reason why it has none, from now on.
+    public static bool Follow(LiveJumble now, int? named, ILiveHost host)
+    {
+        if (now.Facts is not { Caps: var caps } || named is not int cap || caps.Class(cap) != CapClass.Blocked || caps.Counted(cap)) return false;
+        (Numeral U, string? Why)? count;
+        try { count = Read(host.Detail(FormattableString.Invariant($"{{\"kind\":\"straddlers\",\"cap\":{cap},\"limit\":1}}")), now, cap); }
+        catch (Exception wrong) when (wrong is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { count = (Num.Undefined, "the answer cannot be read"); }
+        if (count is not { } found) return false;
+        caps.Count(cap, found.U, found.Why);
+        return true;
+    }
+
+    // Null while the answer is on its way, or is of another cap or another state.
+    private static (Numeral U, string? Why)? Read(string? answer, LiveJumble now, int cap)
+    {
+        if (answer == null) return (Num.Undefined, "the host refused the question");
+        using JsonDocument document = JsonDocument.Parse(answer);
+        JsonElement root = document.RootElement, key = root.GetProperty("key");
+        string? state = root.GetProperty("state").GetString();
+        if (state is "off" or "pending" or "cancelled" || key.GetProperty("cap").GetInt32() != cap || key.GetProperty("digest").GetString() != now.Digest
+            || root.GetProperty("revision").GetUInt64() != now.Revision) return null;
+        return state switch
+        {
+            "complete" => (Num.Of(root.GetProperty("result").GetProperty("total").GetInt64()), null),
+            "cut_off" => (Num.Incomplete, AtLimit),
+            "refused" => (Num.Undefined, RowWords.Plain(root.GetProperty("refusal").GetProperty("message").GetString()) ?? NoReason),
+            "failed" => (Num.Undefined, RowWords.Plain(root.GetProperty("message").GetString()) ?? NoReason),
+            _ => throw new FormatException("the count has the state " + state),
+        };
+    }
+
+    // Why the cap has no count, for Local's readouts; an undefined slot is not in the line of a live solve.
+    public static string? Line(CapMapModel map, int cap) => map.WhyNoCount(cap) is { } why ? "No count of u at cap " + CapNaming.Cell(cap) + ": " + why + "." : null;
+}
+
 // The 600 caps' classes and the one numeral the map shows: N_c at an admissible cap, and nothing else (a blocked cap
 // shows no N_c, ADR-D02.27).
 public sealed class CapMapModel
@@ -62,6 +104,8 @@ public sealed class CapMapModel
     // The certified rim row's In_c, Out_c, A_c, N_c and F_c, per cap; none at a blocked or pending cap.
     private readonly long?[] inC, outC, aC, nc, fc;
     private readonly Func<int, CapReadout?>? capRecord;
+    // The straddling pieces of the blocked caps that the solver named at this state, or why they could not be counted.
+    private readonly Dictionary<int, (Num U, string? Why)> counted = new();
 
     private CapMapModel(CapClass[] classes, Func<int, CapReadout?>? capRecord)
     {
@@ -114,6 +158,10 @@ public sealed class CapMapModel
 
     public CapClass Class(int cap) => classes[cap];
 
+    public bool Counted(int cap) => counted.ContainsKey(cap);
+    public void Count(int cap, Num u, string? why) => counted[cap] = (u, why);
+    public string? WhyNoCount(int cap) => counted.TryGetValue(cap, out var count) ? count.Why : null;
+
     // The numeral a cap's cell shows (ADR-D02.14): N_c at an admissible cap with N_c > 0, at or above its floor; a
     // closed cap is a plain cell (N_c = 0 is its class), and a blocked or pending cap shows none.
     public long? Numeral(int cap) => classes[cap] is CapClass.AtFloor or CapClass.AboveFloor ? nc[cap] : null;
@@ -127,7 +175,7 @@ public sealed class CapMapModel
     // The cap's own record can give the blocked cap's straddlers; otherwise use the rim row (ADR-D02.22).
     public CapReadout Readout(int cap) => capRecord?.Invoke(cap) ?? (classes[cap] switch
     {
-        CapClass.Blocked => new CapReadout(cap, Num.Undefined, Num.Undefined, Num.Undefined, Num.Undefined, Num.Undefined, Num.Pending),
+        CapClass.Blocked => new CapReadout(cap, Num.Undefined, Num.Undefined, Num.Undefined, Num.Undefined, Num.Undefined, counted.TryGetValue(cap, out var count) ? count.U : Num.Pending),
         CapClass.Pending => new CapReadout(cap, Num.Pending, Num.Pending, Num.Pending, Num.Pending, Num.Pending, Num.Pending),
         _ => new CapReadout(cap, Of(inC[cap]), Of(outC[cap]), Of(aC[cap]), Of(nc[cap]), Of(fc[cap]), Num.Of(0)),
     });
