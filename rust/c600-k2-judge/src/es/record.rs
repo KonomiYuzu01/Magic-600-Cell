@@ -1,0 +1,296 @@
+//! One commit of a long unit against the rows of the program and the driver, found by index. `m1::opening` asks the same of a whole
+//! opening and answers once; a long unit needs the answer for each commit.
+use super::*;
+
+/// The rows of one launch by kind, in their order, and those that are asked for by a number.
+#[derive(Default)]
+struct Launch<'a> {
+    kinds: BTreeMap<&'a str, Vec<&'a Value>>,
+    numbers: BTreeMap<(&'a str, &'a str, u64), Vec<&'a Value>>,
+    frames: BTreeMap<[u64; 4], &'a Value>,
+    /// The last frame of each revision that was delivered with a live pane, by its `seq`.
+    live: BTreeMap<u64, u64>,
+}
+
+impl<'a> Launch<'a> {
+    fn add(&mut self, row: &'a Value) -> Check<()> {
+        let kind = s(row, "kind")?;
+        self.kinds.entry(kind).or_default().push(row);
+        let key = match kind {
+            "action" => "order",
+            "look" if row.get("look").is_none() => "previews",
+            "look" | "delivery" if row.get("from") == Some(&text("driver")) => kind,
+            "decision" => kind,
+            _ => "id",
+        };
+        if let Ok(number) = n(row, key) {
+            let work = if kind == "action" { "" } else { s(row, "work").unwrap_or("") };
+            self.numbers.entry((kind, work, number)).or_default().push(row);
+        }
+        if kind == "frame" {
+            self.frames.insert(frame_key(row)?, row);
+        }
+        if let Some(frame) = (kind == "delivery").then(|| frame_key(row).ok()).flatten().and_then(|key| self.frames.get(&key)) {
+            if n(frame, "actions")? & 1 != 0 { self.live.insert(n(frame, "order")?, n(frame, "seq")?); }
+        }
+        Ok(())
+    }
+
+    fn all(&self, kind: &str) -> &[&'a Value] {
+        self.kinds.get(kind).map_or(&[], Vec::as_slice)
+    }
+
+    fn of<'b>(&'b self, kind: &'b str, work: &'b str, number: u64) -> impl Iterator<Item = &'a Value> + 'b {
+        self.numbers.get(&(kind, work, number)).into_iter().flatten().copied()
+    }
+
+    /// The last row of a kind before a place in the launch, by `seq` for one writer's rows and by `at` across the two.
+    fn last(&self, kind: &str, by: &str, until: u64) -> Option<&'a Value> {
+        let rows = self.all(kind);
+        rows[..rows.partition_point(|r| n(r, by).is_ok_and(|at| at <= until))].last().copied()
+    }
+}
+
+/// The launch of the driver that a launch belongs to. A practice copy has a number of its own, with its parent's in the upper half.
+fn parent(launch: u64) -> u64 {
+    if launch >> 32 == 0 { launch } else { launch >> 32 }
+}
+
+fn frame_key(row: &Value) -> Check<[u64; 4]> {
+    Ok([n(row, "epoch")?, n(row, "id")?, n(row, "row")?, n(row, "frame")?])
+}
+
+pub(super) struct Record<'a> {
+    host: BTreeMap<u64, Launch<'a>>,
+    driver: BTreeMap<u64, Launch<'a>>,
+    pictures: BTreeMap<u64, &'a Picture>,
+}
+
+/// An action of the journal with the command that did it.
+pub(super) struct Act<'a> {
+    pub launch: u64,
+    pub action: &'a Value,
+    opening: &'a Value,
+    route: &'a Value,
+}
+
+/// What the solver pressed for a command: where the program heard it, and the driver's own row.
+pub(super) struct Press<'a> {
+    seq: u64,
+    pub row: &'a Value,
+}
+
+/// The picture that a commit followed.
+pub(super) struct Sight<'a> {
+    pub look: u64,
+    pub image: &'a Value,
+    pub preview: u64,
+}
+
+impl<'a> Record<'a> {
+    pub fn new(rows: &'a [Value], choices: &'a [Value], pictures: &'a [Picture]) -> Check<Self> {
+        let mut record = Self { host: BTreeMap::new(), driver: BTreeMap::new(), pictures: BTreeMap::new() };
+        for (launches, rows) in [(&mut record.host, rows), (&mut record.driver, choices)] {
+            for row in rows {
+                launches.entry(n(row, "launch")?).or_default().add(row)?;
+            }
+        }
+        for picture in pictures {
+            if record.pictures.insert(picture.0, picture).is_some() { return Err(Unprovable) }
+        }
+        Ok(record)
+    }
+
+    fn driver(&self, launch: u64) -> Check<&Launch<'a>> {
+        self.driver.get(&parent(launch)).ok_or(Unprovable)
+    }
+
+    fn host(&self, launch: u64) -> Check<&Launch<'a>> {
+        self.host.get(&launch).ok_or(Unprovable)
+    }
+
+    pub fn act(&self, entry: &Value) -> Check<Act<'a>> {
+        let opened = self.host.values().flat_map(|l| l.all("opening")).copied().filter(|r| r.get("epoch") == entry.get("epoch"));
+        let opened = one(opened)?;
+        let (launch, opening) = (n(opened, "launch")?, opened.get("opening").ok_or(Unprovable)?);
+        let host = self.host(launch)?;
+        let begun = |r: &Value| host.of("begin", s(r, "work").unwrap_or(""), n(r, "id").unwrap_or(0)).next();
+        let action = one(host.of("action", "", n(entry, "number")?).filter(|r| begun(r).is_some_and(|b| b.get("opening") == Some(opening))))?;
+        if action.get("state") != entry.get("after") { return Err(Contradiction) }
+        let route = self.route(launch, begun(action).ok_or(Unprovable)?)?;
+        if s(route, "row")? != sha256_hex(s(entry, "row")?.as_bytes()) { return Err(Contradiction) }
+        Ok(Act { launch, action, opening, route })
+    }
+
+    /// The command that a piece of work belongs to. A job has the ID of the command that started it.
+    fn route(&self, launch: u64, begun: &'a Value) -> Check<&'a Value> {
+        let host = self.host(launch)?;
+        let begun = if s(begun, "work")? == "dispatch" { begun } else {
+            one(host.all("begin").iter().copied().filter(|r| s(r, "work") == Ok("dispatch") && r.get("command") == begun.get("command")))?
+        };
+        one(host.of("dispatch", "", n(begun, "id")?))
+    }
+
+    pub fn press(&self, act: &Act<'a>) -> Check<Press<'a>> {
+        self.pressed(act.launch, act.route)
+    }
+
+    /// The driver sends one input at a time, so the one behind a key that the program heard went in just before it and was still on.
+    fn pressed(&self, launch: u64, route: &'a Value) -> Check<Press<'a>> {
+        let (host, driver) = (self.host(launch)?, self.driver(launch)?);
+        let ticket = n(route, "events")?;
+        let by = if ticket == 0 { route } else { one(host.of("pressed", "", ticket))? };
+        let event = n(by, "press")?;
+        let sent = |press: &Value| one(driver.all("pressed").iter().copied().filter(|r| r.get("press") == press.get("press")));
+        if event == 0 {
+            // The code editor takes its own key before the window hears it. That key is the input that was on, or one since the look.
+            let at = n(route, "at")?;
+            let on = |r: &&Value| n(r, "keys").is_ok_and(|keys| keys > 0) && sent(r).and_then(|r| n(r, "at")).is_ok_and(|end| at <= end);
+            let from = driver.last("press", "at", at).filter(on).or_else(|| driver.last("look", "at", at));
+            let from = from.map_or(Ok(0), |r| n(r, "at"))?;
+            let heard: Vec<u64> = host.all("press").iter().filter_map(|r| n(r, "at").ok()).collect();
+            return Ok(Press { seq: n(route, "seq")?, row: taken(driver.all("press").iter().copied(), &heard, from, at)? });
+        }
+        let heard = one(host.of("press", "", event))?;
+        let row = driver.last("press", "at", n(heard, "at")?).ok_or(Unprovable)?;
+        let sent = sent(row)?;
+        if n(sent, "at")? < n(heard, "at")? || s(sent, "outcome")? != "done" || n(sent, "events")? == 0 { return Err(Unprovable) }
+        Ok(Press { seq: n(heard, "seq")?, row })
+    }
+
+    fn preview(&self, act: &Act<'a>) -> Check<&'a Value> {
+        let id = n(act.route, "previews")?;
+        if id == 0 { return Err(Failed) }
+        one(self.host(act.launch)?.of("previews", "", id).filter(|r| r.get("opening") == Some(act.opening)))
+    }
+
+    /// Whether the last picture that the solver had before the press shows the preview that `entry` commits, on the state that it
+    /// changes, and whether the window still showed it at the press.
+    pub fn sight(&self, entry: &Value, act: &Act<'a>, press: &Press<'a>) -> Check<Sight<'a>> {
+        let (host, driver) = (self.host(act.launch)?, self.driver(act.launch)?);
+        let preview = self.preview(act)?;
+        let id = n(preview, "id")?;
+        if preview.get("state") != entry.get("before") || preview.get("last") != entry.get("literal")
+            || preview.get("actions") != entry.get("effect_size") || n(preview, "order")? >= n(entry, "number")? { return Err(Contradiction) }
+        let base = host.all("handed").iter().rfind(|r| r.get("opening") == Some(act.opening) && n(r, "seq").is_ok_and(|seq| seq < press.seq));
+        let base = n(base.ok_or(Unprovable)?, "id")?;
+        if one(host.of("done", "", base))?.get("state") != entry.get("before") { return Err(Unprovable) }
+        let decision = one(driver.of("decision", "", n(press.row, "decision")?))?;
+        let had = |key: &str| -> Check<Option<(u64, &'a Value)>> {
+            if n(decision, key)? == 0 { return Ok(None) }
+            let delivery = one(driver.of("delivery", "", n(decision, key)?))?;
+            let look = one(driver.of("look", "", n(delivery, "look")?))?;
+            let &&(number, ref image, key, _) = self.pictures.get(&n(look, "look")?).ok_or(Unprovable)?;
+            if look.get("frame") != Some(image) { return Err(Contradiction) }
+            let frame = host.frames.get(&key).ok_or(Unprovable)?;
+            let ordered = n(look, "at")? <= n(delivery, "at")? && n(delivery, "at")? <= n(decision, "at")?
+                && n(decision, "at")? <= n(press.row, "at")? && n(frame, "seq")? < press.seq;
+            if !ordered { return Err(Unprovable) }
+            let shows = n(frame, "previews")? == id && n(frame, "order")? == base && n(preview, "seq")? < n(frame, "seq")?;
+            Ok(shows.then_some((number, image)))
+        };
+        let Some((look, image)) = had("delivery")? else {
+            return Err(if had("handed").is_ok_and(|seen| seen.is_some()) { Unprovable } else { Failed })
+        };
+        let whole = one(host.of("look", "", id))?;
+        let stood = host.last("delivery", "seq", press.seq).ok_or(Unprovable)?;
+        let stood = host.frames.get(&frame_key(stood)?).ok_or(Unprovable)?;
+        if n(whole, "seq")? >= press.seq || n(stood, "previews")? != id || n(stood, "order")? != base { return Err(Failed) }
+        Ok(Sight { look, image, preview: id })
+    }
+
+    /// Whether the state after `entry` stood on the screen before another one took its place.
+    pub fn shown(&self, entry: &Value, act: &Act<'a>) -> Check<()> {
+        let host = self.host(act.launch)?;
+        let handed = host.all("handed").iter().rfind(|r| r.get("opening") == Some(act.opening) && r.get("order") == entry.get("number"));
+        let revision = n(handed.ok_or(Unprovable)?, "id")?;
+        if let Some(done) = host.of("done", "", revision).next() {
+            if done.get("state") != entry.get("after") { return Err(Contradiction) }
+            let from = n(done, "seq")?;
+            if host.live.get(&revision).is_some_and(|&seq| seq > from) { return Ok(()) }
+        }
+        Err(if host.live.keys().any(|&other| other > revision) { Failed } else { Unprovable })
+    }
+
+    /// Whether the word of `entry` is the one that a run of the solver gave: the preview has the digest of the word with its block,
+    /// and it came while the job of a command went on that the solver started.
+    pub fn ran(&self, entry: &Value, act: &Act<'a>, block: &str) -> Check<()> {
+        let preview = self.preview(act)?;
+        let word = object([("letters", entry.get("steps").ok_or(Unprovable)?.clone()), ("provenance", text(block))]);
+        if s(preview, "command")? != sha256_hex(word.canonical().as_bytes()) { return Err(Failed) }
+        let (host, at) = (self.host(act.launch)?, n(preview, "seq")?);
+        let on = |r: &&Value| n(r, "seq").is_ok_and(|seq| seq < at)
+            && host.of("end", "job", n(r, "id").unwrap_or(0)).any(|e| n(e, "seq").is_ok_and(|seq| at < seq));
+        let job = one(host.all("begin").iter().copied().filter(|r| s(r, "work") == Ok("job")).filter(on)).map_err(|_| Unprovable)?;
+        self.pressed(act.launch, self.route(act.launch, job)?).map(drop).map_err(|_| Unprovable)
+    }
+
+    /// The saves of documents in their order: each command that saves one, and whether it did. The driver's row names the document.
+    /// A practice copy keeps its texts apart, so the seals of the unit's own files say nothing of what it saved.
+    pub fn saves(&self, log: &[Value]) -> Check<Vec<Save>> {
+        let rows = [b"file.document.save".as_slice(), b"file.document.save_as"].map(sha256_hex);
+        let mut saves = Vec::new();
+        for (&launch, host) in &self.host {
+            for route in host.all("dispatch").iter().filter(|r| s(r, "row").is_ok_and(|row| rows.iter().any(|known| known == row))) {
+                let end = one(host.of("end", "dispatch", n(route, "id")?))?;
+                if s(end, "fate")? != "completed" { continue }
+                let row = self.pressed(launch, route).and_then(|press| n(press.row, "row")).unwrap_or(0);
+                let name = (s(route, "row")? == rows[1]).then(|| typed(log, row)).flatten();
+                saves.push(Save { launch: parent(launch), copy: launch != parent(launch), at: n(end, "at")?, row, name });
+            }
+        }
+        saves.sort_by_key(|save| (save.launch, save.at));
+        Ok(saves)
+    }
+
+    pub fn previews(&self) -> u64 {
+        self.host.values().map(|host| host.all("previews").len() as u64).sum()
+    }
+
+    /// The driver's last input before the next preview that came after an action, on the solve or on a practice copy of the program.
+    pub fn next_preview(&self, act: &Act) -> Option<u64> {
+        let done = n(act.action, "at").ok()?;
+        let rows = self.host.iter().flat_map(|(&launch, host)| host.all("previews").iter().map(move |r| (parent(launch), r)));
+        let places = rows.filter_map(|(launch, r)| Some((launch, n(r, "at").ok()?)));
+        let (launch, at) = places.filter(|&place| place > (act.launch, done)).min()?;
+        n(self.driver.get(&launch)?.last("press", "at", at)?, "row").ok()
+    }
+}
+
+pub(super) struct Save {
+    pub launch: u64,
+    pub at: u64,
+    /// Whether a practice copy saved it, among texts of its own.
+    pub copy: bool,
+    /// The driver's row of the press, or 0 where nobody knows it.
+    pub row: u64,
+    pub name: Option<String>,
+}
+
+/// How many replies of the solver, and how many inputs of a person, stand between two rows of the driver's log. A key, a chord, a
+/// click, a drag or a turn of the wheel is one, and a text in one field with the key that confirms it is one. Where two readings
+/// are possible it is the smaller count.
+pub(super) fn effort(log: &[Value], from: u64, to: u64) -> [u64; 2] {
+    let rows = || log.get(from as usize..to as usize).unwrap_or(&[]).iter();
+    let (mut inputs, mut typing) = (0, false);
+    for action in rows().filter(|r| is(r, "input")).filter_map(|r| r.get("action")) {
+        let (what, before) = (s(action, "do").unwrap_or(""), typing);
+        typing = what == "type";
+        let enter = s(action, "key") == Ok("Enter") && list(action, "with").is_ok_and(|with| with.is_empty());
+        inputs += u64::from(match what {
+            "type" => !before,
+            "press" => !(before && enter),
+            "click" | "drag" | "scroll" | "hold" => true,
+            _ => false,
+        });
+    }
+    [rows().filter(|r| is(r, "decision")).count() as u64, inputs]
+}
+
+/// The name that stands behind the command in the last text that the solver typed before the row.
+fn typed(log: &[Value], row: u64) -> Option<String> {
+    let before = log.get(..(row as usize).checked_sub(1)?)?;
+    let text = before.iter().rev().filter(|r| is(r, "input")).filter_map(|r| r.get("action")).find(|a| s(a, "do") == Ok("type"))?;
+    let name = s(text, "text").ok()?.trim_start_matches('>').strip_prefix("file.document.save_as ")?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}

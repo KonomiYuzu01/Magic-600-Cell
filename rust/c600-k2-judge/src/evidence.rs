@@ -227,7 +227,17 @@ struct Work {
     landed: bool,
 }
 
+/// The rows that a launch lost behind its completed `app.exit`, and how many commands began among them. The journal has one
+/// action there, the pause of the running time.
+pub(crate) struct Lost {
+    pub launch: u64,
+    pub rows: u64,
+    pub commands: u64,
+}
+
 struct Sums {
+    /// The losses of that one kind, for a reader that takes them. For every other reader a lost row is a lost record.
+    lost: Option<Vec<Lost>>,
     /// By kind of work: how many began, none when a launch had no count of its own, and how they ended.
     begun: [Option<u64>; WORKS.len()],
     fates: [[u64; FATES.len()]; WORKS.len()],
@@ -243,8 +253,26 @@ fn command(tx: &Value) -> Result<Value> {
     Ok(text(&sha256_hex(gesture.map_or(id, |(gesture, _)| gesture).as_bytes())))
 }
 
+/// The solve that `app.exit` left open goes on in its journal with the pause of its time and nothing else: what follows
+/// is the next opening's or the journal's end, and both are read as always.
+fn paused_by_exit(host: &mut HostState, solves: &mut [Solve]) -> Result<bool> {
+    if !host.works.is_empty() || host.open.len() != 1 || !host.research_open.is_empty() || !host.research_jobs.is_empty() {
+        return Ok(false);
+    }
+    let Some((_, at)) = host.open.pop_first() else { return Ok(false) };
+    solves[at].open = false;
+    let frame = solves[at].next()?;
+    let Some(tx) = frame.as_ref().and_then(|frame| frame.get("transaction")) else { return Ok(false) };
+    let own = format!("pause/{}/{}/timer", nat(field(tx, "revision")?, "epoch")?, nat(tx, "order")?.saturating_sub(1));
+    Ok(string(tx, "row")? == "session.timer.stop" && string(tx, "command")? == own && string(tx, "caller")? == "shell"
+        && field(tx, "recipe")? == &Value::Null && string(tx, "pre")? == string(tx, "post")?)
+}
+
 #[derive(Default)]
 struct HostState {
+    /// The `app.exit` that goes on, and whether the row before this one is its completed end.
+    exiting: Option<u64>,
+    left: bool,
     head: (u64, u64, String),
     works: BTreeMap<(usize, u64), Work>,
     open: BTreeMap<u64, usize>,
@@ -277,6 +305,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
     let mut main = HostState::default();
     let mut copies: BTreeMap<u64, HostState> = BTreeMap::new();
     let mut announced: BTreeSet<u64> = BTreeSet::new();
+    let mut missed = 0;
     loop {
         let row = rows.next()?.ok_or_else(|| unprovable(format!("launch {number} has no last row")))?;
         let kind = string(&row, "kind")?;
@@ -298,8 +327,14 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             &mut copy.head
         };
         ensure(seq > head.0 && at >= head.1, "a row of the stream is doubled or out of order")?;
-        confirm(seq == head.0 + 1, format!("rows of launch {row_launch} did not arrive"))?;
+        let gap = seq - head.0 - 1;
         *head = (seq, at, sha256_hex(row.canonical().as_bytes()));
+        if gap > 0 {
+            let left = is_main && from == 1 && main.left && copies.is_empty() && sums.lost.is_some();
+            let told = left && kind == "stop" && nat(&row, "lost")? == gap && paused_by_exit(&mut main, solves)?;
+            confirm(told, format!("rows of launch {row_launch} did not arrive"))?;
+            missed = gap;
+        }
         if from == 0 {
             match kind {
                 "launch" => confirm(hash(&row, "nonce")? == hash(end, "nonce")?, "a launch that the driver does not know")?,
@@ -324,6 +359,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             continue;
         }
         let host = if is_main { &mut main } else { copies.get_mut(&row_launch).unwrap() };
+        host.left = false;
         match kind {
             "opening" => {
                 host.openings += 1;
@@ -392,6 +428,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     _ => true,
                 };
                 confirm(fits, "work whose end does not fit what it did")?;
+                host.left = FATES[fate] == "completed" && WORKS[kind] == "dispatch" && host.exiting == Some(nat(&row, "id")?);
                 if is_main {
                     sums.fates[kind][fate] += 1;
                 }
@@ -488,7 +525,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 ]));
             }
             "stop" => {
-                confirm(nat(&row, "lost")? == 0, format!("the program lost rows of launch {row_launch}"))?;
+                confirm(nat(&row, "lost")? == missed, format!("the program lost rows of launch {row_launch}"))?;
                 confirm(host.works.is_empty() && host.open.is_empty(), format!("work without an end in launch {row_launch}"))?;
                 confirm(
                     host.research_open.is_empty() && host.research_jobs.is_empty(),
@@ -505,6 +542,10 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     }
                 }
                 let key = match kind {
+                    "dispatch" => {
+                        host.exiting = (string(&row, "row")? == sha256_hex(b"app.exit")).then_some(nat(&row, "id")?);
+                        continue
+                    }
                     "press" => { host.presses.insert(nat(&row, "id")?); continue }
                     "pressed" => {
                         confirm(host.presses.contains(&nat(&row, "press")?), "a posted key without its press")?;
@@ -560,6 +601,13 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             continue;
         }
         let (count, rows) = (nat(kept, name)?, main.begun[i]);
+        // A command that was lost with its rows has two of them at least, and the pause and the closing stand there too.
+        let unseen = count.saturating_sub(rows);
+        if missed > 0 && WORKS[i] == "dispatch" && 2 * unseen + 2 <= missed {
+            sums.lost.iter_mut().for_each(|lost| lost.push(Lost { launch: number, rows: missed, commands: unseen }));
+            sums.begun[i] = sums.begun[i].map(|sum| sum + count);
+            continue;
+        }
         confirm(count == rows, format!("launch {number} began {count} of the kind {name}, and {rows} have rows"))?;
         sums.begun[i] = sums.begun[i].map(|sum| sum + count);
     }
@@ -598,6 +646,16 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
 /// order. Writes nothing. A source beside the stream confirms every number of the answer but those under `said`, the
 /// program's own word. A number that no source has is null. `unprovable` names what is not confirmed.
 pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value> {
+    Ok(read(stream, ends, folders, None)?.0)
+}
+
+/// [`evidence`], and what launches lost behind their completed `app.exit`, where the journal proves that only the pause of
+/// the running time came there. Every other loss refuses the stream, as it always does.
+pub(crate) fn evidence_to_exit(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<(Value, Vec<Lost>)> {
+    read(stream, ends, folders, Some(Vec::new()))
+}
+
+fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>) -> Result<(Value, Vec<Lost>)> {
     let mut rows = Rows::open(stream)?;
     let mut wanted = BTreeSet::new();
     while let Some(r) = rows.next()? {
@@ -617,6 +675,7 @@ pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value
         solves.push(Solve::open(folder, seal, i + 1,wanted.clone())?);
     }
     let mut sums = Sums {
+        lost,
         begun: [Some(0); WORKS.len()],
         fates: Default::default(),
         customisations: Vec::new(),
@@ -641,12 +700,15 @@ pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value
     let works = object(from_fn::<_, { WORKS.len() }, _>(|i| (WORKS[i], work(i).unwrap_or(Value::Null))));
     let unknown = WORKS.iter().zip(sums.begun).filter(|(_, n)| n.is_none()).map(|(name, _)| format!("works.{name}"));
     let unsaid = sums.unsaid.iter().map(|launch| format!("customisations.{launch}"));
-    let unprovable = NEVER.iter().map(|name| name.to_string()).chain(unknown).chain(unsaid);
-    Ok(object([
+    let lost = sums.lost.unwrap_or_default();
+    let gone = lost.iter().map(|lost| format!("rows.{}", lost.launch));
+    let unprovable = NEVER.iter().map(|name| name.to_string()).chain(unknown).chain(unsaid).chain(gone);
+    let read = object([
         ("launches", int(launches.len() as u64)),
         ("solves", Value::Array(read)),
         ("works", works),
         ("unprovable", Value::Array(unprovable.map(|name| text(&name)).collect())),
         ("customisations", Value::Array(sums.customisations)),
-    ]))
+    ]);
+    Ok((read, lost))
 }

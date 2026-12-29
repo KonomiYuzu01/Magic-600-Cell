@@ -110,6 +110,25 @@ A rollback consumes one press per gesture. Only its final landed head goes to th
 
 No new host row is needed. A successful `macro.select` marks the view. The solver's `macro.add` or `macro.replace` writes the chosen pin, including for a direct command. The judge checks the input behind these choices and the writes of roles and setups. It rebuilds the draft digest from the letters, library read and three phase reads, including absent phases, and compares it with `previews.command`. The existing whole frame, confirmation, picture match and press must belong to that preview. An epoch proves a reopening. Separate launch and exit receipts establish a program restart.
 
+### ES
+
+`es::judge` takes a checked long unit: the replay report, the private rows, the matched pictures, the driver's log, and the recipes and provenance blocks of the journal (`es::made`). A run whose name starts with `run1` is held against orbits 6, 21 and 22 and 60 commits. Every other run is held against all 35 orbits, 900 commits and the time, which stays unprovable because no row has the charges for thinking and reading. The counting rules are those of `docs/progress/1.0/k2-expert-units.md`.
+
+| Line | Failed or unprovable by the record | Rows |
+| --- | --- | --- |
+| 1 | No document was saved before the first action in the history of moves, or none of known name and digest | `dispatch` and `end` of `file.document.save` and `save_as`, the driver's `press`, the log's `input` and `sealed` |
+| 2 | A commit whose last picture before the press does not show its preview on the state that it changes; a press that is missing or used twice; an imported macro, another caller, or an action on what the start had; 8 turns in a row of the scramble or of its inverse, in the commits that stand read as one word or in one that was taken back; the seed in a text that was typed (unprovable) | As for M1, asked for each commit; `import`, `origin` and `steps` of the replay |
+| 3 | Too many commits; an orbit that is not exact; a result that did not stand on the screen; too few credits for the handwork | The recipe, step by step on labels; `previews.command`, which is the digest of the word with its block; the `job` in which that preview came, and its press; `handed`, `done`, `frame`, `delivery` |
+| 4 | An orbit that is not right or not locked at the end; no document saved after the last commit; more than 10 inputs from a finished orbit to the next preview | `orbits` of the last action, the saves as in line 1, the log's `input` rows |
+
+A script needs no saved document: its block, its source and its run tie it. An own macro counts by its factors, or by the pieces that it brought home where they are more, also when it was taken back. A practice copy keeps its texts apart, so what it saved has a time here and never a digest. A launch that the driver closed for a rest over unsaved text (exit code 4) has a known end.
+
+A scripted step earns one credit when it is a single factor on an orbit and a piece comes home there for good. A step that joins many factors earns none by that rule, although its recipe does not say how many it holds. `credits` therefore gives two numbers: the steps that earned one, and all pieces that scripts brought home. Line 3 passes on the first number alone. It fails when even the second is too small, and is unprovable in between.
+
+`lines` says what the record proves of each line. Whether the plan compares three ways, whether the tool meets T1 to T8, the other thresholds of automation and convenience, and whether the report compares the plan with what happened are for a reader. `facts.reader` lists these points with the facts for each, and `facts.commits` and `facts.documents` hold a row for each commit and each save. While they are open the verdict of the unit is Unprovable, also with four lines passed. A verdict of Passed for ES is never the judge's alone.
+
+A commit without a preview, a direct turn, is allowed by line 2 and counted. It is handwork in line 3, and `facts.reader` names it.
+
 ## Witnesses and limits
 
 * The product and judge share the session reader, frame checks, object and transaction decoders, JSON, SHA-256, H-08 table (`docs/progress/1.0/command-table.json`), model checks, recipe parsing and star expansion. The session reader depends on the command crate transitively. Only tests invoke the command layer.
@@ -222,6 +241,8 @@ A count in `works` may be null when nothing counted that work. The answer then h
 
 * `works.said`: how work ended that left nothing in a journal. That a job failed, and did not only say so, is the program's own word.
 * `openings.order`: which of two solves was opened first. Each journal shows only its own openings.
+
+For ES alone the reader bears one loss: the last rows of a launch behind the completed `app.exit`. The journal must then have exactly one action there, `session.timer.stop` with the command `pause/<epoch>/<order>/timer`, no recipe and the same state before and after, and `stop` must count the rows that are missing. `unprovable` names it as `rows.<launch>`, and the verdict has it in `facts.gaps` with the number of rows and of commands without one. `evidence` on the command line and every other task refuse this loss like any other.
 
 The reader confirms in both directions. Each opening and each action of the journals has its row, in the journal's order, from the command that the journal names, and each such row has its frame. A stream that was cut after a whole row, a launch without its last rows, a folder in the place of another and a job that no row tells of are unprovable. Work that began before its counter, and work that neither counter nor journal shows, stays invisible: a file cannot show what no source knew.
 

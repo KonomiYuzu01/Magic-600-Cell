@@ -388,6 +388,25 @@ class NeverTests(unittest.TestCase):
         self.assertFalse(out.exists())
         self.assertIsNone(PRIVATE_RE.search(err.getvalue()))
 
+    def test_a_lost_tail_leaves_only_the_pictures_before_it(self) -> None:
+        pictures = self._pictures()
+        events = [frame_row(100_000_000, seq_no=1), delivery_row(110_000_000, seq_no=1), {"at": 600_000_000, "kind": "press", "id": 1}]
+        rows = host_launch(1, events, lost=9)
+        rows[-2]["seq"] += 9
+        # The last capture ends when the last row that arrived was written, and a later frame may be among the lost ones.
+        cap = [{"capture": [200_000_000, 205_000_000]}, {"capture": [590_000_000, 600_000_000]}]
+        early, late = pictures.match_unit(make_unit(self.tmp / "tail", rows, cap))
+        self.assertEqual((early["frame"]["sequence"], early["reason"]), (1, None))
+        self.assertEqual((late["frame"], late["reason"]), (None, "the host lost its rows from here on"))
+        # The rows that are missing are as many as the host says, and no other reader of the stream takes a loss.
+        for more in (1, -1):
+            rows[-2]["seq"] += more
+            with self.assertRaises(pictures.StreamError):
+                pictures.match_unit(make_unit(self.tmp / f"miscounted{more}", rows, cap))
+            rows[-2]["seq"] -= more
+        with self.assertRaises(pictures.StreamError):
+            pictures.parse_stream(self.tmp / "tail/unit/stream.jsonl")
+
     def test_never_counts_repeated_task_text_as_said(self) -> None:
         statements = self._statements()
         # M5: solver repeats M5 brief verbatim (which contains "in that layer" and "cell 1").

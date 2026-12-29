@@ -1,0 +1,625 @@
+//! ES on made records: a scramble that two or three stars solve, played as the solver's own scripts, and one change for each fault.
+use c600_digest::sha256_hex;
+use c600_k2_judge::{
+    es::{self, Judged, Lost, Made, Model},
+    m1::{Outcome::{self, *}, Picture},
+};
+use c600_kernel::{
+    json::{object, Value},
+    Derivation, Kernel, Snapshot,
+};
+use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+
+const TOOL: &str = "tool.6cs";
+const SEED: i64 = 4711;
+/// Two stars of the kernel's own table, on two of the three orbits of run 1. The second leaves the first one's orbit alone.
+const SMALL: Step = Step::Star(6, 0);
+const MIDDLE: Step = Step::Star(22, 1);
+
+#[derive(Clone, Copy)]
+enum Step {
+    Star(usize, usize),
+    /// A turn of the solver's own hand, without a preview.
+    Turn(i64),
+    Undo,
+    /// So many keys that do nothing here.
+    Keys(usize),
+    /// A document saved under a name, in the window of the solve or in a practice copy.
+    Note,
+    Copied,
+    /// A preview that is not committed.
+    Preview(usize, usize),
+}
+
+fn int(n: usize) -> Value {
+    Value::Int(n as i64)
+}
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+fn hash(s: &str) -> Value {
+    text(&sha256_hex(s.as_bytes()))
+}
+fn ints(list: &[i64]) -> Value {
+    Value::Array(list.iter().copied().map(Value::Int).collect())
+}
+fn v<'a>(value: &'a Value, key: &str) -> &'a Value {
+    value.get(key).unwrap()
+}
+fn set(value: &mut Value, key: &str, to: Value) {
+    let Value::Object(fields) = value else { panic!() };
+    fields.insert(key.into(), to);
+}
+fn is(row: &Value, kind: &str) -> bool {
+    row.get("kind") == Some(&text(kind))
+}
+
+fn kernel() -> &'static Kernel {
+    static K: OnceLock<Kernel> = OnceLock::new();
+    K.get_or_init(|| Kernel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap())
+}
+fn model() -> &'static Model {
+    static M: OnceLock<Model> = OnceLock::new();
+    M.get_or_init(|| Model::load().unwrap())
+}
+
+fn star(orbit: usize, node: usize) -> Value {
+    object([("kind", text("star")), ("node", int(node)), ("orbit", int(orbit)), ("sign", int(1))])
+}
+fn letters(recipe: &Value) -> Vec<i64> {
+    let recipe = kernel().recipe(recipe).unwrap();
+    kernel().letters(&recipe).unwrap().into_iter().map(i64::from).collect()
+}
+fn play(state: &Snapshot, word: &[i64]) -> Snapshot {
+    let recipe = kernel().word(word).unwrap();
+    match kernel().derive(state, &recipe, &kernel().protected_set(&[]).unwrap()).unwrap() {
+        Derivation::Derived(done) => done.state,
+        Derivation::Refused(_) => panic!(),
+    }
+}
+
+fn solve(stars: &[Step]) -> Vec<i64> {
+    let word = stars.iter().flat_map(|step| match *step {
+        Step::Star(orbit, node) => letters(&Value::Array(vec![star(orbit, node)])),
+        _ => panic!(),
+    });
+    word.collect()
+}
+
+/// The inverse of `word`, with a turn there and back after every five letters where it is not to stand there as it is.
+fn scramble(word: &[i64], plain: bool) -> Vec<i64> {
+    let inverse: Vec<i64> = word.iter().rev().map(|m| -m).collect();
+    if plain { return inverse }
+    let free = (1..=1200).find(|g| !inverse.iter().any(|m| m.abs() == *g)).unwrap();
+    inverse.chunks(5).flat_map(|chunk| chunk.iter().copied().chain([free, -free])).collect()
+}
+
+fn block() -> String {
+    let producer = object([("entry", text("next")), ("kind", text("program")), ("module", object([("sha256", hash("the tool"))]))]);
+    object([("author", text("own")), ("producer", producer)]).canonical() + "\n"
+}
+
+/// A played unit in memory, as the general part of the judge hands it on.
+struct Played {
+    run: &'static str,
+    entries: Vec<Value>,
+    rows: Vec<Value>,
+    choices: Vec<Value>,
+    pictures: Vec<Picture>,
+    log: Vec<Value>,
+    made: BTreeMap<u64, Made>,
+    lost: Vec<Lost>,
+    state: Snapshot,
+    launch: usize,
+    at: usize,
+    count: usize,
+    revision: usize,
+}
+
+impl Played {
+    /// The solver saves a plan, plays `steps` against the scramble that `solution` solves, locks, and saves a report.
+    fn new(solution: &[Step], steps: &[Step], plain: bool) -> Self {
+        let word = solve(solution);
+        let mut played = Self {
+            run: "run1", entries: vec![], rows: vec![], choices: vec![], pictures: vec![], log: vec![], made: BTreeMap::new(), lost: vec![],
+            state: kernel().solved(), launch: 1, at: 1000, count: 100, revision: 10,
+        };
+        let origin = object([("kind", text("scramble")), ("length", int(word.len())), ("seed", Value::Int(SEED))]);
+        played.enter("word", "operation.execute", origin, &scramble(&word, plain), 1);
+        played.host("opening", [("epoch", int(1)), ("opening", int(1))]);
+        played.revision(1);
+        played.save("plan.6cs");
+        for step in steps {
+            match *step {
+                Step::Star(orbit, node) => played.star(star(orbit, node)),
+                Step::Turn(turn) => played.act("turn", "puzzle.twist", object([("kind", text("direct"))]), &[turn], 0),
+                Step::Undo => played.undo(),
+                Step::Keys(count) => (0..count).for_each(|_| { played.key("Down"); }),
+                Step::Note => played.save("notes.6cs"),
+                Step::Copied => {
+                    played.launch = 1 << 32 | 1;
+                    played.save("copied.6cs");
+                    played.launch = 1;
+                }
+                Step::Preview(orbit, node) => {
+                    let key = played.key("F9");
+                    played.preview(key, &letters(&Value::Array(vec![star(orbit, node)])));
+                    played.frame(0);
+                }
+            }
+        }
+        played.lock(&[6, 21, 22]);
+        played.save("report.6cs");
+        played.host("stop", [("lost", int(0))]);
+        played.rows.push(object([("code", int(0)), ("from", text("driver")), ("kind", text("exit")), ("launch", int(1))]));
+        played
+    }
+
+    fn solved() -> Self {
+        Self::new(&[SMALL, MIDDLE], &[SMALL, MIDDLE], false)
+    }
+
+    fn row<const N: usize>(&mut self, from: &str, kind: &str, own: [(&str, Value); N]) -> Value {
+        self.at += 10;
+        let mut row = object(own);
+        for (key, to) in [("at", int(self.at)), ("from", text(from)), ("kind", text(kind)), ("launch", int(1)), ("seq", int(self.at))] {
+            set(&mut row, key, to);
+        }
+        row
+    }
+    fn host<const N: usize>(&mut self, kind: &str, own: [(&str, Value); N]) {
+        let mut row = self.row("host", kind, own);
+        set(&mut row, "launch", int(self.launch));
+        self.rows.push(row);
+    }
+    fn driver<const N: usize>(&mut self, kind: &str, own: [(&str, Value); N]) {
+        let row = self.row("driver", kind, own);
+        self.choices.push(row);
+    }
+    fn next(&mut self) -> usize {
+        self.count += 1;
+        self.count
+    }
+    fn write<const N: usize>(&mut self, kind: &str, own: [(&str, Value); N]) -> usize {
+        let mut row = object(own);
+        set(&mut row, "kind", text(kind));
+        set(&mut row, "n", int(self.log.len() + 1));
+        set(&mut row, "active", int(self.log.len()));
+        self.log.push(row);
+        self.log.len()
+    }
+
+    /// One input of the solver. Gives the number under which the window heard it.
+    fn input(&mut self, action: Value) -> usize {
+        let row = self.write("input", [("action", action)]);
+        let (press, heard) = (self.next(), self.next());
+        let decision = self.choices.iter().rfind(|r| is(r, "decision")).map_or(int(0), |r| v(r, "decision").clone());
+        self.driver("press", [("decision", decision), ("keys", int(1)), ("press", int(press)), ("row", int(row))]);
+        self.host("press", [("id", int(heard))]);
+        self.driver("pressed", [("events", int(1)), ("outcome", text("done")), ("press", int(press))]);
+        heard
+    }
+    fn key(&mut self, key: &str) -> usize {
+        self.input(object([("do", text("press")), ("key", text(key)), ("with", Value::Array(vec![]))]))
+    }
+
+    /// A command that a key starts, up to its end.
+    fn begin(&mut self, key: usize, row: &str, preview: usize) -> (usize, Value) {
+        let (id, command) = (self.next(), hash(&format!("command {}", self.count)));
+        self.host("begin", [("command", command.clone()), ("id", int(id)), ("opening", int(1)), ("work", text("dispatch"))]);
+        self.host("dispatch", [("events", int(0)), ("id", int(id)), ("press", int(key)), ("previews", int(preview)), ("row", hash(row))]);
+        (id, command)
+    }
+    fn end(&mut self, work: &str, id: usize, fate: &str) {
+        self.host("end", [("fate", text(fate)), ("id", int(id)), ("work", text(work))]);
+    }
+
+    fn save(&mut self, name: &str) {
+        self.input(object([("do", text("type")), ("text", text(&format!(">file.document.save_as {name}")))]));
+        let key = self.key("Enter");
+        let (id, _) = self.begin(key, "file.document.save_as", 0);
+        self.end("dispatch", id, "completed");
+        if self.launch != 1 { return }
+        let file = Value::Array(vec![int(name.len()), hash(name)]);
+        self.write("sealed", [("files", object([(format!("files/{name}").as_str(), file)]))]);
+    }
+
+    /// The puzzle as an action left it, on the screen.
+    fn revision(&mut self, order: usize) {
+        self.revision += 1;
+        let state = text(self.state.digest());
+        self.host("handed", [("id", int(self.revision)), ("opening", int(1)), ("order", int(order))]);
+        self.host("done", [("id", int(self.revision)), ("state", state)]);
+        self.frame(0);
+    }
+    fn frame(&mut self, preview: usize) {
+        let place = || [("epoch", int(7)), ("id", int(8)), ("row", int(9))];
+        let ([a, b, c], number) = (place(), self.next());
+        self.host("frame", [a, b, c, ("actions", int(1)), ("frame", int(number)), ("order", int(self.revision)), ("previews", int(preview))]);
+        let [a, b, c] = place();
+        self.host("delivery", [a, b, c, ("frame", int(number))]);
+    }
+    /// The solver gets a picture of what stands on the screen, and answers.
+    fn look(&mut self) {
+        let shown = v(self.rows.iter().rfind(|r| is(r, "delivery")).unwrap(), "frame").as_i64().unwrap() as u64;
+        let (number, image) = (self.next(), hash(&format!("picture {}", self.count)));
+        let row = self.write("decision", []);
+        self.driver("look", [("frame", image.clone()), ("look", int(number)), ("row", int(row))]);
+        self.driver("delivery", [("delivery", int(number)), ("look", int(number)), ("row", int(row))]);
+        self.driver("decision", [("decision", int(number)), ("delivery", int(number)), ("handed", int(number)), ("row", int(row))]);
+        self.pictures.push((number as u64, image, [7, 8, 9, shown], 0));
+    }
+
+    fn enter(&mut self, kind: &str, row: &str, origin: Value, word: &[i64], epoch: usize) {
+        let before = text(self.state.digest());
+        if !word.is_empty() { self.state = play(&self.state, word); }
+        let number = self.entries.len() + 1;
+        self.entries.push(object([
+            ("after", text(self.state.digest())), ("before", before), ("caller", text("shell")), ("domain", text("full")),
+            ("effect_size", int(word.len())), ("epoch", int(epoch)), ("history", text(if kind == "protection" { "none" } else { "moves" })),
+            ("import", Value::Null), ("kind", text(kind)), ("literal", hash(&ints(word).canonical())), ("number", int(number)),
+            ("orbits", Value::Array(vec![])), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
+            ("steps", ints(word)), ("target", Value::Null),
+        ]));
+    }
+    fn act(&mut self, kind: &str, row: &str, origin: Value, word: &[i64], preview: usize) {
+        let key = self.key("F5");
+        let (id, _) = self.begin(key, row, preview);
+        self.enter(kind, row, origin, word, 1);
+        let order = self.entries.len();
+        let state = text(self.state.digest());
+        self.host("action", [("id", int(id)), ("order", int(order)), ("state", state), ("work", text("dispatch"))]);
+        self.end("dispatch", id, "committed");
+        if kind != "protection" { self.revision(order); }
+    }
+
+    /// The solver runs the tool, sees the preview that it gives and commits it.
+    fn star(&mut self, step: Value) {
+        let recipe = Value::Array(vec![step]);
+        let word = letters(&recipe);
+        let key = self.key("F9");
+        let preview = self.preview(key, &word);
+        self.look();
+        let origin = object([("document", text(TOOL)), ("kind", text("script")), ("source", hash("the tool"))]);
+        self.act("word", "operation.execute", origin, &word, preview);
+        self.made.insert(self.entries.len() as u64, Made { recipe, block: Some(block()) });
+    }
+    fn preview(&mut self, key: usize, word: &[i64]) -> usize {
+        let (id, command) = self.begin(key, "program.run", 0);
+        self.end("dispatch", id, "running");
+        let (job, preview) = (self.next(), self.next());
+        self.host("begin", [("command", command), ("id", int(job)), ("opening", int(1)), ("work", text("job"))]);
+        let given = object([("letters", ints(word)), ("provenance", text(&block()))]).canonical();
+        let state = text(self.state.digest());
+        self.host("previews", [
+            ("actions", int(word.len())), ("command", hash(&given)), ("id", int(preview)), ("last", hash(&ints(word).canonical())),
+            ("opening", int(1)), ("order", int(self.entries.len())), ("state", state),
+        ]);
+        self.end("job", job, "completed");
+        self.host("look", [("previews", int(preview))]);
+        self.frame(preview);
+        preview
+    }
+
+    fn undo(&mut self) {
+        let gone = self.entries.len();
+        let word: Vec<i64> = v(&self.entries[gone - 1], "steps").as_array().unwrap().iter().rev().map(|m| -m.as_i64().unwrap()).collect();
+        self.act("undo", "session.undo", Value::Null, &word, 0);
+        set(self.entries.last_mut().unwrap(), "target", int(gone));
+    }
+    fn lock(&mut self, orbits: &[i64]) {
+        self.act("protection", "protection.orbit.set", object([("kind", text("workspace"))]), &[], 0);
+        set(self.entries.last_mut().unwrap(), "orbits", ints(orbits));
+    }
+
+    fn judge(&self) -> Judged {
+        let report = object([("entries", Value::Array(self.entries.clone())), ("exit", int(0))]);
+        let unit = es::Unit {
+            run: self.run, report: &report, rows: &self.rows, choices: &self.choices, pictures: &self.pictures, log: &self.log, prepared: 1,
+            made: &self.made, lost: &self.lost,
+        };
+        es::judge(&unit, model())
+    }
+
+    #[track_caller]
+    fn lines(&self, expect: [Outcome; 4]) -> Judged {
+        let judged = self.judge();
+        assert_eq!(judged.lines, expect, "{:?} {:?}", judged.failed, judged.open);
+        judged
+    }
+    /// One line has the outcome, and the three others pass.
+    #[track_caller]
+    fn only(&self, line: usize, outcome: Outcome) -> Judged {
+        let mut expect = [Passed; 4];
+        expect[line - 1] = outcome;
+        let judged = self.lines(expect);
+        let (said, silent) = if outcome == Unprovable { (&judged.open, &judged.failed) } else { (&judged.failed, &judged.open) };
+        assert!(said.iter().any(|why| why.starts_with(&format!("line {line}: "))), "{said:?}");
+        assert!(outcome == Unprovable || silent.iter().all(|why| why.contains("a reader has to judge")), "{silent:?}");
+        judged
+    }
+
+    fn entry(&mut self, number: usize) -> &mut Value {
+        &mut self.entries[number - 1]
+    }
+    /// Turns the last command of a row into another one that means nothing here.
+    fn forget(&mut self, row: &str, nth: usize) {
+        let row = hash(row);
+        let found = self.rows.iter_mut().filter(|r| r.get("row") == Some(&row)).nth(nth).unwrap();
+        set(found, "row", hash("view.reset"));
+    }
+    fn count(&self, judged: &Judged, key: &str) -> [i64; 2] {
+        let pair = v(&judged.facts, key).as_array().unwrap();
+        [0, 1].map(|i| pair[i].as_i64().unwrap())
+    }
+}
+
+#[test]
+fn a_whole_unit_passes_every_line_and_stays_open_for_its_reader() {
+    let played = Played::solved();
+    let judged = played.lines([Passed; 4]);
+    assert_eq!(judged.outcome, Unprovable);
+    assert!(judged.failed.is_empty() && judged.open.iter().all(|why| why.contains("a reader has to judge")), "{:?}", judged.open);
+    assert_eq!((played.count(&judged, "credits")[0], played.count(&judged, "handwork")), (2, [0, 0]));
+    let documents = v(&judged.facts, "documents").as_array().unwrap();
+    let said = |i: usize| ["name", "sealed", "before_first_action", "after_last_commit"].map(|key| v(&documents[i], key).clone());
+    assert_eq!(said(0), [text("plan.6cs"), Value::Array(vec![int(8), hash("plan.6cs")]), Value::Bool(true), Value::Bool(false)]);
+    assert_eq!(said(1)[2..], [Value::Bool(false), Value::Bool(true)]);
+    let points: Vec<_> = v(&judged.facts, "reader").as_array().unwrap().iter().map(|p| v(p, "name").as_str().unwrap()).collect();
+    assert_eq!(points, ["plan", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "automation", "convenience", "report"]);
+}
+
+#[test]
+fn line_1_needs_a_document_that_was_saved_before_the_first_action() {
+    let mut played = Played::solved();
+    played.forget("file.document.save_as", 0);
+    played.only(1, Failed);
+    // A launch that lost commands behind its exit may have lost this one.
+    played.lost = vec![(0, 9, 2)];
+    let judged = played.only(1, Unprovable);
+    assert_eq!(v(v(&judged.facts, "gaps").as_array().unwrap().first().unwrap(), "name"), &text("rows.0"));
+
+    let mut played = Played::solved();
+    let seal = played.log.iter().position(|r| is(r, "sealed")).unwrap();
+    set(&mut played.log[seal], "files", object([]));
+    played.only(1, Unprovable);
+}
+
+#[test]
+fn a_practice_copy_saves_at_the_time_of_its_parent_and_among_its_own_texts() {
+    let mut played = Played::new(&[SMALL, MIDDLE], &[Step::Copied, SMALL, MIDDLE], false);
+    played.lines([Passed; 4]);
+    // No plan of the solve's own, and nobody knows what the copy saved.
+    played.forget("file.document.save_as", 0);
+    played.only(1, Unprovable);
+
+    // The copy saved before the last commit, so that was no report.
+    let mut played = Played::new(&[SMALL, MIDDLE], &[SMALL, Step::Copied, MIDDLE], false);
+    played.forget("file.document.save_as", 2);
+    played.only(4, Failed);
+}
+
+#[test]
+fn line_2_needs_the_preview_in_the_picture_before_the_press() {
+    let mut played = Played::solved();
+    let old = played.pictures[0].2;
+    played.pictures[1].2 = [old[0], old[1], old[2], old[3] - 1];
+    played.only(2, Unprovable);
+    let first = v(played.rows.iter().find(|r| is(r, "frame")).unwrap(), "frame").as_i64().unwrap() as u64;
+    played.pictures[1].2[3] = first;
+    played.only(2, Failed);
+    played.pictures.remove(1);
+    played.only(2, Unprovable);
+}
+
+#[test]
+fn line_2_needs_a_press_of_the_solvers_own() {
+    // The keys of the lock and of the report come after the one of the last commit.
+    let mut played = Played::solved();
+    let sent = played.choices.iter_mut().filter(|r| is(r, "pressed")).nth_back(3).unwrap();
+    set(sent, "outcome", text("unknown"));
+    played.only(2, Unprovable);
+
+    let mut played = Played::solved();
+    let execute = hash("operation.execute");
+    let mut commits = played.rows.iter_mut().filter(|r| r.get("row") == Some(&execute));
+    let first = v(commits.next().unwrap(), "press").clone();
+    set(commits.next().unwrap(), "press", first);
+    played.only(2, Failed);
+}
+
+#[test]
+fn line_2_finds_a_scramble_that_is_taken_back_turn_by_turn() {
+    let start = scramble(&solve(&[SMALL, MIDDLE]), false);
+    let last = &start[start.len() - 30..];
+    let turns = |back: usize| {
+        let (back, again) = (last.iter().rev().take(back).map(|m| Step::Turn(-m)), last[30 - back..].iter().map(|m| Step::Turn(*m)));
+        Played::new(&[SMALL, MIDDLE], &back.chain(again).chain([SMALL, MIDDLE]).collect::<Vec<_>>(), false)
+    };
+    turns(30).lines([Passed, Failed, Failed, Passed]);
+    turns(3).lines([Passed, Passed, Failed, Passed]);
+}
+
+#[test]
+fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest() {
+    let closed = |code: usize, class: &str| {
+        let mut played = Played::solved();
+        set(played.rows.last_mut().unwrap(), "code", int(code));
+        played.rows.insert(0, object([("from", text("driver")), ("kind", text("launch")), ("launch", int(1))]));
+        played.write("opened", []);
+        played.write("end", [("class", text(class))]);
+        played.write("closed", [("code", int(code)), ("ended", Value::Bool(false))]);
+        played
+    };
+    closed(4, "paused").lines([Passed; 4]);
+    closed(4, "finished").only(2, Unprovable);
+    closed(3, "paused").only(2, Unprovable);
+}
+
+#[test]
+fn line_2_allows_nothing_from_outside() {
+    for (key, bad, outcome) in [
+        ("import", text("whole"), Failed), ("caller", text("mcp"), Failed), ("target", int(1), Failed), ("import", int(1), Unprovable),
+    ] {
+        let mut played = Played::solved();
+        set(played.entry(2), key, bad);
+        played.only(2, outcome);
+    }
+}
+
+#[test]
+fn line_2_knows_the_scramble_and_its_seed() {
+    Played::new(&[SMALL, MIDDLE], &[SMALL, MIDDLE], true).only(2, Failed);
+    let mut played = Played::solved();
+    played.input(object([("do", text("type")), ("text", text(&format!("let s = {SEED};")))]));
+    played.only(2, Unprovable);
+    let mut played = Played::solved();
+    set(played.entry(1), "origin", object([("kind", text("draft"))]));
+    played.only(2, Unprovable);
+}
+
+#[test]
+fn line_3_counts_what_no_script_made_as_handwork() {
+    let mut played = Played::solved();
+    set(played.entry(3), "origin", object([("kind", text("draft"))]));
+    let judged = played.only(3, Failed);
+    let turns = v(&played.entries[2], "steps").as_array().unwrap().len() as i64;
+    assert_eq!((played.count(&judged, "credits")[0], played.count(&judged, "handwork")), (1, [turns, turns]));
+
+    // The preview has another word than the one that the journal has for it.
+    let mut played = Played::solved();
+    let preview = played.rows.iter_mut().rfind(|r| is(r, "previews")).unwrap();
+    set(preview, "command", hash("another word"));
+    played.only(3, Failed);
+}
+
+#[test]
+fn line_3_counts_a_turn_that_was_taken_back() {
+    let played = |rounds: usize| {
+        let turns = (0..rounds).flat_map(|_| [Step::Turn(5), Step::Undo]);
+        Played::new(&[SMALL, MIDDLE], &[SMALL].into_iter().chain(turns).chain([MIDDLE]).collect::<Vec<_>>(), false)
+    };
+    // Two steps are factors, and the two bring some fifty pieces home.
+    let judged = played(1).only(3, Unprovable);
+    assert_eq!((played(1).count(&judged, "handwork"), v(&judged.facts, "commit_count")), ([1, 1], &int(3)));
+    played(4).only(3, Failed);
+}
+
+#[test]
+fn line_3_counts_an_own_macro_by_its_factors_and_its_turns_once() {
+    let mut played = Played::solved();
+    set(played.entry(3), "origin", object([("kind", text("macro")), ("record", text("macro/m")), ("version", int(1))]));
+    let judged = played.judge();
+    let made = played.count(&judged, "handwork")[0];
+    played.made.get_mut(&3).unwrap().block = None;
+    let judged = played.only(3, Failed);
+    let turns = v(&played.entries[2], "steps").as_array().unwrap().len() as i64;
+    assert!((1..20).contains(&made), "{made}");
+    assert_eq!(played.count(&judged, "handwork"), [made + turns; 2]);
+}
+
+#[test]
+fn line_3_counts_an_own_macro_that_was_taken_back_by_its_factors() {
+    let stars: Vec<Step> = (0..20).map(|node| Step::Star(21, node)).collect();
+    let steps: Vec<Step> = stars.iter().copied().chain([Step::Star(21, 20), Step::Undo]).collect();
+    let mut played = Played::new(&stars, &steps, false);
+    set(played.entry(22), "origin", object([("kind", text("macro")), ("record", text("macro/m")), ("version", int(1))]));
+    let judged = played.lines([Passed; 4]);
+    assert_eq!((played.count(&judged, "credits")[0], played.count(&judged, "handwork")), (20, [1, 1]));
+}
+
+#[test]
+fn line_3_takes_a_script_that_was_never_saved() {
+    let mut played = Played::solved();
+    let origin = |source: Value| object([("document", Value::Null), ("kind", text("script")), ("source", source)]);
+    set(played.entry(3), "origin", origin(hash("the tool")));
+    played.lines([Passed; 4]);
+    set(played.entry(3), "origin", origin(Value::Null));
+    played.only(3, Unprovable);
+    set(played.entry(3), "origin", origin(hash("another tool")));
+    played.only(3, Failed);
+}
+
+#[test]
+fn line_3_needs_the_run_that_gave_the_word() {
+    let mut played = Played::solved();
+    let job = played.rows.iter().rposition(|r| is(r, "begin") && r.get("work") == Some(&text("job"))).unwrap();
+    played.rows.remove(job);
+    played.only(3, Unprovable);
+}
+
+#[test]
+fn line_3_needs_the_result_of_every_commit_on_the_screen() {
+    let live = |played: &mut Played, nth: usize| {
+        let handed: Vec<_> = played.rows.iter().filter(|r| is(r, "handed")).map(|r| v(r, "id").clone()).collect();
+        let frames = played.rows.iter_mut().filter(|r| is(r, "frame") && r.get("order") == Some(&handed[nth]));
+        frames.for_each(|frame| set(frame, "actions", int(0)));
+    };
+    let mut played = Played::solved();
+    live(&mut played, 2);
+    played.only(3, Unprovable);
+    let mut played = Played::solved();
+    live(&mut played, 1);
+    played.only(3, Failed);
+}
+
+#[test]
+fn line_3_allows_sixty_commits_in_run_1() {
+    let there = [Step::Star(21, 0); 3];
+    let steps = |rounds: usize| [SMALL].into_iter().chain((0..rounds).flat_map(|_| there)).chain([MIDDLE]).collect::<Vec<_>>();
+    let (sixty, more) = (steps(19), steps(20));
+    assert_eq!((sixty.len(), more.len()), (59, 62));
+    Played::new(&[SMALL, MIDDLE], &sixty, false).lines([Passed; 4]);
+    Played::new(&[SMALL, MIDDLE], &more, false).only(3, Failed);
+}
+
+#[test]
+fn lines_3_and_4_need_the_orbits_exactly_solved() {
+    let judged = Played::new(&[SMALL, MIDDLE], &[SMALL], false).lines([Passed, Passed, Failed, Failed]);
+    assert_eq!(judged.outcome, Failed);
+    let mut played = Played::solved();
+    set(played.entry(4), "after", hash("another state"));
+    assert_eq!(played.lines([Passed, Passed, Contradiction, Contradiction]).outcome, Contradiction);
+}
+
+#[test]
+fn line_4_needs_the_locks_and_a_report() {
+    let mut played = Played::solved();
+    set(played.entry(4), "orbits", ints(&[6, 21]));
+    played.only(4, Failed);
+    set(played.entry(4), "orbits", Value::Null);
+    played.only(4, Unprovable);
+
+    let mut played = Played::solved();
+    played.forget("file.document.save_as", 1);
+    played.only(4, Failed);
+}
+
+#[test]
+fn line_4_allows_ten_inputs_from_a_finished_orbit_to_the_next_preview() {
+    let play = |solution: &[Step], steps: &[Step]| Played::new(solution, steps, false);
+    let large = Step::Star(21, 0);
+    let both = [MIDDLE, large];
+    // The key that starts the tool is one, and a name that is typed and confirmed is one.
+    play(&both, &[MIDDLE, Step::Keys(8), Step::Note, large]).lines([Passed; 4]);
+    play(&both, &[MIDDLE, Step::Keys(9), Step::Note, large]).only(4, Failed);
+    // The next orbit was begun before, so nobody knows that this preview is its first.
+    let begun = [Step::Star(21, 1), MIDDLE, large];
+    play(&begun, &[begun[0], MIDDLE, Step::Keys(10), large]).only(4, Unprovable);
+    // Behind the last orbit there is no next one.
+    play(&both, &[MIDDLE, large, Step::Keys(20), Step::Preview(21, 0)]).lines([Passed; 4]);
+}
+
+#[test]
+fn another_run_is_held_against_the_whole_puzzle() {
+    let mut played = Played::solved();
+    played.run = "run2";
+    let judged = played.lines([Passed, Passed, Unprovable, Failed]);
+    assert_eq!(judged.failed.len(), 32);
+}
+
+#[test]
+fn nothing_done_fails() {
+    let judged = Played::new(&[SMALL], &[], false).lines([Failed; 4]);
+    assert!(judged.failed.contains(&"line 3: nothing was done on the puzzle".to_owned()), "{:?}", judged.failed);
+}
