@@ -103,8 +103,8 @@ public sealed partial class OverlaySession
 
     /// <summary>The same for the one question of a close. It asks where at least one of them can be kept, and names them all then:
     /// one that cannot be kept is lost whatever the solver answers. Another solve loses none. A layout of which only a dock's
-    /// panel was opened or closed does not ask: every look at a list does that.</summary>
-    internal IReadOnlyList<Loss> Lost => NotKept is var lost && lost.Any(change => change.CanKeep && !OnlyDocks(change.Place)) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
+    /// panel was opened or closed does not ask: every look at a list does that. What the settings bring back is not lost.</summary>
+    internal IReadOnlyList<Loss> Lost => NotKept.Where(change => Settings?.Brings(change.Place) != true).ToArray() is var lost && lost.Any(change => change.CanKeep && !OnlyDocks(change.Place)) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
 
     private bool OnlyDocks(string place)
     {
