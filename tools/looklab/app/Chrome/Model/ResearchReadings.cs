@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -44,7 +45,7 @@ public sealed record ResearchFile(string Name, string Shown, bool Writes, ulong 
 
 public sealed class ResearchDesk
 {
-    public const string OpenAction = "open", LastAction = "last", FilesAction = "files", ImportAction = "import", CloseAction = "close", AgainAction = "again", StopAction = "stop";
+    public const string OpenAction = "open", LastAction = "last", FilesAction = "files", ImportAction = "import", CloseAction = "close", AgainAction = "again", StopAction = "stop", AllAction = "all";
     public const string Word = "evidence.word", Import = "research.archive.import";
     public const string OpenRow = "research.folder.open", FilesRow = "research.files.add";
     public static readonly IReadOnlyList<ChromeCommand> WindowRows = Array.AsReadOnly(new[]
@@ -54,6 +55,8 @@ public sealed class ResearchDesk
     });
     public static bool IsPathRow(string row) => row is OpenRow or FilesRow or Import;
     public static string? RowOfAction(string action) => action switch { OpenAction => OpenRow, FilesAction => FilesRow, ImportAction => Import, _ => null };
+    /// <summary>What stands before the names in the folder's list.</summary>
+    public static DeskControl All => new("All", AllAction, "Add every file of this list");
     public const string NotOpen = "open a research folder in Analyse first", Busy = "another research job runs", Stopped = "stopped", Choose = "choose it in Research", AlreadyOpen = "close the open research folder first";
     private const string LaneFull = "KN7:busy.lane_full", ByUser = "KN7:cancelled.by_user";
     /// <summary>How often the host is asked while something is on its way, in seconds.</summary>
@@ -78,6 +81,7 @@ public sealed class ResearchDesk
     private readonly Action<string>? copy;
     private readonly List<Ask> queue = new();
     private readonly Dictionary<string, string> paths = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Name, string Sha256, string Field), string> digests = new();
     private readonly HashSet<string> known = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> palette = new(StringComparer.Ordinal);
     private readonly Dictionary<ulong, TaskState> ends = new();
@@ -106,6 +110,8 @@ public sealed class ResearchDesk
     public event Action<string>? Opened;
 
     private string? BrowseRoot => UnitMode ? UnitRoot : string.IsNullOrEmpty(folder) ? null : folder;
+    /// <summary>Whether every file of the folder's list has been added, so that the list has nothing left to give.</summary>
+    public bool FolderTaken => FolderFiles.Count > 0 && !Left().Any();
     private bool Loading => Files.Any(f => f.State == "loading");
     public bool Awaits => Phase is DeskPhase.Opening or DeskPhase.Closing || Phase == DeskPhase.Open && (more || running != null || queue.Count > 0 || Loading);
 
@@ -160,16 +166,42 @@ public sealed class ResearchDesk
     public bool AddTyped(string? typed, Func<string, bool>? isLink = null)
     {
         if (Unavailable(FilesRow) is { } why) { Refuse(why); return false; }
-        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, typed, UnitMode, true, isLink);
+        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, Listed(typed), UnitMode, true, isLink);
         if (full == null) { Refuse(bad!); return false; }
         Add(new[] { full });
         return true;
     }
 
+    /// <summary>Adds what is left of the folder's list.</summary>
+    public void AddAll() =>
+        Add(Left().Select(file => FileChoice.ResolveTyped(UnitRoot, BrowseRoot, file.Relative, UnitMode, true).Full).OfType<string>().ToArray());
+
+    private IEnumerable<FolderFile> Left()
+    {
+        if (BrowseRoot is not { } from) return Array.Empty<FolderFile>();
+        var added = Files.Where(f => !f.Writes && f.State != "error").Select(f => Path.GetFullPath(paths[f.Name])).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return FolderFiles.Where(f => !added.Contains(Path.GetFullPath(Path.Combine(from, f.Relative))));
+    }
+
+    // The list shows a file by its name alone, so the name of one of its files is that file. A name that two have is none.
+    private string? Listed(string? typed)
+    {
+        FolderFile[] named = FolderFiles.Where(f => f.Name == typed?.Trim()).ToArray();
+        return named.Length == 1 ? named[0].Relative : typed;
+    }
+
+    // What an added file says under this name, where that is a digest: a certificate states what it starts from. It is read once.
+    internal string Digest(string name, string field)
+    {
+        if (Files.FirstOrDefault(f => f.Name == name && Readable(f)) is not { } file) return "";
+        if (!digests.TryGetValue((name, file.Sha256!, field), out string? found)) digests[(name, file.Sha256!, field)] = found = FileChoice.Digest(paths[name], field);
+        return found;
+    }
+
     public bool ImportTyped(string? typed, Func<string, bool>? isLink = null)
     {
         if (Unavailable(Import) is { } why) { Refuse(why); return false; }
-        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, typed, UnitMode, true, isLink);
+        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, Listed(typed), UnitMode, true, isLink);
         if (full == null) { Refuse(bad!); return false; }
         ImportBy(full);
         return true;
@@ -216,7 +248,7 @@ public sealed class ResearchDesk
         Why = null; queue.Clear(); more = true; next = 0; busy = 0; again = 0;
     }
 
-    private void Forget() { Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); palette.Clear(); root = ""; }
+    private void Forget() { Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); digests.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); palette.Clear(); root = ""; }
 
     private void End(string? why) { Why = why; Forget(); folder = ""; Phase = DeskPhase.Closed; paths.Clear(); }
 
@@ -517,7 +549,15 @@ public sealed class LiveResearch : ResearchModel
     private static readonly IReadOnlyList<(string Field, string Hint)> Fields = Array.AsReadOnly(new[] { ("checker", "checker"), ("certificate", "file"),
         ("inputs", "role=file, role=file"), ("digest", "64 hex digits"), ("level", "poses or labels"), ("puzzle", "jumbling or full") });
 
+    public const string InputsField = "inputs=";
+    // What a checker takes, in its own words (its page in rust/c600-checkers/src/archive), and where the claim's files say the same:
+    // the role that the archive gives the file, or none, and the certificate's own name for the digest that the check starts from.
+    private static readonly IReadOnlyList<(string Role, string? Of)> Macro = Array.AsReadOnly(new (string, string?)[] { ("table", "start_table"), ("jams", "catalogue"), ("menu", null) });
+    private static readonly IReadOnlyDictionary<string, (IReadOnlyList<(string Role, string? Of)> Roles, string Digest)> Takes =
+        new[] { "s15.macro", "s16.macro", "s17.macro" }.ToDictionary(id => id, _ => (Macro, "table_digest"), StringComparer.Ordinal);
+
     private readonly ResearchDesk desk;
+    private readonly Dictionary<string, (string Role, string File)[]> takes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Held> held = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> failed = new(StringComparer.Ordinal), checkers = new(StringComparer.Ordinal);
 
@@ -563,8 +603,8 @@ public sealed class LiveResearch : ResearchModel
         if (old.Length > 0) Raise();
     }
 
-    // The names of the archive's files, and the one checker of a check that is ready. The roles that the checker takes are
-    // not in the answer: the preflight's are others.
+    // The names of the archive's files, and the one checker of a check that is ready, with the files that it takes. The roles that
+    // it takes are not in the answer, since the preflight's are others: Takes knows them.
     private void Presets(JsonElement claims)
     {
         foreach (JsonElement row in claims.GetProperty("rows").EnumerateArray())
@@ -575,7 +615,10 @@ public sealed class LiveResearch : ResearchModel
             desk.Knows(files.Select(i => J.Text(i, "path")).Append(claim[(claim.IndexOf(':') + 1)..].Split('#')[0]));
             if (!ready) continue;
             JsonElement[] ids = preflight.GetProperty("checkers").EnumerateArray().ToArray();
-            if (ids.Length == 1) checkers[claim] = J.Text(ids[0], "id");
+            if (ids.Length != 1) continue;
+            string id = checkers[claim] = J.Text(ids[0], "id");
+            if (Takes.TryGetValue(id, out var its))
+                takes[claim] = its.Roles.Select(r => (r.Role, files.Where(i => J.Text(i, "role") == r.Of).Select(i => J.Text(i, "path")).ToArray() is { Length: 1 } one ? one[0] : "")).ToArray();
         }
     }
 
@@ -631,9 +674,18 @@ public sealed class LiveResearch : ResearchModel
 
     private static string ReportKey(string run, int check) => ResearchRows.CheckReport + " " + run + "@" + check;
     private string Field(string claim, string field) => Typed(claim, field + "=")?.Trim()
-        ?? field switch { "checker" => checkers.GetValueOrDefault(claim, ""), "certificate" => claim[(claim.IndexOf(':') + 1)..].Split('#')[0], "level" => "poses", "puzzle" => "jumbling", _ => "" };
+        ?? field switch { "checker" => checkers.GetValueOrDefault(claim, ""), "certificate" => claim[(claim.IndexOf(':') + 1)..].Split('#')[0], "level" => "poses", "puzzle" => "jumbling",
+            "inputs" => string.Join(", ", takes.GetValueOrDefault(claim, Array.Empty<(string Role, string File)>()).Select(i => i.Role + "=" + Short(i.File))),
+            "digest" => Takes.TryGetValue(Field(claim, "checker"), out var its) ? desk.Digest(desk.FileOf(Field(claim, "certificate")), its.Digest) : "", _ => "" };
 
-    private string? CheckRefusal(string claim) => Fields.FirstOrDefault(f => Field(claim, f.Field).Length == 0 && f.Field != "inputs").Field is { } missing ? "fill in " + missing : desk.Unavailable(ResearchRows.CheckRun);
+    // The file's name alone, where that is enough to know it by.
+    private string Short(string file) => file[(file.LastIndexOf('/') + 1)..] is var name && desk.FileOf(name) == file ? name : file;
+
+    private string? CheckRefusal(string claim) => Fields.FirstOrDefault(f => Field(claim, f.Field).Length == 0 && f.Field != "inputs").Field is { } missing ? "fill in " + missing
+        : Inputs(claim).FirstOrDefault(i => i.File.Length == 0).Role is { } role ? $"Inputs: name a file for {role}" : desk.Unavailable(ResearchRows.CheckRun);
+
+    private IEnumerable<(string Role, string File)> Inputs(string claim) => Field(claim, "inputs").Split(',', StringSplitOptions.RemoveEmptyEntries)
+        .Select(pair => pair.Split('=', 2)).Where(pair => pair.Length == 2).Select(pair => (pair[0].Trim(), pair[1].Trim()));
 
     public override IReadOnlyList<ResearchControl> Controls(ResearchLine line)
     {
@@ -662,6 +714,7 @@ public sealed class LiveResearch : ResearchModel
 
     public override (bool Done, string Words) Execute(string row, string? argument)
     {
+        if (row == ResearchRows.Claims && argument?.Trim() is { Length: > 0 } name) return OpenClaim(name);
         if (ResearchRows.TabOf(row) is { } tab) { Select(tab); return (true, "Research: " + tab); }
         if (row is ResearchRows.Open or ResearchRows.Copy) return base.Execute(row, argument);
         string reference = argument ?? "";
@@ -678,11 +731,21 @@ public sealed class LiveResearch : ResearchModel
         return (false, ResearchDesk.Choose);
     }
 
+    // Opens the claim that these words name: its group, the name that its line shows, or its path or an end of it.
+    private (bool Done, string Words) OpenClaim(string name)
+    {
+        ResearchClaim[] fits = Claims.Where(c => c.Group == name || Shown(c) == name || c.Path == name || c.Path.EndsWith("/" + name, StringComparison.Ordinal)).ToArray();
+        if (fits.Length > 1 && fits.Where(c => c.Group == name).ToArray() is { Length: 1 } whole) fits = whole;
+        if (fits.Length != 1) return (false, fits.Length == 0 ? "no claim has that name" : $"{fits.Length} claims have that name: type more of the path");
+        Select(ResearchTab.Claims);
+        if (Open != Ref(fits[0])) base.Execute(ResearchRows.Open, Ref(fits[0]));
+        return (true, "opened " + Shown(fits[0]));
+    }
+
     private object CheckArgs(string claim)
     {
         string At(string field) => Field(claim, field);
-        var inputs = At("inputs").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('=', 2)).Where(pair => pair.Length == 2)
-            .GroupBy(pair => pair[0].Trim()).ToDictionary(pair => pair.Key, pair => desk.FileOf(pair.First()[1].Trim()));
+        var inputs = Inputs(claim).GroupBy(i => i.Role).ToDictionary(i => i.Key, i => desk.FileOf(i.First().File));
         return new { group = claim[ClaimRef.Length..], checker = At("checker"), certificate = desk.FileOf(At("certificate")), inputs, level = At("level"), digest = At("digest"), puzzle = At("puzzle") };
     }
 }
