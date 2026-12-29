@@ -348,8 +348,7 @@ fn the_shipped_template_goes_the_whole_way() {
     // SAFETY: a live handle.
     host.ok(unsafe { m6h_overlay_commit(host.host, preview) }, "apply");
     let applied = host.answer();
-    // The router has no built-in binding of a tool's row, so the key is the window's: it looks the key up in the key map
-    // of its last answer and invokes that row.
+    // The router runs a key of the solver's own itself (K2 C5), and the window's key map names it.
     let row = |answer: &Value| {
         let keys = answer.get("keymap").and_then(|keymap| keymap.get("bindings")).and_then(Value::as_array).unwrap();
         keys.iter().find(|held| field(held, "key") == "Ctrl+F10").map(|held| field(held, "command").to_owned())
@@ -362,9 +361,7 @@ fn the_shipped_template_goes_the_whole_way() {
     assert_eq!(field(&state(), "recorded"), "in-use");
     host.focus(M6H_FOCUS_PUZZLE);
     host.press("Ctrl+F10");
-    assert_eq!(host.programs().1, result, "the router leaves the key to the window");
-    let (receipt, _) = host.invoke(&row(&applied).expect("the new key is in the window's key map"));
-    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    assert!(row(&applied).is_some(), "the new key is in the window's key map");
     let (_, again) = host.ran();
     assert_eq!(operations(&again), STUDIO, "the new key runs the approved entry");
     assert_ne!(number(&again), number(&result), "another run is another proposal");
