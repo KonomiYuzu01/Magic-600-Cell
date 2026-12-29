@@ -32,9 +32,10 @@
 //!   nothing. The run's thread builds the drawing, so the run goes on until that is done.
 //! - **Inputs** ([`inputs`]): an entry whose parameters are named for pieces, places and orbits waits for the solver's clicks
 //!   before it runs, and its last inputs are kept for the key that runs it again.
-//! - **Void:** a run counts only for the document, session, mode, state, protection and profile that it started on. A
-//!   change of one while it runs voids it, with the reason in words, also when the solver takes the change back. A run
-//!   that fails, is void or is cancelled leaves the last valid result and the puzzle as they were.
+//! - **Void:** a run counts only for the session, mode, state, protection and profile that it started on, and for the text
+//!   that its own script had then. A change of one while it runs voids it, with the reason in words, also when the solver
+//!   takes the change back, and so does the closing of its script. Another script may be opened, shown and changed
+//!   ([`texts::Changes`]). A run that fails, is void or is cancelled leaves the last valid result and the puzzle as they were.
 //!
 //! [`m6h_program_result`] answers the newest run and the last valid result, with its origin up to the commit, and
 //! [`m6h_program_ends`] how each of the last runs ended and what it left ([`ends`]).
@@ -103,7 +104,7 @@ mod why;
 use customisation::Collector;
 use ends::{End as RunEnd, Ends, Left};
 use inputs::{Filled, Inputs, Want};
-use texts::{Document, Texts};
+use texts::{Changes, Document, Texts};
 use why::{Met, Watched};
 
 /// The version of this module's answers.
@@ -188,6 +189,8 @@ pub(crate) struct Bench(Arc<Mutex<Held>>);
 #[derive(Default)]
 struct Held {
     document: Document,
+    /// The changes of the open scripts; a run keeps those of its start.
+    changes: Arc<Changes>,
     /// The texts of the solver's own solves.
     account: Texts,
     /// The texts of the open session, when it is a measured run or a practice copy.
@@ -312,6 +315,8 @@ impl Bench {
         held.sessions += 1;
         // The scripts of the session before are closed.
         held.account.release(None);
+        held.document.script = None;
+        Arc::make_mut(&mut held.changes).begin();
         let before = std::mem::replace(&mut held.own, own.map(Texts::of_session));
         if let Some(record) = before.and_then(Texts::end) {
             held.workers.push(Worker { stop: None, thread: Some(record) });
@@ -388,8 +393,11 @@ impl Installed {
 /// What a run started on; a change of any of these voids it.
 #[derive(Clone, Debug)]
 pub(crate) struct Basis {
-    /// [`Document::changes`].
-    changes: u64,
+    /// The open script that the run's text came from; `None` when no one script had it, and for the session of now.
+    script: Option<String>,
+    /// The changes of each script by then, and of the editor's field ([`Document::changes`]).
+    texts: Arc<Changes>,
+    field: u64,
     choices: Option<ChoiceRevision>,
     revision: Revision,
     profile: SessionProfile,
@@ -401,7 +409,10 @@ pub(crate) struct Basis {
 
 impl Basis {
     fn of(turns: &mut Turns) -> Result<Basis, String> {
-        let changes = turns.programs.bench.lock().document.changes;
+        let (texts, field) = {
+            let held = turns.programs.bench.lock();
+            (held.changes.clone(), held.document.changes)
+        };
         let layer = turns.layer()?;
         let Position { revision, moves, .. } = layer.position();
         let choices = Some(layer.choice_revision());
@@ -409,16 +420,21 @@ impl Basis {
             Some(jumbled) => jumbled.state().moved_count() == 0,
             None => layer.snapshot().digest() == layer.kernel().solved().digest(),
         };
-        Ok(Basis { changes, choices, revision, profile: layer.profile(), moves, solved })
+        Ok(Basis { script: None, texts, field, choices, revision, profile: layer.profile(), moves, solved })
     }
 
-    /// What of `now` is not what the run started on, in words; the document's change counts when `document` says so.
+    /// The last change of the text of `script`. A run whose script is not known stands on whatever the field has.
+    fn text(&self, script: Option<&str>) -> u64 {
+        script.map_or(self.field, |id| self.texts.of(id))
+    }
+
+    /// What of `now` is not what the run started on, in words; a change of its own script counts when `document` says so.
     pub(crate) fn changed(&self, now: &Basis, document: bool) -> Option<LayerError> {
         let what = if let Some(stale) = run_is_stale(&self.revision, &now.revision) {
             return Some(stale);
         } else if self.profile != now.profile {
             "profile"
-        } else if document && self.changes != now.changes {
+        } else if document && self.text(self.script.as_deref()) != now.text(self.script.as_deref()) {
             "document"
         } else if self.choices.is_some() && self.choices != now.choices {
             "choice"
@@ -572,7 +588,7 @@ struct Found {
     job: u64,
     program: Installed,
     basis: Basis,
-    /// The editor's text at the run's end, by its digest.
+    /// The text that the run's script had at its end, by its digest; the editor's when the script is not known.
     document: Option<String>,
     output: String,
     word: Option<Vec<i32>>,
@@ -1167,8 +1183,17 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
     }
 }
 
+/// Has the host look at the text of the script that `program` came from, before a run of it begins and before it counts.
+fn look(turns: &mut Turns, program: &Installed) {
+    if let Some(id) = &program.document {
+        let bench = turns.programs.bench.clone();
+        bench.look(id, turns.services());
+    }
+}
+
 /// Why the run `flight` is void now: what it stood on changed, or another text of an import is in use.
 fn void(turns: &mut Turns, flight: &Flight) -> Result<Option<LayerError>, String> {
+    look(turns, &flight.program);
     let stale = flight.basis.changed(&Basis::of(turns)?, true);
     Ok(stale.or_else(|| flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED)))
 }
@@ -1278,7 +1303,7 @@ fn keep(
     }
     let shown = turns.layer()?.preview().filter(|shown| Some(shown.id) == preview);
     let label = shown.and_then(|shown| shown.source.clone());
-    let document = turns.programs.bench.lock().document.digest.clone();
+    let document = turns.programs.bench.lock().digest(flight.program.document.as_deref());
     let operations = ran.staged.as_ref().and_then(|staged| staged.get("operations")).cloned();
     turns.programs.staged = ran.staged.zip(flight.launch.take()).map(|(answer, launch)| {
         // One proposal waits: a newer run's takes its place, as its result does.
@@ -1507,7 +1532,9 @@ fn launch(
     let jumbled_mode = job.revision.mode == JUMBLE_ON_MODE;
     let binding = bind_job(turns.programs.modules.of(&session_identity), job)?;
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
+    look(turns, &program);
     let mut basis = Basis::of(turns).map_err(closed)?;
+    basis.script.clone_from(&program.document);
     let jumbled_copy = if jumbled_mode {
         let (exact, derived) = turns
             .jumbled_snapshot()
@@ -2225,13 +2252,14 @@ pub unsafe extern "C" fn m6h_set_program(
 
 /// Tells the host that the editor's document changed, with or without a session: `digest` (UTF-8, `digest_len` bytes) is
 /// the digest of its text (`digest` of `m6e_set_text`'s answer), or empty for a change whose digest follows. A run in
-/// progress is void from the first such call on, also when a later text is the old one again, and so is a result that is
-/// no preview. `route` (UTF-8, `route_len` bytes) says how the text came: `typed`, `imported` or `forked`, the last with
+/// progress of the script that the editor shows is void from the first such call on, also when a later text is the old one
+/// again, and so is a result that is no preview; those of another script stand. `route` (UTF-8, `route_len` bytes) says
+/// how the text came: `typed`, `imported` or `forked`, the last with
 /// `lineage` (UTF-8, `lineage_len` bytes; otherwise empty), a JSON array of module names, the parent first and the
 /// shipped module it started from last. Another route counts as unknown. The document's author class only gets less
 /// trusted by a call, until the digest is the empty text's. The route `opened` is a text that the session gave with one
-/// of its scripts: its class starts anew, as the one that the host knows the text by, also from an earlier run of the
-/// program, as `imported` where it knows none, and as `unknown` while its record of the texts does not read.
+/// of its scripts, and voids no run of an open script: its class starts anew, as the one that the host knows the text by,
+/// also from an earlier run of the program, as `imported` where it knows none, and as `unknown` while its record of the texts does not read.
 /// [`crate::m6h_answer`] gives `{"version", "author", "lineage", "notice"}`: the class that the document has then, which the
 /// editor's library takes for its next check (`m6e_set_author`), and null or a line of that record that the solver must see,
 /// which a call with a digest gives once.
@@ -2271,11 +2299,8 @@ pub unsafe extern "C" fn m6h_program_text(
                 turns.services().script_with(digest)
             });
             let mut held = shell.bench.lock();
+            held.tell(digest, route, lineage, script);
             let (document, texts) = held.texts();
-            document.tell(digest, route, lineage, texts);
-            if route == "opened" {
-                document.script = script;
-            }
             let notice = digest.and_then(|_| texts.take_line()).map_or(Json::Null, Json::String);
             let lineage = texts::lineage(&document.came).iter().cloned().map(Json::String).collect();
             let (identity, profile) = shell
@@ -2302,8 +2327,8 @@ pub unsafe extern "C" fn m6h_program_text(
 /// that another session's answer never has, and `run` and `result` are null before the first.
 ///
 /// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running` (also while the preview of its word is
-///   computed), `completed`, `failed`, `cancelled`, `void` (the
-///   document, session, mode, state, protection or profile changed while it ran) or `asks` (nothing ran, since the script
+///   computed), `completed`, `failed`, `cancelled`, `void` (the run's script, session, mode, state, protection or profile
+///   changed while it ran) or `asks` (nothing ran, since the script
 ///   waits for its inputs first: [`inputs`]), with the code and reason of a failed or void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
 ///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]).
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
