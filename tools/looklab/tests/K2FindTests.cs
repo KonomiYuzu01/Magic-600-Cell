@@ -23,6 +23,7 @@ internal static partial class Program
         (nameof(K2FindALayerIsCountedByTheHost), K2FindALayerIsCountedByTheHost),
         (nameof(K2FindTheWindowKeepsToTheRules), K2FindTheWindowKeepsToTheRules),
         (nameof(K2FindAnotherNameOfAPieceIsSaid), K2FindAnotherNameOfAPieceIsSaid),
+        (nameof(K2FindTheRecordHearsOfEachViewOnce), K2FindTheRecordHearsOfEachViewOnce),
     };
 
     private const string K2FindOwn = "renderer/shell/project/ShellAdapters.Find.cs";
@@ -178,6 +179,23 @@ internal static partial class Program
         host.Sent.Clear(); panel.Only(30); panel.Preset(host, "orbit"); Ready(2, 3); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal(JsonNode.Parse(host.Sent[1].Args)!["predicate"]!.ToJsonString(), K2P5Real("staged")["draft"]!["predicate"]!.ToJsonString());
         panel.Forget(); Equal((panel.Around, panel.Depth), ("", null), "the layer goes into another solve");
         string view = Repo("renderer/shell/project/D02/ShellFilter.cs"); Check(view.Contains("the pieces that are in them now", StringComparison.Ordinal) && view.Contains("home_layer(C##, L#)", StringComparison.Ordinal), "the control does not say which places it means");
+    }
+
+    // Run 2: the private record of a unit hears of a found piece when a view comes to show it, once for each revision, and of no other.
+    private static void K2FindTheRecordHearsOfEachViewOnce()
+    {
+        var sight = new FoundSight(); int both = FoundSight.Global | FoundSight.Local;
+        bool[] Steps(params (ulong Now, int Views)[] steps) => steps.Select(at => sight.Step(at.Now, at.Views)).ToArray();
+        Sequence(Steps((1, both)), new[] { false }, "a piece that nobody asked for"); sight.Follow(7);
+        Sequence(Steps((0, both), (1, 0), (1, FoundSight.Local), (1, FoundSight.Local), (1, both), (1, FoundSight.Global), (1, both), (2, both), (2, both), (3, 0)), new[] { false, false, true, false, true, false, false, true, false, false });
+        sight.Follow(7); Sequence(Steps((2, both)), new[] { true }, "a second press on its name is not told"); sight.Follow(null); Sequence(Steps((4, both)), new[] { false }, "it is told after it was let go");
+        Equal(FoundSight.Told(177119, 177118, both), 177119ul | 177118ul << 20 | 3ul << 40);
+        // A place has the number of its own piece, whichever piece stands there.
+        PiecePlace piece = new(5, 1, false, K2FindTold("find piece", "O30.C1.bad").Home, K2FindTold("find piece", "O30.C1.bad").Slots); Found place = K2FindTold("find place", "@O30.C1.bad");
+        Equal((CoreModel.PlaceOf(place.Slots!), CoreModel.PlaceOf([])), ((int?)place.Id, (int?)null)); Check(CoreModel.PlaceOf(piece.Slots!) is { } at && at != place.Id, "the piece is told where it belongs, not where it is");
+        // Only a press on its name starts it, only while a record is kept, and it ends with another selection.
+        string own = Repo(K2FindOwn); K2P4InOrder(own, "the press", "Clicked();\n        seat.Evidence?.Invoke(13, 0, 0);", "_sight.Follow(null);", "_find.Ask(argument);", "if (_sight.Piece != null) Sight(seat);", "?.Piece != (uint?)_sight.Piece) { _sight.Follow(null); return; }", "place.Revision != _adopted", "seat.Evidence?.Invoke(14, (long)_adopted, FoundSight.Told(place.Piece, at, views));", "if (seat.Evidence != null && found.Kind == \"piece\") _sight.Follow(found.Id);");
+        Check(Repo("renderer/shell/project/Shell.Results.cs").Contains("if (_evidence is { } record) seat = seat with { Evidence = record.Evidence };", StringComparison.Ordinal), "the finder has no record");
     }
 
     // The window's side, which needs Godot, by its source.

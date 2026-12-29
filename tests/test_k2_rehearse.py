@@ -1089,6 +1089,28 @@ class RehearseTest(unittest.TestCase):
         self.assertEqual(rehearse.plan_batches("B9", step, script["operands"], table), ([table["steps"]["B9.1a"]["actions"]], None))
         self.assertEqual(rehearse.plan_batches("B9", step, script["operands"], table | {"steps": {}})[0], [[rehearse.parse_key(step["key"])]])
 
+    def test_the_help_of_the_named_control_is_asked_for_by_its_name(self) -> None:
+        """F1 answers for what is under the pointer, so the play names the control that the task names."""
+        import rehearse
+        script = next(one for one in check.load_all()[1] if one["id"] == "B11")
+        step = next(one for one in script["steps"] if one["id"] == "1")
+        control = {"control": script["operands"]["control"] | {"value": "protection.orbit.unlock"}}
+        self.assertEqual(rehearse.plan_batches("B11", step, control, rehearse.load_table()),
+                         ([rehearse.palette_call("> help.open protection.orbit.unlock")], None))
+
+    def test_a_long_row_of_actions_is_cut_behind_an_enter(self) -> None:
+        import rehearse
+        table = rehearse.load_table()
+        script = next(one for one in check.load_all()[1] if one["id"] == "B9")
+        step = next(one for one in script["steps"] if one["id"] == "2a")
+        batches, _ = rehearse.plan_batches("B9", step, script["operands"], table)
+        whole = [action["do"] for batch in batches for action in batch]
+        self.assertEqual(whole, [action["do"] for action in table["steps"]["B9.2a"]["actions"]])
+        self.assertTrue(all(0 < len(batch) <= driver.ACTIONS and batch[-1]["do"] != "type" for batch in batches), batches)
+        typed = [action["text"].split(" ", 2)[1:] for batch in batches for action in batch if action["do"] == "type"]
+        named = script["operands"]
+        self.assertEqual(typed, [["research.files.add", one] for one in named["members"]["value"]] + [["research.archive.import", named["manifest"]["value"]]])
+
     def test_a_step_in_the_practice_copy_is_held_against_its_own_journal(self) -> None:
         import rehearse
         world = self.root / "copy_world"
@@ -1379,6 +1401,33 @@ class RehearseTest(unittest.TestCase):
             (out / "report.md").write_text(walk, encoding="utf-8", newline="\n")
             self.assertEqual(judge_runs.main([str(out), "--judge", "judge.exe"]), 2)
         self.assertEqual((out / "report.md").read_text(encoding="utf-8"), walk)
+
+    def test_the_last_words_of_a_play_are_read_against_the_judges_facts(self) -> None:
+        """M9's verdict is known before. M5 is judged once for the place and the layer at the end, and then with the statement."""
+        import judge_runs
+        whole = {"channel": "script", "end": "finish", "lines": [], "missing": [], "reasons": [], "verdict": "Passed"}
+
+        def pictures(unit, **_):  # the fake window writes no record that its pictures could be held against
+            seen = [row for row in judge_runs.handoff.record.read(unit / "evidence")[0] if row["kind"] == "seen"]
+            return [dict.fromkeys(("frame", "image", "launch", "look", "reason"))] * len(seen)
+        said, place = [], "@O33.C18.c"
+        for task, facts_, rounds in (("M9", {}, 1), ("M5", {"in_layer": True, "name": place, "place": 7415}, 2),
+                                     ("M5", {"in_layer": False, "name": "@O33.C3.b", "place": 7416}, 2), ("M5", {}, 1)):
+            out, had = self.root / f"out_said_{len(said)}", []
+            self._run_rehearse([task], out, win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+
+            def run(command, **_):
+                read = json.loads(Path(command[command.index("--handoff") + 1]).read_text(encoding="utf-8"))
+                had.append([(one["item"], one["verdict"]) for one in read.get("statement") or []])
+                Path(command[command.index("--out") + 1]).write_text(json.dumps(whole | {"task": task, "facts": facts_}), encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0, "", "")
+            with mock.patch.object(judge_runs.subprocess, "run", run), mock.patch.object(judge_runs.handoff.pictures, "match_unit", pictures), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(judge_runs.main([str(out), "--judge", "judge.exe"]), 0)
+            self.assertEqual(len(had), rounds)
+            said.append(had[-1])
+        self.assertEqual(said, [[("verdict", "said")], [("place 7415", "said"), ("in the layer: yes", "said")],
+                                [("place 7416", "said otherwise"), ("in the layer: no", "said otherwise")], []])
 
     def test_rehearse_plays_m1_and_reports_playable(self) -> None:
         """Full M1 rehearsal on fake window finishes cleanly, keeps private record, and counts playable: 1 of 1."""

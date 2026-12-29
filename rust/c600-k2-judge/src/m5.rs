@@ -1,5 +1,5 @@
-//! M5 and M11. Four facts of these tasks stand in no row that the program writes yet. Their lines are read from the rows that the README
-//! proposes for them (`located`, `counted`, `help`, `density`), and without such a row they are `Unprovable`.
+//! M5 and M11. Four facts of these tasks have rows of their own (`located`, `counted`, `help`, `density`; the README has their fields). In a
+//! stream without such a row its lines are `Unprovable`.
 use super::*;
 use c600_kernel::{Derivation, LayerMembers, Snapshot};
 use m1::{
@@ -39,6 +39,8 @@ pub struct Found {
     pub outcome: Outcome,
     pub lines: Vec<Outcome>,
     pub open: Vec<String>,
+    /// M5: the kernel's place of Q at the end, and whether the layer has it. The statement has to say both.
+    pub end: Option<(u64, bool)>,
 }
 
 impl Found {
@@ -46,7 +48,7 @@ impl Found {
         let lines: Vec<_> = lines.into_iter().map(|line| line.unwrap_or_else(|other| other)).collect();
         let unproven = lines.iter().zip(open).enumerate().filter(|(_, (line, _))| **line == Unprovable);
         let open = unproven.map(|(i, (_, why))| format!("line {}: {why}", i + 1)).collect();
-        Found { outcome: worst(&lines), lines, open }
+        Found { outcome: worst(&lines), lines, open, end: None }
     }
 }
 
@@ -237,7 +239,16 @@ pub fn m5(
     let (told, open) = unit.told(finished, statement);
     let mut why = M5_OPEN;
     why[4] = &open;
-    Found::of(vec![unit.located(), unit.moved(), unit.counts(), unit.again(), told, unit.written()], &why)
+    let lines = vec![unit.located(), unit.moved(), unit.counts(), unit.again(), told, unit.written()];
+    Found { end: unit.end().ok().map(|(_, place, inside)| (place, inside)), ..Found::of(lines, &why) }
+}
+
+/// The name of a place as the program writes it, for the table that the statement is read with. No verdict rests on it.
+pub fn name(place: u64) -> Option<String> {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let (kernel, exact) = (Kernel::load(&assets).ok()?, c600_jumble::Context::load(&assets).ok()?);
+    let names = c600_names::Names::new(kernel.into(), exact.into()).ok()?;
+    names.typed(c600_names::Object::Position(usize::try_from(place).ok()?))
 }
 
 impl M5<'_> {
@@ -363,15 +374,17 @@ impl M5<'_> {
         if other { Err(Unprovable) } else { Ok(Failed) }
     }
 
+    /// The state at the end, the place of Q there, and whether the layer has that place.
+    fn end(&self) -> Check<(&str, u64, bool)> {
+        let end = s(self.entries.last().ok_or(Unprovable)?, "after")?;
+        let place = *self.places()?.get(end).ok_or(Unprovable)?;
+        Ok((end, place, self.layer()?.pieces.contains(&(place as usize))))
+    }
+
     /// The finish statement, and what is missing if nobody can tell. An answer counts only if the screen had shown the place before.
     fn told(&self, finished: bool, statement: &Value) -> (Check<Outcome>, String) {
         if !finished { return (Ok(Failed), String::new()) }
-        let truth = || -> Check<(&str, u64, bool)> {
-            let end = s(self.entries.last().ok_or(Unprovable)?, "after")?;
-            let place = *self.places()?.get(end).ok_or(Unprovable)?;
-            Ok((end, place, self.layer()?.pieces.contains(&(place as usize))))
-        };
-        let (end, place, inside) = match truth() {
+        let (end, place, inside) = match self.end() {
             Ok(truth) => truth,
             Err(why) => return (Err(why), "nobody can say where the piece is".into()),
         };

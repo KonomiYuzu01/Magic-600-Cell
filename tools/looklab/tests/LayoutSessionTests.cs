@@ -22,6 +22,7 @@ internal static partial class Program
         (nameof(HandUnavailableTheme), HandUnavailableTheme),
         (nameof(HandRefusedAndSwitched), HandRefusedAndSwitched),
         (nameof(HandWithoutSolve), HandWithoutSolve),
+        (nameof(HandTellsAStepFromAnOpening), HandTellsAStepFromAnOpening),
     };
 
     private static K2C1Window HandWindow(K2C1Host host, Func<bool>? busy = null, Func<bool>? drag = null, bool solve = true, bool safe = false)
@@ -176,6 +177,26 @@ internal static partial class Program
         w.Arrange(.7); w.Frame();
         Equal(host.Openings, 1);
         Equal(host.Hand.Count, 0, "an edit followed a key into another solve");
+    }
+
+    // Run 2: the private record of a unit hears of a density that the solver chose or took back, and of none that a solve brought.
+    private static void HandTellsAStepFromAnOpening()
+    {
+        var host = new K2C1Host();
+        var w = HandWindow(host);
+        w.Tune(a => a.SetDensity("comfortable")); w.Frame();
+        w.Press(K2C1Undo); w.Press(K2C1Redo);
+        Sequence(w.Densities, new[] { ("compact", false), ("comfortable", false) });
+        w = HandWindow(host.Reopened());
+        Sequence(w.Densities, new[] { ("comfortable", true) }, "the stored layout of an opening");
+        w.Press(K2C1Undo); Equal(w.Densities[^1], ("compact", false));
+        w.Press(K2C1Redo); w.Switch();
+        Sequence(w.Densities.Skip(2), new[] { ("comfortable", false), ("compact", true) }, "the solve is left");
+        Check(!w.Overlay.TakesUp, "it never ends");
+        string chrome = Repo("renderer/shell/project/ShellChrome.cs"), evidence = Repo("renderer/shell/project/Shell.Evidence.cs");
+        K2P4InOrder(chrome, "the density", "int dense = Dense();", "int was = dense;", "dense = Dense();", "if (was != dense && !overlay.TakesUp) DensityChanged?.Invoke(was, dense);");
+        K2P4InOrder(chrome, "the help card", "helpCard.Open(helpCatalog.Card(resolved)", "HelpOpened?.Invoke(resolved.Id);");
+        K2P4InOrder(evidence, "what the record hears", "if (_evidence is not { } library) return;", "library.EvidenceNamed(2, chrome.Frame.OwnHolds(ResearchPane.PaneId) ? 1 : 0, chrome.Frame.Workspace);", "chrome.Frame.WorkspaceSelected += _ => Shown();\n        Shown();", "chrome.HelpOpened = topic => library.EvidenceNamed(1, 0, topic);", "chrome.DensityChanged = (was, now) => library.Evidence(15, was, (ulong)now);");
     }
 
     private static void HandWithoutSolve()

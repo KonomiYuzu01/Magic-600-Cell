@@ -18,10 +18,22 @@ public sealed partial class OverlaySession
     private readonly List<(LayoutStep Step, UserEvent Press)> _pending = new();
     private bool _warned;
 
+    /// <summary>Whether the window takes up the arrangement of a solve that it opens, or leaves one: what it shows then is no
+    /// change by the solver, unlike a step of the layout history that they take back.</summary>
+    internal bool TakesUp { get; private set; }
+
+    private void TakingUp(Action change)
+    {
+        bool outer = TakesUp;
+        TakesUp = true;
+        try { change(); }
+        finally { TakesUp = outer; }
+    }
+
     internal void BindLayouts(Func<bool> solve, Func<JsonElement?> read, Func<bool> busy, Func<bool> dragging, Func<string, bool> pane)
     {
         (_solve, _layouts, _busy, _dragging, _pane) = (solve, read, busy, dragging, pane);
-        Within(OpenLayout);
+        Within(() => TakingUp(OpenLayout));
     }
 
     internal void LayoutInput(UserEvent press) { if (_home != null) _input = press; }

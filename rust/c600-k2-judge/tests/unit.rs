@@ -1037,6 +1037,8 @@ fn m5_and_m11_get_their_operands_filters_and_general_part() {
     assert_eq!(v(&val, "lines"), &Value::Array(lines.to_vec()));
     let missing = v(&val, "missing").canonical();
     assert!(missing.contains("line 1: ") && missing.contains("line 5: "), "{missing}");
+    let facts = v(&val, "facts");
+    assert!(v(facts, "place") == &int(7415) && v(facts, "name").as_str().is_some_and(|name| name.starts_with('@')), "{}", facts.canonical());
     // Its general part still asks for the solver's press.
     let val = judged("arm-m5-unpressed", "run1/M5/1", "M5", "m5_unpressed", object([("Q", int(9426))]));
     assert_eq!(v(&val, "general"), &failed, "{}", val.canonical());

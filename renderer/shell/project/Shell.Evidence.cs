@@ -27,6 +27,13 @@ public partial class Shell
                 if (fact.Kind == SolveKind.PreviewShown && fact.Preview is ulong id)
                     library.Evidence(3, (long)id);
         });
+        if (_chrome is not { } chrome) return;
+        // The first layout was chosen before anybody listened, so it is told here.
+        void Shown() => library.EvidenceNamed(2, chrome.Frame.OwnHolds(ResearchPane.PaneId) ? 1 : 0, chrome.Frame.Workspace);
+        chrome.Frame.WorkspaceSelected += _ => Shown();
+        Shown();
+        chrome.HelpOpened = topic => library.EvidenceNamed(1, 0, topic);
+        chrome.DensityChanged = (was, now) => library.Evidence(15, was, (ulong)now);
     }
 
     private void Received(InputEvent input)

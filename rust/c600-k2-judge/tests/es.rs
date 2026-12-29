@@ -385,6 +385,33 @@ fn line_1_needs_a_document_that_was_saved_before_the_first_action() {
     played.only(1, Unprovable);
 }
 
+/// A plain save types no name. The program's row names the document and the text that it wrote.
+#[test]
+fn the_row_of_a_save_names_its_document_and_its_text() {
+    let saved = |name: &str, wrote: &str| {
+        let mut played = Played::solved();
+        for row in played.log.iter_mut().filter(|r| r.get("action").and_then(|a| a.get("text")?.as_str()).is_some_and(|t| t.contains("save_as"))) {
+            set(row, "action", object([("do", text("press")), ("key", text("S")), ("with", Value::Array(vec![text("Ctrl")]))]));
+        }
+        let other = hash("file.document.save");
+        let ends: Vec<_> = played.rows.iter_mut().filter(|r| r.get("row") == Some(&hash("file.document.save_as")))
+            .map(|r| { set(r, "row", other.clone()); v(r, "id").clone() }).collect();
+        played.lines([Unprovable, Passed, Passed, Unprovable]);
+        for (id, name, wrote) in [(&ends[0], name, wrote), (&ends[1], "files/report.6cs", "report.6cs")] {
+            let end = played.rows.iter().position(|r| is(r, "end") && r.get("id") == Some(id)).unwrap();
+            let mut row = object([("kind", text("saved")), ("row", hash(name)), ("last", hash(wrote))]);
+            for key in ["id", "launch", "at", "seq", "from"] { set(&mut row, key, v(&played.rows[end], key).clone()); }
+            played.rows.insert(end, row);
+        }
+        played
+    };
+    let judged = saved("files/plan.6cs", "plan.6cs").lines([Passed; 4]);
+    let documents = v(&judged.facts, "documents").as_array().unwrap();
+    assert_eq!(v(&documents[0], "name"), &text("plan.6cs"));
+    saved("files/other.6cs", "plan.6cs").only(1, Unprovable);
+    saved("files/plan.6cs", "another text").only(1, Unprovable);
+}
+
 #[test]
 fn a_practice_copy_saves_at_the_time_of_its_parent_and_among_its_own_texts() {
     let mut played = Played::new(&[SMALL, MIDDLE], &[Step::Copied, SMALL, MIDDLE], false);

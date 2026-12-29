@@ -557,6 +557,9 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 };
                 v.lines = found.lines.iter().map(|&o| text(label(o))).collect();
                 v.missing.extend(found.open);
+                if let Some((place, inside)) = found.end {
+                    v.facts = object([("in_layer", Value::Bool(inside)), ("name", m5::name(place).as_deref().map_or(Value::Null, text)), ("place", int(place))]);
+                }
                 general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
                 (found.outcome, found.lines)
             }

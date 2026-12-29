@@ -4,10 +4,12 @@ use super::*;
 use c600_session::journal;
 
 const SESSION: &str = "research-synthetic";
+const TWIN: &str = "research-twin";
 const NAMED: [&str; 5] = ["MANIFEST.json", "claims/R01.json", "claims/R01-check.json", "runs/s7305-pstar.json", "jams/jams.json"];
 
 /// What the solver found and said, whether the research session was closed and opened again before the reproduction, and the
 /// folders that hold it.
+#[derive(Clone, Copy)]
 struct Check {
     verdict: &'static str,
     answer: &'static str,
@@ -44,8 +46,32 @@ fn job(id: usize, name: &str, files: &[String], (last, order, actions): (&str, u
     rows
 }
 
-/// The folder of the research session: a run and its reproduction. Gives the ID of the run and what was kept of the session.
-fn session(folder: &Path, check: &Check, captured: &[(&str, String)]) -> (String, Value) {
+/// The first frame of the research session of this name.
+fn genesis(name: &str) -> Value {
+    object([
+        ("record", text("command_session")), ("profile", text("research")), ("epoch", int(1)),
+        ("session", text(name)), ("start", text(&sha("start"))),
+    ])
+}
+
+/// Writes the journal of a research session, and gives what was kept of it.
+fn kept(folder: &Path, frames: &[Value]) -> Value {
+    let bytes: Vec<u8> = frames.iter().flat_map(|frame| journal::frame(frame.canonical().as_bytes())).collect();
+    fs::write(folder.join("journal"), &bytes).unwrap();
+    let actions = frames.iter().filter(|frame| is_action(frame)).count();
+    object([
+        ("genesis", text(&sha(&frames[0].canonical()))), ("start", int(0)), ("frames", int(frames.len())), ("length", int(actions)),
+        ("last", text(&sha("start"))), ("journal", text(&sha256_hex(&bytes))),
+    ])
+}
+
+fn is_action(frame: &Value) -> bool {
+    frame.get("record") == Some(&text("command_action"))
+}
+
+/// The folder of the research session: a run and its reproduction, whose jobs come after `before` others. Gives the ID of the run and
+/// what was kept of the session.
+fn session(folder: &Path, check: &Check, captured: &[(&str, String)], before: usize) -> (String, Value) {
     fs::create_dir_all(folder.join("objects")).unwrap();
     let object_of = |payload: Value| {
         let bytes = object([("payload", payload), ("provenance", text("block"))]).canonical();
@@ -63,56 +89,54 @@ fn session(folder: &Path, check: &Check, captured: &[(&str, String)]) -> (String
     let action = |order: usize, id: usize, row: &str, name: String, sha: &str| {
         let write = object([("name", text(&name)), ("value", object([("object", text(sha))]))]);
         let tx = object([
-            ("command", text(&format!("{SESSION}/7/{id}"))), ("order", int(order)), ("row", text(row)),
+            ("command", text(&format!("{SESSION}/7/{}", before + id))), ("order", int(order)), ("row", text(row)),
             ("pre", text(&state)), ("post", text(&state)), ("records", Value::Array(vec![write])),
         ]);
         object([("record", text("command_action")), ("transaction", tx)])
     };
-    let genesis = object([
-        ("record", text("command_session")), ("profile", text("research")), ("epoch", int(1)),
-        ("session", text(SESSION)), ("start", text(&state)),
-    ]);
     let epoch = |epoch: usize| object([("record", text("command_epoch")), ("epoch", int(epoch))]);
-    let mut frames = vec![genesis.clone(), epoch(7), action(1, 3, "research.check.run", format!("research.run/{run}"), &ran)];
+    let mut frames = vec![genesis(SESSION), epoch(7), action(1, 3, "research.check.run", format!("research.run/{run}"), &ran)];
     if check.again { frames.push(epoch(8)); }
     let id = 5 + usize::from(check.again);
     frames.push(action(2, id, "research.run.reproduce", format!("research.reproduction/{run}"), &again));
-    let bytes: Vec<u8> = frames.iter().flat_map(|frame| journal::frame(frame.canonical().as_bytes())).collect();
-    fs::write(folder.join("journal"), &bytes).unwrap();
-    let seal = object([
-        ("genesis", text(&sha(&genesis.canonical()))), ("start", int(0)), ("frames", int(frames.len())), ("length", int(2)),
-        ("last", text(&state)), ("journal", text(&sha256_hex(&bytes))),
-    ]);
-    (run, seal)
+    (run, kept(folder, &frames))
 }
 
-/// A unit of M9 that ends in its solve. The solve has the actions of `mode`.
+/// A unit of M9 that ends in its solve. The solve has the actions of `mode`. With a second folder there was another research session
+/// before, in which only the import was done.
 fn unit(name: &str, mode: &str, check: Check) -> Played {
     let p = Played::new(name, "run1/M9/1", "M9", mode);
     let [manifest, claim, checked, pstar, jams] = NAMED.map(sha);
     let captured = [("check[0]/certificate", claim.clone()), ("check[0]/input/jams", jams.clone()), ("check[0]/input/menu", sha("menu"))];
-    let folders = check.folders.iter().map(|name| p.world_dir.join(name));
-    let made: Vec<_> = folders.map(|folder| session(&folder, &check, &captured)).collect();
-    let (run, seal) = made[0].clone();
-    let journal = fs::metadata(p.world_dir.join(check.folders[0]).join("journal")).unwrap().len() as usize;
-    let journal = Value::Array(vec![int(journal), v(&seal, "journal").clone()]);
+    let twin = check.folders.get(1).map(|name| p.world_dir.join(name));
+    let before = if twin.is_some() { 2 } else { 0 };
+    let (run, seal) = session(&p.world_dir.join(check.folders[0]), &check, &captured, before);
+    let mut seals = vec![seal];
+    if let Some(folder) = &twin {
+        fs::create_dir_all(folder).unwrap();
+        seals.push(kept(folder, &[genesis(TWIN), object([("record", text("command_epoch")), ("epoch", int(7))])]));
+    }
 
     let ends_path = p.unit_dir.join("evidence/ends-1.json");
     let mut ends = json::parse(&fs::read(&ends_path).unwrap()).unwrap();
     let Value::Array(solves) = change(&mut ends, "solves") else { panic!() };
-    solves.extend(check.folders.iter().map(|_| seal.clone()));
+    solves.extend(seals.iter().cloned());
     fs::write(&ends_path, ends.canonical() + "\n").unwrap();
 
     let imported = [manifest.clone(), claim.clone(), checked, pstar, jams];
     let taken = captured.map(|(_, sha)| sha);
     let zero = "0".repeat(64);
     let verdict = ["pass", "fail"].iter().position(|name| *name == check.verdict).unwrap() + 1;
-    let mut rows = vec![research("ropen", [("epoch", int(0))])];
-    rows.extend(job(1, "research.open", &[], (&zero, 0, 0)));
-    rows.extend(job(2, "research.archive.import", &imported, (&manifest, 0, 5)));
-    rows.extend(job(3, "research.check.run", &taken, (&run, verdict, 1)));
-    rows.extend(job(4, "research.check.report", &[], (&run, verdict, 0)));
-    let id = 5 + usize::from(check.again);
+    let begun = |first: usize| {
+        let mut rows = vec![research("ropen", [("epoch", int(0))])];
+        rows.extend(job(first, "research.open", &[], (&zero, 0, 0)));
+        rows.extend(job(first + 1, "research.archive.import", &imported, (&manifest, 0, 5)));
+        rows
+    };
+    let mut rows = begun(before + 1);
+    rows.extend(job(before + 3, "research.check.run", &taken, (&run, verdict, 1)));
+    rows.extend(job(before + 4, "research.check.report", &[], (&run, verdict, 0)));
+    let id = before + 5 + usize::from(check.again);
     let mut later = job(id, "research.run.reproduce", &[], (&run, if check.answer == "same" { 1 } else { 3 }, 0));
     later.push(research("rclose", []));
     if check.again {
@@ -121,15 +145,22 @@ fn unit(name: &str, mode: &str, check: Check) -> Played {
         for row in &mut later { set(row, "opening", int(2)); }
     }
     rows.extend(later);
+    if twin.is_some() {
+        for row in &mut rows { set(row, "opening", int(2)); }
+        let mut first = begun(1);
+        first.push(research("rclose", []));
+        rows.splice(0..0, first);
+    }
     p.edit(|stream, choices, log| {
         let at = stream.iter().position(|r| is(r, "closing")).unwrap();
         let clock = v(&stream[at], "at").as_i64().unwrap() as usize;
         for row in &mut rows { set(row, "at", int(clock - 2)); }
         stream.splice(at..at, rows);
         choices.push(drv(1, "decision", clock - 1, [("decision", int(99)), ("delivery", int(0)), ("handed", int(0)), ("row", int(1))]));
-        for name in check.folders {
+        for (name, seal) in check.folders.iter().zip(&seals) {
             let files = change(log.iter_mut().find(|r| is(r, "sealed")).unwrap(), "files");
-            set(files, &format!("{name}/journal"), journal.clone());
+            let size = fs::metadata(p.world_dir.join(name).join("journal")).unwrap().len() as usize;
+            set(files, &format!("{name}/journal"), Value::Array(vec![int(size), v(seal, "journal").clone()]));
         }
         let kept = log.iter_mut().find(|r| r.get("state") == Some(&text("kept"))).unwrap();
         set(kept, "solves", Value::Array([&["session"], check.folders].concat().into_iter().map(text).collect()));
@@ -241,6 +272,23 @@ fn m9_the_solver_came_back_to_an_unchanged_solve() {
         set(stream.iter_mut().find(|r| is(r, "rclose")).unwrap(), "at", late);
     });
     assert_eq!(found, "PPPUP", "{said}");
+    // It stays open, and the window showed these layouts: 1 with the research pane, 0 without it.
+    for (tag, looks, wanted) in [("m9-left", &[1, 0][..], "PPPPP"), ("m9-stayed", &[1], "PPPFP"), ("m9-went-back", &[1, 0, 1], "PPPFP")] {
+        let p = unit(tag, "m9", GOOD);
+        let (found, said) = lines(&p, "out.json", |stream| {
+            let late = v(stream.iter().find(|r| is(r, "closing")).unwrap(), "at").clone();
+            let end = stream.iter().position(|r| is(r, "rclose")).unwrap();
+            let at = v(&stream[end], "at").clone();
+            set(&mut stream[end], "at", late);
+            let views = looks.iter().map(|&look| {
+                let mut view = host(1, "view", [("row", hash("a layout")), ("look", int(look))]);
+                set(&mut view, "at", at.clone());
+                view
+            });
+            stream.splice(end..end, views.collect::<Vec<_>>());
+        });
+        assert_eq!(found, wanted, "{tag}: {said}");
+    }
     let p = unit("m9-preview", "m9", GOOD);
     let (found, said) = lines(&p, "out.json", |stream| {
         let at = stream.iter().position(|r| is(r, "closing")).unwrap();
@@ -322,4 +370,23 @@ fn m9_rows_and_session_agree() {
     let p = unit("m9-twins", "m9", Check { folders: &["files/check", "files/twin"], ..GOOD });
     let (code, said) = p.verdict("twins.json");
     assert!(code == 4 && said.contains("nothing says which research session"), "{said}");
+}
+
+/// The end of `research.open` names the session by its first frame. What was done in another session is nothing of this one.
+#[test]
+fn m9_the_opening_names_its_session() {
+    let named = |p: &Played, first: &str, second: &str| p.edit(|stream, _, _| {
+        for (id, name) in [(1, first), (3, second)] { set(of(stream, "rend", id), "last", hash(&genesis(name).canonical())); }
+    });
+    let two = Check { folders: &["files/check", "files/twin"], ..GOOD };
+    let p = unit("m9-named", "m9", two);
+    named(&p, TWIN, SESSION);
+    let (code, said) = p.verdict("named.json");
+    assert_eq!(code, 0, "{said}");
+    p.edit(|stream, _, _| for kind in ["rbegin", "rread"] { set(of(stream, kind, 4), "row", hash("research.claims")); });
+    assert_eq!(lines(&p, "elsewhere.json", |_| ()).0, "FPPPP");
+    let p = unit("m9-unknown", "m9", two);
+    named(&p, "nobody's", SESSION);
+    let (code, said) = p.verdict("unknown.json");
+    assert!(code == 4 && said.contains("not handed in"), "{said}");
 }

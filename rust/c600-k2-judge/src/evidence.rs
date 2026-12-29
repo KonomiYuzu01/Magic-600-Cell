@@ -31,7 +31,7 @@ const FATES: [&str; 8] =
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 34] = [
+const KINDS: [(&str, &str, &[&str]); 40] = [
     ("past", "host", &["epoch","id","row","frame","order","state"]),
     ("state", "host", &["opening","end","state"]),
     ("decision","host",&["press","look"]),
@@ -64,7 +64,13 @@ const KINDS: [(&str, &str, &[&str]); 34] = [
     ("rread", "host", &["opening", "id", "row", "state", "last", "look", "order", "actions"]),
     ("rrefused", "host", &["opening", "row", "command"]),
     ("overlay", "host", &["state", "last", "look", "rows"]),
+    ("counted", "host", &["id", "row", "state", "rows", "events", "last"]),
     ("checked", "host", &["id", "last", "actions"]),
+    ("saved", "host", &["id", "row", "last"]),
+    ("located", "host", &["id", "look", "order", "state", "press"]),
+    ("help", "host", &["press", "row"]),
+    ("view", "host", &["row", "look"]),
+    ("density", "host", &["press", "was", "now"]),
     ("stop", "host", &["lost"]),
 ];
 
@@ -309,7 +315,7 @@ const DURABLE: [&str; 2] = ["research.check.run", "research.run.reproduce"];
 fn researched(row: &Value, job: &ResearchJob, session: &mut Research, solves: &mut [Solve]) -> Result<()> {
     let completed = string(row, "fate")? == "completed";
     if completed && job.row == sha256_hex(b"research.open") {
-        session.at = Some(research_opened(session.reopened, solves)?);
+        session.at = Some(research_opened(session.reopened, hash(row, "last")?, solves)?);
         return Ok(());
     }
     let mut own = None;
@@ -333,12 +339,14 @@ fn researched(row: &Value, job: &ResearchJob, session: &mut Research, solves: &m
     Ok(())
 }
 
-/// The research session that goes on with this opening. Its row does not say which one it is, so only one may fit.
-fn research_opened(reopened: bool, solves: &mut [Solve]) -> Result<usize> {
+/// The research session that goes on with this opening: that of the first frame `genesis`. An earlier program gave zeros there, and
+/// then only one may fit.
+fn research_opened(reopened: bool, genesis: &str, solves: &mut [Solve]) -> Result<usize> {
     let first = text(if reopened { "command_epoch" } else { "command_session" });
     let mut fits = Vec::new();
     for (at, solve) in solves.iter_mut().enumerate().filter(|(_, solve)| solve.research && !solve.open) {
-        if solve.peek()?.is_some_and(|frame| frame.get("record") == Some(&first)) {
+        let named = solve.genesis == genesis || genesis.bytes().all(|digit| digit == b'0');
+        if named && solve.peek()?.is_some_and(|frame| frame.get("record") == Some(&first)) {
             fits.push(at);
         }
     }
@@ -630,7 +638,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             _ => {
                 for &name in KINDS[one_of(&KINDS.map(|k| k.0), &row, "kind")?].2 {
                     match (name, kind) {
-                        ("command" | "last" | "state", _) | ("row", "dispatch") => { hash(&row, name)?; }
+                        ("command" | "last" | "state", _) | ("row", "dispatch" | "counted" | "saved" | "help" | "view") => { hash(&row, name)?; }
                         ("work", _) => { one_of(&WORKS, &row, name)?; }
                         _ => { nat(&row, name)?; }
                     }

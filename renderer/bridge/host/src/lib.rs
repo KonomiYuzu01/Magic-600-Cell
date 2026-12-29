@@ -121,7 +121,7 @@ pub mod charts;
 pub mod computing;
 mod deferred;
 mod evidence;
-pub use evidence::m6h_evidence;
+pub use evidence::{m6h_evidence, m6h_evidence_named};
 pub mod films;
 pub mod filters;
 mod find;

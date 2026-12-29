@@ -293,6 +293,8 @@ struct Opened {
     restored: Value,
     /// Folders beside a new session in which another creation has begun and not ended.
     unfinished: Vec<PathBuf>,
+    /// The digest of its journal's first frame, for the record of a run alone.
+    genesis: String,
 }
 enum Snapshot {
     Open(Result<Opened, Failure>),
@@ -512,6 +514,7 @@ fn load(
         digest: host.research(),
         restored: fp5_to_value(host.restored()),
         unfinished: Vec::new(),
+        genesis: crate::evidence::start_of(folder),
         layer: Arc::new(Mutex::new(layer)),
         shell: Shell::new(secret.clone(), &id),
     };
@@ -871,7 +874,7 @@ impl Session {
                     match result {
                         Ok(opened) => {
                             crate::evidence::research_end(
-                                self.ev_opening, ev_id, crate::evidence::Fate::Completed, &opened.digest, "", 0, 0,
+                                self.ev_opening, ev_id, crate::evidence::Fate::Completed, &opened.digest, &opened.genesis, 0, 0,
                             );
                             self.published.insert(self.base);
                             self.opened = Some(opened);
