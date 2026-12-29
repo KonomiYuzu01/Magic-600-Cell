@@ -414,8 +414,107 @@ class Never(Case):
         self.assertEqual(self.check()[1].count("trial.M1.1.s"), 2)
         self.edit(s1={"closed": DONE}, s2={"choice": CHOSEN})
         self.assertEqual((self.check()[0], self.gather()["rows"]), (0, self.list()["rows"]))
-        self.second(folder, form(one("somewhere else")))
+
+    def test_a_second_list_is_taken_after_the_solvers_was_shown(self):
+        folder, file, late = self.unit(report=form(one(seen="quiet corner"))), self.folder / "mine.json", form(one("somewhere else"))
+        file.write_text(json.dumps(late), encoding="utf-8")
+        self.gather()
+        self.edit(no_second={"closed": {"owner": "no second reader here, 2 January 2027"}})
+        whole = self.gather()
+        self.assertEqual([row["id"] for row in whole["rows"]], ["trial.M1.1.s1"])
+        before = sorted(path.name for path in folder.iterdir())
+        code, said = self.say("take", str(file), str(folder))
+        self.assertEqual((code, said), (1, "trial/M1/1: the solver's list was shown already, and no second list is taken after that\n"))
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), before)
+        self.assertNotIn("quiet corner", "".join(path.read_text(encoding="utf-8") for path in folder.glob("*.json")))
+        self.assertEqual(self.gather(), whole)  # and nothing is blocked by the try
+        shown = folder / "shown.json"
+        shown.rename(folder / "elsewhere")
+        self.second(folder, late)
+        (folder / "elsewhere").rename(shown)
         self.refused("trial/M1/1: the solver's list was shown before this second reader's stood there")
+        for closed in (None, {"owner": "no second reader here, 2 January 2027"}):  # a word alone shows nothing before the next gathering
+            self.setUp()
+            folder = self.unit(report=form(one()))
+            self.gather()
+            self.edit(no_second={"closed": closed})
+            self.second(folder, late)
+            self.assertEqual([row["by"] for row in self.gather()["rows"]], ["solver", "second reader"])
+
+    def test_the_solvers_list_is_shown_and_no_mark_says_so(self):
+        """The marks are in place before the list is, and a gathering that is refused leaves none."""
+        folder = self.unit(report=form(one(seen="see D:" + "/w/x")))
+        self.gather()
+        self.edit(no_second={"closed": {"owner": "no second reader here, 2 January 2027"}})
+        self.refused("trial.M1.1.s1: `seen` names a path")
+        self.assertFalse((folder / "shown.json").exists())
+        self.setUp()
+        folder, real, seen = self.unit(report=form(one())), os.replace, []
+        self.gather()
+        self.assertFalse((folder / "shown.json").exists())
+        self.edit(no_second={"closed": {"owner": "no second reader here, 2 January 2027"}})
+        with mock.patch.object(feel_list.os, "replace", lambda new, old: (seen.append(Path(old).name), real(new, old))):
+            self.gather()
+        self.assertEqual(seen, ["shown.json", "list.json", "list.md"])
+
+    def test_a_reason_that_changed_keeps_the_word_on_the_old_one(self):
+        folder = self.unit(report=form(one()), second=form(one()))
+        whole, second = (folder / "second.json").read_bytes(), folder / "second.json"
+        second.write_bytes(whole[:-20])
+        self.gather()
+        word = {"owner": "that list is lost, 2 January 2027"}
+        self.edit(second_damaged={"closed": word})
+        self.assertEqual(self.row(".second-damaged", self.gather(), "missing")["closed"], word)  # the same reason, and the solver's list is shown
+        second.write_bytes(whole.replace(b'"head": "', b'"head": "0'))
+        code, said = self.say("gather", str(self.run), "--out", str(self.out))
+        self.assertEqual((code, self.row(".second-damaged", part="missing")["closed"]), (0, None), said)
+        self.assertIn("trial.M1.1.second-damaged: its reason is another one now, and what closed it was not taken over", said)
+        self.assertIn("trial.M1.1.second-damaged: the second reader's list was written from another evidence", self.check()[1])
+        self.assertEqual([row["id"] for row in self.gather()["rows"]], ["trial.M1.1.s1"])  # what was shown stays
+        self.setUp()  # a word on the one reason does not show the solver's list for the other
+        folder = self.unit(report=form(one()), second=form(one()))
+        (folder / "second.json").write_bytes(whole[:-20])
+        self.gather()
+        self.edit(second_damaged={"closed": word})
+        (folder / "second.json").write_bytes(whole.replace(b'"head": "', b'"head": "0'))
+        self.assertEqual(self.gather()["rows"], [])
+
+    def test_something_missing_is_forgotten_with_its_unit(self):
+        folder = self.unit("trial/M1/1", None)
+        self.unit("trial/M2/1", form(one()), second=form())
+        self.unit("trial/M3/1", None, None)
+        self.gather()
+        self.edit(s1={"choice": CHOSEN})
+        folder.parent.rename(self.folder / "gone")
+        for _ in range(2):
+            whole = self.gather()
+            self.assertEqual([(row["id"], row.get("gathered")) for row in whole["missing"]],
+                             [("trial.M3.1.not-begun", None), ("trial.M1.1.no-report", False), ("trial.M1.1.no-second", False)])
+        self.assertIn("trial.M1.1.no-report: the report on the feel is not there; it was not gathered again; not closed", self.check()[1])
+        text = (self.out / "list.md").read_text(encoding="utf-8")
+        self.assertLess(text.index("trial.M3.1.not-begun"), text.index("Missing before"))
+        self.assertLess(text.index("Missing before"), text.index("trial.M1.1.no-report"))
+        self.edit(no_report={"closed": {"owner": "played again, 2 January 2027"}}, no_second={"closed": {"owner": "the same"}}, not_begun={"closed": {"owner": "the same"}})
+        self.assertEqual(self.check()[0], 0)
+        kept = self.gather()["missing"]
+        self.assertEqual({row["closed"]["owner"] for row in kept}, {"played again, 2 January 2027", "the same"})
+        (self.folder / "gone").rename(folder.parent)
+        self.assertEqual({row["id"]: (row.get("gathered"), row["closed"]["owner"]) for row in self.gather()["missing"]}["trial.M1.1.no-report"],
+                         (None, "played again, 2 January 2027"))
+
+    def test_what_arrived_is_asked_for_again(self):
+        """The way of every run: the second list comes after the first gathering, and a unit is played later. Nobody has to close that."""
+        folder = self.unit("run1/M1/1", form())
+        self.gather("--passed", "run1/M1/1")
+        self.second(folder, form())
+        for number in (*range(2, 12), "ES", "EJ"):
+            name = f"run1/{number if type(number) is str else f'M{number}'}/1"
+            self.unit(name, form(), second=form())
+            self.gather("--passed", name)
+        whole = self.gather()
+        self.assertTrue({"run1.M1.1.no-second", "run1.M2.no-unit", "run1.EJ.no-unit"} <= {row["id"] for row in whole["missing"] if row["gathered"] is False})
+        self.assertEqual(self.check(), (0, "nothing is open: 0 faults are closed, and 0 suggestions have their choice\n"))
+        self.assertIn(" 0 missing.", (self.out / "list.md").read_text(encoding="utf-8"))
 
     def test_what_the_checker_said_finds_no_place(self):
         self.unit("trial/M2/1", None, last=False)
@@ -454,19 +553,84 @@ class Gather(Case):
         self.unit("trial/M6/1", None, last=False)
         self.unit("trial/M7/1", None, ("product", "crash"))
         whole = self.gather()
-        self.assertEqual({row["id"][6:] for row in whole["missing"]}, {"ES.1.not-ended", "M1.1.no-report", "M2.1.not-begun", "M3.1.no-report",
-                                                                       "M4.1.not-begun", "M5.1.no-report", "EJ.1.not-begun", "M6.1.not-ended", "M7.1.no-report"})
+        self.assertEqual({row["id"][6:] for row in whole["missing"]}, {
+            "ES.1.not-ended", "M1.1.no-report", "M1.1.no-second", "M2.1.not-begun", "M3.1.no-report", "M4.1.not-begun", "M5.1.no-report", "EJ.1.not-begun",
+            "M6.1.not-ended", "M7.1.no-report", "M7.1.no-second"})
         self.assertEqual({row["id"][6:]: row["end"] for row in whole["rows"]}, {
             "M3.1.end": "infrastructure: channel failure", "M5.1.end": "infrastructure: incomplete evidence", "M7.1.end": "product: crash"})
         self.assertEqual([(one["unit"], one["report"]) for one in whole["units"]][:2], [("trial/EJ/1", "missing"), ("trial/ES/1", "missing")])
         self.assertIn("trial.M1.1.no-report", (self.out / "list.md").read_text(encoding="utf-8"))
+
+    def test_who_was_asked_for_a_report_owes_one(self):
+        """The driver asks after an end of the solver's or the product's as after `finish`. After any other end nobody was asked, and closing
+        that end is enough."""
+        for (kind, reason), asked in ((("solver", "actions used up"), True), (("solver", "the solver closed the program"), True), (("product", "crash"), True),
+                                      (("product", "no answer from the program"), True), (("finished", "finish"), True), (("infrastructure", "lost focus"), False),
+                                      (("driver", "driver error"), False), (("fixture", "fixture"), False)):
+            with self.subTest(reason):
+                self.setUp()
+                self.unit(report=None, end=(kind, reason))
+                self.assertEqual([row["id"][11:] for row in self.gather()["missing"]], ["no-report", "no-second"] if asked else ["no-report"])
+                self.edit(end={"closed": DONE})
+                self.assertEqual([line[11:20] for line in self.check()[1].splitlines() if line.startswith("trial")], ["no-report", "no-second"] if asked else [])
+        self.setUp()
+        folder = self.unit(report=None, end=("product", "crash"))  # a second list is wanted from the evidence all the same
+        self.gather()
+        self.edit(end={"closed": DONE}, no_report={"closed": {"owner": "it goes without, 2 January 2027"}}, no_second={"closed": {"owner": "the same"}})
+        self.assertEqual((self.check()[0], self.gather()["rows"]), (0, self.list()["rows"]))
+        self.second(folder, form(one()))  # nothing was shown to its reader
+        self.assertEqual([row["id"] for row in self.gather()["rows"]], ["trial.M1.1.end", "trial.M1.1.r1"])
+
+    def test_a_formal_run_needs_the_checkers_verdict(self):
+        names = [f"run1/{task}/1" for task in feel_list.LEVEL]
+        for name in names[3:]:
+            self.unit(name, form(), second=form())
+        self.unit(names[0], form(), ("solver", "minutes used up"), second=form())  # its end speaks for itself
+        self.unit(names[1], None, ("infrastructure", "lost focus"))
+        self.unit(names[2], None, None)
+        given = [word for name in names[4:-1] for word in ("--passed", name)]
+        whole = self.gather(*given)
+        self.assertEqual([row["id"] for row in whole["missing"] if "verdict" in row["id"]], [f"{name.replace('/', '.')}.no-verdict" for name in sorted((names[3], names[-1]))])
+        self.assertEqual({one["unit"]: one["verdict"] for one in whole["units"]}, dict.fromkeys(names) | dict.fromkeys(names[4:-1], "passed"))
+        self.edit(no_verdict={"closed": {"owner": "it looked right, 2 January 2027"}}, no_report={"closed": None}, not_begun={"closed": {"owner": "not played, 2 January 2027"}},
+                  end={"closed": DONE})
         said = self.check()[1]
-        self.assertEqual((said.count("M7.1"), said.count("M1.1")), (1, 1))  # one closing is enough for a unit that stopped before anybody was asked
+        self.assertEqual(said.splitlines(), [f"{name.replace('/', '.')}.no-verdict: the checker's verdict was not handed on; `gather` takes it with --passed or --failed"
+                                             for name in sorted((names[3], names[-1]))])  # nobody's word stands for it
+        whole = self.gather("--failed", names[3], "--passed", names[-1])
+        self.assertEqual([row["id"] for row in whole["rows"] if row["by"] == "checker"], [f"{names[3].replace('/', '.')}.end"])
+        self.assertEqual(self.check()[1].splitlines(), [f"{names[3].replace('/', '.')}.end: not closed"])
+        self.edit(end={"closed": DONE})
+        self.assertEqual((self.gather()["units"], self.check()[0]), (whole["units"], 0))  # it was handed on once, and that is enough
+        self.assertIn("Checker: failed.", (self.out / "list.md").read_text(encoding="utf-8"))
+
+    def test_a_verdict_has_one_unit_and_one_word(self):
+        self.unit(report=form(), second=form())
+        self.unit("trial/M2/1", None, last=False)
+        self.assertEqual(self.gather()["missing"][0]["id"], "trial.M2.1.not-ended")  # and no other run needs one
+        for words, *more in (("trial/M9/1 is no unit", "--passed", "trial/M9/1"), ("trial/M2/1 has no end", "--passed", "trial/M2/1"),
+                             ("trial/M1/1 is handed on as failed and as passed", "--passed", "trial/M1/1", "--failed", "trial/M1/1")):
+            self.refused(words, *more)
+        self.assertEqual(self.gather("--passed", "trial/M1/1")["rows"], [])
+        self.assertEqual([row["id"] for row in self.gather("--failed", "trial/M1/1")["rows"]], ["trial.M1.1.end"])  # the checker looked again
+        self.refused("trial/M1/1 is handed on as failed and as passed", "--passed", "trial/M1/1")  # no fault goes away by a word
+        self.setUp()
+        self.unit("run1/M1/1", form(), second=form())
+        self.gather()
+        whole = self.list()
+        whole["units"][0]["verdict"] = "it was fine"
+        (self.out / "list.json").write_text(json.dumps(whole), encoding="utf-8")
+        self.assertEqual(self.gather()["missing"][0]["id"], "run1.M1.1.no-verdict")
+        self.gather("--passed", "run1/M1/1")
+        log = self.run / "run1-M1-1" / "unit" / "evidence" / "log-1.jsonl"
+        log.write_bytes(log.read_bytes()[:-20])  # the evidence was damaged after the verdict: that is a row, and the others are gathered
+        self.assertEqual(self.gather()["missing"][0]["id"], "run1.M1.1.damaged")
+        self.refused("run1/M1/1 has no end", "--passed", "run1/M1/1")
 
     def test_a_formal_run_names_the_tasks_that_nobody_played(self):
         for number in range(1, 11):
             self.unit(f"run1/M{number}/1", form(), second=form())
-        whole = self.gather()
+        whole = self.gather(*(word for number in range(1, 11) for word in ("--passed", f"run1/M{number}/1")))
         self.assertEqual([row["id"] for row in whole["missing"]], ["run1.M11.no-unit", "run1.ES.no-unit", "run1.EJ.no-unit"])
         self.assertEqual(self.check()[0], 1)
 
@@ -479,7 +643,7 @@ class Gather(Case):
         case.play(case.unit(), played.act(played.press("U")), played.finish(), ask=played.Feel.solver("no", json.dumps(bad)))
         self.run = case.folder
         (self.run / "ledger-units").mkdir()
-        self.assertEqual([row["id"] for row in self.gather()["missing"]][0], "run1.M1.1.no-second")
+        self.assertEqual([row["id"] for row in self.gather()["missing"]][:2], ["run1.M1.1.no-second", "run1.M1.1.no-verdict"])
         self.second(case.folder, form(one("the first turn")))
         whole = self.gather()
         self.assertEqual([(row["id"], row["kind"], row["whose"]) for row in whole["rows"]], [("run1.M1.1.s1", "fault", "both"), ("run1.M1.1.r1", "suggestion", "both")])
@@ -508,6 +672,15 @@ class Check(Case):
                               ({"commit": COMMIT}, "needs `commit`"), ({"commit": "0" * 40, "walk": "x"}, "no commit of this checkout"),
                               ({"commit": "HEAD", "walk": "x"}, "no commit of this checkout"), ({"commit": COMMIT, "test": "tests/none.py"}, "test is not in this checkout"),
                               ({"commit": COMMIT, "test": str(FOLDER / "feel.py")}, "test is not in this checkout"), ({"commit": COMMIT, "walk": " "}, "needs `commit`"),
+                              *(({"commit": COMMIT, "test": test}, "") for test in (
+                                  "tests/test_k2_feel.py", "tests/test_k2_feel.py::Check::test_what_closes_a_fault on 2 January 2027",
+                                  "tests/native/NativeHostRegression.cs", "renderer/bridge/host/src/charts.rs", "tools/looklab/tests/D02KeyTests.cs::Program.Seats",
+                                  "renderer/bridge/host/tests/openings/mod.rs::a_return_from_practice_looks_at_the_folder_again")),
+                              *(({"commit": COMMIT, "test": test}, "is no test") for test in (
+                                  "README.md", "tests/fakes.py", "tests/fakes.py::press", "tests/VALIDATION.md", "renderer/shell/k2_reference/feel.py",
+                                  "renderer/bridge/editor/src/lib.rs")),
+                              *(({"commit": COMMIT, "test": f"tests/test_k2_feel.py::{name}"}, "is not in that file") for name in (
+                                  "Check::test_that_" + "nobody_wrote", "test_what_" + "closes", "", "Check::", "Check::*", "Never,Take")),
                               ({"owner": ""}, "needs `commit`"), (True, "needs `commit`"), ("done", "needs `commit`"), ({}, "needs `commit`")):
             with self.subTest(closed):
                 self.edit(s1={"closed": closed})
@@ -539,7 +712,7 @@ class Check(Case):
         self.assertIn("trial.M1.1.no-report: ", self.check()[1])
         self.edit(no_report={"closed": DONE})
         self.assertIn("needs the owner's word", self.check()[1])
-        self.edit(no_report={"closed": {"owner": "played again as trial/M1/2, 2 January 2027"}})
+        self.edit(no_report={"closed": {"owner": "played again as trial/M1/2, 2 January 2027"}}, no_second={"closed": {"owner": "the same"}})
         self.assertEqual(self.check()[0], 0)
 
 

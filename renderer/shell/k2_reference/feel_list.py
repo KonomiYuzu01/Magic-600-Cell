@@ -1,24 +1,32 @@
 """From the units' reports on the feel to one list that is worked off (docs/progress/1.0/k2-first-feel.md, sections 4 and 5; packet.md, section 7).
 feel.py starts it:
 
-    take FILE UNIT                               keeps a second reader's list with the unit, once
-    gather RUN --out FOLDER [--failed UNIT]...   writes list.json and list.md from all units under the folder RUN
-    check LIST                                   ends with 1 and names every row that is still open
+    take FILE UNIT             keeps a second reader's list with the unit, once
+    gather RUN --out FOLDER [--failed UNIT]... [--passed UNIT]...
+                               writes list.json and list.md from all units under the folder RUN
+    check LIST                 ends with 1 and names every row that is still open
 
 RUN holds the units' folders at any depth. A unit's folder holds its file `unit.json`, the evidence that play.py left, and `second.json`, the
-second reader's list, which names the unit and the end of the evidence that it was written from. The checker says what failed although it
-finished, and `--failed` hands that on for a unit that has ended; what was handed on once stays.
+second reader's list, which names the unit and the end of the evidence that it was written from. `gather` puts `shown.json` there when it
+shows a solver's list without a second one, and after that `take` takes none.
+
+`--failed` and `--passed` hand on what the checker says of a unit that has ended. What was handed on once stays, and only a failure takes the
+place of the other. In run1 and run2 every unit that finished needs its verdict; until then a row `no-verdict` is missing, and nobody's word
+closes it.
 
 list.json has the format "m600-k2-feel-list/1" and holds
-    units      every unit with its level, its end, whether report and second list are there, and how many rows it has
+    units      every unit with its level, its end, the checker's verdict, whether report and second list are there, and how many rows it has
     rows       a `fault` for each unit that failed or stopped and for each suggestion at a place where a person would give up, and a
                `suggestion` for each other one, in the readers' own words. `by` is who wrote it, `whose` who speaks of this moment, `beside` the
                other reader's rows about it, and `evidence` the place: a row of the unit's evidence, or second.json, and the number there
     keep       the things that must not change, in the same way
-    missing    what keeps a unit from having all its rows
+    missing    what keeps a unit from having all its rows. A row that is not gathered again stays, with `gathered` false. If its unit is there,
+               what was missing has come, or another row says what is missing now; if not, the row is as open as before
 A person writes into two fields only, and a second gathering keeps what stands there:
-    closed     of a fault: {"commit", "test"} or {"commit", "walk"}, which shows it, or {"owner": the word and its date}. What is missing is
-               closed by the owner's word alone
+    closed     of a fault: {"commit", "test"} or {"commit", "walk"}, which shows it, or {"owner": the word and its date}. The test is a file
+               of tests in this checkout, or one test in it as FILE::NAME. What is missing is closed by the owner's word alone, and for
+               the reason that stands beside it: with another reason the row is open again. A report that nobody was asked for, after a stop
+               that is neither the solver's nor the product's, needs no word
     choice     of a suggestion: {"is": "taken", "later" or "no", "by": whose word it is}
 list.md is the same for reading, and nothing is read from it.
 
@@ -51,13 +59,16 @@ import spend  # noqa: E402
 import surroundings  # noqa: E402
 from driver import fault  # noqa: E402
 
-LIST, SECOND = "m600-k2-feel-list/1", "m600-k2-feel-second/1"
+LIST, SECOND, SHOWN = "m600-k2-feel-list/1", "m600-k2-feel-second/1", "m600-k2-feel-shown/1"
 READERS = {"solver": "s", "second reader": "r"}  # and the letter of their rows
 HELD = ("no-second", "second-damaged")  # what keeps the solver's list out
+ASKED = ("finished", "solver", "product")  # after an end of these classes the driver asks for the report
 LONG = ("ES", "EJ")
 LEVEL = {unit: people["level"] for people in feel.FEEL["people"] for unit in people["units"]}
-CHOICES = ("taken", "later", "no")
-PARTS = {"units": ("unit", "report", "rows", "keep"), "rows": ("id", "kind", "unit", "by", "gives_up"), "keep": ("id", "unit"), "missing": ("id", "unit", "closed")}
+CHOICES, VERDICTS = ("taken", "later", "no"), ("passed", "failed")
+PARTS = {"units": ("unit", "report", "rows", "keep"), "rows": ("id", "kind", "unit", "by", "gives_up"), "keep": ("id", "unit"),
+         "missing": ("id", "unit", "level", "why", "closed")}
+TESTS = re.compile(r"(?:.*/)?(?:test_\w+|\w+_test)\.py|(?:.*/)?tests/.*\.(?:rs|cs|m?js)")  # and each Rust source that holds a test
 # What no text of the list may hold. A web address is no path.
 PATHS = re.compile(r"\b[a-z]:[\\/](?!/)|\\\\\w|(?<!\w)[\\/](?:users|home)[\\/]\w", re.I)
 KEYS = re.compile(r"\bsk-[\w-]{12,}|\bAIza[\w-]{20,}|\bgh[a-z]_\w{20,}|\bPRIVATE KEY\b")
@@ -173,6 +184,8 @@ def take(file: Path, folder: Path) -> str:
         raise Refused(f"{name} has not ended")
     if (folder / "second.json").exists():
         raise Refused(f"{name} has a second reader's list already")
+    if (folder / "shown.json").exists():
+        raise Refused(f"{name}: the solver's list was shown already, and no second list is taken after that")
     put({folder / "second.json": {"format": SECOND, "unit": name, "head": head, "report": report}})
     return f"it fits, and is kept with {name}"
 
@@ -198,14 +211,15 @@ def over(name: str, folder: Path) -> tuple[str, list[dict], str, str]:
     return "", [], "", "its task was not begun"
 
 
-def unit(name: str, folder: Path, failed: bool, released: bool) -> dict:
-    """What one unit gives to the list. `released` is a solver's list that the owner's word lets in without a second one."""
+def unit(name: str, folder: Path, verdict: str | None, released: set[tuple[str, str]]) -> dict:
+    """What one unit gives to the list. `verdict` is the checker's, and `released` holds each lack of a second list, with its reason, for which
+    the owner's word lets the solver's in."""
     dot, level = name.replace("/", "."), LEVEL.get(name.split("/")[1])
     if level is None:
         raise Refused(f"{name} is a unit of no task")
     own = {"unit": name, "level": level}
-    found = {"units": [own | {"end": None, "report": "missing", "second": "missing", "rows": 0, "keep": 0}], "rows": [], "keep": [], "missing": []}
-    row, seen = None, None
+    found = {"units": [own | {"end": None, "verdict": verdict, "report": "missing", "second": "missing", "rows": 0, "keep": 0}],
+             "rows": [], "keep": [], "missing": []}
 
     def misses(what: str, why: str) -> None:
         found["missing"].append({"id": f"{dot}.{what}"} | own | {"why": why, "closed": None})
@@ -218,23 +232,29 @@ def unit(name: str, folder: Path, failed: bool, released: bool) -> dict:
     except (record.Damaged, KeyError, TypeError) as error:
         misses("damaged", str(error) if isinstance(error, record.Damaged) else "a row of the evidence is none of the driver's")
         return found
+    asked, shown, lack = said.partition(":")[0] in ASKED, (folder / "shown.json").exists(), None
     try:
         seen = second(folder, name, head)
+        if seen is None and (asked or row):
+            lack = ("no-second", "the second reader's list is not there")
     except record.Damaged as error:
-        misses("second-damaged", str(error))
-    if seen and released:
+        seen, lack = None, ("second-damaged", str(error))
+    if seen and shown:
         raise Refused(f"{name}: the solver's list was shown before this second reader's stood there")
-    held = row is not None and seen is None and not released
+    held = row is not None and seen is None and not shown and (f"{dot}.{lack[0]}", lack[1]) not in released
     found["units"][0] |= {"end": said} | {of: "there" for of, one in (("report", row), ("second", seen)) if one} | ({"report": "held back"} if held else {})
-    if failed or not said.startswith("finished"):
-        by = "checker" if said.startswith("finished") else "driver"
+    finished = said.startswith("finished")
+    if verdict == "failed" or not finished:
+        by = "checker" if finished else "driver"
         found["rows"].append({"id": f"{dot}.end", "kind": "fault"} | own | dict.fromkeys(feel.FORM["suggestions"]["fields"]) | {
             "moment": "the end of the unit", "seen": f"The unit ended as {said}." if by == "driver" else "The checker says that the task failed.",
             "by": by, "whose": by, "beside": [], "evidence": {"unit": name, "part": part, "row": rows[-1]["n"], "number": None}, "end": said, "closed": None})
     if row is None:
         misses("no-report", "the report on the feel is not there")
-    elif seen is None and not found["missing"]:
-        misses("no-second", "the second reader's list is not there")
+    if lack:
+        misses(*lack)
+    if finished and verdict is None and name.partition("/")[0] in spend.FORMAL:
+        misses("no-verdict", "the checker's verdict was not handed on")
     if held:
         return counted(found)
     for by, report, place in (("solver", row and row["report"], {"part": "evidence", "row": row and row["n"]}),
@@ -259,18 +279,12 @@ def counted(found: dict) -> dict:
     return found
 
 
-def gathered(run: Path, failed: set[str], released: set[str]) -> dict:
+def gathered(units: dict[str, Path], verdicts: dict[str, str], released: set[tuple[str, str]]) -> dict:
     """The list of this run, as if nobody had written into it."""
-    units = folders(run)
-    if other := sorted(failed - set(units)):
-        raise Refused(f"{other[0] if spend.UNIT.fullmatch(other[0]) else 'a unit that failed'} is no unit of this folder")
     name = next(iter(units)).partition("/")[0]
     whole = {"format": LIST, "run": name, "units": [], "rows": [], "keep": [], "missing": []}
     for one, folder in units.items():
-        found = unit(one, folder, one in failed, one in released)
-        if one in failed and found["units"][0]["end"] is None:
-            raise Refused(f"{one} has no end, and what the checker says of it finds no place")
-        for part, rows in found.items():
+        for part, rows in unit(one, folder, verdicts.get(one), released).items():
             whole[part] += rows
     if name in spend.FORMAL:
         played = {one.split("/")[1] for one in units}
@@ -293,22 +307,35 @@ def load(path: Path) -> dict:
     return whole
 
 
-def carry(old: dict, whole: dict) -> None:
-    """Takes over what a person wrote into the old list. Every row of it has to be there again, in the same words."""
+def here(row: dict, whole: dict) -> bool:
+    """Whether the unit of something missing, or one of its task, is in this list."""
+    return any(f"{one['unit']}/".startswith(f"{row['unit']}/") for one in whole["units"])
+
+
+def carry(old: dict, whole: dict) -> list[str]:
+    """Takes over what a person wrote into the old list. Every row of it has to be there again, in the same words; only something missing may be
+    gone, and it stays with a mark. The answer is what was not taken over."""
     if old["run"] != whole["run"]:
         raise Refused(f"the old list is that of the run {old['run'] if re.fullmatch(r'[a-z0-9-]+', old['run']) else 'with another name'}")
-    for part in ("rows", "keep", "missing"):
+    for part in ("rows", "keep"):
         now = {row["id"]: row for row in whole[part]}
         for row in old[part]:
             mine = now.get(row["id"])
-            if mine is None and part == "missing":
-                continue  # it is there by now
             if mine is None:
                 raise Refused(f"{row['id']} of the old list is not in what was gathered")
             written = {name: row[name] for name in ("closed", "choice") if name in row and name in mine}
-            if part != "missing" and row != mine | written:
+            if row != mine | written:
                 raise Refused(f"{row['id']} says something else in the old list than in what was gathered")
             mine |= written
+    said, now = [], {row["id"]: row for row in whole["missing"]}
+    for row in old["missing"]:
+        if row["id"] not in now:
+            whole["missing"].append(row | {"gathered": False})
+        elif row["why"] == now[row["id"]]["why"]:
+            now[row["id"]]["closed"] = row["closed"]
+        elif row["closed"] is not None:
+            said.append(f"{row['id']}: its reason is another one now, and what closed it was not taken over")
+    return said
 
 
 def searched(whole: dict, units: dict[str, Path]) -> list[str]:
@@ -346,15 +373,19 @@ def readable(whole: dict) -> str:
         value = row.get("closed", row.get("choice"))
         return "open" if value is None else json.dumps(value, ensure_ascii=False)
     faults = [row for row in whole["rows"] if row["kind"] == "fault"]
+    lacks = {kind: [row for row in whole["missing"] if (row.get("gathered") is False) == kind] for kind in (False, True)}
     lines = [f"# How {whole['run']} felt in the hands", "",
              "Made by `feel.py gather` from list.json; write into that file, not here. The words are the readers' own. Both are models, and their",
              "reports are estimates of what a person would feel.", "",
              f"{len(whole['units'])} units, {len(faults)} faults, {len(whole['rows']) - len(faults)} suggestions, {len(whole['keep'])} things to keep, "
-             f"{len(whole['missing'])} missing.", ""]
-    if whole["missing"]:
-        lines += ["## Missing", "", *(f"- {row['id']} ({row['level']}): {text(row['why'])}. {text(state(row))}" for row in whole["missing"]), ""]
+             f"{len(lacks[False])} missing.", ""]
+    for kind, head in ((False, "Missing"), (True, "Missing before, and not gathered again")):
+        if lacks[kind]:
+            lines += [f"## {head}", "", *(f"- {row['id']} ({row['level']}): {text(row['why'])}. "
+                                          f"{'Its unit is there now' if kind and here(row, whole) else text(state(row))}" for row in lacks[kind]), ""]
     for one in whole["units"]:
-        lines += [f"## {one['unit']} ({one['level']})", "", f"End: {one['end'] or 'none yet'}. Report: {one['report']}. Second reader's list: {one['second']}.", ""]
+        lines += [f"## {one['unit']} ({one['level']})", "", f"End: {one['end'] or 'none yet'}. Report: {one['report']}. Second reader's list: {one['second']}. "
+                  f"Checker: {one['verdict'] or 'nothing yet'}.", ""]
         groups: dict[str, list[dict]] = {}
         for row in whole["rows"]:
             if row["unit"] == one["unit"]:
@@ -389,21 +420,29 @@ def put(files: dict[Path, object]) -> None:
                 time.sleep(wait)
 
 
-def gather(run: Path, out: Path, failed: set[str]) -> tuple[dict, list[str]]:
+def gather(run: Path, out: Path, failed: set[str], passed: set[str]) -> tuple[dict, list[str]]:
     units = folders(run)
     if any(out.resolve().is_relative_to(folder.resolve()) for folder in units.values()):
         raise Refused("the folder for the list lies in a unit's own")
-    old, released = load(out / "list.json") if (out / "list.json").exists() else None, set()
+    if other := sorted((failed | passed) - set(units)):
+        raise Refused(f"{other[0] if spend.UNIT.fullmatch(other[0]) else 'a unit with a verdict'} is no unit of this folder")
+    old, before, released = load(out / "list.json") if (out / "list.json").exists() else None, {}, set()
     if old:
-        failed = failed | {row["unit"] for row in old["rows"] if row["by"] == "checker"}  # what was handed on once stays
-        released = {row["unit"] for row in old["missing"] if row["id"].endswith(HELD) and not waived(row["closed"])}
-    whole = gathered(run, failed, released)
-    if old:
-        carry(old, whole)
-    said = searched(whole, units)
+        before = {one["unit"]: one["verdict"] for one in old["units"] if one["unit"] in units and one.get("verdict") in VERDICTS}
+        before |= {row["unit"]: "failed" for row in old["rows"] if row["by"] == "checker"}
+        released = {(row["id"], row["why"]) for row in old["missing"] if row["id"].endswith(HELD) and not waived(row["closed"])}
+    if both := sorted(passed & (failed | {name for name, verdict in before.items() if verdict == "failed"})):
+        raise Refused(f"{both[0]} is handed on as failed and as passed")
+    whole = gathered(units, before | dict.fromkeys(passed, "passed") | dict.fromkeys(failed, "failed"), released)
+    if other := [one["unit"] for one in whole["units"] if one["end"] is None and one["unit"] in failed | passed]:
+        raise Refused(f"{other[0]} has no end, and what the checker says of it finds no place")
+    notes = carry(old, whole) if old else []
+    notes += searched(whole, units)
     out.mkdir(parents=True, exist_ok=True)
-    put({out / "list.json": whole, out / "list.md": readable(whole)})
-    return whole, said
+    marks = {units[one["unit"]] / "shown.json": {"format": SHOWN, "unit": one["unit"]} for one in whole["units"]
+             if one["report"] == "there" and one["second"] == "missing"}  # in place before the list is
+    put({path: mark for path, mark in marks.items() if not path.exists()} | {out / "list.json": whole, out / "list.md": readable(whole)})
+    return whole, notes
 
 
 # ---- what is still open ------------------------------------------------------------------------------------------------
@@ -424,9 +463,15 @@ def closed(value: object) -> str:
             ["git", "-C", str(check.ROOT), "cat-file", "-e", value["commit"] + "^{commit}"], capture_output=True).returncode:
         return "`commit` is no commit of this checkout"
     if "test" in value:
-        path = Path(re.split(r"::|\s", value["test"].strip())[0])
+        place, named_one, name = value["test"].split()[0].partition("::")
+        path = Path(place)
         if path.is_absolute() or ".." in path.parts or not (check.ROOT / path).is_file():
             return "the test is not in this checkout"
+        text = (check.ROOT / path).read_text(encoding="utf-8", errors="replace")
+        if not TESTS.fullmatch(path.as_posix()) and not (path.suffix == ".rs" and "#[test]" in text):
+            return "`test` names a file that is no test"
+        if named_one and not all(re.fullmatch(r"\w+", one) and re.search(rf"\b{one}\b", text) for one in re.split(r"::|\.", name)):
+            return "the test is not in that file"
     return ""
 
 
@@ -449,10 +494,13 @@ def still_open(whole: dict) -> list[str]:
         kind = "fault" if row["gives_up"] or row["by"] not in READERS else "suggestion"
         why = "its kind is not the one that its report gives it" if row["kind"] != kind else closed(row.get("closed")) if kind == "fault" else chosen(row.get("choice"))
         found += [f"{row['id']}: {why}"] if why else []
-        done |= {row["unit"]} if row["by"] == "driver" else set()  # it stopped, and nobody was asked for a report
+        done |= {row["unit"]} if row["by"] == "driver" and row["end"].partition(":")[0] not in ASKED else set()
     for row in whole["missing"]:
-        if not (row["id"].endswith(".no-report") and row["unit"] in done) and (why := waived(row["closed"])):
-            found.append(f"{row['id']}: {row.get('why', 'missing')}; {why}")
+        gone, kind = row.get("gathered") is False, row["id"].rpartition(".")[2]
+        if gone and here(row, whole) or kind == "no-report" and row["unit"] in done:
+            continue  # it has come, or nobody was asked for it, and the end of its unit is a row of its own
+        if why := "`gather` takes it with --passed or --failed" if kind == "no-verdict" and not gone else waived(row["closed"]):
+            found.append(f"{row['id']}: {row['why']}; {'it was not gathered again; ' * gone}{why}")
     for one in whole["units"]:
         found += [f"{one['unit']}: rows are gone from `{part}`; gather once more" for part in ("rows", "keep") if one[part] != sum(row["unit"] == one["unit"] for row in whole[part])]
     found += [f"{one['unit']}: the solver's list is held back; gather once more" for one in whole["units"] if one["report"] == "held back" and not any(
@@ -472,15 +520,17 @@ def main(argv: list[str]) -> int:
     one.add_argument("run", type=Path)
     one.add_argument("--out", type=Path, required=True)
     one.add_argument("--failed", action="append", default=[], metavar="UNIT")
+    one.add_argument("--passed", action="append", default=[], metavar="UNIT")
     commands.add_parser("check").add_argument("list", type=Path)
     given = parser.parse_args(argv)
     try:
         if given.command == "take":
             print(take(given.file, given.unit))
         elif given.command == "gather":
-            whole, notes = gather(given.run, given.out, set(given.failed))
-            print(f"{len(whole['units'])} units of {whole['run']}: {len(whole['rows'])} rows, {len(whole['keep'])} to keep, {len(whole['missing'])} missing")
-            print("\n".join([*(f"{row['id']}: {row['why']}" for row in whole["missing"]), *notes]))
+            whole, notes = gather(given.run, given.out, set(given.failed), set(given.passed))
+            lacks = [row for row in whole["missing"] if row.get("gathered") is not False]
+            print(f"{len(whole['units'])} units of {whole['run']}: {len(whole['rows'])} rows, {len(whole['keep'])} to keep, {len(lacks)} missing")
+            print("\n".join([*(f"{row['id']}: {row['why']}" for row in lacks), *notes]))
         else:
             whole = load(given.list)
             if rows := still_open(whole):

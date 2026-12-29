@@ -4,7 +4,7 @@ the measures stand in feel.json. The driver hands the form out as the last quest
     python -B renderer/shell/k2_reference/feel.py form                       the form, as a solver or a second reader gets it
     python -B renderer/shell/k2_reference/feel.py take FILE [UNIT]           whether a second reader's list fits the form; keeps it with the unit
     python -B renderer/shell/k2_reference/feel.py read EVIDENCE [--blind] [--record FOLDER]    what one part of a unit left about it
-    python -B renderer/shell/k2_reference/feel.py gather RUN --out FOLDER [--failed UNIT]...   one list from all units of a run (feel_list.py)
+    python -B renderer/shell/k2_reference/feel.py gather RUN --out FOLDER [--failed UNIT]... [--passed UNIT]...    one list from all units (feel_list.py)
     python -B renderer/shell/k2_reference/feel.py check LIST                 whether every row of that list is closed or has its choice
 
 `read` prints the answers, the report, the measures that the driver's evidence and the program's own record give, and by name those that

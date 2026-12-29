@@ -67,14 +67,17 @@ Tested with stand-ins only; no model has answered the form yet, and whether it l
 
 | Measure of section 3 | From |
 | --- | --- |
-| Time, decisions and actions until the session's journal grew for the first time | the driver. Whether it was a turn and not a lock or a layout: the recorder |
+| Time, decisions and actions until the session's journal grew for the first time | the driver. Whether it was a turn and not a lock or a layout: the recorder names the first command that did something |
 | Time from an input to the first visible answer | the driver, from pictures a tenth of a second apart |
 | Lists that the driver refused, actions that were not done, lists after which the picture was the same | the driver |
 | Changes between keyboard and pointer | the driver |
-| Time to the first result that was wanted | **missing**: the recorder has to say which command an input started, and how it ended |
-| Words on the screen, and words that had to be read, before the first action | **missing**: the visible texts at each picture |
-| Actions that the program refused, look-ups, ways back | **missing**: each refusal, each panel or help that opened, and the command of each input |
+| Time to the first result that was wanted | **missing**: the recorder says what a command did, and only the answers say whether that was wanted |
+| Words on the screen, and words that had to be read, before the first action | **missing**: the visible texts at each picture; the recorder holds no text |
+| Actions that the program refused, each with its reason, and steps that were undone | the recorder |
+| Look-ups, and panels and modes that were left again | **missing**: the window opens and closes them by itself, and the recorder has no row for it |
 | Things that had to be kept in mind | **missing**: the visible texts, and a reader |
-| The same numbers for the second and the fifth time | **missing**: the command of each input, to know that it is the same thing |
+| Presses, refusals and time for the first, the second and the fifth time of the same command | the recorder |
 
-The recorder is the program's own private record of a run ([k2-expert-units.md](k2-expert-units.md), section 4). It is designed and not built.
+The recorder is the program's own private record of a run ([k2-expert-units.md](k2-expert-units.md), section 4). It is built, and `feel.py read`
+takes these numbers from it (28 December 2026): from a whole record only, and otherwise it says why there are none. Tried on the
+records of rehearsals, which a script played.

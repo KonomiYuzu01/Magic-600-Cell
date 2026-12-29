@@ -305,10 +305,12 @@ first one, until somebody has looked at it.
 5. The reports on the feel go the same way, in one list for the run:
    - The second reader gets `feel.py form` and `feel.py read EVIDENCE --blind`, and `feel.py take FILE UNIT` keeps its list with the unit.
    - `feel.py gather RUN --out FOLDER` writes `list.json` and `list.md`. A unit that failed or stopped is a fault, and so is each place
-     where a person would give up; everything else is a suggestion. What the checker failed although the unit finished is handed on with
-     `--failed UNIT`. Until a unit has its second list, the solver's stays out.
-   - In `list.json` a fault gets `closed`: a commit with the test or the walk that shows it, or the owner's word. A suggestion gets
-     `choice`: taken, later or no, and whose word it is. Gathering again keeps both.
+     where a person would give up; everything else is a suggestion. What the checker says of a unit is handed on with `--passed UNIT` or
+     `--failed UNIT`, once; in run 1 and run 2 the list stays open until every finished unit has its verdict. Until a unit has its second
+     list, the solver's stays out. If the owner's word lets it in without one, no second list is taken for that unit any more.
+   - In `list.json` a fault gets `closed`: a commit with the test (`FILE` or `FILE::NAME`) or the walk that shows it, or the owner's word.
+     A suggestion gets `choice`: taken, later or no, and whose word it is. Gathering again keeps both. What is missing needs the owner's
+     word, and needs it again when its reason has changed.
    - `feel.py check LIST` ends with 1 and names what is open. Run 2 does not begin before it ends with 0 for run 1.
 6. Language friction (problems in the user-tool language) is sorted into library, kernel rows (engine command-table rows),
    OV-5 (the ownership/provenance gate for user words) and syntax or IR (intermediate representation) for the owner's
