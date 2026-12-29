@@ -50,8 +50,8 @@ public sealed class ResearchDesk
     public const string OpenRow = "research.folder.open", FilesRow = "research.files.add";
     public static readonly IReadOnlyList<ChromeCommand> WindowRows = Array.AsReadOnly(new[]
     {
-        new ChromeCommand(OpenRow, "Open research folder", "file", new[] { "any" }, "Opens a research folder, or starts a new one in an empty folder. Type a path after the row's name, or leave it blank for the file dialog."),
-        new ChromeCommand(FilesRow, "Add research files", "file", new[] { "any" }, "Adds a file for reading in the open research session. Type a path after the row's name, or leave it blank for the file dialog."),
+        new ChromeCommand(OpenRow, "Open research folder", "file", new[] { "any" }, "Opens a research folder, or starts a new one in an empty folder. It asks for the folder, or type > " + OpenRow + " and its path."),
+        new ChromeCommand(FilesRow, "Add research files", "file", new[] { "any" }, "Adds a file for reading in the open research session. It asks for the files, or type > " + FilesRow + " and the path of one."),
     });
     public static bool IsPathRow(string row) => row is OpenRow or FilesRow or Import;
     public static string? RowOfAction(string action) => action switch { OpenAction => OpenRow, FilesAction => FilesRow, ImportAction => Import, _ => null };
@@ -166,11 +166,16 @@ public sealed class ResearchDesk
     public bool AddTyped(string? typed, Func<string, bool>? isLink = null)
     {
         if (Unavailable(FilesRow) is { } why) { Refuse(why); return false; }
-        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, Listed(typed), UnitMode, true, isLink);
+        var (full, bad) = PathOf(typed, true, isLink);
         if (full == null) { Refuse(bad!); return false; }
         Add(new[] { full });
         return true;
     }
+
+    /// <summary>The whole path for a typed one, or why there is none. A file that must be there may be named as the folder's list shows it.</summary>
+    public (string? Path, string? Why) PathOf(string? typed, bool there) => PathOf(typed, there, null);
+    private (string? Path, string? Why) PathOf(string? typed, bool there, Func<string, bool>? isLink) =>
+        FileChoice.ResolveTyped(UnitRoot, BrowseRoot, there ? Listed(typed) : typed, UnitMode, there, isLink);
 
     /// <summary>Adds what is left of the folder's list.</summary>
     public void AddAll() =>
@@ -201,7 +206,7 @@ public sealed class ResearchDesk
     public bool ImportTyped(string? typed, Func<string, bool>? isLink = null)
     {
         if (Unavailable(Import) is { } why) { Refuse(why); return false; }
-        var (full, bad) = FileChoice.ResolveTyped(UnitRoot, BrowseRoot, Listed(typed), UnitMode, true, isLink);
+        var (full, bad) = PathOf(typed, true, isLink);
         if (full == null) { Refuse(bad!); return false; }
         ImportBy(full);
         return true;
@@ -346,10 +351,23 @@ public sealed class ResearchDesk
         Raise();
     }
 
-    /// <summary>Writes a record's check bundle, or an obligation, to this file.</summary>
+    /// <summary>Asks the solver whether a file that is there goes, with these words, and does the second where they say so.</summary>
+    public Action<string, Action>? Replaces { get; set; }
+
+    /// <summary>Writes a record's check bundle, or an obligation, to this file. The host writes over one that is there, so the solver is
+    /// asked first, and with nobody to ask it stays.</summary>
     public void Export(string row, string subject, string file)
     {
         if (Refused(row)) return;
+        if (!File.Exists(file)) { Write(row, subject, file); return; }
+        string there = Own(file) + " is there already.";
+        LiveResearch? of = Model;
+        if (Replaces is { } ask) ask(there, () => { if (ReferenceEquals(Model, of) && !Refused(row)) Write(row, subject, file); });
+        else say("Research: " + there, true);
+    }
+
+    private void Write(string row, string subject, string file)
+    {
         Why = null;
         string destination = "out/" + Own(file);
         object args = row == ResearchRows.Save ? new { records = new[] { subject }, destination } : new { statement = subject, destination };

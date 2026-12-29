@@ -233,6 +233,24 @@ internal sealed class SessionServices
         return document == null ? $"no open document `{rest}`" : Field.Held(document) ?? Refuses(command, rest, document);
     }
 
+    /// <summary>The document whose unsaved text a close would drop, where the row says nothing of it, or null: the solver is asked
+    /// then, and a program is refused.</summary>
+    public HeldDocument? Closing(string command, string? argument) =>
+        command == Close && Absent(command) == null && Field.Held() == null && Target(command, argument) is ({ Dirty: true } document, null) && Field.Held(document) == null
+            ? document.Held : null;
+
+    /// <summary>The solver's yes to dropping this text (<see cref="Closing"/>). Where the document has another unsaved text by now,
+    /// that one stays and is given back, for a question of its own.</summary>
+    public HeldDocument? Drop(HeldDocument text, UserEvent asked)
+    {
+        if (Closing(Close, text.Id) is { } now && now != text)
+        {
+            return now;
+        }
+        Run(Close, text.Id + ":" + Discard, asked);
+        return null;
+    }
+
     // The session, or the service that the row needs, is not there.
     private string? Absent(string command) => _opening == null ? SessionRows.NoSession
         : _absent.GetValueOrDefault(command.StartsWith("recording.", StringComparison.Ordinal) ? "recording" : command.StartsWith("view.", StringComparison.Ordinal) ? "views" : "documents");
@@ -249,6 +267,10 @@ internal sealed class SessionServices
         MacroImport => MacroFiles.Word(argument) == null,
         _ => false,
     };
+
+    // Whether an import's row names a file. Any other word is for its question.
+    private static bool Names(string command, string? argument) => (command == Import ? LogEnd : command == MacroImport ? MacroEnd : null) is { } end
+        && argument?.Trim().TrimEnd('"').EndsWith(end, StringComparison.OrdinalIgnoreCase) == true;
 
     /// <summary>What the file dialog asks where the solver ran a row of files and named none, and what its answer does: the row, for
     /// the solve and the document that they ran it on. Null where the row runs as it is.</summary>
@@ -280,18 +302,7 @@ internal sealed class SessionServices
                 return;
             }
             var asked = UserEvent.Click("file dialog");
-            if (command is MacroCheck or MacroImport) { Run(MacroCheck, path, asked); return; }
-            var did = command == Import ? Act(Open, path, asked) : default;
-            if (did is { Why: { } why, Said: false })
-            {
-                Tell(command, why, true);
-            }
-            // An import opens its log first. That one is shown by now, and the row asks about it as ever.
-            if (did.Why == null)
-            {
-                Run(command, command == Import ? null : of == null ? path : of.Id + ":" + path, asked);
-            }
-            Settle();
+            Report(command, command is Import or MacroImport ? Imports(command, path, asked) : Act(command, of == null ? path : of.Id + ":" + path, asked));
         });
     }
 
@@ -311,8 +322,8 @@ internal sealed class SessionServices
                 return string.IsNullOrWhiteSpace(argument) && Set.Active is not { Kind: DocumentKind.Log, Path: not null } ? NoPath : null;
             // A log comes into the retained puzzle alone, so with Jumble on the solver is told before they are asked.
             case Import:
-                return (Unnamed(command, argument) ? null : Question.LiveReason(Set.Active, argument))
-                    ?? (LogImport.Word(argument) != null ? null
+                return (Unnamed(command, argument) || Names(command, argument) ? null : Question.LiveReason(Set.Active, argument))
+                    ?? (LogImport.Word(argument) != null && !Names(command, argument) ? null
                         : _feed.Last?.Moment is { Mode: not "jumble_off" } ? LogImport.JumbleOn
                         : _awaited.Exists(job => job.For is { } log && log.Is(Set.Active.Held)) ? LogImport.Checking : null);
             case MacroExport:
@@ -320,7 +331,7 @@ internal sealed class SessionServices
             case MacroCheck:
                 return JumbleOn ? MacroFiles.JumbleOn : Macros.Checking ? MacroFiles.CheckingWords : null;
             case MacroImport:
-                return MacroFiles.Word(argument) switch
+                return Names(command, argument) ? Refuses(MacroCheck, argument, document) : MacroFiles.Word(argument) switch
                 {
                     null => JumbleOn ? MacroFiles.JumbleOn : Macros.Checking ? MacroFiles.CheckingWords : null,
                     MacroFiles.CancelWord => Macros.Shown != null ? null : MacroFiles.NeedsCheck,
@@ -358,9 +369,11 @@ internal sealed class SessionServices
         !string.IsNullOrWhiteSpace(argument) && !IsPath(argument) && Tab(argument) == null && Set.Search(argument).Count > 0;
 
     /// <summary>Runs a row, or says why it does not run. A refusal of the host is said from its receipt.</summary>
-    public void Run(string command, string? argument, UserEvent? asked)
+    public void Run(string command, string? argument, UserEvent? asked) => Report(command, Act(command, argument, asked));
+
+    private void Report(string command, Did did)
     {
-        if (Act(command, argument, asked) is { Why: { } why, Said: false })
+        if (did is { Why: { } why, Said: false })
         {
             Tell(command, why, true);
         }
@@ -885,6 +898,10 @@ internal sealed class SessionServices
             // No dialog asked for it: a program ran the row, or this system has none.
             return new Did(command == Import ? LogImport.NeedsLog : NoPath);
         }
+        if (Names(command, argument))
+        {
+            return Imports(command, argument!, asked);
+        }
         var (target, rest) = OnDocument(command) ? Target(command, argument)
             : (null, !string.IsNullOrEmpty(argument) ? argument : command == Check ? Set.Active.Path : command == Stop ? Recording : argument);
         var shown = target?.Held ?? _session;
@@ -957,6 +974,10 @@ internal sealed class SessionServices
                 return Send(command, new { view = rest!.Trim() }, asked, expect);
         }
     }
+
+    // An import from a file opens its log first. That one is shown by then, and the row asks about it as ever.
+    private Did Imports(string command, string path, UserEvent? asked) => command == MacroImport ? Act(MacroCheck, path, asked)
+        : Act(Open, path, asked) is { Why: not null } not ? not : Act(Import, null, asked);
 
     // The import of the log shown: the check of its file, the question on its pane, and the bar's answer. The host makes one entry
     // of it and keeps the solve from before; nothing else is sent, and the receipt brings the new state as any commit's does.
@@ -1260,6 +1281,19 @@ internal sealed class SessionServices
         }
         bool Ends(string end) => file.TrimEnd('"').EndsWith(end, StringComparison.OrdinalIgnoreCase);
         return (Ends(".c600.json") || Ends(".c600.json.gz") ? "c600" : Ends(".log") ? "mpult" : "c600log", file);
+    }
+
+    /// <summary>The path for a row of files that the solver typed where no dialog shows, or why there is none: in a unit inside its
+    /// `files` folder, and elsewhere a full one.</summary>
+    public static (string? Path, string? Why) Typed(string typed, bool there)
+    {
+        if (StartFolder is not { Length: > 0 } start)
+        {
+            return FileChoice.ResolveTyped(null, null, typed, false, there);
+        }
+        var prefix = Path.GetFileName(Path.TrimEndingDirectorySeparator(start));
+        var (_, inside, why) = FileChoice.ResolveIn(start, typed, prefix, there);
+        return (inside == null ? null : prefix + "/" + inside, why);
     }
 
     // The host's name of a file, or null and why there is none. In a unit (`StartFolder` set), every path stays strictly

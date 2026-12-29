@@ -337,7 +337,7 @@ internal static partial class Program
         // The puzzle of a new solve: Standard unless the solver names Jumbling, and the question says which.
         foreach (var (argument, puzzle, line) in new[] { (null, "jumble-off", "Puzzle: Standard"), ("jumble-off", "jumble-off", "Puzzle: Standard"), ("Jumble-On", "jumble-on", "Puzzle: Jumbling") })
         {
-            Equal(life.Run(SessionLifecycle.New, argument, UserEvent.Key("Enter")).End, SolveEnd.Asked); Sequence(life.Question!.Lines, new[] { line });
+            Equal(life.Run(SessionLifecycle.New, argument, UserEvent.Key("Enter")).End, SolveEnd.Asked); Sequence(life.Question!.Lines, new[] { line, K2FaultsKept(life) });
             Sent(SessionLifecycle.New, argument); Equal((host.Arg("puzzle"), host.Arg("session"), host.Arg("menu")), (puzzle, null, @"C:\menu.json"));
         }
         // The palette's typed line gives a path whole, with its spaces, in quotes or without.
@@ -406,7 +406,7 @@ internal static partial class Program
         foreach (var (row, argument, does) in new[] { (SessionLifecycle.New, "jumble-on", "Puzzle: Jumbling"), (SessionLifecycle.Resume, @"C:\solves\two", @"C:\solves\two"), (SessionLifecycle.Practice, @"C:\f\fixture.json", @"C:\f\fixture.json") })
         {
             Begin(); string id = window.Text("let a = 1;"), name = docs.Unsaved; Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row);
-            SolveQuestion asks = life.Question!; Equal((asks.Asks, asks.Row, asks.Title), (SolveAsks.Row, row, "[" + row + "]")); Sequence(asks.Lines, new[] { does }); Sequence(asks.Answers, new[] { "Confirm", "Cancel" }); Sequence(window.Named, new[] { (id, (string?)"let a = 1;") }, row + " does not name the text"); Equal(docs.Services.Name(asks.Texts[0]), name);
+            SolveQuestion asks = life.Question!; Equal((asks.Asks, asks.Row, asks.Title), (SolveAsks.Row, row, "[" + row + "]")); Sequence(asks.Lines, row == SessionLifecycle.New ? new[] { does, K2FaultsKept(life) } : new[] { does }); Sequence(asks.Answers, new[] { "Confirm", "Cancel" }); Sequence(window.Named, new[] { (id, (string?)"let a = 1;") }, row + " does not name the text"); Equal(docs.Services.Name(asks.Texts[0]), name);
             foreach (UserEvent? other in new[] { null, UserEvent.Key("Enter"), UserEvent.Click("command palette"), new UserEvent("script", SessionLifecycle.QuestionInput) })
                 Equal(life.Run(row, SessionLifecycle.ConfirmArgument, other), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed), row + " is answered by " + other);
             life.Decline(); Equal(window.Yes(row), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed)); Equal((life.Question, host.Rows.Count, window.Closes, docs.Texts), (null, 0, 0, "let a = 1;"), "a question that was left does something");
@@ -431,7 +431,7 @@ internal static partial class Program
         Check(Regex.IsMatch(Body(adapter, "private void Ask(AdapterSeat seat, SessionLifecycle lifecycle)"), @"if \(lifecycle\.Question is not \{ \} question\)\s*\{\s*return;\s*\}\s*if \(question\.Texts\.Count == 0\)\s*\{\s*_sheet\?\.Ask\(question\);\s*return;\s*\}\s*ShellAdapters\.Services\.Asks\(question,"), "the texts that a yes gives up are not named");
         Check(Body(services, "public void Asks(SolveQuestion question, Action yes, Action left)").Contains("Ask(seat, question.Title, question.Lines, question.Texts.Select(text => new Loss(services.Name(text), text.Id)).ToArray(), new(question.Answers[0], yes), left);", StringComparison.Ordinal) && Body(services, "public bool Leaves(Action again)").Contains("Ask(seat, QuestionSheet.Leave, parting.Words, parting.Losses,", StringComparison.Ordinal), "a switch and a close ask in two forms");
         // The keyboard stands on the answer that keeps everything.
-        Check(services.Split("sealed partial class QuestionSheet : ChromeOverlay")[1].Contains("stay.GrabFocus();", StringComparison.Ordinal), "Enter drops the texts of a question that was just shown");
+        Check(services.Split("sealed partial class QuestionSheet : ChromeOverlay")[1].Contains("stays.GrabFocus();", StringComparison.Ordinal), "Enter drops the texts of a question that was just shown");
         // Leaving that sheet declines, whichever way it is left, and only its yes does not count as leaving.
         string sheet = services.Split("sealed partial class QuestionSheet : ChromeOverlay")[1]; Check(sheet.Contains("Closed += Left;", StringComparison.Ordinal) && Regex.IsMatch(sheet, @"_left = yes \? null : _left;\s*Close\(\);\s*way\.Does\(\);") && sheet.Contains("_answers.AddChild(Answer(yes, true));", StringComparison.Ordinal) && Regex.IsMatch(Body(sheet, "public void Ask(string title,"), @"Left\(\);[\s\S]*_left = left;\s*Open\(\);"), "a question that was left still stands");
         Check(Regex.IsMatch(adapter, @"if \(ReferenceEquals\(lifecycle\.Question, question\)\)\s*\{\s*lifecycle\.Decline\(\);"), "leaving an earlier question ends the one that stands");
@@ -1143,7 +1143,7 @@ internal static partial class Program
         Check(frame.Contains("public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);", StringComparison.Ordinal), "the keys go to another overlay than the open one");
         // Both sheets are overlays of the frame, open as every overlay does, and take their closing for the answer that changes nothing.
         Check(adapter.Contains("class SolveQuestionSheet : ChromeOverlay", StringComparison.Ordinal) && adapter.Contains("seat.Frame.Overlays.AddChild(_sheet);", StringComparison.Ordinal) && adapter.Contains("Closed += () => Answer(null, null);", StringComparison.Ordinal), "the sheet of a row is another kind");
-        Check(services.Contains("class QuestionSheet : ChromeOverlay", StringComparison.Ordinal) && services.Contains("seat.Frame.Overlays.AddChild(_sheet = new QuestionSheet(", StringComparison.Ordinal) && services.Contains("Closed += Left;", StringComparison.Ordinal) && Regex.IsMatch(services, @"Way yes, Action\? left = null\)\s*\{\s*//[^\n]*\n\s*Left\(\);"), "the sheet of a close is another kind");
+        Check(services.Contains("class QuestionSheet : ChromeOverlay", StringComparison.Ordinal) && services.Contains("seat.Frame.Overlays.AddChild(_sheet = new QuestionSheet(", StringComparison.Ordinal) && services.Contains("Closed += Left;", StringComparison.Ordinal) && Regex.IsMatch(services, @"Way yes, Action\? left = null, string stay = StayWord\)\s*\{\s*//[^\n]*\n\s*Left\(\);"), "the sheet of a close is another kind");
         Check(!(adapter + services).Contains("override void Open()", StringComparison.Ordinal), "a sheet opens in a way of its own");
     }
 

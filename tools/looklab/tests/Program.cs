@@ -482,6 +482,7 @@ internal static partial class Program
         tests.AddRange(K2P3ModelTests());
         tests.AddRange(K2P3Tests());
         tests.AddRange(K2FilesTests());
+        tests.AddRange(K2FaultsATests());
         // K2 wiring package P7-05: cap cell notation and named repair columns.
         tests.AddRange(K2P7NameTests());
         // K2 wiring package P4: the view, the lost focus, and what the window lets go of.

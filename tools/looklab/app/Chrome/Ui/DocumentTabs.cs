@@ -20,15 +20,14 @@ public sealed partial class DocumentRow : PanelContainer
     private readonly PopupPanel popup = new() { Name = "DocumentOverflow" };
     private readonly LineEdit query = new() { PlaceholderText = "Search documents", ClearButtonEnabled = true };
     private readonly VBoxContainer matches = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-    private readonly List<(Button Tab, float Width)> buttons = new();
-    private int fit;
+    private readonly List<(Button Tab, float Width, Document Of)> buttons = new();
     // D3: opened from the palette (file.document.open with an argument), the list searches every open document.
     private bool every;
 
     /// <summary>The slot of a tab's mark for a file changed on disk since the exit (D3).</summary>
     public const string DiskSlot = "document.tab.disk";
 
-    public int OverflowCount => buttons.Count - fit;
+    public int OverflowCount => buttons.Count(item => !item.Tab.Visible);
     /// <summary>Whether the searchable list is open, and the documents it lists (D3).</summary>
     public bool ListOpen => popup.Visible;
     public IReadOnlyList<string> ListRows => matches.GetChildren().OfType<Button>().Select(button => button.Text).ToArray();
@@ -60,7 +59,7 @@ public sealed partial class DocumentRow : PanelContainer
 
     public void Refresh()
     {
-        foreach (var (tab, _) in buttons) { tabs.RemoveChild(tab); tab.QueueFree(); }
+        foreach (var (tab, _, _) in buttons) { tabs.RemoveChild(tab); tab.QueueFree(); }
         buttons.Clear();
         foreach (Document document in documents.Documents) buttons.Add(MakeTab(document));
         tabs.MoveChild(overflow, -1);
@@ -68,7 +67,7 @@ public sealed partial class DocumentRow : PanelContainer
         Fit();
     }
 
-    private (Button, float) MakeTab(Document document)
+    private (Button, float, Document) MakeTab(Document document)
     {
         TokenSet t = tokens();
         DocumentSignature signature = Signature(document);
@@ -103,8 +102,8 @@ public sealed partial class DocumentRow : PanelContainer
             head.AddChild(pin);
         }
         if (signature.Recording) head.AddChild(Mark("◉", "lamp.attention", "document.tab.recording"));
-        // D3 (rev6 R-3): a file changed on disk since the exit; the tab's tooltip says so and both versions are kept.
-        if (document.DiskText != null)
+        // D3 (rev6 R-3): a file changed on disk since the exit; the tab's tooltip says so.
+        if (document.DiskChanged)
         {
             Label disk = Mark("", "severity.warning", DiskSlot);
             ChromeIcons.Apply(disk, "severity.warning", t.Px("icon.small"));
@@ -132,7 +131,7 @@ public sealed partial class DocumentRow : PanelContainer
         float titleWidth = title.GetThemeFont("font").GetStringSize(document.Name, fontSize: title.GetThemeFontSize("font_size")).X;
         float width = Math.Max(signatureWidth, Math.Min(titleWidth, 160) + head.GetCombinedMinimumSize().X) + 2 * pad;
         tab.CustomMinimumSize = new Vector2(Mathf.Ceil(width), column.GetCombinedMinimumSize().Y + 2 * inset);
-        return (tab, tab.CustomMinimumSize.X);
+        return (tab, tab.CustomMinimumSize.X, document);
     }
 
     private Label Mark(string glyph, string colour, string slot)
@@ -159,24 +158,17 @@ public sealed partial class DocumentRow : PanelContainer
     {
         if (buttons.Count == 0) return;
         float separation = tabs.GetThemeConstant("separation");
-        float width = clip.Size.X;
-        float more = overflow.GetCombinedMinimumSize().X + separation;
-        bool needsOverflow = buttons.Sum(item => item.Width) + separation * (buttons.Count - 1) > width && buttons.Count > 1;
-        float remaining = Math.Max(0, width - (needsOverflow ? more : 0));
-        fit = 0;
-        foreach (var (tab, preferred) in buttons)
+        float?[] strip = DocumentSet.Strip(buttons.Select(item => item.Width).ToArray(), buttons.FindIndex(item => item.Of == documents.Active),
+            clip.Size.X, separation, overflow.GetCombinedMinimumSize().X + separation);
+        foreach (var ((tab, _, _), width) in buttons.Zip(strip))
         {
-            // Keep the session and the button visible even when the strip is narrower than the session's signature.
-            tab.Visible = fit == 0 || preferred <= remaining;
-            if (!tab.Visible) { remaining = 0; continue; }
-            tab.CustomMinimumSize = new Vector2(Math.Min(preferred, remaining), tab.CustomMinimumSize.Y);
-            remaining -= tab.CustomMinimumSize.X + separation;
-            fit++;
+            tab.Visible = width != null;
+            if (width is { } wide) tab.CustomMinimumSize = new Vector2(wide, tab.CustomMinimumSize.Y);
         }
-        overflow.Visible = needsOverflow;
+        overflow.Visible = OverflowCount > 0;
         if (popup.Visible)
         {
-            if (needsOverflow || every) FilterOverflow();
+            if (overflow.Visible || every) FilterOverflow();
             else popup.Hide();
         }
     }
@@ -202,7 +194,7 @@ public sealed partial class DocumentRow : PanelContainer
     private void FilterOverflow()
     {
         foreach (Node child in matches.GetChildren()) { matches.RemoveChild(child); child.QueueFree(); }
-        var hidden = documents.Overflow(fit).ToHashSet();
+        var hidden = buttons.Where(item => !item.Tab.Visible).Select(item => item.Of).ToHashSet();
         foreach (Document document in documents.Search(query.Text).Where(document => every || hidden.Contains(document)))
         {
             Button choice = ChromeWidgets.Tool(document.Name, Tooltip(document, Signature(document)), true, "TabButton");

@@ -8,12 +8,12 @@ namespace Magic600.Chrome;
 // below. A press gives the name of its solve on and closes the list, and so does Escape, without one.
 public sealed partial class SolveListPanel : ChromeOverlay
 {
-    public const string PanelName = "SolveListPanel", CopiesWord = "Practice copies", MoreWord = "Show more", OtherWord = "Another folder…", BackWord = "Back to";
+    public const string PanelName = "SolveListPanel", CopiesWord = "Practice copies", ElsewhereWord = "From other folders", MoreWord = "Show more", OtherWord = "Another folder…", BackWord = "Back to";
     private const int Rows = 12;
     private readonly SolveFolders list;
     private readonly Func<string?> here;
-    private readonly VBoxContainer solves = new() { Name = "Solves" }, copies = new() { Name = "Copies" };
-    private readonly Label title = ChromeWidgets.Text("", "TitleLabel", true), state = ChromeWidgets.Text("", "DimLabel"), copiesTitle = ChromeWidgets.Text(CopiesWord, "MicroLabel", true);
+    private readonly VBoxContainer solves = new() { Name = "Solves" }, elsewhere = new() { Name = "Elsewhere" }, copies = new() { Name = "Copies" };
+    private readonly Label title = ChromeWidgets.Text("", "TitleLabel", true), state = ChromeWidgets.Text("", "DimLabel"), elsewhereTitle = ChromeWidgets.Text(ElsewhereWord, "MicroLabel", true), copiesTitle = ChromeWidgets.Text(CopiesWord, "MicroLabel", true);
     private readonly VBoxContainer column = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, FollowFocus = true };
     private readonly Button back, more, other;
@@ -29,9 +29,9 @@ public sealed partial class SolveListPanel : ChromeOverlay
         var body = new VBoxContainer(); Panel.AddChild(body);
         body.AddChild(title); body.AddChild(state); body.AddChild(scroll); body.AddChild(new HSeparator());
         scroll.AddChild(column);
-        column.AddChild(solves); column.AddChild(copiesTitle); column.AddChild(copies);
+        column.AddChild(solves); column.AddChild(elsewhereTitle); column.AddChild(elsewhere); column.AddChild(copiesTitle); column.AddChild(copies);
         var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; body.AddChild(buttons);
-        buttons.AddChild(back = Press("", Back)); buttons.AddChild(more = Press("", list.More)); buttons.AddChild(other = Press(OtherWord, () => Safe.Raise(Other)));
+        buttons.AddChild(back = Press("", () => Back(list.Before!))); buttons.AddChild(more = Press("", list.More)); buttons.AddChild(other = Press(OtherWord, () => Safe.Raise(Other)));
         list.Changed += Fill; TreeExiting += () => list.Changed -= Fill;
     }
 
@@ -43,9 +43,8 @@ public sealed partial class SolveListPanel : ChromeOverlay
         list.Look();
     }
 
-    private void Back()
+    private void Back(string folder)
     {
-        if (list.Before is not { } folder) return;
         Close(); Safe.Raise(Chosen, list.Pick(folder));
     }
 
@@ -64,11 +63,19 @@ public sealed partial class SolveListPanel : ChromeOverlay
             row.AddChild(button);
             if (solve.Opens) first ??= button;
         }
+        SessionWidgets.Clear(elsewhere);
+        foreach (string folder in list.Elsewhere)
+        {
+            Button button = Press(SolveFolders.Short(SolveFolders.NameOf(folder)), () => Back(folder));
+            (button.Alignment, button.ClipText) = (HorizontalAlignment.Left, true);
+            elsewhere.AddChild(button);
+        }
+        elsewhereTitle.Visible = list.Elsewhere.Count > 0;
         (state.Text, state.Visible, copiesTitle.Visible) = (list.State ?? "", list.State != null, copies.GetChildCount() > 0);
         (back.Text, back.Visible) = ($"{BackWord} {SolveFolders.Short(SolveFolders.NameOf(list.Before ?? ""))}", list.Before != null);
         (more.Text, more.Visible) = ($"{MoreWord} ({list.Left})", list.Left > 0);
         // As high as its rows really are, a row's frame included, and at most `Rows` of them.
-        float most = solves.GetChildren().Concat(copies.GetChildren()).OfType<Control>().Select(r => r.GetCombinedMinimumSize().Y).DefaultIfEmpty().Max() + 4;
+        float most = solves.GetChildren().Concat(elsewhere.GetChildren()).Concat(copies.GetChildren()).OfType<Control>().Select(r => r.GetCombinedMinimumSize().Y).DefaultIfEmpty().Max() + 4;
         scroll.CustomMinimumSize = new Vector2(0, Math.Min(column.GetCombinedMinimumSize().Y, most * Rows));
         if (IsOpen) first?.GrabFocus();
     }

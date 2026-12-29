@@ -276,8 +276,8 @@ internal static partial class Program
     {
         Equal(SessionLifecycle.NoMix(SessionLifecycle.Standard), null); Equal(SessionLifecycle.NoMix(SessionLifecycle.Jumbling), null); Equal(SessionLifecycle.NoMix(null), RowWords.NotBuilt); Equal(SessionLifecycle.NoMix("other"), RowWords.NotBuilt);
         (_, SessionLifecycle life) = K2P2Open(); life.Run(SessionLifecycle.New, null, UserEvent.Key("Enter"));
-        SolveQuestion mixed = life.Choose(life.Question!, SessionLifecycle.Standard, new MixWish(20, 7))!; Sequence(mixed.Lines, new[] { "Puzzle: Standard", "Mixed: 20 turns, seed 7" }, "the question's lines");
-        SolveQuestion other = life.Choose(mixed, SessionLifecycle.Jumbling, mixed.Mix)!; Equal(other.Mix, mixed.Mix, "jumbling should keep the mix wish"); Sequence(other.Lines, new[] { "Puzzle: Jumbling", "Mixed: 10,000 turns, then 20 jumble steps, seed 7" }, "the question's lines");
+        SolveQuestion mixed = life.Choose(life.Question!, SessionLifecycle.Standard, new MixWish(20, 7))!; Sequence(mixed.Lines, new[] { "Puzzle: Standard", "Mixed: 20 turns, seed 7", K2FaultsKept(life) }, "the question's lines");
+        SolveQuestion other = life.Choose(mixed, SessionLifecycle.Jumbling, mixed.Mix)!; Equal(other.Mix, mixed.Mix, "jumbling should keep the mix wish"); Sequence(other.Lines, new[] { "Puzzle: Jumbling", "Mixed: 10,000 turns, then 20 jumble steps, seed 7", K2FaultsKept(life) }, "the question's lines");
         // The rows of the table are the window's rows, and each puzzle that can be mixed is one entry.
         string source = Repo("tools/looklab/app/Chrome/Model/SolveMix.cs");
         string[] rows = Regex.Matches(source, @"new\(""([a-z.]+)""").Select(row => row.Groups[1].Value).ToArray(); Check(rows.Length == 2, string.Join(", ", rows)); foreach (string row in rows) Check(LabRegistry().Commands.ContainsKey(row), row + " is no row");

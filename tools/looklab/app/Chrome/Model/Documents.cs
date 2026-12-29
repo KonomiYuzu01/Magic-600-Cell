@@ -239,6 +239,8 @@ public sealed class Document
     // K2 gap package 11: the live editor's last check of this document. Where it is of other bytes than Compile, it is the newer one.
     public TextCheck? Check { get; internal set; }
     public string? DiskText { get; internal set; }
+    // Whether its file has another text than the document knows of, so that its tab carries the mark.
+    public bool DiskChanged => DiskText != null || Held?.Place == "changed";
     // ADR-D03 D16: the digest of the file's bytes read at the restore, and whether the pane shows the file on disk
     // in place of the contents at exit while both versions are kept (DiskChoice).
     internal string? DiskDigest { get; set; }
@@ -613,8 +615,26 @@ public sealed class DocumentSet
         return rows;
     }
 
-    public IReadOnlyList<Document> Visible(int fit) => Documents.Take(Math.Max(1, fit)).ToArray();
-    public IReadOnlyList<Document> Overflow(int fit) => Documents.Skip(Math.Max(1, fit)).ToArray();
+    /// <summary>The width that each tab gets in a strip of this width, or null for a tab that stands behind More…, whose own width
+    /// is <paramref name="more"/>. The session and the active document always show, however narrow the strip is, and then the first tabs that
+    /// fit.</summary>
+    public static float?[] Strip(IReadOnlyList<float> tabs, int active, float width, float separation, float more)
+    {
+        var strip = new float?[tabs.Count];
+        bool all = tabs.Count < 2 || tabs.Sum() + separation * (tabs.Count - 1) <= width;
+        float left = Math.Max(0, width - (all ? 0 : more));
+        void Give(int at, float wide) { strip[at] = Math.Clamp(left, 0, wide); left -= strip[at]!.Value + separation; }
+        if (active > 0) Give(active, Math.Min(tabs[active], Math.Max(left * 2 / 3, left - separation - tabs[0])));
+        Give(0, tabs[0]);
+        for (int at = 1; at < tabs.Count; at++)
+        {
+            if (at == active) continue;
+            if (tabs[at] > left) break;
+            Give(at, tabs[at]);
+        }
+        return strip;
+    }
+
     public IReadOnlyList<Document> Search(string query)
     {
         string term = query.Trim();

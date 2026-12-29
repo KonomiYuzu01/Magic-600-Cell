@@ -492,7 +492,7 @@ internal static class ShellDocuments
                 json.WriteString("binding", document.Binding);
                 json.WriteBoolean("readOnly", document.ReadOnly);
                 json.WriteBoolean("recording", signature.Recording);
-                json.WriteBoolean("diskChanged", document.DiskText != null);
+                json.WriteBoolean("diskChanged", document.DiskChanged);
                 json.WriteEndObject();
             }
             json.WriteEndArray();

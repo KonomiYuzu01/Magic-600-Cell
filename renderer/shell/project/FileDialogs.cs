@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -22,10 +23,18 @@ internal static class FileDialogs
     /// <summary>The window's one chooser: whoever asks, one dialog stands at a time.</summary>
     public static FileChoice Files { get; } = new(Show, Kept(Used), folder => Keep(Used, folder));
 
+    /// <summary>Asks for files for a row. Where no dialog shows, the row's own line in the palette takes the path.</summary>
+    public static void Ask(AdapterSeat seat, string row, FileQuestion question, Action<IReadOnlyList<string>> chosen, Func<string, bool, (string? Path, string? Why)>? resolve = null)
+    {
+        if (Files.Ask(question, chosen) is not { } why) return;
+        seat.Frame.Say(why, true);
+        if (why == FileChoice.NoDialog) seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault()?.Open(new TypedPath(row, question, chosen, SessionServices.StartFolder, resolve));
+    }
+
     /// <summary>Whether the window runs inside a solver-agent unit, where no native file dialog may open.</summary>
     public static bool InUnit => System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1";
 
-    private static string? Show(FileQuestion question, string? folder, Action<System.Collections.Generic.IReadOnlyList<string>, int> answer)
+    private static string? Show(FileQuestion question, string? folder, Action<IReadOnlyList<string>, int> answer)
     {
         // A unit's solver sees only the program's window, and the system's dialog would show the person's own folders.
         if (!DisplayServer.HasFeature(DisplayServer.Feature.NativeDialogFile) || System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1")

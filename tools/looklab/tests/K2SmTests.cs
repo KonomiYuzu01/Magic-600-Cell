@@ -53,7 +53,7 @@ internal static partial class Program
             {
                 (K2P2Host host, SessionLifecycle life) = K2P2Open(); OpenSolve before = life.Open;
                 Equal(life.Run(SessionLifecycle.New, null, UserEvent.Key("Enter")), new SolveCall(SolveEnd.Asked)); SolveQuestion asks = life.Question!;
-                Equal((asks.Puzzle, asks.Row, host.Rows.Count), (SessionLifecycle.Standard, SessionLifecycle.New, 0), "a new solve does not ask for its puzzle first"); Sequence(asks.Lines, new[] { "Puzzle: Standard" }); Sequence(asks.Answers, new[] { "Confirm", "Cancel" });
+                Equal((asks.Puzzle, asks.Row, host.Rows.Count), (SessionLifecycle.Standard, SessionLifecycle.New, 0), "a new solve does not ask for its puzzle first"); Sequence(asks.Lines, new[] { "Puzzle: Standard", K2FaultsKept(life) }); Sequence(asks.Answers, new[] { "Confirm", "Cancel" });
                 PuzzleChoice card = SmCard(life);
                 // Both bodies are nudged, and the one that is chosen last. Only the pictures turn.
                 foreach (PuzzleBody body in card.Bodies.OrderBy(body => body.Puzzle == chosen))
@@ -61,7 +61,7 @@ internal static partial class Program
                     if (pointer) { card.Turn(body, 74 * degree); card.Settle(body); } else card.Step(body, 1);
                     Equal((life.Question!.Puzzle, card.Chosen.Puzzle), (body.Puzzle, body.Puzzle), "a nudge does not choose its body");
                 }
-                Sequence(life.Question!.Lines, new[] { line }, "the question does not say the choice"); Equal((host.Rows.Count, life.Open), (0, before), "the choice reaches the host before the confirmation");
+                Sequence(life.Question!.Lines, new[] { line, K2FaultsKept(life) }, "the question does not say the choice"); Equal((host.Rows.Count, life.Open), (0, before), "the choice reaches the host before the confirmation");
                 // Leaving it leaves nothing, and its button is dead.
                 life.Decline(); Equal((life.Question, host.Rows.Count, life.Open), (null, 0, before), "a cancelled choice leaves something"); Equal(life.Run(SessionLifecycle.New, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed));
                 // The next question begins with Standard again; its own press makes the solve, once.
@@ -87,7 +87,7 @@ internal static partial class Program
     {
         var window = new K2P2Window(); (K2P2Host host, SessionLifecycle life, K2P3Host docs) = (window.Host, window.Life, window.Docs); string id = window.Text("let a = 1;");
         Equal(window.Asks(SessionLifecycle.New, null), new SolveCall(SolveEnd.Asked)); Equal((life.Question!.Puzzle, life.Question.Texts.Count), (SessionLifecycle.Standard, 0), "the texts are asked about before the puzzle");
-        life.Choose(life.Question, SessionLifecycle.Jumbling); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Asked)); Equal((life.Question!.Puzzle, host.Rows.Count, window.Closes), (null, 0, 0), "the solve is made over an unsaved text"); Sequence(life.Question.Lines, new[] { "Puzzle: Jumbling" }); Sequence(window.Named, new[] { (id, (string?)"let a = 1;") });
+        life.Choose(life.Question, SessionLifecycle.Jumbling); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Asked)); Equal((life.Question!.Puzzle, host.Rows.Count, window.Closes), (null, 0, 0), "the solve is made over an unsaved text"); Sequence(life.Question.Lines, new[] { "Puzzle: Jumbling", K2FaultsKept(life) }); Sequence(window.Named, new[] { (id, (string?)"let a = 1;") });
         Equal(life.Choose(life.Question, SessionLifecycle.Standard), null, "the puzzle changes under the texts"); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Switched)); Equal((host.Rows.Count, host.Arg("puzzle"), window.Closes), (1, SessionLifecycle.Jumbling, 1));
         // Leaving the second question keeps the text and the solve.
         window = new K2P2Window(); window.Text("let a = 1;"); window.Asks(SessionLifecycle.New, null); window.Yes(SessionLifecycle.New); window.Life.Decline(); Equal((window.Host.Rows.Count, window.Closes, window.Docs.Texts, window.Life.Open.Folder), (0, 0, "let a = 1;", @"C:\solves\one"));
