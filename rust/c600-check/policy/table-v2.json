@@ -15,7 +15,7 @@
   ],
   "transparent": {
     "list": "base-tier-v2.json",
-    "sha256": "0e137d33b67321e45fba24f44a7ffd93c8afcd6bcfe7cdde3f270176ebeaa8be"
+    "sha256": "6b5fc2b6d9eeb4e71f78dfd138d1df0505ee0b225dc007f3a1162c116effd02a"
   },
   "capabilities": [
     {

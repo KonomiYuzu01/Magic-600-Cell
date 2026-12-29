@@ -101,21 +101,27 @@ fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
     );
 }
 
+/// A source is `<file>#<name>`: no line number, so code that moves in its file changes no policy identity.
 #[test]
 fn b0_each_source_points_at_its_definition() {
     let table = PolicyTable::v2().unwrap();
     let root = common::repository();
     for tier in table.base_tier() {
-        let (path, line) = tier.source.rsplit_once(':').unwrap();
-        let signature = match &tier.item {
-            TierItem::Function { entry, .. } => {
-                assert!(path.ends_with(".6cs"), "{}", tier.source);
-                format!("export fn {entry}(")
+        let source = &tier.source;
+        let (path, name) = source.split_once('#').unwrap_or_else(|| panic!("{source}: no name of a definition"));
+        let contents = fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+        // The name that the entry itself has in that file, the block its definition stands in, and how the line starts.
+        let (own, block, signature) = match &tier.item {
+            TierItem::Function { module, entry } => {
+                assert!(path.ends_with(".6cs"), "{source}");
+                let of = format!("module {module} ");
+                assert!(contents.lines().any(|line| line.starts_with(&of)), "{source}: not the file of `{module}`");
+                (entry.clone(), None, format!("export fn {entry}("))
             }
-            // An identity-tower row points at its `KernelOp` variant, a `check:<goal>` row at its `Goal` variant, in
-            // the IR (LP6 tower rows); every other row at its host function.
+            // An identity-tower row names its `KernelOp` variant, a `check:<goal>` row its `Goal` variant, in the IR
+            // (LP6 tower rows); every other row its host function.
             TierItem::Row(row) if path == "rust/c600-ir/src/lib.rs" => {
-                let name = row.strip_prefix("check:").unwrap_or(row);
+                let (kind, name) = row.strip_prefix("check:").map_or(("KernelOp", row.as_str()), |goal| ("Goal", goal));
                 let variant: String = name
                     .split('_')
                     .map(|part| {
@@ -124,21 +130,31 @@ fn b0_each_source_points_at_its_definition() {
                     })
                     .collect();
                 let operand = matches!(name, "snapshot" | "project" | "compare");
-                format!("    {variant}{}", if operand { "(" } else { "," })
+                let signature = format!("    {variant}{}", if operand { "(" } else { "," });
+                (format!("{kind}::{variant}"), Some(format!("pub enum {kind} {{")), signature)
             }
-            // A row of the jumbled puzzle points at the arm that answers it.
+            // A row of the jumbled puzzle names the arm that answers it.
             TierItem::Row(row) if tier.classes.is_some() => {
                 assert_eq!(path, "rust/c600-jumble-tool/src/rows.rs");
-                format!("            (\"{row}\", ")
+                (row.clone(), None, format!("            (\"{row}\", "))
             }
             TierItem::Row(row) => {
                 assert_eq!(path, "rust/c600-tools/src/kernel_rows.rs");
-                format!("pub fn {}<", row.replace('.', "_"))
+                let function = row.replace('.', "_");
+                let signature = format!("pub fn {function}<");
+                (function, None, signature)
             }
         };
-        let contents = fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
-        let declaration = contents.lines().nth(line.parse::<usize>().unwrap() - 1).unwrap_or_default();
-        assert!(declaration.starts_with(&signature), "{}: expected {signature}, got {declaration:?}", tier.source);
+        assert_eq!(name, own, "{source} names another definition than its entry's");
+        let defines = |line: &&str| line.starts_with(&signature);
+        let found = match &block {
+            Some(open) => {
+                let inside = contents.lines().skip_while(|line| line != open).take_while(|line| *line != "}");
+                inside.filter(defines).count()
+            }
+            None => contents.lines().filter(defines).count(),
+        };
+        assert_eq!(found, 1, "{source}: `{signature}` stands there {found} times, expected once");
     }
 }
 
