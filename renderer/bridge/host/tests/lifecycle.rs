@@ -2440,7 +2440,7 @@ fn notes_that_have_another_name_are_not_written() {
 #[test]
 fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
-    const OVERLAY: &str = "d192cdb4035979d847a49c39e8f3ee06e0c60e08fdbf1fc1fcdd1e5060f06ae9";
+    const OVERLAY: &str = "0f12fac36e50c7011d4356cd12fe02b34607e21f020c45367346a84b9ad6b5a9";
     let now = answers::answers();
     let mut before: Fields =
         include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
@@ -2480,7 +2480,7 @@ fn a_caller_gets_what_it_got_before() {
                 "previous/objects/<object> previous/objects/<object> previous/workspace.json workspace.json",
             ),
         ),
-        // The state of the customisations says more than it did (K2 C2).
+        // The state of the customisations says more than it did (K2 C2), and names the file that a write is made from (K2 C5).
         ("direct overlay", OVERLAY),
         ("direct jumble overlay", OVERLAY),
         ("new overlay", OVERLAY),
