@@ -64,6 +64,7 @@ sys.path.insert(0, str(HERE))
 import cards  # noqa: E402
 import check  # noqa: E402
 import facts  # noqa: E402
+import fixtures  # noqa: E402
 import paid  # noqa: E402
 import private_record  # noqa: E402
 import record  # noqa: E402
@@ -117,6 +118,8 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     task = next((task for task in pool["tasks"] if task["id"] == named[1]), None)
     if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
+    if any((Path(config["start"]) / name).exists() for one in fixtures.EJ_HIDDEN for name in (one, f"{one}.json")):
+        raise Stop("fixture", "the folder of the start state holds a hidden one too: a unit gets a folder without it (unit.py)")
     if "limits" in config:
         if run in spend.FORMAL:
             raise Stop("fixture", "only a trial unit may give limits of its own")

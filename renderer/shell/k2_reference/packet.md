@@ -465,6 +465,10 @@ jumbling puzzle. Their requirements and how they are counted are in `docs/progre
 - **Start states.** ES's is made with `fixtures.py --task ES` (full standard puzzle scrambled by `session.scramble`, 1,000 turns from a fixed
   seed in the recipe, committed as the program does it, no lock, no macro, first shipped layout; the seed never stands in any text the solver
   reads). EJ's twelve are made with `fixtures.py --ej`; the visible one for height 4 is `EJ4`, and the nine hidden ones are named to nobody.
+- **How the hidden states stay out.** `fixtures.py --ej` writes all twelve into one folder. `unit.py` copies the one state that the unit's
+  `start` names, with its record, into a folder of the unit's own and holds it against the record; the unit's file names only that folder.
+  `play.py` refuses any unit whose start folder holds a hidden state, also one whose file was written by hand. The world gets a copy of the one
+  state and never its record, and the path of the start folder is one of the texts that the search looks for before every picture.
 
 What the driver has for them (`long` in the unit's file):
 
@@ -499,7 +503,8 @@ M1 to M11 keep their tasks, limits and meaning.
 
 `unit.py` builds a unit's file and disjoint folders (`unit/`, `worlds/`, `records/`) for `play.py` from a task id, a program
 folder and an empty output folder, with safe mode for M4, M6, M8 and M10 and the named overlay for the others; each `M600_*`
-variable is set in one place only.
+variable is set in one place only. It makes the units of every channel; with `--channel subscription` it takes the unit's name (`--unit`), the
+client's command (`--client`, once for each part) and the sign-in's folder (`--login`). For ES and EJ see section 11.
 
 `rehearse.py TASK... --program FOLDER --out FOLDER` plays the reference scripts through the real driver, window, surroundings
 and private record on a third channel, `script`, without a model, network, API key, ledger or `run1`/`run2` seal. Its units
