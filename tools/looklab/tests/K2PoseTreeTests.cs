@@ -29,7 +29,7 @@ internal static partial class Program
             "[1,0.8,0.9,3,\"accent.strong\",\"admissible\",null,\"deadbeef\"]",
         };
         if (extraMark != null) marks.Add(extraMark);
-        return $$$"""{"version":1,"module":"pose_tree","entry":"{{{entry}}}","author":"program","layout":"xy","sheet":[1200,800],"cell":null,"rows":{{{marks.Count}}},"marks":[{{{string.Join(",", marks)}}}],"edges":[[0,1]],"columns":null,"cells":[],"unplaced_rows":[],"unplaced_edges":[],"coverage":{{{coverage}}},"legend":{"value":"h","cuts":["2","4"],"ink":["text.dim","border.strong","accent.strong"],"size":"visits","radii":["2","4"]}}""";
+        return $$$"""{"version":1,"module":"pose_tree","entry":"{{{entry}}}","author":"program","source":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","layout":"xy","sheet":[1200,800],"cell":null,"rows":{{{marks.Count}}},"marks":[{{{string.Join(",", marks)}}}],"edges":[[0,1]],"columns":null,"cells":[],"unplaced_rows":[],"unplaced_edges":[],"coverage":{{{coverage}}},"legend":{"value":"h","cuts":["2","4"],"ink":["text.dim","border.strong","accent.strong"],"size":"visits","radii":["2","4"]}}""";
     }
 
     private static string K2PoseTreeState(int generation = 1, string? stale = null, string status = "completed", string? detail = null, string asks = "null")
