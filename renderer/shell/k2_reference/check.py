@@ -142,6 +142,7 @@ ACCEPTS = {"CanonicalObjectRef": ("PieceId", "PositionId", "CellId"), "FileDiges
            "ResolvedDraftRef": ("ExportedCommand",), "ViewSourceRef": ("JournalEntry",), "ActionNumber": ("JournalEntry",)}
 # A target is a thing the task names; a choice is a thing the solver picks. The program supplies neither (G6).
 TARGETS = ("PieceId", "PositionId", "OrbitId", "CellId", "CanonicalObjectRef")
+FROM_C1 = ("CapId", "CellId")  # the window names number 0 of these C1, and a brief says it as the window does
 TARGET_ARGUMENTS = (("jumble.cap.name", "cap"), ("jumble.repair.list", "cap"), ("structure.layer", "layer"))
 CHOICES = ("CapId", "ExactRotationRef", "PinnedMenuLetter", "MacroRevisionRef", "WordRef", "ResolvedDraftRef", "SetupRow",
            "RepairRow", "List<(CapId,PinnedMenuLetter)>")
@@ -309,8 +310,8 @@ def told(name: str, spec: dict) -> str:
         return f"claim {record[0] if record else value}"
     if ty == "TermOrCommandId":
         return f"this {name}"
-    if ty == "CapId" and isinstance(value, int):
-        return f"cap C{value + 1}"
+    if ty in FROM_C1 and isinstance(value, int):
+        return f"cap C{value + 1}" if ty == "CapId" else f"cell {value + 1}"
     return f"{ty.removesuffix('Id').lower()} {value}"
 
 
@@ -1054,7 +1055,7 @@ def check_leaks(tasks: dict, scripts: list[dict], folder: Path = HERE) -> list[s
             errors += [f"the solver of {script['task']} sees {found}" for found in leaks(script, seen)]
             # However it is worded, a number in the task's own words is one that the brief gives.
             given = {number for spec in script["operands"].values() if spec["given_by"] == "brief"
-                     for number in re.findall(r"\d+", str(spec["value"] + 1 if spec["type"] == "CapId" and isinstance(spec.get("value"), int) else spec["value"]))}
+                     for number in re.findall(r"\d+", str(spec["value"] + 1 if spec["type"] in FROM_C1 and isinstance(spec.get("value"), int) else spec["value"]))}
             errors += [f"the solver of {script['task']} sees the number {number}, which the brief does not give"
                        for number in re.findall(r"\d+", task["brief"] + json.dumps(task.get("named"))) if number not in given]
     return errors

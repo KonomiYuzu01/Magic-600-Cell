@@ -4,13 +4,13 @@
  "task": "M5",
  "title": "Follow a piece, keep a filter",
  "start": {
-  "text": "A fixed legal scramble, no lock; a named piece Q in the layer; a turn T that takes Q out of the layer.",
+  "text": "A fixed legal scramble, no lock; a named piece Q in the layer; a turn T that moves Q within the layer.",
   "sessions": {"solve": {"state": "q0", "moves": ["prepared"], "layout": []}}
  },
  "twin": "The old count kept on screen. The number is still right, because a layer counts places and not pieces, but nothing was evaluated again.",
  "operands": {
   "Q": {"type": "PieceId", "given_by": "brief", "value": null, "until": "P10"},
-  "filter.cell": {"type": "CellId", "given_by": "brief", "value": 1},
+  "filter.cell": {"type": "CellId", "given_by": "brief", "value": 0},
   "filter.layer": {"type": "Nat", "given_by": "brief", "value": 2},
   "T.cap": {"type": "CapId", "given_by": "script", "value": null, "until": "P10"},
   "T.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": null, "until": "P10"},

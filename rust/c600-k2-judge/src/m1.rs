@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use Outcome::*;
 
 mod jumble;
-mod library;
+pub(crate) mod library;
 pub use library::{m2,m3,m4};
 pub(crate) use library::Proof;
 pub use jumble::{m7, m8};

@@ -110,6 +110,36 @@ A rollback consumes one press per gesture. Only its final landed head goes to th
 
 No new host row is needed. A successful `macro.select` marks the view. The solver's `macro.add` or `macro.replace` writes the chosen pin, including for a direct command. The judge checks the input behind these choices and the writes of roles and setups. It rebuilds the draft digest from the letters, library read and three phase reads, including absent phases, and compares it with `previews.command`. The existing whole frame, confirmation, picture match and press must belong to that preview. An epoch proves a reopening. Separate launch and exit receipts establish a program restart.
 
+### M5 and M11
+
+`m5::m5` and `m5::m11` take the replay output, the stream, the driver's choices, the number of prepared actions and the start's `operands`, and return the overall outcome, the sentences in task order and, for each sentence without proof, what is missing in plain words. The unit's answer repeats that under `missing`. M5 also takes the definitions that `m5::filters` reads from the solve's own objects, since the replay report leaves them out, whether the solver ended the unit, and the statement as `statements.py` read it. M11 also takes the pictures. As in M2, a layout that the window stores by itself needs no press.
+
+| Sentence | Proof |
+| --- | --- |
+| M5.1 | `located` rows for Q after a press, at the place of the kernel's model, that cover Global and Local |
+| M5.2 | A turn of one cell by the solver, as a turn or a word, after which the model has Q at another place. A commit by the code editor's own key names no press, and the driver's record has that key, as in the general part |
+| M5.3 | An applied filter that is the second layer around cell 1 and nothing else, and `counted` rows for it that all equal the kernel's layer: pieces, stickers and places |
+| M5.4 | The same definition saved before the turn and loaded after it, each by a press, and then counted at that state, shown by `filter.apply`, which takes only a count of the present state, by the window's own `filter.preview` right after the load, or by a `counted` row. The last and the first also count after the solve was closed and opened again there |
+| M5.5 | The statement gives the place and the layer that the model has at the end, and a `located` row had shown that place at that state |
+| M5.6 | Each action has a command of its own. No row of the kinds `view` and `query` made one, and each completed command that writes did |
+| M11.1 | A `help` row for the control of the start, after a press |
+| M11.2 | A step of the layout history, also its undo or redo, and `density` rows after presses whose last value is denser than the first |
+| M11.3 | A `past` row of an earlier move in a confirmed frame with a live view, whose own state is the present one |
+| M11.4 | No later action in the move history, and the same history, head and state at the end |
+
+The places come from the kernel's model, which starts at solved and must reach the state digest of every action that the judge's own replay composed. With Jumble on it does not, and nothing is proven of places. "Cell 1" is the cell that the window names C1, number 0 in the kernel, and no other.
+
+For M5.5 the table of `handoff.py --table` names its items after the facts, `place 7415` and `in the layer: yes` (or `no`), so that a table made for another fact proves nothing. The judge says both names under `missing` when it did not find them.
+
+**The host does not write these four rows yet.** Without them M5.1, M5.3, M5.5, M11.1 and M11.2 are unprovable. Their kinds enter the reader's list (`KINDS` in `src/evidence.rs`) in the same change as the host's.
+
+| Kind | Fields and moment |
+| --- | --- |
+| `located` | The window showed a found object: piece `id`, place `order`, `state`, `press`, and in `look` the views that showed it, bit 0 Global and bit 1 Local. |
+| `counted` | The host completed a `filter.preview`: job `id`, digest of the canonical definition `row`, `state`, matched pieces `rows`, matched stickers `events`, and the digest of the canonical ascending list of places `last`. |
+| `help` | The window opened a help card: `press`, and the digest of its topic `row`. |
+| `density` | The window changed the density, also by an undo or a redo of the layout, but not when it takes up the stored layout of a solve that it opens (M11's start has one): `press`, and the places of the old and the new preset in the design system's list, `was` and `now`, 0 for the densest. |
+
 ### ES
 
 `es::judge` takes a checked long unit: the replay report, the private rows, the matched pictures, the driver's log, and the recipes and provenance blocks of the journal (`es::made`). A run whose name starts with `run1` is held against orbits 6, 21 and 22 and 60 commits. Every other run is held against all 35 orbits, 900 commits and the time, which stays unprovable because no row has the charges for thinking and reading. The counting rules are those of `docs/progress/1.0/k2-expert-units.md`.

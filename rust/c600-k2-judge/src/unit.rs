@@ -239,9 +239,10 @@ pub(crate) fn check_imported(report: &Value) -> Result<()> {
     Ok(())
 }
 
-/// No action takes back one of the `prepared` ones.
-pub(crate) fn check_targets(entries: &[Value], prepared: u64) -> Result<()> {
-    let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= prepared);
+/// No action after the `prepared` ones takes back one of the first `moves`. The steps of the layout history that were prepared come
+/// after the moves, and nobody told the solver to leave those alone.
+pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Result<()> {
+    let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= moves);
     for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
         ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
     }
@@ -383,7 +384,9 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let start = read_json(start_path, 1 << 20, "start facts")?;
         known(string(&start, "format")? == "m600-k2-fixture/1", "unknown start facts format")?;
         let (start_task, start_digest) = (string(&start, "task")?.to_owned(), field(&start, "state_digest")?.clone());
-        let (start_files, prepared) = (string(&start, "files_digest")?, nat(&start, "history")?);
+        // The solver's own entries follow the `prepared` ones. Of those only the first `history`, the moves, are the actions that the
+        // solver was told to leave alone; the steps of the layout history come after them.
+        let (start_files, history, prepared) = (string(&start, "files_digest")?, nat(&start, "history")?, list(&start, "prepared")?.len() as u64);
         known(start_digest.as_str().is_some_and(digest) && digest(start_files), "unreadable start digests")?;
         v.task = Some(start_task.clone());
 
@@ -501,9 +504,9 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let base_e = if prepared == 0 { entries.first() } else { entries.iter().find(|e| nat(e, "number").ok() == Some(prepared)) }
             .ok_or_else(|| bad("start prepared entry missing in replay"))?;
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
-        check_targets(entries, prepared)?;
+        check_targets(entries, prepared, history)?;
 
-        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M6" | "M7" | "M8" | "M9" | "M10" | "ES");
+        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES");
         let (mut pictures, mut unm) = (Vec::new(), Vec::new());
         if let Some(hp) = opts.handoff {
             let ho = read_json(hp, 32 << 20, "handoff file")?;
@@ -542,6 +545,21 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             "M2" => { v.task_judge = "M2"; let (o, l) = m1::m2(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M3" => { v.task_judge = "M3"; let (o, l) = m1::m3(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), field(&start, "operands")?); (o, l.to_vec()) }
             "M4" => { v.task_judge = "M4"; let (o, l) = m1::m4(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
+            "M5" | "M11" => {
+                let named = field(&start, "operands")?;
+                let found = if task == "M5" {
+                    v.task_judge = "M5";
+                    let (filters, finished) = (m5::filters(&folders[main_idx])?, v.end.as_deref() == Some("finish"));
+                    m5::m5(&main_rep, &sbodies, &cbodies, &filters, prepared, named, finished, &v.statement)
+                } else {
+                    v.task_judge = "M11";
+                    m5::m11(&main_rep, &sbodies, &cbodies, &pictures, prepared, named)
+                };
+                v.lines = found.lines.iter().map(|&o| text(label(o))).collect();
+                v.missing.extend(found.open);
+                general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+                (found.outcome, found.lines)
+            }
             "M7" => { v.task_judge = "M7"; let (o, l) = m1::m7(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M8" => { v.task_judge = "M8"; let (o, l) = m1::m8(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M6" | "M10" => {

@@ -230,9 +230,10 @@ fn script_turns(script: &str, names: &[&str]) -> Vec<Value> {
 }
 
 /// M5: no orbit is locked; the named piece is away from home and in the layer that the reference looks at, and the
-/// reference's turn takes it out of there. With any orbit locked that turn would be refused, so the task has no lock.
+/// reference's turn moves it. The turn is one of the cell that the layer is around, so the piece stays in the layer. With
+/// any orbit locked that turn would be refused, so the task has no lock.
 #[test]
-fn the_turn_of_the_reference_takes_the_named_piece_out_of_the_layer() {
+fn the_turn_of_the_reference_moves_the_named_piece_within_the_layer() {
     let (_out, lines) = made(&["M5"]);
     let (line, kernel) = (&lines[0], Kernel::load(&repo().join("assets")).unwrap());
     let operand = |name: &str| at(line, "operands").get(name).and_then(Value::as_i64).unwrap();
@@ -263,7 +264,8 @@ fn the_turn_of_the_reference_takes_the_named_piece_out_of_the_layer() {
     let letters = exact.kplus.a4_word(twist.grip, twist.kidx.unwrap()).unwrap();
     assert_eq!(letters.len(), 1, "one turn");
     let end = derived(after(&start, &letters, &[]));
-    assert!(!layer.contains(&place(&end)));
+    assert!(place(&end) != place(&start) && layer.contains(&place(&end)));
+    assert_eq!(operand("T.cap"), looked("filter.cell"));
     for orbit in 0..35 {
         assert!(
             matches!(after(&start, &letters, &[orbit]), Derivation::Refused(_)),
@@ -467,14 +469,20 @@ fn the_made_jumble_state_has_repairs_at_the_named_cap() {
 }
 
 /// M11: the entry that the reference opens is the journal's `e1`. Going back to it gives the digest recorded beside it, which
-/// is not the present state's.
+/// is not the present state's. The layout step after the moves is no move, and the window reads its layout.
 #[test]
 fn the_first_entry_is_an_event_of_the_journal_with_its_recorded_state() {
     let (out, lines) = made(&["M11"]);
     let prepared = at(&lines[0], "prepared").as_array().unwrap();
     let host = Host::new(&repo().join("assets")).unwrap();
     let mut status = host.resume(&out.0.join("M11/session"), &menu()).unwrap();
-    for entry in prepared.iter().rev() {
+    let [moves @ .., layout] = prepared else { panic!("no entries") };
+    assert_eq!((at(&lines[0], "history").as_i64(), at(layout, "row").as_str()), (Some(3), Some("work.layout.set")));
+    assert_eq!((moves.len(), at(&status, "workspace/undo/target")), (3, at(layout, "order")));
+    let layouts = host.reading("layout.hand").unwrap();
+    assert_eq!((at(&layouts, "at").as_i64(), at(&layouts, "steps").as_array().unwrap().len()), (Some(1), 1));
+    assert!(at(&layouts, "steps").as_array().unwrap()[0].as_str().is_some());
+    for entry in moves.iter().rev() {
         assert_eq!(at(&status, "revision/head"), at(entry, "event"));
         assert_eq!(at(&status, "revision/digest"), at(entry, "post"));
         assert_eq!(at(&status, "mechanical/undo/target"), at(entry, "order"));

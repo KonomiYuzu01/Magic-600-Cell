@@ -134,18 +134,20 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
     let at = |path: &str| path.split('/').try_fold(&status, |value, key| value.get(key)).cloned();
     let history = |undo: usize| (Some(Value::Int(undo as i64)), Some(Value::Int(undo as i64)));
     let locks = start.locks.iter().map(|&orbit| Value::Int(orbit)).collect();
-    // As many entries as the last one's order, so the orders are 1, 2, 3 and on, as `prepared` gives them.
-    let newest = match start.prepared.len() as i64 {
+    // As many entries as the last one's order, so the orders are 1, 2, 3 and on, as `prepared` gives them. A step of the layout
+    // history comes after every move (M11).
+    let (moves, layouts) = start.histories();
+    let newest = match moves as i64 {
         0 => Value::Null,
-        order => object([("order", Value::Int(order)), ("target", Value::Int(order))]),
+        target => object([("order", Value::Int(start.prepared.len() as i64)), ("target", Value::Int(target))]),
     };
     if at("revision/digest") != Some(Value::String(start.state.clone())) {
         // No digest and no status in the text: the task can be a hidden one.
         return Err("the resumed state is another than the made one".to_owned());
     }
-    if (at("mechanical/cursor"), at("mechanical/length")) != history(start.prepared.len())
+    if (at("mechanical/cursor"), at("mechanical/length")) != history(moves)
         || at("mechanical/undo") != Some(newest)
-        || (at("workspace/cursor"), at("workspace/length")) != history(0)
+        || (at("workspace/cursor"), at("workspace/length")) != history(layouts)
         || at("protection") != Some(Value::Array(locks))
     {
         return Err("the resumed histories or locks are others than the made ones".to_owned());
@@ -248,11 +250,12 @@ fn run_fixtures(
             let folder = out.join(task);
             let start = start::make(&maker, &host, task, &folder).map_err(named)?;
             check(&host, &maker, &folder.join(SESSION), &scratch, menu, &start).map_err(named)?;
+            let (history, _) = start.histories();
             line.extend([
                 ("session", Value::String(format!("{task}/{SESSION}"))),
                 ("puzzle", Value::String(start.puzzle.name().to_owned())),
                 ("state_digest", Value::String(start.state)),
-                ("history", Value::Int(start.prepared.len() as i64)),
+                ("history", Value::Int(history as i64)),
                 ("prepared", Value::Array(start.prepared)),
                 ("locks", Value::Array(start.locks.into_iter().map(Value::Int).collect())),
                 ("library", Value::Array(start.library)),

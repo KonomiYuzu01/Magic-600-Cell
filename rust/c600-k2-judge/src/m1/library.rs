@@ -21,10 +21,10 @@ pub(crate) struct Proof {
     pub views: Vec<(Value,u64,u64,bool)>,
 }
 
-fn get<'a>(r:&'a Value, key:&str) -> Check<&'a Value> { r.get(key).ok_or(Unprovable) }
-fn list<'a>(r:&'a Value, key:&str) -> Check<&'a [Value]> { get(r,key)?.as_array().ok_or(Unprovable) }
+pub(crate) fn get<'a>(r:&'a Value, key:&str) -> Check<&'a Value> { r.get(key).ok_or(Unprovable) }
+pub(crate) fn list<'a>(r:&'a Value, key:&str) -> Check<&'a [Value]> { get(r,key)?.as_array().ok_or(Unprovable) }
 fn written<'a>(e:&'a Value,name:&str) -> Option<&'a Value> { e.get("records")?.get(name) }
-fn verdict(ok:bool) -> Outcome { if ok { Passed } else { Failed } }
+pub(crate) fn verdict(ok:bool) -> Outcome { if ok { Passed } else { Failed } }
 fn own(e:&Value) -> Check<bool> {
     match get(e,"import")? {
         Value::Null => Ok(true),

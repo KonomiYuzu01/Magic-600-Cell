@@ -122,7 +122,24 @@ impl Played {
         fs::create_dir_all(&record_dir).unwrap();
 
         let mut solve = Solve::new(&solve_dir);
-        if mode.starts_with("m1") || mode == "m5_editor" {
+        let hand = |layout: &str| object([("layout", object([("hand1", text(layout))]))]);
+        // M11's start has moves and then a layout step. The unit opens it again.
+        let (moves, prepared) = if mode.starts_with("m11_") { (3, 4) } else { (0, 0) };
+        if prepared > 0 {
+            [1, 2, 5].into_iter().for_each(|letter| solve.turn(letter));
+            solve.send("work.layout.set", hand("YWJj"));
+            solve = solve.reopen();
+            match mode {
+                "m11_set" => _ = solve.send("work.layout.set", hand("ZGVm")),
+                "m11_undo" => solve.step("layout.undo"),
+                "m11_redo" => {
+                    solve.step("layout.undo");
+                    solve.step("layout.redo");
+                    solve.send("work.layout.set", hand("ZGVm"));
+                }
+                _ => solve.step("session.undo"),
+            }
+        } else if mode.starts_with("m1") || mode == "m5_editor" {
             let (cap, rot) = solve.jumble_binding(0, 2);
             solve.send("operation.phase.append_twist", object([("cap", cap), ("rotation", rot), ("phase", text("Core"))]));
             solve.play_draft(c600_command::solving::draft_ref());
@@ -130,6 +147,9 @@ impl Played {
             solve.step("session.redo");
             if mode.starts_with("m1_layout") {
                 solve.layout();
+            }
+            if mode == "m1_stored" {
+                solve.send("work.layout.set", hand("YWJj"));
             }
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
             solve.turn(1);
@@ -169,9 +189,13 @@ impl Played {
             fs::write(&notes_path, edited.as_bytes()).unwrap();
         }
         let (prefixes, frames) = journal_prefixes(&journal_bytes);
-        let initial = v(&frames[0], "start").clone();
+        // The frames before the unit's opening: none, or the first one and those of the start's actions.
+        let ahead = if prepared == 0 { 0 } else { 1 + prepared };
+        let post = |order: usize| v(v(&frames[order], "transaction"), "post").clone();
+        let initial = if prepared == 0 { v(&frames[0], "start").clone() } else { post(prepared) };
+        let earlier = (prepared > 0).then(|| post(2));
         let genesis = sha256_hex(frames[0].canonical().as_bytes());
-        let epoch = v(&frames[0], "epoch").clone();
+        let epoch = v(&frames[ahead], "epoch").clone();
 
         // Build host stream and driver choices with exact monotonic clocks and sequence numbers.
         let program_sha = sha256_hex(b"sealed-program");
@@ -200,7 +224,7 @@ impl Played {
         let nonce = sha256_hex(&[1u8]);
         raw_stream.push(drv(1, "launch", 10_000, [("nonce", text(&nonce))]));
         raw_stream.push(host(1, "opening", [("opening", int(1)), ("genesis", text(&genesis)), ("epoch", epoch.clone())]));
-        raw_stream.push(host(1, "handed", [("opening", int(1)), ("order", int(0)), ("id", int(10))]));
+        raw_stream.push(host(1, "handed", [("opening", int(1)), ("order", int(prepared)), ("id", int(10))]));
         raw_stream.push(host(1, "done", [("id", int(10)), ("state", initial.clone())]));
 
         let mut next_frame = 1usize;
@@ -222,6 +246,10 @@ impl Played {
             *clock += 1000;
             let deliv_at = *clock;
             raw_stream.push(host(1, "delivery", [("epoch", int(7)), ("id", int(8)), ("row", int(9)), ("frame", int(fno))]));
+            if let Some(state) = &earlier {
+                let own = [("epoch", int(7)), ("id", int(8)), ("row", int(9)), ("frame", int(fno)), ("order", int(2)), ("state", state.clone())];
+                raw_stream.push(host(1, "past", own));
+            }
             (fno, submit_at, deliv_at)
         };
 
@@ -285,6 +313,7 @@ impl Played {
         let txs: Vec<(u64, &Value)> = frames
             .iter()
             .enumerate()
+            .skip(ahead)
             .filter_map(|(idx, f)| f.get("transaction").map(|tx| ((idx + 1) as u64, tx)))
             .collect();
 
@@ -317,7 +346,8 @@ impl Played {
 
             dispatches += 1;
             let did = dispatches;
-            let is_job = v(tx, "job") != &Value::Null;
+            // The window's own layout has the number of a job in the journal, and the dispatch itself stores it.
+            let is_job = v(tx, "job") != &Value::Null && row_name != "work.layout.set";
             raw_stream.push(host(1, "begin", [
                 ("work", text("dispatch")), ("id", int(did)), ("opening", int(1)), ("command", hash(cmd)),
             ]));
@@ -520,7 +550,7 @@ impl Played {
         let stream_last = sha256_hex(stream_bytes.split(|&b| b == b'\n').rev().nth(1).unwrap());
 
         let Value::Object(ref mut seal_fields) = seal else { panic!() };
-        seal_fields.insert("start".into(), int(0));
+        seal_fields.insert("start".into(), int(ahead));
         let ends = object([
             ("format", text("c600-k2-ends-1")),
             ("header", stream_header.clone()),
@@ -559,7 +589,7 @@ impl Played {
                 ("active", int(0)),
                 ("state", text("began")),
                 ("segment", int(1)),
-                ("starts", object([("session", int(0))])),
+                ("starts", object([("session", int(ahead))])),
             ]),
         ];
         log_rows.extend(seen_rows);
@@ -609,8 +639,8 @@ impl Played {
             ("session", text(&format!("{task}/session"))),
             ("puzzle", text("jumble-off")),
             ("state_digest", initial),
-            ("history", int(0)),
-            ("prepared", Value::Array(vec![])),
+            ("history", int(moves)),
+            ("prepared", Value::Array(vec![Value::Null; prepared])),
             ("locks", Value::Array(vec![])),
             ("library", Value::Array(vec![])),
             ("documents", Value::Array(vec![])),
@@ -926,7 +956,7 @@ fn never_passes_null_or_unsaid_fact() {
 
 #[test]
 fn never_passes_commit_without_solver_press() {
-    let p = Played::new("never-unpressed", "run1/M5/1", "M5", "m5_unpressed");
+    let p = Played::new("never-unpressed", "run1/EJ/1", "EJ", "m5_unpressed");
     let (code, val, _) = p.run_unit("verdict.json");
     assert_eq!(code, 2, "unpressed commit must fail: {}", val.canonical());
     assert_eq!(v(&val, "verdict"), &text("Failed"));
@@ -972,20 +1002,72 @@ fn never_passes_evidence_of_another_unit_start_or_run() {
 
 #[test]
 fn never_passes_task_without_judge_and_catches_imported_macro() {
-    let p = Played::new("never-unjudged", "run1/M5/1", "M5", "m5_ok");
+    let p = Played::new("never-unjudged", "run1/EJ/1", "EJ", "m5_ok");
     let (code, val, err) = p.run_unit("verdict.json");
-    assert_eq!(code, 4, "M5 has no task judge -> Unprovable: stderr={err} verdict={}", val.canonical());
+    assert_eq!(code, 4, "EJ has no task judge -> Unprovable: stderr={err} verdict={}", val.canonical());
     assert_eq!(v(&val, "verdict"), &text("Unprovable"));
     assert_eq!(v(&val, "general"), &text("Passed"));
     assert_eq!(v(&val, "task_judge"), &text("none"));
     assert!(v(&val, "missing").as_array().unwrap().iter().any(|m| m.as_str().is_some_and(|s| s.contains("no task"))));
 
     // Imported macro on an unjudged task MUST Fail (general part fails!).
-    let p_imp = Played::new("never-unjudged-imp", "run1/M5/1", "M5", "m5_imported");
+    let p_imp = Played::new("never-unjudged-imp", "run1/EJ/1", "EJ", "m5_imported");
     let (code_i, val_i, _) = p_imp.run_unit("verdict_imp.json");
     assert_eq!(code_i, 2, "imported macro must fail: {}", val_i.canonical());
     assert_eq!(v(&val_i, "verdict"), &text("Failed"));
     assert_eq!(v(&val_i, "general"), &text("Failed"));
+}
+
+#[test]
+fn m5_and_m11_get_their_operands_filters_and_general_part() {
+    let (passed, failed, unprovable) = (text("Passed"), text("Failed"), text("Unprovable"));
+    let answer = |p: &Played, task: &str, operands: Value| {
+        let mut start = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+        *change(&mut start, "operands") = operands;
+        fs::write(&p.start_file, start.canonical() + "\n").unwrap();
+        let (code, val, _) = p.run_unit("verdict.json");
+        assert_eq!((code, v(&val, "task_judge")), (2, &text(task)), "{}", val.canonical());
+        val
+    };
+    let judged = |name: &str, unit: &str, task: &str, mode: &str, operands: Value| answer(&Played::new(name, unit, task, mode), task, operands);
+    // The first letter moves the piece whose home is 9426. No filter was used, and the statement was not read.
+    let val = judged("arm-m5", "run1/M5/1", "M5", "m5_ok", object([("Q", int(9426))]));
+    assert_eq!(v(&val, "general"), &passed, "{}", val.canonical());
+    let lines = [&unprovable, &passed, &failed, &failed, &unprovable, &passed].map(Value::clone);
+    assert_eq!(v(&val, "lines"), &Value::Array(lines.to_vec()));
+    let missing = v(&val, "missing").canonical();
+    assert!(missing.contains("line 1: ") && missing.contains("line 5: "), "{missing}");
+    // Its general part still asks for the solver's press.
+    let val = judged("arm-m5-unpressed", "run1/M5/1", "M5", "m5_unpressed", object([("Q", int(9426))]));
+    assert_eq!(v(&val, "general"), &failed, "{}", val.canonical());
+
+    let control = || object([("control", text("protection.orbit.unlock"))]);
+    let val = judged("arm-m11", "run1/M11/1", "M11", "m1", control());
+    let lines = [&unprovable, &failed, &failed, &failed].map(Value::clone);
+    assert_eq!(v(&val, "lines"), &Value::Array(lines.to_vec()));
+    // The window stored its layout by itself. The general part does not ask for a press of the solver there.
+    let p = Played::new("arm-m11-layout", "run1/M11/1", "M11", "m1_stored");
+    p.edit(|stream, _, _| {
+        let stored = hash("work.layout.set");
+        set(stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &stored).unwrap(), "press", int(0));
+    });
+    let val = answer(&p, "M11", control());
+    assert_eq!((v(&val, "general"), &v(&val, "lines").as_array().unwrap()[1]), (&passed, &unprovable), "{}", val.canonical());
+}
+
+/// The brief calls the moves of the start prepared, and M11's start also has a layout step, which is not the solver's own.
+#[test]
+fn m11_may_undo_the_layout_of_its_start_and_no_move_of_it() {
+    let (passed, unprovable) = (text("Passed"), text("Unprovable"));
+    for mode in ["m11_set", "m11_undo", "m11_redo"] {
+        let (code, val, _) = Played::new(mode, "run1/M11/1", "M11", mode).run_unit("verdict.json");
+        // The program's record has no rows yet for the help and the density.
+        let lines = [&unprovable, &unprovable, &passed, &passed].map(Value::clone);
+        assert_eq!((code, v(&val, "general"), v(&val, "lines")), (4, &passed, &Value::Array(lines.to_vec())), "{mode}: {}", val.canonical());
+    }
+    let (code, val, _) = Played::new("m11-move", "run1/M11/1", "M11", "m11_move").run_unit("verdict.json");
+    assert_eq!((code, v(&val, "general")), (2, &text("Failed")), "{}", val.canonical());
+    assert!(v(&val, "reasons").canonical().contains("action targeted a prepared entry"), "{}", val.canonical());
 }
 
 #[test]
@@ -1173,7 +1255,7 @@ fn unpressed(p: &Played) {
 
 #[test]
 fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
-    let p = Played::new("editor-m5", "run1/M5/1", "M5", "m5_editor");
+    let p = Played::new("editor-ej", "run1/EJ/1", "EJ", "m5_editor");
     let (code, val, err) = p.run_unit("right.json");
     assert_eq!((code, v(&val, "general")), (4, &text("Passed")), "stderr={err} {}", val.canonical());
     // The window heard each key of that press, so the commit came from something else, and nobody knows from what.
@@ -1185,7 +1267,7 @@ fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
     });
     let (code, val, _) = p.run_unit("heard.json");
     assert_eq!((code, v(&val, "general")), (4, &text("Unprovable")), "{}", val.canonical());
-    let p = Played::new("editor-m5-none", "run1/M5/1", "M5", "m5_editor");
+    let p = Played::new("editor-ej-none", "run1/EJ/1", "EJ", "m5_editor");
     unpressed(&p);
     let (code, said) = p.verdict("none.json");
     assert_eq!(code, 2, "no press of the solver: {said}");
@@ -1288,7 +1370,7 @@ fn a_file_cut_after_its_seal_is_unprovable_and_an_altered_one_failed() {
 fn a_missing_field_is_unprovable() {
     let p = Played::new("field-gone", "run1/M1/1", "M1", "m1");
     let start = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
-    for (at, key) in ["history", "files_digest", "state_digest", "task", "format"].iter().enumerate() {
+    for (at, key) in ["history", "prepared", "files_digest", "state_digest", "task", "format"].iter().enumerate() {
         let Value::Object(mut less) = start.clone() else { panic!() };
         less.remove(*key);
         fs::write(&p.start_file, Value::Object(less).canonical()).unwrap();
