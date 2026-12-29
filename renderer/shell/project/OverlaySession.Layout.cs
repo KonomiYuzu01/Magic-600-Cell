@@ -17,6 +17,8 @@ public sealed partial class OverlaySession
     private UserEvent? _input;
     private readonly List<(LayoutStep Step, UserEvent Press)> _pending = new();
     private bool _warned;
+    // The steps that this window has sent to the open solve. They alone bring back the look that they were made in.
+    private readonly HashSet<string> _sent = new(StringComparer.Ordinal);
 
     /// <summary>Whether the window takes up the arrangement of a solve that it opens, or leaves one: what it shows then is no
     /// change by the solver, unlike a step of the layout history that they take back.</summary>
@@ -49,13 +51,14 @@ public sealed partial class OverlaySession
     private void LeaveLayout()
     {
         _pending.Clear();
+        _sent.Clear();
         _input = null;
         _warned = false;
         if (_home != null && _window is { } window)
         {
             window.Tracker.Journal = null;
             var home = _home.State.Split(LayoutTracker.Cut);
-            if (InForce != null) home[0] = Over(Here().Look);
+            home[0] = AsNow(InForce != null ? Over(Here().Look) : home[0]);
             if (window.Layouts.Stored.TryGetValue(InWindow(home[1]), out string? own)) home[2] = own;
             home[^1] = _mark;
             window.Tracker.Picture(new[] { _home with { State = string.Join(LayoutTracker.Cut, home) } }, 0);
@@ -93,6 +96,7 @@ public sealed partial class OverlaySession
                 _window.Say(sent?.Why ?? sent?.Receipt?.Message ?? "The layout change could not be recorded", true);
                 return;
             }
+            _sent.Add(data!);
             tracker.Layout.Record(step.Name, step.State);
         }
     }
@@ -112,28 +116,28 @@ public sealed partial class OverlaySession
     private static string ForSolve(string look) => string.Join("\n", look.Split('\n').Where(line => !Personal(line)));
     private string WithSettings(string look) => string.Join("\n", ForSolve(look).Split('\n').Concat(_window!.Look.Store().Split('\n').Where(Personal)));
 
+    // A solve brings back its arrangement and the density of its panels. The theme, the text size and the fine tuning are the
+    // person's, as the settings are (owner, 28 December 2026): of a look that a solve was left in, the density alone is taken.
+    private string AsNow(string look)
+    {
+        static bool Dense(string line) => line.StartsWith("density=", StringComparison.Ordinal);
+        string? density = look.Split('\n').FirstOrDefault(Dense);
+        return string.Join("\n", _window!.Look.Store().Split('\n').Select(line => Dense(line) ? density ?? line : line));
+    }
+
     private void MissingPart()
     {
         if (!_warned) _window!.Say("Some parts of this layout are unavailable. The rest are in use.", true);
         _warned = true;
     }
 
-    private string[] Known(string[] parts)
+    // `sent`: this window made the step since the solve was opened, so its theme is one that was chosen here.
+    private string[] Known(string[] parts, bool sent)
     {
         IOverlayWindow w = _window!;
-        try { LookIn(WithSettings(parts[0]), w.Look, null); }
-        catch (FormatException)
-        {
-            MissingPart();
-            var known = Values(ForSolve(w.Look.Store()));
-            foreach (string line in parts[0].Split('\n'))
-            {
-                string[] pair = line.Split('=', 2);
-                try { LookIn(line, w.Look, null); if (pair.Length == 2) known[pair[0]] = pair[1]; }
-                catch (FormatException) { }
-            }
-            parts[0] = string.Join("\n", known.Select(p => p.Key + "=" + p.Value));
-        }
+        if (!sent) parts[0] = ForSolve(AsNow(parts[0]));
+        try { LookIn(parts[0], w.Look, null); }
+        catch (FormatException) { MissingPart(); parts[0] = ForSolve(w.Look.Store()); }
         if (!w.Layouts.Stored.ContainsKey(InWindow(parts[1])) && w.Keeps?.Stored(parts[1]) == null)
         { parts[1] = w.Layout; MissingPart(); }
         var model = LayoutPreviews.CopyOf(w.Model);
@@ -164,8 +168,9 @@ public sealed partial class OverlaySession
                 || Encoding.UTF8.GetString(bytes, 0, n).Split(LayoutTracker.Cut) is not { Length: 13 } parts)
             { MissingPart(); continue; }
             names[i + 1] = parts[0];
-            states[i] = Known(parts[1..7]);
-            states[i + 1] = Known(parts[7..]);
+            bool sent = _sent.Contains(packed);
+            states[i] = Known(parts[1..7], sent);
+            states[i + 1] = Known(parts[7..], sent);
         }
         // A prepared step holds no arrangement: the customisation file gives its look and its keys, as it stands now, and the panes
         // stay as the hand left them before it.

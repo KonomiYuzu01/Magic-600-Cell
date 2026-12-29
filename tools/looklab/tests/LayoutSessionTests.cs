@@ -23,11 +23,16 @@ internal static partial class Program
         (nameof(HandRefusedAndSwitched), HandRefusedAndSwitched),
         (nameof(HandWithoutSolve), HandWithoutSolve),
         (nameof(HandTellsAStepFromAnOpening), HandTellsAStepFromAnOpening),
+        (nameof(HandAnOldSolveBringsNoTheme), HandAnOldSolveBringsNoTheme),
+        (nameof(HandTheThemeOutlivesTheSolve), HandTheThemeOutlivesTheSolve),
+        (nameof(HandAThemeStepKeepsItsUndo), HandAThemeStepKeepsItsUndo),
     };
 
-    private static K2C1Window HandWindow(K2C1Host host, Func<bool>? busy = null, Func<bool>? drag = null, bool solve = true, bool safe = false)
+    private static K2C1Window HandWindow(K2C1Host host, Func<bool>? busy = null, Func<bool>? drag = null, bool solve = true, bool safe = false, Action<Appearance>? now = null, TestFolder? settings = null)
     {
         var w = new K2C1Window(host, safe);
+        if (settings != null) SettingsWorn(w, settings);
+        if (now != null) w.Tune(now);
         JsonElement? Page() => JsonSerializer.SerializeToElement(new
         {
             at = host.At, steps = Enumerable.Range(1, host.Steps.Count - 1).Select(i => host.Hand.GetValueOrDefault(i)).ToArray()
@@ -160,6 +165,13 @@ internal static partial class Program
         var next = HandWindow(host.Reopened());
         Equal((next.Look.Theme, next.Look.Density), ("graphite", "comfortable"));
         next.Press(K2C1Undo); next.Press(K2C1Redo);
+        Equal(next.Said.Count(s => s.Warns), 0, "a theme that is not taken is missed");
+        // The density is taken, so one that is gone is said, once, and the density of now stands.
+        Check(BrotliEncoder.TryCompress(Encoding.UTF8.GetBytes(text.Replace("density=comfortable", "density=retired")), buffer, out n), "test density");
+        host.Hand[1] = Convert.ToBase64String(buffer, 0, n);
+        next = HandWindow(host.Reopened());
+        Equal((next.Look.Theme, next.Look.Density), ("graphite", "compact"));
+        next.Press(K2C1Undo); next.Press(K2C1Redo);
         Equal(next.Said.Count(s => s.Warns), 1);
     }
 
@@ -206,5 +218,82 @@ internal static partial class Program
         w.Arrange(.65); w.Frame();
         Equal((host.At, w.Cursor), (0, 1));
         w.Press(K2C1Undo); Equal(w.Model.PairRatio, .5);
+    }
+
+    // ----- a solve brings back its arrangement and its density; theme, text size and fine tuning are the person's (owner, 28 December 2026) -----
+
+    private static string HandWorn(K2C1Window w) => string.Join("\n", w.Look.Store().Split('\n').Where(line => !line.StartsWith("density=", StringComparison.Ordinal)));
+    private static void HandWear(Appearance look, string theme, double scale, double share)
+    {
+        look.SetTheme(theme); look.SetDisplayScale(scale); look.SetSceneLook(ThemeFamily.SceneLooks[1]);
+        Knob knob = look.Family.Knobs["blackLevel"]; look.SetKnob("blackLevel", knob.Min + (knob.Max - knob.Min) * share);
+        look.SetOverride(look.System.Roles.Keys.First(), new Oklch(.5, .1, 200));
+    }
+
+    // It was left in another theme, size and tuning, with its own density and arrangement: five steps.
+    private static K2C1Host HandOldSolve()
+    {
+        var host = new K2C1Host(); var w = HandWindow(host);
+        foreach (var change in new Action<Appearance>[] { a => HandWear(a, "paper", 1.5, 1), a => a.SetDensity("comfortable"), a => a.SetDisplayScale(1.25), a => a.SetTheme("graphite") }) { w.Tune(change); w.Frame(); }
+        w.Arrange(.65); w.Frame(); w.Tune(a => a.SetTheme("paper")); w.Frame(); w.Press(K2C1Undo);
+        Equal((host.At, host.Hand.Count, w.Look.Theme, w.Look.DisplayScale), (5, 6, "graphite", 1.25));
+        return host.Reopened();
+    }
+
+    // Never: opening a solve changes the theme or the size, an undo there brings a theme that was not chosen since, or the opening writes.
+    private static void HandAnOldSolveBringsNoTheme()
+    {
+        var host = HandOldSolve(); var hand = host.Hand.OrderBy(step => step.Key).ToArray(); string file = host.File.Text;
+        foreach (var now in new Action<Appearance>?[] { null, a => HandWear(a, "paper", 2, .25) })
+        {
+            var plain = new K2C1Window(new K2C1Host()); if (now != null) plain.Tune(now);
+            string worn = HandWorn(plain); host.Calls.Clear();
+            var w = HandWindow(host.Reopened(), now: now);
+            Equal(HandWorn(w), worn, "opening the solve"); Equal((w.Look.Density, w.Model.PairRatio), ("comfortable", .65));
+            w.Tracker.Record(); w.Frame(); w.Frame();
+            Equal((host.At, w.Cursor, w.Steps.Length), (5, 5, 7), "opening makes a step");
+            Check(host.Hand.OrderBy(step => step.Key).SequenceEqual(hand) && host.File.Text == file && !host.Calls.Any(call => call == "work.layout.set" || call.StartsWith("commit", StringComparison.Ordinal)), "opening writes: " + string.Join(", ", host.Calls));
+            w.Press(K2C1Redo); Equal((HandWorn(w), host.At), (worn, 6), "a redo from an earlier sitting");
+            for (int at = 5; at >= 0; at--) { w.Press(K2C1Undo); Equal((HandWorn(w), host.At), (worn, at), "an undo from an earlier sitting"); }
+            Equal((w.Look.Density, w.Model.PairRatio), ("compact", .5));
+            w.Press(K2C1Roll, "5"); Equal((HandWorn(w), w.Look.Density, w.Model.PairRatio), (worn, "comfortable", .65));
+            Equal(w.Said.Count(said => said.Warns), 0, "a layout that is whole is said to miss a part");
+        }
+    }
+
+    // Never: a theme or a size that was chosen in an open solve goes when it closes, or when another one opens.
+    private static void HandTheThemeOutlivesTheSolve()
+    {
+        var old = HandOldSolve(); bool busy = false;
+        foreach (bool safe in new[] { false, true })
+        {
+            busy = false; var host = new K2C1Host { Safe = safe }; var w = HandWindow(host, () => busy, safe: safe);
+            w.Tune(a => HandWear(a, "paper", 1.75, .75)); w.Frame(); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); w.Arrange(.6); w.Frame();
+            string worn = HandWorn(w);
+            w.Switch(); Equal((HandWorn(w), w.Look.Density, w.Model.PairRatio), (worn, "compact", .5), "the solve closes");
+            Equal((w.Cursor, w.Steps.Length), (0, 1));
+            w.Switch(then: () => { foreach (var (at, step) in old.Hand) host.Hand[at] = step; host.Steps.AddRange(old.Steps.Skip(1)); host.At = old.At; });
+            Equal((HandWorn(w), w.Look.Density, w.Model.PairRatio, w.Cursor), (worn, "comfortable", .65, 5), "another one opens");
+            // One that was not yet sent as a step, since a turn ran, stays as well.
+            busy = true; w.Tune(a => a.SetTheme("graphite")); w.Frame(); Equal(host.At, 5); worn = HandWorn(w);
+            w.Switch(); Equal((HandWorn(w), w.Look.Theme, w.Look.Density), (worn, "graphite", "compact"), "it closes before the step was sent");
+        }
+    }
+
+    // Never: a theme step can no longer be undone with its own key while the solve is open, or is no step for who reads them.
+    private static void HandAThemeStepKeepsItsUndo()
+    {
+        var host = HandOldSolve(); var w = HandWindow(host); host.Calls.Clear();
+        w.Tune(a => a.SetTheme("paper")); w.Frame(); w.Tune(a => a.SetDisplayScale(2)); w.Frame(); w.Tune(a => a.SetDensity("compact")); w.Frame();
+        Equal((host.At, host.Calls.Count(call => call == "work.layout.set")), (8, 3), "a step of the look is not sent");
+        (string, double, string) Now() => (w.Look.Theme, w.Look.DisplayScale, w.Look.Density);
+        w.Press(K2C1Undo); Equal(Now(), ("paper", 2.0, "comfortable")); w.Press(K2C1Undo); Equal(Now(), ("paper", 1.0, "comfortable"));
+        w.Press(K2C1Undo); Equal(Now(), ("graphite", 1.0, "comfortable")); w.Press(K2C1Undo); Equal((Now(), w.Model.PairRatio), (("graphite", 1.0, "comfortable"), .5));
+        w.Press(K2C1Roll, "8"); Equal((Now(), w.Model.PairRatio), (("paper", 2.0, "compact"), .65)); w.Press(K2C1Roll, "0"); Equal(Now(), ("graphite", 1.0, "compact"));
+        // Over a prepared step the steps are read again: the ones of this opening still have their theme.
+        host = new K2C1Host(); w = HandWindow(host); w.Tune(a => a.SetTheme("paper")); w.Frame(); w.Script(K2C1Dense); w.Apply(); w.Frame(); Equal(host.At, 2);
+        w = HandWindow(host.Reopened()); Equal(Now(), ("graphite", 1.0, "comfortable")); w.Tune(a => a.SetDisplayScale(1.5)); w.Frame(); w.Tune(a => a.SetTheme("paper")); w.Frame(); Equal(host.At, 4);
+        w.Press(K2C1Roll, "0"); Equal((host.At, Now()), (0, ("graphite", 1.0, "compact"))); w.Press(K2C1Roll, "4"); Equal((host.At, Now()), (4, ("paper", 1.5, "comfortable")));
+        w = HandWindow(host.Reopened()); Equal(Now(), ("graphite", 1.0, "comfortable")); w.Press(K2C1Roll, "0"); w.Press(K2C1Roll, "4"); Equal((host.At, Now()), (4, ("graphite", 1.0, "comfortable")), "the next opening");
     }
 }
