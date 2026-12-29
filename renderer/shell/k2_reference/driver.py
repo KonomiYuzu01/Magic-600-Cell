@@ -490,6 +490,8 @@ class Unit:
         self.quiet = self.quiet + 1 if what == "silent" else 0
         self.note("decision", what=what, reply=reply.get("id"), ids=list(ids), on=self.given, **fields)
 
+    CUT_OFF = "Your reply was cut off; nothing was done."
+
     def decide(self, reply: dict) -> str | None:
         """Takes a whole reply, {"id", "stop_reason", "content"}, and counts it as one decision, whatever it holds. The answer is the
         text for the next message, or None: then its calls wait for `serve` or `drop`, in their order."""
@@ -503,7 +505,7 @@ class Unit:
             return ""
         if why in CUT:
             self.spend("cut off", reply)
-            return "Your reply was cut off; nothing was done."
+            return self.CUT_OFF
         found = calls(reply)
         ids = [one["id"] for one in found]
         if self.ids & set(ids):
@@ -586,7 +588,7 @@ class Unit:
 
     def act(self, actions: list[dict]) -> list:
         """Does the actions in order, up to the first that is not done for certain, or to a preview that the solver has not seen: that is
-        looked for between two actions and never in one. After them no key is down."""
+        looked for before each action, by the window once more right before its first event, and never in one. After them no key is down."""
         became, before, unseen = [], (self.frame, self.size), False
         try:
             for action in actions:
@@ -604,6 +606,9 @@ class Unit:
                 else:
                     became.append(self.did("became", self.press, action))
                 if became[-1] != DONE:
+                    unseen = became[-1] == NOTHING and self.unseen(False)  # it came up while this one was prepared
+                    if unseen and actions[len(became):]:
+                        self.note("left out", actions=actions[len(became):])
                     break
             self.let_go()
             picture, closed = self.look(), ""

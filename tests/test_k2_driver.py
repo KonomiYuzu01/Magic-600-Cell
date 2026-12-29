@@ -716,6 +716,33 @@ class Previews(Case):
         self.assertEqual([len(row["events"]) for row in self.rows("became")], [len(window.events(drag))])
         self.assertEqual(self.program.done, [drag])
 
+    def test_k2_r1_02_a_preview_that_comes_while_an_action_is_prepared_is_seen_first(self):
+        """The unit on window.Window: the clipboard takes two seconds, and in them a preview comes up. Its commit is another decision."""
+        for actions, words in (([COMMIT], "1 not done."), ([COMMIT, press("U")], "1 not done; 2 not done."), ([click()], "1 not done.")):
+            with self.subTest(actions):
+                self.setUp()
+                unit, api, count = self.unit(), fakes.Windows(), self.folder / "previews"
+                (self.folder / "ready.json").write_text(json.dumps(fakes.READY), encoding="utf-8")
+                count.write_bytes(b"")
+                api.pixels = [Windows.drawn(1)]
+                unit.window = window.Window(lambda: (["game.exe"], {}, self.folder, self.folder / "ready.json"), api, self.clock)
+                api.faults = {"empty clipboard 2": lambda: (self.clock.sleep(2), count.write_bytes(b"1\n")) and None}  # the first one is the start's
+
+                def talk():
+                    self.told = [unit.begin(), self.answer(unit, act(*actions))]
+                    self.assertEqual([one for one in api.log if one[0] in ("move", "button", "key")], [])
+                    api.pixels = [Windows.drawn(2)]  # what the commit brings
+                    self.told.append(self.answer(unit, act(COMMIT)))
+                    raise Stop("finish")
+                result = unit.played(talk)
+                self.assertEqual(result["reason"], "finish", result)
+                self.assertEqual([said[-1].split("\n")[0] for said in self.told[1:]], [f"{words} {UNSEEN}", "1 done."])
+                self.assertEqual([one[:3] for one in api.log if one[0] == "key"], [("key", "Enter", True), ("key", "Enter", False)])
+                self.assertEqual([row["on"]["previews"] for row in self.rows("decision")], [0, 1])
+                self.assertEqual([row["actions"] for row in self.rows("left out")], [actions[1:]] if actions[1:] else [])
+                self.assertEqual([(row["outcome"], len(row["events"])) for row in self.rows("became")], [(NOTHING, 0), (DONE, 2)])
+                self.assertNotIn("the first surprise", unit.moments)
+
     def test_a_program_that_does_not_count_its_previews_is_not_played(self):
         unit = self.unit()
         self.program.silent = True
@@ -1423,6 +1450,22 @@ class Windows(Case):
         lines = itertools.count(1)
         self.api.draw = lambda *_: (self.count.write_bytes(b"\n" * next(lines)), self.drawn(1))[1]  # it never rests
         self.assertEqual(self.window.see()[1]["previews"], len(self.count.read_bytes()) - 2)  # the last picture is not trusted to show the last
+
+    def test_k2_r1_02_the_last_look_at_the_count_is_right_before_the_first_event(self):
+        """Wherever a preview comes up in the preparation of an action, no event goes out; of an action that is under way all do."""
+        drag = {"do": "drag", "x": 0, "y": 9, "to_x": 9, "to_y": 0}
+        for action in (press("Enter"), press("Z", "Ctrl"), click(3, 4), drag, {"do": "type", "text": "ab"}, {"do": "scroll", "x": 1, "y": 2, "by": 3}):
+            for call in ("empty_clipboard_1", "front_1", *(("on_screen_1", "size_1", "under_1") if "x" in action else ())):
+                with self.subTest(action, call=call):
+                    self.setUp()
+                    self.opened(**{call: lambda: self.count.write_bytes(b"1\n") and None})
+                    self.assertEqual((self.do(action), self.window.went()), (NOTHING, []))
+                    self.assertEqual((self.do(action), self.window.went()), (NOTHING, []))  # and nothing until somebody has looked
+                    self.assertEqual(self.window.see()[1]["previews"], 1)
+                    self.assertEqual((self.do(action), len(self.window.went())), (DONE, len(window.events(action))))
+            self.setUp()
+            self.opened(send_1=lambda: self.count.write_bytes(b"1\n") and None)
+            self.assertEqual((self.do(action), len(self.window.went())), (DONE, len(window.events(action))))
 
     def test_a_picture_says_when_its_last_look_was_taken(self):
         self.opened()
@@ -2182,7 +2225,7 @@ class Subscription(Case):
         # What the client gives with a call is not looked at: the reply says it.
         self.carried(self.says(used(1)), self.asks(1, given=press_r))
         self.assertEqual(self.program.turns(), ["U"])
-        for script, turns in (([first, self.asks(1), self.asks(2), self.asks(4, call="toolu_1")], ["U"]), ([first, self.asks(1), second], ["U"]),
+        for script, turns in (([first, self.asks(1), self.asks(2), self.asks(4, call="toolu_1")], ["U"]),
                               ([first, self.asks(1), self.asks(2), first], ["U"])):
             result = self.carried(*script)
             self.assertIn(result["reason"], ("channel failure", "unusable reply"))
@@ -2197,7 +2240,7 @@ class Subscription(Case):
                               (self.says({"type": "redacted_thinking"}, used(1)), "unusable reply")):
             for script in ((reply, self.asks(1)), (self.asks(1), reply)):
                 self.ends(self.carried(*script), reason)
-                self.assertEqual((self.program.done, self.said), ([], {}))
+                self.assertEqual((self.program.done, [said["isError"] for said in self.said.values()]), ([], [True] * len(self.rows("decision"))))
         # A reply that broke off is gone with its calls, and the next one counts.
         self.carried(self.says(used(1), whole=False), self.says(used(2, given=act(press("R"))[1])), self.asks(2))
         self.assertEqual(self.program.turns(), ["R"])
@@ -2205,6 +2248,164 @@ class Subscription(Case):
                       {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-5-5"}}):
             self.ends(self.carried(("report", {"type": "stream_event", "event": event}), self.says(used(1)), self.asks(1)), "channel failure")
             self.assertEqual(self.program.done, [])
+
+    CUT = "Your reply was cut off; nothing was done."
+    OVER = "report", {"type": "result", "subtype": "success", "is_error": False}
+
+    @staticmethod
+    def answered(*numbers):
+        """The client's report that the solver got an answer to these calls."""
+        return "report", {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"toolu_{number}", "is_error": True, "content": "The client says why."} for number in numbers]}}
+
+    @staticmethod
+    def quota(status, **more):
+        return "report", {"type": "rate_limit_event", "rate_limit_info": {"status": status, "resetsAt": 1798534800, "rateLimitType": "five_hour"} | more}
+
+    def filled(self, script):
+        for one in script:
+            for item in one if isinstance(one, list) else [one]:
+                self.box.put(item)
+
+    def silent(self, *script, **more):
+        """Plays the script, after which the client says nothing more, and time passes."""
+        self.setUp()
+        unit = self.unit(**more)
+        talk = self.talk(unit)
+        self.filled(script)
+        real = self.box.get
+
+        def get(timeout):
+            try:
+                return real(block=False)
+            except queue.Empty:
+                self.clock.sleep(timeout)
+                raise
+        with mock.patch.object(self.box, "get", get):
+            return unit.played(lambda: (unit.begin(), talk.until(unit)))
+
+    def test_k2_r1_01_a_request_of_a_reply_that_was_thrown_away_gets_its_words(self):
+        """One decision, nothing pressed, and the unit goes on, whether the request comes before the end of the reply or after it."""
+        after = self.says(used(8, given=act(press("R"))[1])), self.asks(8)
+        left = "Left: 14 decisions, 80 actions, 14 minutes."
+        for why, words in (("max_tokens", f"{self.CUT}\n{left}"), ("model_context_window_exceeded", f"{self.CUT}\n{left}"), ("schema_enforcement_failed", left)):
+            self.setUp()  # what the other channel says to such a reply
+            unit = self.unit()
+            unit.played(lambda: (unit.begin(), self.assertEqual(self.answer(unit, {"stop_reason": why, "content": [used(1)]}), [words])))
+            for calls in ((1,), (1, 2)):
+                reply, asked = self.says(*map(used, calls), why=why), [self.asks(number) for number in calls]
+                for script in ((reply, asked), (asked, reply), (reply[:-3], asked, reply[-3:])):
+                    with self.subTest(why, calls=calls, first=script[0][0][0]):
+                        result = self.carried(*script, *after)
+                        self.ends(result, "no reply")  # the script was over
+                        self.assertEqual((self.program.turns(), result["used"]["decisions"]), (["R"], 2))
+                        self.assertFalse(self.said.pop(8)["isError"])
+                        self.assertEqual({number: (one["isError"], one["content"]) for number, one in self.said.items()},
+                                         {number: (True, [{"type": "text", "text": words}]) for number in calls})
+                        self.ends(self.silent(*script), "minutes used up")  # it waits for the solver, and for nothing else
+                        self.assertEqual(self.program.done, [])
+
+    def test_k2_r1_01_a_request_of_a_reply_that_broke_off_is_answered(self):
+        """The client had begun with the call when the stream broke off, and asks the solver again."""
+        broken, after = self.says(used(1), whole=False), self.says(used(2, given=act(press("R"))[1]))
+        for script in ((self.asks(1), broken, after), (broken, self.asks(1), after), (broken, after[:1], self.asks(1), after[1:]), (broken, after, self.asks(1))):
+            result = self.carried(*script, self.asks(2))
+            self.ends(result, "no reply")
+            self.assertEqual((self.program.turns(), result["used"]["decisions"]), (["R"], 1))
+            self.assertEqual({number: one["isError"] for number, one in self.said.items()}, {1: True, 2: False})
+
+    def test_k2_r1_01_such_a_call_may_be_taken_back_and_the_turn_may_end_with_it(self):
+        reply, after = self.says(used(1), why="max_tokens"), (self.says(used(2)), self.asks(2))
+        result = self.carried(self.asks(1), reply, *after, cancelled=[1])
+        self.assertEqual((self.program.turns(), result["used"]["decisions"], result["refused"], set(self.said)), (["U"], 2, 0, {2}))
+        for script in ((reply, self.OVER, self.asks(1)), (reply, self.asks(1), self.OVER), (self.asks(1), reply, self.OVER)):
+            result = self.carried(*script, *after)
+            self.ends(result, "no reply")
+            self.assertEqual((self.program.turns(), result["used"]["decisions"], set(self.said)), (["U"], 2, {1, 2}))
+            self.assertEqual([row["text"].split("\n")[0] for row in self.rows("told")][1:3], [self.CUT] * 2)
+
+    def test_k2_r1_01_a_cut_off_reply_on_the_last_decision_keeps_nobody_waiting(self):
+        """The unit has ended, and its questions follow in the same conversation, in which the request may still come."""
+        reply, words = self.says(used(1), why="max_tokens"), self.says({"type": "text", "text": "I look."}, why="end_turn")
+        for script in ((reply, self.OVER, self.asks(1)), (self.asks(1), reply), (reply, self.asks(1))):
+            self.setUp()
+            unit = self.unit(limits={"decisions": 1})
+            talk = self.talk(unit)
+            self.filled([*script, words, self.OVER])
+
+            def asks(message):
+                port = serve.Words(unit.in_time, unit.ids)
+                talk.until(port)
+                self.said = port.said
+                raise Stop("no reply", "one question is enough")
+            self.ends(unit.played(lambda: (unit.begin(), talk.until(unit)), asks), "decisions used up")
+            self.assertEqual((self.said, talk.asked, self.program.done), (["I look."], [], []))
+            answer = json.loads(self.answers.get(block=False))
+            self.assertEqual((answer["id"], answer["result"]["isError"], len(answer["result"]["content"])), (1, True, 1))
+
+    def test_k2_r1_01_a_call_that_the_client_answers_itself_waits_for_nobody(self):
+        both, last = self.says(used(1), used(2)), (self.says(used(3, given=act(press("F"))[1])), self.asks(3))
+        for script in ((both, self.asks(1), self.answered(1, 2)), (both, self.answered(2), self.asks(1)), (both[:-1], self.answered(2), both[-1:], self.asks(1)),
+                       (both, self.asks(1))):  # the last one goes on without a word of it
+            result = self.carried(*script, *last)
+            self.ends(result, "no reply")  # the script was over
+            self.assertEqual((self.program.turns(), result["used"]["decisions"], result["refused"], set(self.said)), (["U", "F"], 2, 1, {1, 3}))
+        self.ends(self.silent(both, self.asks(1), self.answered(1, 2)), "minutes used up")
+        # The only call of a reply too. A request that comes for it all the same does nothing: the solver was told something else.
+        one, late = self.says(used(1)), self.asks(1)
+        for script in ((one, self.answered(1), *last), (one, *last), (one, self.answered(1), late, *last), (one, last[0], late, last[1]),
+                       (one, last[0][:1], late, last[0][1:], last[1]), (one, *last, late)):
+            result = self.carried(*script)
+            self.ends(result, "no reply")
+            self.assertEqual((self.program.turns(), result["used"]["decisions"], result["refused"]), (["F"], 2, 1))
+            self.assertEqual({number: said["isError"] for number, said in self.said.items()}, {3: False} | ({1: True} if late in script else {}))
+        self.ends(self.carried(one, self.answered(1), *last, limits={"decisions": 1}), "decisions used up")
+        self.assertEqual(self.program.done, [])
+
+    def test_k2_r1_05_a_used_up_quota_ends_the_wait_at_once(self):
+        """The same stop as a lost client: a long unit pauses, and the wait is charged to nobody."""
+        reset, turn = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(1798534800)), (self.says(used(1)), self.asks(1))
+        for script, decisions in (((self.quota("rejected"),), 0), ((*turn, self.quota("rejected")), 1),
+                                  ((self.quota("allowed"), *turn, self.quota("allowed_warning"), self.quota("rejected")), 1)):
+            for long, kind in ((False, "infrastructure"), (True, "paused")):
+                result = self.silent(*script, long=long)
+                self.ends(result, "no reply", kind)
+                self.assertIn(reset, result["note"])
+                self.assertIn("five_hour", result["note"])
+                self.assertEqual((result["used"]["decisions"], len(self.program.turns())), (decisions, decisions))
+                self.assertLess(self.clock.now, 15)
+        result = self.play(self.unit(long=True), finish())  # after the reset it goes on where it was
+        self.ends(result, "finish", "finished")
+        self.assertEqual(result["used"], {"decisions": 2, "actions": 1})
+        for odd in ({"resetsAt": None}, {"resetsAt": "soon"}, {"resetsAt": 10**30}, {"resetsAt": -1}, {"rateLimitType": None}):
+            self.ends(self.silent(self.quota("rejected", **odd), long=True), "no reply", "paused")
+
+    def test_k2_r1_05_what_is_no_used_up_quota_changes_nothing(self):
+        turn, odd = (self.says(used(1)), self.asks(1)), [("report", {"type": "rate_limit_event"} | more) for more in (
+            {}, {"rate_limit_info": None}, {"rate_limit_info": "x"})]
+        for notice in (self.quota("allowed"), self.quota("allowed_warning"), *odd):
+            self.ends(self.silent(notice), "minutes used up")  # a solver may think as long as its time lasts
+            self.ends(self.silent(notice, *turn, notice), "minutes used up")
+            self.assertEqual(self.program.turns(), ["U"])
+        # A reply that begins after the notice, or a better notice, shows that the solver still gets an answer.
+        self.ends(self.silent(self.quota("rejected"), *turn), "minutes used up")
+        self.assertEqual(self.program.turns(), ["U"])
+        self.ends(self.silent(self.quota("rejected"), self.quota("allowed")), "minutes used up")
+        # A reply that is on its way may be silent for a while and still come to its end.
+        result = self.silent(turn[0][:3], self.quota("rejected"), long=True)
+        self.ends(result, "no reply", "paused")
+        self.assertGreater(self.clock.now, 60)
+        self.assertEqual(result["used"]["decisions"], 0)
+
+    def test_k2_r1_05_a_result_that_says_429_pauses(self):
+        failed = "report", {"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "You have hit your limit."}
+        for script, said in (((failed,), "429"), ((self.quota("rejected"), failed), "five_hour")):
+            for long, kind in ((False, "infrastructure"), (True, "paused")):
+                result = self.silent(*script, long=long)
+                self.ends(result, "no reply", kind)
+                self.assertIn(said, result["note"])
+                self.assertEqual(result["used"], {"decisions": 0, "actions": 0})
+                self.assertLess(self.clock.now, 5)
 
     def test_r4_10_a_cancelled_and_a_foreign_call_count_like_any_other(self):
         result = self.carried(self.asks(1), self.says(used(1)), self.says(used(2, given=act(press("R"))[1])), self.asks(2), cancelled=[1])
