@@ -681,7 +681,7 @@ internal static partial class Program
         K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { "Core: a typed word that is not entered" };
         foreach (var (row, argument, does) in new[] { (SessionLifecycle.Resume, two, two), (SessionLifecycle.New, SessionLifecycle.Standard, "Puzzle: Standard"), (SessionLifecycle.Practice, @"C:\f\fixture.json", @"C:\f\fixture.json") })
         {
-            window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines, new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
+            window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines.Where(said => said != K2FaultsKept(window.Life)), new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
             window.Asks(row, argument); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice"); Equal(window.Host.Rows.Count, 1);
             window = Begin(); window.Text("let a = 1;"); window.Asks(row, argument); Equal((window.Life.Question!.Texts.Count, window.Life.Question.Lines[^1]), (1, line), "with an unsaved text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice with a text");
         }

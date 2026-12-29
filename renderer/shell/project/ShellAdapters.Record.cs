@@ -122,14 +122,13 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
     private void Export()
     {
         if (_seat is not { } seat || _model.File() is not { } file) return;
-        var why = FileDialogs.Files.Ask(new FileQuestion(FileAsk.Save, "Save the record as a file", file.Name, new FileKind("Record", ".json")), paths =>
+        FileDialogs.Ask(seat, SolveRecord.Export, new FileQuestion(FileAsk.Save, "Save the record as a file", file.Name, new FileKind("Record", ".json")), paths =>
         {
             if (!ReferenceEquals(_seat, seat) || seat.Library is not { } library) return;
             var opened = library.OpenFolder(seat.Host, Path.GetDirectoryName(paths[0]) ?? "") == HostLibrary.Ok;
             if (opened && ServiceAnswers.Folder(library.Answer(seat.Host)) is { } folder) _model.Write(file, folder + "/" + Path.GetFileName(paths[0]));
             else Say(opened ? ServiceAnswers.Unreadable : ServiceAnswers.Plain(library.LastError(seat.Host)), true);
         });
-        if (why != null) Say(why, true);
     }
 
     public void Ask(RecordFile file, string destination) => ShellAdapters.Services.Asks(

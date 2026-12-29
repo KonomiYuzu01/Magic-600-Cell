@@ -274,7 +274,7 @@ internal static partial class Program
         string shell = Path.Combine(Root, "renderer/shell/project"); string At(string file) => File.ReadAllText(Path.Combine(shell, file)); string dialogs = At("FileDialogs.cs"), adapter = At("ShellAdapters.Services.cs"), research = At("ResearchLive.cs");
         var others = Directory.GetFiles(shell, "*.cs", SearchOption.AllDirectories).Where(file => !Regex.IsMatch(file, @"[\\/](obj|bin|\.godot)[\\/]") && Regex.IsMatch(File.ReadAllText(file), @"new FileDialog\b|FileDialogShow|UseNativeDialog")).Select(Path.GetFileName);
         Equal(string.Join(",", others), "FileDialogs.cs", "who opens a dialog"); Check(dialogs.Contains("DisplayServer.FileDialogShow(") && dialogs.Contains("FileChoice Files { get; } = new(Show"), "the chooser");
-        Check(adapter.Contains("FileDialogs.Files.Ask(question") && adapter.Contains("ReferenceEquals(_services, services)"), "the documents' rows"); Check(research.Contains("FileDialogs.Files.Ask(") && research.Contains("ReferenceEquals(Desk.Model, opening)"), "the research's rows");
+        Check(adapter.Contains("FileDialogs.Ask(seat, command, question") && adapter.Contains("ReferenceEquals(_services, services)"), "the documents' rows"); Check(research.Contains("FileDialogs.Ask(") && research.Contains("ReferenceEquals(Desk.Model, opening)"), "the research's rows");
         Check(!Regex.IsMatch(dialogs, @"GD\.|Log\b|PushError|PushWarning|e\.Message"), "the chooser writes a log or an exception's words");
     }
 }

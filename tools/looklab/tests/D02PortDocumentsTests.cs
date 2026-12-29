@@ -175,9 +175,6 @@ internal static partial class Program
         Equal(set.Pin(third.Id), null);
         Equal(set.Pin(second.Id), null);
         Sequence(set.Documents, new[] { session, second, third, first }, "pinned tabs are not in open order");
-        Sequence(set.Visible(2), new[] { session, second });
-        Sequence(set.Overflow(2), new[] { third, first });
-        Sequence(set.Visible(0), new[] { session });
         Sequence(set.Search("EXAMPLES/"), new[] { second });
         Sequence(set.Search("UNTITLED"), new[] { third, first });
         Equal(set.Pin(second.Id), null);

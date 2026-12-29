@@ -503,6 +503,18 @@ public sealed class PaletteModel
         if (clean.Length == 0) aliases.Remove(row.Id); else aliases[row.Id] = clean;
     }
     // Typed mode names a command and an argument of the solver's own: a row that is in no list.
+    // K2, run 1 (F1): the row whose path is typed at its own line, from that opening of the palette until the next one or its end.
+    public TypedPath? Asks { get; private set; }
+    public void Ask(TypedPath? asks) => Asks = asks;
+    public bool Waits(string line) => Asks?.Of(line) != null;
+    // Enter on a line: null where it is not that row's own. Otherwise what its path does once the palette is closed, or why it stays.
+    public (Action? Does, string? Why)? Enter(string line)
+    {
+        if (Asks is not { } asks || asks.Of(line) is not { } typed) return null;
+        var (file, why) = asks.Read(typed);
+        return file == null ? (null, $"{Label(asks.Command)}: {why}") : (() => asks.Take(file), null);
+    }
+
     public PaletteRow? Typed(string command, string? argument) =>
         registry.Commands.ContainsKey(command) ? Row(command, argument, argument == null ? null : registry.Commands[command].Label + ": " + CallLine.Words(command, argument)) : null;
 
@@ -517,6 +529,8 @@ public sealed class PaletteModel
     // The typed call that names a row which needs its argument and gives none, or only its first words
     // ("target.current.set();", "buffer.assign(\"B\");").
     public TypedCall? Lacking(string line) => CallLine.Read(line, registry) is { } call && Form(call.Command) is { Needed: true } form && form.Begun(call.Argument) != null ? call : null;
+    // K2, run 1 (F23): whether the line is a call of a row, which runs also where nobody runs scripts.
+    public bool Calls(string line) => CallLine.Read(line, registry) != null;
     // A command's own label, which its handler's refusal begins with ("Set Target: ...").
     public string Label(string command) => registry.Commands.TryGetValue(command, out ChromeCommand? row) ? row.Label : command;
     // Argument entry: typed mode with the row's id and the words of the argument it has, waiting for the rest.
@@ -589,6 +603,7 @@ public sealed class PaletteModel
     // The palette's list for the text in its field (ADR-D01.18): a search, or typed mode's rows.
     public IReadOnlyList<PaletteRow> Find(string text)
     {
+        if (Waits(text) && Typed(Asks!.Command, null) is { } waits) return new[] { waits with { Unavailable = null } };
         text = AsTyped(text) ?? text;
         if (!text.StartsWith('>'))
         {

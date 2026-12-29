@@ -89,7 +89,7 @@ internal static partial class ShellAdapters
 /// </summary>
 internal sealed class ServicesAdapter : IServicesAdapter
 {
-    private const string OpenRow = "file.document.open", SaveAsRow = "file.document.save_as";
+    private const string OpenRow = "file.document.open", SaveAsRow = "file.document.save_as", CloseRow = "file.document.close";
     private AdapterSeat? _seat;
     private SessionGate? _gate;
     private Func<IReadOnlyList<Loss>>? _losses;
@@ -114,7 +114,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     private bool Escapes(string command) => command == KeyMapModel.StopRow && Question.Asking != null && _seat?.Frame.OpenOverlay == null;
 
     public string? Unavailable(string command, string? argument) =>
-        _services is not { } services ? SessionRows.NoSession : Escapes(command) ? null : services.Reason(command, argument);
+        _services is not { } services ? SessionRows.NoSession : Escapes(command) || services.Closing(command, argument) != null ? null : services.Reason(command, argument);
 
     public void Follows(SessionGate gate, Func<IReadOnlyList<Loss>> losses)
     {
@@ -167,10 +167,15 @@ internal sealed class ServicesAdapter : IServicesAdapter
             D02.ShellDocuments.Search(argument!);
             return;
         }
+        if (asked != null && services.Closing(command, argument) is { } text && _seat is { } over)
+        {
+            AskClose(services, over, text);
+            return;
+        }
         // A program names its files; the solver may choose them.
         if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label) is var (question, chosen))
         {
-            var why = FileDialogs.Files.Ask(question, paths =>
+            FileDialogs.Ask(seat, command, question, paths =>
             {
                 // The answer comes later: the window may have another host by then.
                 if (ReferenceEquals(_services, services))
@@ -180,11 +185,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
                     Ran(services, command);
                     done(before);
                 }
-            });
-            if (why != null)
-            {
-                seat.Frame.Say(why, true);
-            }
+            }, SessionServices.Typed);
             return;
         }
         var spoke = _seat?.Frame.Said ?? 0;
@@ -256,6 +257,22 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
     }
 
+    // The solver saves the text first, drops it or keeps the document open. Only the text that the question named is dropped.
+    private void AskClose(SessionServices services, AdapterSeat seat, HeldDocument text) =>
+        Ask(seat, QuestionSheet.Drop, Array.Empty<string>(), new[] { new Loss(services.Name(text), text.Id) }, new(QuestionSheet.DropWord, () =>
+        {
+            if (!ReferenceEquals(_services, services))
+            {
+                return;
+            }
+            if (services.Drop(text, UserEvent.Click("close in a question")) is { } now)
+            {
+                AskClose(services, seat, now);
+                return;
+            }
+            Ran(services, CloseRow);
+        }), stay: QuestionSheet.KeepWord);
+
     private QuestionSheet Sheet(AdapterSeat seat)
     {
         if (_sheet == null)
@@ -317,11 +334,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
     // One question about what a yes would lose or save: each thing by its name under the heading that says which, with what the
     // solver can do for it first.
-    private void Ask(AdapterSeat seat, string title, IReadOnlyList<string> words, IReadOnlyList<Loss> losses, QuestionSheet.Way yes, Action? left = null)
+    private void Ask(AdapterSeat seat, string title, IReadOnlyList<string> words, IReadOnlyList<Loss> losses, QuestionSheet.Way yes, Action? left = null, string stay = QuestionSheet.StayWord)
     {
         var saveAs = seat.Registry.Commands[SaveAsRow].Label;
         Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,
-            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left);
+            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left, stay);
 
         // The file dialog asks for the path; the row's own answer says what became of it.
         void SaveAs(string document) => Execute(SaveAsRow, document + ":", UserEvent.Click("save as in a question"));
@@ -420,7 +437,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
 /// answers no. The list of the things scrolls, so the two answers stay in view with any number of them.</summary>
 internal sealed partial class QuestionSheet : ChromeOverlay
 {
-    public const string Leave = "Close the window?", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel";
+    public const string Leave = "Close the window?", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel",
+        Drop = "Close the document?", DropWord = "Discard", KeepWord = "Keep";
     private const float Share = .36f, Top = .18f;
 
     /// <summary>What a button of the sheet says and does.</summary>
@@ -452,7 +470,7 @@ internal sealed partial class QuestionSheet : ChromeOverlay
         Closed += Left;
     }
 
-    public void Ask(string title, IEnumerable<string> words, IEnumerable<Row> rows, Way yes, Action? left = null)
+    public void Ask(string title, IEnumerable<string> words, IEnumerable<Row> rows, Way yes, Action? left = null, string stay = StayWord)
     {
         // The question that still stands goes for this one.
         Left();
@@ -476,14 +494,14 @@ internal sealed partial class QuestionSheet : ChromeOverlay
             }
             _rows.AddChild(row);
         }
-        var stay = Answer(new(StayWord, () => { }));
-        _answers.AddChild(stay);
+        var stays = Answer(new(stay, () => { }));
+        _answers.AddChild(stays);
         _answers.AddChild(Answer(yes, true));
         _left = left;
         Open();
         Place();
         _scroll.ScrollVertical = 0;
-        stay.GrabFocus();
+        stays.GrabFocus();
     }
 
     public override bool Key(string key)

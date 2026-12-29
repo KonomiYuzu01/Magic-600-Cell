@@ -104,6 +104,7 @@ public sealed partial class CommandPalette : ChromeOverlay
     // The acceptance run of 8 December 2026 (A5, A7): the palette's own notice: why Enter ran nothing, or the refusal of
     // a run, under the rows and in the dumps' text while it shows. The next typing in the query takes it away.
     public const string NoticeName = "PaletteNotice";
+    public const string NoScripts = "No command has this id, and a script runs in the editor";
     public Label Notice { get; } = new() { AutowrapMode = TextServer.AutowrapMode.WordSmart, Name = NoticeName, Visible = false };
     // What the frame said last (ChromeFrame.Said, Message, MessageWarns): a run whose handler refuses it says
     // "<label>: <why>" as a warning. With none given a run closes the palette whatever its handler says.
@@ -175,6 +176,7 @@ public sealed partial class CommandPalette : ChromeOverlay
         showAll.Pressed += () => { if (Command != null) Safe.Raise(Command, PaletteSelection.ShowAllRow, null); else SetShowAll(!Model.ShowAll); };
         // The selection is the opening's: it goes when the palette closes.
         Closed += () => Model.Over(null);
+        Closed += () => Model.Ask(null);
         list.AddThemeConstantOverride("separation", 0);
         Query.TextChanged += _ => { Selected = 0; Tell(null); Refresh(); };
         Query.GuiInput += Typed;
@@ -188,7 +190,14 @@ public sealed partial class CommandPalette : ChromeOverlay
     public override void Open(bool byKeyboard) { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(byKeyboard); }
     // Where the keys go now, which the open list does not have any more.
     public Func<IReadOnlyList<string>>? Contexts { get; set; }
-    private void Opened(bool byKeyboard = false) { if (!IsOpen) Model.From = Contexts?.Invoke(); base.Open(byKeyboard); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Tell(null); Refresh(); Query.GrabFocus(); }
+    private void Opened(bool byKeyboard = false) { if (!IsOpen) Model.From = Contexts?.Invoke(); base.Open(byKeyboard); Model.Ask(null); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Tell(null); Refresh(); Query.GrabFocus(); }
+
+    // K2, run 1 (F1): opens at a row's own line, where its path is typed.
+    public void Open(TypedPath asks)
+    {
+        base.Open(); MenuRow = -1; AliasFor = null; Model.Ask(asks);
+        Query.Text = asks.Line; Query.CaretColumn = Query.Text.Length; Selected = 0; Refresh(); Tell($"{Model.Label(asks.Command)}: {FileChoice.NoDialog}"); Query.GrabFocus();
+    }
 
     public void Type(string text) { Query.Text = text; Selected = 0; Tell(null); Refresh(); }
 
@@ -244,8 +253,17 @@ public sealed partial class CommandPalette : ChromeOverlay
     public bool Accept()
     {
         if (AliasFor != null) { Model.Alias(AliasFor, Query.Text.TrimStart('=')); Leave(); return true; }
-        if (Query.Text.StartsWith('>') && Query.Text.Substring(1).Trim() is { Length: > 0 } line && (Rows.Count == 0 || line.Contains('(')))
+        if (Model.Enter(Query.Text) is var (does, bad))
         {
+            if (does == null) { Tell(bad); return false; }
+            Close(); Safe.Raise(does);
+            return true;
+        }
+        bool scripts = TypedLine != null;
+        if (Query.Text.StartsWith('>') && Query.Text.Substring(1).Trim() is { Length: > 0 } line && (Rows.Count == 0 || line.Contains('(') && (scripts || !Model.Calls(line))))
+        {
+            // K2, run 1 (F23): nobody runs a script line here, so the line stays.
+            if (!scripts) { Tell(NoScripts); return false; }
             // The acceptance run of 8 December 2026 (A4): a typed call of a row that needs its argument, with none
             // ("> target.current.set();"), is refused with the argument's form; it never runs and never picks one.
             if (Model.Lacking(line) is { } lacking) { Tell(Model.Needs(lacking.Command, lacking.Argument)); return false; }
@@ -290,9 +308,10 @@ public sealed partial class CommandPalette : ChromeOverlay
     private void Describe()
     {
         if (AliasFor != null) { Help.Text = $"Alias for \"{AliasFor.Label}\": type it after = and press Enter. An empty alias takes it away. Esc leaves."; return; }
+        if (Model.Waits(Query.Text)) { Help.Text = Model.Asks!.Words; return; }
         if (Rows.Count == 0)
         {
-            Help.Text = Query.Text.StartsWith('>') ? "Type a command or a script line. Up recalls. A run never commits." : "No command matches.";
+            Help.Text = !Query.Text.StartsWith('>') ? "No command matches." : TypedLine == null ? "Type a command's id and what it takes. Scripts run in the editor." : "Type a command or a script line. Up recalls. A run never commits.";
             return;
         }
         PaletteRow row = Rows[Math.Min(Selected, Rows.Count - 1)];

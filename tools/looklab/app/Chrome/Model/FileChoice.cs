@@ -23,13 +23,42 @@ public sealed record FileQuestion(FileAsk Ask, string Title, string? Name = null
             ? path : path + Kinds[Math.Clamp(kind, 0, Kinds.Length - 1)].Endings[0];
 }
 
+// K2, run 1 (F1): where no file dialog shows, the row's own line in the palette takes the path. Folder: the one folder that paths are
+// in, or null where they are full ones. Resolve: the asker's own reading of a path, and whether its file must be there.
+public sealed record TypedPath(string Command, FileQuestion Question, Action<IReadOnlyList<string>> Chosen, string? Folder = null, Func<string, bool, (string? Path, string? Why)>? Resolve = null)
+{
+    public string Line => PaletteModel.Entry(Command);
+
+    public string Words
+    {
+        get
+        {
+            string what = Question.Ask switch { FileAsk.Folder => "the folder", FileAsk.OpenMany => "one file", _ => "the file" };
+            string name = Question.Name ?? "name" + (Question.Kinds.Length > 0 ? Question.Kinds[0].Endings[0] : "");
+            return Folder == null ? $"Type the full path of {what}, then Enter." : $"Type the path of {what}, as in {Path.GetFileName(Path.TrimEndingDirectorySeparator(Folder))}/{name}, then Enter.";
+        }
+    }
+
+    // What a line of the palette gives after the row, or null where it is another line.
+    public string? Of(string line) => line.StartsWith(Line.TrimEnd(), StringComparison.Ordinal) && line[(Line.Length - 1)..] is var rest && (rest.Length == 0 || rest[0] == ' ') ? rest.Trim() : null;
+
+    // The path for these words, or why there is none.
+    public (string? Path, string? Why) Read(string typed)
+    {
+        bool there = Question.Ask is FileAsk.Open or FileAsk.OpenMany;
+        return Resolve?.Invoke(typed, there) ?? FileChoice.ResolveTyped(Folder, null, typed, Folder != null, there);
+    }
+
+    public void Take(string path) => Chosen(new[] { Question.Named(path, 0) });
+}
+
 // K2 P4-30: the window's one way to the system's file dialog, without the dialog itself (renderer/shell/project/FileDialogs.cs).
 // One dialog stands at a time, since the window goes on behind it: a second request is refused and opens none. An answer
 // counts once, and a cancel does nothing. The next dialog starts in the folder that was used last.
 public sealed class FileChoice
 {
     public const string Standing = "a file dialog is open: answer that one first";
-    public const string NoDialog = "this system shows no file dialog here: type the path after the row's name";
+    public const string NoDialog = "no file dialog shows here, so type the path";
 
     // Shows the dialog in a folder. Why it does not show, or null: its answer comes later, on the window's thread, with the
     // paths and the kind chosen, or with no path where it was cancelled.
