@@ -1574,9 +1574,15 @@ pub fn units(ctx: &Context, state: &State, named: Option<&[i64]>) -> Result<Valu
             groups
         }
     };
+    // The poses of a mixed solve share frames, whose facts are then found once and not again for each pose.
+    let all = if named.is_none() { pose_facts(ctx, t, state)? } else { Vec::new() };
     let mut rows = Vec::new();
     for members in groups {
-        let f = t.facts(ctx, state.pose_of(members[0] as usize))?;
+        let first = members[0] as usize;
+        let f = match all.get(state.pose_ids()[first] as usize) {
+            Some(f) => f.clone(),
+            None => t.facts(ctx, state.pose_of(first))?,
+        };
         rows.push(obj(vec![
             ("members", ids(&members)),
             ("pose", text(&f.key)),

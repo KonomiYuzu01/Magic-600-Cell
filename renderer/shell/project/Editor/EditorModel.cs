@@ -62,15 +62,19 @@ internal static class ScriptImports
 /// <summary>What the panel's line says of a text that was read (K2 gap 26w). Until a command ran, it names the key that runs one.</summary>
 internal static class EditorWords
 {
-    public const string First = "First mistake", RunKey = "Ctrl+Enter runs the command at the cursor",
+    public const string First = "First mistake", Empty = "nothing to run yet", RunKey = "Ctrl+Enter runs the command at the cursor",
         Waits = "the script waits for your click: the views say for what", WaitsNoMore = "the script no longer waits for a click";
-    private static readonly Regex Code = new(@"\b[A-Z]{2,3}\d*:[a-z0-9_]+(?:\.[a-z0-9_]+)+(?::\s*)?", RegexOptions.CultureInvariant);
+    private static readonly Regex Code = new(@"\b[A-Z]{2,3}\d*:[a-z0-9_]+(?:\.[a-z0-9_]+)+(?::\s*)?", RegexOptions.CultureInvariant),
+        Comments = new(@"\A(?:[ \t\r\n]|#[^\n]*)*\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    /// <summary>Whether a text holds nothing but blanks and comments, as a new script does: that is no mistake yet.</summary>
+    public static bool IsEmpty(string text) => Comments.IsMatch(text);
 
     /// <summary>How a run ended, in a sentence. Its job and its code are in the Console's record (<see cref="RunLines"/>).</summary>
     public static string Ended(string status, string? detail)
     {
         var words = Code.Replace(detail ?? string.Empty, string.Empty).Trim();
-        return "the run ended: " + RunLines.Shown(words.Length == 0 ? status : words);
+        return "the run ended: " + RunLines.Shown(words.Length > 0 ? words : status == "cancelled" ? "you stopped it" : status);
     }
 
     private const string Outside = "is outside the admitted base tier";

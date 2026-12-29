@@ -6,16 +6,26 @@
 mod driver;
 
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use c600_kernel::json::{self, Value};
 use c600_shell_editor::examples::EXAMPLES;
 use c600_shell_editor::*;
+use c600_shell_host::m6h_pump;
+use c600_shell_host::preview::m6h_preview_result;
 use c600_shell_host::turns::Puzzle;
 use driver::*;
 
 /// Opens a new solve of `puzzle` and gives it `source` as the solver's own script, with its rows; the program's entries.
 fn install(name: &str, puzzle: Puzzle, source: &str) -> (Host, Vec<String>) {
-    let (host, editor) = (Host::open_puzzle(name, puzzle), Editor::new());
+    let host = Host::open_puzzle(name, puzzle);
+    let rows = give(&host, name, source);
+    (host, rows)
+}
+
+/// Gives the open solve `source` as the solver's own script, with its rows; the program's entries.
+fn give(host: &Host, name: &str, source: &str) -> Vec<String> {
+    let editor = Editor::new();
     host.text(field(&editor.set_text(source), "digest"));
     let identity = host.answer().get("identity").expect("the open puzzle").clone();
     let modules = json::object([("identity", identity)]).canonical();
@@ -33,7 +43,29 @@ fn install(name: &str, puzzle: Puzzle, source: &str) -> (Host, Vec<String>) {
     for entry in &entries {
         host.ok(host.register(field(&program, "module"), entry, entry, ""), entry);
     }
-    (host, entries.iter().map(|entry| format!("tool.{}.{entry}", field(&program, "module"))).collect())
+    entries.iter().map(|entry| format!("tool.{}.{entry}", field(&program, "module"))).collect()
+}
+
+/// Mixes the open jumbled solve as the window does: the scramble's draw, its preview and the commit.
+fn mix(host: &Host, length: u32) {
+    let (receipt, _) = host.invoke_with("jumble.scramble", &format!(r#"{{"length":{length},"seed":7}}"#));
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let staged = || host.invoke_with("operation.preview", r#"{"draft":{"record":"jumble/scramble"}}"#).0;
+    while status(&staged()) == "refused" {
+        assert!(Instant::now() < deadline, "no scramble");
+        std::thread::sleep(Duration::from_millis(200));
+        // SAFETY: a live handle.
+        host.ok(unsafe { m6h_pump(host.host) }, "pump");
+    }
+    host.computed();
+    host.present();
+    std::thread::sleep(Duration::from_millis(300));
+    let id = host.preview().get("preview").and_then(Value::as_i64).expect("the preview") as u64;
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_preview_result(host.host, id) }, "the preview's result");
+    let args = host.answer().get("value").and_then(|value| value.get("commit_args")).expect("the commit").canonical();
+    assert_eq!(status(&host.invoke_with("jumble.word.commit", &args).0), "committed");
 }
 
 /// The puzzle of an example, as the host opens it.
@@ -67,6 +99,33 @@ fn every_example_runs_as_the_solvers_own_script() {
         assert!(wrong.is_empty(), "{}:\n{}", example.name, wrong.join("\n"));
         assert_eq!((host.digest(), host.journal()), (head, journal), "{}: a read changes nothing", example.name);
     }
+}
+
+/// On a mixed jumbled solve nearly each piece has a pose of its own, and one answer has at most 16 MiB. The reads of the
+/// example fit there, also the first one, for which nothing of the state is known yet. A read of what never fits says so.
+#[test]
+fn the_reads_of_the_example_fit_a_mixed_solve() {
+    let host = Host::open_puzzle("example-mixed", Puzzle::JumbleOn);
+    mix(&host, 100);
+    let reads = EXAMPLES.iter().find(|example| example.name == "Reads, Jumble").expect("the example");
+    let mut rows = give(&host, "reads", reads.text);
+    let units = rows.iter().position(|row| row.ends_with(".units_of_all_pieces")).expect("the units");
+    rows.swap(0, units);
+    for (n, row) in rows.iter().enumerate() {
+        assert_eq!(status(&host.invoke(row).0), "running", "{row}");
+        let (run, result) = host.ran();
+        assert_eq!(field(&run, "status"), "completed", "{row}: {}", run.canonical());
+        let output = field(&result, "output");
+        assert!(n > 0 || output.matches("members").count() > 20_000, "{row}: {} bytes", output.len());
+    }
+    let points = EXAMPLES.iter().find(|example| example.name == "Draw points, Jumble").expect("the example");
+    let row = &give(&host, "points", points.text)[0];
+    assert_eq!(status(&host.invoke(row).0), "running");
+    let run = host.ran().0;
+    let line = 1 + points.text.split_once("read_snapshot<").expect("the read").0.matches('\n').count();
+    let words = "one answer may hold 16 MiB. Ask for fewer fields, or take a part";
+    assert_eq!(field(&run, "detail"), format!("it reached a limit at line {line}: {words}"));
+    assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", "KN7:resource_limit.host_exhausted"));
 }
 
 /// The window tells the host the text of an example as one that is written in it, before the field shows it as any other

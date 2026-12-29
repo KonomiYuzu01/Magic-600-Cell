@@ -3,9 +3,12 @@ module example_reads requires [];
 
 import quadratic "quadratic";
 
-# Each command shows one read: its name, its argument and the type of its answer.
-export command heights_of_poses() -> record { lattice_key: Text, poses: Map<Text, record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> } effects [snapshot] {
-    return read_snapshot<record { lattice_key: Text, poses: Map<Text, record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> }>("heights");
+# Each command shows one read: its name, its argument and the fields that it asks for.
+# One answer may hold 16 MiB, so ask a mixed solve only for the fields that you use.
+
+# "heights" also has the map poses, which is too large on a mixed solve. The example that draws points reads it.
+export command heights_in_short() -> record { max_left_height: Nat, off: Nat, phi: Nat } effects [snapshot] {
+    return read_snapshot<record { max_left_height: Nat, off: Nat, phi: Nat }>("heights");
 }
 
 export command counts_by_height() -> record { max_above_6: List<Nat>, n_0: Nat, n_2: Nat, n_4: Nat, n_6: Nat, n_above_6: Nat } effects [snapshot] {
@@ -28,8 +31,10 @@ export command straddlers_of_a_cap() -> record { cap: Nat, pieces: List<Nat>, st
     return read_snapshot<record { cap: Nat, pieces: List<Nat>, status: Text, uncertain: Nat }>("straddlers", 0);
 }
 
-export command units_of_all_pieces() -> record { complete: Bool, units: List<record { branches: List<Int>, domain: Text, heights: List<Nat>, members: List<Nat>, pose: Text }> } effects [snapshot] {
-    return read_snapshot<record { complete: Bool, units: List<record { branches: List<Int>, domain: Text, heights: List<Nat>, members: List<Nat>, pose: Text }> }>("units", "all");
+# A unit also has heights: List<Nat>, branches: List<Int>, domain: Text and pose: Text. On a mixed solve read the lists
+# one after the other. domain and pose are too large there for all units: name the pieces of one, as in list<Nat>(9).
+export command units_of_all_pieces() -> record { units: List<record { members: List<Nat> }> } effects [snapshot] {
+    return read_snapshot<record { units: List<record { members: List<Nat> }> }>("units", "all");
 }
 
 export command journal_entries() -> record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text } effects [snapshot] {
