@@ -49,6 +49,9 @@ public static class ChromeWidgets
         }
     }
 
+    /// <summary>The width that a label's text needs on lines of its own.</summary>
+    public static double Needed(Label label) => TextWidth(label.GetThemeFont("font"), label.GetThemeFontSize("font_size"), label.Text);
+
     private static float TextWidth(Font font, int size, string text) =>
         text.Split('\n').Max(line => font.GetStringSize(line, HorizontalAlignment.Left, -1, size).X);
 
@@ -494,6 +497,7 @@ public sealed partial class ChromeFrame : Control
         PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };
         Build();
         AddChild(Overlays); Overlays.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        AddChild(noticeCard); noticeTip.AddChild(noticeWhole); AddChild(noticeTip);
         AddChild(new NumberKeeper(), false, InternalMode.Back);
     }
 
@@ -579,7 +583,7 @@ public sealed partial class ChromeFrame : Control
         if (tokens.Density != Tokens.Density) NoteLayoutChange();
         Tokens = tokens;
         if (rebuild) { Build(); return; }
-        Theme = ChromeTheme.Build(tokens); Notice.AddThemeColorOverride("font_color", tokens.C("severity.warning"));
+        Theme = ChromeTheme.Build(tokens); Notice.AddThemeColorOverride("font_color", NoticeInk); SeatNotice();
         Safe.Raise(Recoloured);
     }
     public event Action? Recoloured;
@@ -831,8 +835,11 @@ public sealed partial class ChromeFrame : Control
     {
         message = text; messageWarns = warning; noticeLeft = 6; Said++;
         Notice.Text = text; Notice.TooltipText = text; Notice.Visible = true;
-        Notice.AddThemeColorOverride("font_color", Tokens.C(warning ? "severity.warning" : "text.dim"));
+        Notice.AddThemeColorOverride("font_color", NoticeInk);
+        SeatNotice();
     }
+    // The ink of what stands: the model's refusal and a warning have the one, a message has the other.
+    private Color NoticeInk => Tokens.C(Model.Refusal is { } refusal && Notice.Text == refusal || messageWarns && Notice.Text == message ? "severity.warning" : "text.dim");
 
     // The outside review's U-12 and U-13 (8 December 2026): a notice stands for six seconds, but not past an act that
     // makes it false. The host withdraws it then: the Timer's refusal once the timer changes, a layout's line once
@@ -843,7 +850,7 @@ public sealed partial class ChromeFrame : Control
         if (message == null || which != null && !which(message)) return false;
         message = null; messageWarns = false; ClearKeyNote();
         // The model's own refusal has the slot while it stands: it keeps its words and its time.
-        if (Model.Refusal == null) { noticeLeft = 0; Notice.Text = ""; Notice.TooltipText = ""; }
+        if (Model.Refusal == null) { noticeLeft = 0; Notice.Text = ""; Notice.TooltipText = ""; SeatNotice(); }
         return true;
     }
 
@@ -938,6 +945,8 @@ public sealed partial class ChromeFrame : Control
     public void ShowFullText(Control? under)
     {
         string? full = under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;
+        // A notice on its card wraps and has not the pointer, so what it leaves out is not found above.
+        if (OnCutNotice) full = FullText.OneLine(Notice.Text);
         ViewFrame? view = full == null ? null : PointedView;
         if (full == FullTextShown && ReferenceEquals(view, fullIn)) return;
         if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;
@@ -1104,6 +1113,7 @@ public sealed partial class ChromeFrame : Control
             // F2 of run 1: the engine spends an Escape on a tooltip that is up. Gone before that, it leaves the key to what is open.
             if (key.Keycode == Key.Escape) TipWatch.Clear(this);
         }
+        if (input is InputEventMouseButton) noticeRests = 0;
         if (changes == null) return;
         // C21: a button's press or release and a drag are the pointer acting, until the frame's next process step; a
         // key ends it. A control's own signal (a tab's press, a splitter's drag) comes after this, in the same event.
@@ -1123,8 +1133,9 @@ public sealed partial class ChromeFrame : Control
         Flush();
         Hover(pointer is not { } mouse ? null : Global.GetGlobalRect().HasPoint(mouse) ? Global : Local.GetGlobalRect().HasPoint(mouse) ? Local : null);
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
+        PointAtNotice(delta);
         if (pointer is { } at) TipWatch.Follow(GetViewport().GuiGetHoveredControl(), at);
-        if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
+        if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { SeatNotice(); Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
         if (changes == null) return;
         // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows
         // only while its step is the layout history's newest, which the history says after the frame is laid out.
@@ -1157,13 +1168,13 @@ public sealed partial class ChromeFrame : Control
         AddChild(window); MoveChild(window, 0); window.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         if (OpenGround) window.AddChild(new GroundMask(this));
         var column = (VBoxContainer)Tight(new VBoxContainer()); window.AddChild(column);
-        // Feedback in place: the notice has the quiet slot of the top bar, so it never moves the layout.
-        if (Notice != null && IsInstanceValid(Notice) && Notice.GetParent() == null) Notice.QueueFree();
+        // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
+        ClearNotice();
         Notice = ChromeWidgets.Text(Model.Refusal ?? message ?? "", "DimLabel", true); Notice.Name = "FrameNotice";
-        Notice.AddThemeColorOverride("font_color", Tokens.C(Model.Refusal != null || messageWarns ? "severity.warning" : "text.dim"));
+        Notice.AddThemeColorOverride("font_color", NoticeInk);
         Notice.HorizontalAlignment = HorizontalAlignment.Right;
         if (Model.Refusal != null) noticeLeft = 6;
-        if (!focus) column.AddChild(TopBar());
+        if (focus) noticeCard.AddChild(Notice); else column.AddChild(TopBar());
         var middle = (HBoxContainer)Tight(new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill }); column.AddChild(middle);
         // K2: what the side panels have is known before the panes beside them are made, which give way to a drawing. The rails stand
         // in the window first, so that their own width counts.
@@ -1212,6 +1223,7 @@ public sealed partial class ChromeFrame : Control
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
         ShowLayoutMarks();
+        SeatNotice();
         if (focusOwner != null && IsInstanceValid(focusOwner) && focusOwner.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null)
             focusOwner.GrabFocus();
     }
@@ -1238,6 +1250,7 @@ public sealed partial class ChromeFrame : Control
     private Control TopBar()
     {
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
+        topBar = bar;
         // The bar clips at the window's edge instead of widening the frame (owner, 26 November 2026).
         var clip = new ScrollContainer { Name = "TopBarClip", HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
         bar.AddChild(clip);
@@ -1321,7 +1334,9 @@ public sealed partial class ChromeFrame : Control
             layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;
             row.AddChild(layoutLine);
         }
-        row.AddChild(Notice);
+        // The slot has the same room with the notice in it and without.
+        noticeSlot = new HBoxContainer { Name = NoticeCard.SlotName, CustomMinimumSize = new Vector2(1, 0), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        noticeSlot.AddChild(Notice); noticeSlot.Resized += SeatNotice; row.AddChild(noticeSlot);
         if (alerts > 0)
         {
             // The error lamp: something failed while the window was open.

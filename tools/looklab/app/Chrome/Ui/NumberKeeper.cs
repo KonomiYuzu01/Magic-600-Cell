@@ -122,14 +122,29 @@ public sealed partial class NumberKeeper : Node
     /// <summary>A text in at most <paramref name="most"/> lines of <paramref name="room"/> pixels, as they can be shown.</summary>
     public static string Flow(Font font, int size, string text, float room, int most) => Lines(font, size, text, 0, room, room, most, HorizontalAlignment.Left) ?? text;
 
+    /// <summary>How many lines a label that wraps needs in <paramref name="room"/> pixels, and how high the first <paramref name="most"/> of them are.</summary>
+    public static (int Lines, float High) Fold(Font font, int size, string text, float room, int most, int spacing)
+    {
+        using TextParagraph flow = Paragraph(font, size, text, room);
+        int count = flow.GetLineCount(), shown = Math.Clamp(count, 1, most); float high = spacing * (shown - 1);
+        for (int i = 0; i < Math.Min(count, shown); i++) high += Math.Max(flow.GetLineSize(i).Y, font.GetHeight(size));
+        return (count, Mathf.Ceil(high));
+    }
+
+    private static TextParagraph Paragraph(Font font, int size, string text, float room)
+    {
+        var flow = new TextParagraph { Width = room, BreakFlags = TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive };
+        flow.AddString(text, font, size);
+        return flow;
+    }
+
     private static string? Lines(Font font, int size, string text, float left, float right, float room, int most, HorizontalAlignment side)
     {
         double Of(string part) => Wide(font, size, part);
         string whole = text;
         // A number wider than the lines would be broken into two.
         foreach ((int from, int to) in WholeNumbers.Of(text).Reverse()) if (Of(text[from..to]) > room + FullText.Slack) text = text[..from] + WholeNumbers.More + text[to..];
-        using var flow = new TextParagraph { Width = room, BreakFlags = TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive };
-        flow.AddString(text, font, size);
+        using TextParagraph flow = Paragraph(font, size, text, room);
         int count = flow.GetLineCount(); bool over = most > 0 && count > most;
         if (!over && left <= 0 && right >= room) return text == whole ? null : text;
         var lines = new List<string>();
