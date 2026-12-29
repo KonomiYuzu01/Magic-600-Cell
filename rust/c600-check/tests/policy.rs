@@ -13,8 +13,8 @@ use c600_ir::build::*;
 use c600_ir::{ChildCaps, Expr, Goal, KernelOp, Level, Lit, Program, Puzzle, ReceiptField, Ty};
 use support::tool;
 
-const TABLE_DIGEST: &str = "d8bcfda26bd9554b040c6467987734e3f79aa262372785de7c5aeff4075a85cf";
-const BASE_DIGEST: &str = "0e137d33b67321e45fba24f44a7ffd93c8afcd6bcfe7cdde3f270176ebeaa8be";
+const TABLE_DIGEST: &str = "62643b3803f413241a6aa62ea06c120e27c02decf523996584840de47888882e";
+const BASE_DIGEST: &str = "6b5fc2b6d9eeb4e71f78dfd138d1df0505ee0b225dc007f3a1162c116effd02a";
 /// An engine row outside the base tier: repair_list stays out (owner ruling of 27 December 2026).
 const OUTSIDE: &str = "repair_list";
 const TOOL_CLASSES: [AuthorClass; 4] =
@@ -71,7 +71,7 @@ fn b1_shipped_table_loads_and_its_identity_is_the_digest_of_its_bytes() {
 
 #[test]
 fn b1_shipped_files_are_lf_utf8_without_bom() {
-    for (bytes, size) in [(TABLE_V2, 1457), (BASE_TIER_V2, 79254)] {
+    for (bytes, size) in [(TABLE_V2, 1457), (BASE_TIER_V2, 79880)] {
         assert_eq!(bytes.len(), size);
         assert!(str::from_utf8(bytes).is_ok());
         assert!(!bytes.starts_with(b"\xef\xbb\xbf"));
@@ -194,10 +194,14 @@ fn b1_loader_refuses_malformed_base_tier_entries() {
         (base.replacen(r#""policy_table": 2"#, r#""policy_table": 1"#, 1), "policy_table", "differs"),
         (base.replacen(r#""kind": "function""#, r#""kind": "other""#, 1), "kind", "expected function or row"),
         (base.replacen(r#""kind": "function""#, r#""kind": "function", "extra": 1"#, 1), "extra", "unknown key"),
-        (base.replacen(source, r#""source": "rust/../completion.6cs:4","#, 1), "source", "relative"),
-        (base.replacen(source, r#""source": "rust\\completion.6cs:4","#, 1), "source", "relative"),
+        (base.replacen(source, r#""source": "rust/../completion.6cs#key","#, 1), "source", "relative"),
+        (base.replacen(source, r#""source": "rust\\completion.6cs#key","#, 1), "source", "relative"),
         (base.replacen(source, r#""source": "rust/completion.6cs","#, 1), "source", "relative"),
-        (base.replacen(source, r#""source": "rust/completion.6cs:04","#, 1), "source", "positive line"),
+        // A line number would give the policy another identity whenever code above the definition moves.
+        (base.replacen(source, r#""source": "rust/completion.6cs:4","#, 1), "source", "name of a definition"),
+        (base.replacen(source, r#""source": "rust/completion.6cs#4","#, 1), "source", "name of a definition"),
+        (base.replacen(source, r#""source": "rust/completion.6cs:4#key","#, 1), "source", "relative"),
+        (base.replacen(source, r#""source": "rust/completion.6cs#Goal::","#, 1), "source", "name of a definition"),
         (base.replacen(reason, r#""reason": "\uD83D\u0000","#, 1), "reason", "surrogate"),
         (base.replacen(reason, "\"reason\": \"invalid\ttext\",", 1), "reason", "control byte"),
     ];

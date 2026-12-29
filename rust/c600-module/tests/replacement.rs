@@ -33,7 +33,7 @@ fn original_bytes_are_pinned() {
         [
             "d02c6beacf317d9d68dca8844b66506b4e7ed7ac2fc1e36b1afbb7459f1a49e8",
             "de735c48e5b32e31e938247350d049d742f666b59040528190f301fe64150f3a",
-            "238e1a86e05ee194d496ca8b53a3f94617d1071859083302a1a90d32a4bbea52",
+            "50d0595442e15b24133068828a052cd1826a868b5767b394f4ed06dd1a4c4780",
         ]
     );
 }
@@ -205,7 +205,7 @@ fn same_bytes_different_author_invalidates_check() {
         NOT_GRANTED
     );
     let original = activate(&a);
-    assert_eq!(hex(&original.approval().digest()), "238e1a86e05ee194d496ca8b53a3f94617d1071859083302a1a90d32a4bbea52");
+    assert_eq!(hex(&original.approval().digest()), "50d0595442e15b24133068828a052cd1826a868b5767b394f4ed06dd1a4c4780");
     assert_eq!(original.closure().lock.bytes(), package(&root, &[SOURCE]).lock);
     assert_eq!(original.approval().entry.grant, Grant::none());
 }

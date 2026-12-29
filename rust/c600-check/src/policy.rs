@@ -423,7 +423,8 @@ fn load_tier_entry(
     };
     let source = entry.text("source")?;
     if !valid_source(&source) {
-        return Err(error(&entry.field("source"), "expected a relative slash-separated path and a positive line"));
+        let expected = "expected a relative slash-separated path, `#` and the name of a definition";
+        return Err(error(&entry.field("source"), expected));
     }
     let clauses = entry.texts("clauses")?;
     if clauses.is_empty() {
@@ -436,12 +437,17 @@ fn load_tier_entry(
     Ok(TierEntry { item, source, definition, facts, ruling, classes, clauses, reason, lean })
 }
 
+/// `<file>#<name>`: the file and the definition's own name in it. It has no line number, so code that moves in its file
+/// leaves the policy identity, and with it every approval, as it is.
 fn valid_source(source: &str) -> bool {
-    source.rsplit_once(':').is_some_and(|(path, line)| {
+    source.split_once('#').is_some_and(|(path, name)| {
         !path.contains(['\\', ':'])
             && path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
-            && matches!(line.as_bytes().first(), Some(b'1'..=b'9'))
-            && line.bytes().all(|byte| byte.is_ascii_digit())
+            && name.split("::").all(|part| {
+                !part.starts_with(|first: char| first.is_ascii_digit())
+                    && !part.is_empty()
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
     })
 }
 
