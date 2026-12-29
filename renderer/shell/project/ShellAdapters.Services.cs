@@ -401,6 +401,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
         public (bool Taken, string Answer, string Why) Document(string document) => Take("m6h_document", _library.Document(_host, document));
 
+        public (bool Taken, string Answer, string Why) DocumentFile(string document) => Take("m6h_document_file", _library.DocumentFile(_host, document));
+
+        public (bool Taken, string Answer, string Why) Choose(string expect, string digest, string version) =>
+            Take("m6h_choose_document_on", _library.ChooseDocumentOn(_host, expect, digest, version));
+
         public (bool Taken, string Answer, string Why) Edit(string expect, string contents)
         {
             var code = _library.EditDocumentOn(_host, expect, contents, out var answer);

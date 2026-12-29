@@ -16,6 +16,8 @@ public sealed unsafe partial class HostLibrary
         "m6h_open_folder",
         "m6h_documents",
         "m6h_document",
+        "m6h_document_file",
+        "m6h_choose_document_on",
         "m6h_edit_document_on",
         "m6h_invoke_on",
         "m6h_bind_document_on",
@@ -42,6 +44,28 @@ public sealed unsafe partial class HostLibrary
     /// "document", "number", "kind", "file", "sha256", "edit", "dirty", "readable", "contents"}, with null contents when its
     /// bytes are no text.</summary>
     public int Document(IntPtr host, string document) => Named(host, "m6h_document", document);
+
+    /// <summary>Reads the open document <paramref name="document"/> with its file as that is now: <see cref="Answer"/> gives what
+    /// <see cref="Document"/> gives and "disk", null without a file, else {"contents", "sha256"}, with null contents when the file is
+    /// no text.</summary>
+    public int DocumentFile(IntPtr host, string document) => Named(host, "m6h_document_file", document);
+
+    /// <summary>The solver saw the document of <paramref name="expect"/> and its file with the digest <paramref name="sha256"/>, and
+    /// goes on with one of the two texts: "text", the document's own, or "file". No file is written. <see cref="Answer"/> gives the
+    /// document as it is then, or a code, where the document or its file is another by now and nothing was done.</summary>
+    public int ChooseDocumentOn(IntPtr host, string expect, string sha256, string version)
+    {
+        var e = Encoding.UTF8.GetBytes(expect);
+        var s = Encoding.UTF8.GetBytes(sha256);
+        var v = Encoding.UTF8.GetBytes(version);
+        fixed (byte* eb = e)
+        fixed (byte* sb = s)
+        fixed (byte* vb = v)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, byte*, nuint, int>)_exports["m6h_choose_document_on"])(host, eb,
+                (nuint)e.Length, sb, (nuint)s.Length, vb, (nuint)v.Length);
+        }
+    }
 
     /// <summary>
     /// Makes <paramref name="contents"/> the contents of the open document that <paramref name="expect"/> describes as the

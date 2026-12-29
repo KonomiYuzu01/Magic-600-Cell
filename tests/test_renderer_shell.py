@@ -439,9 +439,10 @@ class ShellProject(unittest.TestCase):
         presses = re.findall(r'Run\?\.Invoke\((\w+), [^()]*UserEvent\.Click\("editor"\)\)', adapter)
         self.assertEqual(presses, ["NewRow", "OpenRow", "ModulesRow"])
         self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 3)
-        # A script has no second, read-only copy beside the live editor.
+        # A script has no second, read-only copy beside the live editor. While its file has another text it stands in a pane of
+        # its own instead, with the bar that chooses between the two (K2 A-01).
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
-        self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)
+        self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here && document.DiskText == null)", documents)
 
     def test_the_words_of_a_script_have_one_set_of_colours(self):
         """The eight classes of the owner's pick, from the tokens, in one class; the live editor's words are the language's."""

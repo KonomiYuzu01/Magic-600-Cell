@@ -9,6 +9,7 @@ namespace Magic600.Chrome;
 // buttons: the other version in the pane, Keep exit contents and Use file on disk. The line wraps and the buttons
 // flow, so the bar fits a narrow pane. It shows only while the document holds both versions (Offer). Each button
 // gives its word to the host (Chosen: show, keep or file); nothing here changes a document or closes the bar.
+// K2 A-01: a document of a live solve has it too, whenever its file changed, in words of its own (DiskChoice).
 public sealed partial class DiskChoiceBar : VBoxContainer
 {
     public const string BarName = "DiskChoice", LineName = "DiskChoiceLine", ButtonsName = "DiskChoiceButtons";
@@ -17,18 +18,18 @@ public sealed partial class DiskChoiceBar : VBoxContainer
     public bool Offered => Visible;
     public string Line => line.Text;
     private readonly Label line;
-    private readonly Button show;
+    private readonly Button show, keep, file;
 
     public DiskChoiceBar()
     {
         Name = BarName; Visible = false;
         line = ChromeWidgets.Text("", "AccentLabel"); line.Name = LineName; line.AutowrapMode = TextServer.AutowrapMode.WordSmart; AddChild(line);
         var buttons = new HFlowContainer { Name = ButtonsName }; AddChild(buttons);
-        show = ChromeWidgets.Tool(DiskChoice.ShowLabel(false), DiskChoice.ShowTip); show.Name = ShowName;
+        show = ChromeWidgets.Tool("", DiskChoice.ShowTip); show.Name = ShowName;
         show.Pressed += () => Safe.Raise(Chosen, DiskChoice.ShowWord); buttons.AddChild(show);
-        Button keep = ChromeWidgets.Tool(DiskChoice.KeepLabel, DiskChoice.KeepTip); keep.Name = KeepName;
+        keep = ChromeWidgets.Tool(DiskChoice.KeepLabel, DiskChoice.KeepTip); keep.Name = KeepName;
         keep.Pressed += () => Safe.Raise(Chosen, DiskChoice.KeepWord); buttons.AddChild(keep);
-        Button file = ChromeWidgets.Tool(DiskChoice.FileLabel, DiskChoice.FileTip); file.Name = FileName;
+        file = ChromeWidgets.Tool(DiskChoice.FileLabel, DiskChoice.FileTip); file.Name = FileName;
         file.Pressed += () => Safe.Raise(Chosen, DiskChoice.FileWord); buttons.AddChild(file);
     }
 
@@ -39,6 +40,8 @@ public sealed partial class DiskChoiceBar : VBoxContainer
         Visible = document.DiskText != null;
         if (!Visible) return;
         line.Text = DiskChoice.Line(document);
-        show.Text = DiskChoice.ShowLabel(document.ShowsDisk);
+        show.Text = DiskChoice.ShowLabel(document);
+        (keep.Text, keep.TooltipText) = DiskChoice.Keep(document);
+        (file.Text, file.TooltipText) = DiskChoice.Take(document);
     }
 }
