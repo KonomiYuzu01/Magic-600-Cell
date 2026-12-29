@@ -1116,7 +1116,7 @@
     {
       "kind": "row",
       "row": "heights",
-      "source": "rust/c600-jumble-tool/src/rows.rs:322",
+      "source": "rust/c600-jumble-tool/src/rows.rs:353",
       "definition": "heights() gives JI.6's per-pose height table of the open jumbled solve at the head: the lattice key, each distinct pose's piece count, domain, tree heights and branches, max_left_height, phi and height_counts.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1138,7 +1138,7 @@
     {
       "kind": "row",
       "row": "height_counts",
-      "source": "rust/c600-jumble-tool/src/rows.rs:323",
+      "source": "rust/c600-jumble-tool/src/rows.rs:354",
       "definition": "height_counts() gives the height_counts projection of JI.6's heights table at the head of the open jumbled solve: piece counts n_0, n_2, n_4, n_6, n_above_6 and max_above_6.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1160,7 +1160,7 @@
     {
       "kind": "row",
       "row": "nu",
-      "source": "rust/c600-jumble-tool/src/rows.rs:369",
+      "source": "rust/c600-jumble-tool/src/rows.rs:400",
       "definition": "nu() gives KN2.4's 45-component invariant vector ν of the open jumbled solve's witnessed base in A5's fixed C5 convention (43 F2 bits and 2 F5 coordinates), or null with its reason when ν is undefined off the lattice.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1182,7 +1182,7 @@
     {
       "kind": "row",
       "row": "rim_summary",
-      "source": "rust/c600-jumble-tool/src/rows.rs:385",
+      "source": "rust/c600-jumble-tool/src/rows.rs:416",
       "definition": "rim_summary() gives KN2.4's rim summary at the head of the open jumbled solve: status, digest, completeness, uncertain cap count, grip_n (sum of N_c over admissible caps) and one row per cap in cap-ID order with status, blocked, N_c, In_c, Out_c, A_c, F_c, at_floor and undefined.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1204,7 +1204,7 @@
     {
       "kind": "row",
       "row": "covers",
-      "source": "rust/c600-jumble-tool/src/rows.rs:393",
+      "source": "rust/c600-jumble-tool/src/rows.rs:424",
       "definition": "covers(c) gives KN2.4's cover table at the named cap c of the open jumbled solve: for each of the 80 meeting caps d in cap-ID order, both directions (c covers d and d covers c) with their inside, outside and aligned counts, face-piece flag and straddlers, or not-applicable reason, and status error when c is blocked or closed.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1225,7 +1225,7 @@
     {
       "kind": "row",
       "row": "straddlers",
-      "source": "rust/c600-jumble-tool/src/rows.rs:447",
+      "source": "rust/c600-jumble-tool/src/rows.rs:478",
       "definition": "straddlers(c) gives every certified straddler of the named cap c at the head of the open jumbled solve: status, piece IDs in ascending order, exact Q5 point-pair certificates and the uncertain piece count.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1246,7 +1246,7 @@
     {
       "kind": "row",
       "row": "units",
-      "source": "rust/c600-jumble-tool/src/rows.rs:458",
+      "source": "rust/c600-jumble-tool/src/rows.rs:489",
       "definition": "units(a) gives JI.9's off-lattice pose units at the head of the open jumbled solve: for a named list of pieces, that unit's record; for \"all\", every exact-pose equivalence class of off-lattice pieces ordered by smallest member, each with members, pose, domain, heights and branches.",
       "facts": "state-dependent",
       "ruling": "in",

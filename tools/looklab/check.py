@@ -19,6 +19,9 @@ LAB = Path("tools/looklab")
 GODOT_EXE = "Godot_v4.7.2-stable_mono_win64_console.exe"
 GODOT_VERSION = "4.7.2.stable.mono"
 BUILD_TIMEOUT = 180
+# The window's own tests: 88 s to 178 s for 1,350 to 1,425 tests on GitHub's runners on 28 December 2026, and one
+# runner had not finished after 180 s. The limit is about three times the slowest finished run.
+TEST_TIMEOUT = 600
 GODOT_TIMEOUT = 120
 # App runs report their directories from an autoload as they start.
 DIRECTORY_TIMEOUT = 20
@@ -252,7 +255,7 @@ def core_check(temporary, env):
     ]
     for number, command in enumerate(steps, 1):
         print(f"looklab core: step {number}/3", flush=True)
-        run = run_process(command, cwd=ROOT, env=env, timeout=BUILD_TIMEOUT)
+        run = run_process(command, cwd=ROOT, env=env, timeout=TEST_TIMEOUT if number == 3 else BUILD_TIMEOUT)
         require_success(run)
         if number == 3:
             print(run.stdout, end="")
