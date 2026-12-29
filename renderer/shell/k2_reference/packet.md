@@ -112,10 +112,10 @@ own; the task then begins on the untouched start state and knows nothing of it. 
 again. After the entry, and after the task, come the same four neutral questions, first about the first turn that worked and the first
 surprise, each with the picture of that moment, and then about the whole. The driver finds the two moments by signs that it can read
 without judging: the session's journal grew; an action was refused or not done, or the picture did not change. After a task the last
-question is the form of the **report on the feel**, the same for every level: at most ten suggestions in order of weight, and what must
-not change. An answer that does not fit the form is asked for once more. The questions cost no decision and no time of the unit, and no
-answer goes into anything that the solver is told later. The result says in `report` whether the report is there: without it a unit is
-not complete, and its end stays the same.
+question is the form of the **report on the feel**, the same for every level: at most ten changes to the design in order of weight,
+large ones included, then what is plainly broken in a list of its own, and what must not change. An answer that does not fit the form
+is asked for once more. The questions cost no decision and no time of the unit, and no answer goes into anything that the solver is
+told later. The result says in `report` whether the report is there: without it a unit is not complete, and its end stays the same.
 
 `feel.py read` computes from the evidence what the driver can measure: the time, decisions and actions until the session's journal grew,
 how soon the window answered, wrong tries, and changes between keyboard and pointer. From a private record that was kept whole it takes
@@ -304,13 +304,15 @@ first one, until somebody has looked at it.
    Prompts, briefs and limits are never changed to help.
 5. The reports on the feel go the same way, in one list for the run:
    - The second reader gets `feel.py form` and `feel.py read EVIDENCE --blind`, and `feel.py take FILE UNIT` keeps its list with the unit.
-   - `feel.py gather RUN --out FOLDER` writes `list.json` and `list.md`. A unit that failed or stopped is a fault, and so is each place
-     where a person would give up; everything else is a suggestion. What the checker says of a unit is handed on with `--passed UNIT` or
+   - `feel.py gather RUN --out FOLDER` writes `list.json` and `list.md`. A unit that failed or stopped is a fault, and so is each thing
+     that is plainly broken and each place where a person would give up; everything else is a suggestion. In `list.md` the changes to the
+     design stand before the units, large ones first. What the checker says of a unit is handed on with `--passed UNIT` or
      `--failed UNIT`, once; in run 1 and run 2 the list stays open until every finished unit has its verdict. Until a unit has its second
      list, the solver's stays out. If the owner's word lets it in without one, no second list is taken for that unit any more.
    - In `list.json` a fault gets `closed`: a commit with the test (`FILE` or `FILE::NAME`) or the walk that shows it, or the owner's word.
-     A suggestion gets `choice`: taken, later or no, and whose word it is. Gathering again keeps both. What is missing needs the owner's
-     word, and needs it again when its reason has changed.
+     A suggestion gets `choice`: taken, later or no, and whose word it is. Each change that a reader suggests gets `clause`, by hand and
+     after the run: the ADR clause that it would touch, like `ADR-D03.16`, or `none`. Gathering again keeps all three. What is missing
+     needs the owner's word, and needs it again when its reason has changed.
    - `feel.py check LIST` ends with 1 and names what is open. Run 2 does not begin before it ends with 0 for run 1.
 6. Language friction (problems in the user-tool language) is sorted into library, kernel rows (engine command-table rows),
    OV-5 (the ownership/provenance gate for user words) and syntax or IR (intermediate representation) for the owner's

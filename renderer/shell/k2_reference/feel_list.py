@@ -16,19 +16,23 @@ closes it.
 
 list.json has the format "m600-k2-feel-list/1" and holds
     units      every unit with its level, its end, the checker's verdict, whether report and second list are there, and how many rows it has
-    rows       a `fault` for each unit that failed or stopped and for each suggestion at a place where a person would give up, and a
-               `suggestion` for each other one, in the readers' own words. `by` is who wrote it, `whose` who speaks of this moment, `beside` the
-               other reader's rows about it, and `evidence` the place: a row of the unit's evidence, or second.json, and the number there
+    rows       a `fault` for each unit that failed or stopped, for each thing that is plainly broken and for each suggestion at a place where a
+               person would give up, and a `suggestion` for each other one, in the readers' own words. `by` is who wrote it, `whose` who speaks
+               of this moment, `beside` the other reader's rows about it, and `evidence` the place: a row of the unit's evidence, or
+               second.json, and the number there
     keep       the things that must not change, in the same way
     missing    what keeps a unit from having all its rows. A row that is not gathered again stays, with `gathered` false. If its unit is there,
                what was missing has come, or another row says what is missing now; if not, the row is as open as before
-A person writes into two fields only, and a second gathering keeps what stands there:
+A person writes into three fields only, and a second gathering keeps what stands there:
     closed     of a fault: {"commit", "test"} or {"commit", "walk"}, which shows it, or {"owner": the word and its date}. The test is a file
                of tests in this checkout, or one test in it as FILE::NAME. What is missing is closed by the owner's word alone, and for
                the reason that stands beside it: with another reason the row is open again. A report that nobody was asked for, after a stop
                that is neither the solver's nor the product's, needs no word
     choice     of a suggestion: {"is": "taken", "later" or "no", "by": whose word it is}
-list.md is the same for reading, and nothing is read from it.
+    clause     of each change that a reader suggests, also at a place where a person would give up: the clause of an ADR that it would touch,
+               like "ADR-D03.16", or several with commas between, or "none"
+list.md is the same for reading, and nothing is read from it. After what is missing come the changes to the design, the large ones of the whole
+run before the small ones, and in each the first of every report before the second.
 
 Nothing is written if a report belongs to another run or unit, if the old list cannot be read, holds a row that is gone or says something else
 in one, or if a text names a path of the machine, the account, a private text or a key. As long as the second reader's list of a unit is not
@@ -61,6 +65,8 @@ from driver import fault  # noqa: E402
 
 LIST, SECOND, SHOWN = "m600-k2-feel-list/1", "m600-k2-feel-second/1", "m600-k2-feel-shown/1"
 READERS = {"solver": "s", "second reader": "r"}  # and the letter of their rows
+LETTER = {"suggestions": "", "broken": "b", "keep": "k"}  # and the one of the part of the report
+CLAUSES = re.compile(r"none|ADR-[A-Z]\d+\.\d+(?:, ADR-[A-Z]\d+\.\d+)*")
 HELD = ("no-second", "second-damaged")  # what keeps the solver's list out
 ASKED = ("finished", "solver", "product")  # after an end of these classes the driver asks for the report
 LONG = ("ES", "EJ")
@@ -259,14 +265,17 @@ def unit(name: str, folder: Path, verdict: str | None, released: set[tuple[str, 
         return counted(found)
     for by, report, place in (("solver", row and row["report"], {"part": "evidence", "row": row and row["n"]}),
                               ("second reader", seen, {"part": "second.json", "row": None})):
-        for group in ("suggestions", "keep") if report else ():
+        for group in LETTER if report else ():
             for number, one in enumerate(report[group], 1):
                 own_words = own | one | {"by": by, "whose": by, "beside": [], "evidence": {"unit": name} | place | {"number": number}, "end": said}
+                label = {"id": f"{dot}.{READERS[by]}{LETTER[group]}{number}"}
                 if group == "keep":
-                    found["keep"].append({"id": f"{dot}.{READERS[by]}k{number}"} | own_words)
+                    found["keep"].append(label | own_words)
+                elif group == "broken":
+                    found["rows"].append(label | {"kind": "fault"} | dict.fromkeys(feel.FORM["suggestions"]["fields"]) | own_words | {"closed": None})
                 else:
                     kind, written = ("fault", "closed") if one["gives_up"] else ("suggestion", "choice")
-                    found["rows"].append({"id": f"{dot}.{READERS[by]}{number}", "kind": kind} | own_words | {written: None})
+                    found["rows"].append(label | {"kind": kind} | own_words | {written: None, "clause": None})
     both = [one for one in (*found["rows"], *found["keep"]) if one["by"] in READERS]
     for one in both:
         if beside := [other["id"] for other in both if other["by"] != one["by"] and moment(other["moment"]) == moment(one["moment"])]:
@@ -323,7 +332,7 @@ def carry(old: dict, whole: dict) -> list[str]:
             mine = now.get(row["id"])
             if mine is None:
                 raise Refused(f"{row['id']} of the old list is not in what was gathered")
-            written = {name: row[name] for name in ("closed", "choice") if name in row and name in mine}
+            written = {name: row[name] for name in ("closed", "choice", "clause") if name in row and name in mine}
             if row != mine | written:
                 raise Refused(f"{row['id']} says something else in the old list than in what was gathered")
             mine |= written
@@ -360,9 +369,9 @@ def searched(whole: dict, units: dict[str, Path]) -> list[str]:
 def readable(whole: dict) -> str:
     """The list for reading: for each unit its moments, and side by side what each reader says of one."""
     def text(value: object) -> str:
-        if isinstance(value, bool):
-            return "yes" if value else "no"
-        return "" if value is None else MARKS.sub(r"\\\1", value).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+        if value is None or isinstance(value, bool):
+            return {None: "", True: "yes", False: "no"}[value]
+        return MARKS.sub(r"\\\1", value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
 
     def table(rows: list[dict], fields: tuple[str, ...]) -> list[str]:
         lines = [["", *(f"{row['id']} ({row['by']})" for row in rows)], ["---"] * (len(rows) + 1)]
@@ -383,6 +392,13 @@ def readable(whole: dict) -> str:
         if lacks[kind]:
             lines += [f"## {head}", "", *(f"- {row['id']} ({row['level']}): {text(row['why'])}. "
                                           f"{'Its unit is there now' if kind and here(row, whole) else text(state(row))}" for row in lacks[kind]), ""]
+    changes = sorted((row for row in whole["rows"] if "clause" in row), key=lambda row: row["evidence"]["number"])
+    lines += ["## Changes to the design", ""] if changes else []
+    for size in feel.FORM["suggestions"]["fields"]["size"] if changes else ():
+        lines += [f"### {size.capitalize()}", "", "|  | level | change | rule | gives up | clause | state |", "|" + " --- |" * 7,
+                  *(f"| {row['id']} ({row['by']}) | " + " | ".join(text(value) for value in (
+                      row["level"], row["change"], row["rule"], row["gives_up"], row["clause"] or "not named yet", state(row))) + " |"
+                    for row in changes if row["size"] == size), ""]
     for one in whole["units"]:
         lines += [f"## {one['unit']} ({one['level']})", "", f"End: {one['end'] or 'none yet'}. Report: {one['report']}. Second reader's list: {one['second']}. "
                   f"Checker: {one['verdict'] or 'nothing yet'}.", ""]
@@ -391,7 +407,7 @@ def readable(whole: dict) -> str:
             if row["unit"] == one["unit"]:
                 groups.setdefault(moment(row["moment"]) if row["by"] in READERS else row["id"], []).append(row | {"state": text(state(row))})
         for rows in groups.values():
-            lines += table(rows, ("kind", *feel.FORM["suggestions"]["fields"]))[:-1]
+            lines += table(rows, ("kind", *feel.FORM["suggestions"]["fields"], "expected", "clause"))[:-1]
             lines += [f"| state | {' | '.join(row['state'] for row in rows)} |", ""]
         if keeps := [row for row in whole["keep"] if row["unit"] == one["unit"]]:
             lines += ["Must not change:", ""]
@@ -487,13 +503,22 @@ def chosen(value: object) -> str:
     return "" if fits else f"`choice` needs `is`, one of {', '.join(CHOICES)}, and `by`, whose word it is"
 
 
+def named_clause(value: object) -> str:
+    """What keeps the clause of a change from being named, or nothing."""
+    if value is None:
+        return "no clause is named"
+    return "" if isinstance(value, str) and CLAUSES.fullmatch(value) else "`clause` is `none` or names clauses as in ADR-D03.16"
+
+
 def still_open(whole: dict) -> list[str]:
     """Every row that keeps this list from being done, by its id."""
     found, done = [], set()
     for row in whole["rows"]:
-        kind = "fault" if row["gives_up"] or row["by"] not in READERS else "suggestion"
-        why = "its kind is not the one that its report gives it" if row["kind"] != kind else closed(row.get("closed")) if kind == "fault" else chosen(row.get("choice"))
-        found += [f"{row['id']}: {why}"] if why else []
+        broken = row["by"] not in READERS or "expected" in row  # and no change to the design
+        kind = "fault" if broken or row["gives_up"] else "suggestion"
+        why = ["its kind is not the one that its report gives it"] if row["kind"] != kind else [
+            closed(row.get("closed")) if kind == "fault" else chosen(row.get("choice")), "" if broken else named_clause(row.get("clause"))]
+        found += [f"{row['id']}: {'; '.join(filter(None, why))}"] if any(why) else []
         done |= {row["unit"]} if row["by"] == "driver" and row["end"].partition(":")[0] not in ASKED else set()
     for row in whole["missing"]:
         gone, kind = row.get("gathered") is False, row["id"].rpartition(".")[2]

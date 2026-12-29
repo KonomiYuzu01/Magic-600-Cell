@@ -31,7 +31,8 @@ WHY = {"cut": "max_tokens", "refusal": "refusal", "broken": "schema_enforcement_
 
 # What a solver answers to the form of the report (feel.py).
 REPORT = json.dumps({"suggestions": [{"moment": "the first turn", "seen": "nothing moved for a while", "feels": "slowed", "cause": "no sign of work",
-                                      "change": "show that it computes", "helped": "nobody presses twice", "gives_up": False}],
+                                      "change": "show that it computes", "size": "small", "rule": "none", "helped": "nobody presses twice", "gives_up": False}],
+                     "broken": [{"moment": "the entry", "seen": "Escape did nothing", "expected": "the menu closes"}],
                      "keep": [{"moment": "the task", "seen": "undo", "why": "it takes back what I did"}]})
 
 

@@ -37,8 +37,11 @@ The levels are those of the benchmark's tasks M1 to M11, and the two long [exper
 
 ## 4. The suggestions
 
-Each level hands in at most ten, in order of weight, and also names what already feels right and must not change. Each suggestion gives the moment, the evidence (picture, number, note), what this person feels there (lost, slowed, tired, bored, or pleased),
-the likely cause, the change, and how one would see that it helped. Large changes are welcome, also those that would change an accepted design.
+The suggestions are mainly changes to the design: the layout, finding one's way, what hands and keys do, what is shown and said, and the rules behind these. Large changes are welcome, also those that would change an accepted ADR
+([decision](../../wiki/decisions/owner-decisions-2026-12-28-solver-feedback.md), 28 December 2026).
+
+Each level hands in at most ten, in order of weight. Each gives the moment, the evidence (picture, number, note), what this person feels there (lost, slowed, tired, bored, or pleased), the likely cause, the change, whether it is large or small,
+the rule of the design that would have to give way, and how one would see that it helped. Things that are plainly broken take none of the ten places and have a list of their own. A third list names what already feels right and must not change.
 
 A second reader, another model, writes its own list from the same record before it sees the first one. Where the two differ, both views are shown.
 
@@ -46,7 +49,8 @@ A second reader, another model, writes its own list from the same record before 
 
 - A unit without its report on the feel is not complete. The report never turns a failed task into a passed one, or the reverse.
 - "A person of this level would be lost here, or would give up" is a finding like a failed task: it gets a row, a test where one is possible, and is closed before run 2.
-- The other suggestions go into the art and refinement round after run 1, where the owner chooses. Run 2 plays the same moments again and compares.
+- What is plainly broken gets a row in the same way, and is closed before run 2.
+- After the run each suggestion gets the ADR clause that it would change, or "none". A suggestion changes nothing by itself: the owner chooses in the art and refinement round after run 1, from a list in which the large changes come first. Run 2 plays the same moments again and compares.
 - There is no score to reach. The owner may set one after run 1.
 
 ## 6. What a model cannot tell

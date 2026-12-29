@@ -28,7 +28,9 @@
  "questions": ["What did you expect?", "What happened?", "How was it?", "What would you do now?"],
  "report": {
   "suggestions": {"most": 10, "fields": {"moment": "text", "seen": "text", "feels": ["lost", "slowed", "tired", "bored", "pleased"],
-                                         "cause": "text", "change": "text", "helped": "text", "gives_up": "yes or no"}},
+                                         "cause": "text", "change": "text", "size": ["large", "small"], "rule": "text", "helped": "text",
+                                         "gives_up": "yes or no"}},
+  "broken": {"most": 20, "fields": {"moment": "text", "seen": "text", "expected": "text"}},
   "keep": {"most": 20, "fields": {"moment": "text", "seen": "text", "why": "text"}}
  },
  "measures": [
