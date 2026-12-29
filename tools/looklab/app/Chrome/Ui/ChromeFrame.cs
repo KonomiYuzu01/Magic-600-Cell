@@ -78,8 +78,6 @@ public static class ChromeWidgets
 
 // A panel of a side dock that can stand in the narrow dock of a small window, over the fold.
 public interface INarrow { void Narrow(bool on); }
-// A panel of a side dock that holds a drawing: it needs more width than one of words and fields (FrameFit.SidePanelOf).
-public interface IDrawing { }
 
 // One main view in its frame: the surface, the marks drawn over it by the host, and its own status line (ADR-D01.45).
 public sealed partial class ViewFrame : PanelContainer
@@ -338,7 +336,7 @@ public sealed partial class ViewFrame : PanelContainer
 // around the locked Global and Local pair. Look Lab and the product shell fill it with their own views and panels.
 public sealed partial class ChromeFrame : Control
 {
-    private sealed record DockPanel(DockSide Side, string Id, string Title, string Glyph, PanelStateBox Content);
+    private sealed record DockPanel(DockSide Side, string Id, string Title, string Glyph, PanelStateBox Content, bool Draws);
     private sealed record Pane(string Id, string Title, Control Content, ViewBinding? Binding, Func<IEnumerable<Rect2>>? Openings);
 
     public FrameModel Model { get; } = new();
@@ -497,11 +495,12 @@ public sealed partial class ChromeFrame : Control
 
     public void SetMainViews(Control global, Control local) { globalContent = global; localContent = local; Build(); }
 
-    public void AddDockPanel(DockSide side, string id, string title, string glyph, Control content)
+    // `draws`: the panel holds a script's or the program's drawing, so it has more width than one of words (FrameFit.SidePanelOf).
+    public void AddDockPanel(DockSide side, string id, string title, string glyph, Control content, bool draws = false)
     {
         Model.AddDockPanel(side, id);
         content.SizeFlagsVertical = SizeFlags.ExpandFill; content.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        dockPanels.Add(new DockPanel(side, id, title, glyph, new PanelStateBox(id, content, PanelStates, () => Tokens))); dirty = true;
+        dockPanels.Add(new DockPanel(side, id, title, glyph, new PanelStateBox(id, content, PanelStates, () => Tokens), draws)); dirty = true;
     }
 
     public IReadOnlyList<string> PaneIds => panes.Keys.ToArray();
@@ -1156,13 +1155,13 @@ public sealed partial class ChromeFrame : Control
         if (Model.Refusal != null) noticeLeft = 6;
         if (!focus) column.AddChild(TopBar());
         var middle = (HBoxContainer)Tight(new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill }); column.AddChild(middle);
-        // K2: what the side panels have is known before the panes beside them are made, which give way to them. The rails stand in
-        // the window first, so that their own width counts.
+        // K2: what the side panels have is known before the panes beside them are made, which give way to a drawing. The rails stand
+        // in the window first, so that their own width counts.
         Vector2 size = Window; FrameFit.SidePanel? left = focus ? null : Wanted(DockSide.Left), right = focus ? null : Wanted(DockSide.Right);
         HBoxContainer[] docks = focus ? Array.Empty<HBoxContainer>() : new[] { SideRail(DockSide.Left), SideRail(DockSide.Right) };
         foreach (HBoxContainer dock in docks) middle.AddChild(dock);
         int rails = (int)Math.Ceiling(docks.Sum(dock => dock.GetCombinedMinimumSize().X) + window.GetThemeStylebox("panel").GetMinimumSize().X);
-        int room = size.X > 0 ? FrameFit.SideRoom(size.X, rails, left != null, right != null, FrameFit.Divider) : int.MaxValue / 2;
+        int room = size.X > 0 ? FrameFit.SideRoom(size.X, rails, left, right) : int.MaxValue / 2;
         (int leftWidth, int rightWidth, paneLeast) = FrameFit.SidePanels(room, left, right, CentreLeast);
         // D02-CU-05/06: the centre always fits the window. The strips above and below the pair scroll in their own
         // parts and give way first; the pair keeps the rest, at least its views' openings.
@@ -1199,7 +1198,7 @@ public sealed partial class ChromeFrame : Control
             if (localDrawn) Local.Slot.CustomMinimumSize = minimum;
         }
         if (strip != null) { var part = new FitScroll(strip, "StripScroll", line); centre.Add(part, part.NaturalHeight); }
-        if (!focus) { var (bottom, natural) = BottomDock(); centre.Add(bottom, natural); SideDock(docks[0], DockSide.Left, leftWidth, room - rightWidth); SideDock(docks[1], DockSide.Right, rightWidth, room - leftWidth); }
+        if (!focus) { var (bottom, natural) = BottomDock(); centre.Add(bottom, natural); SideDock(docks[0], DockSide.Left, left, leftWidth, room - rightWidth); SideDock(docks[1], DockSide.Right, right, rightWidth, room - leftWidth); }
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
         ShowLayoutMarks();
@@ -1351,7 +1350,7 @@ public sealed partial class ChromeFrame : Control
         return body;
     }
 
-    // K2: the widths that the solver dragged side panels to, in this window; no stored layout holds one.
+    // K2: the widths that the solver dragged the drawings' panels to, in this window; no stored layout holds one.
     private readonly Dictionary<string, int> dockWidths = new(StringComparer.Ordinal);
     private int paneLeast = FrameFit.FreePaneMinWidth;
     private int CentreLeast(int pane) => Model.OnlyPairShown ? Model.PairLeast : Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider);
@@ -1360,8 +1359,12 @@ public sealed partial class ChromeFrame : Control
     private FrameFit.SidePanel? Wanted(DockSide side)
     {
         bool folds = Folds(side); Vector2 window = Window;
-        return Model.Docks[side].Shown(folds) is { } shown && dockPanels.FirstOrDefault(p => p.Side == side && p.Id == shown) is { } open
-            ? FrameFit.SidePanelOf(Tokens.Px("dock.width"), window.X, window.Y, DockShare, folds, open.Content.Content is IDrawing, dockWidths.GetValueOrDefault(open.Id)) : null;
+        if (Model.Docks[side].Shown(folds) is not { } shown || dockPanels.FirstOrDefault(p => p.Side == side && p.Id == shown) is not { } open) return null;
+        // A side dock is at most DockShare of the window, so the pair keeps its room in a narrow window, and below the
+        // reference window it gives way first (the owner's item of 1 December 2026: FrameFit.SideDockWidth); a panel
+        // opened by hand over the fold scales the same way (O-2), and its contents keep their least width.
+        int rule = FrameFit.SideDockWidth(Tokens.Px("dock.width"), window.X, window.Y, DockShare, folds);
+        return FrameFit.SidePanelOf(rule, Tokens.Px("dock.width"), open.Draws, dockWidths.GetValueOrDefault(open.Id));
     }
 
     private HBoxContainer SideRail(DockSide side)
@@ -1389,16 +1392,12 @@ public sealed partial class ChromeFrame : Control
     }
 
     // The shown panel beside its rail: `width` is what it has, `most` what it and the centre have together.
-    private void SideDock(HBoxContainer row, DockSide side, int width, int most)
+    private void SideDock(HBoxContainer row, DockSide side, FrameFit.SidePanel? wanted, int width, int most)
     {
         bool folds = Folds(side);
         string? shown = Model.Docks[side].Shown(folds);
         if (shown != null && dockPanels.FirstOrDefault(p => p.Side == side && p.Id == shown) is { } open)
         {
-            // A side dock that the frame shows by itself is at most DockShare of the window, so the pair keeps its room in a narrow
-            // window, and below the reference window it gives way first (the owner's item of 1 December 2026:
-            // FrameFit.SideDockWidth); a panel opened by hand, and one with a drawing, have what their content needs
-            // (FrameFit.SidePanels), and its contents keep their least width.
             var holder = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(width, 0) };
             // A panel wider or taller than the dock scrolls in it; it never pushes the frame past the window.
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
@@ -1410,15 +1409,15 @@ public sealed partial class ChromeFrame : Control
             if (open.Content.Content is INarrow fits) { fits.Narrow(folds); if (folds) panelBody.CustomMinimumSize = panelBody.CustomMinimumSize with { X = 0 }; }
             holder.AddChild(scroll);
             layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
-            int least = Wanted(side)?.Least ?? width;
+            // At the right the panel stands before the rail.
+            row.AddChild(holder); if (side == DockSide.Right) row.MoveChild(holder, 0);
+            if (wanted is not { Draws: true, Least: var least }) return;
             var grip = new DockGrip(side, () => (int)holder.CustomMinimumSize.X, wide =>
             {
                 wide = Math.Clamp(wide, Math.Min(least, width), Math.Max(width, most - CentreLeast(paneLeast)));
                 dockWidths[open.Id] = wide; holder.CustomMinimumSize = new Vector2(wide, 0);
             }, Invalidate); // laid out again, so that the other panel's edge knows what is left
-            row.AddChild(holder); row.AddChild(grip);
-            // At the right the edge and the panel stand before the rail.
-            if (side == DockSide.Right) { row.MoveChild(grip, 0); row.MoveChild(holder, 1); }
+            row.AddChild(grip); if (side == DockSide.Right) row.MoveChild(grip, 0);
         }
     }
 

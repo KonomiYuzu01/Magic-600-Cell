@@ -12,7 +12,7 @@ namespace Magic600.Shell.D02;
 /// keys. Every control has the keyboard: Tab goes through the buttons and into the drawing. The frame around it and the mark say
 /// that a program drew it and whose (ADR-D01.4 item 4): the host's word of the author makes them, and no program has a say in them.
 /// </summary>
-internal sealed partial class ShellOwnView : PanelContainer, IDrawing
+internal sealed partial class ShellOwnView : PanelContainer
 {
     private const string PanKeys = "Arrows: the next mark. Shift+arrows: mark on the way. Space: mark. Ctrl+arrows: move. Plus, Minus, 0: zoom, whole. Escape: back. F12: the line that drew it.\n"
         + "Click: the mark, again for the one behind it; a script that waits gets it, and by Enter the one in focus. Ctrl+click: mark. Shift+drag: mark a box. Wheel: zoom. Middle drag: move.";

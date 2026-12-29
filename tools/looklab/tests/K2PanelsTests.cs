@@ -22,14 +22,15 @@ internal static partial class Program
     private const int K2PanelsDock = 230, K2PanelsRails = 77;
 
     // One window's row of parts, as ChromeFrame.Build lays it out: a panel of `Width` 0 is not on the screen.
-    private static (int Left, int Right, int Pane, int Centre) K2PanelsRow(FrameModel model, int width, int height, FrameFit.SidePanel? left, FrameFit.SidePanel? right)
+    private static (int Left, int Right, int Pane, int Centre) K2PanelsRow(FrameModel model, int width, FrameFit.SidePanel? left, FrameFit.SidePanel? right)
     {
-        int room = FrameFit.SideRoom(width, K2PanelsRails, left != null, right != null, FrameFit.Divider);
+        int room = FrameFit.SideRoom(width, K2PanelsRails, left, right);
         (int l, int r, int pane) = FrameFit.SidePanels(room, left, right, least => model.Centre.Least(least, model.PairLeast, FrameFit.Divider));
         return (l, r, pane, room - l - r);
     }
 
-    private static FrameFit.SidePanel K2PanelsOpened(bool drawing, int dragged = 0, int width = 1280, int height = 720) => FrameFit.SidePanelOf(K2PanelsDock, width, height, .16, true, drawing, dragged);
+    private static int K2PanelsRule(int width, int height = 720) => FrameFit.SideDockWidth(K2PanelsDock, width, height, .16, true);
+    private static FrameFit.SidePanel K2PanelsOpened(bool draws, int dragged = 0, int width = 1280) => FrameFit.SidePanelOf(K2PanelsRule(width), K2PanelsDock, draws, dragged);
 
     // Each shipped layout, as a live solve shows it: with the steps of solving beside the views.
     private static IEnumerable<(string Name, FrameModel Model)> K2PanelsLayouts()
@@ -47,50 +48,53 @@ internal static partial class Program
     // Never: a script's drawing, its buttons or its words cut at the edge of a panel of a hundred pixels.
     private static void K2PanelsAPanelHasTheWidthItNeeds()
     {
+        Equal(K2PanelsRule(1280), 102, "the width that O-2 gives");
         foreach ((string name, FrameModel model) in K2PanelsLayouts())
         {
-            var drawn = K2PanelsRow(model, 1280, 720, null, K2PanelsOpened(true));
+            var drawn = K2PanelsRow(model, 1280, null, K2PanelsOpened(true));
             Check(drawn.Right == 300, $"{name}: the drawing's panel is {drawn.Right} wide"); Check(drawn.Centre >= model.Centre.Least(drawn.Pane, model.PairLeast, FrameFit.Divider), $"{name}: the frame is wider than its window");
             // At the left it is the same rule.
-            Equal(K2PanelsRow(model, 1280, 720, K2PanelsOpened(true), null).Left, 300);
-            // A panel of words and fields has the width that its content is made for.
-            Equal((K2PanelsRow(model, 1280, 720, null, K2PanelsOpened(false)).Right, K2PanelsRow(model, 1280, 720, K2PanelsOpened(false), null).Left), (K2PanelsDock, K2PanelsDock), name);
+            Equal(K2PanelsRow(model, 1280, K2PanelsOpened(true), null).Left, 300);
+            // A panel of words and fields keeps the owner's pick O-2, and nothing beside it moves.
+            for (int width = 700; width <= 2000; width += 20)
+            {
+                int rule = K2PanelsRule(width); var words = K2PanelsOpened(false, 500, width);
+                Equal(K2PanelsRow(model, width, words, words), (rule, rule, FrameFit.FreePaneMinWidth, width - K2PanelsRails - 2 * rule), $"{name} at {width}");
+            }
         }
-        // A large window shows a panel without a press, by the rule of the docks; a drawing has its width there too.
-        Equal(FrameFit.SidePanelOf(K2PanelsDock, 1920, 1080, .16, false, false, 0).Wants, FrameFit.SideDockWidth(K2PanelsDock, 1920, 1080, .16, false)); Equal(FrameFit.SidePanelOf(K2PanelsDock, 1920, 1080, .16, false, true, 0).Wants, 300);
-        Equal(FrameFit.SidePanelOf(K2PanelsDock, 1600, 900, .16, false, false, 0).Wants, FrameFit.SideDockWidth(K2PanelsDock, 1600, 900, .16, false)); Check(FrameFit.SidePanelOf(368, 2560, 1440, .16, false, true, 0).Wants > 460, "a drawing does not grow with the display's scale");
-        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), view = Repo("renderer/shell/project/D02/ShellOwnView.cs");
-        K2P4InOrder(frame, "the frame has another rule than this test", "FrameFit.SideRoom(", "FrameFit.SidePanels(room, left, right, CentreLeast)", "Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider)", "FrameFit.SidePanelOf(", "private HBoxContainer SideRail(DockSide side)", "private void SideDock(HBoxContainer row, DockSide side, int width, int most)");
-        Check(frame.Contains("open.Content.Content is IDrawing", StringComparison.Ordinal) && Regex.IsMatch(view, @"class ShellOwnView : PanelContainer, IDrawing\b"), "the script's panel does not say that it holds a drawing");
+        Check(FrameFit.SidePanelOf(368, 368, true, 0).Wants > 460, "a drawing does not grow with the display's scale");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
+        K2P4InOrder(frame, "the frame has another rule than this test", "FrameFit.SideRoom(size.X, rails, left, right)", "FrameFit.SidePanels(room, left, right, CentreLeast)", "Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider)",
+            "FrameFit.SidePanelOf(rule, Tokens.Px(\"dock.width\"), open.Draws, ", "private HBoxContainer SideRail(DockSide side)", "private void SideDock(HBoxContainer row, DockSide side, FrameFit.SidePanel? wanted, int width, int most)");
+        // The two panels of the scripts hold a drawing, whoever fills them; the pose tree is drawn in the first.
+        Check(Repo("renderer/shell/project/ShellChrome.cs").Contains("draws: panel.Id is \"slot.1\" or \"slot.2\"", StringComparison.Ordinal), "the shell does not say which panels hold a drawing");
     }
 
-    // The edge follows the pointer between what the panel needs and what the views and the panes need.
+    // The edge of a drawing's panel follows the pointer between what the drawing needs and what the views and the panes need.
     private static void K2PanelsTheEdgeIsDragged()
     {
         foreach ((string name, FrameModel model) in K2PanelsLayouts())
         {
-            var wide = K2PanelsRow(model, 1280, 720, null, K2PanelsOpened(true, 420)); Check(wide.Right is > 300 and <= 420, $"{name}: a drag gives {wide.Right}");
-            Equal(K2PanelsRow(model, 1280, 720, null, K2PanelsOpened(true, 120)).Right, 300, name + ": the drawing was dragged away");
+            var wide = K2PanelsRow(model, 1280, null, K2PanelsOpened(true, 420)); Check(wide.Right is > 300 and <= 420, $"{name}: a drag gives {wide.Right}");
+            Equal(K2PanelsRow(model, 1280, null, K2PanelsOpened(true, 120)).Right, 300, name + ": the drawing was dragged away");
             // More than the window has: the views and the panes keep their least width.
-            var all = K2PanelsRow(model, 1280, 720, null, K2PanelsOpened(true, 5000)); Equal(all.Centre, model.Centre.Least(FrameFit.FreePaneMinWidth, model.PairLeast, FrameFit.Divider), name); Equal(all.Pane, FrameFit.FreePaneMinWidth);
+            var all = K2PanelsRow(model, 1280, null, K2PanelsOpened(true, 5000)); Equal(all.Centre, model.Centre.Least(FrameFit.FreePaneMinWidth, model.PairLeast, FrameFit.Divider), name); Equal(all.Pane, FrameFit.FreePaneMinWidth);
         }
-        Equal(K2PanelsOpened(false, 150).Wants, 150, "a panel of words cannot be dragged narrower"); Equal(K2PanelsOpened(false, 20).Wants, FrameFit.SideDockContentLeast(K2PanelsDock));
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), grip = Read("app/Chrome/Ui/DockGrip.cs");
-        K2P4InOrder(frame, "the edge", "new DockGrip(", "dockWidths[open.Id] = "); K2P4InOrder(grip, "the press and the drag", "CursorShape.Hsize", "ButtonIndex: MouseButton.Left", "InputEventMouseMotion");
+        K2P4InOrder(frame, "the edge", "if (wanted is not { Draws: true, Least: var least }) return;", "new DockGrip(", "dockWidths[open.Id] = "); K2P4InOrder(grip, "the press and the drag", "CursorShape.Hsize", "ButtonIndex: MouseButton.Left", "InputEventMouseMotion");
         Check(!Read("app/Chrome/Model/Frame.cs").Contains("dockWidths", StringComparison.Ordinal), "the stored form of a layout is another");
     }
 
-    // Too small for all: first what a panel has over its least, then the panes beside the views, and the drawing last.
+    // Too small for all: first what the drawing was dragged out, then the panes beside the views, the other side, and the drawing last.
     private static void K2PanelsASmallWindowKeepsTheDrawing()
     {
         foreach ((string name, FrameModel model) in K2PanelsLayouts())
         {
-            var both = K2PanelsRow(model, 1280, 720, K2PanelsOpened(false), K2PanelsOpened(true));
-            Equal(both.Right, 300, name); Check(both.Left >= FrameFit.SideDockContentLeast(K2PanelsDock) && both.Pane >= FrameFit.FreePaneFloor, $"{name}: {both}");
+            var both = K2PanelsRow(model, 1280, K2PanelsOpened(false), K2PanelsOpened(true)); Check((both.Left, both.Right) == (102, 300) && both.Pane >= FrameFit.FreePaneFloor, $"{name}: {both}");
             // Under 740 pixels the views, the two panes and the rails alone fill the window.
             for (int width = 740; width <= 2000; width += 20)
             {
-                var row = K2PanelsRow(model, width, 720, K2PanelsOpened(false, 0, width), K2PanelsOpened(true, 0, width));
+                var row = K2PanelsRow(model, width, K2PanelsOpened(false, 0, width), K2PanelsOpened(true, 0, width));
                 Check(row.Left >= 0 && row.Right >= 0 && row.Centre >= model.Centre.Least(row.Pane, model.PairLeast, FrameFit.Divider), $"{name} at {width}: the frame is wider than its window: {row}");
                 Check(row.Right == 300 || row.Left == 0 && row.Pane == FrameFit.FreePaneFloor, $"{name} at {width}: the drawing gives way first: {row}");
             }
