@@ -29,6 +29,8 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
     /// <summary>ADR-D01.4 item 4: whose program drew, as the host recorded it. The frame around the drawing says it.</summary>
     public AuthorClass By => ScriptMarks.Of(false, false, Author is "own" or "forked_built_in");
     public string Module { get; init; } = "";
+    /// <summary>The SHA-256 of the text that the run was of.</summary>
+    public string Source { get; init; } = "";
     public long? State { get; init; }
     public string? Digest { get; init; }
     public IReadOnlyList<PuzzleMark> PuzzleMarks { get; init; } = Array.Empty<PuzzleMark>();
@@ -99,6 +101,7 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
         {
             Author = author,
             Module = module,
+            Source = Text(root.GetProperty("source"))!,
             State = layout == "puzzle" && root.TryGetProperty("state", out JsonElement st) && st.ValueKind == JsonValueKind.Number ? st.GetInt64() : null,
             Digest = layout == "puzzle" && root.TryGetProperty("digest", out JsonElement dg) ? Text(dg) : null,
             PuzzleMarks = puzzleMarks,
@@ -545,30 +548,29 @@ public sealed class OwnView
 
     /// <summary>ADR-D01.4 item 4, the way from a drawing to its source: which of the open scripts drew it, and the line and the
     /// column there. <paramref name="pick"/> is the host's answer about the mark in focus, whose line it is then; without one it is
-    /// the line where the program begins. Line 0: that line is another one by now. Null: no open script is this module.</summary>
+    /// the line where the program begins. Null: no open script is the text of the run that drew, whatever its module's name is.</summary>
     public static (int Script, int Line, int Column)? Where(OwnDrawing drawing, string? pick, IReadOnlyList<string> scripts)
     {
-        int[] of = Enumerable.Range(0, scripts.Count).Where(i => OwnModules.NameOf(scripts[i]) == drawing.Module).ToArray();
-        if (of.Length == 0) return null;
-        (int Line, int Column, string? Text)? drew = null;
+        int of = Enumerable.Range(0, scripts.Count).FirstOrDefault(i => Drew(drawing, scripts[i]), -1);
+        if (of < 0) return null;
+        (int Line, int Column)? drew = null;
         if (pick != null)
         {
             using JsonDocument document = J.Parse(pick); JsonElement source = document.RootElement.GetProperty("source");
-            if (source.ValueKind == JsonValueKind.Object) drew = (source.GetProperty("line").GetInt32(), source.GetProperty("column").GetInt32(), source.GetProperty("text").GetString());
+            if (source.ValueKind == JsonValueKind.Object) drew = (source.GetProperty("line").GetInt32(), source.GetProperty("column").GetInt32());
         }
+        if (drew is { } at) return (of, at.Line, at.Column);
         string entry = drawing.Name[(drawing.Module.Length + 1)..];
-        foreach (int i in of)
-        {
-            string[] lines = scripts[i].Split('\n');
-            if (drew is not { } at) { int begins = Array.FindIndex(lines, line => Regex.IsMatch(line, @"^\s*export\s+\w+\s+" + Regex.Escape(entry) + @"\b")); if (begins >= 0) return (i, begins + 1, 1); }
-            else if (at.Line <= lines.Length && lines[at.Line - 1].Trim() == at.Text) return (i, at.Line, at.Column);
-        }
-        return (of[0], 0, 0);
+        return (of, Math.Max(1, 1 + Array.FindIndex(scripts[of].Split('\n'), line => Regex.IsMatch(line, @"^\s*export\s+\w+\s+" + Regex.Escape(entry) + @"\b"))), 1);
     }
 
-    /// <summary>What is said where <see cref="Where"/> finds no script, or a script without the line.</summary>
-    public static string NoScript(OwnDrawing drawing) => $"Its script is not open: open the file of the module {drawing.Module} first";
-    public const string LineMoved = "The line has moved: the script changed since it drew this";
+    // Whether the run that drew was of this text. The editor hands a text over with its own line ends.
+    private static bool Drew(OwnDrawing drawing, string script) => new[] { script, script.Replace("\r\n", "\n") }.Any(text => Document.Hash(System.Text.Encoding.UTF8.GetBytes(text)) == drawing.Source);
+
+    /// <summary>What is said where <see cref="Where"/> finds no script: the open ones of the module are other versions, or there is
+    /// none.</summary>
+    public static string NotOpen(OwnDrawing drawing, IReadOnlyList<string> scripts) => scripts.Any(script => OwnModules.NameOf(script) == drawing.Module)
+        ? "The open script is not the version that drew this: run it again first" : $"Its script is not open: open the file of the module {drawing.Module} first";
 
     /// <summary>The answer of m6h_own_view_pick in lines: what the mark is, what the record says of it, and where the program drew
     /// it. An answer about another mark than the one in focus says nothing.</summary>

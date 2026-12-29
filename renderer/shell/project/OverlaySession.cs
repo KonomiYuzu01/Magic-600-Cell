@@ -96,7 +96,7 @@ public sealed record OverlayWaiting(string Name, string Step, string? Reason, IR
 /// <paramref name="Fault"/> is what this call could not do, told once. <paramref name="Digest"/> names what is in force, and
 /// <paramref name="Applied"/> is what the host has put in force since the window was last told.</summary>
 public sealed record OverlayStanding(bool SafeMode, bool Unreadable, string? Line, string? Word, string? Reason, IReadOnlyList<OverlayLeft> NoEffect,
-    string? Fault, OverlayWaiting? Waiting, string? Digest, OverlayLaid? Applied, JsonObject? File);
+    string? Fault, OverlayWaiting? Waiting, string? Digest, OverlayLaid? Applied, JsonObject? File, string? Base);
 
 /// <summary>
 /// The solver's customisations in this window (K2 C1, C2): opened once, laid once over what the program ships, changed only
@@ -158,6 +158,9 @@ public sealed partial class OverlaySession
     private OverlayLaid? _laid;
     /// <summary>The digest of the customisations in force, or null while the product stands alone: what a run's record names.</summary>
     public string? Digest => _laid?.Digest;
+    /// <summary>Whether the window goes by other settings than that digest names: a change that no file has, as the number in the
+    /// bar last counted it.</summary>
+    public bool Differs { get; private set; }
     public OverlayWaiting? Waiting { get; private set; }
     /// <summary>How the session's last change of the customisations stands, in the window's words, or null without one. Until
     /// the frame has shown the layout of a change, its delivery is not confirmed.</summary>
@@ -738,7 +741,7 @@ public sealed partial class OverlaySession
             if (taken) Take(laid, way == null ? FollowStep : _registry!.Commands[way].Label, way, way != null && InFile(now.Word));
             else { LogNew(laid); InForce = laid; }
         }
-        (_file, _known) = (now.File, now.File ?? _known);
+        (_file, _known, _base) = (now.File, now.File ?? _known, now.Base);
         Settled();
         _marks[_mark].To ??= _file;
         // What the change is shows by the file before and after it, where the host says that the file has it.
@@ -937,7 +940,7 @@ public sealed partial class OverlaySession
         return new OverlayStanding(root.GetProperty("safe_mode").GetBoolean(), unreadable, Text(root, "line"), word, reason,
             At(root, "no_effect") is { ValueKind: JsonValueKind.Array } left ? left.EnumerateArray().Select(entry => new OverlayLeft(entry.GetProperty("place").GetString()!, Text(entry, "reason") ?? "")).ToArray() : Array.Empty<OverlayLeft>(),
             Text(root, "fault"), word == NotYet ? new OverlayWaiting(pending.GetProperty("name").GetString()!, pending.GetProperty("step").GetString()!, reason, WaitingLines(pending)) : null,
-            Text(root, "digest"), applied.ValueKind == JsonValueKind.Object ? Laid(applied) : null, At(root, "overlay") is { ValueKind: JsonValueKind.Object } own ? (JsonObject)JsonNode.Parse(own.GetRawText())! : null);
+            Text(root, "digest"), applied.ValueKind == JsonValueKind.Object ? Laid(applied) : null, At(root, "overlay") is { ValueKind: JsonValueKind.Object } own ? (JsonObject)JsonNode.Parse(own.GetRawText())! : null, Text(root, "base"));
     }
 
     private IReadOnlyList<PreviewChange> WaitingLines(JsonElement pending)

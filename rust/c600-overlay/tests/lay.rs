@@ -289,6 +289,24 @@ fn registered_tool_bindings_drop_only_the_conflicting_overlay_binding() {
     assert_eq!(after.look.get("scale").map(String::as_str), Some("1.5"));
 }
 
+/// A program of the solver's own has no shipped key, and the window has no such row: the router runs it, or the entry is
+/// left out and says why. Never is it shown and does nothing.
+#[test]
+fn a_key_of_an_own_program_is_the_routers_or_is_left_out() {
+    let mut product = product();
+    product.commands.insert("tool.mine.see".into(), "query".into());
+    let laid = |binding: Binding| lay(&product, &Overlay { keymap: vec![binding], ..Overlay::default() });
+    let after = laid(bound("F8", "global", "tool.mine.see"));
+    assert!(after.dropped.is_empty());
+    assert_eq!(routed(&after, "F8"), ["tool.mine.see"]);
+    let named = Binding { argument: Some("x".into()), ..bound("F8", "global", "tool.mine.see") };
+    for binding in [named, bound("F8", "editor", "tool.mine.see")] {
+        let after = laid(binding);
+        assert_eq!(dropped(&after), [("keymap[0]", "own-program")]);
+        assert!(routed(&after, "F8").is_empty());
+    }
+}
+
 #[test]
 fn a_key_that_gets_a_window_row_leaves_the_router() {
     assert_eq!(routed(&laid(vec![]), "KeyQ"), ["grip.select"]);

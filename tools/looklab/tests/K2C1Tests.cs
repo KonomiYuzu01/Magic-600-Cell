@@ -309,6 +309,8 @@ internal static partial class Program
         private K2C1Custom? readable;
         // What the host found: no file until one was written, and "set-aside" stands until then too.
         private string found;
+        // The digest of the file, which a change of it names.
+        private string? Base => Unreadable == null && found == "used" ? Digest(File) : null;
 
         int IOverlayHost.Preview(string request, out ulong id) { ulong given = 0; int code = Passes(() => Ends(() => Prepared(request, out given)), true); id = given; return code; }
         private int Prepared(string request, out ulong id)
@@ -317,6 +319,11 @@ internal static partial class Program
             if (Settle() is { } fault) return Fail(fault.Message);
             Middle(); if (Unreadable != null) return Fail(Unreadable);
             JsonObject asked = JsonNode.Parse(request)!.AsObject(); K2C1Custom after; string how, layout = ""; bool shows;
+            if (asked["to"] is JsonObject to)
+            {
+                if ((string?)asked["base"] != Base) return Fail("another window changed your customisations meanwhile; nothing was written: try again");
+                (asked, Request) = (to, to.ToJsonString());
+            }
             if (asked.ContainsKey("customisation")) return Fail(NoRun);
             if (asked.ContainsKey("run"))
             {
@@ -451,7 +458,7 @@ internal static partial class Program
             if (word == "unconfirmed") reason = Unshown;
             var state = new JsonObject
             {
-                ["version"] = 1, ["safe_mode"] = Safe, ["file"] = Safe ? "safe-mode" : Unreadable != null ? "unreadable" : found, ["line"] = line, ["overlay"] = Unreadable != null ? null : K2C1File(File),
+                ["version"] = 1, ["safe_mode"] = Safe, ["file"] = Safe ? "safe-mode" : Unreadable != null ? "unreadable" : found, ["line"] = line, ["overlay"] = Unreadable != null ? null : K2C1File(File), ["base"] = Safe ? null : Base,
                 ["digest"] = layouts == null ? null : Digest(File), ["kernel"] = new JsonObject { ["state"] = "unlisted", ["part"] = null }, ["recorded"] = word, ["reason"] = reason,
                 ["no_effect"] = new JsonArray(word == "incomplete" ? NoEffect.Select(entry => new JsonObject { ["place"] = entry.Place, ["reason"] = entry.Reason }).ToArray() : Array.Empty<JsonNode>()),
                 ["pending"] = pending, ["applied"] = applied, ["fault"] = fault,

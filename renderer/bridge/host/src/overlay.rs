@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use c600_command::customisation::{Operation, OverlayStep, Run, Staged};
 use c600_command::keys::keymap::bindable;
 use c600_command::{code, CommandLayer, Status, Table};
-use c600_input::BindingSpec;
+use c600_input::{BindingSpec, ChordIntent};
 use c600_kernel::json::{self, Value};
 use c600_kernel::parallel::Background;
 use c600_kernel::Kernel;
@@ -426,6 +426,34 @@ fn is_tool_binding(spec: &BindingSpec) -> bool {
     spec.command.starts_with("tool.")
 }
 
+/// The keys that the open session's own programs brought with them: its live tool bindings that `overlay` did not lay.
+fn registered(turns: &turns::Turns, overlay: Option<&Overlay>) -> Vec<BindingSpec> {
+    let laid = overlay.and_then(|overlay| overlay.laid.as_ref());
+    let laid = laid.map_or(&[][..], |laid| &laid.router[puzzle_index(turns.puzzle())]);
+    turns.bindings().iter().filter(|spec| is_tool_binding(spec) && !laid.contains(spec)).cloned().collect()
+}
+
+/// A program that brings the key `chord` with it goes before the customisations that give `chord` to another one: their
+/// key leaves the router, and the next read of the state says that it is not in force.
+pub(crate) fn make_way(shell: &mut ShellHost, chord: &str) -> Result<(), Failure> {
+    shell.drain_keys()?;
+    let (Some(turns), Some(asked)) = (&shell.turns, ChordIntent::parse(chord)) else { return Ok(()) };
+    let kept = registered(turns, shell.overlay.as_ref());
+    let stays =
+        |spec: &&BindingSpec| !is_tool_binding(spec) || spec.sequence[..] != [asked.clone()] || kept.contains(spec);
+    let specs: Vec<BindingSpec> = turns.bindings().iter().filter(stays).cloned().collect();
+    let gone = specs.len() < turns.bindings().len();
+    install(shell, gone.then_some(specs))
+}
+
+/// Whether the open session has registered a program whose key `laid` has and its router does not have yet.
+fn unrouted(shell: &ShellHost, laid: &Laid) -> bool {
+    shell.turns.as_ref().is_some_and(|turns| {
+        let mut own = laid.router[puzzle_index(turns.puzzle())].iter().filter(|spec| is_tool_binding(spec));
+        own.any(|spec| !turns.bindings().contains(spec))
+    })
+}
+
 /// The open session's layer.
 fn layer(shell: &mut ShellHost) -> Option<&mut CommandLayer<JournalStore>> {
     shell.turns.as_mut()?.layer().ok()
@@ -557,7 +585,7 @@ fn live_tools(shell: &mut ShellHost) -> LiveTools {
     };
     LiveTools {
         puzzle: Some(turns.puzzle()),
-        keys: turns.bindings().iter().filter(|spec| is_tool_binding(spec)).cloned().collect(),
+        keys: registered(turns, shell.overlay.as_ref()),
         rows: turns.layer().map(|layer| shows(layer.table())).unwrap_or_default(),
         modules,
     }
@@ -578,10 +606,13 @@ fn with_tools(product: &Product, tools: &LiveTools) -> Product {
     next
 }
 
-/// `specs`, the built-in key bindings of `puzzle`, with the overlay's changes.
+/// `specs`, the built-in key bindings of `puzzle`, with the overlay's changes. A session that opens has registered no
+/// program yet: the key of one comes with its row ([`refresh`]).
 pub fn specs(overlay: &Overlay, puzzle: Puzzle, specs: &[BindingSpec]) -> Result<Vec<BindingSpec>, Refusal> {
     let _gate = gate(overlay)?;
-    Ok(overlay.laid.as_ref().map_or_else(|| specs.to_vec(), |laid| laid.router[puzzle_index(puzzle)].clone()))
+    let built_in =
+        |laid: &Laid| laid.router[puzzle_index(puzzle)].iter().filter(|spec| !is_tool_binding(spec)).cloned().collect();
+    Ok(overlay.laid.as_ref().map_or_else(|| specs.to_vec(), built_in))
 }
 
 impl Overlay {
@@ -598,7 +629,9 @@ impl Overlay {
         let found = match store.found() {
             Found::SafeMode => 4,
             _ if !read => 3,
-            Found::SetAside { .. } => 2,
+            Found::SetAside { name: Some(_), .. } => 2,
+            // It could not be moved: it lies where it was.
+            Found::SetAside { name: None, .. } => 3,
             Found::Used => 1,
             Found::None => 0,
         };
@@ -742,6 +775,7 @@ impl Overlay {
                 "overlay",
                 self.store.as_ref().filter(|_| !unreadable).map_or(Value::Null, |store| store.overlay().json()),
             ),
+            ("base", or_null(self.store.as_ref().filter(|_| !unreadable).and_then(Store::digest))),
             ("digest", or_null(self.laid.as_ref().map(|laid| laid.digest.as_str()))),
             ("kernel", json::object([("state", text(kernel)), ("part", or_null(part))])),
             ("recorded", or_null(recorded)),
@@ -822,10 +856,10 @@ fn held(shell: &mut ShellHost) -> Result<&mut Overlay, Failure> {
 
 /// Gives an open session the keys of `laid`. Live built-in bindings (such as Jumble grip-adjusted twist specs) are
 /// matched by their place `(context, sequence, destination)` and built-in origin so their live arguments are preserved
-/// without duplicating them; registered tool bindings are preserved by origin (`tool.*`).
+/// without duplicating them; the bindings that the session's programs brought are preserved ([`registered`]).
 fn bindings(shell: &mut ShellHost, laid: &Laid) -> Result<Option<Vec<BindingSpec>>, Failure> {
     shell.drain_keys()?;
-    let Some(turns) = shell.turns.as_mut() else { return Ok(None) };
+    let Some(turns) = shell.turns.as_ref() else { return Ok(None) };
     let puzzle = turns.puzzle();
     let live = turns.bindings();
     let mut specs = laid.router[puzzle_index(puzzle)].clone();
@@ -843,7 +877,7 @@ fn bindings(shell: &mut ShellHost, laid: &Laid) -> Result<Option<Vec<BindingSpec
             spec.args = current.args.clone();
         }
     }
-    specs.extend(live.iter().filter(|spec| is_tool_binding(spec)).cloned());
+    specs.extend(registered(turns, shell.overlay.as_ref()));
     if specs == live {
         return Ok(None);
     }
@@ -902,9 +936,12 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
         let empty = File::default();
         let file = overlay.store.as_ref().filter(|_| unreadable.is_none()).map_or(&empty, Store::overlay);
         let next = lay(&overlay.with(base, &tools, file), file);
-        if overlay.laid.as_ref() != Some(&next) {
+        let changed = overlay.laid.as_ref() != Some(&next);
+        if changed || unrouted(shell, &next) {
             let specs = bindings(shell, &next)?;
             install(shell, specs)?;
+        }
+        if changed {
             let overlay = held(shell)?;
             overlay.enforce(next, unreadable.is_none());
             overlay.unseen = Some(None);
@@ -1213,10 +1250,11 @@ pub unsafe extern "C" fn m6h_overlay_open(
     }
 }
 
-/// What the handle knows now ([`crate::m6h_answer`]): `{"version", "safe_mode", "file", "line", "overlay", "digest",
-/// "kernel", "recorded", "reason", "no_effect", "pending", "applied", "fault"}`.
+/// What the handle knows now ([`crate::m6h_answer`]): `{"version", "safe_mode", "file", "line", "overlay", "base",
+/// "digest", "kernel", "recorded", "reason", "no_effect", "pending", "applied", "fault"}`.
 /// `file` is `not-open`, `safe-mode`, `none`, `used`, `set-aside` or `unreadable`. Damage is reported once in
-/// `line`. An unreadable file has a null `overlay` and never replaces the applied settings.
+/// `line`. An unreadable file has a null `overlay` and never replaces the applied settings. `base` is the SHA-256 of the
+/// file that `overlay` was read from, or null without one: what a change of `overlay` names in [`m6h_overlay_preview`].
 /// `digest` is the applied result's, null before
 /// [`m6h_overlay_lay`]; `kernel` is `{"state", "part"}` with the state `checking`, `checked`, `unlisted` (a development
 /// checkout) or `changed`, and the changed part. The call does not wait for that check, only for the posted keys that are
@@ -1340,6 +1378,9 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
 /// [`m6h_overlay_lay`] answers them. An overlay that breaks the format answers [`M6H_E_INVALID_ARGUMENT`] with the place
 /// of the fault.
 ///
+/// A window that changed the file that it had read says which one that was: `{"base": <the "base" of that state>, "to": <the
+/// whole overlay file>}`. It is refused when another window has written since, so that nothing of theirs is lost.
+///
 /// Two other requests take the place of the overlay file (K2's package C2):
 ///
 /// - `{"run": <the number of a completed run>, "layout": <the id of the layout in use>}` plans what that run staged
@@ -1378,8 +1419,13 @@ pub unsafe extern "C" fn m6h_overlay_preview(
                 Some(request) if request.contains_key("run") => script(shell, request)?,
                 Some(request) if request.contains_key("retry") => retry(shell, request, view.recorded)?,
                 request => {
-                    let asked = request.map_or(Ok(None), |request| copies::asked(shell, request))?;
-                    let file = asked.map_or_else(|| File::parse(bytes), Ok);
+                    let file = match request.filter(|request| request.contains_key("base")) {
+                        Some(request) => Ok(since(shell, request)?),
+                        None => {
+                            let asked = request.map_or(Ok(None), |request| copies::asked(shell, request))?;
+                            asked.map_or_else(|| File::parse(bytes), Ok)
+                        }
+                    };
                     let file = file.map_err(|fault| (M6H_E_INVALID_ARGUMENT, format!("the overlay: {fault}")))?;
                     copies::entering(shell, &file)?;
                     let (one, twice) = single(shell, &file)?;
@@ -1425,6 +1471,20 @@ fn single(shell: &mut ShellHost, file: &File) -> Result<(File, Option<Vec<Droppe
     let one = one_each(file, &laid);
     let left = (one != *file).then_some(laid.dropped);
     Ok((one, left))
+}
+
+/// The overlay file that a window made of the one which it had read, unless that is not the file any more.
+fn since(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<File, Failure> {
+    let malformed = |message: &str| (M6H_E_INVALID_ARGUMENT, format!("the overlay: {message}"));
+    let (base, to) = match (request.get("base"), request.get("to")) {
+        (Some(Value::Null), Some(to)) if request.len() == 2 => (None, to),
+        (Some(Value::String(base)), Some(to)) if request.len() == 2 => (Some(base.as_str()), to),
+        _ => return Err(malformed("expected the digest of the file that was changed, and the file to write")),
+    };
+    if held(shell)?.store()?.digest() != base {
+        return Err(refuse("another window changed your customisations meanwhile; nothing was written: try again"));
+    }
+    File::parse(to.canonical().as_bytes()).map_err(|fault| malformed(&fault.to_string()))
 }
 
 /// Plans what the run that `request` names staged as one change, and stages it in the open session. The operations and

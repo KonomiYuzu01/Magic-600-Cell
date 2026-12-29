@@ -315,13 +315,14 @@ class ShellProject(unittest.TestCase):
 
     def test_the_log_names_the_customisations_that_its_frames_were_drawn_with(self):
         """The overlay's digest in every run record (owner, 11 December 2026): the digest is asked for at every frame, and every
-        change is in the run row with its first frame."""
+        change is in the run row with its first frame, also whether the window has changes that are not kept in it."""
         log, shell = text(PROJECT / "EventLog.cs"), text(PROJECT / "Shell.cs")
         frame = log[log.index("public void Frame("):log.index("private void Drain(")]
         self.assertIn("Told(frame.Sequence);", frame)
         self.assertIn('json.WriteStartArray("customised");', log[log.index('json.WriteString("t", "run");'):])
         described = shell.index("log.Describe(window, puzzle);")
-        self.assertLess(shell.index("log.Customised(() => ShellAdapters.Overlay.Session.Digest);", described) - described, 80)
+        self.assertLess(shell.index("log.Customised(() => (ShellAdapters.Overlay.Session.Digest, ShellAdapters.Overlay.Session.Differs));", described) - described, 80)
+        self.assertIn('json.WriteBoolean("not_kept", of.NotKept);', log)
         self.assertIn("public string? Digest => _laid?.Digest;", text(PROJECT / "OverlaySession.cs"))
 
     def test_the_editor_library_calls_match_its_rust_source(self):

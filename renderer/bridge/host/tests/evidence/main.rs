@@ -414,6 +414,7 @@ fn what_is_in_force_of_the_customisations_is_told_whenever_it_changes() {
             "used" => (digest, file, 1, 1),
             "safe" => (digest, none.clone(), 4, 0),
             "aside" => (digest, none.clone(), 2, 0),
+            "stays" => (digest, none.clone(), 3, 0),
             _ => continue,
         });
     }
@@ -423,11 +424,18 @@ fn what_is_in_force_of_the_customisations_is_told_whenever_it_changes() {
     };
     let found: Vec<_> = rows.iter().filter(|row| word(row, "kind") == "overlay").map(told_of).collect();
     assert_eq!(found, wanted);
-    assert_eq!(found.len(), 7);
+    assert_eq!(found.len(), 9);
     let kinds = rows.iter().map(|row| word(row, "kind")).filter(|kind| ["overlay", "opening", "action"].contains(kind));
     let first: Vec<_> = kinds.take(6).collect();
     // A solve that is made is opened twice.
     assert_eq!(first, ["overlay", "overlay", "opening", "opening", "overlay", "action"], "the first start, up to its turn");
+    // The last row of the customisations before a run's own row names the ones that it began under, whatever came while it ran.
+    let go = sha256_hex(b"tool.m.go");
+    let run = rows.iter().position(|row| word(row, "kind") == "dispatch" && word(row, "row") == go).expect("the run");
+    let under = rows[..run].iter().rev().find(|row| word(row, "kind") == "overlay").expect("what it began under");
+    assert_eq!(told_of(under), wanted[2], "the file with F8, and not the next one");
+    let next = rows[run..].iter().find(|row| word(row, "kind") == "overlay").expect("the change after it");
+    assert_eq!(told_of(next), wanted[3]);
 }
 
 /// Never 2: after a call that panicked, the record does not say that it is whole.

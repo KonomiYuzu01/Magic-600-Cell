@@ -334,6 +334,7 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>, places: &[Option<usize>]) 
         ("module", text(maker.module)),
         ("entry", text(maker.entry)),
         ("author", text(maker.author)),
+        ("source", text(c600_digest::sha256_hex(maker.text))),
         ("layout", text(layout.layout().as_str())),
         ("sheet", Json::Array(vec![Json::Int(SHEET.0.into()), Json::Int(SHEET.1.into())])),
         ("cell", layout.cap_cell_size().map_or(Json::Null, |[w, h]| Json::Array(vec![real(w), real(h)]))),
@@ -740,9 +741,10 @@ pub unsafe extern "C" fn m6h_own_view_read(handle: *mut ShellHost) -> i32 {
 }
 
 /// The drawing `generation`; [`M6H_E_HOST`] when it is no longer the one shown. [`crate::m6h_answer`] gives `{"version",
-/// "module", "entry", "author", "layout", "sheet", "cell", "rows", "marks", "edges", "columns", "cells", "unplaced_rows",
-/// "unplaced_edges", "coverage", "legend"}`:
+/// "module", "entry", "author", "source", "layout", "sheet", "cell", "rows", "marks", "edges", "columns", "cells",
+/// "unplaced_rows", "unplaced_edges", "coverage", "legend"}`:
 ///
+/// - `source` is the SHA-256 of the text of the run that drew it: another version of the module did not;
 /// - `sheet` is the size in units that the drawing is fitted to, `cell` a cap's cell in parts of the sheet (`caps` only)
 ///   and `rows` how many rows the record has;
 /// - `marks` holds `[row, x, y, radius units, ink token, status, anchor, label]` for each row with a position, in the

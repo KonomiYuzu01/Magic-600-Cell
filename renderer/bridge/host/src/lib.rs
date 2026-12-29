@@ -3284,7 +3284,8 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
 /// non-empty `chord` (the key map's form, `Ctrl+Shift+KeyR`) the router binds the row's key in the global map and the
 /// palette shows it; an empty or null `chord` binds none. Every text is UTF-8 with its length. The caller registers an
 /// entry once its module has a checked and active version; the program job of each invocation binds the version active
-/// when the host takes it. A refused registration (a second one of the row, a key bound already or one the map
+/// when the host takes it. A key that the customisations gave to another program of the solver's gives way to `chord`.
+/// A refused registration (a second one of the row, a key bound already or one the map
 /// refuses) changes nothing and answers [`M6H_E_HOST`]; no open session answers [`M6H_E_SESSION`]. [`m6h_answer`]
 /// gives `{"row"}`.
 ///
@@ -3314,6 +3315,7 @@ pub unsafe extern "C" fn m6h_register_row(
                 (true, 0) => None,
                 _ => Some(utf8(chord, chord_len, "chord")?).filter(|chord| !chord.is_empty()),
             };
+            overlay::make_way(shell, chord.unwrap_or_default())?;
             let row = shell.turns()?.register_row(module, entry, label, chord).map_err(|e| (M6H_E_HOST, e))?;
             shell.answer = json::object([("row", Value::String(row))]).canonical();
             Ok(())

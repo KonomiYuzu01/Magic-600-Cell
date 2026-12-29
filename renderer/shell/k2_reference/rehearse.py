@@ -39,7 +39,8 @@ MOVES = ("commit", "crossing", "jumble_move", "jumble_word", "exit")  # the jour
 VIEW_KEY = {"do": "press", "key": "F2", "with": []}  # chooses the Global view
 START_ACT = "start the program on the given session folder"
 RESTART_ACT = "start a new process on the same session folder"
-LOOKS = ("none", "used", "set aside", "unreadable", "safe mode")  # how the host found its customisation file, by its row `overlay`
+UNUSABLE = ("set aside", "unreadable")
+LOOKS = ("none", "used", *UNUSABLE, "safe mode")  # how the host found its customisation file, by its row `overlay`
 CRITICAL_CMDS = frozenset({
     "operation.phase.append_twist", "operation.preview", "operation.execute", "twist.apply",
     "recording.start", "recording.stop", "recording.convert", "macro.save", "macro.select",
@@ -202,22 +203,24 @@ def read_stream_rows(rec: private_record.Record | None) -> list[dict]:
 
 
 def in_force(rec: private_record.Record | None) -> tuple[list[dict], str | None]:
-    """What each start of the program said of the customisations in force, and why a play with them proves nothing, or None: the host
-    has to name the file that the driver saw before that start (K2 C5)."""
-    told, last, wrong = {}, {}, None
+    """What each start of the program said of the customisations in force, each entry one row of the host's, and why a play with them
+    proves nothing, or None: what the start found and what it laid first both have to be the file that the driver saw before it (K2 C5)."""
+    told, said, wrong = {}, [], None
     for body in (r["body"] for r in read_stream_rows(rec)):
         if body.get("from") == "host" and body.get("kind") == "overlay":
-            told.setdefault(body["launch"], body)  # what the start found; the rows after it say what was laid
-            last[body["launch"]] = body
+            told.setdefault(body["launch"], []).append(body)
     for number, launch in enumerate(rec.launches if rec else [], 1):
-        if number not in told:
-            wrong = wrong or f"launch {number} did not say which customisations were in force"
-            continue
-        first, file = told[number], launch["overlay"]
-        if first["last"] != file and LOOKS[first["look"]] in (("used", "none", "safe mode") if file else ("used", "set aside", "unreadable")):
+        rows, file = told.get(number, []), launch["overlay"]
+        # The first row says what was found, without settings, and the next one what was laid of it. Safe mode lays nothing.
+        at = next((i for i, row in enumerate(rows) if row["state"].strip("0") or LOOKS[row["look"]] == "safe mode"), None)
+        if at is None:
+            wrong = wrong or f"launch {number} did not say which customisations it laid"
+        elif any(row["last"] != file and LOOKS[row["look"]] in (("used", "none", "safe mode") if file else UNUSABLE + ("used",)) for row in (rows[0], rows[at])) \
+                or LOOKS[rows[at]["look"]] in UNUSABLE and LOOKS[rows[0]["look"]] not in UNUSABLE:
             wrong = wrong or f"launch {number} ran with another customisation file than it was given"
-    return [{"launch": number, "file": rec.launches[number - 1]["overlay"], "look": LOOKS[told[number]["look"]], "state": one["state"], "left_out": one["rows"]}
-            for number, one in sorted(last.items()) if number <= len(rec.launches)], wrong
+        said += [{"launch": number, "file": row["last"] if row["last"].strip("0") else None, "look": LOOKS[row["look"]], "state": row["state"],
+                  "left_out": row["rows"]} for row in rows[at or 0:]]
+    return said, wrong
 
 
 def at_work(rows: list[dict]) -> bool:

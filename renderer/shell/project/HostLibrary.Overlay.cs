@@ -105,8 +105,8 @@ public sealed unsafe partial class HostLibrary
     }
 
     /// <summary>
-    /// Prepares a preview of an overlay file, of what a run asked for (<c>{"run", "layout"}</c>), or
-    /// <c>{"retry": true}</c>, without writing anything. Writes the preview id to <paramref name="id"/> and the diff JSON to <see cref="Answer"/>.
+    /// Prepares a preview of an overlay file, of one made of the file that a window had read (<c>{"base", "to"}</c>, refused once
+    /// another window has written), of what a run asked for (<c>{"run", "layout"}</c>), or <c>{"retry": true}</c>, without writing anything. Writes the preview id to <paramref name="id"/> and the diff JSON to <see cref="Answer"/>.
     /// </summary>
     public int OverlayPreview(IntPtr host, string request, out ulong id)
     {

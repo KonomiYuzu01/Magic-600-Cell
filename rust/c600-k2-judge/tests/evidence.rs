@@ -369,18 +369,38 @@ fn k2_c5_the_customisations_of_a_run_are_those_of_its_files() {
     unprovable(edited(&|rows| rows[at(2)] = customised(2, None, None)), "customisation file");
     unprovable(edited(&|rows| rows[at(1)] = customised(1, None, Some("file"))), "customisation file");
     // A file that is there and not used: set aside, unreadable, or not looked at in safe mode.
+    let unused = |row: &mut Value, laid: Option<&str>, look: usize| {
+        *row = customised(2, laid, None);
+        *change(row, "look") = int(look);
+    };
     for look in [2, 3, 4] {
-        let unused = |rows: &mut Vec<Value>| {
-            rows[at(2)] = customised(2, None, None);
-            *change(&mut rows[at(2)], "look") = int(look);
+        assert!(edited(&|rows| unused(&mut rows[at(2)], None, look)).is_ok(), "{look}");
+    }
+    // The program reads the file again when it lays it, so what was laid counts as what was found does: another file, or
+    // one that could be used and then not, is not the driver's.
+    unprovable(edited(&|rows| rows[at(2) + 1] = customised(2, Some("laid"), Some("other"))), "customisation file");
+    unprovable(edited(&|rows| rows[at(1) + 1] = customised(1, Some("laid"), Some("file"))), "customisation file");
+    for look in [2, 3] {
+        unprovable(edited(&|rows| unused(&mut rows[at(2) + 1], Some("laid"), look)), "customisation file");
+        let twice = |rows: &mut Vec<Value>| {
+            unused(&mut rows[at(2)], None, look);
+            unused(&mut rows[at(2) + 1], Some("laid"), look);
         };
-        assert!(edited(&unused).is_ok(), "{look}");
+        assert!(edited(&twice).is_ok(), "{look}");
     }
     refused(edited(&|rows| *change(&mut rows[at(2)], "look") = int(5)), "customisations");
 
     let named = |facts: Value| v(&facts, "unprovable").as_array().unwrap()[2..].to_vec();
     let silent = |rows: &mut Vec<Value>| rows.retain(|r| !is(r, "overlay") || v(r, "launch") != &int(1));
     assert_eq!(named(edited(&silent).unwrap()), [text("customisations.1")]);
+    // What was found is no word of what was laid. Safe mode lays nothing, and says so at once.
+    let found_only = |rows: &mut Vec<Value>| drop(rows.remove(at(2) + 1));
+    assert_eq!(named(edited(&found_only).unwrap()), [text("customisations.2")]);
+    let safe = |rows: &mut Vec<Value>| {
+        found_only(rows);
+        unused(&mut rows[at(2)], None, 4);
+    };
+    assert!(named(edited(&safe).unwrap()).is_empty());
     // Said only after the solve was opened, it is no word of what it was opened with.
     let late = |rows: &mut Vec<Value>| {
         let told = [rows.remove(at(1)), rows.remove(at(1))];

@@ -1424,9 +1424,59 @@ fn a_script_binds_a_key_to_an_activated_entry() {
     run.ok(unsafe {
         m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ptr::null(), 0)
     });
+    let see = |run: &Run| {
+        // SAFETY: a live handle and readable bytes; no chord.
+        run.ok(unsafe {
+            m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ptr::null(), 0)
+        });
+    };
+    // One press of F8 runs the entry once where the palette says that it has the key, and never where it does not.
+    let f8 = |run: &Run, bound: bool, when: &str| {
+        run.state();
+        let keys: &[&str] = if bound { &["F8"] } else { &[] };
+        assert_eq!(run.palette_keys("tool.mine.see"), keys, "{when}");
+        run.press("F8");
+        let mut jobs = Vec::new();
+        loop {
+            let mut job = 0;
+            // SAFETY: a live handle and a writable job.
+            run.ok(unsafe { m6h_take_job(run.host, &mut job) });
+            if job == 0 {
+                break;
+            }
+            jobs.push(field(&run.answer(), "entry"));
+            let done = "ok";
+            // SAFETY: a live handle and readable bytes.
+            run.ok(unsafe { m6h_finish_job(run.host, job, done.as_ptr(), done.len(), ptr::null(), 0, ptr::null(), 0) });
+        }
+        let ran: &[Value] = if bound { &[string("see")] } else { &[] };
+        assert_eq!(jobs, ran, "{when}");
+    };
     let applied = run.apply(&bind("tool.mine.see"), None).unwrap();
     let keys = field(&applied, "keymap/bindings");
     assert_eq!(field(&keys.as_array().unwrap()[0], "command"), string("tool.mine.see"));
+    f8(&run, true, "bound");
+    f8(&run, true, "a second press");
+    run.press(UNDO);
+    f8(&run, false, "undone");
+    run.press(REDO);
+    f8(&run, true, "redone");
+    // Another write leaves the key, and the file without it takes it away; so does another window's file.
+    run.apply(&density("compact"), None).unwrap();
+    f8(&run, true, "after another change");
+    let with = Overlay::parse(&run.file().unwrap()).unwrap();
+    external(&run, Overlay { keymap: Vec::new(), ..with.clone() });
+    f8(&run, false, "removed");
+    external(&run, with);
+    f8(&run, true, "back");
+    // A session that has not registered the entry yet has no key for it, and gets it with the entry.
+    run.enter("two");
+    run.press("F8");
+    see(&run);
+    f8(&run, true, "in another session");
+    run.enter("one");
+    see(&run);
+    f8(&run, true, "in the first one again");
     run.refused(&bind("session.undo"), "session.undo");
     let malformed = density("tiny");
     assert_eq!(run.preview(&malformed).0, M6H_E_INVALID_ARGUMENT);
@@ -2695,6 +2745,41 @@ fn copied_journal_does_not_inherit_the_window_confirmation() {
 }
 
 // Orders from the C2 read, exercised through the same host as the window.
+
+/// A window writes a whole file, so it says which one it changed. What another window wrote in between is not lost: the
+/// change is refused in plain words, and made over the file as it is now both stand.
+#[test]
+fn a_change_made_over_an_earlier_file_loses_nothing() {
+    let run = Run::create("c5-01", &checkout().join("assets"));
+    run.open(0);
+    run.lay();
+    let over = |base: &Value, to: &Overlay| json::object([("base", base.clone()), ("to", to.json())]).canonical();
+    let keep = |mut file: Overlay| {
+        file.theme.density = Some("comfortable".into());
+        file
+    };
+    let theirs = Overlay::parse(F8.as_bytes()).unwrap();
+    for (when, write) in [("the first file", Overlay::default()), ("a later file", keep(Overlay::default()))] {
+        let had = run.state();
+        let (base, mut mine) = (field(&had, "base"), write);
+        mine.theme.density = Some("compact".into());
+        assert_eq!(base.as_str().map(str::to_owned), run.file().map(|bytes| sha256_hex(&bytes)), "{when}");
+        external(&run, theirs.clone());
+        let left = run.file();
+        let (code, _) = run.preview(&over(&base, &mine));
+        assert_eq!(code, M6H_E_HOST, "{when}: the other window's key is lost");
+        assert!(run.error().contains("another window changed your customisations"), "{}", run.error());
+        assert_eq!(run.file(), left, "{when}");
+        // Over the file as it is now, both stand.
+        let now = run.state();
+        let base = field(&now, "base");
+        let id = run.prepared(&over(&base, &keep(theirs.clone())));
+        run.ok(run.commit(id));
+        assert_eq!(Overlay::parse(&run.file().unwrap()).unwrap(), keep(theirs.clone()), "{when}");
+    }
+    let (code, _) = run.preview(r#"{"base": null, "to": {"format": "magic600-overlay", "version": 1}, "more": 1}"#);
+    assert_eq!(code, M6H_E_INVALID_ARGUMENT);
+}
 
 fn external(run: &Run, file: Overlay) {
     let mut store = Store::open(&run.user(), false);

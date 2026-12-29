@@ -172,10 +172,11 @@ internal static class ShellDocuments
     {
         if (sampleOn || documents is not { } set) return SessionRows.NoSession;
         Document[] scripts = set.Documents.Where(one => one.Kind == DocumentKind.Script).ToArray();
-        if (OwnView.Where(drawing, pick, scripts.Select(one => one.Text).ToArray()) is not { } at) return OwnView.NoScript(drawing);
+        string[] texts = scripts.Select(one => one.Text).ToArray();
+        if (OwnView.Where(drawing, pick, texts) is not { } at) return OwnView.NotOpen(drawing, texts);
         Document of = scripts[at.Script];
         Open(new Problem(0, default, "", of.Name, at.Line, null, 1) { At = new TextPlace(of, of.Digest, at.Column, false, null) });
-        return at.Line == 0 && set.Active == of ? OwnView.LineMoved : null;
+        return null;
     }
 
     /// <summary>K2 P3: the open row's argument matches open documents only, so the searchable list opens with it.</summary>

@@ -40,6 +40,9 @@ public sealed partial class OverlaySession
     // the list goes by meanwhile; and the digest of the last write by hand since the session's last change.
     private JsonObject? _file, _known;
     private string? _written;
+    // The digest of the file on the disk that `_file` was read from, or null without one: a write of a changed `_file` names it,
+    // and the host refuses it when another window, such as a practice copy, has written since.
+    private string? _base;
     // The entries that the host would leave out of a file, by their places, each with its value and why: they are not written.
     private readonly Dictionary<string, (string Value, string Reason)> _refused = new(StringComparer.Ordinal);
     // The file before the session's last change and after it, as far as this window saw it: what the change is.
@@ -61,7 +64,13 @@ public sealed partial class OverlaySession
     /// <summary>What differs from what the program ships: layouts, keys, density, theme, tools.</summary>
     public IReadOnlyList<OwnChange> Own()
     {
-        if (Off != null || _window == null) return Array.Empty<OwnChange>();
+        IReadOnlyList<OwnChange> own = Off != null || _window == null ? Array.Empty<OwnChange>() : Listed();
+        Differs = own.Any(change => !change.Kept);
+        return own;
+    }
+
+    private IReadOnlyList<OwnChange> Listed()
+    {
         SortedDictionary<string, string> live = Live(), file = Entries(_known);
         IReadOnlyDictionary<string, string> left = LeftOut();
         var all = new List<OwnChange>(); var places = live.Keys.Union(file.Keys).ToList();
@@ -322,7 +331,8 @@ public sealed partial class OverlaySession
         // The host holds one preview, so the one that this window showed is over.
         if (_window!.Previews is { Overlay: not null } held) held.Dismiss();
         ulong number = 0;
-        if (!Ask(() => _host!.Preview(to.ToJsonString(), out number) == Ok)) return (null, Plain(_host!.LastError()));
+        string asked = new JsonObject { ["base"] = _base, ["to"] = to.DeepClone() }.ToJsonString();
+        if (!Ask(() => _host!.Preview(asked, out number) == Ok)) return (null, Plain(_host!.LastError()));
         if (stops != null && Read(LeftIn, out _) is { } left && stops(LeftOut(left, to))) return (null, null);
         OverlayOutcome outcome = Ask(() => Outcome(_host!.Commit(number)), told =>
         {

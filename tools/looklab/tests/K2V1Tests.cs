@@ -39,11 +39,13 @@ internal static partial class Program
     private static string K2V1Mark(int row, double x, double y, int units = 1, string ink = "a", string status = "admissible", int anchor = -1) =>
         $"[{row},{K2V1N(x)},{K2V1N(y)},{units},{(ink == "" ? "null" : $"\"{ink}\"")},\"{status}\",{(anchor < 0 ? "null" : anchor)},null]";
 
+    // The digest of the text that the run was of, as the host tells it with the drawing.
+    private static string K2V1Source = new('0', 64);
     private static string K2V1Answer(IEnumerable<string> marks, string layout = "xy", string edges = "", string cells = "", string rows = "", string loose = "",
         string coverage = "null", string legend = """{"value":"","cuts":[],"ink":[],"size":"","radii":[]}""", string cell = "null")
     {
         string[] all = marks.ToArray();
-        return $$"""{"version":1,"module":"plot","entry":"draw","author":"own","layout":"{{layout}}","sheet":[1200,800],"cell":{{cell}},"rows":{{(layout == "table" ? cells.Split("],[").Length : all.Length)}},"marks":[{{string.Join(",", all)}}],"edges":[{{edges}}],"columns":{{(layout == "table" ? "[\"name\",\"x\"]" : "null")}},"cells":[{{cells}}],"unplaced_rows":[{{rows}}],"unplaced_edges":[{{loose}}],"coverage":{{coverage}},"legend":{{legend}}}""";
+        return $$"""{"version":1,"module":"plot","entry":"draw","author":"own","source":"{{K2V1Source}}","layout":"{{layout}}","sheet":[1200,800],"cell":{{cell}},"rows":{{(layout == "table" ? cells.Split("],[").Length : all.Length)}},"marks":[{{string.Join(",", all)}}],"edges":[{{edges}}],"columns":{{(layout == "table" ? "[\"name\",\"x\"]" : "null")}},"cells":[{{cells}}],"unplaced_rows":[{{rows}}],"unplaced_edges":[{{loose}}],"coverage":{{coverage}},"legend":{{legend}}}""";
     }
 
     private static string K2V1State(int generation, string? stale = null, string? takes = null, string status = "completed", string? detail = null, string row = "tool.plot.draw", string? view = "", string asks = "null")

@@ -940,7 +940,7 @@ mod k2_puzzle_marks {
                  return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
                  kind = \"piece\", label = \"\", layout = \"xy\", link = \"p\", radii = list<Nat>(), rows = rows, \
                  size = \"\", status = \"\", v = 1, value = \"\", x = \"x\", y = \"y\" });\n}\n",
-                r#"{"author":"own","cell":null,"cells":[],"columns":null,"coverage":null,"edges":[],"entry":"draw","layout":"xy","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.5,0.5,1,null,null,null,null]],"module":"mxy","rows":1,"sheet":[1200,800],"unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
+                r#"{"author":"own","cell":null,"cells":[],"columns":null,"coverage":null,"edges":[],"entry":"draw","layout":"xy","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.5,0.5,1,null,null,null,null]],"module":"mxy","rows":1,"sheet":[1200,800],"source":"SOURCE","unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
             ),
             (
                 "mcaps",
@@ -949,7 +949,7 @@ mod k2_puzzle_marks {
                  return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
                  kind = \"cap\", label = \"\", layout = \"caps\", link = \"c\", radii = list<Nat>(), rows = rows, \
                  size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n",
-                r#"{"author":"own","cell":[0.031333335,0.047],"cells":[],"columns":null,"coverage":null,"edges":[],"entry":"draw","layout":"caps","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.045666665,0.9465,1,null,null,null,null]],"module":"mcaps","rows":1,"sheet":[1200,800],"unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
+                r#"{"author":"own","cell":[0.031333335,0.047],"cells":[],"columns":null,"coverage":null,"edges":[],"entry":"draw","layout":"caps","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.045666665,0.9465,1,null,null,null,null]],"module":"mcaps","rows":1,"sheet":[1200,800],"source":"SOURCE","unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
             ),
             (
                 "mtbl",
@@ -958,14 +958,16 @@ mod k2_puzzle_marks {
                  return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
                  kind = \"none\", label = \"\", layout = \"table\", link = \"\", radii = list<Nat>(), rows = rows, \
                  size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n",
-                r#"{"author":"own","cell":null,"cells":[[0,null,["1"]]],"columns":["a"],"coverage":null,"edges":[],"entry":"draw","layout":"table","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.5,0.5,1,null,null,null,null]],"module":"mtbl","rows":1,"sheet":[1200,800],"unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
+                r#"{"author":"own","cell":null,"cells":[[0,null,["1"]]],"columns":["a"],"coverage":null,"edges":[],"entry":"draw","layout":"table","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.5,0.5,1,null,null,null,null]],"module":"mtbl","rows":1,"sheet":[1200,800],"source":"SOURCE","unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
             ),
         ];
 
         for (module, src, expected) in cases {
             assert_eq!(install(&run, module, "draw", src, "typed"), M6H_OK, "{module}: {}", last_error(run.host));
             let (_, got) = run_and_read(&run, &format!("tool.{module}.draw"));
-            assert_eq!(got.as_deref(), Some(expected), "layout `{module}` changed bytes");
+            // The source of the run that drew it, whatever its module's name is.
+            let expected = expected.replace("SOURCE", &c600_digest::sha256_hex(src.as_bytes()));
+            assert_eq!(got, Some(expected), "layout `{module}` changed bytes");
         }
 
         drop(run);

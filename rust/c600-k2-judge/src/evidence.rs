@@ -250,7 +250,8 @@ struct HostState {
     research_jobs: BTreeMap<u64, u64>,
     stopped: bool,
     opened_any: bool,
-    /// Whether the program has said which customisations are in force.
+    /// How the program first said that it found its customisations, and whether it has said which are in force.
+    found: Option<u64>,
     customised: bool,
 }
 
@@ -448,8 +449,10 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 // 0 no file, 1 used, 2 set aside, 3 unreadable, 4 safe mode: only a used file has a digest.
                 let used = file.bytes().any(|digit| digit != b'0');
                 ensure(look <= 4 && used == (look == 1), "how the customisations were found")?;
+                let found = *host.found.get_or_insert(look);
                 if is_main && !host.customised {
-                    // The driver looked at the file before this start. What comes later is the program's own word.
+                    // The driver looked at the file before this start, and the program twice: when it found the file and
+                    // when it laid it. What comes later is the program's own word.
                     let fits = match end.get("overlay") {
                         None => {
                             sums.unsaid.insert(number);
@@ -458,9 +461,12 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                         Some(Value::Null) => matches!(look, 0 | 4),
                         Some(_) => hash(end, "overlay")? == file || look > 1,
                     };
+                    // A file that was there to be used is not one that could not be used when it was laid.
+                    let fits = fits && (look < 2 || found > 1);
                     confirm(fits, format!("launch {number} had another customisation file than the driver saw"))?;
                 }
-                host.customised = true;
+                // Before anything is laid the settings are zero. Safe mode lays nothing.
+                host.customised |= look == 4 || state.bytes().any(|digit| digit != b'0');
                 sums.customisations.push(object([
                     ("last", text(file)),
                     ("launch", int(row_launch)),

@@ -2,7 +2,7 @@
 //! window, a file that cannot be read, safe mode and a damaged file.
 
 use super::*;
-use c600_overlay::FILE;
+use c600_overlay::{FILE, LOCK};
 use c600_shell_host::overlay::{
     m6h_overlay_commit, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
 };
@@ -63,6 +63,9 @@ pub fn play(root: &Path) {
     run.say_overlay("used", &user);
     run.key("KeyJ");
     run.settle();
+    // A program of the solver's begins under this file, and the next change comes while it runs.
+    run.tool();
+    run.invoke("tool.m.go", Value::Object(Default::default()));
     // Another window writes the file, then somebody breaks it, and then it is back.
     write(&file("F7"));
     run.say_overlay("used", &user);
@@ -82,4 +85,16 @@ pub fn play(root: &Path) {
     run.say_overlay("aside", &user);
     run.lay();
     run.say_overlay("aside", &user);
+    // Another window holds the folder: the damaged file stays where it is, and nothing was set aside.
+    let run = Run::after(run);
+    write("{");
+    let lock = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(user.join(LOCK));
+    let lock = lock.expect("the lock");
+    lock.lock().expect("held");
+    run.overlay(&user, 0);
+    drop(lock);
+    run.say_overlay("stays", &user);
+    run.lay();
+    run.say_overlay("stays", &user);
+    assert_eq!(std::fs::read(user.join(FILE)).expect("the damaged file"), b"{");
 }
