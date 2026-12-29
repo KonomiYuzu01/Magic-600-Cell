@@ -238,6 +238,9 @@ public sealed class CorePlaces
         return pastEye ? SeenPoint.None : point;
     }
 
+    // The centre of a cell's cap as a view sees it.
+    public SeenPoint SeenCell(int cell, CoreView view) => CellCentre(cell) is var centre ? Look(cell, centre, centre, view).Point : default;
+
     private (SeenPoint Point, bool PastEye) Look(int slot, CoreView view)
     {
         int cell = slot / StickersPerCell, local = slot % StickersPerCell;

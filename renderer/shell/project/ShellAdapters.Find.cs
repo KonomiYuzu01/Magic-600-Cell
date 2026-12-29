@@ -12,7 +12,7 @@ internal static partial class ShellAdapters
 
 /// <summary>K2 gap package 12: a piece or a place by its name (<see cref="SolveFind"/>), from the palette or the inspector's field.
 /// A found piece is selected as by a click, where the picture has it. A found place has a ring in both views until the next
-/// click. No row goes to the session, and a view turns only when it was named. The row orbit.unfinished.next selects the next
+/// click. No row goes to the session, and a view turns only when it was named (a chart that does not turn is moved). The row orbit.unfinished.next selects the next
 /// unfinished piece of an orbit in the same way.</summary>
 internal sealed class FindAdapter : IShellAdapter
 {
@@ -148,7 +148,7 @@ internal sealed class FindAdapter : IShellAdapter
             return true;
         });
         if (said is not { } end) return;
-        Say(seat, end.Refused || !Turn(turn) ? end.Text : end.Text + ". Global does not turn in this chart", end.Refused);
+        Say(seat, end.Refused || !Turn(seat, turn) ? end.Text : end.Text + ". It is outside Global's picture; zoom out to see it", end.Refused);
         if (!end.Refused && _field is { } field && GodotObject.IsInstanceValid(field)) { field.Clear(); field.ReleaseFocus(); }
     }
 
@@ -172,15 +172,31 @@ internal sealed class FindAdapter : IShellAdapter
         return true;
     }
 
-    // Turns the view that the solver named to what was found. True where Global cannot turn.
-    private bool Turn(string? view)
+    // Turns the view that the solver named to what was found. True where it stays outside Global's picture.
+    private bool Turn(AdapterSeat seat, string? view)
     {
         if (view == ViewPresets.Local) D02.ShellLocal.Aim();
         if (view != ViewPresets.Global || (D02.ShellPick.Selection?.Cell ?? Cell) is not { } cell || ShellAdapters.Strip.Places() is not { } tables) return false;
-        if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return true;
+        if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return !Bring(seat, tables.Core, cell);
         var camera = D02.ShellJumble.Camera;
         SolveFind.Toward(camera.Q, tables.Core.CellCentre(cell)).CopyTo(camera.Q, 0);
         camera.Dirty = true;
+        return false;
+    }
+
+    // A chart that does not turn is moved in its pane instead, as Ctrl+drag moves it and no further. Whether the cell is in the picture then.
+    private static bool Bring(AdapterSeat seat, CorePlaces core, int cell)
+    {
+        foreach (var pane in seat.Panes(core).Whole.Where(pane => pane.Name == "Global"))
+        {
+            var at = core.SeenCell(cell, pane.View);
+            if (at.Kind == PlaceKind.None) return false;
+            var (pan, size, from) = (D02.ShellJumble.Pan, pane.Rect.Size, D02.ShellJumble.Pan.Offset(HostLibrary.View));
+            var (x, y) = SolveFind.Into(at);
+            if (x != 0 || y != 0) pan.Move(HostLibrary.View, new Vector2((float)x, (float)y) * size, size, D02.ShellJumble.Zoom.Factor(HostLibrary.View));
+            var by = (pan.Offset(HostLibrary.View) - from) / size;
+            return at.X + by.X is >= 0 and <= 1 && at.Y + by.Y is >= 0 and <= 1;
+        }
         return false;
     }
 

@@ -1,3 +1,4 @@
+using System.Linq;
 using Godot;
 using Magic600.Chrome;
 
@@ -27,6 +28,7 @@ public partial class Shell
                 if (fact.Kind == SolveKind.PreviewShown && fact.Preview is ulong id)
                     library.Evidence(3, (long)id);
         });
+        GetWindow().WindowInput += Heard;
         if (_chrome is not { } chrome) return;
         // The first layout was chosen before anybody listened, so it is told here.
         void Shown() => library.EvidenceNamed(2, chrome.Frame.OwnHolds(ResearchPane.PaneId) ? 1 : 0, chrome.Frame.Workspace);
@@ -34,6 +36,15 @@ public partial class Shell
         Shown();
         chrome.HelpOpened = topic => library.EvidenceNamed(1, 0, topic);
         chrome.DensityChanged = (was, now) => library.Evidence(15, was, (ulong)now);
+    }
+
+    // An open list is a window inside this one that takes its events before _Input has them, so they are heard where every event comes in.
+    private bool _heard;
+
+    private void Heard(InputEvent input)
+    {
+        _heard = GetWindow().GetEmbeddedSubwindows().Any(list => list is PopupMenu { Visible: true });
+        if (_heard) Received(input);
     }
 
     private void Received(InputEvent input)

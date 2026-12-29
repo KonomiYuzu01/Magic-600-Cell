@@ -118,6 +118,10 @@ public sealed class SolveFind
     private (string, bool)? Wait() => (asked == null && next == null) || ++waited < Patience ? null : Refuse(NoAnswer);
     private (string, bool)? Refuse(string why) { (asked, next) = (null, null); return (why, true); }
 
+    // How far a point outside a pane, or near its edge, is moved to stand in the pane with room around it, in parts of the pane.
+    public const double Room = .15;
+    public static (double X, double Y) Into(SeenPoint point) => (Math.Clamp(point.X, Room, 1 - Room) - point.X, Math.Clamp(point.Y, Room, 1 - Room) - point.Y);
+
     // The camera q turned the shortest way that brings the direction pole to the front of Global.
     public static double[] Toward(IReadOnlyList<double> q, IReadOnlyList<double> pole)
     {

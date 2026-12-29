@@ -119,8 +119,8 @@ internal static partial class Program
     {
         foreach ((string text, string name, string? view) in new[] { ("O30.C3.bad", "O30.C3.bad", null), (" O30.C3.bad  Global ", "O30.C3.bad", "global"), ("@C3.bad:local", "@C3.bad", "local"), ("C3.bad:C5", "C3.bad:C5", null), ("global", "global", null), ("", "", (string?)null) })
             Equal(SolveFind.Read(text), (name, view), text);
-        string own = Repo(K2FindOwn), turn = own[own.IndexOf("private bool Turn(string? view)", StringComparison.Ordinal)..];
-        K2P4InOrder(turn, "the views", "if (view == ViewPresets.Local) D02.ShellLocal.Aim();", "if (view != ViewPresets.Global ||", "return false;", "if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return true;", "camera.Q", "camera.Dirty = true;");
+        string own = Repo(K2FindOwn), turn = own[own.IndexOf("private bool Turn(AdapterSeat seat, string? view)", StringComparison.Ordinal)..];
+        K2P4InOrder(turn, "the views", "if (view == ViewPresets.Local) D02.ShellLocal.Aim();", "if (view != ViewPresets.Global ||", "return false;", "if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return !Bring(seat, tables.Core, cell);", "camera.Q", "camera.Dirty = true;", "core.SeenCell(cell, pane.View)", "SolveFind.Into(at)", "pan.Move(HostLibrary.View,", "return at.X + by.X is >= 0 and <= 1 && at.Y + by.Y is >= 0 and <= 1;");
         Equal(Regex.Matches(own, @"Camera|Aim\(|\.Dirty").Count, 3, "a view is turned elsewhere too"); Equal(Regex.Matches(own, @"[^ ]Turn\(|!Turn\(").Count, 1, "it turns more than once");
         // Global comes to the cell the shortest way: a rotation that has the cell in front, and none when it is there.
         CorePlaces core = StripPlaces.Load(System.IO.Path.Combine(Root, "assets")).Core; double[] q = Enumerable.Range(0, 16).Select(i => i % 5 == 0 ? 1.0 : 0).ToArray();
@@ -131,6 +131,15 @@ internal static partial class Program
             double[] pole = core.CellCentre(cell); q = SolveFind.Toward(q, pole); Near(Seen(q, pole), new[] { 0.0, 0, 0, 1 }, $"cell {cell} is not in front"); Near(SolveFind.Toward(q, pole), q, "it turns on although the cell is in front");
             for (int a = 0; a < 4; a++) Near(Enumerable.Range(0, 4).Select(b => Enumerable.Range(0, 4).Sum(k => q[a * 4 + k] * q[b * 4 + k])), Enumerable.Range(0, 4).Select(b => a == b ? 1.0 : 0), "the camera is no rotation");
         }
+        // Eleven plays, M5: in a chart that does not turn, a cell outside the pane is moved into it, and one that stands well inside stays.
+        CoreView flat = CoreView.Default(1.1) with { Chart = (at, _) => (at / 50.0 - 6, 3 - at / 100.0, 0) }; int outside = 0;
+        foreach (int cell in Enumerable.Range(0, 600))
+        {
+            SeenPoint before = core.SeenCell(cell, flat); (double x, double y) = SolveFind.Into(before); SeenPoint after = core.SeenCell(cell, flat with { PanX = x, PanY = y });
+            if (before.Kind == PlaceKind.Outside) outside++;
+            Check(after is { Kind: PlaceKind.Placed, X: > .1499 and < .8501, Y: > .1499 and < .8501 }, $"cell {cell} stays outside"); Equal((x, y) == (0, 0), before is { X: >= .15 and <= .85, Y: >= .15 and <= .85 }, $"cell {cell} is moved for nothing");
+        }
+        Check(outside is > 100 and < 500, $"{outside} cells are outside");
     }
 
     // Never: with Jumble on, a piece off the lattice gets a cell.
