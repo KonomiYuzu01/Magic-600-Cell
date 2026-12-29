@@ -32,7 +32,7 @@ Everything marked **draft** or as a reading is the integrator's. The short tasks
 human-solve boundary, and how short does the solve become?
 
 **Start.** The package's own scramble of 1,000 twists. The agent knows the [method](solving-workflow.md) and the program's own library and
-cards. It gets no recorded solution.
+cards. It is told the method and the tools in its first message (`renderer/shell/k2_reference/handover.md`). It gets no recorded solution.
 
 **Reference.** The shortest complete restoration of a fully scrambled standard state in the repository is the round 11 schedule of the
 [lattice restorer](../../../research/jumbling/restoration/09-general-method/METHOD.md) (section 6.4). It restored two synthetic states with
@@ -222,8 +222,9 @@ into mathematics with 600 Cell Script and views drawn from it, and reach a resul
 
 **What must be used.**
 
-- The program's own observation first: height and domain layers, cap map, cut slice, raw view, both charts, filters, and direct twists tried
-  on a copy.
+- The program's own observation first: height and domain layers, cap map, cut slice, raw view, both charts, and direct twists that are taken
+  back or tried in another solve. The expression filters and the practice copy are off while Jumble is on (found on 29 December 2026); both
+  are findings for the round of changes after run 1.
 - 600 Cell Script for the mathematics: poses, trees, heights, domains, words, exact numbers and linear algebra from the library, and the
   solver's own functions.
 - The canvas, heavily, for views that the solver defines: what is drawn, where, and which exact quantity gives position, colour and size. Each
@@ -241,8 +242,9 @@ into mathematics with 600 Cell Script and views drawn from it, and reach a resul
 
 How points 1 to 3 are checked (draft, but for the owner's point):
 
-- The result is handed in as one sealed record: the text, the conditions and the statement as a program in 600 Cell Script, with the views, the
-  question and the report that belong to it. After the hidden states are opened nothing in it changes, and there is no second try on them.
+- The result is handed in as documents saved in the program, which the unit's evidence seals when it ends: the text, the conditions and the
+  statement as a program in 600 Cell Script, with the scripts of the views, the question and the report that belong to it. The program has no
+  record yet for a claim of the solver's own, and keeps no drawing after its session; both are findings for the round of changes. After the hidden states are opened nothing in it changes, and there is no second try on them.
 - The program answers two things for a state: whether the conditions hold, and whether the statement does. The checker finds the height and the
   class of the state itself.
 - The result has to hold on at least three states that the solver never saw. Three hidden states of height 4 exist: one that does not meet the

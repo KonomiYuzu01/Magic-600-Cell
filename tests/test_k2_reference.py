@@ -943,10 +943,11 @@ class Spending(unittest.TestCase):
 
     def test_a_name_that_only_looks_like_a_formal_run_draws_on_no_share(self):
         """Its rows would look like that run's, and the money would come out of another one's."""
-        for run in ("run", "run3", "run-1", "run01", "run1b"):
+        for run in ("run", "run3", "run-1", "run01", "run1c"):
             with self.subTest(run):
                 self.refuses("no name of a run", f"{run}/M3/1", body(100, unit=f"{run}/M3/1"))
-        self.assertEqual([spend.run_of(name) for name in ("run1", "run2/M3/1", "trial/M3/1")], ["run1", "run2", "trial"])
+        self.assertEqual([spend.run_of(name) for name in ("run1", "run1b/ES/1", "run2/M3/1", "trial/M3/1")], ["run1", "run1b", "run2", "trial"])
+        self.assertNotIn("run1b", spend.RUN_CAPS)  # the later part of run 1 draws on run 1's share and has none of its own
 
     def test_the_caps_are_the_texts(self):
         self.assertEqual((spend.CAP, spend.UNIT_CAPS, spend.OUTPUT_LIMIT),

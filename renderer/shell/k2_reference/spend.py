@@ -67,7 +67,10 @@ USD = 1_000_000_000
 CAP = 100 * USD
 # The share of the second formal run, and the one that the first draws on with every other run, a rehearsal or a trial included.
 RUN_CAPS, OTHER_CAP = {"run2": 80 * USD}, 20 * USD
-FORMAL = ("run1", "run2")
+# `run1b` is the later part of run 1: its long units, played on a program that was repaired after the short ones had shown what was missing. A
+# sealed program is never changed, so the part has a name and a seal of its own. It draws on run 1's share and has run 1's limits.
+FORMAL = ("run1", "run1b", "run2")
+PART_OF = {"run1b": "run1"}
 UNIT_CAPS = {"M3": 8 * USD, "M6": 4 * USD}
 OUTPUT_LIMIT = 16_000
 MAX_TOKENS = 10**12
@@ -199,11 +202,11 @@ def why(error: BaseException) -> str:
 
 
 def run_of(name: str) -> str:
-    """The run that a unit of this name, or a run of this name, belongs to. The formal ones are run1 and run2. A name that only looks like one
+    """The run that a unit of this name, or a run of this name, belongs to. The formal ones are those in FORMAL. A name that only looks like one
     is refused: it would draw on another run's share and look like that run in every row."""
     run = name.partition("/")[0]
     if run.startswith("run") and run not in FORMAL:
-        raise Refused(f"{run!r} is no name of a run: a formal one is {' or '.join(FORMAL)}, and no other begins with 'run'")
+        raise Refused(f"{run!r} is no name of a run: a formal one is {', '.join(FORMAL[:-1])} or {FORMAL[-1]}, and no other begins with 'run'")
     return run
 
 

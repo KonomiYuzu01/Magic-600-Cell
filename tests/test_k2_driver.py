@@ -297,6 +297,20 @@ class Openings(Case):
             self.assertNotRegex(text, r"\[\[|\]\]")
         self.assertIn("\nSticker slot: A fixed place for one sticker;", cards.cards("practitioner"))
         self.assertNotIn("\nFree mode: ", cards.cards("expert"))  # it never reaches the interface
+        for word in ("Straddler", "Height counts", "Alignment domain", "Domain ID"):  # the jumbling puzzle's words, of the first and the last level
+            self.assertIn(f"\n{word}: ", cards.cards("researcher"))
+
+    def test_a_long_unit_is_handed_the_method_and_the_tools_and_a_short_one_is_not(self):
+        texts = {task["id"]: cards.known(task) for task in check.load_long()["tasks"]}
+        for name, text in texts.items():
+            for part in check.handover(name):
+                self.assertIn(part, text)
+            self.assertTrue(text.startswith(cards.cards({"ES": "expert", "EJ": "researcher"}[name])))
+            self.assertNotRegex(text, r"[0-9a-f]{64}|\bword\[\d|\bO\d\d\b|<!--")  # no word, no orbit and no digest is given away
+        self.assertNotIn(check.handover("ES")[0], texts["EJ"])
+        self.assertNotIn(check.handover("EJ")[0], texts["ES"])
+        for task in TASK.values():
+            self.assertEqual(cards.known(task), cards.cards(task["level"]))
 
     def test_only_a_newcomer_has_no_card(self):
         self.assertEqual(cards.cards("newcomer"), "")
@@ -4053,7 +4067,9 @@ class Play(Case):
         for part in ("entry-1", "evidence"):
             self.assertEqual(self.log(part, "began")[0]["pins"]["program"], digest)
         self.assertEqual(spend.Ledger().marked("run1.program"), [1, digest])
-        for bad in ("Run 1", "run1/M1", "", "run", "run3", "run-1", "run01", "run1b"):  # a formal run is run1 or run2 and nothing else
+        self.assertRaisesRegex(Stop, "nobody has sealed", self.plays, self.file("ES", unit="run1b/ES/1", long=True), finish())  # run 1's seal is not its part's
+        self.assertRaisesRegex(Stop, "long units only", self.plays, self.file(unit="run1b/M1/1"), finish())
+        for bad in ("Run 1", "run1/M1", "", "run", "run3", "run-1", "run01", "run1c"):  # the formal ones are run1, its later part and run2
             self.assertRaisesRegex(Stop, "no name of a run", play.seal, bad, self.folder / "program", self.api)
         other = self.folder / "empty"
         other.mkdir()

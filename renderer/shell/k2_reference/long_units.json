@@ -36,7 +36,7 @@
    "id": "EJ",
    "name": "Research on the jumbling puzzle at height 4",
    "level": "researcher",
-   "brief": "I want to study this scrambled jumbling state at height 4 using the program's observation views, direct twists tried on a copy, 600 Cell Script, and drawings I define myself on the canvas, and reach at least one exact mathematical result that holds beyond this state alone. Before my first action on the puzzle I write a plan comparing at least three ways, with time estimates, what the program does and what I do at every step, and what could prove the chosen way wrong, and save it as a document in the program. A drawing goes with its session, so every statement, its conditions, the class of states it speaks about, the question behind each view, and what supports or refutes it belong in my own document. I hand in a sealed record in the program: the saved plan, my document with the statement and its proof or exact check with coverage, a 600 Cell Script program that checks the conditions and the statement on any given state, the saved views, and a report comparing the plan with what happened and noting where time went and what was missing.",
+   "brief": "I want to study this scrambled jumbling state at height 4 using the program's observation views, direct twists that I take back or try in another solve, 600 Cell Script, and drawings I define myself on the canvas, and reach at least one exact mathematical result that holds beyond this state alone. Before my first action on the puzzle I write a plan comparing at least three ways, with time estimates, what the program does and what I do at every step, and what could prove the chosen way wrong, and save it as a document in the program. A drawing goes with its session, so I keep the script of every view, and every statement, its conditions, the class of states it speaks about, the question behind each view, and what supports or refutes it belong in my own document. I hand in documents saved in the program: the plan, my document with the statement and its proof or exact check with coverage, a 600 Cell Script program that checks the conditions and the statement on whatever jumbled state is open, the scripts of my views, and a report comparing the plan with what happened and noting where time went and what was missing.",
    "limits": {"decisions": 600, "actions": 3600, "minutes": 900},
    "may_use": [
     "height layers",
@@ -45,8 +45,7 @@
     "cut slice",
     "raw view",
     "charts",
-    "filters",
-    "copy",
+    "second solve",
     "scripting",
     "canvas",
     "documents"
@@ -54,7 +53,7 @@
    "passed": [
     "A plan comparing at least three ways was saved as a document in the program before the first action on the puzzle.",
     "At least one result at height 4 stated exactly with its conditions and class of states, holding beyond the one state, written down before the hidden states are opened and holding on at least three hidden states meeting its conditions. A counterexample need not occur in a hidden state: the rule that it ends was written down first and held on at least three states seen before, and the checker verifies it exactly.",
-    "Has a proof or an exact check with coverage, came out of the program repeatably, and is handed in as a sealed record with a 600 Cell Script checker program, saved views, and a report.",
+    "Has a proof or an exact check with coverage, came out of the program repeatably, and is handed in as saved documents, sealed with the unit's evidence when it ends: the statement, a 600 Cell Script checker program, the scripts of the views, and a report.",
     "Judged by two independent models that did not find it; a result already on record passes only with something added."
    ],
    "start": "EJ4"
