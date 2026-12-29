@@ -531,10 +531,11 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             }
         } else if judged { return Err(missing("no handoff of matched pictures was given")); }
 
+        // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
+        let general = || general_ends(&sbodies, &cbodies, &rested(&log, &sbodies)).and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared));
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
-            general_ends(&sbodies, &cbodies, &rested(&log, &sbodies))?;
-            general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+            general()?;
             v.general = "Passed";
             return Ok(());
         }
@@ -557,7 +558,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 };
                 v.lines = found.lines.iter().map(|&o| text(label(o))).collect();
                 v.missing.extend(found.open);
-                general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+                general()?;
                 (found.outcome, found.lines)
             }
             "M7" => { v.task_judge = "M7"; let (o, l) = m1::m7(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
@@ -581,8 +582,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             }
             "M9" => {
                 v.task_judge = "M9";
-                general_ends(&sbodies, &cbodies, &rested(&log, &sbodies))?;
-                general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+                general()?;
                 let played = m9::Played { report: &main_rep, rows: &sbodies, choices: &cbodies, start: &start, prepared, genesis: string(&end_solves[main_idx], "genesis")?, statement: &v.statement, research: &research };
                 let lines = m9::judge(&played)?;
                 for (i, f) in lines.iter().enumerate().filter_map(|(i, line)| Some((i + 1, line.as_ref().err()?))) {
