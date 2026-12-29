@@ -58,6 +58,9 @@ WITHIN = {"x": SIZE[0], "to_x": SIZE[0], "y": SIZE[1], "to_y": SIZE[1]}
 TOOLS = {tool["name"]: tool for tool in check.load(HERE / "tools.json")}
 MESSAGES = (HERE / "solver_prompt.md").read_text(encoding="utf-8")
 ACTIONS, TEXT, NOTE = 8, 1_000, 8_000  # actions in a list, characters in one text, characters in a note
+# A long unit takes a new conversation after so many decisions, and says so for the last ones. A decision with its picture weighs up to
+# 2,000 tokens (1,400 in the measured unit), and a conversation holds 1,000,000: the client shall never have to shorten or end it.
+TALK, NEAR = 250, 10
 SETTLE = 0.25  # seconds between two actions of a list: what the first one brings needs a moment to come up
 # What the solver is told if the rest of a list stayed undone. It does not say what came up: that is the window's to say.
 UNSEEN = "What is not done was left out, because the program has put something up that you have not seen yet."
@@ -473,10 +476,12 @@ class Unit:
         instead, and one that a person wants to pause rests here: between two decisions, with every key up."""
         self.proven()
         self.over()
-        if self.long and self.rest():
+        if self.long and (self.rest() or self.talked >= TALK):
             raise Stop("paused")
         self.told = self.left()
         said = f"{text}\n{self.told}" if text else self.told
+        if self.long and TALK - self.talked <= NEAR:
+            said += f"\nDecisions left in this conversation: {TALK - self.talked}. The work goes on in a new one, with your last note."
         self.note("told", text=said, frame=self.frame if picture else None, seen=self.shown["seen"] if picture else None)
         if picture:
             self.given = {"told": self.evidence.count, **self.shown}
@@ -487,10 +492,12 @@ class Unit:
         """Counts a decision. A reply that comes after a limit is none. `on` is the last picture that the solver was given before it."""
         self.over()
         self.used["decisions"] += 1
+        self.talked += 1
         self.quiet = self.quiet + 1 if what == "silent" else 0
         self.note("decision", what=what, reply=reply.get("id"), ids=list(ids), on=self.given, **fields)
 
     CUT_OFF = "Your reply was cut off; nothing was done."
+    talked = 0  # the decisions of this conversation
 
     def decide(self, reply: dict) -> str | None:
         """Takes a whole reply, {"id", "stop_reason", "content"}, and counts it as one decision, whatever it holds. The answer is the

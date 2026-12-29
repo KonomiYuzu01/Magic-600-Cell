@@ -991,6 +991,20 @@ class Pauses(Case):
         self.play(unit, ["note", {"text": "x" * driver.NOTE}], ["note", {"text": "x" * (driver.NOTE + 1)}])
         self.assertEqual((unit.refused, len(self.rows("note"))), (1, 1))
 
+    def test_a_long_unit_takes_a_new_conversation_in_good_time(self):
+        with mock.patch.object(driver, "TALK", 4), mock.patch.object(driver, "NEAR", 2):
+            first = self.unit(long=True)
+            self.ends(self.play(first, *[act(press("U"))] * 6), "paused", "paused")
+            self.assertEqual((first.used["decisions"], self.program.turns()), (4, ["U"] * 4))
+            said = [row["text"] for row in self.rows("told")]
+            self.assertEqual(["Decisions left in this conversation" in text for text in said], [False, False, True, True])
+            self.assertTrue(said[-1].endswith("\nDecisions left in this conversation: 1. The work goes on in a new one, with your last note."))
+            again = self.unit(long=True)
+            self.ends(self.play(again, act(press("U")), finish()), "finish", "finished")
+            self.assertEqual(again.used["decisions"], 6)  # the unit's own count goes on, and only that of the conversation begins anew
+            self.setUp()
+            self.ends(self.play(self.unit(), *[act(press("U"))] * 6, finish()), "finish", "finished")  # a short unit has one conversation
+
     def test_what_a_pause_may_follow(self):
         for reason in driver.REASONS:
             self.setUp()

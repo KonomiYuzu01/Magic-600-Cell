@@ -483,6 +483,9 @@ What the driver has for them (`long` in the unit's file):
 - **A pause.** Ctrl+C asks for it. The unit rests before the next message to the solver: between two decisions, with every key up and
   the program closed. Nothing is counted while it rests. If anything else went wrong on the way to that rest, it is no pause, and
   the unit has ended. After an entry in which that happened the unit still goes on, with a new entry, unless what went wrong stops a run.
+- **A new conversation in good time.** After 250 decisions in one conversation the unit rests by itself in the same way, and whoever plays it
+  starts it again at once: a conversation that reaches the model's window would be shortened or ended by the client. The last ten messages
+  before it tell the solver how many decisions are left in this conversation, so that it can write its note.
 - **A continuation**, also after a cut-off by the network, a quota, a lost focus, the driver's own death or a restart of the machine.
   The counts, the time, a silent reply and the last note come from the evidence, after all its rows and pictures were checked against
   its mark, and prompt, tools, limits, start state and program have to be those that began. The time between the last row and a death
