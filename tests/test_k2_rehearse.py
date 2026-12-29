@@ -827,6 +827,111 @@ class RehearseTest(unittest.TestCase):
         play.read(p4)
         play.read(p1)
 
+    # ---- unit.py for the units of a solver: the two long ones, and no hidden state in their reach ----
+
+    def _long_start(self, *names: str) -> Path:
+        """A folder as fixtures.py leaves it: the visible states and, for EJ, the hidden ones beside them."""
+        folder = self.root / "made"
+        for name in names:
+            session = folder / name / "session"
+            session.mkdir(parents=True)
+            (session / "journal").write_bytes(fakes.frame(record="command_session", identity=fakes.FULL, session=f"session-{name.lower()}", start="0" * 64))
+            (folder / f"{name}.json").write_text(json.dumps({
+                "format": fixtures.FORMAT, "task": name, "named": {}, "history": 3, "state_digest": "d", "session": f"{name}/session",
+                "files_digest": fixtures.digest(folder / name)}), encoding="utf-8")
+        return folder
+
+    def _solver_unit(self, task: str, out: str, **more) -> Path:
+        import unit
+        login = self.root / "login"
+        login.mkdir(exist_ok=True)
+        given = {"channel": "subscription", "name": f"run1/{task}/1", "private": self.private, "client": ["claude.exe"], "login": str(login)} | more
+        return unit.make(task, self.program, self.root / out, **given)
+
+    def test_the_long_units_are_made_with_their_own_start_state_alone(self) -> None:
+        made = self._long_start("ES", *fixtures.EJ_TASKS)
+        for task, state in (("ES", "ES"), ("EJ", "EJ4")):
+            with self.subTest(task):
+                path = self._solver_unit(task, f"out_{task}", start=made)
+                config, read, record = play.read(path)
+                self.assertEqual((config["long"], config["channel"], config["safe"], read["id"], record["task"]), (True, "subscription", False, task, state))
+                self.assertEqual((config["ready"]["session"], config["client"]), (f"session-{state.lower()}", ["claude.exe"]))
+                self.assertEqual(sorted(p.name for p in Path(config["start"]).iterdir()), [state, f"{state}.json"])
+                self.assertEqual(fixtures.digest(Path(config["start"]) / state), fixtures.digest(made / state))
+                # Neither the file nor anything under the unit's folder names a hidden state or the folder that holds them.
+                self.assertNotIn(json.dumps(str(made))[1:-1], path.read_text(encoding="utf-8"))
+                everything = [p.relative_to(self.root / f"out_{task}").as_posix() for p in (self.root / f"out_{task}").rglob("*")]
+                self.assertFalse([p for p in everything if "-h" in p], everything)
+                surroundings.prepare(Path(config["world"]), Path(config["start"]) / state, record)
+                self.assertFalse([p.name for p in Path(config["world"]).rglob("*") if p.suffix == ".json" or p.name.startswith("EJ")])
+
+    def test_a_long_unit_makes_its_own_state_when_none_is_given(self) -> None:
+        asked = []
+
+        def fake(binary, out, wanted):
+            asked.append(wanted)
+            made = self._long_start(*wanted)
+            for one in made.iterdir():
+                one.rename(out / one.name)
+            return {wanted[0]: check.load(out / f"{wanted[0]}.json")}, {}
+        with mock.patch.object(fixtures, "make", fake):
+            config = check.load(self._solver_unit("EJ", "out_made"))
+        self.assertEqual((asked, sorted(p.name for p in Path(config["start"]).iterdir())), ([("EJ4",)], ["EJ4", "EJ4.json"]))
+
+    def test_what_unit_py_refuses_of_a_solvers_unit(self) -> None:
+        made = self._long_start("ES", *fixtures.EJ_TASKS)
+        make_start(self.start, "M1")
+        for number, (task, more, why) in enumerate((
+                ("EJ", {"long": False}, "`long` must be true"), ("ES", {"long": False}, "`long` must be true"), ("M1", {"long": True, "start": self.start}, "`long` must be false"),
+                ("EJ", {"channel": "paid"}, "subscription"), ("ES", {"channel": "script", "name": None}, "subscription"),
+                ("EJ", {"name": "run1/ES/1"}, "name of its own"), ("EJ", {"name": None}, "name of its own"), ("EJ", {"name": "run1/EJ4/1"}, "name of its own"),
+                ("EJ", {"start": self.start}, "is not there"), ("EJ4", {}, "unknown task"), ("EJ4-h1", {}, "unknown task: a hidden EJ task"),
+                ("EJ", {"name": "run2/EJ/1"}, "must be decided by the owner"))):
+            with self.subTest(task=task, more=more), self.assertRaises(driver.Stop) as raised:
+                self._solver_unit(task, f"out_no_{number}", **({"start": made} | more))
+            self.assertIn(why, raised.exception.note)
+            self.assertNotIn("-h", raised.exception.note)
+        with self.assertRaisesRegex(driver.Stop, "among the start states"):
+            self._solver_unit("EJ", "made/out", start=made)
+        (made / "EJ4" / "session" / "journal").write_bytes(b"another one")
+        with self.assertRaisesRegex(driver.Stop, "not the one of its record"):
+            self._solver_unit("EJ", "out_changed", start=made)
+
+    def test_no_unit_plays_from_a_folder_that_holds_a_hidden_state(self) -> None:
+        """Also not one whose file was written by hand; and what is said of it names none."""
+        made = self._long_start("EJ4")
+        config = check.load(self._solver_unit("EJ", "out_hand", start=made))
+        hand = self.root / "hand"  # a unit's file lies apart from its record
+        hand.mkdir()
+        by_hand = hand / "by_hand.json"
+        by_hand.write_text(json.dumps(config | {"start": str(made)}), encoding="utf-8")
+        self.assertEqual(play.read(by_hand)[1]["id"], "EJ")
+        make_start(self.start, "M1")
+        short = hand / "short.json"
+        short.write_text(json.dumps(check.load(self._solver_unit("M1", "out_short", start=self.start))), encoding="utf-8")
+        self.assertEqual(play.read(short)[1]["id"], "M1")
+        for folder, path in ((made, by_hand), (self.start, short)):
+            for name in ("EJ4-h2", "EJ8-h3.json"):
+                (folder / name).mkdir()
+                with self.subTest(path.name, name=name), self.assertRaises(driver.Stop) as raised:
+                    play.read(path)
+                self.assertIn("holds a hidden one", raised.exception.note)
+                self.assertNotIn("-h", raised.exception.note)
+                (folder / name).rmdir()
+
+    def test_the_command_line_makes_a_long_unit(self) -> None:
+        import unit
+        made, login, out = self._long_start("ES", *fixtures.EJ_TASKS), self.root / "login", self.root / "out_line"
+        login.mkdir()
+        given = ["EJ", "--program", str(self.program), "--out", str(out), "--start", str(made), "--private", str(self.private), "--channel", "subscription"]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(unit.main(given), 1)
+            self.assertIn("name of its own", err.getvalue())
+            self.assertEqual(unit.main([*given, "--unit", "run1/EJ/1", "--client", "claude.exe", "--client=--verbose", "--login", str(login), "--service", "engine"]), 0)
+        config = check.load(out / "unit" / "unit.json")
+        self.assertEqual((config["unit"], config["long"], config["client"], config["login"], config["ready"]["services"]),
+                         ("run1/EJ/1", True, ["claude.exe", "--verbose"], str(login), ["engine"]))
+
     def test_never_script_text_given_to_solver(self) -> None:
         """No text from scripts/B#.json leaks into the solver prompt, told rows, or world files."""
         out = self.root / "out_noleak"

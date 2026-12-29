@@ -240,7 +240,7 @@ class Packet(unittest.TestCase):
         packet = " ".join((FOLDER / "packet.md").read_text(encoding="utf-8").split())
         for words in (f'it adds: "{driver.UNSEEN}"', "the driver waits a quarter of a second", "makes an empty file `previews`, and adds one line for every preview",
                       "| `left out` |", "a preview and its commit are always two decisions", "The result says in `report` whether the report is there",
-                      f"USD {spend.planned('M3'):.2f} and USD {spend.planned('M6'):.2f} for the two units"):
+                      f"USD {spend.planned('M3'):.2f} for a unit of M3"):
             self.assertIn(words, packet)
         self.assertEqual((driver.SETTLE, window.Window.previews.__name__), (0.25, "previews"))
         self.assertNotIn("judge ", packet.lower())  # how a unit is judged stands in checking.md
@@ -3985,7 +3985,7 @@ class Play(Case):
                                       f'"{FAKE}"', f"'{FAKE}'", f" {FAKE}", f"{FAKE}\t", f"{FAKE} {FAKE}", "", FAKE)):
             with self.subTest(number):
                 self.setUp()
-                path, out, err = self.file("M6", channel="paid"), io.StringIO(), io.StringIO()
+                path, out, err = self.file("M3", channel="paid"), io.StringIO(), io.StringIO()
                 with mock.patch.object(os, "environ", dict(os.environ) | {play.KEY: key}), \
                         mock.patch.object(surroundings, "private", lambda path: [SECRET]), \
                         mock.patch.object(paid, "channel", lambda unit, key: channel(unit, key, Honest)), \
@@ -4002,17 +4002,31 @@ class Play(Case):
                 self.assertEqual(spend.Ledger().status()["units"], {})  # nothing was reserved
 
     def test_a_paid_unit_pays_for_its_entry_too(self):
-        path = self.file("M6", channel="paid")
+        path = self.file("M3", channel="paid")
         line, real = fakes.Connection([[finish()], [act(press("U"))], [finish()]]), paid.channel
         with mock.patch.dict(os.environ, {play.KEY: "a-key-that-is-none"}), mock.patch.object(paid, "channel", lambda unit, key: real(unit, key, line)):
             line.turns = iter([[finish()], [], [act(press("U"))], [finish()]])
             result = self.plays(path)
         self.assertEqual((result["reason"], result["entry"]["reason"]), ("finish", "finish"), result)
         status = spend.Ledger().status()
-        self.assertEqual((list(status["units"]), status["units"]["run1/M6/1"]["requests"]), (["run1/M6/1"], len(line.bodies)))
-        self.assertEqual({body["metadata"]["user_id"] for body in line.bodies}, {"run1/M6/1"})
+        self.assertEqual((list(status["units"]), status["units"]["run1/M3/1"]["requests"]), (["run1/M3/1"], len(line.bodies)))
+        self.assertEqual({body["metadata"]["user_id"] for body in line.bodies}, {"run1/M3/1"})
         self.assertEqual(len({body["system"][0]["text"] for body in line.bodies}), 2)  # two conversations, and neither knows the other
-        self.assertIsNone(status["stopped"] or status["units"]["run1/M6/1"]["stopped"])
+        self.assertIsNone(status["stopped"] or status["units"]["run1/M3/1"]["stopped"])
+
+    def test_m3_alone_is_paid_and_m6_plays_on_the_subscription(self):
+        """Owner, 28 December 2026. The guard's cap for M6 stays, and no unit draws on it."""
+        for task in ("M1", "M6", "M11"):
+            for run in ("run1", "run2", "trial"):
+                with self.subTest(task=task, run=run):
+                    self.setUp()
+                    path = self.file(task, unit=f"{run}/{task}/1", channel="paid")
+                    with mock.patch.dict(os.environ, {play.KEY: FAKE}), self.assertRaisesRegex(Stop, "M3 alone is paid"):
+                        self.plays(path, finish())
+                    self.assertEqual((self.started, self.world.exists(), spend.Ledger().status()["units"]), ([], False, {}))
+        self.setUp()
+        result = self.plays(self.file("M6"), finish())
+        self.assertEqual((result["reason"], result["entry"]["reason"], spend.Ledger().status()["units"]), ("finish", "finish", {}))
 
     def option(self, **more):
         """What the unit's file says of the private record, whose folder lies nowhere near the others."""
@@ -4228,7 +4242,7 @@ class LongUnits(Case):
     TRIAL_LIMITS = {"decisions": 10, "actions": 40, "minutes": 10}
     setUp = Play.setUp
     file = Play.file
-    plays = Play.plays
+    plays, log = Play.plays, Play.log
 
     def test_long_unit_refused_on_paid_channel_before_start(self):
         for task in ("ES", "EJ"):
@@ -4241,6 +4255,10 @@ class LongUnits(Case):
                 self.assertEqual((self.started, self.world.exists(), spend.Ledger().status()["units"]), ([], False, {}))
 
     def test_scored_long_unit_refused_with_open_limits_or_orbits(self):
+        undecided = check.load_long()
+        for one in undecided["tasks"]:
+            one["limits"] = dict.fromkeys(one["limits"])
+        undecided["tasks"][0]["orbits"] = None
         for task, run, expected in (
             ("ES", "run1", ("decisions", "actions", "minutes", "orbits")),
             ("EJ", "run1", ("decisions", "actions", "minutes")),
@@ -4250,7 +4268,9 @@ class LongUnits(Case):
             with self.subTest(task=task, run=run):
                 self.setUp()
                 path = self.file(task, unit=f"{run}/{task}/1", long=True)
-                with self.assertRaises(Stop) as raised:
+                # Run 1 on a file in which nothing is decided; run 2 on the file as it is, whose limits are those of run 1.
+                with mock.patch.object(check, "load_long", return_value=undecided if run == "run1" else check.load_long()), \
+                        self.assertRaises(Stop) as raised:
                     self.plays(path, finish())
                 for name in expected:
                     self.assertIn(name, raised.exception.note)
@@ -4259,7 +4279,7 @@ class LongUnits(Case):
         self.setUp()
         doc = check.load_long()
         filled = copy.deepcopy(doc)
-        filled["tasks"][0]["limits"] = dict(self.TRIAL_LIMITS)
+        filled["tasks"][0] |= {"limits": dict(self.TRIAL_LIMITS), "orbits": None}
         path = self.file("ES", unit="run1/ES/1", long=True)
         with mock.patch.object(check, "load_long", return_value=filled), self.assertRaisesRegex(Stop, "orbits"):
             self.plays(path, finish())
@@ -4273,12 +4293,22 @@ class LongUnits(Case):
         for task in ("ES", "EJ"):
             self.setUp()
             path = self.file(task, unit=f"trial/{task}/1", long=True)
-            with self.assertRaisesRegex(Stop, "decisions"):
+            with mock.patch.object(check, "load_long", return_value=undecided), self.assertRaisesRegex(Stop, "decisions"):
                 self.plays(path, finish())
             self.setUp()
             path = self.file(task, unit=f"trial/{task}/1", long=True, limits=self.TRIAL_LIMITS)
             result = self.plays(path, finish())
             self.assertEqual(result["reason"], "finish")
+
+    def test_run_1_plays_both_long_units_with_the_owners_limits(self):
+        for number, limits in enumerate(({"decisions": 1000, "actions": 6000, "minutes": 1500}, {"decisions": 600, "actions": 3600, "minutes": 900})):
+            task = check.LONG_IDS[number]
+            with self.subTest(task=task):
+                self.setUp()
+                result = self.plays(self.file(task, unit=f"run1/{task}/1", long=True), finish())
+                self.assertEqual((result["reason"], self.log("evidence", "began")[0]["pins"]["limits"]), ("finish", limits))
+                prompt = next(p for part, p, _ in self.said if part == "task")
+                self.assertEqual(("O06, O22, O21" in prompt, "O06" in prompt), (task == "ES", task == "ES"))
 
     def test_long_flag_required_for_long_units_and_refused_for_m_units(self):
         for task in ("ES", "EJ"):
