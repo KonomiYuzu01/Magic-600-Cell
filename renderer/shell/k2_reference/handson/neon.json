@@ -1,5 +1,5 @@
 {
- "format": "m600-handson/2",
+ "format": "m600-handson/3",
  "name": "neon",
  "minutes": 5,
  "start": "M7",
@@ -11,7 +11,7 @@
     {"do": "wait", "ms": 1500}
    ],
    "see": "The two views, the orbit rail above them and the Steps panel; the top bar says nothing of Jumble.",
-   "host": null,
+   "host": [],
    "changes": false
   },
   {
@@ -23,7 +23,7 @@
     {"do": "wait", "ms": 900}
    ],
    "see": "The top bar says Jumble, on the lattice, and the rail and Steps say that they are off while Jumble is on.",
-   "host": {"row": "jumble.on", "outcome": "done"},
+   "host": [{"row": "jumble.on", "outcome": "done"}],
    "changes": true
   },
   {
@@ -35,7 +35,7 @@
     {"do": "wait", "ms": 900}
    ],
    "see": "The Local view names the cap C121 and shows its counts.",
-   "host": null,
+   "host": [],
    "changes": false
   },
   {
@@ -49,7 +49,7 @@
     {"do": "wait", "ms": 1200}
    ],
    "see": "The top bar says that the puzzle is off the lattice, and the counts under the views say how many pieces are.",
-   "host": {"row": "jumble.twist.menu", "outcome": "done"},
+   "host": [{"row": "jumble.twist.menu", "outcome": "done"}],
    "changes": true
   },
   {
@@ -61,7 +61,7 @@
     {"do": "wait", "ms": 900}
    ],
    "see": "The program refuses and says that Jumble stays on, because pieces are off the lattice.",
-   "host": {"row": "jumble.off", "outcome": "refused"},
+   "host": [{"row": "jumble.off", "outcome": "refused"}],
    "changes": false
   },
   {
@@ -74,7 +74,7 @@
     {"do": "wait", "ms": 900}
    ],
    "see": "The Local view names the cap C20 now, with other counts.",
-   "host": null,
+   "host": [],
    "changes": false
   },
   {
@@ -88,7 +88,7 @@
     {"do": "wait", "ms": 1200}
    ],
    "see": "More pieces are off the lattice than before.",
-   "host": {"row": "jumble.twist.menu", "outcome": "done"},
+   "host": [{"row": "jumble.twist.menu", "outcome": "done"}],
    "changes": true
   },
   {
@@ -100,7 +100,7 @@
     {"do": "wait", "ms": 2500}
    ],
    "see": "The head of the repair list, under the Local view, holds a number now.",
-   "host": {"row": "jumble.repair.list", "outcome": "done"},
+   "host": [{"row": "jumble.repair.list", "outcome": "done"}],
    "changes": false
   },
   {
@@ -112,7 +112,7 @@
     {"do": "wait", "ms": 900}
    ],
    "see": "The list is open under the Local view: its order, its columns and its first row.",
-   "host": null,
+   "host": [{"row": "work.layout.set", "outcome": "done"}],
    "changes": false
   },
   {
@@ -122,7 +122,7 @@
     {"do": "wait", "ms": 900}
    ],
    "see": "A line under each view says that the first of three turns is outlined, and how many pieces it moves.",
-   "host": null,
+   "host": [],
    "changes": false
   },
   {
@@ -132,7 +132,7 @@
     {"do": "wait", "ms": 1500}
    ],
    "see": "A Preview panel shows the turns of the row and how many pieces they move; nothing is committed.",
-   "host": {"row": "jumble.repair.stage", "outcome": "done"},
+   "host": [{"row": "operation.preview", "outcome": "done"}, {"row": "work.layout.set", "outcome": "done"}],
    "changes": false
   },
   {
@@ -142,7 +142,7 @@
     {"do": "wait", "ms": 900}
    ],
    "see": "The Preview panel is gone, and the puzzle is as it was before the preview.",
-   "host": null,
+   "host": [{"row": "operation.preview.cancel", "outcome": "done"}],
    "changes": false
   },
   {
@@ -152,7 +152,7 @@
     {"do": "wait", "ms": 1000}
    ],
    "see": "Fewer pieces are off the lattice, and the top bar still says off the lattice.",
-   "host": {"row": "session.undo", "outcome": "done"},
+   "host": [{"row": "session.undo", "outcome": "done"}],
    "changes": true
   },
   {
@@ -162,7 +162,7 @@
     {"do": "wait", "ms": 1000}
    ],
    "see": "The top bar says that the puzzle is on the lattice again.",
-   "host": {"row": "session.undo", "outcome": "done"},
+   "host": [{"row": "session.undo", "outcome": "done"}],
    "changes": true
   },
   {
@@ -174,7 +174,7 @@
     {"do": "wait", "ms": 1000}
    ],
    "see": "The top bar says nothing of Jumble, and the rail and Steps work again.",
-   "host": {"row": "jumble.off", "outcome": "done"},
+   "host": [{"row": "jumble.off", "outcome": "done"}],
    "changes": true
   },
   {
@@ -186,7 +186,7 @@
     {"do": "wait", "ms": 1500}
    ],
    "see": "A History view stands beside the live views and says that it is after entry 2.",
-   "host": null,
+   "host": [{"row": "view.open", "outcome": "done"}],
    "changes": false
   }
  ],

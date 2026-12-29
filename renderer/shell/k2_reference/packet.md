@@ -494,10 +494,13 @@ reader gets the pictures and `sheet.md` and writes what it notices. The scripts 
   program folder (`program.py`) and start states (`fixtures.py`): `handson.py SCRIPT PROGRAM OUT --start FOLDER --private FILE`. The session, the
   evidence and the records lie in `OUT-run`, beside the reader's folder and never in it. `OUT` is made only when every step went through, and it
   holds nothing but the pictures and the sheet.
-- **What the sheet says.** Of each step: what was sent, what the picture has to show, and what the program itself wrote down of it. A step whose
-  record says something else than the script (another outcome, or a puzzle that changed when it should not have) ends the run, and there is no
-  sheet. Whether a picture shows what the sheet says, no code can tell: **a person or the integrator looks at every picture before a reader gets
-  them**, and a picture of something else is a reason to repair the script and play it again.
+- **What the sheet says.** Of each step: what was sent, what the picture has to show, and what the program itself wrote down of it. The
+  script names every command that the program takes in a step, in its order. A step whose record says something else (another command, one
+  more or one less, another outcome, or a puzzle that changed when it should not have) ends the run, and there is no sheet. Whether a
+  picture shows what the sheet says, no code can tell: **a person or the integrator looks at every picture before a reader gets them**, and
+  a picture of something else is a reason to repair the script and play it again.
+- **Private text in a picture.** The search reads only the script and the sheet, so a person or a model looks at every picture for one
+  before it goes out.
 - **Unscored.** There is no score, no pass rule and no comparison with a task. The questions ask only what the reader saw, and what felt slow,
   hidden or unclear.
 - **Who pays.** Each reader's hands-on is paid from its own share of the run (section 10), and no call goes past the counter of that share. It

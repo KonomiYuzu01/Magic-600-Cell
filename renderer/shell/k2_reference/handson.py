@@ -9,8 +9,9 @@ session and all evidence, lies in OUT-run, beside OUT and never in it. OUT itsel
 through: step-01.png ... as the driver took them, and sheet.md.
 
 A step of a script says what is sent (`say`, `actions`: at most eight of tools.json), what the picture has to show (`see`), and what the
-program's own record has to hold: in `host` the row and its outcome, or null if the window keeps the step to itself, and in `changes` whether
-the puzzle's state is another one afterwards. If the record says otherwise the run ends there, and no reader's folder is made. Whether a picture
+program's own record has to hold: in `host` every command that the program takes, in its order and with its outcome, or none if the window
+keeps the step to itself, and in `changes` whether the puzzle's state is another one afterwards. If the record says otherwise, or holds a
+command that the script does not name, the run ends there and no reader's folder is made. Whether a picture
 shows what `see` says, no code can tell: a person looks at every one before a reader gets the folder. Standard library only.
 """
 from __future__ import annotations
@@ -39,7 +40,7 @@ import surroundings  # noqa: E402
 import unit as unit_mod  # noqa: E402
 from driver import Stop  # noqa: E402
 
-FORMAT, MAX_STEPS, MAX_MINUTES, MAX_QUESTIONS = "m600-handson/2", 30, 5, 6
+FORMAT, MAX_STEPS, MAX_MINUTES, MAX_QUESTIONS = "m600-handson/3", 30, 5, 6
 FIELDS = {"format": str, "name": str, "minutes": int, "start": str, "steps": list, "questions": list}
 STEP = {"say", "actions", "see", "host", "changes"}
 OUTCOMES = ("done", "refused", "cancelled")
@@ -83,9 +84,11 @@ def check_step(number: int, step: object) -> list[str]:
     why = driver.misfit({"actions": step["actions"]}, ACT, ACT["$defs"], "it") or driver.refusal(step["actions"], driver.ACTIONS) \
         or ("it leaves the program" if leaves(step["actions"]) else None)
     host = step["host"]
-    if host is not None and not (isinstance(host, dict) and set(host) == {"row", "outcome"} and told(host["row"]) and host["outcome"] in OUTCOMES):
-        found.append(f"host is null, or a row with one of {', '.join(OUTCOMES)}")
-    if type(step["changes"]) is not bool or step["changes"] and (not isinstance(host, dict) or host.get("outcome") != "done"):
+    if not isinstance(host, list) or not all(isinstance(one, dict) and set(one) == {"row", "outcome"} and told(one["row"]) and
+                                             one["outcome"] in OUTCOMES for one in host):
+        host = []
+        found.append(f"host is a list of rows, each with one of {', '.join(OUTCOMES)}")
+    if type(step["changes"]) is not bool or step["changes"] and not any(one["outcome"] == "done" for one in host):
         found.append("changes is true or false, and nothing changes without a row that is done")
     return [f"step {number}: {one}" for one in [*found, *filter(None, [why])]]
 
@@ -121,20 +124,53 @@ def sheet(script: dict, whys: list[str]) -> str:
     return "\n".join([*out, *(line for number, one in enumerate(script["questions"], 1) for line in (f"{number}. {one}", "", "Answer:", ""))])
 
 
-def written(step: dict, status: str, why: str, changed: bool) -> str:
+def commands(rows: list[dict]) -> list[tuple[str, list[dict]]]:
+    """Every command that the host took in these rows, in its order: the digest of its name, and the rows that tell of it alone, with those of
+    the work that it began beside the window. Work that no command here began stands for one without a name."""
+    host = [row for row in rows if row["body"].get("from") == "host"]
+    begun = [row["body"] for row in host if row["body"].get("kind") == "begin"]
+    jobs, found = [one for one in begun if one.get("work") == "job"], []
+    for one in (one for one in begun if one.get("work") == "dispatch"):
+        own = {("dispatch", one["id"])}
+        running = any(row["body"].get("fate") == "running" and row["body"].get("id") == one["id"] for row in host)
+        if running and (job := next((job for job in jobs if job.get("command") == one.get("command")), None)):
+            jobs.remove(job)
+            own.add(("job", job["id"]))
+        alone = [row for row in host if (row["body"].get("work", "dispatch"), row["body"].get("id")) in own]
+        found.append((next((row["body"]["row"] for row in alone if row["body"].get("kind") == "dispatch"), ""), alone))
+    return found + [("", []) for _ in jobs]
+
+
+def named(digests: list[str], host: list[dict]) -> str:
+    table = check.Table()
+    known = {rehearse.sha(name): name for name in (*table.rows, *table.drafts, *(one["row"] for one in host))}
+    return ", ".join(known.get(digest, "a command that the table does not hold") for digest in digests) or "nothing"
+
+
+def written(step: dict, rows: list[dict], before: dict, after: dict, evidence: list[dict], table: dict) -> str:
     """What the program's record holds of a step, in words for the reader; a record that does not fit the step ends the run."""
-    host = step["host"]
-    if status == "failed" or host and status != "ok":
-        raise Stop("fixture", why)
-    if changed != step["changes"]:
+    def judged(row: str | None, outcome: str, told: list[dict]) -> str:
+        status, why = rehearse.verify_step("handson", {"id": "0", "command": row, "expect": {"outcome": outcome, "moves": 1}}, told, before, after,
+                                           0, 0, {}, {}, table, evidence)
+        if status == "failed" or row and status != "ok":
+            raise Stop("fixture", f"{row}: {why}" if row else why)
+        return f"{row} was {outcome}"
+
+    judged(None, "done", [])  # every action of the step was done
+    host, took = step["host"], commands(rows)
+    if [digest for digest, _ in took] != [rehearse.sha(one["row"]) for one in host]:
+        raise Stop("fixture", f"the program wrote down {named([digest for digest, _ in took], host)}; "
+                              f"the script names {', '.join(one['row'] for one in host) or 'nothing'}")
+    said = ", ".join([judged(one["row"], one["outcome"], alone) for one, (_, alone) in zip(host, took)]) or "nothing, so that only the picture tells"
+    if (changed := after["last"] != before["last"]) != step["changes"]:
         raise Stop("fixture", f"the puzzle's state {'changed' if changed else 'did not change'}")
-    state = "the puzzle's state changed" if changed else "the puzzle's state stayed as it was"
-    return f"{host['row']} was {host['outcome']}; {state}." if host else f"nothing of its own, so that only the picture tells; {state}."
+    return f"{said}; the puzzle's state {'changed' if changed else 'stayed as it was'}."
 
 
-def steps_played(unit: driver.Unit, world: Path, script: dict, done: list[tuple[str, str]], clock, stream) -> None:
-    """Plays every step as a decision of its own, and adds to `done` its picture, by its name in the evidence, and what was written down of it.
-    It ends as every unit does, with a `finish` that raises."""
+def steps_played(unit: driver.Unit, world: Path, script: dict, done: list[tuple[str, str, int]], clock, stream) -> None:
+    """Plays every step as a decision of its own, and adds to `done` its picture, by its name in the evidence, what was written down of it, and
+    how many rows the record had by then. A step is held against all that came since the step before it, so that nothing falls between
+    two. It ends as every unit does, with a `finish` that raises."""
     table, number = rehearse.load_table(), 0
 
     def act(name: str, given: dict) -> None:
@@ -144,27 +180,25 @@ def steps_played(unit: driver.Unit, world: Path, script: dict, done: list[tuple[
         if unit.serve(f"step_{number}")[1]:
             raise Stop("fixture", "the driver refused it")
 
-    def seen() -> tuple[int, dict, int]:
-        return len(rehearse.read_stream_rows(unit.record)), rehearse.journal_state(world), len(record.read(unit.evidence.folder)[0])
+    def seen() -> tuple[list[dict], dict, list[dict]]:
+        return rehearse.read_stream_rows(unit.record), rehearse.journal_state(world), record.read(unit.evidence.folder)[0]
 
     unit.begin()
+    rows, before, evidence = seen()
     for at, step in enumerate(script["steps"], 1):
         try:
-            host, (rows, before, evidence) = step["host"], seen()
             act("act", {"actions": step["actions"]})
             until, waited = clock.monotonic() + rehearse.WORK, False
-            while rehearse.at_work(rehearse.read_stream_rows(unit.record)[rows:]):
+            while rehearse.at_work(rehearse.read_stream_rows(unit.record)[len(rows):]):
                 if clock.monotonic() >= until:
                     raise Stop("fixture", "the work beside the window does not end")
                 clock.sleep(0.2)
                 waited = True
             if waited:  # one more look: the picture shows its end
                 act("act", {"actions": [{"do": "wait", "ms": 300}]})
-            _, after, _ = seen()
-            expected = {"id": str(at), "command": host and host["row"], "expect": {"outcome": host["outcome"] if host else "done", "moves": 1}}
-            status, why = rehearse.verify_step("handson", expected, rehearse.read_stream_rows(unit.record)[rows:], before, after, 0, 0, {}, {}, table,
-                                               record.read(unit.evidence.folder)[0][evidence:])
-            done.append((unit.frame, written(step, status, why, after["last"] != before["last"])))
+            now, after, kept = seen()
+            done.append((unit.frame, written(step, now[len(rows):], before, after, kept[len(evidence):], table), len(now)))
+            rows, before, evidence = now, after, kept
         except Stop as stop:
             raise Stop(stop.reason, f"step {at:02d}: {stop.note}") from None
         stream(f"step {at:02d}: {done[-1][1]}")
@@ -189,35 +223,42 @@ def run(script_path: Path, program: Path, out: Path, start: Path, *, private: Pa
     script = check.load(script_path)
     if found := check_script(script, private=private, start=start):
         raise Stop("fixture", "; ".join(found))
-    out, work = apart(out, program, start)
-    path = unit_mod.make(script["start"], program, work, start=start, private=private)
     steps = script["steps"]
-    # It ends in its own time, whatever the task whose start state it has allows.
-    config = check.load(path) | {"limits": {"decisions": 2 * len(steps) + SPARE, "minutes": script["minutes"],
-                                            "actions": sum(len(step["actions"]) + 1 for step in steps) + SPARE}}
-    config["limits"] = {name: config["limits"][name] for name in ("decisions", "actions", "minutes")}
-    path.write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8", newline="\n")
     alone = spend.LEDGER.with_name("driver")  # one driver at a time plays on a machine (play.py)
     with spend.locked(alone, 0) if alone.parent.is_dir() else contextlib.nullcontext():
-        config, task, state = play.read(path)
-        parts = play.Parts(path, config, task, state, api, clock)
-        surroundings.prepare(parts.world, parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
-        unit = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world))
+        out, work = apart(out, program, start)
+        try:
+            path = unit_mod.make(script["start"], program, work, start=start, private=private)
+            # It ends in its own time, whatever the task whose start state it has allows.
+            limits = {"decisions": 2 * len(steps) + SPARE, "actions": sum(len(step["actions"]) + 1 for step in steps) + SPARE, "minutes": script["minutes"]}
+            path.write_text(json.dumps(check.load(path) | {"limits": limits}, indent=1) + "\n", encoding="utf-8", newline="\n")
+            config, task, state = play.read(path)
+            parts = play.Parts(path, config, task, state, api, clock)
+            surroundings.prepare(parts.world, parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
+            unit = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world))
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)  # this run made it, and nothing was played: the next one may have the name
+            raise
         if window_factory:
             unit.window = window_factory(parts.world, clock)
             unit.window.record, unit.facts = unit.record, lambda: parts.known["shows"]
-        done: list[tuple[str, str]] = []
+        done: list[tuple[str, str, int]] = []
         result = unit.played(lambda: steps_played(unit, parts.world, script, done, clock, stream))
     if result["reason"] != "finish":
         raise Stop(result["reason"], result["note"])
     if result["also"] or result.get("record") != "kept" or len(done) != len(steps):
         raise Stop("incomplete evidence", "; ".join(": ".join(one) for one in result["also"]) or "the private record was not kept")
-    text = sheet(script, [why for _, why in done])
+    late = [digest for digest, _ in commands(rehearse.read_stream_rows(unit.record)[done[-1][2]:])]
+    if (leaves := rehearse.sha("app.exit")) in late:  # that the program closes is no part of a step
+        late = late[:late.index(leaves)]
+    if late:
+        raise Stop("fixture", f"after the last step the program wrote down {named(late, [])}")
+    text = sheet(script, [why for _, why, _ in done])
     if found := parts.search.texts({"the sheet": text}) + names_solution(text, start) + (["it names a folder of a computer"] if PATH.search(text) else []):
         raise Stop("private text in reach", "; ".join(found))
     made = work / "reader"  # whole before it gets its place
     made.mkdir()
-    for number, (frame, _) in enumerate(done, 1):
+    for number, (frame, _, _) in enumerate(done, 1):
         shutil.copyfile(path.parent / "evidence" / "frames" / f"{frame}.png", made / f"step-{number:02d}.png")
     (made / "sheet.md").write_text(text, encoding="utf-8", newline="\n")
     made.rename(out)

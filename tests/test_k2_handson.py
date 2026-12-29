@@ -46,9 +46,11 @@ def typed(row: str) -> list[dict]:
     return [press("Space"), {"do": "type", "text": f"> {row}"}, press("Enter")]
 
 
-def step(actions: list[dict], row: str | None = None, outcome: str = "done", *, changes: bool = False, **over: object) -> dict:
+def step(actions: list[dict], *rows: str, changes: bool = False, **over: object) -> dict:
+    """A step; its rows are `row` for one that is done, and `row:refused` for one that is not."""
     return {"say": "Press the keys.", "actions": actions, "see": "The window shows it.",
-            "host": row and {"row": row, "outcome": outcome}, "changes": changes} | over
+            "host": [{"row": row, "outcome": outcome or "done"} for row, _, outcome in (one.partition(":") for one in rows)],
+            "changes": changes} | over
 
 
 LOOK = step([press("F2")])
@@ -77,19 +79,19 @@ class HandsonCase(unittest.TestCase):
         self.lines: list[str] = []
         self.windows: list[played.ScriptHostWindow] = []
 
-    def play(self, data: object, out: Path | None = None, **window: object) -> int:
+    def play(self, data: object, out: Path | None = None, *, stream=None, kind=played.ScriptHostWindow, **window: object) -> int:
         path = self.root / "script.json"
         path.write_text(json.dumps(data) + "\n", encoding="utf-8", newline="\n")
         build = facts.read(self.program)["build"]
 
         def factory(world, clock):
-            self.windows.append(played.ScriptHostWindow(world, clock, build=build, **window))
+            self.windows.append(kind(world, clock, build=build, **window))
             return self.windows[-1]
 
         with mock.patch.object(spend, "LEDGER", self.ledger), \
                 mock.patch.object(surroundings, "private", lambda path: path.read_text(encoding="utf-8").splitlines() if path else []):
             return handson.main([str(path), str(self.program), str(out or self.out), "--start", str(self.start), "--private", str(self.private)],
-                                api=fakes.Windows(), clock=fakes.Clock(), window_factory=factory, stream=self.lines.append)
+                                api=fakes.Windows(), clock=fakes.Clock(), window_factory=factory, stream=stream or self.lines.append)
 
     def assertNothingForAReader(self, code: int, *words: str) -> None:
         """The run says in a word why it ended, names no folder, and leaves no reader's folder."""
@@ -109,7 +111,7 @@ class MustNeverHappen(HandsonCase):
                 ("nothing was started", [step([press("F2")], "operation.preview")], {}, "step 01"),
                 ("another row", [step(typed("operation.check"), "operation.preview")], {}, "step 01"),
                 ("refused", [LOOK, PREVIEW], {"refuse_rows": {"operation.preview": "KN5:preview.refused"}}, "step 02"),
-                ("done, though a refusal was told", [step(typed("operation.preview"), "operation.preview", "refused")], {}, "step 01"),
+                ("done, though a refusal was told", [step(typed("operation.preview"), "operation.preview:refused")], {}, "step 01"),
                 ("the state changed", [PREVIEW, COMMIT | {"changes": False}], {}, "the puzzle's state changed"),
                 ("the state did not change", [PREVIEW | {"changes": True}], {}, "did not change"),
                 ("the state changed beside a look", [PREVIEW, step([press("Enter", "Ctrl")])], {}, "step 02"),
@@ -122,10 +124,60 @@ class MustNeverHappen(HandsonCase):
         self.assertEqual(text.count("- Sent: "), 4)
         self.assertNotIn("Done:", text)
         self.assertIn("- Written down: operation.execute was done; the puzzle's state changed.", text)
-        self.assertIn("- Written down: nothing of its own, so that only the picture tells; the puzzle's state stayed as it was.", text)
+        self.assertIn("- Written down: nothing, so that only the picture tells; the puzzle's state stayed as it was.", text)
+
+    def test_never_a_row_that_the_sheet_keeps_silent_about(self) -> None:
+        """What the program writes down of a step is what the script names: no row more, whenever it comes, and each in its place."""
+        layout = typed("work.layout.set")
+        for label, steps, word in (("a step told as writing nothing", [LOOK, step(layout)], "step 02"),
+                                   ("one row more", [step([*layout, *typed("operation.preview")], "operation.preview")], "step 01"),
+                                   ("the other order", [step([*layout, *typed("operation.preview")], "operation.preview", "work.layout.set")], "step 01")):
+            with self.subTest(label):
+                self.out = self.root / label.replace(" ", "-")
+                self.assertNothingForAReader(self.play(script(*steps)), word, "work.layout.set")
+        for label, at, word in (("between two steps", "step 01", "step 02"), ("after the last step", "step 02", "after the last step")):
+            with self.subTest(label):
+                self.out = self.root / label.replace(" ", "-")
+
+                def late(line: str, at: str = at) -> None:
+                    self.lines.append(line)
+                    if line.startswith(at + ": nothing"):
+                        self.windows[-1]._dispatch("work.layout.set")
+                        self.windows[-1].see()  # until the record has it
+
+                self.assertNothingForAReader(self.play(script(LOOK, LOOK), stream=late), word, "work.layout.set")
+        self.out = self.root / "named"
+        self.assertEqual(self.play(script(step([*layout, *typed("operation.preview")], "work.layout.set", "operation.preview"))), 0, self.lines)
+        self.assertIn("- Written down: work.layout.set was done, operation.preview was done; the puzzle's",
+                      (self.out / "sheet.md").read_text(encoding="utf-8"))
+
+    def test_never_two_rows_of_one_command_checked_as_one(self) -> None:
+        class SecondRefused(played.ScriptHostWindow):
+            def _dispatch(self, row, **given):
+                super()._dispatch(row, **given)
+                self.refuse_rows = {row: "KN5:buffer.refused"}
+
+        class FirstRefused(played.ScriptHostWindow):
+            def _dispatch(self, row, **given):
+                super()._dispatch(row, **given)
+                self.refuse_rows = {}
+
+        twice = step([*typed("buffer.assign A"), *typed("buffer.assign B")], "buffer.assign", "buffer.assign")
+        for label, one, given in (("the second refused", twice, {"kind": SecondRefused}),
+                                  ("the first refused", twice, {"kind": FirstRefused, "refuse_rows": {"buffer.assign": "KN5:buffer.refused"}}),
+                                  ("only one", twice | {"actions": typed("buffer.assign A")}, {}),
+                                  ("two, and one is named", twice | {"host": twice["host"][:1]}, {})):
+            with self.subTest(label):
+                self.out = self.root / label.replace(" ", "-").replace(",", "")
+                self.assertNothingForAReader(self.play(script(one), **given), "step 01", "buffer.assign")
+        self.out = self.root / "both"
+        self.assertEqual(self.play(script(twice)), 0, self.lines)
+        self.out = self.root / "one-of-two"
+        mixed = twice | {"host": [twice["host"][0], {"row": "buffer.assign", "outcome": "refused"}]}
+        self.assertEqual(self.play(script(mixed), kind=SecondRefused), 0, self.lines)
 
     def test_a_refusal_that_the_script_expects_is_told_as_one(self) -> None:
-        self.assertEqual(self.play(script(step([press("Enter", "Ctrl")], "operation.execute", "refused"))), 0, self.lines)
+        self.assertEqual(self.play(script(step([press("Enter", "Ctrl")], "operation.execute:refused"))), 0, self.lines)
         self.assertIn("operation.execute was refused; the puzzle's state stayed", (self.out / "sheet.md").read_text(encoding="utf-8"))
 
     def test_never_a_picture_of_another_state_than_the_sheet_names(self) -> None:
@@ -221,8 +273,8 @@ class MustNeverHappen(HandsonCase):
         for pool in ("solver-run1", "solver-run2"):
             self.assertIn(pool, section)
             self.assertIn(f'"{pool}"', models)
-        for word in ("--hard-cap-gbp", "**Unscored.**", "enters a unit", "solver_prompt.md"):
-            self.assertIn(word, section)
+        for word in ("--hard-cap-gbp", "**Unscored.**", "enters a unit", "solver_prompt.md", "looks at every picture for one before it goes out"):
+            self.assertIn(word, " ".join(section.split()))
 
     def test_never_a_held_key_a_running_program_or_a_touched_start_state(self) -> None:
         before = fixtures.digest(self.start / "M5")
@@ -242,8 +294,24 @@ class MustNeverHappen(HandsonCase):
             self.assertEqual(holder.stdout.readline().strip(), b"held")
             self.assertNothingForAReader(self.play(script()))
             self.assertEqual(self.windows, [])
+            self.assertFalse((self.root / "for-reader-run").exists())
         finally:
             holder.communicate()
+        self.assertEqual(self.play(script()), 0, self.lines)  # under the same name
+
+    def test_a_start_that_fails_leaves_nothing_in_the_way(self) -> None:
+        def broken(world, *_):
+            Path(world).mkdir(parents=True)
+            raise OSError("no room")
+
+        before = fixtures.digest(self.start / "M5")
+        with mock.patch.object(surroundings, "prepare", side_effect=broken):
+            self.assertNothingForAReader(self.play(script()))
+        self.assertFalse((self.root / "for-reader-run").exists())
+        self.assertEqual(self.play(script()), 0, self.lines)
+        self.assertEqual(self.play(script()), 1)  # a run that is there stays
+        self.assertTrue((self.out / "sheet.md").is_file() and (self.root / "for-reader-run" / "unit" / "evidence").is_dir())
+        self.assertEqual(fixtures.digest(self.start / "M5"), before)
 
 
 class Scripts(HandsonCase):
@@ -255,7 +323,7 @@ class Scripts(HandsonCase):
             return one(actions=list(actions))
 
         for label, mutate in {
-            "an old format": lambda d: d.update(format="m600-handson/1"),
+            "an old format": lambda d: d.update(format="m600-handson/2"),
             "an unknown field": lambda d: d.update(extra=1),
             "an open place": one(open=True),
             "no say": one(say="   "),
@@ -269,9 +337,10 @@ class Scripts(HandsonCase):
             "Alt+F4": does(press("F4", "Alt")),
             "Alt held, then F4": does({"do": "hold", "key": "Alt"}, press("F4"), {"do": "release", "key": "Alt"}),
             "Ctrl+Escape": does(press("Escape", "Ctrl")),
-            "an unknown outcome": one(host={"row": "session.undo", "outcome": "sent"}),
+            "an unknown outcome": one(host=[{"row": "session.undo", "outcome": "sent"}]),
+            "no list of rows": one(host=None),
             "a change without a row": one(changes=True),
-            "a change by a refusal": one(host={"row": "session.undo", "outcome": "refused"}, changes=True),
+            "a change by a refusal": one(host=[{"row": "session.undo", "outcome": "refused"}], changes=True),
             "waits as long as its minutes": lambda d: d.update(minutes=1, steps=[step([{"do": "wait", "ms": 10_000}])] * 6),
             "thirty-one steps": lambda d: d.update(steps=[LOOK] * 31),
             "no step": lambda d: d.update(steps=[]),
@@ -302,8 +371,8 @@ class Scripts(HandsonCase):
             for one in data["steps"]:
                 self.assertNotRegex(one["say"], r"(?i)\bdone\b")
                 # A row that is not the program's own is one that this script itself has made.
-                row = (one["host"] or {}).get("row", "tool.")
-                self.assertTrue(row in known or row.startswith("tool."), row)
+                for row in (told["row"] for told in one["host"]):
+                    self.assertTrue(row in known or row.startswith("tool."), row)
 
     def test_the_command_line_checks_a_script_without_pythonutf8(self) -> None:
         environment = {name: value for name, value in os.environ.items() if name.upper() not in ("PYTHONUTF8", "PYTHONIOENCODING")}
