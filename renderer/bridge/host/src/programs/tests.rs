@@ -522,8 +522,8 @@ fn the_record_keeps_its_rows_when_the_worker_computes_a_runs_word() {
     };
     let (here, beside) = (told("record-here", false), told("record-beside", true));
     assert_eq!(here, beside);
-    // The key, its job and the commit: each begins once and ends once.
-    let run = ["opening 1", "begin 1", "dispatch 1", "end 1running", "begin 1", "end 1completed"];
+    // The key, its job with the preview that it hands over, and the commit: each begins once and ends once.
+    let run = ["opening 1", "begin 1", "dispatch 1", "end 1running", "begin 1", "previews 1", "end 1completed"];
     let commit = ["begin 1", "dispatch 2", "action 2", "end 2committed", "closing 1", "stop 0", ""];
     assert_eq!(here, [&run[..], &commit[..]].concat());
 }
