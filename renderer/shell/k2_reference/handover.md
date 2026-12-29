@@ -8,15 +8,15 @@ read for a hint before its digest is renewed in `check.py` (`SEEN`).
 ## Scripts, for both units
 
 <!-- scripts:start -->
-Scripts of your own. The script editor has examples that run as they are: one with every read that your scripts may make on this puzzle, each
-with its result type written out, and one that draws. Open one, copy what you need, and change it. A read whose type is written differently
-is refused, so copy the type too.
-The language has no comments and no loop but `repeat(times, start, fn(state) -> state)`: the state is a record that you hand on. A function
+Scripts of your own. The Modules list of the script editor begins with two examples for the open puzzle: one with every read that your
+scripts may make here, each with its result type written out, and one that draws. Each opens as a script of your own and runs as it is. Copy
+what you need from it, and change it. A read whose type is written differently is refused, so copy the type too.
+What stands behind a # is a comment. The only loop is `repeat(times, start, fn(state) -> state)`: the state is a record that you hand on. A function
 is `fn`, a command that you can run is `export command`, and a drawing is `export view`. A run ends after 2,097,152 steps or 60 seconds,
 so go through groups and counts, not through a hundred thousand pieces one by one.
 A script either reads the puzzle or prepares a preview, never both. So write two: the reader works out what to do and returns it as a list
-of numbers, you copy its result, and the builder takes that list and calls `propose(word, target("operation.preview"))`. You look at the
-preview and commit it yourself. One builder can join many parts into one word with `concat`, so one preview can do the work of a hundred
+of numbers, you copy its result (the Copy button beside it gives the whole value as a script writes it), and the builder takes that list and
+calls `propose(word, target("operation.preview"))`. You look at the preview and commit it yourself. One builder can join many parts into one word with `concat`, so one preview can do the work of a hundred
 or more. A script can import the program's own modules but not another file of yours, so copy the functions that you need again.
 After the program was closed, or another solve was open, a script has to be opened, checked and activated again before it runs.
 Plans, notes and reports are documents too: a new script document takes any text, whether it is a program or not, and `file.document.save_as`
@@ -70,7 +70,7 @@ its two heights), `height_counts` (how many pieces have which height), `units` (
 its status and what lies along its rim), `covers` (for one cap the 80 caps that meet it), `straddlers` (for one cap the pieces across its
 cut), `nu` (defined only on the lattice), `protection`, `replay` (what a word of turns does step by step, without doing it) and `journal`.
 `snapshot<Jumbling>()` gives the whole state, and `project`, `digest`, `compare`, `derive`, `reachability` and `check` work on it. For exact
-numbers there are the type `Q5` and the modules `quadratic`, `trees`, `orbits`, `recipes`, `seeds`, `word_keys` and `words`. The reads for
+numbers there are the type `Q5` and the modules `quadratic`, `trees`, `orbits`, `recipes`, `seeds` and `words`. The reads for
 positions, labels, effects and setups belong to the standard puzzle and are refused here. So are the program's own jumble modules, the check
 of a whole word, the survey of all caps and the list of repairs: you see those in their panels. A script that you own prepares no preview
 on this puzzle; you turn by hand, and every turn can be taken back.
@@ -81,7 +81,7 @@ piece filter and the practice copy belong to the standard puzzle and are off her
 Then try a turn, see what of your statement stays true, and take the turn back.
 What a result is. A statement with exact words: for which states it is said, under which conditions, and what holds then. It has to be more
 than a number of this one state, so test it on several states and look for the case that would break it. New solve makes one: the jumbling
-puzzle, mixed, with the number of jumble steps that you choose. Resume brings your first solve back, with its history.
+puzzle, mixed, with the number of jumble steps that you choose. Resume has a button that leads back to the solve before, with its history.
 Then give either a proof, or an exact check with a list of what it covers. A script of yours checks the conditions and the statement on
 whatever state is open. Drawings go with their session, so keep their scripts, and write the statement, the question behind each view and
 what supports it into your document while you work. When you write down times, reckon with those of a person.
