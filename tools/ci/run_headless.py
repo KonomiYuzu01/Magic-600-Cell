@@ -155,6 +155,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_start.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
+    # The readers' hands-on (handson.py), played whole on the fakes of its rehearsal.
+    ["tests/test_k2_handson.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
     ["tests/test_c9_measure.py"],
     ["tests/test_feature_costs.py"],
