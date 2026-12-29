@@ -26,6 +26,7 @@ internal static partial class Program
         ("SettingsAThemeOfAnOpenSolveOutlivesTheProgram", SettingsAThemeOfAnOpenSolveOutlivesTheProgram),
         ("SettingsSafeModeAndTheFirstStartHaveTheShippedLook", SettingsSafeModeAndTheFirstStartHaveTheShippedLook),
         ("SettingsTheCustomisationsKeepTheLastWordOnTheLook", SettingsTheCustomisationsKeepTheLastWordOnTheLook),
+        ("SettingsTheWindowSaysWhatAClosingLoses", SettingsTheWindowSaysWhatAClosingLoses),
         ("SettingsALookThatDoesNotReadStopsNothing", SettingsALookThatDoesNotReadStopsNothing),
     };
 
@@ -292,6 +293,31 @@ internal static partial class Program
         w.Tune(a => a.ResetKnobs()); own.Keep(w.Look); Sequence(SettingsLines(folder), new[] { "knob.paper.blackLevel=null" }, "a knob that is reset"); w = HandWindow(host.Reopened(), solve: false, settings: folder); own = w.Overlay.Settings!; Check(!w.Look.Tuned && w.Look.Theme == "paper", "a reset knob comes back: " + w.Look.Store());
         foreach (string place in w.Overlay.Own().Select(change => change.Place).ToArray()) { w.Back(place); own.Keep(w.Look); }
         Equal((w.Look.Store(), SettingsLines(folder).Length, host.File.Look.Count), (SettingsLook().Store(), 0, 0), "put back"); Equal(HandWindow(host.Reopened(), solve: false, settings: folder).Look.Store(), SettingsLook().Store(), "the start after Put back");
+    }
+
+    // Never: a word of the window says that a theme, a size or a tuning is lost at closing, which the next start has again; or it is
+    // silent about a change that closing does lose.
+    private static void SettingsTheWindowSaysWhatAClosingLoses()
+    {
+        using var folder = new TestFolder(); var host = new K2C1Host(); var w = HandWindow(host, settings: folder); OwnSettings own = w.Overlay.Settings!; const string here = "On this computer only";
+        string[] Says(string note) => w.Overlay.Own().Where(change => change.Note == note).Select(change => change.Place).ToArray();
+        w.Tune(a => HandWear(a, "paper", 1.75, .75)); own.Keep(w.Look); IReadOnlyList<OwnChange> look = w.Overlay.Own();
+        Check(look.Count >= 4 && look.All(change => change.Note == here && change.Waits && !change.Kept), "the look: " + string.Join("; ", w.Own));
+        Equal((OwnChanges.Chip(look), OwnChanges.Tip(look, null)), ($"{look.Count}", $"{look.Count} own changes"), "the number on the top bar");
+        Equal(OwnChanges.NotKeptLine(look, "why"), $"{here}: {look.Count} changes; why"); Equal(OwnChanges.NotKeptLine(look.Take(1).ToArray(), null), here + ": " + look[0].Name);
+        // A moved pane and another density are lost, and only they have the mark.
+        w.Arrange(.6); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); own.Keep(w.Look); IReadOnlyList<OwnChange> all = w.Overlay.Own();
+        Sequence(Says("Not kept"), new[] { "layouts.solve", "theme.density" }, "what is lost: " + string.Join("; ", w.Own)); Equal(Says(here).Length, look.Count);
+        Equal((OwnChanges.Chip(all), OwnChanges.Tip(all, null)), ($"{all.Count} \u2022", $"{all.Count} own changes, 2 not kept")); Equal(OwnChanges.NotKeptLine(all, "why"), $"Not kept: 2 changes; on this computer only: {look.Count} changes; why");
+        Equal(OwnChanges.KeepHelp, "Writes your changes to your customisations; closing the program loses what is marked \"Not kept\"");
+        // A settings file that cannot be written loses the look as well, and the window says so.
+        using (new FileStream(SettingsFile(folder), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { w.Tune(a => a.SetDisplayScale(1.5)); own.Keep(w.Look); Equal((Says(here).Length, Says("Not kept").Length, w.Overlay.Lost.Count), (0, all.Count, all.Count), "a file that is held: " + string.Join("; ", w.Own)); }
+        own.Keep(w.Look); Equal(Says(here).Length, look.Count, "the file is free again"); w.Keep(); Check(w.Overlay.Own().All(change => change.Kept && change.Note == null), "after Keep: " + string.Join("; ", w.Own));
+        // The host leaves a size out of the customisations: it is here all the same, and the window says why it is not there.
+        host = new K2C1Host(); w = HandWindow(host, solve: false, settings: folder); w.Tune(a => a.SetDisplayScale(1.25)); w.Overlay.Settings!.Keep(w.Look); host.Dropped = "[{\"place\":\"theme.scale\",\"code\":\"scale\",\"message\":\"it is not in use\"}]"; w.Keep("theme.scale");
+        Equal(w.Said[^1], (here + ": Display scale; it is not in use", true)); OwnChange size = w.Overlay.Own().Single(change => change.Place == "theme.scale"); Equal((size.Note, size.CanKeep, w.Look.DisplayScale), (here + ": it is not in use", false, 1.25), "a size that cannot be customised"); w.Keep("theme.scale"); Equal(w.Notice, here + ": it is not in use");
+        // The question of a close names a tuning that was tried only where the next start does not have it.
+        Check(Repo(SettingsWindow + "ShellAdapters.Services.cs").Contains("tuning.Model.Pending && ShellAdapters.Overlay.Session.Settings?.Brings(\"theme.knob\") != true)", StringComparison.Ordinal), "a tried tuning is named as lost");
     }
 
     // A value that this program does not know is neither used nor thrown away; a place of another form is put aside as any other.
