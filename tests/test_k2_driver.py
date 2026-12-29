@@ -444,6 +444,33 @@ class Turns(Case):
             unit = self.unit("M2")
             self.ends(unit.played(lambda: (unit.begin(), gone(0), self.answer(unit, turn))), "crash")
 
+    def test_a_window_that_closes_over_unsaved_text_is_no_crash(self):
+        """Exit code 4: a draft word, a record's words or a recording was open. It ends the unit and never the run, and only as the solver's
+        own act; where the driver closes the window, a finished unit stays finished and one that rests goes on."""
+        over = "closed over unsaved text"
+
+        def gone(code):
+            self.program.running, self.program.code = False, code
+        for task in ("M1", "M2"):  # also where the brief asks to close it
+            self.setUp()
+            unit = self.unit(task, {"see 2": lambda: gone(4)})
+            result = self.play(unit, act(press("U")), finish())
+            self.ends(result, over, "solver")
+            self.assertEqual((self.program.calls.count("open"), result["stops_run"], self.rows("exit")[0]["code"]), (1, False, 4))
+        self.setUp()  # without an input it is the program's own end
+        unit = self.unit()
+        self.ends(unit.played(lambda: (unit.begin(), gone(4), self.answer(unit, finish()))), "crash")
+        for ended, reason in ((False, "finish"), (True, "crash")):  # one that had to be ended has crashed all the same
+            self.setUp()
+            result = self.play(self.unit(faults={"close 1": {"code": 4, "ended": ended}}), finish())
+            self.ends(result, reason)
+            self.assertEqual([one for one, _ in result["also"]], ["finish"] if ended else [over])
+        self.setUp()
+        result = self.play(self.unit(long=True, faults={"do 1": Stop("lost focus"), "close 1": {"code": 4, "ended": False}}), act(press("U")))
+        self.ends(result, "lost focus", "paused")
+        self.assertEqual([one for one, _ in result["also"]], [over])
+        self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+
     def test_finish_needs_the_window(self):
         for fault, reason in ((Stop("no answer from the program"), "no answer from the program"), (Exited(1), "crash"), (b"x" * 40, "wrong size")):
             self.setUp()

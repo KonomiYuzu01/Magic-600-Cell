@@ -51,6 +51,7 @@ internal sealed class ResearchLive : IResearchHost
             case ResearchDesk.CloseAction: Desk.Close(); break;
             case ResearchDesk.StopAction: Desk.Halt(); break;
             case ResearchDesk.FilesAction: Choose(FileAsk.OpenMany, "Files", files => Desk.Add(files)); break;
+            case ResearchDesk.AllAction: Desk.AddAll(); break;
             case ResearchDesk.ImportAction:
                 if (Desk.Unavailable(ResearchDesk.Import) is { } busy) _seat.Frame.Say("Research: " + busy, true);
                 else Choose(FileAsk.Open, "Manifest", files => Desk.ImportBy(files[0]));

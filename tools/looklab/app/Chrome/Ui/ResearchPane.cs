@@ -114,8 +114,14 @@ public sealed partial class ResearchPane : VBoxContainer
         if (!files.SequenceEqual(drawnFiles))
         {
             drawnFiles = files; SessionWidgets.Clear(folderFiles);
-            folderFiles.Visible = files.Count > 0;
-            if (files.Count > 0) folderFiles.AddChild(ChromeWidgets.Text("Folder:", "MicroLabel"));
+            if (files.Count > 0)
+            {
+                folderFiles.AddChild(ChromeWidgets.Text("Folder:", "MicroLabel"));
+                Button all = ChromeWidgets.Tool(ResearchDesk.All.Label, ResearchDesk.All.Tip);
+                all.Name = "ResearchFolderAll"; all.SetMeta(ChromeIcons.RowMeta, ResearchDesk.FilesRow);
+                all.Pressed += () => Safe.Raise(Asked, ResearchDesk.AllAction);
+                folderFiles.AddChild(all);
+            }
             foreach (FolderFile file in files)
             {
                 Button pick = ChromeWidgets.Tool(file.Name, "Add " + file.Name);
@@ -125,6 +131,8 @@ public sealed partial class ResearchPane : VBoxContainer
                 folderFiles.AddChild(pick);
             }
         }
+        // The list goes as a whole once nothing is left of it: a list that shrank with every file would move under the pointer.
+        folderFiles.Visible = files.Count > 0 && !live.FolderTaken;
         if (!ReferenceEquals(Model, live.Model)) Show(live.Model);
     }
 
@@ -194,6 +202,8 @@ public sealed partial class ResearchPane : VBoxContainer
     {
         var box = new LineEdit { Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
         box.SetMeta("research_box", line.Ref + " " + control.Argument);
+        // The inputs that nobody has named yet stand last, and a box shows where its caret is.
+        if (control.Argument == LiveResearch.InputsField) box.CaretColumn = box.Text.Length;
         box.TextChanged += text => { model.Type(line, control, text); changed?.Invoke(); };
         box.TextSubmitted += text => { box.ReleaseFocus(); Send(control.Row, control.Argument + text); };
         set.Pressed += () => Send(control.Row, control.Argument + box.Text);
@@ -299,7 +309,7 @@ public sealed partial class ResearchPane : VBoxContainer
                 foreach (ResearchControl control in controls.Where(c => c.TakesText))
                 {
                     Button set = Act(control, $"Declare the {control.Label.ToLowerInvariant()} (the row {control.Row})");
-                    fields.AddChild(Box(t, model, line, control, "ResearchField" + control.Label, 5, $"{control.Label}: declared before the run starts (the row {control.Row})", set, Typed)); fields.AddChild(set);
+                    fields.AddChild(Box(t, model, line, control, "ResearchField" + control.Label, control.Argument == LiveResearch.InputsField ? 17 : 5, $"{control.Label}: declared before the run starts (the row {control.Row})", set, Typed)); fields.AddChild(set);
                 }
                 fields.AddChild(start);
                 column.AddChild(fields);

@@ -14,7 +14,10 @@
   "B4.3": {"kind": "actions", "actions": [{"do": "click", "x": 16, "y": 54, "button": "left"}, {"do": "wait", "ms": 400}, {"do": "click", "x": 88, "y": 200, "button": "left"}], "reason": "the Library's head holds the recording and its button"},
   "B3.2a": {"kind": "actions", "actions": [{"do": "click", "x": 516, "y": 139, "button": "left"}, {"do": "wait", "ms": 900}], "reason": "the orbit on the rail asks"},
   "B3.2b": {"kind": "actions", "actions": [{"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}], "reason": "yes to the question"},
+  "B6.1": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> session.practice"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 700}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 12000}], "reason": "the row asks, and yes opens the copy in a window of its own"},
+  "B6.2a": {"kind": "actions", "actions": [{"do": "click", "x": 122, "y": 18, "button": "left"}, {"do": "wait", "ms": 900}, {"do": "click", "x": 799, "y": 184, "button": "left"}, {"do": "wait", "ms": 700}], "reason": "the Script layout and New in its editor"},
   "B6.2b": {"kind": "editor_type", "reason": "multi-line module text typed line by line with Enter"},
+  "B6.6": {"kind": "actions", "actions": [{"do": "press", "key": "F4", "with": ["Alt"]}, {"do": "wait", "ms": 4000}], "reason": "the copy says that closing its window goes back to the solve"},
   "B10.4b": {"kind": "confirm", "confirm": false, "reason": "file.log.import asks to confirm; press Escape to cancel"},
   "B10.5": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.log.import"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 642, "y": 225, "button": "left"}], "reason": "the question stands on the pane of the log, with its own Confirm"},
   "B4.4a": {"kind": "actions", "actions": [{"do": "click", "x": 51, "y": 200, "button": "left"}], "reason": "the recording has its own Preview button"},
@@ -24,6 +27,14 @@
   "B7.2": {"kind": "actions", "actions": [{"do": "press", "key": "F2", "with": []}, {"do": "wait", "ms": 200}, {"do": "hold", "key": "C"}, {"do": "press", "key": "Minus", "with": []}, {"do": "release", "key": "C"}], "reason": "the cap is gripped, then its turn: a seat key is held while a retained key is pressed"},
   "B2.3": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> filter.open"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 500}, {"do": "click", "x": 1162, "y": 331, "button": "left"}], "reason": "one orbit alone, on the display only"},
   "B9.1a": {"kind": "actions", "actions": [{"do": "click", "x": 167, "y": 18, "button": "left"}], "reason": "the Analyse layout by its button, since its key acts only once a view is chosen"},
+  "B9.1b": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> research.folder.open files/check"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 2500}, {"do": "click", "x": 48, "y": 549, "button": "left"}, {"do": "wait", "ms": 700}], "reason": "no dialog stands in a unit, so the row takes a name: the session's new folder, beside the given files; the list of problems makes room"},
+  "B9.2a": {"kind": "actions", "actions": [{"do": "click", "x": 932, "y": 247, "button": "left"}, {"do": "click", "x": 1038, "y": 247, "button": "left"}, {"do": "click", "x": 992, "y": 284, "button": "left"}, {"do": "click", "x": 1156, "y": 358, "button": "left"}, {"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> research.archive.import MANIFEST.json"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 1500}], "reason": "the members and then the manifest, each by its name in the folder's list"},
+  "B9.2b": {"kind": "actions", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> research.claims R01.json"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 2500}], "reason": "the claim by its name; the list is read again, since the files came after it"},
+  "B9.3a": {"kind": "actions", "actions": [{"do": "click", "x": 1000, "y": 535, "button": "left"}, {"do": "press", "key": "End", "with": []}, {"do": "type", "text": "wj-I_a.menu.json"}, {"do": "wait", "ms": 200}, {"do": "click", "x": 1048, "y": 609, "button": "left"}], "reason": "the claim's form has all but the menu, and names what is missing; no wait, so that the picture shows the check at work"},
+  "B9.3b": {"kind": "actions", "actions": [{"do": "wait", "ms": 100}], "reason": "the picture after the start of the check is the look at it, and the rehearsal waits for the end"},
+  "B9.4a": {"kind": "actions", "actions": [{"do": "click", "x": 1049, "y": 210, "button": "left"}, {"do": "wait", "ms": 900}, {"do": "click", "x": 960, "y": 275, "button": "left"}, {"do": "wait", "ms": 500}, {"do": "scroll", "x": 1040, "y": 450, "by": 10}, {"do": "wait", "ms": 500}, {"do": "click", "x": 1018, "y": 283, "button": "left"}, {"do": "wait", "ms": 1000}], "reason": "the list of runs, the run, and its Report button below"},
+  "B9.4b": {"kind": "actions", "actions": [{"do": "scroll", "x": 1040, "y": 450, "by": 10}, {"do": "scroll", "x": 1040, "y": 450, "by": 10}, {"do": "scroll", "x": 1040, "y": 450, "by": 10}, {"do": "wait", "ms": 500}, {"do": "click", "x": 932, "y": 283, "button": "left"}, {"do": "wait", "ms": 500}], "reason": "the run has its own Reproduce button, below its report"},
+  "B9.5": {"kind": "actions", "actions": [{"do": "click", "x": 1049, "y": 147, "button": "left"}, {"do": "wait", "ms": 1500}], "reason": "the pane's Close ends the research session, and the solve is what is left"},
   "B8.3a": {"kind": "actions", "actions": [{"do": "click", "x": 739, "y": 638, "button": "left"}, {"do": "wait", "ms": 600}, {"do": "click", "x": 710, "y": 440, "button": "left"}, {"do": "wait", "ms": 700}, {"do": "click", "x": 820, "y": 399, "button": "left"}, {"do": "wait", "ms": 300}, {"do": "press", "key": "Up", "with": []}, {"do": "wait", "ms": 600}], "reason": "Local alone, the list opens, and Up from its head goes to the last row"},
   "B8.3b": {"kind": "actions", "actions": [{"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 1500}], "reason": "Enter in the list takes the row in focus"},
   "B8.4a": {"kind": "actions", "actions": [{"do": "wait", "ms": 500}], "reason": "the row is shown as a preview at once"},
@@ -36,6 +47,10 @@
   "B3.1b": {"kind": "actions", "actions": [{"do": "type", "text": "{X}"}, {"do": "wait", "ms": 200}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 900}, {"do": "press", "key": "F2", "with": []}, {"do": "press", "key": "E", "with": []}, {"do": "wait", "ms": 900}], "reason": "the piece found by its name is the target"}
  },
  "before": {
+  "B6.3b": [{"do": "press", "key": "F2", "with": []}],
+  "B9.2b": [{"do": "click", "x": 934, "y": 210, "button": "left"}, {"do": "wait", "ms": 2500}],
+  "B6.4": [{"do": "click", "x": 804, "y": 476, "button": "left"}, {"do": "wait", "ms": 1500}, {"do": "click", "x": 871, "y": 476, "button": "left"}, {"do": "wait", "ms": 1500}, {"do": "click", "x": 1000, "y": 236, "button": "left"}, {"do": "wait", "ms": 200}],
+  "B6.2b": [{"do": "click", "x": 1000, "y": 300, "button": "left"}, {"do": "wait", "ms": 200}],
   "B1.2a": [{"do": "move", "x": 1001, "y": 544}],
   "B10.4a": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.document.open files/log-2.c600log"}, {"do": "press", "key": "Enter", "with": []}],
   "B1.7b": [{"do": "press", "key": "F2", "with": []}],
@@ -53,15 +68,7 @@
   "B3.3a": "buffer.assign has no typed role/position argument in live mode",
   "B3.3b": "buffer.assign has no typed role/position argument in live mode",
   "B3.3d": "target.current.set has no typed piece/destination argument in live mode",
-  "B3.5c": "setup.row.use cannot be typed; requires Use button on a setup row",
-  "B9.1b": "opening a research session requires an OS folder dialog",
-  "B9.2a": "research.archive.import requires an OS file dialog and open research session",
-  "B9.2b": "research.claims requires an open research session",
-  "B9.3a": "research.check.run requires an open research session",
-  "B9.3b": "watching the research busy sign requires a running research check",
-  "B9.4a": "research.check.report requires an open research session",
-  "B9.4b": "research.run.reproduce requires an open research session",
-  "B9.5": "switching back from a research session requires an open research session"
+  "B3.5c": "setup.row.use cannot be typed; requires Use button on a setup row"
  },
  "told_as": {
   "jumble.repair.stage": "operation.preview",
@@ -86,6 +93,7 @@
   "camera.zoom": "camera zoom is not written to the private record or journal",
   "view.reset": "camera reset is not written to the private record or journal",
   "B5.6": "Show everything puts the filter back that shows every piece; the script names no command for it, and the picture shows it",
-  "B9.1a": "workspace layout switch is not written to the private record"
+  "B9.1a": "workspace layout switch is not written to the private record",
+  "B9.3b": "a picture was taken while the check ran; the ring of the tasks in it is for the eye"
  }
 }

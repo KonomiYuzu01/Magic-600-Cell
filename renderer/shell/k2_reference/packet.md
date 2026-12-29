@@ -129,7 +129,7 @@ on the sealed program and written down with the run:
 |---|---|
 | The program opens a given session, says in `ready.json` that it takes input and in `previews` when it puts one up, keeps an opaque window of one size, and ends quietly within a minute | asked for above; the driver ends the unit if one of them fails |
 | The start state's folder `files` is opened through the program when step 0 is over | the program opens it by itself, because it lies beside the folder of the session; a name in it is typed as `files/<name>` |
-| The practice copy opens, is driven and closes, and the unit's window comes back | tested with the fake only |
+| The practice copy opens, is driven and closes, and the unit's window comes back | shown by the rehearsal of M6 in the real window (28 December 2026), on a build that is not the sealed one |
 | The window's own picture (`PrintWindow`) holds the puzzle and the chrome, with the overlay and in safe mode | only an empty picture is noticed |
 | No list and no dialog of files leads out of the unit's world | the program's own doing |
 | A preview is on the next picture whenever `previews` has counted it, also after a long computation and with a script's preview | the picture is taken at rest, at least a tenth of a second after the count |
@@ -271,7 +271,7 @@ first one, until somebody has looked at it.
 | Class | Ends the unit | Ends the run too |
 |---|---|---|
 | finished, paused | "finish", "paused" | |
-| solver | "decisions used up", "actions used up", "minutes used up", "two replies without a call", "the solver closed the program" | |
+| solver | "decisions used up", "actions used up", "minutes used up", "two replies without a call", "the solver closed the program", "closed over unsaved text" (exit code 4 after an input of the solver; where the driver closes the window it stands beside the end and changes nothing) | |
 | product | "crash" (also an exit that did not follow an input of the solver directly, and an error at the end), "no answer from the program" | |
 | infrastructure | "refusal by the model", "no reply", "unusable reply", "unit stopped by the ledger", "unit cap reached", "lost focus", "wrong keyboard", "wrong size", "missing service", "incomplete evidence" | "private text in reach", "sample data", "wrong identity", "damaged evidence", "budget refused", "run stopped by the ledger", "channel failure", "keys still down", "program still runs", "interrupted" |
 | driver, fixture | "driver error", "fixture" | "driver died" |
@@ -482,3 +482,11 @@ start/restart, or the small control table `rehearse.json` (which holds no answer
 the private record and journal against `expect`, marks uncomparable steps `not compared` (never `ok`), writes sanitized
 `report.json` and `report.md` without local paths, and ends with `playable: X of 11`. A task is playable only when every step
 is `ok` or `not compared` for a reason named in `rehearse.json` and its private record is kept whole.
+
+A step beside the solve is held against the record of its own place (`beside.py`). In a practice copy only the rows of that copy's
+process count, its journal has to grow by what it told, and nothing is pressed while the other window stands in front. In a research
+session the row's own command has to begin and end there, the report and the reproduction have to be about the run of the check, and the
+check has to have read an imported file. In both, the solve's journal has to stay as it was when it was left, but for its layout, and
+the step back needs the end that the copy or the session told. A row that came before the step's first press belongs to the step before.
+After each step the rehearsal waits for the work that goes on beside the window, and looks again if that ended after the last picture:
+the driver holds back what is pressed at something that no picture has shown.

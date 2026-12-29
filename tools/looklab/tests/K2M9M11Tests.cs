@@ -22,6 +22,10 @@ internal static partial class Program
         (nameof(K2M11HelpCardNeverTakesTextFieldKeys), K2M11HelpCardNeverTakesTextFieldKeys),
         (nameof(K2M9NoFullPathOnScreenOrInRecord), K2M9NoFullPathOnScreenOrInRecord),
         (nameof(K2M9TypedPathsWorkInUnitAndOutsideUnit), K2M9TypedPathsWorkInUnitAndOutsideUnit),
+        (nameof(K2M9ANameOfTheListIsThatFile), K2M9ANameOfTheListIsThatFile),
+        (nameof(K2M9TheWholeFolderIsAddedAtOnce), K2M9TheWholeFolderIsAddedAtOnce),
+        (nameof(K2M9ACheckNamesWhatItsCheckerTakes), K2M9ACheckNamesWhatItsCheckerTakes),
+        (nameof(K2M9AClaimIsOpenedByItsName), K2M9AClaimIsOpenedByItsName),
     };
 
     private static bool MakeJunction(string linkPath, string targetPath)
@@ -472,5 +476,139 @@ internal static partial class Program
         Check(plain.Desk.ImportTyped(manifestPath), "non-unit full path import");
         plain.Step();
         Equal(plain.Host.Sent.Count(s => s.Row == ResearchDesk.Import), 1, "non-unit import sent");
+    }
+
+    // The claim files of M9 in a unit's `files`, two of them under names that the list shows twice or in other letters.
+    private static ResearchWindow M9Files(TestFolder dir, string certificate = "{}")
+    {
+        foreach (var (name, text) in new[]
+        {
+            ("assets/manifest.json", "{}"), ("one/same.json", "{}"), ("two/same.json", "{}"), ("work/MANIFEST.json", "{}"), ("fixtures/wj-I_a.menu.json", "{}"),
+            (ResearchR01, certificate), ("research/jumbling/restoration/16-six-jams/jams.json", "{}"),
+            ("research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json", "{}"),
+        })
+        {
+            string path = Path.Combine(dir.Path, "files", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+        }
+        var window = new ResearchWindow();
+        (window.Desk.UnitMode, window.Desk.UnitRoot) = (true, Path.Combine(dir.Path, "files"));
+        Check(window.Desk.OpenTyped("files/check"), "unit open");
+        return window.Step();
+    }
+
+    // The list shows names without their folders, so a name of the list is all that somebody can type.
+    private static void K2M9ANameOfTheListIsThatFile()
+    {
+        using var dir = new TestFolder();
+        ResearchWindow window = M9Files(dir);
+        Check(window.Desk.AddTyped("R01.json"), "a listed name was not taken: " + window.Desk.Why);
+        window.Step();
+        Check(window.Desk.ImportTyped("MANIFEST.json"), "the manifest was not taken by its name: " + window.Desk.Why);
+        window.Step();
+        // Never the other manifest, and never one of two files that have the name.
+        Check(window.Host.Calls.Any(c => c.StartsWith("grant ", StringComparison.Ordinal) && c.EndsWith("MANIFEST.json", StringComparison.Ordinal))
+            && !window.Host.Calls.Any(c => c.EndsWith("manifest.json", StringComparison.Ordinal)), string.Join(", ", window.Host.Calls.Where(c => c.StartsWith("grant", StringComparison.Ordinal))));
+        Check(!window.Desk.AddTyped("same.json"), "one of two files with the name was taken");
+        Check(!window.Desk.AddTyped("journal"), "a file that the list leaves out was taken by its name");
+    }
+
+    private static void K2M9TheWholeFolderIsAddedAtOnce()
+    {
+        using var dir = new TestFolder();
+        ResearchWindow window = M9Files(dir);
+        window.Desk.AddTyped("R01.json");
+        window.Step();
+        Check(!window.Desk.FolderTaken, "the list goes while files are left");
+        int Grants() => window.Host.Calls.Count(c => c.StartsWith("grant ", StringComparison.Ordinal));
+        int before = Grants();
+        window.Desk.AddAll();
+        window.Step();
+        Equal(window.Desk.Files.Count, 8, "not every file was added once: " + string.Join(", ", window.Desk.Files.Select(f => f.Name)));
+        Equal(Grants(), before + 7, "a file that was added is added again");
+        Check(window.Desk.FolderTaken, "the list stays though nothing is left to add");
+        window.Desk.AddAll();
+        Equal(Grants(), before + 7);
+        window.Desk.Close();
+        window.Step();
+        Check(!window.Desk.FolderTaken, "a closed folder is taken");
+        window.Desk.AddAll();
+        Equal(Grants(), before + 7, "files are added to a closed session");
+        string pane = Read("app/Chrome/Ui/ResearchPane.cs"), live = Repo("renderer/shell/project/ResearchLive.cs");
+        Check(pane.Contains("Safe.Raise(Asked, ResearchDesk.AllAction)", StringComparison.Ordinal) && live.Contains("case ResearchDesk.AllAction: Desk.AddAll(); break;", StringComparison.Ordinal)
+            && pane.Contains("!live.FolderTaken", StringComparison.Ordinal), "the pane does not offer the whole folder, or keeps its list");
+    }
+
+    // The archive has some five hundred claims, and the one that somebody has the name of is found by it.
+    private static void K2M9AClaimIsOpenedByItsName()
+    {
+        ResearchWindow window = new ResearchWindow().Open();
+        JsonArray rows = window.Host.Cases["claims, ready"]!["answer"]!["answer"]!["rows"]!.AsArray();
+        JsonNode twin = rows[0]!.DeepClone();
+        twin["group"] = ((string)twin["group"]!).Replace("research/", "elsewhere/", StringComparison.Ordinal);
+        rows.Add(twin);
+        window.Desk.Read(ResearchRows.Claims);
+        window.Step();
+        LiveResearch live = window.Model;
+        ResearchClaim r01 = live.Claims.Single(c => ResearchModel.Ref(c) == ResearchClaimR01);
+        foreach (string words in new[] { "R01.json", " R01.json ", "certificates/R01.json", ResearchR01, r01.Group, "R01.json" })
+        {
+            if (words != "R01.json") window.Run(ResearchRows.Runs, null);
+            window.Run(ResearchRows.Claims, words);
+            Equal((live.Tab, live.Open), (ResearchTab.Claims, ResearchClaimR01), words);
+        }
+        // Never a guess: neither for a name that is no claim's, or a part of one, nor for one that two have.
+        string both = live.Shown(live.Claims[0]);
+        foreach (string words in new[] { "R99.json", "01.json", "R01", both })
+        {
+            window.Run(ResearchRows.Claims, words, false);
+            Equal(live.Open, ResearchClaimR01, words);
+        }
+        Check(window.Said[^1].Contains("2 claims", StringComparison.Ordinal), window.Said[^1]);
+        // The row without a name is the list, as before.
+        window.Run(ResearchRows.Claims, null);
+        Equal(live.Open, ResearchClaimR01);
+    }
+
+    // The preflight names the claim's files by the roles of the archive, the checker by its own, and one that no claim names: the menu.
+    private static void K2M9ACheckNamesWhatItsCheckerTakes()
+    {
+        const string digest = "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472";
+        foreach (var (certificate, stated) in new[] { ("{\"table_digest\": \"" + digest + "\"}", digest), ("{\"table_digest\": \"none\"}", ""), ("[]", ""), ("{", ""), ("{\"table_digest\": 7}", "") })
+        {
+            using var dir = new TestFolder();
+            ResearchWindow window = M9Files(dir, certificate);
+            window.Desk.AddAll();
+            window.Step();
+            window.Desk.Read(ResearchRows.Claims);
+            window.Step();
+            window.Run(ResearchRows.Open, ResearchClaimR01);
+            LiveResearch live = window.Model;
+            string Stands(string label) => live.Lines().Where(l => l.Kind == ResearchLineKind.Declare).SelectMany(l => live.Controls(l)).First(c => c.Label == label).Value!;
+            Equal(Stands("Inputs"), "table=00021.json, jams=jams.json, menu=");
+            Equal(Stands("Digest"), stated, certificate);
+            window.Run(ResearchRows.CheckRun, ResearchClaimR01, false);
+            Equal(window.Said[^1], stated.Length > 0 ? "Inputs: name a file for menu" : "fill in digest", certificate);
+            Equal(window.Host.Sent.Count(s => s.Row == ResearchRows.CheckRun), 0, "a check went out without its menu");
+            if (stated.Length == 0) continue;
+            window.Run(ResearchRows.CheckRun, "inputs=table=00021.json, jams=jams.json, menu=wj-I_a.menu.json");
+            window.Run(ResearchRows.CheckRun, ResearchClaimR01);
+            window.Step();
+            JsonNode sent = JsonNode.Parse(window.Host.Sent.Last(s => s.Row == ResearchRows.CheckRun).Args)!, asked = JsonNode.Parse((string)window.Host.Cases["check, asked"]!)!;
+            foreach (string field in new[] { "checker", "certificate", "digest", "level", "puzzle", "group" }) Equal((string)sent[field]!, (string)asked[field]!, field);
+            Sequence(sent["inputs"]!.AsObject().Select(i => i.Key).Order(), asked["inputs"]!.AsObject().Select(i => i.Key).Order(), "the roles that the host's own check took");
+        }
+        // What is still to name stands at the end of the words, and the box shows that end.
+        string pane = Read("app/Chrome/Ui/ResearchPane.cs");
+        Check(pane.Contains("control.Argument == LiveResearch.InputsField ? 17 : 5", StringComparison.Ordinal)
+            && pane.Contains("if (control.Argument == LiveResearch.InputsField) box.CaretColumn = box.Text.Length;", StringComparison.Ordinal), "the box of the inputs hides what is missing");
+        // A checker that nobody wrote down here gets no words that might be wrong.
+        var other = new ResearchWindow();
+        other.Host.Cases["claims, ready"]!["answer"]!["answer"]!["rows"]!.AsArray().First(r => (string)r!["preflight"]!["kind"]! == "ready")!["preflight"]!["checkers"]![0]!["id"] = "s99.new";
+        other.Open();
+        other.Run(ResearchRows.Open, ResearchClaimR01);
+        Equal(other.Controls().First(c => c.Label == "Inputs").Value, "");
+        Equal(other.Controls().First(c => c.Label == "Digest").Value, "");
     }
 }

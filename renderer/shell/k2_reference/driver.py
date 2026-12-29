@@ -82,6 +82,7 @@ REASONS = {
     "finish": ("finished", False), "paused": ("paused", False),
     "decisions used up": ("solver", False), "actions used up": ("solver", False), "minutes used up": ("solver", False),
     "two replies without a call": ("solver", False), "the solver closed the program": ("solver", False),
+    "closed over unsaved text": ("solver", False),
     "crash": ("product", False), "no answer from the program": ("product", False),
     "refusal by the model": ("infrastructure", False), "no reply": ("infrastructure", False),
     "unusable reply": ("infrastructure", False), "unit stopped by the ledger": ("infrastructure", False),
@@ -97,6 +98,9 @@ REASONS = {
 }
 # After these a long unit goes on another time, if nothing else went wrong.
 PAUSES = ("paused", "interrupted", "lost focus", "no reply")
+# The program's exit code where its window closed over a draft word, a record's words or a recording that nobody had finished
+# (SessionLifecycle.UnsavedExit). It is no fault of the program, and where the driver closed the window it is nobody's.
+UNSAVED_EXIT, UNSAVED = 4, "closed over unsaved text"
 
 
 class Stop(Exception):
@@ -440,6 +444,8 @@ class Unit:
         self.opened = False
         self.note("exit", code=gone.code)
         self.let_go()
+        if gone.code == UNSAVED_EXIT and self.sent:
+            raise Stop(UNSAVED, f"exit code {gone.code}")
         if gone.code or not self.sent:
             raise Stop("crash", f"exit code {gone.code}")
         if not self.allow_restart and "close the program" not in self.task["brief"]:
@@ -640,10 +646,12 @@ class Unit:
         return self.end(end, ask)
 
     def close(self) -> None:
-        """Closes the program. One that has to be ended, or that ends with an error, has crashed."""
+        """Closes the program. One that has to be ended, or that ends with an error, has crashed. Unsaved text is said beside the end."""
         opened, self.opened = self.opened, False
         found = self.window.close()
         self.note("closed", **found)
+        if opened and found["code"] == UNSAVED_EXIT and not found["ended"]:
+            raise Stop(UNSAVED, f"at the end: {found}")
         if opened and (found["code"] or found["ended"]):
             raise Stop("crash", f"at the end: {found}")
 
@@ -659,9 +667,11 @@ class Unit:
 
     def became(self) -> dict:
         """The one end of the unit, as far as it is known now, is the strongest: a stop of the run before all others, a fault of
-        anything else before one of the solver, and `finish` last."""
-        end = max(self.ends, key=lambda one: (one.stops_run, {"finished": 0, "paused": 0, "solver": 1}.get(one.kind, 2)))
-        pause = self.long and len(self.ends) == 1 and end.reason in PAUSES
+        anything else before one of the solver, and `finish` last. Text that was unsaved when the driver closed the window takes no
+        unit's end from it."""
+        ends = [one for one in self.ends if one.reason != UNSAVED] or self.ends
+        end = max(ends, key=lambda one: (one.stops_run, {"finished": 0, "paused": 0, "solver": 1}.get(one.kind, 2)))
+        pause = self.long and len(ends) == 1 and end.reason in PAUSES
         return {"unit": self.name, "class": "paused" if pause else end.kind, "reason": end.reason,
                 "stops_run": end.stops_run and not pause, "note": end.note,
                 "also": [[one.reason, one.note] for one in self.ends if one is not end],
