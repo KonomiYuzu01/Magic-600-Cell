@@ -536,6 +536,7 @@ impl Played {
                 ("active", int(0)),
                 ("pins", object([
                     ("unit", text(unit_name)),
+                    ("channel", text(if unit_name.starts_with("rehearse/") { "script" } else { "subscription" })),
                     ("long", Value::Bool(matches!(task, "ES" | "EJ"))),
                     ("program", text(&program_sha)),
                 ])),
@@ -1006,7 +1007,7 @@ fn ended(p: &Played, class: &str, reason: &str, also: &[&str]) {
 
 #[test]
 fn an_end_by_the_solver_or_the_product_is_failed() {
-    for (at, (class, reason)) in [("solver", "actions used up"), ("product", "crash")].into_iter().enumerate() {
+    for (at, (class, reason)) in [("solver", "actions used up"), ("solver", "closed over unsaved text"), ("product", "crash")].into_iter().enumerate() {
         let p = Played::new(&format!("ended-{at}"), "run1/M1/1", "M1", "m1");
         ended(&p, class, reason, &[]);
         let (code, said) = p.verdict("verdict.json");
@@ -1262,6 +1263,46 @@ fn a_press_that_closed_the_program_is_known() {
     });
     let (code, said) = p.verdict("other.json");
     assert_eq!(code, 4, "{said}");
+}
+
+/// A script plays the units of a rehearsal. Such a unit is judged as any other, and its answer says who played it. Under the name of a
+/// solver's run it never passes, whatever it did, nor does one of which nobody knows who played it.
+#[test]
+fn a_scripted_unit_is_never_a_solvers() {
+    let said = |p: &Played, out: &str| {
+        let (code, val, _) = p.run_unit(out);
+        (code, v(&val, "channel").clone(), val.canonical())
+    };
+    let channel = |p: &Played, to: Option<&str>| p.edit(|_, _, log| {
+        let Value::Object(row) = &mut log[0] else { panic!() };
+        let Some(Value::Object(pins)) = row.get_mut("pins") else { panic!() };
+        match to { Some(to) => pins.insert("channel".into(), text(to)), None => pins.remove("channel") };
+    });
+    let own = Played::new("by-script", "rehearse/M1/1", "M1", "m1");
+    let (code, by, answer) = said(&own, "own.json");
+    assert_eq!((code, by), (0, text("script")), "{answer}");
+    channel(&own, Some("paid"));
+    assert_eq!(said(&own, "paid.json").0, 4, "a rehearsal that a model played");
+    // A unit from before the log named its channel has it in unit.json alone. That is enough for a rehearsal.
+    channel(&own, None);
+    assert_eq!(said(&own, "none.json").0, 4);
+    fs::write(own.unit_dir.join("unit.json"), r#"{"channel":"script"}"#).unwrap();
+    let (code, by, answer) = said(&own, "older.json");
+    assert_eq!((code, by), (0, text("script")), "{answer}");
+    for run in ["run1", "run2", "trial"] {
+        let p = Played::new(&format!("script-as-{run}"), &format!("{run}/M1/1"), "M1", "m1");
+        let (code, by, answer) = said(&p, "solver.json");
+        assert_eq!((code, by), (0, text("subscription")), "{answer}");
+        channel(&p, Some("script"));
+        let (code, by, answer) = said(&p, "script.json");
+        assert_eq!((code, by), (4, text("script")), "{answer}");
+        assert!(answer.contains("a script played this unit"), "{answer}");
+        channel(&p, None);
+        fs::write(p.unit_dir.join("unit.json"), r#"{"channel":"subscription"}"#).unwrap();
+        assert_eq!(said(&p, "unsaid.json").0, 4, "only the log's own word counts for a solver's run");
+        channel(&p, Some("paid"));
+        assert_eq!(said(&p, "two.json").0, 4, "unit.json names another channel");
+    }
 }
 
 // ---- The call itself ---------------------------------------------------------------------------------------------------

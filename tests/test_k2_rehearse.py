@@ -6,8 +6,10 @@ Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -1192,6 +1194,86 @@ class RehearseTest(unittest.TestCase):
                 held = beside.places(script["steps"])[step["id"]][1] in (beside.OPENS, beside.BACK)  # by the record of the place itself
                 if not step.get("command") and not held and step.get("act") not in (rehearse.START_ACT, rehearse.RESTART_ACT) and sid not in table["missing"]:
                     self.assertIn(sid, table["uncompared"])
+
+    def _decisions(self, out: Path) -> tuple[list[tuple[int, int]], list[dict], list[dict]]:
+        """What each decision had for certain and what was handed over before it, the pictures of the requests, and the pins."""
+        rows = [json.loads(line) for line in (out / "M1/unit/evidence/log-1.jsonl").read_text(encoding="utf-8").splitlines()]
+        choices = next((out / "M1").rglob("choices.jsonl")).read_text(encoding="utf-8").splitlines()[1:]
+        bodies = [json.loads(line)["body"] for line in choices]
+        return [(b["delivery"], b["handed"]) for b in bodies if b["kind"] == "decision"], [r for r in rows if r["kind"] == "asked"], \
+            [r["pins"] for r in rows if r["kind"] == "began"]
+
+    def test_the_script_confirms_each_picture_that_it_got(self) -> None:
+        """At its next decision the rehearsal says which picture it holds, by the function of the model's channel, and the log names the
+        channel, so that nobody takes the unit for a solver's."""
+        out = self.root / "out_seen"
+        with mock.patch.object(paid, "picture", side_effect=paid.picture) as read_back:
+            self._run_rehearse(["M1"], out, win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+        had, asked, pins = self._decisions(out)
+        self.assertGreater(len(had), 3)
+        self.assertEqual([one for one in had if one[0] != one[1]], [])
+        self.assertEqual((len(asked), read_back.call_count), (len(had), len(had)))
+        self.assertEqual([one["channel"] for one in pins], ["script"])
+
+    def test_never_a_picture_confirmed_that_the_script_did_not_get(self) -> None:
+        """The third answer comes without its picture, and the fifth with another one: the decision after each has the one before."""
+        out, serve, count = self.root / "out_unseen", driver.Unit.serve, iter(range(1, 99))
+
+        def lossy(unit, name):
+            said, refused = serve(unit, name)
+            number = next(count)
+            if number == 3:
+                said = [one for one in said if isinstance(one, str)]
+            if number == 5:
+                said = [b"another picture" if isinstance(one, bytes) else one for one in said]
+            return said, refused
+        with mock.patch.object(driver.Unit, "serve", lossy):
+            self._run_rehearse(["M1"], out, win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+        had = self._decisions(out)[0]
+        self.assertEqual([one[1] - one[0] for one in had[:7]], [0, 0, 0, 1, 0, 1, 0], had)
+
+    def test_the_judges_verdict_goes_into_the_report(self) -> None:
+        import judge_runs
+        out = self.root / "out_judged"
+        self._run_rehearse(["M1"], out, win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+        before, calls = (out / "report.md").read_text(encoding="utf-8"), []
+        held = {p: p.read_bytes() for p in (out / "M1").rglob("*") if p.is_file()}
+
+        def judged(answer: dict | None, code: int) -> str:
+            def run(command, **_):
+                calls.append(command)
+                if answer is not None:
+                    Path(command[command.index("--out") + 1]).write_text(json.dumps(answer), encoding="utf-8")
+                return subprocess.CompletedProcess(command, code, "", "usage")
+            with mock.patch.object(judge_runs.subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()):
+                status = judge_runs.main([str(out), "--judge", "judge.exe"])
+            text = (out / "report.md").read_text(encoding="utf-8")
+            line = [one for one in text.splitlines() if one.startswith("- judge")]
+            self.assertEqual(len(line), 1, "one line for each unit, also after another judging")
+            self.assertEqual("".join(one for one in text.splitlines(keepends=True) if one != line[0] + "\n"), before)
+            self.assertEqual(status, 0 if answer and answer["verdict"] == "Passed" else 1)
+            return line[0]
+        whole = {"channel": "script", "end": "finish", "lines": [], "missing": [], "reasons": [], "task": "M1", "verdict": "Passed"}
+        self.assertEqual(judged(whole, 0), "- judge: Passed (channel script)")
+        first = next(one for one in check.load(K2 / "tasks.json")["tasks"] if one["id"] == "M1")["passed"][1]
+        self.assertEqual(judged(whole | {"verdict": "Failed", "lines": ["Passed", "Failed", "Failed"], "reasons": ["why"]}, 2),
+                         f'- judge: Failed (channel script) - line 2, "{first}": why')
+        self.assertEqual(judged(whole | {"verdict": "Unprovable", "missing": ["no look row", "more"]}, 4),
+                         "- judge: Unprovable (channel script) - no look row; more")
+        self.assertEqual(judged(whole | {"verdict": "Unprovable", "channel": None, "missing": ["missing start facts"]}, 4),
+                         "- judge: Unprovable (channel not known) - missing start facts")
+        self.assertEqual(judged(None, 64), "- judge: no verdict - the judge ended with 64")
+        command = calls[0]
+        self.assertEqual(command[:3], ["judge.exe", "unit", str(out.resolve() / "M1/unit")])
+        self.assertEqual(command[command.index("--start") + 1], str(self.start.resolve() / "M1.json"))
+        self.assertEqual({p: p.read_bytes() for p in (out / "M1").rglob("*") if p.is_file()}, held, "the played unit was changed")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(judge_runs.main([str(self.root / "nothing"), "--judge", "judge.exe"]), 2)
+            # A walk from M1's start is not the task M1, and its heading says so.
+            walk = before.replace("## M1 (", "## C5 (")
+            (out / "report.md").write_text(walk, encoding="utf-8", newline="\n")
+            self.assertEqual(judge_runs.main([str(out), "--judge", "judge.exe"]), 2)
+        self.assertEqual((out / "report.md").read_text(encoding="utf-8"), walk)
 
     def test_rehearse_plays_m1_and_reports_playable(self) -> None:
         """Full M1 rehearsal on fake window finishes cleanly, keeps private record, and counts playable: 1 of 1."""

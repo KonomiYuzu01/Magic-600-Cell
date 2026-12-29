@@ -41,7 +41,8 @@ only at the end of an open segment may the last one be missing.
 `row` is the number `n` of the row in the evidence that says the same: `seen`, `told`, `decision`, `input` or `left out`.
 
 A decision had a picture for certain if the channel says that it carried it: a paid request with it in it had its reply, or the client reports
-that the solver got it as the answer to a call. A message that is no such answer needs no word, because the reply answers it.
+that the solver got it as the answer to a call. A message that is no such answer needs no word, because the reply answers it. A script
+says it as a paid request does (`asked`), of the last picture in the answers that it holds when it decides.
 
 The program gets no name of any file. It inherits the one end of a pipe, and M600_EVIDENCE holds the number of the launch and that of the handle.
 It hands over the bodies of its rows, one canonical JSON object a line, and as its last line {"last", "rows", "works"}: what it counted itself.

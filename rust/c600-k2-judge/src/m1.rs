@@ -347,6 +347,7 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
             }
             if let Some(u) = unit.as_mut() {
                 if n(route,"press")? == 0 && n(route,"events")? == 0 && s(e,"row")? != "operation.execute" {
+                    u.unpressed.insert(order);
                     // The window stores its own layout later than the press that changed it, and names none (`FlushLayout`).
                     u.checks.insert(order, if s(e,"row")? == "work.layout.set" { Unprovable } else { Failed });
                     continue
