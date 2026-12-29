@@ -59,7 +59,7 @@ use c600_session::JournalStore;
 
 use crate::results::{refused, Refusal};
 use crate::turns::{self, Puzzle};
-use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
+use crate::{evidence, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 
 mod copies;
 
@@ -585,6 +585,28 @@ pub fn specs(overlay: &Overlay, puzzle: Puzzle, specs: &[BindingSpec]) -> Result
 }
 
 impl Overlay {
+    /// Puts `laid` in force. This is the one way for it, so that the private record of a run names each change of what is
+    /// in force, and nothing else. `read` is false when the file could not be read and `laid` has nothing of it.
+    fn enforce(&mut self, laid: Laid, read: bool) {
+        self.tell(Some(&laid), read);
+        self.laid = Some(laid);
+    }
+
+    /// Tells the private record what is in force from here on, and of which file.
+    fn tell(&self, laid: Option<&Laid>, read: bool) {
+        let Some(store) = &self.store else { return };
+        let found = match store.found() {
+            Found::SafeMode => 4,
+            _ if !read => 3,
+            Found::SetAside { .. } => 2,
+            Found::Used => 1,
+            Found::None => 0,
+        };
+        let file = store.digest().filter(|_| read).unwrap_or_default();
+        let (digest, left) = laid.map_or(("", 0), |laid| (laid.digest.as_str(), laid.dropped.len()));
+        evidence::customised(digest, file, found, left);
+    }
+
     fn store(&self) -> Result<&Store, Failure> {
         self.store.as_ref().ok_or_else(|| refuse("the overlay is not open"))
     }
@@ -846,7 +868,7 @@ fn write(
     if written.as_ref().map_or_else(|error| error.published, |()| true) {
         install(shell, bindings)?;
         let overlay = held(shell)?;
-        overlay.laid = Some(laid);
+        overlay.enforce(laid, true);
         overlay.unseen = Some(at.or_else(|| overlay.unseen.take().flatten()));
         let stands = overlay.stands();
         shell.bench.stand(stands);
@@ -884,7 +906,7 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
             let specs = bindings(shell, &next)?;
             install(shell, specs)?;
             let overlay = held(shell)?;
-            overlay.laid = Some(next);
+            overlay.enforce(next, unreadable.is_none());
             overlay.unseen = Some(None);
             let stands = overlay.stands();
             shell.bench.stand(stands);
@@ -1182,6 +1204,7 @@ pub unsafe extern "C" fn m6h_overlay_open(
             let store = Store::open(folder, safe_mode != 0);
             overlay.mended = copies::mended(&store.archive());
             overlay.store = Some(store);
+            overlay.tell(None, true);
             shell.bench.account_in(folder);
             let view = refresh(shell, None)?;
             shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();

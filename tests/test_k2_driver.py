@@ -2782,6 +2782,18 @@ class Private(Case):
         self.assertEqual([(solve["start"], solve["length"], solve["frames"], solve["session"], solve["kernel"]) for solve in kept["solves"]], [(0, 3, 5, "session", "k")])
         self.assertEqual((self.read(), len({launch["nonce"] for launch in kept["launches"]})), (0, 2))
 
+    def test_4_each_launch_names_the_customisation_file_that_it_started_with(self):
+        """The driver reads the file itself, before each start: the program's own rows of it (`overlay`) are held against that."""
+        unit, file = self.recorded("M4"), self.world / "overlay" / "overlay.json"
+        file.parent.mkdir(exist_ok=True)
+
+        def changed():
+            file.write_bytes(b"the solver's own")
+            return act(CLOSE)
+        self.ends(self.play(unit, act(press("U"), press("R")), changed, act(press("F")), finish()), "finish", "finished")
+        kept = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
+        self.assertEqual([launch["overlay"] for launch in kept["launches"]], [None, record.sha(b"the solver's own")])
+
     def test_4_a_copy_that_the_program_keeps_is_no_solve(self):
         """The program keeps copies of solves in a solve's folder: the start, the solve before it, a recovery. No row tells of what is in them."""
         record = self.recorded().record
@@ -3566,9 +3578,33 @@ class Play(Case):
         self.setUp()
         path = self.file()
         self.assertEqual(self.plays(path, finish())["reason"], "finish")
-        self.assertEqual(self.log("evidence", "opened")[0]["facts"], {"card": fakes.CARD, "screen": fakes.SCREEN, "overlay": "safe mode"})
+        self.assertEqual(self.log("evidence", "opened")[0]["facts"], {"card": fakes.CARD, "screen": fakes.SCREEN, "overlay": "safe mode", "customised": None})
         with mock.patch.dict(facts.TABLES, {"commands": facts.TABLES["policy"]}):  # the checkout has other tables or another kernel than at the seal
             self.assertRaisesRegex(Stop, "wrong identity", play.sealed, "run1", self.folder / "program")
+
+    def test_a_later_start_names_the_customisations_that_it_ran_with(self):
+        """What the seal says of the run's customisations holds for the first start alone: the solver may change them and come back."""
+        fakes.product(self.folder / "program")
+        (self.folder / "program" / "overlay").mkdir()
+        (self.folder / "program" / "overlay" / "overlay.json").write_text("the named one")
+        real, sends, starts = self.api.start, self.api.send, []
+
+        def send(event):  # the program ends as soon as the solver closes it
+            done = sends(event)
+            self.api.exit = 0 if event == ("key", "F4", False) else self.api.exit
+            return done
+
+        def start(command, environment, folder, *given):
+            starts.append(record.sha((Path(environment["M600_OVERLAY_DIR"]) / "overlay.json").read_bytes()))
+            return real(command, environment, folder, *given)
+
+        def changed():
+            (self.world / "overlay" / "overlay.json").write_text("the solver's own")
+            return act(CLOSE)
+        self.api.start, self.api.send = start, send
+        self.plays(self.file(task="M4", safe=False), changed, finish())
+        found = [row["facts"]["customised"] for part in ("entry-1", "evidence") for row in self.log(part, "opened")]
+        self.assertEqual((found, len(set(found)) > 1), (starts, True))
 
     def test_the_program_gets_the_runs_overlay_or_none(self):
         fakes.product(self.folder / "program")
@@ -3579,6 +3615,7 @@ class Play(Case):
             self.assertNotIn("M600_SAFE_MODE", environment)
             self.assertIn("overlay/overlay.json", files)
         self.assertEqual(self.log("evidence", "opened")[0]["facts"]["overlay"], self.sealed()["facts"]["overlay"])
+        self.assertEqual(self.log("evidence", "opened")[0]["facts"]["customised"], record.sha(b"the named one"))
         self.setUp()
         self.assertRaisesRegex(Stop, "no overlay", self.plays, self.file(safe=False), finish())
         self.assertEqual(self.started, [])

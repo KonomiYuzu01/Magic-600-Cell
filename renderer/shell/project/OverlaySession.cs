@@ -156,6 +156,8 @@ public sealed partial class OverlaySession
     /// out, go by the tools of the session: until the open one has said it, those keys are the file's and nothing is left out.</summary>
     public OverlayLaid? InForce { get => _laid is { } laid && _told != _session ? laid with { ToolKeys = ToolKeysOf(_known), Left = Array.Empty<OverlayLeft>() } : _laid; private set => _laid = value; }
     private OverlayLaid? _laid;
+    /// <summary>The digest of the customisations in force, or null while the product stands alone: what a run's record names.</summary>
+    public string? Digest => _laid?.Digest;
     public OverlayWaiting? Waiting { get; private set; }
     /// <summary>How the session's last change of the customisations stands, in the window's words, or null without one. Until
     /// the frame has shown the layout of a change, its delivery is not confirmed.</summary>

@@ -79,7 +79,7 @@ WORKS = ("dispatch", "job")
 WORDS = frozenset((*WORKS, *"""at from kind launch seq driver host nonce exit code opening epoch genesis closing begin command id work action order
     state end fate running committed completed refused failed cancelled superseded unknown_outcome stop lost look frame previews row delivery
     decision handed press pressed events outcome done undone unknown dropped actions last rows past copy
-    research ropen rclose rbegin rfile rend rread rrefused""".split()))
+    research ropen rclose rbegin rfile rend rread rrefused overlay""".split()))
 DIGEST = re.compile("[0-9a-f]{64}")
 # The copies of a solve that the program keeps in a solve's folder (`renderer/bridge/host/src/lifecycle.rs`).
 COPY = re.compile("start|previous|recovery-[0-9a-f]{64}")
@@ -110,6 +110,12 @@ def imported(reports: list[Path]) -> list[str]:
     if not reports:
         raise Stop("incomplete evidence", "there is no report of a replay")
     return found
+
+
+def customised(world: Path) -> str | None:
+    """The digest of the customisation file that a program in this world finds at its next start, or None without one."""
+    file = world / "overlay" / "overlay.json"
+    return sha(file.read_bytes()) if file.is_file() else None
 
 
 def apart(folder: Path, others: list[Path]) -> Path:
@@ -390,7 +396,7 @@ class Record:
 
     def launched(self) -> Line:
         self.given, self.word, self.copies, self.copy_seen = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None, {}, set()
-        self.launches.append({"nonce": secrets.token_hex(32)} | self.ended(None))
+        self.launches.append({"nonce": secrets.token_hex(32), "overlay": customised(self.world)} | self.ended(None))
         self.put("stream", "launch", nonce=self.launches[-1]["nonce"])
         self.write()  # so a driver that dies has said that this launch was
         self.line = Line(len(self.launches), lambda line: self.safe(self.handed, line))

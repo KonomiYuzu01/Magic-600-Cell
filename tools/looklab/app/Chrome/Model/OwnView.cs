@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
@@ -25,6 +26,8 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
     int Rows, IReadOnlyList<OwnMark> Marks, IReadOnlyList<(int From, int To)> Edges, IReadOnlyList<string> Inks)
 {
     public string Author { get; init; } = "";
+    /// <summary>ADR-D01.4 item 4: whose program drew, as the host recorded it. The frame around the drawing says it.</summary>
+    public AuthorClass By => ScriptMarks.Of(false, false, Author is "own" or "forked_built_in");
     public string Module { get; init; } = "";
     public long? State { get; init; }
     public string? Digest { get; init; }
@@ -539,6 +542,33 @@ public sealed class OwnView
         if (marked.Count > 0) said.Add(new("count", S(marked.Count, "row is", "rows are") + " marked."));
         return said;
     }
+
+    /// <summary>ADR-D01.4 item 4, the way from a drawing to its source: which of the open scripts drew it, and the line and the
+    /// column there. <paramref name="pick"/> is the host's answer about the mark in focus, whose line it is then; without one it is
+    /// the line where the program begins. Line 0: that line is another one by now. Null: no open script is this module.</summary>
+    public static (int Script, int Line, int Column)? Where(OwnDrawing drawing, string? pick, IReadOnlyList<string> scripts)
+    {
+        int[] of = Enumerable.Range(0, scripts.Count).Where(i => OwnModules.NameOf(scripts[i]) == drawing.Module).ToArray();
+        if (of.Length == 0) return null;
+        (int Line, int Column, string? Text)? drew = null;
+        if (pick != null)
+        {
+            using JsonDocument document = J.Parse(pick); JsonElement source = document.RootElement.GetProperty("source");
+            if (source.ValueKind == JsonValueKind.Object) drew = (source.GetProperty("line").GetInt32(), source.GetProperty("column").GetInt32(), source.GetProperty("text").GetString());
+        }
+        string entry = drawing.Name[(drawing.Module.Length + 1)..];
+        foreach (int i in of)
+        {
+            string[] lines = scripts[i].Split('\n');
+            if (drew is not { } at) { int begins = Array.FindIndex(lines, line => Regex.IsMatch(line, @"^\s*export\s+\w+\s+" + Regex.Escape(entry) + @"\b")); if (begins >= 0) return (i, begins + 1, 1); }
+            else if (at.Line <= lines.Length && lines[at.Line - 1].Trim() == at.Text) return (i, at.Line, at.Column);
+        }
+        return (of[0], 0, 0);
+    }
+
+    /// <summary>What is said where <see cref="Where"/> finds no script, or a script without the line.</summary>
+    public static string NoScript(OwnDrawing drawing) => $"Its script is not open: open the file of the module {drawing.Module} first";
+    public const string LineMoved = "The line has moved: the script changed since it drew this";
 
     /// <summary>The answer of m6h_own_view_pick in lines: what the mark is, what the record says of it, and where the program drew
     /// it. An answer about another mark than the one in focus says nothing.</summary>

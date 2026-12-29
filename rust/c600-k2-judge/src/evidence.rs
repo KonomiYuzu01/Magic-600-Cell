@@ -31,7 +31,7 @@ const FATES: [&str; 8] =
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 32] = [
+const KINDS: [(&str, &str, &[&str]); 33] = [
     ("past", "host", &["epoch","id","row","frame","order","state"]),
     ("state", "host", &["opening","end","state"]),
     ("decision","host",&["press","look"]),
@@ -63,6 +63,7 @@ const KINDS: [(&str, &str, &[&str]); 32] = [
     ("rend", "host", &["opening", "id", "fate", "state", "last", "order", "actions"]),
     ("rread", "host", &["opening", "id", "row", "state", "last", "look", "order", "actions"]),
     ("rrefused", "host", &["opening", "row", "command"]),
+    ("overlay", "host", &["state", "last", "look", "rows"]),
     ("stop", "host", &["lost"]),
 ];
 
@@ -218,6 +219,9 @@ struct Sums {
     /// By kind of work: how many began, none when a launch had no count of its own, and how they ended.
     begun: [Option<u64>; WORKS.len()],
     fates: [[u64; FATES.len()]; WORKS.len()],
+    /// What was in force of the solver's customisations, row by row, and the launches of which that is not confirmed.
+    customisations: Vec<Value>,
+    unsaid: BTreeSet<u64>,
 }
 
 /// The digest of the ID of the command that a durable action came from. A step of a rollback has that of its gesture.
@@ -246,6 +250,8 @@ struct HostState {
     research_jobs: BTreeMap<u64, u64>,
     stopped: bool,
     opened_any: bool,
+    /// Whether the program has said which customisations are in force.
+    customised: bool,
 }
 
 fn is_copy_of(row_launch: u64, parent: u64) -> bool {
@@ -309,6 +315,9 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             "opening" => {
                 host.openings += 1;
                 host.opened_any = true;
+                if !host.customised {
+                    sums.unsaid.insert(row_launch);
+                }
                 let (id, genesis) = (nat(&row, "opening")?, hash(&row, "genesis")?);
                 confirm(id == host.openings, format!("an opening of launch {row_launch} has no row"))?;
                 // A solve and its restored backup have one start. Their later openings have epochs of their own.
@@ -376,6 +385,9 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             }
             "ropen" => {
                 host.research_openings += 1;
+                if !host.customised {
+                    sums.unsaid.insert(row_launch);
+                }
                 let id = nat(&row, "opening")?;
                 ensure(nat(&row, "epoch")? <= 1, "invalid research open mode")?;
                 confirm(id == host.research_openings, format!("a research opening of launch {row_launch} has no row"))?;
@@ -430,6 +442,32 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 ensure(opening == 0 || host.research_open.contains(&opening), "research refusal outside an opening")?;
                 hash(&row, "row")?;
                 hash(&row, "command")?;
+            }
+            "overlay" => {
+                let ([state, file], look) = ([hash(&row, "state")?, hash(&row, "last")?], nat(&row, "look")?);
+                // 0 no file, 1 used, 2 set aside, 3 unreadable, 4 safe mode: only a used file has a digest.
+                let used = file.bytes().any(|digit| digit != b'0');
+                ensure(look <= 4 && used == (look == 1), "how the customisations were found")?;
+                if is_main && !host.customised {
+                    // The driver looked at the file before this start. What comes later is the program's own word.
+                    let fits = match end.get("overlay") {
+                        None => {
+                            sums.unsaid.insert(number);
+                            true
+                        }
+                        Some(Value::Null) => matches!(look, 0 | 4),
+                        Some(_) => hash(end, "overlay")? == file || look > 1,
+                    };
+                    confirm(fits, format!("launch {number} had another customisation file than the driver saw"))?;
+                }
+                host.customised = true;
+                sums.customisations.push(object([
+                    ("last", text(file)),
+                    ("launch", int(row_launch)),
+                    ("look", int(look)),
+                    ("rows", int(nat(&row, "rows")?)),
+                    ("state", text(state)),
+                ]));
             }
             "stop" => {
                 confirm(nat(&row, "lost")? == 0, format!("the program lost rows of launch {row_launch}"))?;
@@ -560,7 +598,12 @@ pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value
     for (i, (folder, seal)) in folders.iter().zip(seals).enumerate() {
         solves.push(Solve::open(folder, seal, i + 1,wanted.clone())?);
     }
-    let mut sums = Sums { begun: [Some(0); WORKS.len()], fates: Default::default() };
+    let mut sums = Sums {
+        begun: [Some(0); WORKS.len()],
+        fates: Default::default(),
+        customisations: Vec::new(),
+        unsaid: BTreeSet::new(),
+    };
     for (i, end) in launches.iter().enumerate() {
         launch(&mut rows, end, i as u64 + 1, &mut solves, &mut sums)?;
     }
@@ -579,11 +622,13 @@ pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value
     let work = |i: usize| sums.begun[i].map(|n| object([("began", int(n)), ("said", fates(i))]));
     let works = object(from_fn::<_, { WORKS.len() }, _>(|i| (WORKS[i], work(i).unwrap_or(Value::Null))));
     let unknown = WORKS.iter().zip(sums.begun).filter(|(_, n)| n.is_none()).map(|(name, _)| format!("works.{name}"));
-    let unprovable = NEVER.iter().map(|name| name.to_string()).chain(unknown);
+    let unsaid = sums.unsaid.iter().map(|launch| format!("customisations.{launch}"));
+    let unprovable = NEVER.iter().map(|name| name.to_string()).chain(unknown).chain(unsaid);
     Ok(object([
         ("launches", int(launches.len() as u64)),
         ("solves", Value::Array(read)),
         ("works", works),
         ("unprovable", Value::Array(unprovable.map(|name| text(&name)).collect())),
+        ("customisations", Value::Array(sums.customisations)),
     ]))
 }

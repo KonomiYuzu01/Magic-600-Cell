@@ -313,6 +313,17 @@ class ShellProject(unittest.TestCase):
         self.assertEqual({name.upper(): value for name, value in csharp_focus.items()}, rust_focus)
         self.assertIn(f"public const uint Editor = {rust_focus['EDITOR']};", motion)
 
+    def test_the_log_names_the_customisations_that_its_frames_were_drawn_with(self):
+        """The overlay's digest in every run record (owner, 11 December 2026): the digest is asked for at every frame, and every
+        change is in the run row with its first frame."""
+        log, shell = text(PROJECT / "EventLog.cs"), text(PROJECT / "Shell.cs")
+        frame = log[log.index("public void Frame("):log.index("private void Drain(")]
+        self.assertIn("Told(frame.Sequence);", frame)
+        self.assertIn('json.WriteStartArray("customised");', log[log.index('json.WriteString("t", "run");'):])
+        described = shell.index("log.Describe(window, puzzle);")
+        self.assertLess(shell.index("log.Customised(() => ShellAdapters.Overlay.Session.Digest);", described) - described, 80)
+        self.assertIn("public string? Digest => _laid?.Digest;", text(PROJECT / "OverlaySession.cs"))
+
     def test_the_editor_library_calls_match_its_rust_source(self):
         """LP4-3: the editor library's exports, version and codes, the same on both sides."""
         source = text(ROOT / "renderer" / "bridge" / "editor" / "src" / "lib.rs")

@@ -132,6 +132,7 @@ class ScriptHostWindow:
         interrupt_at_do: int | None = None,
         hold_key_on_do: bool = False,
         drop_record: bool = False,
+        look: dict | None = None,
     ) -> None:
         self.world = world
         self.journal = world / "session" / "journal"
@@ -148,6 +149,7 @@ class ScriptHostWindow:
         self.interrupt_at_do = interrupt_at_do
         self.hold_key_on_do = hold_key_on_do
         self.drop_record = drop_record
+        self.look = look
         self.record = None
         self.running = False
         self.down: list[str] = []
@@ -256,6 +258,12 @@ class ScriptHostWindow:
         self.seq = 0
         if self.record:
             self.line = self.record.launch()
+            file = private_record.customised(self.world)
+            found = {"look": int(file is not None), "last": file or "0" * 64, "state": "0" * 64, "rows": 0} | (self.look or {})
+            if self.look != {}:
+                self._emit_host("overlay", **found)  # what was found, and then what was laid from it
+                if found["look"] == 1:
+                    self._emit_host("overlay", **found | {"state": sha("settings"), "rows": 3})
             self._emit_host("opening", opening=1, genesis=sha("genesis"), epoch=1)
         return dict(self.ready)
 
@@ -386,7 +394,7 @@ class RehearseTest(unittest.TestCase):
     def _run_rehearse(self, task_ids: list[str], out: Path, *, win_factory=None, api=None, ledger_path: Path | None = None):
         import rehearse
         for tid in task_ids:
-            if not (self.start / f"{tid}.json").exists():
+            if tid.startswith("M") and not (self.start / f"{tid}.json").exists():
                 make_start(self.start, tid)
         clock = fakes.Clock()
         fake_api = api or fakes.Windows()
@@ -803,6 +811,46 @@ class RehearseTest(unittest.TestCase):
         self.assertTrue(report["tasks"][0]["playable"])
         md = (out / "report.md").read_text(encoding="utf-8")
         self.assertTrue(md.rstrip().endswith("playable: 1 of 1"))
+
+    def test_a_walk_is_played_from_its_tasks_start_and_never_moves_the_solve(self) -> None:
+        """K2 C5: a walk of rehearse.json has actions of its own; what it shows is in its pictures, and a turn in it is a failure."""
+        import rehearse
+        make_start(self.start, "M1")
+        window = lambda w, c: ScriptHostWindow(w, c, build=self.build_id)
+        table = rehearse.load_table()
+        for name, walk in table["walks"].items():
+            self.assertTrue(all(0 < len(step["actions"]) <= driver.ACTIONS and step["reason"] for step in walk["steps"]), name)
+            self.assertEqual(len({step["id"] for step in walk["steps"]} | {"0"}), len(walk["steps"]) + 1, name)
+            self.assertEqual(json.loads((K2 / "overlays" / name / "overlay.json").read_text(encoding="utf-8"))["format"], "magic600-overlay", name)
+        report = self._run_rehearse(["C5"], self.root / "walk", win_factory=window)["tasks"][0]
+        self.assertEqual((report["task"], report["status"], report["playable"], report["safe"]), ("C5", "played", True, False))
+        self.assertEqual([(step["status"], step["why"]) for step in report["steps"][1:]], [("not compared", step["reason"]) for step in table["walks"]["C5"]["steps"]])
+        self.assertTrue(all((self.root / "walk" / step["after_picture"]).is_file() for step in report["steps"][1:]))
+        turn = {"id": "a", "reason": "a turn", "actions": [{"do": "press", "key": "J", "with": []}]}
+        with mock.patch.object(rehearse, "load_table", lambda: table | {"walks": {"C5": {"task": "M1", "steps": [turn]}}}):
+            report = self._run_rehearse(["C5"], self.root / "turn", win_factory=window)["tasks"][0]
+        self.assertEqual((report["steps"][1]["status"], report["steps"][1]["why"], report["playable"]), ("failed", "the solve moved in a walk", False))
+
+    def test_never_a_play_whose_customisations_are_not_those_of_its_file(self) -> None:
+        """K2 C5: every start says what is in force of the program folder's overlay, and a play that says another file is none."""
+        own = self.program / "overlay" / "overlay.json"
+        own.unlink()
+        report = self._run_rehearse(["M1"], self.root / "bare", win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+        self.assertEqual(report["tasks"][0]["customisations"], [{"launch": 1, "file": None, "look": "none", "state": "0" * 64, "left_out": 0}])
+        self.assertEqual(report["playable"], 1)
+        own.write_bytes(b"{}")
+        file = sha("{}")
+        plays = [(None, 1, "used", f"customisations: launch 1 used {file[:12]}, settings {sha('settings')[:12]}, 3 entries left out"),
+                 ({"look": 2}, 1, "set aside", f"customisations: launch 1 set aside {file[:12]}, settings {'0' * 12}, 0 entries left out"),
+                 ({"last": sha("another")}, 0, "used", "launch 1 ran with another customisation file than it was given"),
+                 ({"look": 0, "last": "0" * 64}, 0, "none", "launch 1 ran with another customisation file than it was given"),
+                 ({}, 0, None, "launch 1 did not say which customisations were in force")]
+        for number, (look, playable, found, words) in enumerate(plays):
+            with self.subTest(look=look):
+                out = self.root / f"play{number}"
+                report = self._run_rehearse(["M1"], out, win_factory=lambda w, c, look=look: ScriptHostWindow(w, c, build=self.build_id, look=look))
+                self.assertEqual((report["playable"], [one["look"] for one in report["tasks"][0]["customisations"]]), (playable, [found] if found else []))
+                self.assertIn(words, (out / "report.md").read_text(encoding="utf-8"))
 
     def test_rehearse_json_holds_no_script_answer_and_covers_all_142_steps(self) -> None:
         """rehearse.json is pure ASCII, holds no script answers, and step classification accounts for all 142 steps."""

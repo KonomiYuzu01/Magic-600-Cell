@@ -87,5 +87,17 @@
   "view.reset": "camera reset is not written to the private record or journal",
   "B5.6": "Show everything puts the filter back that shows every piece; the script names no command for it, and the picture shows it",
   "B9.1a": "workspace layout switch is not written to the private record"
+ },
+ "walks": {
+  "C5": {"task": "M1", "steps": [
+   {"id": "keys", "reason": "the overlay's own key opens the help, and its key for a commit does nothing: that entry is left out", "actions": [{"do": "press", "key": "F2", "with": []}, {"do": "press", "key": "F8", "with": []}, {"do": "wait", "ms": 500}, {"do": "press", "key": "F9", "with": []}, {"do": "wait", "ms": 900}]},
+   {"id": "layout", "reason": "the help closes, and the Script layout stands", "actions": [{"do": "press", "key": "Escape", "with": []}, {"do": "wait", "ms": 400}, {"do": "click", "x": 148, "y": 19, "button": "left"}, {"do": "wait", "ms": 1500}]},
+   {"id": "new", "reason": "an empty script is open", "actions": [{"do": "press", "key": "Space", "with": []}, {"do": "type", "text": "> file.document.new script"}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 1200}]},
+   {"id": "type", "reason": "the text of a program that draws three marks", "actions": [{"do": "click", "x": 1000, "y": 330, "button": "left"}, {"do": "type", "text": "edition \"6cs-1\";"}, {"do": "press", "key": "Enter", "with": []}, {"do": "type", "text": "module plot requires [];"}, {"do": "press", "key": "Enter", "with": []}, {"do": "type", "text": "export command draw() -> Unit effects [view] { let rows = list<record { p: Nat, x: Int, y: Int }>(record { p = 7, x = 1, y = 2 }, record { p = 9, x = 3, y = 4 }, record { p = 11, x = 5, y = 1 });"}, {"do": "press", "key": "Enter", "with": []}, {"do": "type", "text": "return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = \"piece\", label = \"\", layout = \"xy\", link = \"p\", radii = list<Nat>(), rows = rows, size = \"\", status = \"\", v = 1, value = \"\", x = \"x\", y = \"y\" }); }"}]},
+   {"id": "run", "reason": "checked, activated and run by the editor's own row: the editor says that it drew", "actions": [{"do": "click", "x": 803, "y": 475, "button": "left"}, {"do": "wait", "ms": 2500}, {"do": "click", "x": 871, "y": 475, "button": "left"}, {"do": "wait", "ms": 2000}, {"do": "click", "x": 985, "y": 512, "button": "left"}, {"do": "wait", "ms": 4000}]},
+   {"id": "view", "reason": "Script panel 1 shows the drawing in the frame of the solver's own script, with its mark and the mark in focus", "actions": [{"do": "click", "x": 740, "y": 126, "button": "left"}, {"do": "wait", "ms": 800}, {"do": "click", "x": 1260, "y": 130, "button": "left"}, {"do": "wait", "ms": 1200}, {"do": "click", "x": 1160, "y": 461, "button": "left"}, {"do": "wait", "ms": 900}]},
+   {"id": "source", "reason": "one key in the drawing: the caret stands at the line that drew the mark", "actions": [{"do": "press", "key": "F12", "with": []}, {"do": "wait", "ms": 1500}]},
+   {"id": "moved", "reason": "a line above it moved it: the notice says so, and the caret does not go to another line", "actions": [{"do": "press", "key": "Home", "with": []}, {"do": "press", "key": "Enter", "with": []}, {"do": "wait", "ms": 1500}, {"do": "click", "x": 1160, "y": 431, "button": "left"}, {"do": "wait", "ms": 700}, {"do": "press", "key": "F12", "with": []}, {"do": "wait", "ms": 300}]}
+  ]}
  }
 }

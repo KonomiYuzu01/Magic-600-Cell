@@ -258,6 +258,8 @@ class Parts:
         return record.Evidence(self.folder / part, world, spend.LEDGER.with_name("units") / f"{name}.json", self.ledger.marked(name))
 
     def unit(self, task: dict, world: Path, evidence: record.Evidence, back: str | None = None, long: bool = False, rest=bool) -> Unit:
+        customised = None
+
         def filled(events: Path) -> tuple[list[str], dict[str, str]]:
             def fill(text: str) -> str:
                 return text.replace("{world}", str(world)).replace("{program}", str(self.program)).replace("{events}", str(events))
@@ -268,15 +270,18 @@ class Parts:
             return [fill(text) for text in self.config["command"]], {name: fill(text) for name, text in self.config["environment"].items()} | given
 
         def started() -> tuple[list[str], dict[str, str], Path, Path]:
+            nonlocal customised
             events = next(one for number in itertools.count(1) if not (one := world / "events" / str(number)).exists())
             events.mkdir(parents=True)
+            customised = private_record.customised(world)
             command, added = filled(events)
             return command, surroundings.environment(world, added), world, events / "ready.json"
 
         def shown() -> dict:
-            """An overlay that the program could not use it has laid aside, and it runs without one."""
+            """An overlay that the program could not use it has laid aside, and it runs without one. `overlay` is what the run was given; the
+            solver may have changed it since, so `customised` is the digest of the file that this start found."""
             aside = any((world / facts.OVERLAY).glob("overlay.set-aside-*"))
-            return seat.facts() | {"overlay": "laid aside" if aside else self.known["shows"]["overlay"]}
+            return seat.facts() | {"overlay": "laid aside" if aside else self.known["shows"]["overlay"], "customised": None if self.config["safe"] else customised}
         seat = window.Window(started, self.api, self.clock)
         unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, seat, evidence, long=long, rest=rest, clock=self.clock,
                     allow_restart=self.config["channel"] == "script")

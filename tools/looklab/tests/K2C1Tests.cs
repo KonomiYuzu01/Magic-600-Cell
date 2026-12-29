@@ -887,7 +887,7 @@ internal static partial class Program
             // Asked for by this window, or found by the host itself.
             var host = new K2C1Host(K2C1Studio) { Safe = !asked }; var window = new K2C1Window(host, asked);
             Sequence(window.Said, new[] { (OverlaySession.SafeModeLine, true) }, "safe mode is not said once");
-            Equal(window.Shows, K2C1Shipped, "safe mode uses the solver's file"); Check(window.Overlay.SafeMode, "the window does not know of its safe mode");
+            Equal(window.Shows, K2C1Shipped, "safe mode uses the solver's file"); Check(window.Overlay.SafeMode, "the window does not know of its safe mode"); Equal(window.Overlay.Digest, null, "a run in safe mode names customisations");
             Equal(window.Script(K2C1Dense), OverlaySession.SafeModeLine, "a script's change in safe mode");
             Check(!window.Overlay.Handles(OverlaySession.RetryRow, null), "safe mode has a change to try again"); window.Overlay.SessionChanged();
             // The window's own layout history goes on, and the session's stays where it is.
@@ -1154,7 +1154,9 @@ internal static partial class Program
     {
         // The change is of an earlier window: this one's layout history knows nothing of it.
         var host = new K2C1Host(K2C1Studio); var window = new K2C1Window(host);
+        string? before = window.Overlay.Digest; Equal(before, window.Overlay.InForce!.Digest, "the run names other customisations than those in force");
         Check(window.Press(K2C1Undo) && window.Shows == K2C1Shipped && host.File.Digest == '0', "a customisation cannot be undone after a restart: " + window.Shows);
+        Check(window.Overlay.Digest is { } now && now != before && now == window.Overlay.InForce!.Digest, "the run names the customisations before the undo");
         Check(window.Press(K2C1Undo) && window.Notice == "No layout change to undo" && window.Shows == K2C1Shipped, "an undo past the session's first change: " + window.Notice);
         Check(window.Press(K2C1Redo) && window.Shows == K2C1InStudio, "the redo after a restart: " + window.Shows);
         Sequence(window.Steps, new[] { "Opened", "Undo layout change", "Redo layout change" }, string.Join("; ", window.Steps));

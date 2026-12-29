@@ -156,6 +156,7 @@ fn works(told: &Told) -> Vec<Work> {
             "rend" => &["opening", "id", "fate", "state", "last", "order", "actions"],
             "rread" => &["opening", "id", "row", "state", "last", "look", "order", "actions"],
             "rrefused" => &["opening", "row", "command"],
+            "overlay" => &["last", "look", "rows", "state"],
             other => panic!("a row of the kind {other}"),
         };
         let mut names = [own, &["at", "from", "kind", "launch", "seq"]].concat();
@@ -393,6 +394,40 @@ fn a_solve_that_a_row_makes_has_every_command_of_its_first_epoch() {
     let works = whole(&told);
     receipts(&told, &works);
     ["a", "b", "c", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
+}
+
+/// A run record never names another customisation than the one that ran: each start says what it found, each change of what
+/// is in force has one row, with the digest that the host answers and that of the file which it was laid from, and what
+/// changes nothing in force has none.
+#[test]
+fn what_is_in_force_of_the_customisations_is_told_whenever_it_changes() {
+    let place = Place::new("customised");
+    let told = told("customised", &place);
+    whole(&told);
+    journal(&told, &place.0.join("a"));
+    let (none, mut wanted) = ("0".repeat(64), Vec::new());
+    for said in told.said.iter().filter(|said| said.get("step").is_some()) {
+        let digest = at(said, "digest").as_str().unwrap_or(&none).to_owned();
+        let file = at(said, "file").as_str().unwrap_or(&none).to_owned();
+        wanted.push(match word(said, "step") {
+            "opened" | "none" => (digest, none.clone(), 0, 0),
+            "used" => (digest, file, 1, 1),
+            "safe" => (digest, none.clone(), 4, 0),
+            "aside" => (digest, none.clone(), 2, 0),
+            _ => continue,
+        });
+    }
+    let rows = &told.lines[..told.lines.len() - 1];
+    let told_of = |row: &Value| {
+        (word(row, "state").to_owned(), word(row, "last").to_owned(), number(row, "look"), number(row, "rows"))
+    };
+    let found: Vec<_> = rows.iter().filter(|row| word(row, "kind") == "overlay").map(told_of).collect();
+    assert_eq!(found, wanted);
+    assert_eq!(found.len(), 7);
+    let kinds = rows.iter().map(|row| word(row, "kind")).filter(|kind| ["overlay", "opening", "action"].contains(kind));
+    let first: Vec<_> = kinds.take(6).collect();
+    // A solve that is made is opened twice.
+    assert_eq!(first, ["overlay", "overlay", "opening", "opening", "overlay", "action"], "the first start, up to its turn");
 }
 
 /// Never 2: after a call that panicked, the record does not say that it is whole.

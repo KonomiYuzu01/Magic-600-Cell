@@ -55,7 +55,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _seat = seat;
         _host = new Asked(seat.Library, seat.Host);
         _marks.Attach(seat);
-        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop, ToggleMarks, () => _marks.Hidden);
+        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop, Source, ToggleMarks, () => _marks.Hidden);
         seat.Frame.SetContent(Panel, _panel);
         seat.Frame.Recoloured += _panel.Refresh;
         seat.Frame.Recoloured += Undress;
@@ -265,6 +265,28 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (!Sent(seat, row, asked))
         {
             library.OwnViewInput(seat.Host, generation, Array.Empty<uint>());
+        }
+    }
+
+    // ADR-D01.4 item 4: the script that drew, at the line that drew the mark in focus. The host knows the line only while no key
+    // is on its way.
+    private void Source()
+    {
+        if (_seat is not { Library: { } library } seat || _view.Drawing is not { } drawing)
+        {
+            return;
+        }
+        var no = seat.Prepare();
+        string? pick = null;
+        if (no == null && _view.Focus >= 0)
+        {
+            var told = library.OwnViewPick(seat.Host, drawing.Generation, (uint)drawing.Marks[_view.Focus].Row) == HostLibrary.Ok;
+            pick = told ? library.Answer(seat.Host) : null;
+            no = told ? null : library.LastError(seat.Host);
+        }
+        if ((no ?? D02.ShellDocuments.Open(drawing, pick)) is { } why)
+        {
+            seat.Frame.Say(RowWords.Plain(why), true);
         }
     }
 
