@@ -189,7 +189,7 @@ internal static partial class Program
         foreach (double now in new[] { 10.1, 10.2, 10.3 }) words.Look(true, now); Check(!words.EnterTakes(10.31) && words.EnterTakes(10.02 + OfferedWords.Moment + .001), "a list that stands is never taken from, or too early");
         // Another list has its own moment.
         words.Look(false, 11); Check(!words.EnterTakes(11), "a list that went"); words.Look(true, 11.1); Check(!words.EnterTakes(11.2) && words.EnterTakes(11.5), "the next list");
-        string panel = Repo(K2ModulesPanel); K2P4InOrder(panel, "Enter in the field", "_code.GuiInput += e =>", "Keycode: Key.Enter or Key.KpEnter } && Offers && !_offered.EnterTakes(Now)) _code.CancelCodeCompletion();");
+        string panel = Repo(K2ModulesPanel); K2P4InOrder(panel, "Enter in the field", "_code.GuiInput += e =>", "Keycode: Godot.Key.Enter or Godot.Key.KpEnter } && Offers && !_offered.EnterTakes(Now)) _code.CancelCodeCompletion();");
         K2P4InOrder(panel.Split("public void OnFrame(")[1], "the look at the list", "_offered.Look(Offers, Now);", "Sync();", "Take();"); Check(!Regex.IsMatch(panel, @"Key\.Tab"), "Tab does not take a word at once");
     }
 
