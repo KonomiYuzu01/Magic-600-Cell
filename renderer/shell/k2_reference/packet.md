@@ -322,17 +322,16 @@ first one, until somebody has looked at it.
 ## 8. What is frozen, and when
 
 The measured unit is M3 run once on the subscription, unscored, with the exact prompt, tools and pictures, to measure the four numbers
-of `spend.estimate`, decision timing and whether the limits suffice. It tries the entry and the questions too. The estimate for M3 and
-M6 uses the measured prefix tokens of each of the two, tools included, the measured costs of M3's decisions, and a reservation
-simulation through the last decision. Where it does not fit, section 10's order applies, up to moving M6 to the subscription; the
-cards are never cut and the caps never raised. K2 steps 2 to 7 are the benchmark's build, overlay, wiring, fix and run-2 phases; P10
-is the fixture-generator package; the named overlay is the benchmark's designated UI overlay layer (disabled in safe mode).
+of `spend.estimate`, decision timing and whether the limits suffice. It tries the entry and the questions too. The estimate for M3
+uses the measured prefix tokens, tools included, the measured costs of its decisions, and a reservation simulation through the last
+decision. Where it does not fit, section 10's order applies; the cards are never cut and the caps never raised. K2 steps 2 to 7 are
+the benchmark's build, overlay, wiring, fix and run-2 phases; P10 is the fixture-generator package; the named overlay is the benchmark's designated UI overlay layer (disabled in safe mode).
 
 | When | Frozen |
 |---|---|
 | Step 2, now | Tasks, briefs, success rules, negative twins, companion checks, volume (unit counts), levels |
 | When P10 is done | Fixtures with digests, the literal operands, key and control bindings, limits after the measured unit |
-| Before run 1 | Driver, prompts, tools, checker, prices, model, effort, configurations; checked by Astra; dry run on a free runner (non-API test run) |
+| Before run 1 | Driver, prompts, tools, the parts of the checker that stand, prices, model, effort, configurations, the limits and orbits of the long units; checked by Astra; dry run on a free runner (non-API test run) |
 | Step 7 | The same list with run 2's build; the bindings may follow a moved control, the tasks may not change |
 
 Every reference script runs with the overlay and in safe mode after each merge that changes the product in step 3, the
@@ -347,12 +346,18 @@ overlay, step 5 or step 6. A chosen subset does not replace that.
 | On a failure | a row with a test, closed in step 6 | back to step 6 | the pass rule below; at most two loops, then the owner |
 | Longest time by the limits | 5 h 20 min | 5 h 20 min | 10 h 40 min |
 
-Run 1 plays M1, M3, M5, M7, M9 and M11 with the named overlay and the others in safe mode. The rehearsal swaps this, and run 2 plays
+Run 1 plays M4, M6, M8 and M10 in safe mode and the others with the named overlay (`unit.py`). The rehearsal swaps this, and run 2 plays
 each task once each way, so every input was played before run 2, run 1's half on an older build. Units run one after another. The
 entries come on top, at most ten minutes for each unit: 1 h 50 min in run 1 and in the rehearsal, 3 h 40 min in run 2. So do the long
-units of section 11.
+units of section 11, in run 1 at most 25 and 15 hours.
 
-Run 2's pass rule is the owner's to decide and still open. Take it from the owner's record, never from this packet.
+- **When.** The units of run 1 start as soon as they are ready, at any hour (owner, 28 December 2026).
+- **Before every part of the checker stands** run 1 may be played (owner, 28 December 2026). The missing parts follow and work from the kept
+  record, and no bar moves. A unit without a verdict is reported as not judged, never as passed; one whose record lacks a fact that its
+  verdict needs is played again, under a new number and within the run's budget. For run 2 every part stands beforehand.
+- **Run 2 passes** only if every unit passes by itself, the 22 short ones and both long ones; nothing is averaged (owner, 27 December 2026).
+- **Before run 2** both long units are tried once in part, unscored, on the subscription, and the owner plays the 30 minutes that a person's
+  time is reckoned from (owner, 28 December 2026). Run 1 gives no verdict on time.
 
 The machine, before the first unit: a keyboard with the keys of a US one, whatever its language, the mouse buttons not swapped, the shortcut for sticky keys off, no program
 that comes to the front by itself, a sign-in of Claude Code made for these runs in a folder of its own, the list of private texts, and
@@ -365,8 +370,8 @@ unit plays: the input is real, and a person's keys would end the unit.
 | Work | Channel |
 |---|---|
 | Reference scripts, checks, replay, sweep, scoring, reports, companion checks | code, no model |
-| M3 and M6, scored units | paid Claude API, `claude-opus-5-6`, effort `medium` set explicitly |
-| The other nine tasks and the long units, scored | subscription, same model and effort, same tools |
+| M3, scored | paid Claude API, `claude-opus-5-6`, effort `medium` set explicitly |
+| The other ten tasks and the long units, scored | subscription, same model and effort, same tools |
 | Measured unit, rehearsal; diagnosis of failed units at a higher effort, never scored | subscription |
 | Second reading of failed traces | Gemini (separate model pool), or a subscription reader |
 
@@ -383,7 +388,8 @@ they do in the paid channel. The client's summary of a long conversation is its 
   `calls.py` counts calls. Before a run the owner reads the balance and writes down once how many calls it may make (`calls.py begin`), and
   reads the balance again after it. Each call goes through `calls.py call UNIT ...`, which counts it on the disk before it starts, and never
   takes it back. The last one that fits is the last one; a file that was changed allows none.
-- The paid channel for M3 and M6 waits for the owner's yes, asked once with the estimate from the measured unit.
+- **The owner's yes** (28 December 2026, with the estimate): run 1 may cost USD 20 of the Claude Platform, USD 10 of the Gemini API and 1,400
+  ChatGPT Credits. M3 alone is paid, at most USD 8 a play; `play.py` refuses a paid unit of any other task.
 - The driver reaches the API only through `spend.send`, with the unit's name (`<run>/<task>/<index>`, matching `spend.UNIT`,
   for example `run1/M3/1`, `run2/M3/1`, `run2/M3/2`), the final request body and a `transport`. It refuses a body
   with a field or value that has no price in `spend.BODY`, reserves the worst case, hands the bytes to the transport once and
@@ -405,20 +411,19 @@ they do in the paid channel. The client's summary of a long conversation is its 
   `schema_enforcement_failed`, the reply settles, the driver throws such a reply away and runs none of its tools, and a
   resend is a new request with its own reservation.
 - **Every cap is a guarantee**: USD 100 for all, of it USD 80 for `run2` and USD 20 for `run1` with every other run (owner, 27 December
-  2026), USD 8 for a unit of M3 and USD 4 for one of M6, its entry and its questions included.
+  2026), and USD 8 for a unit of M3, its entry and its questions included. The USD 4 that `spend.py` holds for M6 are drawn on by no unit.
   Before a request is sent, one bound is weighed against both, under one lock, together with what was booked and what is still
   reserved: every byte of the body as a token, but 4,784 for each picture, all that the unit's replies had before, and the whole
   output limit, at the one-hour write price, the dearest of all. No token count and no estimate goes into it. If it does not fit,
   nothing is sent. The reservation is on the disk before the first byte leaves. Only a booked reply takes it back, or `spend.send`
   itself for a request that it has not handed to the transport; so a process that dies at any point leaves too much reserved, never
   too little.
-- The plan is an entry of 12 decisions and then 40 decisions for M3 and 20 for M6, each part with three questions and the task with the
-  form of the report besides, 1,620 tokens for an answer and its picture and 1,500 and 1,800 for a reply: USD 3.57 and USD 2.56 for the
-  two units, USD 6.13 for a pair. That is every decision used up. A report that is asked for a second time comes on top; the caps hold it too.
-- Played with a counted conversation of that size, M3 finishes with its entry (USD 3.52, and at most 3.15 reserved at a time). **M6
-  does not finish with a whole entry**: near its end the bound of the next request does not fit under USD 4, and the unit stops with
-  "unit cap reached" before that request, after about USD 2. Without an entry it finishes for USD 1.57. The cap stays, so before run 1
-  one of these is chosen: a shorter entry for M6, no paid entry for it, or M6 on the subscription.
+- The plan is an entry of 12 decisions and then 40 decisions for M3, each part with three questions and the task with the form of the
+  report besides, 1,620 tokens for an answer and its picture and 1,500 for a reply: USD 3.57 for a unit of M3. That is every decision
+  used up. A report that is asked for a second time comes on top; the cap holds it too.
+- Played with a counted conversation of that size, M3 finishes with its entry (USD 3.52, and at most 3.15 reserved at a time). M6 with a
+  whole entry does not fit under USD 4, because the bound of its last requests has to stay free: it is played on the subscription, entry
+  included.
 - Each body says `inference_geo` `global` and `service_tier` `standard_only` (because a workspace default may select dearer
   US-only or Priority Tier inference), sets `max_tokens` to 16,000, requires `metadata.user_id` equal to the unit name, sets
   the five-minute cache (`cache_control: {"type": "ephemeral", "ttl": "5m"}` at top level or on the last stable prefix
@@ -434,23 +439,31 @@ they do in the paid channel. The client's summary of a long conversation is its 
 - The spend limit of the account in the Claude Console (`platform.claude.com/spending/spend-limits`) is the second,
   independent lock, for all that the ledger cannot see. The owner sets it before run 1. It counts a calendar month and
   everything the organization uses; a workspace made for these runs can have a limit of its own.
-- When a unit is dearer than assumed, in this order: shorten the observations (before the freeze, for all units); move M6 to
-  the subscription; move M3 there too. No task, check, repetition or effort is dropped to save money. If the estimate for one
-  pair is above USD 10, the first two steps are taken without asking.
+- When M3 is dearer than assumed, first shorten the observations (before the freeze, for all units), then move it to the subscription.
+  No task, check, repetition or effort is dropped to save money. If the estimate is above USD 8, the first step is taken without asking.
 
 ## 11. Long units: ES and EJ
 
 The owner added two long units on 24 December 2026: ES solves the standard puzzle by orbit-first blocks, EJ does research on the
-jumbling puzzle. Their requirements are in `docs/progress/1.0/k2-expert-units.md`, and ES's three thresholds are the owner's.
-`long_units.json` holds both units (briefs, levels, `limits` with `null` where still open, `may_use`, `passed`, `start`, and
-`"orbits": null` for ES in run 1), checked by `check.py` with frozen digests in `SEEN`. `spend.UNIT`, `calls.py` and `play.py`
-accept `ES` and `EJ` beside `M<number>`. Both run on `subscription` only (`paid` is refused before anything starts), and `long`
-in the unit's file must be `true` for them and `false` for M1 to M11. `play.py` refuses any scored unit with an open (`null`)
-limit, and refuses run-1 ES while `"orbits"` is `null`; a trial unit may supply its own limits in the unit's file. ES's start
-state is made with `fixtures.py --task ES` (full standard puzzle scrambled by `session.scramble`, 1,000 turns from a fixed seed
-in the recipe, committed as the program does it, no lock, no macro, first shipped layout; the seed never stands in any text the
-solver reads). EJ's twelve start states are made with `fixtures.py --ej`; the visible one for height 4 is `EJ4`, and the nine
-hidden ones are named to nobody.
+jumbling puzzle. Their requirements and how they are counted are in `docs/progress/1.0/k2-expert-units.md`. `long_units.json` holds both
+(briefs, levels, `may_use`, `passed`, `start`), with the limits of the formal run that its `run` names and ES's three `orbits` for run 1;
+`check.py` checks it, with the digests in `SEEN`.
+
+| Run 1 (owner, 28 December 2026) | Decisions | Actions | Time | Plays |
+|---|---|---|---|---|
+| ES | 1,000 | 6,000 | 25 h | the three `orbits`, a small, a middle and a large one, in their order |
+| EJ | 600 | 3,600 | 15 h | height 4, through to a conclusion |
+
+- **How ES's solver learns its orbits.** `solver_view` never shows `orbits`. In run 1 the brief names them in one sentence, in their order and
+  as the window writes them, and says nothing else of them; `check.py` holds the sentence against `orbits` and still refuses any other orbit in a
+  brief. Run 2 has all 35 orbits and no such sentence.
+- **What is refused.** Both units run on `subscription` only (`paid` is refused before anything starts), and `long` in the unit's file must be
+  `true` for them and `false` for M1 to M11. `play.py` refuses a formal unit with an open (`null`) limit, run-1 ES while `orbits` is `null`, and
+  the long units of the formal run that `run` does not name: run 2's limits are still the owner's to decide. A trial unit may supply limits of
+  its own in the unit's file; a formal one may not.
+- **Start states.** ES's is made with `fixtures.py --task ES` (full standard puzzle scrambled by `session.scramble`, 1,000 turns from a fixed
+  seed in the recipe, committed as the program does it, no lock, no macro, first shipped layout; the seed never stands in any text the solver
+  reads). EJ's twelve are made with `fixtures.py --ej`; the visible one for height 4 is `EJ4`, and the nine hidden ones are named to nobody.
 
 What the driver has for them (`long` in the unit's file):
 
@@ -468,18 +481,17 @@ What the driver has for them (`long` in the unit's file):
   note is the solver's; the driver adds nothing to it. Plans, scripts and longer notes belong into the program's own documents, and
   travel with the session.
 
-What is still missing before one of them can be scored:
+What is still missing. Run 1 may be played before the parts of the checker are there, if the record holds the facts that they need (section 9):
 
-| Missing | For | Whose |
-|---|---|---|
-| The limits of ES and EJ (`decisions`, `actions`, `minutes`), and ES's three run-1 orbits (`null` in `long_units.json`) | both | owner |
-| How a plan saved in the program before the first action is recognized | both | checker |
-| Which factors came from the solver's own scripts: an ordered list of factors with every commit, tied to the script's digest and run, and rules for direct twists, corrections, undone and mixed work | ES | product, checker |
-| Whether one preview holds 150 and 500 factors, and whether a whole solve can be saved, resumed, exported and replayed | ES | the small tests of `docs/progress/1.0/k2-small-tests.md` |
-| A person's time for the inputs, the reading and the thinking, calibrated on a stretch that the owner plays | ES | owner, checker |
-| How long a whole solve takes when every input is the solver's own (section 2) | ES | the first measured orbit |
-| Views with points, lines, labels, exact colours and links, drawn by scripts (package V1): the host has them, the window does not show them yet; and scripts that run on a live state | EJ | product |
-| The pass list, two readers that did not find the result, and what counts as an addition to a result that is on record | EJ | owner, checker |
+| Missing | For | Whose | Needed |
+|---|---|---|---|
+| Views with points, lines, labels, exact colours and links, drawn by scripts (package V1), in the window; and scripts that run on a live state | EJ | product | to play EJ |
+| How a plan saved in the program before the first action is recognized | both | checker | for a verdict |
+| Which factors came from the solver's own scripts: an ordered list of factors with every commit, tied to the script's digest and run, and rules for direct twists, corrections, undone and mixed work | ES | product, checker | for a verdict |
+| Whether one preview holds 150 and 500 factors, and whether a whole solve can be saved, resumed, exported and replayed, in the window (`docs/progress/1.0/k2-small-tests.md`) | ES | product | before run 2 |
+| Two readers that did not find the result, and more hidden states if fewer than three meet its conditions | EJ | checker | for a verdict |
+| A person's time for the inputs, the reading and the thinking, from the stretch that the owner plays | ES | owner, checker | before run 2 |
+| How long a whole solve takes when every input is the solver's own (section 2), and the limits of both units for run 2 | both | run 1, then the owner | before run 2 |
 
 M1 to M11 keep their tasks, limits and meaning.
 

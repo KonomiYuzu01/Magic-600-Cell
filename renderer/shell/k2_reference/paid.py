@@ -1,4 +1,5 @@
-"""The paid channel: a unit played through POST /v1/messages (packet.md, section 10). Only M3 and M6 may cost money.
+"""The paid channel: a unit played through POST /v1/messages (packet.md, section 10). Of the tasks M3 alone costs money
+(play.py refuses a paid unit of any other); the cap that spend.py has for M6 is drawn on by none.
 
 Every request goes through `spend.send`, which reserves its worst case first and hands the bytes to the connection once. What was
 lost for certain is followed by a new request with a reservation of its own; nothing here sends the same one again. What a reply

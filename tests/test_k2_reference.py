@@ -1900,7 +1900,8 @@ spend.send(UNIT, {request}, transport)
             u = by_id[uid]
             for field in ("id", "name", "level", "brief", "limits", "may_use", "passed", "start"):
                 self.assertIn(field, u, (uid, field))
-            self.assertEqual(u["limits"], {"decisions": None, "actions": None, "minutes": None})
+            self.assertEqual(u["limits"], {"ES": {"decisions": 1000, "actions": 6000, "minutes": 25 * 60},
+                                           "EJ": {"decisions": 600, "actions": 3600, "minutes": 15 * 60}}[uid])  # owner, 28 December 2026
             self.assertIn(uid, check.SEEN)
             seen = check.solver_view(u)
             self.assertLessEqual(set(seen), {"level", "brief", "named", "limits"})
@@ -1911,7 +1912,9 @@ spend.send(UNIT, {request}, transport)
                 self.assertFalse(len(line) > 12 and line in flat, line)
             for command in [*TABLE.rows, *TABLE.drafts]:
                 self.assertNotIn(command, flat)
-        self.assertIsNone(by_id["ES"]["orbits"])
+        self.assertEqual((doc["run"], by_id["ES"]["orbits"]), ("run1", [6, 22, 21]))
+        census = json.loads((ROOT / "assets" / "census.json").read_text(encoding="utf-8"))["orbits"]
+        self.assertEqual([census[orbit]["pieces"] for orbit in by_id["ES"]["orbits"]], [720, 3600, 7200])
         self.assertEqual((by_id["ES"]["start"], by_id["EJ"]["start"]), ("ES", "EJ4"))
         # Changing a long unit's solver view fails check_leaks until SEEN is renewed.
         with tempfile.TemporaryDirectory() as folder:
@@ -1937,6 +1940,27 @@ spend.send(UNIT, {request}, transport)
             row["brief"] += " " + bad
             errs = check.check_long(tampered)
             self.assertTrue(errs, (uid, bad))
+
+    def test_the_brief_of_es_names_the_orbits_of_run_1_and_no_other(self):
+        doc = check.load_long(FOLDER)
+        line = "This time I restore three orbits only, in this order: O06, O22, O21."
+        self.assertEqual(check.orbits_line(doc["tasks"][0]["orbits"]), line)
+        self.assertEqual(doc["tasks"][0]["brief"].count(line), 1)
+        self.assertNotRegex(doc["tasks"][1]["brief"], r"\bO\d")
+
+        def errors(run="run1", orbits=(6, 22, 21), brief=lambda words: words):
+            changed = copy.deepcopy(doc)
+            changed["run"] = run
+            changed["tasks"][0] |= {"orbits": None if orbits is None else list(orbits), "brief": brief(doc["tasks"][0]["brief"])}
+            return check.check_long(changed)
+        without = lambda words: words.replace(f"{line} ", "")
+        self.assertEqual((errors(), errors(orbits=None, brief=without), errors(run="run2", orbits=None, brief=without)), ([], [], []))
+        for more, why in (({"brief": without}, "has to say once"), ({"orbits": (6, 21, 22)}, "has to say once"), ({"orbits": (6, 22, 20)}, "has to say once"),
+                          ({"brief": lambda words: f"{words} {line}"}, "has to say once"),
+                          ({"brief": lambda words: f"{words} O28 comes last."}, "orbit number"), ({"orbits": None}, "orbit number"),
+                          ({"run": "run2"}, "only run 1"), ({"run": "run3"}, "whose limits"), ({"run": None}, "whose limits"), ({"orbits": (6, 22)}, "three distinct")):
+            with self.subTest(more=more):
+                self.assertTrue(any(why in error for error in errors(**more)), errors(**more))
 
     def test_spend_unit_accepts_es_ej_refuses_bad_names_and_paid_and_keeps_m_rows(self):
         for good in ("run1/ES/1", "run2/EJ/1", "trial/ES/2", "run1/M1/1", "run2/M6/1"):

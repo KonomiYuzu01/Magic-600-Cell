@@ -20,7 +20,7 @@ go beside it, and the entry's world and the client's folders beside the unit's w
 to be there for every unit, because it holds the marks of the evidence. The file holds:
 
     unit          the name, <run>/<task>/<number>
-    channel       "paid" (M3 and M6, with ANTHROPIC_API_KEY in the environment) or "subscription"
+    channel       "paid" (M3 alone, with ANTHROPIC_API_KEY in the environment) or "subscription"
     long          whether the unit may be paused: Ctrl+C asks for it, and a second one does not wait for the next decision
     start         the folder that fixtures.py wrote
     world         the folder in which the program runs, empty before the unit begins
@@ -74,6 +74,7 @@ import window  # noqa: E402
 from driver import ENTRY, REASONS, UNPROVEN, Stop, Unit, fault, unproven  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
+PAID = "M3"  # the one task that costs money (owner, 28 December 2026)
 SEAL = "m600-k2-program/2"  # the format of the list of a program's files
 NAMED = "run.json"  # in the program's folder: the run that it belongs to
 FIELDS = {"unit": str, "channel": str, "long": bool, "start": str, "world": str, "program": str, "command": list,
@@ -106,12 +107,14 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     is_long = named[1] in check.LONG_IDS
     if is_long and config["channel"] != "subscription":
         raise Stop("fixture", f"{named[1]} uses the subscription channel only; paid is refused")
+    if config["channel"] == "paid" and named[1] != PAID:
+        raise Stop("fixture", f"{named[1]} uses the subscription channel: {PAID} alone is paid")
     if config["long"] != is_long:
         raise Stop("fixture", f"`long` must be {'true' if is_long else 'false'} for {named[1]}")
     if {name: type(value) for name, value in config["ready"].items()} != {"session": str, "services": list}:
         raise Stop("fixture", "`ready` holds the session and the services, and the build is the seal's")
-    pool = check.load_long()["tasks"] if is_long else check.load(HERE / "tasks.json")["tasks"]
-    task = next((task for task in pool if task["id"] == named[1]), None)
+    pool = check.load_long() if is_long else check.load(HERE / "tasks.json")
+    task = next((task for task in pool["tasks"] if task["id"] == named[1]), None)
     if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
     if "limits" in config:
@@ -121,7 +124,8 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         if list(given_limits) != ["decisions", "actions", "minutes"] or not all(type(n) is int and n > 0 for n in given_limits.values()):
             raise Stop("fixture", "trial limits must give positive whole decisions, actions and minutes")
         task = task | {"limits": given_limits}
-    open_fields = [name for name, value in task["limits"].items() if value is None]
+    others = is_long and run in spend.FORMAL and run != pool.get("run")  # the limits in the file are those of the other formal run
+    open_fields = [name for name, value in task["limits"].items() if value is None or others]
     if run == "run1" and "orbits" in task and task["orbits"] is None:
         open_fields.append("orbits")
     if open_fields:
