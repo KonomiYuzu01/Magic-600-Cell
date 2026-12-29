@@ -71,7 +71,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
   into the wiring now and what waits for step 5. Functions that are not built are not shown, and everything that is there gets its backend.
 - Every level of both runs, the short tasks included, also judges how the program feels to a real person who has just entered it, and gives its
   suggestions from there (owner, 25 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-25-solver-run-first-feel.md)).
-  The working form is [k2-first-feel.md](k2-first-feel.md); the suggestions feed step 5.
+  The working form is [k2-first-feel.md](k2-first-feel.md); the suggestions feed step 5. They mainly propose changes to the ADRs, the UI and the UX,
+  large ones included (owner, 28 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-28-solver-feedback.md)).
 
 ## The steps, in order
 
