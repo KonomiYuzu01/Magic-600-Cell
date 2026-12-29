@@ -446,6 +446,12 @@ pub(crate) fn make_way(shell: &mut ShellHost, chord: &str) -> Result<(), Failure
     install(shell, gone.then_some(specs))
 }
 
+/// A program has registered a row: the key that the customisations give it goes to the router with it, and the next read
+/// of the state tells the window. The row stands also where the file cannot be read now; that read says why.
+pub(crate) fn came(shell: &mut ShellHost) {
+    let _ = refresh(shell, None);
+}
+
 /// Whether the open session has registered a program whose key `laid` has and its router does not have yet.
 fn unrouted(shell: &ShellHost, laid: &Laid) -> bool {
     shell.turns.as_ref().is_some_and(|turns| {

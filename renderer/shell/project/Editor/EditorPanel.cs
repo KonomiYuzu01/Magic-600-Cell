@@ -805,10 +805,13 @@ public sealed class EditorPanel : IShellModule
             if (!taken)
             {
                 _registered.Remove(row);
+                ShellAdapters.Overlay.Session.Registered();
                 Say($"activated, but {row} is not in the palette: {why}");
                 return;
             }
         }
+        // The keys that the customisations give these rows came with them.
+        ShellAdapters.Overlay.Session.Registered();
         RefreshPalette();
         Say($"activated: {candidate.Names} runs {candidate.Candidate[..12]}" + (_ran ? string.Empty : $". {EditorWords.RunKey}"));
     }

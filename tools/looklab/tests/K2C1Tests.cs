@@ -72,6 +72,7 @@ internal static partial class Program
         ("K2C2EveryWayToTheHostIsBound", K2C2EveryWayToTheHostIsBound),
         ("K2C2TheNextSessionsLayoutIsConfirmed", K2C2TheNextSessionsLayoutIsConfirmed),
         ("K2C2TheNextSessionHasToolsOfItsOwn", K2C2TheNextSessionHasToolsOfItsOwn),
+        ("K2C2AnOwnKeyComesWithItsProgram", K2C2AnOwnKeyComesWithItsProgram),
         ("K2C2TheCloseNamesWhatIsNotKept", K2C2TheCloseNamesWhatIsNotKept),
         ("K2C2KeptFileMeetsTheRealParser", K2C2KeptFileMeetsTheRealParser),
         ("K2C2DraggedLayoutIsOneLine", K2C2DraggedLayoutIsOneLine),
@@ -356,7 +357,7 @@ internal static partial class Program
                 (previews, held) = (next, (next, after, how, File.Text, layout));
                 JsonArray changes = Changes(File, after);
                 foreach (JsonNode? more in JsonNode.Parse(Extra)!.AsArray()) changes.Add(more!.DeepClone());
-                var json = new JsonObject { ["version"] = 1, ["id"] = next, ["digest"] = Digest(after), ["changes"] = changes, ["stored"] = JsonNode.Parse(Stored), ["look"] = Texts(after.Look), ["dropped"] = LeftOut(after) };
+                var json = new JsonObject { ["version"] = 1, ["id"] = next, ["digest"] = InForce(after), ["changes"] = changes, ["stored"] = JsonNode.Parse(Stored), ["look"] = Texts(after.Look), ["dropped"] = LeftOut(after) };
                 return Showing(json, shows ? after.Shown : null);
             });
             if (code == OverlaySession.Ok) id = next;
@@ -459,7 +460,7 @@ internal static partial class Program
             var state = new JsonObject
             {
                 ["version"] = 1, ["safe_mode"] = Safe, ["file"] = Safe ? "safe-mode" : Unreadable != null ? "unreadable" : found, ["line"] = line, ["overlay"] = Unreadable != null ? null : K2C1File(File), ["base"] = Safe ? null : Base,
-                ["digest"] = layouts == null ? null : Digest(File), ["kernel"] = new JsonObject { ["state"] = "unlisted", ["part"] = null }, ["recorded"] = word, ["reason"] = reason,
+                ["digest"] = layouts == null ? null : InForce(File), ["kernel"] = new JsonObject { ["state"] = "unlisted", ["part"] = null }, ["recorded"] = word, ["reason"] = reason,
                 ["no_effect"] = new JsonArray(word == "incomplete" ? NoEffect.Select(entry => new JsonObject { ["place"] = entry.Place, ["reason"] = entry.Reason }).ToArray() : Array.Empty<JsonNode>()),
                 ["pending"] = pending, ["applied"] = applied, ["fault"] = fault,
             };
@@ -467,6 +468,8 @@ internal static partial class Program
             return state;
         }
 
+        // Laid::digest: what is in force, so the same file has another one when a program's row comes or goes.
+        private string InForce(K2C1Custom of) => Digest(Gone.Count == 0 ? of : of with { Keys = new(of.Keys.Where(key => !Gone.Contains(key.Value))) });
         private static string Digest(K2C1Custom of) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(of.Text))).ToLowerInvariant();
         private static JsonObject Texts(Dictionary<string, string> texts) => new(texts.Select(text => KeyValuePair.Create(text.Key, (JsonNode?)text.Value)));
         private static JsonObject Showing(JsonObject json, string? layout) { if (layout != null) json["layout"] = layout; return json; }
@@ -475,7 +478,7 @@ internal static partial class Program
 
         private JsonObject Laid() => new()
         {
-            ["version"] = 1, ["digest"] = Digest(File),
+            ["version"] = 1, ["digest"] = InForce(File),
             ["layouts"] = new JsonObject { ["format"] = "magic600-design-workspaces", ["version"] = 1, ["workspaces"] = new JsonArray(Layouts(File).ToArray()) },
             ["keymap"] = new JsonObject { ["format"] = "magic600-design-keymap", ["version"] = 1, ["radials"] = new JsonObject(), ["bindings"] = new JsonArray(File.Keys.Select(key => K2C1Bound(key.Key, key.Value)).Where(bound => Refused(bound) == null).ToArray()) },
             ["look"] = Texts(File.Look), ["dropped"] = LeftOut(File),
@@ -1955,6 +1958,24 @@ internal static partial class Program
         Equal(window.ToolKeys, "global.F10 " + count + ", global.F9 " + see, "the keys of tools are the file's until the host says so"); string text = host.File.Text; window.Keep(); Equal((host.File.Text, window.Warned), (text, true), window.Notice);
         // It says so, and the list has its reasons.
         host.Refuses.Clear(); host.Foreign(host.File); window.Overlay.SessionChanged(); Equal((window.ToolKeys, string.Join(" ", Out(window))), ("global.F10 " + count, "keymap.global.Enter keymap.global.F9"), string.Join("; ", window.Own));
+    }
+
+    // F6 has a shipped row, and the file gives it to a program that is not active when the session opens. The host gives the
+    // key with the program's row (`overlay::came`), and the window follows then: until it does, F6 runs the shipped row.
+    private static void K2C2AnOwnKeyComesWithItsProgram()
+    {
+        const string see = "tool.mine.see"; var host = new K2C1Host(K2C1Studio with { Keys = new() { ["F6"] = see } }); host.Gone.Add(see); var window = new K2C1Window(host);
+        string? shipped = window.Row("F6"); Check(shipped != null, "F6 has no shipped row"); Equal(window.ToolKeys, "", "a key without its program");
+        Check(window.Own.Any(line => line.Contains(OverlaySession.NotInUse)), string.Join("; ", window.Own)); int said = window.Said.Count;
+        host.Gone.Clear(); host.Foreign(host.File); window.Overlay.Registered();
+        Equal((window.Row("F6"), window.ToolKeys, window.State, window.Said.Count), (null, "global.F6 " + see, OverlaySession.InUse, said), window.Notice);
+        Check(!window.Own.Any(line => line.Contains(OverlaySession.NotInUse)), string.Join("; ", window.Own));
+        // A row without such a key changes nothing, the layout history neither.
+        int step = window.Tracker.Layout.Cursor; window.Overlay.Registered(); Equal((window.Tracker.Layout.Cursor, window.Said.Count), (step, said), "a step for nothing");
+        // The panel asks after the last row, and before it says that one was refused.
+        string activate = Repo("renderer/shell/project/Editor/EditorPanel.cs").Split("private void Activate()")[1].Split("\n    }\n")[0], refused = activate.Split("if (!taken)")[1].Split("return;")[0];
+        const string asks = "ShellAdapters.Overlay.Session.Registered();"; string[] parts = activate.Split(asks);
+        Check(parts.Length == 3 && refused.Contains(asks, StringComparison.Ordinal) && parts[1].Contains("return;", StringComparison.Ordinal) && parts[2].TrimStart().StartsWith("RefreshPalette();", StringComparison.Ordinal), "the window does not follow a registration");
     }
 
     // ----- the join with P3: the question of a close -----

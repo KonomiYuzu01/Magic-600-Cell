@@ -382,6 +382,13 @@ public sealed partial class OverlaySession
         if (_within == 0) Next(false);
     }
 
+    /// <summary>The open session has a program's rows now, and the host the keys that the customisations give them. The window
+    /// takes that over without a word: it lets go of those keys, and no longer says that they are not in use.</summary>
+    public void Registered()
+    {
+        if (_within == 0 && _followed == _session) Within(() => Follow(null, again: false, quiet: true));
+    }
+
     // What the ended operation took over last was still the earlier session's. What that one's step had set aside is named,
     // since the step is not waited for, and then the open session has its word: what is wrong there, or, where nothing was
     // `said` just now, that other customisations are in use.

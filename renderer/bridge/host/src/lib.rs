@@ -3331,6 +3331,7 @@ pub unsafe extern "C" fn m6h_register_row(
             };
             overlay::make_way(shell, chord.unwrap_or_default())?;
             let row = shell.turns()?.register_row(module, entry, label, chord).map_err(|e| (M6H_E_HOST, e))?;
+            overlay::came(shell);
             shell.answer = json::object([("row", Value::String(row))]).canonical();
             Ok(())
         })
