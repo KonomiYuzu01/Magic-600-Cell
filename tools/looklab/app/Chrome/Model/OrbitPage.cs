@@ -61,13 +61,14 @@ public sealed class SeedTable
 // own piece, turned.
 public sealed record OrbitLine(int Position, int? Piece, bool Turned)
 {
-    public string Text => $"{OrbitPlace.Words(Position, Piece)} · {(Turned ? "turned" : "other piece")}";
+    // The names say which piece it is: the position's own one has the position's name.
+    public string Text => Turned ? PlaceNames.Place(Position) + " · turned" : OrbitPlace.Words(Position, Piece);
 }
 
 // The position that the solver chose, on a line or with a sticker in a view.
 public sealed record OrbitPlace(int Position, int? Piece)
 {
-    public static string Words(int position, int? piece) => $"{position.ToString(CultureInfo.InvariantCulture)} · holds {piece?.ToString(CultureInfo.InvariantCulture) ?? SolveRail.NotKnown}";
+    public static string Words(int position, int? piece) => $"{PlaceNames.Place(position)} · holds {(piece is { } held ? PlaceNames.Piece(held) : SolveRail.NotKnown)}";
 }
 
 // A page of the host's list. Left: all that are unfinished in the orbit, or null while the host does not know it.

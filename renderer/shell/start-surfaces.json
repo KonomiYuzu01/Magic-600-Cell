@@ -156,6 +156,7 @@
    {"at": "\"M600_D02_DATA\"", "verdict": "look", "what": "the fonts and packages beside the watch command's folder"},
    {"at": "StatusPatterns.AddCommandLabels(iconRows)", "verdict": "live", "what": "the icons of the pattern rows"},
    {"at": "ShellMotion.ApplyRawClip", "verdict": "live", "what": "the raw view's clip moves with its motion"},
+   {"at": "workspaces = workspaces.Without(WorkspaceSet.Parts)", "verdict": "left out", "what": "the page of the program's own parts: its layout, its keys and its pane"},
    {"at": "LocalDrawn = live && ShellJumble.On", "verdict": "live", "what": "Local is a drawn view"},
    {"at": "ChromeErrors.FileNames = ShellJumble.On", "verdict": "live", "what": "a failure names its file without the path"},
    {"at": "PanelStates.TwoAxes", "verdict": "live", "what": "a panel can be stale and busy at once"},

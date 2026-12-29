@@ -542,11 +542,11 @@ class StatusLineHover(unittest.TestCase):
 
     def test_the_name_is_the_inspectors_line_on_the_base_terms(self):
         c = imported("d03_c")
-        self.assertEqual(c.hover_name({"piece": 12, "sticker": 900, "slot": 900}), "piece 12 · sticker 900 · cell 2")
+        self.assertEqual(c.hover_name({"piece": 12, "sticker": 900, "slot": 900}), "piece 12 · sticker 900 · cell C3")
         self.assertEqual(c.hover_name({"piece": 12, "sticker": 900, "slot": None}), "piece 12 · sticker 900 · off lattice")
         inspect = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
-        self.assertIn('$"piece {Id} · sticker {Sticker}"', inspect)
-        self.assertIn('$" · cell {cell}") : " · off lattice"', inspect)
+        self.assertIn('?? FormattableString.Invariant($"piece {Id}")) + " · " + Named + " · " + Where;', inspect)
+        self.assertIn('"cell " + CapNaming.Cell(cell) : "off lattice"', inspect)
 
     def test_both_views_compose_the_hover_and_the_shell_refreshes_them_on_a_pick(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")

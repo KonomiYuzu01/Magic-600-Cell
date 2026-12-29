@@ -16,6 +16,7 @@ use c600_jumble::twist::Menu;
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{archive, Kernel};
+use c600_names::{Names, Object};
 
 const SEARCH: &str = "setup.search";
 const USE: &str = "setup.row.use";
@@ -51,6 +52,13 @@ fn model() -> &'static Model {
             atlas: json::parse(&read("assets/seed_atlas.json")).unwrap(),
         }
     })
+}
+
+/// A place as a refusal writes it: the name of the model, `@O33.C7.d`.
+fn at(position: i64) -> String {
+    static NAMES: OnceLock<Names> = OnceLock::new();
+    let names = NAMES.get_or_init(|| Names::new(model().kernel.clone(), model().context.clone()).unwrap());
+    names.typed(Object::Position(position as usize)).unwrap()
 }
 
 fn text(s: &str) -> Value {
@@ -313,13 +321,16 @@ fn no_way_without_a_named_place_and_the_two_buffers_that_the_table_keeps() {
     say(&mut named([Some(a), None]), "name buffer B first");
     say(&mut named([None, Some(b)]), "name buffer A first");
     let words = format!(
-        "for orbit 33 the table knows only ways that keep the buffers {a} and {b}, and yours are {a} and {other}"
+        "for O33 the table knows only ways that keep the buffers {0} and {1}, and yours are {0} and {2}",
+        at(a),
+        at(b),
+        at(other)
     );
     say(&mut named([Some(a), Some(other)]), &words);
     let mut s = solve();
     s.hold(34, buffers(34).map(Some));
     s.name(target, target);
-    assert!(s.place("target").unwrap_err().1.starts_with("for orbit 33 the table knows only ways"));
+    assert!(s.place("target").unwrap_err().1.starts_with("for O33 the table knows only ways"));
     // Which of the two is A changes no way: both stay where they are.
     for held in [[a, b], [b, a]] {
         let mut s = named(held.map(Some));
@@ -327,7 +338,7 @@ fn no_way_without_a_named_place_and_the_two_buffers_that_the_table_keeps() {
         assert_eq!(s.layer.setup_place("target").unwrap().buffers, held);
         for buffer in [a, b] {
             s.name(target, buffer);
-            let words = format!("position {buffer} is one of your buffers, and no way leads to a buffer");
+            let words = format!("{} is one of your buffers, and no way leads to a buffer", at(buffer));
             assert_eq!(s.place("target").unwrap_err(), (code::NAMED_OBJECT_INVALID, words));
             assert_eq!(s.place("wanted"), Ok(target), "the wanted piece is not there");
         }
@@ -538,7 +549,7 @@ fn a_way_that_no_longer_fits_is_refused_with_its_reason() {
         assert_eq!(s.refused(USE, bad), (code::ARGUMENT_FORM, "pick a way from the list".into()));
     }
     for wrong in [node + 1, -1, 7_000_000] {
-        let words = format!("the table has no way {wrong} to position {target}");
+        let words = format!("the table has no way {wrong} to {}", at(target));
         assert_eq!(s.refused(USE, way_row("target", 33, target, wrong)), (code::NAMED_OBJECT_INVALID, words));
     }
     let stale = |s: &mut Solve, code: &str, words: &str| {
@@ -548,13 +559,16 @@ fn a_way_that_no_longer_fits_is_refused_with_its_reason() {
     };
     let other = position(33, 7);
     s.name(target, other);
-    let words = format!("this way leads to position {target}, and you name position {other} now");
+    let words = format!("this way leads to {}, and you name {} now", at(target), at(other));
     stale(&mut s, code::REVISION_CHANGED, &words);
     s.name(target, target);
     let [a, b] = buffers(33);
     s.hold(33, [Some(a), Some(other)]);
     let words = format!(
-        "for orbit 33 the table knows only ways that keep the buffers {a} and {b}, and yours are {a} and {other}"
+        "for O33 the table knows only ways that keep the buffers {0} and {1}, and yours are {0} and {2}",
+        at(a),
+        at(b),
+        at(other)
     );
     stale(&mut s, code::NAMED_OBJECT_INVALID, &words);
     s.hold(33, [Some(a), Some(b)]);
@@ -587,7 +601,7 @@ fn a_way_for_the_wanted_piece_follows_it() {
     s.turn(&inverse(&filed(33, target)[0].1));
     s.name(target, target);
     let base = position(33, 0);
-    let words = format!("this way leads to position {target}, and you name position {base} now");
+    let words = format!("this way leads to {}, and you name {} now", at(target), at(base));
     assert_eq!(s.refused(USE, old), (code::REVISION_CHANGED, words));
     s.done(USE, way_row("wanted", 33, base, 0));
 }

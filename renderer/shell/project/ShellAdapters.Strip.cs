@@ -59,6 +59,8 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         // A run that is watched or measured keeps its window as it is.
         if (!D02.ShellJumble.Solving) return null;
         _model = new SolveStrip(this, position => Tables()?.Orbit(position));
+        // The names of the pieces come from the same tables, and a view names a piece before any role is there.
+        _ = Tables();
         return _strip = new RelationStrip(_model, () => frame.Tokens, _ => 0);
     }
 
@@ -110,6 +112,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         {
             _told = true;
             if (read.Exception is { } error) GD.PushError($"the strip has no table of the positions: {error.InnerException?.Message}");
+            else PlaceNames.Take(read.Result);
             model.Placed();
         }
         if (_marks is not { } marks || !GodotObject.IsInstanceValid(marks)) return;
@@ -140,7 +143,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     {
         // What the solver pressed last, in the strip or on the page, is stressed and is looked for in both views.
         var slot = chosen is null ? model.Pressed : SolveOrbit.Mark;
-        var pressed = chosen is null ? model.Pressed : $"Position {chosen.Position}";
+        var pressed = chosen is null ? model.Pressed : $"Position {PlaceNames.Place(chosen.Position)}";
         if (named.Count == 0)
         {
             if (_drawn != 0) marks.Put([]);

@@ -289,7 +289,7 @@ internal static partial class Program
             (one => one.Target = 115, "position 115 is one of your buffers, and no way leads to a buffer"), (one => one.Mode = "jumble_on", "the ways to a place need Jumble off"), (one => one.NamedAt = -1, "the puzzle has turned since you named the Target, so name it again"),
         })
         {
-            K2StripHost host = K2StripOpen(set); Equal(host.Strip.Reason, null, "a reason without a press"); host.Strip.Search("target"); Equal((host.Strip.Reason, host.Strip.Ways, host.Strip.Opened), (why, (StripWays?)null, true)); Check(layer.Contains(why.Replace("115", "{position}", StringComparison.Ordinal), StringComparison.Ordinal), why + " is not the layer's");
+            K2StripHost host = K2StripOpen(set); Equal(host.Strip.Reason, null, "a reason without a press"); host.Strip.Search("target"); Equal((host.Strip.Reason, host.Strip.Ways, host.Strip.Opened), (why, (StripWays?)null, true)); Check(layer.Contains(why.Replace("position 115", "{}", StringComparison.Ordinal), StringComparison.Ordinal), why + " is not the layer's");
             // What was missing is there now, which the strip does not guess: it asks for another press.
             host.Change(() => { }); host.Frames(); Equal(host.Strip.Reason, SolveStrip.PressAgain);
         }

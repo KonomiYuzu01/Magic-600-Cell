@@ -278,7 +278,7 @@ public sealed class CutSlice
     };
 
     // The pieces that the told refusal counts, every one, for the line's tooltip.
-    public string? Crossing => told is { Crossing: { Count: > 0 } pieces } ? "Pieces that cross the cut: " + string.Join(" ", pieces.Select(OrbitAtlas.Piece)) : null;
+    public string? Crossing => told is { Crossing: { Count: > 0 } pieces } ? "Pieces that cross the cut: " + string.Join(" ", pieces.Select(PlaceNames.Listed)) : null;
 
     // The ghost is drawn only while a preview is held at an admissible cap, or the turn that was let go is checked.
     public bool Ghost => InAir is not null;
@@ -298,7 +298,8 @@ public sealed class CutSlice
     // Local's line: the layers, the shell and what the keys do now. The acceptance run of 8 December 2026 (A10): Local
     // drew its default cap before any was named and read "(blocked)"; with no cap named the line says so instead.
     public const string NoCapNamed = "no cap is named";
-    public string Line(int? cap, bool blocked, bool named = true, long now = 0, string? bar = null)
+    // `brief` is the same line for a low view: what the keys do now, and what stands in the way, without the shell and the layers.
+    public string Line(int? cap, bool blocked, bool named = true, long now = 0, string? bar = null, bool brief = false)
     {
         var shell = $"shell {Shell.Min:0.00}–{Shell.Max:0.00} rad";
         if (cap is not int c) return "";
@@ -311,6 +312,7 @@ public sealed class CutSlice
             : !blocked && Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
         if (Checking is { } turn && turn.Twist.Cap == c && now - turn.At >= SaysAfter) twist += $" · checking twist {turn.Twist.Item}";
         if (told is { } last && last.Cap == c) twist += " · " + last.Words;
+        if (brief) return blocked ? $"Cap {cell}: {bar} · Item {Item} (Shift+↑/↓){twist}" : $"Cap {cell} · Item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
         if (blocked) return $"Cut slice at cap {cell}: {bar} · Menu item {Item} (Shift+↑/↓) · {shell} · {keys}{twist}";
         return $"Cut slice at cap {cell}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
             + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";

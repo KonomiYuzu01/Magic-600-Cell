@@ -500,6 +500,12 @@ impl<S: Store> CommandLayer<S> {
         result.as_ref().map_err(NameReadError::model)
     }
 
+    /// A place as every sentence writes it: `@O33.C7.d`, or `position 115` where the names of the model are not there.
+    pub(super) fn place_words(&self, position: i64) -> String {
+        let named = usize::try_from(position).ok().and_then(|at| self.names_table().ok()?.typed(Object::Position(at)));
+        named.unwrap_or_else(|| format!("position {position}"))
+    }
+
     pub(super) fn object_copy_gates(&self) -> Result<(), Error> {
         if self.exact_context().is_none() {
             return Err(Error::new(

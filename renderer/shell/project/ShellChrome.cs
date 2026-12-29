@@ -169,6 +169,8 @@ public sealed class ShellChrome
         look.SetSystemScale(Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3));
         string startTheme = look.Theme;
         var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
+        // K2: a solver has no use for the page of the program's own parts: neither the layout, nor its keys, nor the pane below.
+        if (ShellJumble.Solving) workspaces = workspaces.Without(WorkspaceSet.Parts);
         var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
@@ -282,6 +284,7 @@ public sealed class ShellChrome
         if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);
         // K2: the solver's start has no key and no menu entry for a row that only a sample carries out.
         if (ShellJumble.Solving) keymap = keymap.Without(SampleRows.Has);
+        if (!workspaces.Stored.ContainsKey(WorkspaceSet.Parts)) keymap = keymap.WithoutLayout(WorkspaceSet.Parts);
         // K2 C1, C2: the solver's customisations lie over the layouts, the keys and the appearance that the program ships, once
         // every row is known. The row that prepares a waiting change again is a draft row beside them. A frame without the
         // core has no host to ask: it opened the file and went again.
@@ -312,8 +315,8 @@ public sealed class ShellChrome
         LayoutTracker? layoutTracker = null;
         ShellCards? cards = null;
         Action? pickedTarget = null;
-        var gallery = new ComponentGallery(() => frame.Tokens, motions, palettes, iconSet, commandIcons, registry.Order.ToArray());
-        frame.AddPane("gallery", "Gallery", gallery);
+        var gallery = workspaces.Stored.ContainsKey(WorkspaceSet.Parts) ? new ComponentGallery(() => frame.Tokens, motions, palettes, iconSet, commandIcons, registry.Order.ToArray()) : null;
+        if (gallery != null) frame.AddPane(WorkspaceSet.Parts, "Gallery", gallery);
         // ADR-D03 A22 (ADR-D01.18; D03-L-08): the palette's list, for the "Show all" row's gate (made below).
         PaletteModel? listed = null;
         // K2 P1: the rows of the session that the shell sends itself (SessionRows). Sample mode keeps its own history rows
@@ -482,7 +485,7 @@ public sealed class ShellChrome
                 (parent as Shell)?.FlushMotion(reduced: true);
                 foreach (var overlay in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) overlay.FinishOpening();
             }
-            gallery.Motion.Rewards = look.Rewards;
+            if (gallery != null) gallery.Motion.Rewards = look.Rewards;
             // E8: with rewards off, the Learn card's reward surface keeps its place and hides its words. K2 SM-01: each occasion
             // has a switch of its own.
             learnPane.Marks = look.Marks;
@@ -921,7 +924,7 @@ public sealed class ShellChrome
             if (turns != null) ShellAdapters.Overlay.Bind(new OverlayChrome(appearance, TakeLaidKeys, tracker, ((ISessionHost)turns).SettleKeys, () => turns.TakeReceipts(),
                 () => keymap, () => keySets?.Name, UseKeySet, KeySets.Load(Path.Combine(folder, "keymaps"), registry, shippedKeys).Presets));
         }
-        gallery.Asked += what =>
+        if (gallery != null) gallery.Asked += what =>
         {
             if (what == "preset") NextPreset();
             // ADR-D03 A3: with D02 on, the gallery's ask runs the high contrast row (CR-D03-1).
@@ -930,8 +933,8 @@ public sealed class ShellChrome
             else if (what == "character") appearance.Edit(a => a.OtherCharacter = !a.OtherCharacter, true, false);
             else NextDensity();
         };
-        gallery.PaletteChosen += ShellScene.ChoosePalette;
-        gallery.MotionChanged += () => appearance.Edit(a =>
+        if (gallery != null) gallery.PaletteChosen += ShellScene.ChoosePalette;
+        if (gallery != null) gallery.MotionChanged += () => appearance.Edit(a =>
         {
             a.ReducedMotion = gallery.Motion.Reduced;
             a.Rewards = gallery.Motion.Rewards;
@@ -1200,7 +1203,7 @@ public sealed class ShellChrome
         void Dress()
         {
             if (GodotObject.IsInstanceValid(specimen)) specimen.Show(frame.Tokens);
-            if (GodotObject.IsInstanceValid(gallery)) gallery.Rebuild();
+            if (GodotObject.IsInstanceValid(gallery)) gallery!.Rebuild();
             if (GodotObject.IsInstanceValid(history)) history!.Refresh();
             if (GodotObject.IsInstanceValid(bar)) bar.Refresh();
             Describe();
@@ -1424,7 +1427,8 @@ public sealed class ShellChrome
         _sliceShown = state;
         ViewLine.SetAction(Frame.Local, "CutSliceLine", words, ShellSlice.Model.Crossing, Frame.Tokens.C("text.dim"),
             action, ready != null ? $"Apply twist {ready.Item} at {CapNaming.Cell(ready.Cap)} (Enter)" : null,
-            ready != null ? () => ShellSlice.CommitReady(UserEvent.Click("slice apply")) : null);
+            ready != null ? () => ShellSlice.CommitReady(UserEvent.Click("slice apply")) : null,
+            words != null ? ShellSlice.Brief : null);
     }
 
     /// <summary>The window pixels of the Global view's opening; empty while the view is not on screen.</summary>

@@ -144,12 +144,17 @@ public sealed class Keymap
 
     // The same keys without the rows that a window cannot answer (K2, SampleRows): neither a key nor an entry of a radial
     // menu offers one. A menu with fewer than the two entries it needs goes with its keys.
-    public Keymap Without(Func<string, bool> left)
+    public Keymap Without(Func<string, bool> left) => Without((command, _) => left(command));
+    // The same keys without those that show this layout.
+    public Keymap WithoutLayout(string id) => Without((_, argument) => argument == LayoutArgument + id);
+    private const string LayoutArgument = "layout:";
+
+    private Keymap Without(Func<string, string?, bool> left)
     {
         var radials = new SortedDictionary<string, RadialMenu>(StringComparer.Ordinal);
         foreach (var (id, menu) in Radials)
-            if (menu.Entries.Where(e => !left(e.Command)).ToArray() is { Length: >= 2 } kept) radials.Add(id, kept.Length == menu.Entries.Count ? menu : menu with { Entries = Array.AsReadOnly(kept) });
-        return new Keymap(Bindings.Where(b => !left(b.Command) && (!Radials.ContainsKey(b.Command) || radials.ContainsKey(b.Command))).ToList(), radials);
+            if (menu.Entries.Where(e => !left(e.Command, e.Argument)).ToArray() is { Length: >= 2 } kept) radials.Add(id, kept.Length == menu.Entries.Count ? menu : menu with { Entries = Array.AsReadOnly(kept) });
+        return new Keymap(Bindings.Where(b => !left(b.Command, b.Argument) && (!Radials.ContainsKey(b.Command) || radials.ContainsKey(b.Command))).ToList(), radials);
     }
 
     public static string KeyName(bool ctrl, bool alt, bool shift, string key) =>

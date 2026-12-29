@@ -523,6 +523,8 @@ internal static partial class Program
         tests.AddRange(K2RailTests());
         // K2 gap package 8: the strip of the open solve and the ways under its Target.
         tests.AddRange(K2StripTests());
+        // K2: what a solver could not see or read in a small window.
+        tests.AddRange(K2RoomTests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
         tests.AddRange(K2FindTests());

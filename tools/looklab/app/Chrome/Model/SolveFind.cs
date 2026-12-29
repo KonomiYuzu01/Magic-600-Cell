@@ -24,8 +24,10 @@ public sealed record Found(string Kind, int Id, string Name, IReadOnlyList<int> 
     });
 
     // What the window says of it, of the state that was read.
-    public string Line => Name + ": " + (Kind == "position" ? Holds is not { } piece ? "what stands there is not known" : piece == Id ? "its own piece stands there" : $"piece {piece} stands there"
+    public string Line => Name + ": " + (Kind == "position" ? Holds is not { } piece ? "what stands there is not known" : piece == Id ? "its own piece stands there" : $"{PieceWord(piece)} stands there"
         : Slots == null ? "off the lattice, so it has no cell. " + AtHome : Slots.SequenceEqual(Home) ? $"at home on {CapNaming.Cell(Cell!.Value)}" : $"on {CapNaming.Cell(Cell!.Value)}. {AtHome}");
+    // A piece by its name, or by its number with the word while the names are not read.
+    internal static string PieceWord(int piece) => PlaceNames.Known(piece) ?? "piece " + piece;
     private string AtHome => $"Home of {Name}: {CapNaming.Cell(PiecePlace.CellOf(Home[0]))}";
 }
 
@@ -99,7 +101,7 @@ public sealed class SolveFind
         switch (answer)
         {
             case SolveTold<OrbitPart> when line == null: next = null; return first!.Left == 0 ? (orbit + ": nothing is unfinished", false) : ($"{orbit}: {SolveRail.NotKnown}", true);
-            case SolveTold<OrbitPart> when next == wanted && show(line!.Position): next = null; return ($"{orbit}: piece {line.Position}, {first!.Left?.ToString() ?? SolveRail.NotKnown} unfinished", false);
+            case SolveTold<OrbitPart> when next == wanted && show(line!.Position): next = null; return ($"{orbit}: {Found.PieceWord(line.Position)}, {first!.Left?.ToString() ?? SolveRail.NotKnown} unfinished", false);
             case SolveUntold<OrbitPart> { Reason: { Code: not SolveRequests.Stale } reason }: return Refuse(reason.Why);
         }
         return Wait();

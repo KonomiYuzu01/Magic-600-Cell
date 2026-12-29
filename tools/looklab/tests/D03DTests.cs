@@ -982,8 +982,8 @@ internal static partial class Program
     private static void D03DAPickFillsSelectionFactsAndRevealsItsLine()
     {
         var piece = new PieceInspection(4021, 17, 117, false, null);
-        Equal(PickFacts.Of(piece), ("cell 117", "sticker 17"), "a pick on the lattice");
-        Check(piece.Line.Contains("cell 117", StringComparison.Ordinal) && piece.Line.Contains("sticker 17", StringComparison.Ordinal), "the words are not the piece line's");
+        Equal(PickFacts.Of(piece), ("cell C118", "sticker 17"), "a pick on the lattice");
+        Check(piece.Line.Contains("cell C118", StringComparison.Ordinal) && piece.Line.Contains("sticker 17", StringComparison.Ordinal), "the words are not the piece line's");
         Equal(PickFacts.Of(piece with { Cell = null }), ("off lattice", "sticker 17"), "a pick off the lattice");
         Equal(PickFacts.Of(null), null, "no pick");
 

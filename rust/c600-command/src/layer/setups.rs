@@ -177,14 +177,17 @@ impl<S: Store> CommandLayer<S> {
         };
         let [first, second] = self.kernel.orbit_buffers(orbit).expect("a moving orbit").map(|buffer| buffer as i64);
         if buffers != [first, second] && buffers != [second, first] {
-            let [a, b] = buffers;
+            let [first, second, a, b] = [first, second, buffers[0], buffers[1]].map(|at| self.place_words(at));
             return Err(invalid(format!(
-                "for orbit {orbit} the table knows only ways that keep the buffers {first} and {second}, and yours are \
+                "for O{orbit:02} the table knows only ways that keep the buffers {first} and {second}, and yours are \
                  {a} and {b}"
             )));
         }
         if buffers.contains(&position) {
-            return Err(invalid(format!("position {position} is one of your buffers, and no way leads to a buffer")));
+            return Err(invalid(format!(
+                "{} is one of your buffers, and no way leads to a buffer",
+                self.place_words(position)
+            )));
         }
         Ok(SetupPlace { orbit: orbit as i64, position, buffers })
     }
@@ -292,11 +295,11 @@ impl<S: Store> CommandLayer<S> {
         };
         let place = self.setup_place(named)?;
         if (place.orbit, place.position) != (orbit, position) {
-            let now = place.position;
-            return Err(changed(format!("this way leads to position {position}, and you name position {now} now")));
+            let [then, now] = [position, place.position].map(|at| self.place_words(at));
+            return Err(changed(format!("this way leads to {then}, and you name {now} now")));
         }
         if !self.kernel.setup_nodes(orbit, position)?.iter().any(|&known| known as i64 == node) {
-            return Err(invalid(format!("the table has no way {node} to position {position}")));
+            return Err(invalid(format!("the table has no way {node} to {}", self.place_words(position))));
         }
         let way = self.setup_way(orbit, node)?.word;
         let entry = c600_kernel::build().rsplit(':').next().unwrap_or_default().to_owned();
