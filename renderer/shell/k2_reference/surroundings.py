@@ -53,6 +53,12 @@ def environment(world: Path, added: dict[str, str], machine: dict[str, str] | No
                    "LOCALAPPDATA": str(home / "local"), "TEMP": str(world / "temp"), "TMP": str(world / "temp")} | added
 
 
+def far(path: Path) -> Path:
+    """The same path in the form that has no limit of 260 characters on Windows. The engine names its kept shaders so long that they reach it
+    in a world, and pass it in the world of an entry; the program writes and reads them there, and Python does not without this form."""
+    return Path("\\\\?\\" + os.path.abspath(path)) if os.name == "nt" else path
+
+
 def empty(world: Path) -> None:
     """Nobody's files stand where a world is going to be."""
     if world.exists() and any(world.iterdir()):
@@ -174,7 +180,7 @@ class Search:
 
     def files(self, folder: Path, seen: dict[str, tuple]) -> list[str]:
         """What stands in the files of a folder. `seen` keeps for each how it looked and what was found in it."""
-        found = []
+        found, folder = [], far(folder)
         for path in sorted(folder.rglob("*")):
             name = path.relative_to(folder).as_posix()
             try:

@@ -114,6 +114,13 @@ class Case(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def deep(self, world: Path) -> str:
+        """The name of a file that the program could write in this world, and that Windows' own limit of 260 characters just allows. In the world
+        of an entry, whose name is longer, it does not. The program itself knows no such limit."""
+        self.addCleanup(shutil.rmtree, surroundings.far(self.folder), True)
+        folder = "home/roaming/" + "d" * (236 - len(str(world)) - 14)
+        return f"{folder}/{'f' * (255 - len(str(world)) - len(folder) - 2)}"
+
     def unit(self, task="M1", faults=None, limits=None, state=None, ready=None, clock=None, **more):
         """A unit on this test's folder, as a driver begins it that finds there what the ones before left."""
         clock = clock or self.clock
@@ -1441,6 +1448,14 @@ class Surroundings(Case):
             os.utime(layout, (5, 5))
             self.assertEqual(look(), ["session/layout holds private text 1"])
             self.assertEqual(look(), ["session/layout holds private text 1"])
+
+    def test_a_file_with_a_very_long_path_is_looked_at_too(self):
+        entry, name = self.folder / "world-entry-1", self.deep(self.world)
+        file = surroundings.far(entry / name)
+        file.parent.mkdir(parents=True)
+        file.write_text(f"of {SECRET}", encoding="utf-8")
+        self.assertGreater(len(str(entry / name)), 260)
+        self.assertEqual(surroundings.Search([SECRET], entry, {}).first, [f"{name} holds private text 1"])
 
     def test_a_private_text_too_short_to_look_for_is_refused(self):
         listed = self.folder / "private.txt"
@@ -3908,6 +3923,20 @@ class Play(Case):
         with self.assertRaisesRegex(Stop, "the unit has ended"):
             self.plays(self.file(), finish())
 
+    def test_a_long_unit_goes_on_with_a_file_whose_path_grows_too_long(self):
+        path, rest, name = self.file(long=True), iter([False, True]), self.deep(self.world)
+
+        def rested():
+            if now := next(rest):
+                (self.world / name).parent.mkdir(parents=True)
+                (self.world / name).write_bytes(b"a shader that the engine keeps")
+            return now
+        self.assertEqual(self.plays(path, act(press("U")), rest=rested)["class"], "paused")
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        copy = self.folder / "world-entry-2" / name
+        self.assertGreater(len(str(copy)), 260)
+        self.assertEqual(surroundings.far(copy).read_bytes(), b"a shader that the engine keeps")
+
     def test_a_long_unit_goes_on_from_its_file_after_another_entry(self):
         path, rest = self.file(long=True), iter([False, False, True])
         result = self.plays(path, act(press("U")), ["note", {"text": "First U."}], rest=lambda: next(rest))
@@ -4347,7 +4376,7 @@ class Play(Case):
                     def call(*given, **more):
                         if dead:
                             raise Died
-                        answer, name = real(*given, **more), Path(given[at]).relative_to(self.folder).as_posix()
+                        answer, name = real(*given, **more), Path(str(given[at]).removeprefix("\\\\?\\")).relative_to(self.folder).as_posix()
                         if re.fullmatch(r"(entry-\d|world(-entry-\d)?)(/session|/temp)?", name) and next(count) == step:
                             dead.append(name)
                             raise Died

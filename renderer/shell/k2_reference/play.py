@@ -391,7 +391,7 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         surroundings.empty(parts.world)  # from the first entry's number on, whatever is there is the copy of a driver that died
     kept = parts.evidence(part, place)
     if whole.evidence.rows:
-        shutil.copytree(parts.world, place)
+        shutil.copytree(surroundings.far(parts.world), surroundings.far(place))
     else:
         made = parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY
         if not played:  # before any entry is played, the unit's world is whole, and nobody has played in it since
