@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-28] update | The frame-rate gate of the core with interface 12
+
+Recorded in [core-interface-12-gate-2026-12-28](evidence/core-interface-12-gate-2026-12-28.md) the full gate of the render core that wiring round 1 changed: met on an NVIDIA GeForce RTX 4080 SUPER, with one refused run named.
+
 ## [2026-12-28] decision | What the solver agent's feedback is for
 
 Recorded in [owner-decisions-2026-12-28-solver-feedback](decisions/owner-decisions-2026-12-28-solver-feedback.md): it mainly proposes changes to the ADRs, the UI and the UX, large ones included; the mechanism changes only a little.
