@@ -887,7 +887,10 @@ impl Solve {
             return r.state().tell(Row::Preview { opening:self.opening, id:p.id, order:self.told,
                 base, draft, literal, size:p.word.len() as u64 });
         }
-        let Some(p) = layer.preview().filter(|p| Some(p.id) == job) else { return };
+        // A run's own preview has a number of its own, and its caller names the run's job.
+        let of = |p: &&c600_command::Preview| job.is_some_and(|job| p.id == job
+            || matches!(&p.caller, c600_command::Caller::Runtime { run } if *run == format!("job-{job}")));
+        let Some(p) = layer.preview().filter(of) else { return };
         let (Some(base), Some(draft), Some(literal)) =
             (digest(&layer.revision().digest), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
         r.state().tell(Row::Preview { opening: self.opening, id: p.id, order: self.told, base, draft, literal,

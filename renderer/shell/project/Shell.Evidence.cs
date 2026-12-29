@@ -15,6 +15,12 @@ public partial class Shell
         if (!D02.ShellJumble.Solving || System.Environment.GetEnvironmentVariable("M600_EVIDENCE") == null) return;
         _evidence = library;
         _downs = new();
+    }
+
+    // Once the adapters are attached: SessionLifecycle's start lets go of every listener that came before it.
+    private void ListenEvidence()
+    {
+        if (_evidence is not { } library) return;
         ShellAdapters.Lifecycle.Events.Begins(events => events.Happened += batch =>
         {
             foreach (var fact in batch)
