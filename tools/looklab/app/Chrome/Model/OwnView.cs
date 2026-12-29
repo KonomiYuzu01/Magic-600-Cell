@@ -172,7 +172,7 @@ public sealed class OwnView
     private const double Smallest = 1, Largest = 64, Step = 1.25, EndRing = 3;
     /// <summary>The numbers of one mark in the buffer of a coloured two-dimensional multimesh.</summary>
     public const int Stride = 12;
-    public const string ProgramAuthor = "program", PoseTreeRow = "jumble.pose_tree";
+    public const string ProgramAuthor = "program", PoseTreeRow = "jumble.pose_tree", AgainRow = "program.again";
 
     public static (string? Piece, bool Right, string? Error) ParsePoseTreeArgument(string? argument, uint? selectedPiece)
     {

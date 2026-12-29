@@ -82,10 +82,14 @@ public sealed partial class LayerKeys : HBoxContainer
     // The predicate layers with their counts (ADR-D01.46 as revision 4 reads it; ADR-D02's B11), after the cycle key.
     private readonly HBoxContainer predicates = new() { Name = "LayerPredicates" };
 
+    // Set in a live solve: what a press on the cycling key's button does there (JumbleHost.Cycle). Without a predicate to follow
+    // the button then says why, and no word of the cycle shows.
+    private readonly Action<FocusLayers>? cycles;
+
     // Without `picks`, only the cycling key and the predicate keys show (ADR-D02's views, where no pick layer is drawn).
-    public LayerKeys(FocusLayers layers, Func<TokenSet> tokens, Func<string, string> keyOf, bool picks = true)
+    public LayerKeys(FocusLayers layers, Func<TokenSet> tokens, Func<string, string> keyOf, bool picks = true, Action<FocusLayers>? cycles = null)
     {
-        Layers = layers; this.tokens = tokens; this.keyOf = keyOf; Name = "LayerKeys";
+        this.cycles = cycles; Layers = layers; this.tokens = tokens; this.keyOf = keyOf; Name = "LayerKeys";
         foreach (var layer in picks ? FocusLayers.Layers : Array.Empty<(string Id, string Key, string Icon, string Name)>())
         {
             Button key = ChromeWidgets.Tool("", $"Pick {layer.Name.ToLowerInvariant()} ({keyOf(layer.Id)})", true); key.Name = "Layer" + layer.Id;
@@ -94,7 +98,7 @@ public sealed partial class LayerKeys : HBoxContainer
             keys[id] = key; AddChild(key);
         }
         cycle = ChromeWidgets.Tool("", ""); cycle.Name = "LayerCycle"; ChromeIcons.Apply(cycle, "layer.cycle", tokens().Px("icon.small"));
-        cycle.Pressed += () => Layers.Cycle();
+        cycle.Pressed += () => { if (cycles != null) cycles(Layers); else Layers.Cycle(); };
         AddChild(cycle); AddChild(mode); AddChild(predicates);
         Layers.Changed += Refresh; TreeExiting += () => Layers.Changed -= Refresh;
         Refresh();
@@ -105,8 +109,9 @@ public sealed partial class LayerKeys : HBoxContainer
         if (!IsInstanceValid(this)) return;
         foreach (var key in keys) key.Value.SetPressedNoSignal(key.Key == Layers.Pick);
         string now = Layers.Inactive.ToString().ToLowerInvariant();
-        cycle.TooltipText = $"The other layers show {now}. Press for the next way ({keyOf("cycle")})";
-        mode.Text = Layers.Inactive == InactiveMode.Normal ? "" : now;
+        bool idle = cycles != null && !Layers.Leads;
+        cycle.TooltipText = idle ? FilterRest.Off : $"The other layers show {now}. Press for the next way ({keyOf("cycle")})";
+        mode.Text = idle || Layers.Inactive == InactiveMode.Normal ? "" : now;
         foreach (Node child in predicates.GetChildren()) { predicates.RemoveChild(child); child.QueueFree(); }
         foreach (PredicateLayer layer in Layers.Predicates)
         {

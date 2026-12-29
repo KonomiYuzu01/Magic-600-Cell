@@ -9,7 +9,7 @@ namespace Magic600.Chrome;
 // meaning of each part). Holds is the piece that stands at a position, or null while none is known.
 public sealed record Found(string Kind, int Id, string Name, IReadOnlyList<int> Home, IReadOnlyList<int>? Slots, int? Cell, int? Holds)
 {
-    public const string Row = "object.locate", Form = "a piece O##.C##.abc or a place @O##.C##.abc";
+    public const string Row = "object.locate", NextRow = "orbit.unfinished.next", Form = "a piece O##.C##.abc or a place @O##.C##.abc";
 
     // Null in the answer while the host still makes its names.
     public static SolveRequest<Tuple<Found?>> Asked(string name) => new($"{{\"read\":\"object.find\",\"text\":{JsonSerializer.Serialize(name)}}}", root =>

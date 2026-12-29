@@ -363,14 +363,14 @@ public sealed partial class JumbleHost
                 if (view != null && GodotObject.IsInstanceValid(view) && view.Tools.GetNodeOrNull("LayerKeys") == null)
                 {
                     bool pick = picks;
-                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : pick ? PickLayer.KeyOf(key) : "", picks: pick);
+                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : pick ? PickLayer.KeyOf(key) : "", picks: pick, cycles: Samples ? null : Cycle);
                     view.Tools.AddChild(keys); view.Tools.MoveChild(keys, 0);
                 }
             ShowLayerKeys();
         }
         Dress();
         frame.Rebuilt += Dress;
-        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => { if (Layered) own[frame.Local.Focused ? "local" : "global"].Cycle(); else Safe.Raise(Rest); };
+        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => { if (Layered) Cycle(own[frame.Local.Focused ? "local" : "global"]); else Safe.Raise(Rest); };
         foreach ((string id, FocusLayers layers) in own)
             layers.Changed += () =>
             {
@@ -421,6 +421,8 @@ public sealed partial class JumbleHost
 
     // K2 P7: in a live solve only the jumbled puzzle has layers to focus, so the base puzzle's views show no key for them.
     public bool Layered => Samples || Source.State.Mode;
+    // K2: in a live solve the key changes nothing without a predicate to follow, and says that the focus layer is off.
+    private void Cycle(FocusLayers layers) { if (Samples || layers.Leads) layers.Cycle(); else frame.Say(FilterRest.Off, true); }
     // What the same key does there: the pieces outside the solve's own filter show, fade or go (FilterRest).
     public Action? Rest { get; set; }
     private void ShowLayerKeys()
