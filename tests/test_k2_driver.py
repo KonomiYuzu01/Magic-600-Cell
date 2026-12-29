@@ -1746,15 +1746,26 @@ class Windows(Case):
         self.window.see()
         self.do(click(3, 4))
         there, sent = self.clock.monotonic() + 40, self.window.touched
-        self.api.pixels = [self.drawn(1), self.drawn(1), self.drawn(2)]
-        self.api.answers = lambda *at: self.clock.monotonic() >= there
-        _, moved = self.window.see()
-        self.assertTrue(there - sent <= moved["answer"] < there - sent + 1, moved)
+        for looks in ([self.drawn(1), self.drawn(1), self.drawn(2)], [self.drawn(3)]):  # the solve is drawn a little later, or at once
+            self.api.pixels = looks
+            self.api.answers = lambda *at: self.clock.monotonic() >= there
+            _, moved = self.window.see()
+            self.assertTrue(there - sent <= moved["answer"] < there - sent + 1, moved)
+            self.do(click(3, 4))
+            there, sent = self.clock.monotonic() + 40, self.window.touched
         began = self.clock.monotonic()
         self.api.answers = lambda *at: False
         with self.assertRaisesRegex(Stop, "does not answer"):
             self.window.see()
         self.assertGreaterEqual(self.clock.monotonic(), began + window.OPEN)
+        ends = self.clock.monotonic() + 9
+
+        def ended(*at):  # nobody answers, and then the program is gone
+            self.api.exit = 0 if self.clock.monotonic() >= ends else None
+            return False
+        self.api.answers = ended
+        self.assertRaises(Exited, self.window.see)
+        self.assertLess(self.clock.monotonic(), ends + 1)
 
     def test_an_action_is_sent_to_the_window_alone(self):
         self.opened()

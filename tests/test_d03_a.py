@@ -514,6 +514,7 @@ FOCUS_ALLOWLIST = {
     "DraftLine.cs": 4,
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
+    "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
     "SolvingSurface.cs": 1,

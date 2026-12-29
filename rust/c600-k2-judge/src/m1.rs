@@ -233,13 +233,15 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
             let ticket = if is(route,"dispatch") { n(route,"events")? } else { 0 };
             let by = if ticket == 0 { route } else { one(host("pressed").filter(|r| n(r,"id") == Ok(ticket)))? };
             let event = n(by,"press")?;
+            // A press does one durable thing. The layout that the window stores beside it is not that one.
+            let once = durable.is_some() && s(route,"row") != Ok(&sha256_hex(b"work.layout.set"));
             let editor_commit = event == 0 && ticket == 0 && durable.is_some() && is(route, "dispatch")
                 && s(route, "row") == Ok(&sha256_hex(b"operation.execute"));
             if event == 0 && !editor_commit { return Err(Unprovable) }
             let (sent_at, rec_seq) = if editor_commit {
                 (n(route, "at")?, n(route, "seq")?)
             } else {
-                if durable.is_some() && !used.insert(event) { return Err(Failed) }
+                if once && !used.insert(event) { return Err(Failed) }
                 let r = one(host("press").filter(|r| n(r,"id") == Ok(event)))?;
                 (n(r, "at")?, n(r, "seq")?)
             };
@@ -266,7 +268,7 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
             } else {
                 return Err(Unprovable);
             };
-            if durable.is_some() && !pressed.insert(n(press,"press")?) { return Err(Failed) }
+            if once && !pressed.insert(n(press,"press")?) { return Err(Failed) }
             let decision = one(choices("decision").filter(|d| d.get("decision") == press.get("decision")))?;
             let sent = one(choices("pressed").filter(|r| r.get("press") == press.get("press")))?;
             if s(sent,"outcome")? != "done" || n(sent,"events")? == 0 || sent_at < n(press,"at")?
