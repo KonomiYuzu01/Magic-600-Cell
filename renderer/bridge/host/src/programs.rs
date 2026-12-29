@@ -98,11 +98,13 @@ mod customisation;
 mod ends;
 pub(crate) mod inputs;
 mod texts;
+mod why;
 
 use customisation::Collector;
 use ends::{End as RunEnd, Ends, Left};
 use inputs::{Filled, Inputs, Want};
 use texts::{Document, Texts};
+use why::{Met, Watched};
 
 /// The version of this module's answers.
 pub const PROGRAMS_VERSION: i64 = 1;
@@ -1927,7 +1929,8 @@ fn execute(
         None => (None, None),
     };
     let bridge = copied.bridge(&mut layer, &run.run).with_setups(setups).with_budget(budget);
-    let mut desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
+    let desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
+    let mut desk = Watched::new(desk);
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
     if stop.asked() {
@@ -1963,16 +1966,17 @@ fn execute(
         Halt::Executor(halted) => stopped(halted.cause),
     })?;
     let (ran, shown, end) = (bound.outcome.run, bound.outcome.shell, bound.outcome.block);
+    let (mut desk, met) = desk.ended(&ran.summary);
     if let Some(refusal) = desk.pad.refusal() {
         return Err(refusal);
     }
     let Some(output) = ran.output else {
-        let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
-        let why = match unread.filter(|_| code == NOT_GRANTED) {
-            Some(why) => format!("the setup table could not be read: {why}"),
-            None => format!("the run ended {:?} with no output", ran.summary.outcome),
-        };
-        return Err(LayerError::new(code, why));
+        let error = why::left_nothing(&ran.summary, met.as_ref(), run.limits, binding.module(), &binding.sources());
+        let setups = error.code == NOT_GRANTED && met == Some(Met::Read(kernel_rows::SETUPS.to_owned()));
+        return Err(match unread.filter(|_| setups) {
+            Some(why) => LayerError::new(NOT_GRANTED, format!("the setup table could not be read: {why}")),
+            None => error,
+        });
     };
     let staged = std::mem::take(&mut desk.changes).finish(binding, &output)?;
     let approval = binding.approval();
@@ -2041,7 +2045,7 @@ fn execute_jumbled(
     let rows =
         JumbleRows::on_copy(&jumbled.exact, &jumbled.derived, &copied.revision, copied.policy, jumbled.protect.clone())
             .with_cancel(stop.flag());
-    let mut desk = JumbleDesk { rows, pad, frame, stop, refused_action: false };
+    let mut desk = Watched::new(JumbleDesk { rows, pad, frame, stop, refused_action: false });
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
     if stop.asked() {
@@ -2071,6 +2075,7 @@ fn execute_jumbled(
         Halt::Executor(halted) => stopped(halted.cause),
     })?;
     let (ran, shown) = (bound.outcome.run, bound.outcome.shell);
+    let (mut desk, met) = desk.ended(&ran.summary);
     if let Some(refusal) = desk.pad.refusal() {
         return Err(refusal);
     }
@@ -2078,8 +2083,7 @@ fn execute_jumbled(
         return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
     }
     let Some(output) = ran.output else {
-        let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
-        return Err(LayerError::new(code, format!("the run ended {:?} with no output", ran.summary.outcome)));
+        return Err(why::left_nothing(&ran.summary, met.as_ref(), run.limits, binding.module(), &binding.sources()));
     };
     if ran.value.as_ref().is_some_and(has_word) {
         return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
@@ -2162,7 +2166,7 @@ fn stopped(cause: Cause) -> LayerError {
             let code = refused.codes.first().and_then(|code| intern(code).ok()).unwrap_or(RUNTIME_LOST);
             LayerError::new(code, format!("refused at the {} stage: {}", stage_name(refused.stage), refused.detail))
         }
-        Cause::Lost(fault) => LayerError::new(fault.code(), fault.detail),
+        Cause::Lost(fault) => why::lost(fault),
         Cause::OtherSource => LayerError::new(RUNTIME_LOST, "the runtime was handed another source"),
     }
 }

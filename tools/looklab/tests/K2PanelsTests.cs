@@ -170,7 +170,9 @@ internal static partial class Program
         Equal(EditorWords.Ended("failed", "a script that waits for a click runs with Jumble off"), "the run ended: a script that waits for a click runs with Jumble off");
         Equal(EditorWords.Ended("void", "KN5:stale.revision_changed: the profile changed after the run started, so its result is void"), "the run ended: the profile changed after the run started, so its result is void");
         Equal(EditorWords.Ended("failed", "`tool.a.b` gave no word: EV1:input.module_not_checked: no version of `a` is active"), "the run ended: `tool.a.b` gave no word: no version of `a` is active", "a code inside");
-        Equal(EditorWords.Ended("cancelled", null), "the run ended: cancelled"); Equal(EditorWords.Ended("failed", "KN5:input.argument_form"), "the run ended: failed", "a code alone");
+        foreach (string end in new[] { "it reached a limit at line 10: one answer may hold 16 MiB. Ask for fewer fields, or take a part", "it failed at line 3: a script may not do this here" })
+            Equal(EditorWords.Ended("failed", end), "the run ended: " + end);
+        Equal(EditorWords.Ended("cancelled", null), "the run ended: you stopped it"); Equal(EditorWords.Ended("failed", "KN5:input.argument_form"), "the run ended: failed", "a code alone");
         string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs"); Check(!Regex.IsMatch(panel, @"Say\([^;]*(?:\bjob\b|\{code\})"), "the line has a job or a code");
         string shown = panel.Split("private void Shown(")[1].Split("\n    }\n")[0];
         K2P4InOrder(shown, "a result that became void", "Say(EditorWords.Ended(status, detail));", "GetString() == \"void\"", "D03.DocumentProblems.Ran(RunLines.Of(", "{code}: {detail}");

@@ -375,21 +375,36 @@ fn the_shipped_template_goes_the_whole_way() {
 #[test]
 fn late_failure_discards_all_operations() {
     let (host, editor) = (customisable("c2-late"), Editor::new());
-    let refused = |body: &str, code: &str| {
-        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+    // The words name the line of the script's last `place`.
+    let refused = |body: &str, code: &str, place: &str, words: &str| {
+        let source = with_command(body);
+        let (_, ran, result) = customise(&host, &editor, &source, "tried");
         assert_eq!((field(&ran, "status"), field(&ran, "code")), ("failed", code), "{body}: {}", ran.canonical());
         assert_eq!(result, Value::Null, "{body}: a stopped run stages nothing");
+        let line = 1 + source[..source.rfind(place).expect("the place")].matches('\n').count();
+        assert_eq!(field(&ran, "detail"), words.replace("{line}", &line.to_string()), "{body}");
     };
+    let no_change = "it failed at line {line}: what it publishes is no valid change of the window, and no drawing";
     // Two valid changes, then a value that is no change: the run stops and its first two go with it.
     refused(
         r#"let one = arrange("side", 500);
     let two = density("compact");
     return publish_view("not a change");"#,
         "KN5:input.argument_form",
+        "publish_view(\"not a change\")",
+        no_change,
     );
+    // The same as the first thing that is published.
+    let unknown = "publish_view(record { op = \"density\", preset = \"compact\", version = 2 })";
+    refused(&format!("return {unknown};"), "KN5:input.argument_form", unknown, no_change);
     // One more change than a run may stage.
     let many: String = (0..64).map(|i| format!("let s{i} = key_defaults();\n    ")).collect();
-    refused(&format!("{many}return key_defaults();"), "KN7:resource_limit.host_exhausted");
+    refused(
+        &format!("{many}return key_defaults();"),
+        "KN7:resource_limit.host_exhausted",
+        "publish_view(record { op = \"key_defaults\"",
+        "it reached a limit at line {line}: one run may ask for 64 changes of the window. Do less in one run",
+    );
 }
 
 /// A program that stages a change does nothing else: one that reads the session, writes a record or returns a value

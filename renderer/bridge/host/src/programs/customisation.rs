@@ -20,7 +20,7 @@ use c600_run::meter::code::NOT_GRANTED;
 use c600_run::provenance::{Author, Profile};
 
 /// The most changes one run may stage.
-const OPERATIONS: usize = 64;
+pub(super) const OPERATIONS: usize = 64;
 
 /// The version of the records the template publishes.
 const VERSION: i64 = 1;
