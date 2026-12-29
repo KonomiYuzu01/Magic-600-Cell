@@ -101,6 +101,7 @@ pub enum PoseInputRefusal {
     InvalidTwist { step_index: usize, reason: String },
     InvalidTrace(String),
     IncompleteCoverage { word_len: usize, admitted_steps: usize, stopped_at: StoppedStep },
+    HistoryCut { kept_turns: usize, total_turns: usize },
     Cancelled { phase: CancelPhase, completed: usize },
     PublicationRefused(String),
     JobNumberInUse { job: u64 },
@@ -116,6 +117,7 @@ impl PoseInputRefusal {
             Self::InvalidTwist { .. } => "pose_input:invalid_twist",
             Self::InvalidTrace(_) => "pose_input:invalid_trace",
             Self::IncompleteCoverage { .. } => "pose_input:incomplete_coverage",
+            Self::HistoryCut { .. } => "pose_input:history_cut",
             Self::Cancelled { .. } => "pose_input:cancelled",
             Self::PublicationRefused(_) => "pose_input:publication_refused",
             Self::JobNumberInUse { .. } => "pose_input:job_number_in_use",
@@ -142,6 +144,9 @@ impl fmt::Display for PoseInputRefusal {
                 stopped_at.step_index,
                 stopped_at.status.as_str()
             ),
+            Self::HistoryCut { kept_turns, total_turns } => {
+                write!(f, "history cut to last {kept_turns} of {total_turns} turns")
+            }
             Self::Cancelled { phase, completed } => write!(f, "cancelled during {} after {completed}", phase.as_str()),
             Self::PublicationRefused(msg) => write!(f, "publication refused: {msg}"),
             Self::JobNumberInUse { job } => write!(f, "the pose-tree slot still holds a job {job}"),
@@ -226,13 +231,26 @@ pub struct Coverage {
     pub visited_prefixes: usize,
     pub complete: bool,
     pub stopped_at: Option<StoppedStep>,
+    pub omitted_turns: usize,
+    pub pose_limit: bool,
 }
 
 impl Coverage {
     pub fn tag(&self) -> String {
-        match &self.stopped_at {
-            None => format!("complete:{}/{}", self.admitted_steps, self.word_len),
-            Some(s) => format!(
+        match (&self.stopped_at, self.omitted_turns) {
+            (None, 0) => format!("complete:{}/{}", self.admitted_steps, self.word_len),
+            (None, omitted) if self.pose_limit => format!(
+                "Showing the last {} of {} turns since Jumble was switched on (cut at the {}-pose limit).",
+                self.admitted_steps,
+                self.admitted_steps + omitted,
+                MAX_DISTINCT_POSES,
+            ),
+            (None, omitted) => format!(
+                "Showing the last {} of {} turns since Jumble was switched on.",
+                self.admitted_steps,
+                self.admitted_steps + omitted
+            ),
+            (Some(s), _) => format!(
                 "incomplete:{}/{}:step_{}:{}",
                 self.admitted_steps,
                 self.word_len,
@@ -485,6 +503,14 @@ impl TreeData {
         (&self.rows, &self.edges, &self.coverage)
     }
 
+    pub fn mark_history_cut(&mut self, omitted_turns: usize, pose_limit: bool) {
+        if omitted_turns > 0 {
+            self.coverage.omitted_turns = omitted_turns;
+            self.coverage.pose_limit = pose_limit;
+            self.coverage.complete = false;
+        }
+    }
+
     pub fn draw_args(&self) -> TreeDrawArgs {
         let rows = RunValue::list(self.rows.iter().map(TreeRow::to_run_value).collect());
         let edges = RunValue::list(
@@ -498,16 +524,20 @@ impl TreeData {
 
     pub fn height_record_value(&self) -> Result<RunValue, PoseInputRefusal> {
         if !self.coverage.complete {
-            let stop = self
-                .coverage
-                .stopped_at
-                .clone()
-                .ok_or_else(|| PoseInputRefusal::InvalidTrace("incomplete tree lacks stopped_at".into()))?;
-            return Err(PoseInputRefusal::IncompleteCoverage {
-                word_len: self.coverage.word_len,
-                admitted_steps: self.coverage.admitted_steps,
-                stopped_at: stop,
-            });
+            if let Some(stop) = self.coverage.stopped_at.clone() {
+                return Err(PoseInputRefusal::IncompleteCoverage {
+                    word_len: self.coverage.word_len,
+                    admitted_steps: self.coverage.admitted_steps,
+                    stopped_at: stop,
+                });
+            }
+            if self.coverage.omitted_turns > 0 {
+                return Err(PoseInputRefusal::HistoryCut {
+                    kept_turns: self.coverage.admitted_steps,
+                    total_turns: self.coverage.admitted_steps + self.coverage.omitted_turns,
+                });
+            }
+            return Err(PoseInputRefusal::InvalidTrace("incomplete tree lacks stopped_at".into()));
         }
         let rows = self.rows.iter().map(TreeRow::to_run_value).collect();
         let edges = self
@@ -526,24 +556,30 @@ impl TreeData {
             .map(|&[p, c]| RunValue::list(vec![RunValue::int(p as i64), RunValue::int(c as i64)]))
             .collect();
         if !self.coverage.complete {
-            let stop = self
-                .coverage
-                .stopped_at
-                .as_ref()
-                .ok_or_else(|| PoseInputRefusal::InvalidTrace("incomplete tree lacks stopped_at".into()))?;
-            let last_pose = *self
-                .visit_sequence
-                .last()
-                .ok_or_else(|| PoseInputRefusal::InvalidTrace("empty visit sequence".into()))?;
+            let (anchor_pose, frontier_name) = if let Some(stop) = self.coverage.stopped_at.as_ref() {
+                let last_pose = *self
+                    .visit_sequence
+                    .last()
+                    .ok_or_else(|| PoseInputRefusal::InvalidTrace("empty visit sequence".into()))?;
+                (last_pose, format!("incomplete_step_{}_{}", stop.step_index, stop.status.as_str()))
+            } else if self.coverage.omitted_turns > 0 {
+                let first_pose = *self
+                    .visit_sequence
+                    .first()
+                    .ok_or_else(|| PoseInputRefusal::InvalidTrace("empty visit sequence".into()))?;
+                (first_pose, format!("earlier_{}_turns_omitted", self.coverage.omitted_turns))
+            } else {
+                return Err(PoseInputRefusal::InvalidTrace("incomplete tree lacks stopped_at".into()));
+            };
             let anchor_row = self
                 .rows
                 .iter()
-                .position(|r| r.pose_index == Some(last_pose))
-                .ok_or_else(|| PoseInputRefusal::InvalidTrace("last complete pose missing from rows".into()))?;
+                .position(|r| r.pose_index == Some(anchor_pose))
+                .ok_or_else(|| PoseInputRefusal::InvalidTrace("anchor pose missing from rows".into()))?;
             let frontier_idx = rows.len();
             rows.push(RunValue::record(vec![
                 ("h", RunValue::list(vec![])),
-                ("name", RunValue::text(&format!("incomplete_step_{}_{}", stop.step_index, stop.status.as_str()))),
+                ("name", RunValue::text(&frontier_name)),
                 ("piece", RunValue::list(vec![])),
                 ("status", RunValue::text("incomplete")),
                 ("visits", RunValue::list(vec![])),
@@ -702,6 +738,7 @@ impl TreeData {
                     ("admitted_steps", JsonValue::Int(self.coverage.admitted_steps as i64)),
                     ("visited_prefixes", JsonValue::Int(self.coverage.visited_prefixes as i64)),
                     ("complete", JsonValue::Bool(self.coverage.complete)),
+                    ("omitted_turns", JsonValue::Int(self.coverage.omitted_turns as i64)),
                     ("stopped_at", stopped),
                 ]),
             ),
@@ -838,6 +875,8 @@ pub fn collect_poses(
             visited_prefixes: admitted_steps + 1,
             complete,
             stopped_at,
+            omitted_turns: 0,
+            pose_limit: false,
         },
     })
 }
@@ -1193,10 +1232,15 @@ struct RunningJob {
     request: String,
     stop: Arc<AtomicBool>,
 }
+enum WaitingWork {
+    Direct(PoseTreeRequest),
+    Prepared(Box<dyn FnOnce(&Context, &AtomicBool) -> Result<(PoseTrace, TreeData), PoseInputRefusal> + Send>),
+}
+
 struct WaitingJob {
     job: u64,
     request: String,
-    req: PoseTreeRequest,
+    work: WaitingWork,
 }
 /// Only the latest request can still be without an answer: it waits, or it runs with the slot's epoch.
 #[derive(Default)]
@@ -1241,7 +1285,7 @@ fn lock(state: &Mutex<JobSlotState>) -> MutexGuard<'_, JobSlotState> {
 fn work_off(ctx: &Context, state: &Mutex<JobSlotState>, compute: &Compute) {
     loop {
         let mut s = lock(state);
-        let Some(WaitingJob { job, request, req }) = s.waiting.take() else {
+        let Some(WaitingJob { job, request, work }) = s.waiting.take() else {
             s.working = false;
             return;
         };
@@ -1249,7 +1293,11 @@ fn work_off(ctx: &Context, state: &Mutex<JobSlotState>, compute: &Compute) {
         s.running = Some(RunningJob { epoch, job, request, stop: Arc::clone(&stop) });
         drop(s);
 
-        let outcome = catch_unwind(AssertUnwindSafe(|| compute(ctx, &req, &stop))).unwrap_or_else(|panic| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| match work {
+            WaitingWork::Direct(req) => compute(ctx, &req, &stop),
+            WaitingWork::Prepared(run) => run(ctx, &stop),
+        }))
+        .unwrap_or_else(|panic| {
             let text = panic.downcast_ref::<String>().map(String::as_str);
             let text = text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("no message");
             Err(PoseInputRefusal::EngineError(format!("the pose tree's computation panicked: {text}")))
@@ -1296,6 +1344,25 @@ impl PoseTreeJobs {
     /// Takes the request `job` in place of the one before it, whose answer it gives back unless that was taken. A
     /// refusal is this request's own answer, and the slot is as it was.
     pub fn submit(&self, job: u64, req: PoseTreeRequest) -> Result<Option<PoseTreeAnswer>, PoseInputRefusal> {
+        let request = format!("piece:{}:len:{}:{}", req.piece, req.word.len(), req.factor.as_str());
+        self.enqueue(job, request, WaitingWork::Direct(req))
+    }
+
+    /// Takes a prepared worker closure under `job` on the same slot and worker thread, keeping O(word) work off the
+    /// caller's thread.
+    pub fn submit_work<F>(
+        &self,
+        job: u64,
+        request: String,
+        work: F,
+    ) -> Result<Option<PoseTreeAnswer>, PoseInputRefusal>
+    where
+        F: FnOnce(&Context, &AtomicBool) -> Result<(PoseTrace, TreeData), PoseInputRefusal> + Send + 'static,
+    {
+        self.enqueue(job, request, WaitingWork::Prepared(Box::new(work)))
+    }
+
+    fn enqueue(&self, job: u64, request: String, work: WaitingWork) -> Result<Option<PoseTreeAnswer>, PoseInputRefusal> {
         let mut s = lock(&self.state);
         if s.holds(job) {
             return Err(PoseInputRefusal::JobNumberInUse { job });
@@ -1308,10 +1375,15 @@ impl PoseTreeJobs {
             s.working = true;
         }
         let previous = s.settle(Some(job));
-        let request = format!("piece:{}:len:{}:{}", req.piece, req.word.len(), req.factor.as_str());
         s.epoch += 1;
-        s.waiting = Some(WaitingJob { job, request, req });
+        s.waiting = Some(WaitingJob { job, request, work });
         Ok(previous)
+    }
+
+    /// Whether `job` is currently running or waiting in this slot.
+    pub fn holds_live(&self, job: u64) -> bool {
+        let s = lock(&self.state);
+        s.running.as_ref().is_some_and(|r| r.job == job) || s.waiting.as_ref().is_some_and(|w| w.job == job)
     }
 
     /// Cancels the request `job` and says whether that ended it: [`PoseTreeJobs::take_answer`] then gives

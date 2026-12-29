@@ -1894,6 +1894,28 @@ impl Turns {
         end
     }
 
+    /// Hands the word of one ended run to the worker when it is as long as a word of the solver's that goes there, once a
+    /// host follows the session ([`crate::computing`]). Whether the run waits for its preview: then
+    /// [`Turns::run_preview`] and [`Turns::end_run`] report it, and otherwise [`Turns::finish_run`].
+    pub(crate) fn hand_run(&mut self, job: u64, word: &RunWord) -> bool {
+        let Some(layer) = self.layer.as_deref_mut().filter(|_| self.steps.is_some()) else { return false };
+        self.computing.take_run(layer, &self.exact, job, word)
+    }
+
+    /// What came of the preview that [`Turns::hand_run`] handed to the worker; `None` while it is computed.
+    pub(crate) fn run_preview(&self, job: u64) -> Option<Result<u64, LayerError>> {
+        self.layer.as_deref()?.run_preview(job)
+    }
+
+    /// Reports the run whose word [`Turns::hand_run`] handed to the worker, once what came of its preview is known.
+    pub(crate) fn end_run(&mut self, job: u64, value: Value, word: &RunWord) -> Option<RunEnd> {
+        let layer = self.layer.as_deref_mut()?;
+        self.reported = Some((job, value.clone()));
+        let end = layer.end_run(job, value, word);
+        self.reconcile(None);
+        end
+    }
+
     /// Sets the editor's draft, the word reference `operation.preview`'s key in the editor (Ctrl+Enter) reads
     /// (`{"recipe": [...]}`), or clears it.
     pub fn set_draft(&mut self, draft: Option<Value>) {
@@ -1903,14 +1925,16 @@ impl Turns {
     /// Reports the program jobs that the services finished ([`services::run_jobs`]), one by one, then runs the jobs that
     /// the layer runs itself, such as a word preview's build or a playback's next steps, the counts of typed filters and
     /// the runs of installed programs; another program job stays for [`Turns::take_job`]. Once a host follows the session,
-    /// the preview of a long word and a repair list go to their workers and land in a later call ([`crate::computing`],
-    /// [`crate::reads`]); before that, as for a headless caller, they are built here.
+    /// the preview of a long word, the solver's or a run's, and a repair list go to their workers and land in a later call
+    /// ([`crate::computing`], [`crate::reads`]); before that, as for a headless caller, they are built here.
     pub fn run_jobs(&mut self) -> Result<(), String> {
         let Some(layer) = self.layer.as_deref_mut() else { return Ok(()) };
         let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
         for (job, result) in finished.unwrap_or_default() {
             self.report(job, result);
         }
+        // Before the worker's results come in: the word of a run that is void by now becomes no preview.
+        programs::judge_waiting(self)?;
         if let Some(layer) = self.layer.as_deref_mut() {
             if self.steps.is_some() {
                 self.computing.turn(layer, &self.exact);
@@ -1964,6 +1988,12 @@ impl Turns {
     /// Keeps the picture of the pending preview `id` for another try.
     pub(crate) fn keep_picture(&mut self, id: u64, whole: Whole) {
         self.computing.keep_picture(id, whole);
+    }
+
+    /// The previews' thread takes nothing more, and nobody has noticed it.
+    #[cfg(test)]
+    pub(crate) fn lose_preview_thread(&mut self) {
+        self.computing.lose_thread();
     }
 
     pub(crate) fn watch_previews(&mut self, watch: crate::computing::Watch) {

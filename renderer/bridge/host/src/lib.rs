@@ -546,6 +546,8 @@ pub struct ShellHost {
     poisoned: bool,
     /// The editor's document and the threads of the programs' runs, which outlive a session ([`programs`]).
     bench: programs::Bench,
+    /// K2 pose-tree jobs in the own-views panel ([`own_views::PoseTrees`]).
+    trees: own_views::PoseTrees,
     /// K2 past pane: reference slots, off-thread bundle worker and record pane bindings ([`past`]).
     past: past::Past,
     /// The view runs that the record of the run has no end of yet, by ticket.
@@ -754,6 +756,7 @@ impl ShellHost {
             error: String::new(),
             poisoned: false,
             bench: programs::Bench::default(),
+            trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
             viewed: Vec::new(),
             _recorded: evidence::Host::new(),
@@ -992,6 +995,7 @@ impl ShellHost {
 
     /// Makes `turns` the handle's session and gives its opening a receipt, first shown at engine revision `revision`.
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
+        self.trees.close();
         self.further = turns.services().views.as_ref().map(|v| Arc::downgrade(&v.0)).unwrap_or_default();
         self.past.exact = turns.jumbled_snapshot().map(|(e, _)| e);
         self.opening = services::fresh_opening();
@@ -1027,6 +1031,7 @@ impl ShellHost {
     // After a staged switch's final durable write, no fallible operation can reject
     // the switch. Picture failures use the same recovery path as a committed turn.
     fn finish_retirement(&mut self) {
+        self.trees.close();
         self.past.on_session_end(&mut self.host.backend);
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
@@ -1381,6 +1386,7 @@ impl ShellHost {
         self.land_opening();
         self.observe(false);
         self.poll_jumble();
+        self.poll_pose_trees();
         self.collect_views();
         self.host.pump();
         self.settle_views();
@@ -1399,6 +1405,12 @@ impl ShellHost {
     #[doc(hidden)]
     pub fn watch_reads(&mut self, watch: reads::Watch) {
         self.turns.as_mut().expect("an open session").watch_reads(watch);
+    }
+
+    /// Test hook called on the pose-tree worker before computing a job.
+    #[doc(hidden)]
+    pub fn watch_pose_trees(&mut self, watch: Option<own_views::PoseTreeWatch>) {
+        self.trees.watch = watch;
     }
 
     #[doc(hidden)]
@@ -3120,10 +3132,12 @@ pub unsafe extern "C" fn m6h_view_result(handle: *mut ShellHost, ticket: u64, ou
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            shell.poll_pose_trees();
             let record = shell
                 .views
                 .records
                 .get(&ticket)
+                .or_else(|| shell.trees.record(ticket))
                 .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("no view job or draft has ticket {ticket}")))?;
             let row = record.row();
             if row.status == M6H_VIEW_STATUS_REFUSED {
@@ -3284,7 +3298,8 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
 /// non-empty `chord` (the key map's form, `Ctrl+Shift+KeyR`) the router binds the row's key in the global map and the
 /// palette shows it; an empty or null `chord` binds none. Every text is UTF-8 with its length. The caller registers an
 /// entry once its module has a checked and active version; the program job of each invocation binds the version active
-/// when the host takes it. A refused registration (a second one of the row, a key bound already or one the map
+/// when the host takes it. A key that the customisations gave to another program of the solver's gives way to `chord`.
+/// A refused registration (a second one of the row, a key bound already or one the map
 /// refuses) changes nothing and answers [`M6H_E_HOST`]; no open session answers [`M6H_E_SESSION`]. [`m6h_answer`]
 /// gives `{"row"}`.
 ///
@@ -3314,6 +3329,7 @@ pub unsafe extern "C" fn m6h_register_row(
                 (true, 0) => None,
                 _ => Some(utf8(chord, chord_len, "chord")?).filter(|chord| !chord.is_empty()),
             };
+            overlay::make_way(shell, chord.unwrap_or_default())?;
             let row = shell.turns()?.register_row(module, entry, label, chord).map_err(|e| (M6H_E_HOST, e))?;
             shell.answer = json::object([("row", Value::String(row))]).canonical();
             Ok(())
@@ -3558,6 +3574,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             }
             lifecycle::nothing_unsaved(shell)?;
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
+            shell.trees.close();
             shell.past.on_session_end(&mut shell.host.backend);
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();

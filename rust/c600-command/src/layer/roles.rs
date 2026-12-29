@@ -304,11 +304,11 @@ impl<S: Store> CommandLayer<S> {
         }
         let orbit = self.working_orbit().ok_or_else(|| invalid("choose a working orbit first"))?;
         if self.orbit_members()?[orbit].binary_search(&position).is_err() {
-            return Err(invalid(format!("position {position} is outside the working orbit O{orbit:02}")));
+            return Err(invalid(format!("{} is outside the working orbit O{orbit:02}", self.place_words(position))));
         }
         let (held, other) = (buffers(self), 1 - role);
         if held[role] == Some(position) {
-            return Err(invalid(format!("buffer {} is at position {position} already", ROLES[role])));
+            return Err(invalid(format!("buffer {} is at {} already", ROLES[role], self.place_words(position))));
         }
         let taken = match self.named_target() {
             _ if held[other] == Some(position) => Some(format!("buffer {}", ROLES[other])),
@@ -317,7 +317,8 @@ impl<S: Store> CommandLayer<S> {
         };
         match taken {
             Some(taken) => Err(invalid(format!(
-                "{taken} is at position {position}: the Target and the buffers are three different positions"
+                "{taken} is at {}: the Target and the buffers are three different positions",
+                self.place_words(position)
             ))),
             None => {
                 let payload = json::object([("position", Value::Int(position))]);

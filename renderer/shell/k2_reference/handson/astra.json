@@ -1,0 +1,252 @@
+{
+ "format": "m600-handson/3",
+ "name": "astra",
+ "minutes": 5,
+ "start": "M5",
+ "steps": [
+  {
+   "say": "Move the pointer to the empty last line of the window, and look at a standard solve that was mixed with 100 turns.",
+   "actions": [
+    {"do": "move", "x": 640, "y": 700},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "The two views, the orbit rail above them, and the Steps panel, in which no role is named yet.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Click O34 on the orbit rail to make it the working orbit.",
+   "actions": [
+    {"do": "click", "x": 353, "y": 139, "button": "left"},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "A frame on the rail stands around 34, and a label says how many of its 120 pieces are home.",
+   "host": [{"row": "orbit.switch", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Open the command line with Space and name two buffers of O34: A at @O34.C15.b and B at @O34.C432.b.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> buffer.assign A @O34.C15.b"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> buffer.assign B @O34.C432.b"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "Steps shows a place and a piece for Buffer A and Buffer B, and the Global view marks both places.",
+   "host": [{"row": "buffer.assign", "outcome": "done"}, {"row": "buffer.assign", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Name the piece O34.C50.a as the Target.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> target.current.set O34.C50.a"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "Steps shows which piece sits at the Target, and where the wanted piece is now.",
+   "host": [{"row": "target.current.set", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Ask for the ways to the Target.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> setup.search target"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "Steps says how many ways there are and shows the first ones, each with its turns and a grey Use.",
+   "host": [{"row": "setup.search", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Choose the draft and its part Core, choose the Global view with F2, and put one turn into Core with J.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> input.destination.set draft"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> operation.phase.select Core"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "press", "key": "F2", "with": []},
+    {"do": "press", "key": "J", "with": []}
+   ],
+   "see": "Steps shows the draft with 1 turn in Core, and Use is no longer grey.",
+   "host": [{"row": "input.destination.set", "outcome": "done"}, {"row": "operation.phase.select", "outcome": "done"}, {"row": "operation.phase.append_twist", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Click Use beside the second way, only as an example.",
+   "actions": [
+    {"do": "click", "x": 1208, "y": 312, "button": "left"},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "The way stands around Core: Prepare holds 2 turns. The puzzle has not turned.",
+   "host": [{"row": "setup.row.use", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Choose the Global view with F2 and open the preview of the draft with Shift+Enter.",
+   "actions": [
+    {"do": "press", "key": "F2", "with": []},
+    {"do": "wait", "ms": 300},
+    {"do": "press", "key": "Enter", "with": ["Shift"]},
+    {"do": "wait", "ms": 2500}
+   ],
+   "see": "A Preview panel shows the five turns of the draft and what they move on every orbit; nothing is committed.",
+   "host": [{"row": "operation.preview", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Click the arrow back in the preview.",
+   "actions": [
+    {"do": "click", "x": 656, "y": 184, "button": "left"},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "The preview stands at move 4 of 5.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Click the arrow forward, choose the Global view with F2, and commit with Ctrl+Enter.",
+   "actions": [
+    {"do": "click", "x": 693, "y": 184, "button": "left"},
+    {"do": "wait", "ms": 1000},
+    {"do": "press", "key": "F2", "with": []},
+    {"do": "wait", "ms": 300},
+    {"do": "press", "key": "Enter", "with": ["Ctrl"]},
+    {"do": "wait", "ms": 2000}
+   ],
+   "see": "The Preview panel is gone, the count at P in the top bar says 8/8, and Steps says that the puzzle changed.",
+   "host": [{"row": "operation.execute", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Choose the Global view with F2 and take the commit back with Ctrl+Z.",
+   "actions": [
+    {"do": "press", "key": "F2", "with": []},
+    {"do": "wait", "ms": 300},
+    {"do": "press", "key": "Z", "with": ["Ctrl"]},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "The count at P in the top bar says 7/8.",
+   "host": [{"row": "session.undo", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Open the History panel with H at the right edge, and point at the count P in the top bar.",
+   "actions": [
+    {"do": "click", "x": 1260, "y": 54, "button": "left"},
+    {"do": "wait", "ms": 900},
+    {"do": "move", "x": 1082, "y": 18},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "The History panel lists the entries with the newest on top, the seventh marked as the present one and the eighth above it in grey; a hint at P says 7 applied of 8 kept.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Close the History panel with H, click Script at the top and make a new script.",
+   "actions": [
+    {"do": "click", "x": 1260, "y": 54, "button": "left"},
+    {"do": "wait", "ms": 900},
+    {"do": "click", "x": 148, "y": 18, "button": "left"},
+    {"do": "wait", "ms": 900},
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> file.document.new script"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 1200}
+   ],
+   "see": "The Script workspace, with an empty editor beside the views and Steps.",
+   "host": [{"row": "work.layout.set", "outcome": "done"}, {"row": "work.layout.set", "outcome": "done"}, {"row": "file.document.new", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Click into the editor and type the first lines of a small script that reads the state and changes nothing.",
+   "actions": [
+    {"do": "click", "x": 950, "y": 270, "button": "left"},
+    {"do": "type", "text": "edition \"6cs-1\"; module looking requires [];"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "type", "text": "export command orbit() -> List<Nat>"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "type", "text": "effects [snapshot] {"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 500}
+   ],
+   "see": "The editor holds three lines.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Type the next lines: it reads the names that the solver chose.",
+   "actions": [
+    {"do": "type", "text": "let c = read_snapshot<record {"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "type", "text": "buffer_a: List<Nat>, buffer_b: List<Nat>,"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "type", "text": "locked_orbits: List<Nat>, orbit: List<Nat>,"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "type", "text": "picked: List<Nat>, target: List<Nat>,"},
+    {"do": "press", "key": "Enter", "with": []}
+   ],
+   "see": "The editor holds seven lines.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Type the last lines: it gives back the working orbit.",
+   "actions": [
+    {"do": "type", "text": "wanted: List<Nat> }>(\"choices\", ());"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "type", "text": "return c.orbit; }"},
+    {"do": "wait", "ms": 1000}
+   ],
+   "see": "The script is whole, and the line under the editor says that it has no mistakes.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Click Check under the editor.",
+   "actions": [
+    {"do": "click", "x": 800, "y": 476, "button": "left"},
+    {"do": "wait", "ms": 4000}
+   ],
+   "see": "The line under the editor says what the check came to.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Click Activate.",
+   "actions": [
+    {"do": "click", "x": 871, "y": 476, "button": "left"},
+    {"do": "wait", "ms": 4000}
+   ],
+   "see": "The line under the editor says that the command of the script can run now.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Click into the script and run its command with Ctrl+Enter.",
+   "actions": [
+    {"do": "click", "x": 950, "y": 300, "button": "left"},
+    {"do": "wait", "ms": 300},
+    {"do": "press", "key": "Enter", "with": ["Ctrl"]},
+    {"do": "wait", "ms": 5000}
+   ],
+   "see": "The line under the editor gives the answer of the script: the working orbit, 34.",
+   "host": [{"row": "tool.looking.orbit", "outcome": "done"}],
+   "changes": false
+  }
+ ],
+ "questions": [
+  "What did the orbit rail and the ways show clearly, and what was hard to read or to find?",
+  "Did the preview make it clear, before the commit, what the whole draft would do?",
+  "After the commit and the undo (steps 10 to 12), was it clear in which state the puzzle is and where the history stands?",
+  "What felt slow, hidden or unclear when the script was written, checked, activated and run?",
+  "Which step would confuse a solver most who sees only these pictures?"
+ ]
+}

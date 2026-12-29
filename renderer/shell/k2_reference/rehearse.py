@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import beside  # noqa: E402
 import check  # noqa: E402
 import driver  # noqa: E402
 import facts  # noqa: E402
@@ -35,10 +36,13 @@ TABLE_PATH = HERE / "rehearse.json"
 DRIVE_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>]*|/(?:Users|home)/[^\s\"'<>]*")
 MODS = {"Ctrl", "Alt", "Shift"}
 WORK = 120  # seconds that work beside the window may take
+DRAWN = 10  # seconds after its end in which the preview that it made comes onto the screen
 MOVES = ("commit", "crossing", "jumble_move", "jumble_word", "exit")  # the journal's kinds that are moves
 VIEW_KEY = {"do": "press", "key": "F2", "with": []}  # chooses the Global view
 START_ACT = "start the program on the given session folder"
 RESTART_ACT = "start a new process on the same session folder"
+UNUSABLE = ("set aside", "unreadable")
+LOOKS = ("none", "used", *UNUSABLE, "safe mode")  # how the host found its customisation file, by its row `overlay`
 CRITICAL_CMDS = frozenset({
     "operation.phase.append_twist", "operation.preview", "operation.execute", "twist.apply",
     "recording.start", "recording.stop", "recording.convert", "macro.save", "macro.select",
@@ -151,14 +155,19 @@ def told(text: str, operands: dict) -> str:
     return re.sub(r"\{([\w.]+)\}", lambda found: str(operands[found[1]].get("name") or operands[found[1]]["value"]), text)
 
 
+def own_tool(step: dict, operands: dict) -> str | None:
+    """The row of the solver's own tool, where the step's draft is what that tool proposes: the module that the script types names it."""
+    draft = operands.get(((step.get("arguments") or {}).get("draft") or {}).get("operand", ""), {})
+    named = [found[1] for one in operands.values() if one["type"] == "Text" and (found := re.search(r"^module (\w+)", str(one["value"]), re.M))]
+    return f"tool.{named[0]}.{draft['value']}" if draft.get("type") == "ExportedCommand" and named else None
+
+
 def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[list[list[dict]] | None, str | None]:
     sid, act, cmd = f"{script_id}.{step['id']}", step.get("act"), step.get("command")
     if act in (START_ACT, RESTART_ACT) or cmd == "session.resume":
         return [], None
     if cmd == "app.exit":
         return [[{"do": "press", "key": "F4", "with": ["Alt"]}]], None
-    if step.get("key"):
-        return [[parse_key(step["key"])]], None
     if sid in table["missing"]:
         if cmd == "twist.apply" and (tk := twist_key(step, operands, table)):
             return [[tk]], None
@@ -180,6 +189,8 @@ def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[li
             actions = [a for line in str(operands.get(step.get("type", ""), {}).get("value") or "").splitlines()
                        for a in ([{"do": "type", "text": line}] if line else []) + [{"do": "press", "key": "Enter", "with": []}]]
             return [actions[i:i + driver.ACTIONS] for i in range(0, len(actions), driver.ACTIONS)], None
+    if step.get("key"):  # after the table: a key acts only where it has something to act on
+        return [[parse_key(step["key"])]], None
     if cmd == "twist.apply":
         tk = twist_key(step, operands, table)
         return ([[VIEW_KEY, tk]], None) if tk else (None, "no typed twist.apply row for this cap and rotation")
@@ -200,18 +211,30 @@ def read_stream_rows(rec: private_record.Record | None) -> list[dict]:
     return rows
 
 
-def at_work(rows: list[dict]) -> bool:
-    """Whether the host began work beside the window in these rows and has not told its end."""
-    told = [(r["body"]["kind"], r["body"].get("id")) for r in rows if r["body"].get("from") == "host" and r["body"].get("work") == "job"]
-    return any(kind == "begin" and ("end", number) not in told for kind, number in told)
+def in_force(rec: private_record.Record | None) -> tuple[list[dict], str | None]:
+    """What each start of the program said of the customisations in force, each entry one row of the host's, and why a play with them
+    proves nothing, or None: what the start found and what it laid first both have to be the file that the driver saw before it (K2 C5)."""
+    told, said, wrong = {}, [], None
+    for body in (r["body"] for r in read_stream_rows(rec)):
+        if body.get("from") == "host" and body.get("kind") == "overlay":
+            told.setdefault(body["launch"], []).append(body)
+    for number, launch in enumerate(rec.launches if rec else [], 1):
+        rows, file = told.get(number, []), launch["overlay"]
+        # The first row says what was found, without settings, and the next one what was laid of it. Safe mode lays nothing.
+        at = next((i for i, row in enumerate(rows) if row["state"].strip("0") or LOOKS[row["look"]] == "safe mode"), None)
+        if at is None:
+            wrong = wrong or f"launch {number} did not say which customisations it laid"
+        elif any(row["last"] != file and LOOKS[row["look"]] in (("used", "none", "safe mode") if file else UNUSABLE + ("used",)) for row in (rows[0], rows[at])) \
+                or LOOKS[rows[at]["look"]] in UNUSABLE and LOOKS[rows[0]["look"]] not in UNUSABLE:
+            wrong = wrong or f"launch {number} ran with another customisation file than it was given"
+        said += [{"launch": number, "file": row["last"] if row["last"].strip("0") else None, "look": LOOKS[row["look"]], "state": row["state"],
+                  "left_out": row["rows"]} for row in rows[at or 0:]]
+    return said, wrong
 
 
-def journal_state(world: Path, practice: bool = False) -> dict:
-    """What the solve's journal comes to, or that of its newest practice copy, which is a solve of its own beside it."""
-    copies = [p for form in ("session-practice-*", "practice-*") for p in world.glob(form)
-              if p.name.rsplit("-", 1)[1].isdecimal() and (p / record.JOURNAL).is_file()] if practice else []
-    folder = max(copies, key=lambda p: int(p.name.rsplit("-", 1)[1]), default=world / "session")
-    path = folder / record.JOURNAL
+def journal_state(world: Path, folder: str = beside.SOLVE) -> dict:
+    """What the solve's journal comes to, or that of a practice copy, which is a solve of its own beside it in `folder`."""
+    path = world / folder / record.JOURNAL
     if not path.is_file():
         return {"frames": 0, "last": "", "length": 0, "moves": 0}
     journal = path.read_bytes()
@@ -227,9 +250,11 @@ def is_move(entry: dict) -> bool:
 
 def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict, after_j: dict,
                 before_o: int, after_o: int, state_map: dict[str, str], prev_exp: dict,
-                table: dict, ev_new: list[dict]) -> tuple[str, str]:
-    if step.get("command") != "app.exit" and (undone := [r["outcome"] for r in ev_new if r["kind"] == "became" and r.get("outcome") != driver.DONE]):
-        return "failed", f"an action was {undone[0]}"
+                table: dict, ev_new: list[dict], launch: int | None = None, own: str | None = None) -> tuple[str, str]:
+    """`launch` is the practice copy in which the step is played, and only its rows count then; without it none of a copy's does. `own`
+    is the row of the solver's own tool that does the command's work."""
+    if step.get("command") != "app.exit" and (undone := not_done(ev_new)):
+        return "failed", undone
     sid, act, cmd, exp = f"{script_id}.{step['id']}", step.get("act"), step.get("command"), step.get("expect") or {}
     want_out, want_state = exp.get("outcome", "done"), exp.get("state")
     if act in (START_ACT, RESTART_ACT) or cmd == "session.resume":
@@ -246,8 +271,8 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
         return ("ok", "program exited cleanly with code 0") if any(r["kind"] == "exit" and r.get("code") == 0 for r in ev_new) else ("failed", "no clean exit was recorded")
     if not cmd:
         return "not compared", table["uncompared"].get(sid, "step has no host command to compare")
-    wanted = {sha(cmd), *([sha(table["told_as"][cmd])] if cmd in table["told_as"] else [])}
-    bodies = [r["body"] for r in new_rows if r["body"].get("from") == "host"]
+    wanted = {sha(own)} if own else {sha(cmd), *([sha(table["told_as"][cmd])] if cmd in table["told_as"] else [])}
+    bodies = beside.of(beside.hosts(new_rows), launch)
     wids = {b["id"] for b in bodies if (b.get("kind") == "dispatch" and b.get("row") in wanted)
             or (b.get("kind") == "begin" and b.get("command") in wanted)}
     if not wids:
@@ -255,9 +280,8 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
             return "not compared", reason
         if want_out in ("refused", "cancelled") and after_j.get("last") == before_j.get("last") and after_j.get("length") == before_j.get("length"):
             return "not compared", table["uncompared"][want_out]
-        where = " (the record has no row of a practice copy)" if step.get("in") == "practice" else ""
-        return "failed", f"host record showed no dispatch for {cmd}{where}"
-    ends = [b for b in bodies if b.get("kind") == "end" and b.get("id") in wids]
+        return "failed", f"host record {'of the practice copy ' if launch else ''}showed no dispatch for {own or cmd}"
+    ends = [b for b in bodies if b.get("kind") == "end" and b.get("work", "dispatch") == "dispatch" and b.get("id") in wids]
     if not ends:
         return "failed", f"host record showed no end fate for {cmd}"
     fate = ends[-1].get("fate")
@@ -290,6 +314,37 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
     return "ok", f"host dispatched {cmd} with fate {fate}"
 
 
+def not_done(ev_new: list[dict]) -> str | None:
+    """Whether the window left out an action of the step, or a part of it."""
+    return next((f"an action was {r['outcome']}" for r in ev_new if r["kind"] == "became" and r.get("outcome") != driver.DONE), None)
+
+
+def verify_place(side: beside.Beside, place: str, turn: str, script_id: str, step: dict, rows: list[dict], first: int, since: int,
+                 before_j: dict, opened: tuple[int, int], state_map: dict[str, str], prev_exp: dict, table: dict, ev_new: list[dict],
+                 own: str | None) -> tuple[str, str]:
+    """Holds a step against the record of the place that it is played in: the solve, its practice copy or the research session. `rows` are
+    all that the record has, and `first` is the first one of the step."""
+    if place and (undone := not_done(ev_new)):
+        return "failed", undone
+    try:
+        held = side.after(place, turn, step, rows, first, since, [r for r in ev_new if r["kind"] == "seen"])
+        copy = place == beside.COPY and turn != beside.BACK
+        after_j = journal_state(side.world, side.folder() if copy else beside.SOLVE)
+        if turn == beside.BACK and state_map.get(want := (step.get("expect") or {}).get("state"), after_j["last"]) != after_j["last"]:
+            raise beside.Wrong(f"the solve did not come back in state {want}")
+        if held:
+            return "ok", held
+        if copy and turn == beside.STAYS:
+            side.entered(rows, first, before_j, after_j)
+            if own and not side.drawn(rows, first):
+                raise beside.Wrong("no frame on the screen showed the preview")
+    except beside.Wrong as wrong:
+        return "failed", str(wrong)
+    new = [r for r in rows[first:] if r["body"].get("at", 0) >= since] if place else rows[first:]
+    return verify_step(script_id, step, new, before_j, after_j, *opened, state_map, prev_exp, table, ev_new,
+                       side.launch if copy and turn == beside.STAYS else None, own)
+
+
 def verify_record(evidence_dir: Path, records_dir: Path) -> tuple[bool, str]:
     try:
         rows, _, _ = record.read(evidence_dir)
@@ -309,6 +364,12 @@ def verify_record(evidence_dir: Path, records_dir: Path) -> tuple[bool, str]:
         data = path.read_bytes()
         if [len(data), record.sha(data)] != files.get(name):
             return False, f"{name} digest or size does not match kept record"
+    told = beside.hosts([json.loads(line) for line in (candidates[0] / "stream.jsonl").read_bytes().splitlines()[1:]])
+    for launch in check.load(ends_path)["launches"]:
+        for copy in launch.get("copies", []):  # a copy that crashed has told neither its last row nor how many there were
+            stops = [b["lost"] for b in told if b["kind"] == "stop" and beside.owner(b) == copy["launch"]]
+            if not copy["rows"] or not copy["last"] or stops != [0]:
+                return False, "a practice copy did not say how it ended, or lost rows"
     return True, "kept"
 
 
@@ -338,6 +399,11 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
         raise driver.Stop("fixture", "rehearse only plays channel 'script'")
     task_id = task["id"]
     script = check.load(HERE / "scripts" / f"B{task_id[1:]}.json")
+    if walk := tbl.get("walk"):  # the task's own start, and then the walk's steps in place of the script's
+        script = script | {"steps": [script["steps"][0], *({"id": step["id"]} for step in walk["steps"])]}
+        own = {f"{script['id']}.{step['id']}": step for step in walk["steps"]}
+        tbl = tbl | {"before": {}, "steps": {sid: {"kind": "actions", "actions": step["actions"]} for sid, step in own.items()},
+                     "uncompared": tbl["uncompared"] | {sid: step["reason"] for sid, step in own.items()}}
     operands = fixtures.complete(script, state.get("operands", {}))["operands"]
     operands = {name: spec | ({"name": state["names"][name]} if name in state.get("names", {}) else {}) for name, spec in operands.items()}
     parts = play.Parts(unit_path, config, task, state, api, clock)
@@ -366,7 +432,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
 
     def talk() -> None:
         nonlocal started, failed_critical, stopped_at
-        state_map, prev_exp, made = {}, {}, {}
+        state_map, prev_exp, made, side, places = {}, {}, {}, beside.Beside(parts.world), beside.places(script["steps"])
         bs, bj, bo = len(read_stream_rows(u.record)), journal_state(parts.world), sum(r["kind"] == "opened" for r in ev_rows())
         u.begin()
         started = True
@@ -390,28 +456,40 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
                 step_reports.append({"id": st["id"], "status": "failed", "why": f"missing in program: {missing_why}",
                                      "before_picture": pic(before_frame), "after_picture": pic(u.frame)})
                 continue
-            cur_ev = ev_rows()
-            practice = st.get("in") == "practice"
-            bs, bj, bo, bev = len(read_stream_rows(u.record)), journal_state(parts.world, practice), sum(r["kind"] == "opened" for r in cur_ev), len(cur_ev)
+            cur_ev, (place, turn) = ev_rows(), places[st["id"]]
+            folder = side.folder() if place == beside.COPY and turn == beside.STAYS else beside.SOLVE
+            bs, bj, bo, bev = len(read_stream_rows(u.record)), journal_state(parts.world, folder), sum(r["kind"] == "opened" for r in cur_ev), len(cur_ev)
+            looks = [r for r in cur_ev if r["kind"] == "seen"]
+            since = (looks[-1].get("capture") or [0, 0])[1] if looks else 0
+            side.before(turn)
+            if away := side.ready(place, turn, looks):  # nothing is pressed into the wrong one of two windows
+                batches = []
             refused_call, seen = False, []
             for batch in filter(None, batches):
                 refused_call = send_call("act", {"actions": batch})[1]
                 seen.append(pic(u.frame))
                 if refused_call:
                     break
-            until, waited = clock.monotonic() + WORK, False
-            while not refused_call and clock.monotonic() < until and at_work(read_stream_rows(u.record)[bs:]):
-                clock.sleep(0.2)
-                waited = True
-            if waited:  # one more look: the picture shows its end
-                send_call("act", {"actions": [{"do": "wait", "ms": 300}]})
+            own, waited, shown = own_tool(st, operands), False, 0
+            for most, going in ((WORK, lambda rows: beside.at_work(rows[bs:])), (DRAWN if own else 0, lambda rows: not side.drawn(rows, bs))):
+                until = clock.monotonic() + most
+                while not (refused_call or away) and clock.monotonic() < until and going(read_stream_rows(u.record)):
+                    clock.sleep(0.2)
+                    waited = True
+            if own:
+                shown = side.drawn(read_stream_rows(u.record), bs)
+            looks = [r for r in ev_rows()[bev:] if r["kind"] == "seen"]
+            if waited or looks and max(shown, beside.last_end(read_stream_rows(u.record)[bs:])) > (looks[-1].get("capture") or [0])[0]:
+                send_call("act", {"actions": [{"do": "wait", "ms": 300}]})  # one more look: the picture shows its end
             new_ev = ev_rows()
-            aj = journal_state(parts.world, practice)
+            aj = journal_state(parts.world, folder)
             if aj.get("last") != bj.get("last"):
                 made[st["id"]] = aj["length"]  # an entry's number is its place among the entries; an opening is none
-            status, why = ("failed", "driver refused action batch") if refused_call else verify_step(
-                script["id"], st, read_stream_rows(u.record)[bs:], bj, aj,
-                bo, sum(r["kind"] == "opened" for r in new_ev), state_map, prev_exp, tbl, new_ev[bev:])
+            status, why = ("failed", away) if away else ("failed", "driver refused action batch") if refused_call else verify_place(
+                side, place, turn, script["id"], st, read_stream_rows(u.record), bs, since, bj,
+                (bo, sum(r["kind"] == "opened" for r in new_ev)), state_map, prev_exp, tbl, new_ev[bev:], own)
+            if walk and aj.get("last") != bj.get("last"):
+                status, why = "failed", "the solve moved in a walk"
             entry = {"id": st["id"], "status": status, "why": why, "after_picture": pic(u.frame), "pictures": list(dict.fromkeys(seen))}
             if status == "failed":
                 entry["before_picture"] = pic(before_frame)
@@ -428,6 +506,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
     rec_ok, rec_why = verify_record(unit_path.parent / "evidence", Path(config["record"]["folder"]))
     if result.get("record") != "kept":
         rec_ok, rec_why = False, f"unit ended with record={result.get('record')}"
+    customisations, wrong = in_force(u.record)
     allowed = set(tbl["uncompared"].values())
     task_status = "not started" if not started else f"stopped at step {stopped_at}" if stopped_at else (
         f"stopped at step {step_reports[-1]['id'] if step_reports else '0'}" if result.get("reason") != "finish" else "played")
@@ -435,13 +514,17 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
         s["status"] == "ok" or (s["status"] == "not compared" and s["why"] in allowed) for s in step_reports)
     return {"task": task_id, "unit": config["unit"], "safe": config["safe"], "status": task_status,
             "reason": result.get("reason", ""), "record": "kept" if rec_ok else rec_why,
-            "playable": task_status == "played" and rec_ok and all_ok, "steps": step_reports}
+            "customisations": customisations, "customised": wrong,
+            "playable": task_status == "played" and rec_ok and all_ok and wrong is None, "steps": step_reports}
 
 
 def render_md(report: dict) -> str:
     lines = ["# K2 Rehearsal Report", ""]
     for t in report["tasks"]:
         lines.append(f"## {t['task']} ({t['unit']}): {t['status']} [record: {t['record']}]")
+        said = [f"launch {c['launch']} {c['look']}" + (f" {c['file'][:12]}" if c["file"] else "") + f", settings {c['state'][:12]}, {c['left_out']} entries left out" for c in t.get("customisations", [])]
+        if said or t.get("customised"):
+            lines.append("- customisations: " + "; ".join([*said, *filter(None, [t.get("customised")])]))
         for s in t["steps"]:
             pics = f" (before: {s.get('before_picture', '')}, after: {s.get('after_picture', '')})" if s.get("before_picture") or s.get("after_picture") else ""
             lines.append(f"- step {s['id']}: {s['status']} - {s['why']}{pics}")
@@ -456,13 +539,15 @@ def rehearse(task_ids: list[str], program: Path, out: Path, *, start: Path | Non
         raise driver.Stop("fixture", "the output folder lies inside the checkout or is not empty")
     out.mkdir(parents=True, exist_ok=True)
     tbl, results = load_table(), []
-    for task_id in task_ids:
+    for name in task_ids:
+        walk = tbl.get("walks", {}).get(name)
+        task_id = walk["task"] if walk else name
         try:
             u_path = unit_mod.make(task_id, program, out / task_id, channel="script",
                                    name=f"rehearse/{task_id}/1", start=start, private=private)
-            results.append(play_unit(u_path, api=api, clock=clock, window_factory=window_factory, table=tbl))
+            results.append(play_unit(u_path, api=api, clock=clock, window_factory=window_factory, table=tbl | {"walk": walk}) | {"task": name})
         except Exception as error:
-            results.append({"task": task_id, "unit": f"rehearse/{task_id}/1", "safe": task_id in unit_mod.SAFE,
+            results.append({"task": name, "unit": f"rehearse/{task_id}/1", "safe": task_id in unit_mod.SAFE,
                             "status": "not started", "reason": driver.fault(error), "record": "missing",
                             "playable": False, "steps": []})
     playable = sum(1 for r in results if r["playable"])
@@ -477,7 +562,7 @@ def rehearse(task_ids: list[str], program: Path, out: Path, *, start: Path | Non
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Rehearse K2 reference scripts through the real driver.")
-    parser.add_argument("tasks", nargs="+", help="task ids (M1..M11) or 'all'")
+    parser.add_argument("tasks", nargs="+", help="task ids (M1..M11), 'all', or a walk of rehearse.json")
     parser.add_argument("--program", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--start", type=Path, default=None)

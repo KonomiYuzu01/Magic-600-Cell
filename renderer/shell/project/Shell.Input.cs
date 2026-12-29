@@ -191,6 +191,6 @@ public partial class Shell
     private void DropOnLocal(string from, Vector2 at)
     {
         if (from == ViewChoice.Local || _chrome is not { } chrome || chrome.Routes.Covered(at) || !ReferenceEquals(chrome.Frame.ViewUnder(at), chrome.Frame.Local)) return;
-        if (ShellLocal.Aim() is int cell) chrome.Frame.Say($"Local frames cell {cell}, the selected sticker's cell");
+        if (ShellLocal.Aim() is int cell) chrome.Frame.Say($"Local frames cell {CapNaming.Cell(cell)}, the selected sticker's cell");
     }
 }

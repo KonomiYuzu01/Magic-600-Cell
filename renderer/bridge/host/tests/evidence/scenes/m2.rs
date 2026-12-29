@@ -21,7 +21,7 @@ const PRODUCT: &str = r#"{
 }"#;
 
 pub(super) fn resume(run: &Run, root: &Path) {
-    let user = path(&root.parent().unwrap().join("settings"));
+    let user = path(&root.join("overlay")); // as in a unit's world, where the driver looks at the file before each start
     let table = references::table();
     // SAFETY: live shim, sized callbacks and readable strings.
     unsafe {

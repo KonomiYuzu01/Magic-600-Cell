@@ -865,6 +865,7 @@ impl<S: Store> CommandLayer<S> {
         if self.table.row(&program.row).is_some_and(|row| row.lane == Lane::View) {
             self.fenced.insert(id, program);
         }
+        self.end_run_word(id, CancelReason::ByUser);
         self.settle(&key, Status::Cancelled(CancelReason::ByUser));
         self.generation += 1;
         true

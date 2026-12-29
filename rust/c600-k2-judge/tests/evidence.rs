@@ -21,6 +21,13 @@ fn row<const N: usize>(launch: usize, kind: &str, own: [(&str, Value); N]) -> Va
     Value::Object(fields)
 }
 
+/// The program's word of what is in force: `laid` and `file` stand for the digests, and a file that is there is used.
+fn customised(launch: usize, laid: Option<&str>, file: Option<&str>) -> Value {
+    let digest = |name: Option<&str>| text(&name.map_or("0".repeat(64), |name| sha256_hex(name.as_bytes())));
+    let look = int(usize::from(file.is_some()));
+    row(launch, "overlay", [("last", digest(file)), ("look", look), ("rows", int(0)), ("state", digest(laid))])
+}
+
 fn is(row: &Value, kind: &str) -> bool {
     v(row, "kind") == &text(kind)
 }
@@ -178,6 +185,11 @@ impl Run {
         let (mut rows, first) = tell(1, &[(&frames[0], 0), (&frames[1], 0), (&frames[2], 0)]);
         let (second, last) = tell(2, &[(&frames[3], 1), (&frames[1], 1), (&frames[0], 1), (&frames[0], 2)]);
         rows.extend(second);
+        // The first launch finds no customisation file, and the second one has its own.
+        for (launch, file) in [(1, None), (2, Some("file"))] {
+            let at = rows.iter().position(|r| is(r, "launch") && v(r, "launch") == &int(launch)).unwrap() + 1;
+            rows.splice(at..at, [customised(launch, None, file), customised(launch, Some("laid"), file)]);
+        }
         Self { copy, seals, folders, rows, works: vec![first, last] }
     }
 
@@ -187,6 +199,10 @@ impl Run {
         for (launch, [dispatch, job]) in launches.iter_mut().zip(&self.works) {
             let Value::Object(fields) = launch else { panic!() };
             fields.insert("works".into(), object([("dispatch", dispatch.clone()), ("job", job.clone())]));
+        }
+        for (launch, file) in launches.iter_mut().zip([Value::Null, text(&sha256_hex(b"file"))]) {
+            let Value::Object(fields) = launch else { panic!() };
+            fields.insert("overlay".into(), file);
         }
         object([
             ("format", text("c600-k2-ends-1")),
@@ -321,6 +337,83 @@ fn j1_a_whole_stream() {
     let a = &v(&facts, "solves").as_array().unwrap()[0];
     let run_only = v(&given.seals[0], "length").as_i64().unwrap() - 3;
     assert_eq!((v(a, "openings"), v(a, "actions")), (&int(2), &Value::Int(run_only)));
+}
+
+/// The run says which customisations were in force in each launch, and never others than those of the file that the driver
+/// saw there: another file, one that the program does not tell of and one that it tells of alone prove nothing. A launch
+/// that opened a solve and says nothing of them, or whose driver did not look, is named.
+#[test]
+fn k2_c5_the_customisations_of_a_run_are_those_of_its_files() {
+    let run = Run::new("customised");
+    let facts = run.told(&run.rows).unwrap();
+    let digest = |name: &str| text(&sha256_hex(name.as_bytes()));
+    let none = || text(&"0".repeat(64));
+    let one = |launch: usize, state: Value, last: Value, look: usize| {
+        object([("last", last), ("launch", int(launch)), ("look", int(look)), ("rows", int(0)), ("state", state)])
+    };
+    let wanted = vec![
+        one(1, none(), none(), 0),
+        one(1, digest("laid"), none(), 0),
+        one(2, none(), digest("file"), 1),
+        one(2, digest("laid"), digest("file"), 1),
+    ];
+    assert_eq!(v(&facts, "customisations"), &Value::Array(wanted));
+
+    let at = |launch: usize| run.rows.iter().position(|r| is(r, "overlay") && v(r, "launch") == &int(launch)).unwrap();
+    let edited = |edit: &dyn Fn(&mut Vec<Value>)| {
+        let mut rows = run.rows.clone();
+        edit(&mut rows);
+        run.told(&rows)
+    };
+    unprovable(edited(&|rows| rows[at(2)] = customised(2, None, Some("other"))), "customisation file");
+    unprovable(edited(&|rows| rows[at(2)] = customised(2, None, None)), "customisation file");
+    unprovable(edited(&|rows| rows[at(1)] = customised(1, None, Some("file"))), "customisation file");
+    // A file that is there and not used: set aside, unreadable, or not looked at in safe mode.
+    let unused = |row: &mut Value, laid: Option<&str>, look: usize| {
+        *row = customised(2, laid, None);
+        *change(row, "look") = int(look);
+    };
+    for look in [2, 3, 4] {
+        assert!(edited(&|rows| unused(&mut rows[at(2)], None, look)).is_ok(), "{look}");
+    }
+    // The program reads the file again when it lays it, so what was laid counts as what was found does: another file, or
+    // one that could be used and then not, is not the driver's.
+    unprovable(edited(&|rows| rows[at(2) + 1] = customised(2, Some("laid"), Some("other"))), "customisation file");
+    unprovable(edited(&|rows| rows[at(1) + 1] = customised(1, Some("laid"), Some("file"))), "customisation file");
+    for look in [2, 3] {
+        unprovable(edited(&|rows| unused(&mut rows[at(2) + 1], Some("laid"), look)), "customisation file");
+        let twice = |rows: &mut Vec<Value>| {
+            unused(&mut rows[at(2)], None, look);
+            unused(&mut rows[at(2) + 1], Some("laid"), look);
+        };
+        assert!(edited(&twice).is_ok(), "{look}");
+    }
+    refused(edited(&|rows| *change(&mut rows[at(2)], "look") = int(5)), "customisations");
+
+    let named = |facts: Value| v(&facts, "unprovable").as_array().unwrap()[2..].to_vec();
+    let silent = |rows: &mut Vec<Value>| rows.retain(|r| !is(r, "overlay") || v(r, "launch") != &int(1));
+    assert_eq!(named(edited(&silent).unwrap()), [text("customisations.1")]);
+    // What was found is no word of what was laid. Safe mode lays nothing, and says so at once.
+    let found_only = |rows: &mut Vec<Value>| drop(rows.remove(at(2) + 1));
+    assert_eq!(named(edited(&found_only).unwrap()), [text("customisations.2")]);
+    let safe = |rows: &mut Vec<Value>| {
+        found_only(rows);
+        unused(&mut rows[at(2)], None, 4);
+    };
+    assert!(named(edited(&safe).unwrap()).is_empty());
+    // Said only after the solve was opened, it is no word of what it was opened with.
+    let late = |rows: &mut Vec<Value>| {
+        let told = [rows.remove(at(1)), rows.remove(at(1))];
+        let opened = rows.iter().position(|r| is(r, "opening")).unwrap() + 1;
+        rows.splice(opened..opened, told);
+    };
+    assert_eq!(named(edited(&late).unwrap()), [text("customisations.1")]);
+    let mut ends = run.ends(&run.rows);
+    let Value::Array(launches) = change(&mut ends, "launches") else { panic!() };
+    let Value::Object(fields) = &mut launches[1] else { panic!() };
+    fields.remove("overlay");
+    let read = run.read(&written(&run.rows).0, &ends, &run.folders).unwrap();
+    assert_eq!(named(read), [text("customisations.2")]);
 }
 
 /// A piece of work begins and fails before its row is queued. The rows that are there are whole and agree with
@@ -503,7 +596,10 @@ fn j1_a_bad_form_is_refused_first() {
     refused(edited(&|rows| *change(&mut rows[3], "kind") = text("thought")), "unknown kind");
     refused(edited(&|rows| *change(&mut rows[3], "from") = text("driver")), "fields of a row");
     refused(edited(&|rows| rows[3] = row(1, "stop", [("lost", int(0)), ("note", text("x"))])), "fields of a row");
-    let twice = |rows: &mut Vec<Value>| rows.insert(3, rows[2].clone());
+    let twice = |rows: &mut Vec<Value>| {
+        let begin = rows.iter().position(|row| is(row, "begin")).unwrap();
+        rows.insert(begin, rows[begin].clone());
+    };
     let mut rows = run.rows.clone();
     twice(&mut rows);
     refused(run.told(&rows), "begins twice");

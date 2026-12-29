@@ -60,6 +60,6 @@ public sealed class LocalPlan
 
     // Local's readout on the base puzzle while it draws; none with Jumble on, where the Jumble host's LocalCap says it.
     public string? Words => Jumble || Framed is not int cell ? null
-        : BySelection ? "Local frames cell " + cell + ", the selected sticker's cell. Clear the selection to return to cell " + Default + "."
-        : "Local shows cell " + cell + "'s turning region by default. " + (AutoFrame ? Hint : "Auto-framing is off.");
+        : BySelection ? "Local frames cell " + CapNaming.Cell(cell) + ", the selected sticker's cell. Clear the selection to return to cell " + CapNaming.Cell(Default) + "."
+        : "Local shows cell " + CapNaming.Cell(cell) + "'s turning region by default. " + (AutoFrame ? Hint : "Auto-framing is off.");
 }

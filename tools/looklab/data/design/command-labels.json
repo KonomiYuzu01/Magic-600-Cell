@@ -111,7 +111,7 @@
     "operation.preview.commit": "Previews, checks again and commits your own macro in one press.",
     "session.rollback": "Rolls the move history back or forward to just after an action you name (0 is the session's start), one undo or redo at a time.",
     "research.archive.inventory": "Lists each record of a published research import: its stage, its format, and whether it was recognised, intact and read.",
-    "research.claims": "Lists the claim groups: each statement, its scope, its data status, whether it is ready to check, and its latest verdict.",
+    "research.claims": "Lists the claim groups: each statement, its scope, its data status, whether it is ready to check, and its latest verdict. With a claim's name after the row, opens that claim.",
     "research.check.report": "Shows one check's report: its verdict, the checker and the trace for each claim.",
     "evidence.word": "Shows the evidence word for a claim group's statement: the claim, the decision, the scope, the premises and the source.",
     "research.runs": "Lists the research runs: each one's input, outcome, stop reason, coverage, outputs and whether it reproduces.",

@@ -1402,12 +1402,12 @@ EXPECT["raw-off"] = expect_raw_off
 BASE_LOCAL_STEPS = ["start", "wait 2500 ms", "click 0.02 0.02", "wait 800 ms", "click 0.42 0.38", "wait 800 ms",
                     "click 0.58 0.62", "wait 800 ms", "click 0.5 0.5", "wait 800 ms", "chord J", "wait 700 ms",
                     "chord Ctrl+Z", "wait 3000 ms"]
-BASE_LOCAL_DEFAULT = "Local shows cell 0's turning region by default. Select a sticker to frame its cell."
+BASE_LOCAL_DEFAULT = "Local shows cell C1's turning region by default. Select a sticker to frame its cell."
 STICKERS_PER_CELL = 433  # 259,800 sticker slots over 600 cells (ShellPick.Picked.Cell)
 
 
 def base_local_words(cell: int, by_selection: bool) -> str:
-    return (f"Local frames cell {cell}, the selected sticker's cell. Clear the selection to return to cell 0."
+    return (f"Local frames cell C{cell + 1}, the selected sticker's cell. Clear the selection to return to cell C1."
             if by_selection else BASE_LOCAL_DEFAULT)
 
 

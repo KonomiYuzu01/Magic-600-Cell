@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 
 namespace Magic600.Chrome;
 
@@ -221,6 +222,19 @@ public sealed class FileChoice
         }
         found.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name) is var c && c != 0 ? c : string.CompareOrdinal(a.Relative, b.Relative));
         return found;
+    }
+
+    /// <summary>The digest (64 hexadecimal digits) that a small JSON file has under this name, or nothing.</summary>
+    public static string Digest(string path, string field, int most = 1 << 20)
+    {
+        try
+        {
+            if (new FileInfo(path) is not { Exists: true } file || file.Length > most) return "";
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(path));
+            return document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String
+                && value.GetString() is { Length: 64 } text && text.All(Uri.IsHexDigit) ? text : "";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return ""; }
     }
 
     /// <summary>Redacts a full disk path to its bare file or folder name for console records; relative archive names stay as typed.</summary>

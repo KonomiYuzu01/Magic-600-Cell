@@ -58,7 +58,7 @@ internal static partial class Program
         var cellJson = string.Join(",", list.Select(m =>
             "[" + m.Row + "," + S(m.Status) + ",[" + S(m.Label) + ",\"" + m.Mark + "\",\"" + m.Piece + "\"]]"));
         var edgeJson = string.Join(",", edgeArr.Select(e => $"[{e.From},{e.To}]"));
-        return "{\"version\":1,\"module\":\"" + module + "\",\"entry\":\"draw\",\"author\":\"" + author + "\",\"layout\":\"puzzle\",\"state\":" + state + ",\"digest\":\"" + (digest ?? "d" + state) + "\",\"sheet\":[1200,800],\"cell\":null,\"rows\":" + list.Length
+        return "{\"version\":1,\"module\":\"" + module + "\",\"entry\":\"draw\",\"author\":\"" + author + "\",\"source\":\"" + K2V1Source + "\",\"layout\":\"puzzle\",\"state\":" + state + ",\"digest\":\"" + (digest ?? "d" + state) + "\",\"sheet\":[1200,800],\"cell\":null,\"rows\":" + list.Length
             + ",\"marks\":[" + markJson + "],\"edges\":[" + edgeJson + "],\"columns\":[\"label\",\"mark\",\"piece\"],\"cells\":[" + cellJson
             + "],\"unplaced_rows\":[],\"unplaced_edges\":[],\"coverage\":null,\"legend\":{\"value\":\"\",\"cuts\":[],\"ink\":[],\"size\":\"\",\"radii\":[]}}";
     }

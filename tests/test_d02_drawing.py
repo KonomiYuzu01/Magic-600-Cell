@@ -594,7 +594,11 @@ class ChromeOpening(unittest.TestCase):
     def test_the_opening_height(self):
         panes = text(CHROME / "Model" / "ViewPanes.cs")
         self.assertIn("public const double OpeningShare = .6;", panes)
-        self.assertIn(": Math.Max((int)Math.Floor(Math.Min(width, height * OpeningShare)), height - Math.Max(0, need));", panes)
+        # K2: the sections keep 160 pixels in a low slot, as long as the opening keeps two fifths of it.
+        self.assertIn("public const int SectionsLeast = 160;", panes)
+        self.assertIn("public const double OpeningLeast = .4;", panes)
+        self.assertIn(": Math.Max((int)Math.Floor(Math.Min(width, Math.Max(height * OpeningLeast, Math.Min(height * OpeningShare, "
+                      "height - SectionsLeast)))), height - Math.Max(0, need));", panes)
 
     def test_the_slot_and_the_ground(self):
         frame = text(CHROME / "Ui" / "ChromeFrame.cs")
@@ -872,8 +876,8 @@ class LocalOnTheBasePuzzle(unittest.TestCase):
         self.assertIsNone(record["state"])
 
     def plan(self, framed, by_selection=False, cap=0):
-        words = (f"Local frames cell {framed}, the selected sticker's cell. Clear the selection to return to cell 0."
-                 if by_selection else f"Local shows cell {framed}'s turning region by default. Select a sticker to frame its cell.")
+        words = (f"Local frames cell C{framed + 1}, the selected sticker's cell. Clear the selection to return to cell C1."
+                 if by_selection else f"Local shows cell C{framed + 1}'s turning region by default. Select a sticker to frame its cell.")
         return {"jumble": False, "cap": cap, "framed": framed, "by_selection": by_selection, "words": words}
 
     def dump(self, do, framed, slot=None, by_selection=False, opening=True, lines=None):

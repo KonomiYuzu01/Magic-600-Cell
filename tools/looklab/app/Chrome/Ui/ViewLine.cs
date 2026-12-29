@@ -3,6 +3,22 @@ using Godot;
 
 namespace Magic600.Chrome;
 
+// A part of a view's readouts that takes one line or none while the view is low (ViewFrame.Fold).
+public interface IFolds { void Fold(bool on); }
+
+// A sentence with a shorter one for a low view. The whole sentence is then its tooltip.
+internal sealed partial class FoldLine : HBoxContainer, IFolds
+{
+    private readonly Label line;
+    private string words = "", tip = "";
+    private string? brief;
+    private bool folded;
+    public FoldLine(Label line) { this.line = line; }
+    public void Say(string words, string? brief, string? tip) { (this.words, this.brief, this.tip) = (words, brief, tip ?? ""); Write(); }
+    public void Fold(bool on) { folded = on; Write(); }
+    private void Write() => (line.Text, line.TooltipText) = folded && brief != null ? (brief, tip.Length > 0 ? words + "\n" + tip : words) : (words, tip);
+}
+
 // A readout line of its own on a view's frame, below the status (ported from the Jumble host's default-cap line, which
 // now uses it): dim, wrapped, its tooltip the hint. No words remove the line, unless the caller keeps it: SF5 (27 Nov
 // 2026), a kept line stays blank at the height it had, so a view's opening keeps its size while what the line reads
@@ -34,10 +50,10 @@ public static class ViewLine
 
     // A readout line with an optional small keyboard-focusable action button on the same row.
     public static void SetAction(ViewFrame view, string name, string? words, string? tip, Color colour,
-        string? action = null, string? actionTip = null, System.Action? onAction = null)
+        string? action = null, string? actionTip = null, System.Action? onAction = null, string? brief = null)
     {
         if (!GodotObject.IsInstanceValid(view)) return;
-        HBoxContainer? row = view.Readouts.GetNodeOrNull<HBoxContainer>(name);
+        FoldLine? row = view.Readouts.GetNodeOrNull<FoldLine>(name);
         if (words == null)
         {
             if (row != null) { view.Readouts.RemoveChild(row); row.QueueFree(); }
@@ -47,8 +63,8 @@ public static class ViewLine
         Button button;
         if (row == null)
         {
-            row = new HBoxContainer { Name = name, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             line = ChromeWidgets.Text("", "MicroLabel"); line.Name = "Text";
+            row = new FoldLine(line) { Name = name, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.MouseFilter = Control.MouseFilterEnum.Pass;
             line.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             button = new Button { Name = "ApplyButton", ThemeTypeVariation = "ToolButton", Visible = false };
@@ -60,7 +76,7 @@ public static class ViewLine
             line = row.GetNode<Label>("Text");
             button = row.GetNode<Button>("ApplyButton");
         }
-        line.Text = words; line.TooltipText = tip ?? "";
+        row.Say(words, brief, tip);
         line.AddThemeColorOverride("font_color", colour);
         bool show = action != null && onAction != null;
         if (button.Visible != show) button.Visible = show;

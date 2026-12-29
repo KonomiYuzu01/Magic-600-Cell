@@ -105,7 +105,7 @@ internal static partial class Program
     private static void K2OrbitTheOrderIsTheNumber()
     {
         K2OrbitHost host = K2OrbitOpen(); Sequence(host.Page.Lines!.Select(line => line.Position), new[] { 115, 237, 431, 512, 600 }); Equal(host.Page.Chosen, null, "a line is chosen already"); host.Turn(); host.Frames(); Equal(host.Page.Chosen, null, "a line is chosen after a turn");
-        Sequence(host.Page.Lines!.Select(line => line.Text), new[] { "115 · holds 77 · other piece", "237 · holds 237 · turned", "431 · holds 512 · other piece", "512 · holds 431 · other piece", "600 · holds 115 · other piece" });
+        Sequence(host.Page.Lines!.Select(line => line.Text), new[] { "115 · holds 77", "237 · turned", "431 · holds 512", "512 · holds 431", "600 · holds 115" });
         // The host's order is the number's, and an answer in another one is none.
         host = K2OrbitOpen(one => one.Reversed = true); Equal((host.Page.Lines, host.Page.Count), ((IReadOnlyList<OrbitLine>?)null, SessionFeed.Unreadable));
         foreach (string file in new[] { "app/Chrome/Model/OrbitPage.cs", "app/Chrome/Ui/OrbitPage.cs" })
@@ -171,7 +171,7 @@ internal static partial class Program
         K2OrbitHost host = K2OrbitOpen(); host.Page.Choose(host.Line(237)); host.Page.Buffer("A"); Equal(host.Sent.Single(), """buffer.assign {"role":"A","position":237}""", "another buffer than the certified one is held back");
         // The words say what they are, each has its own press, and none is lit, pressed or filled in.
         string view = Read("app/Chrome/Ui/OrbitPage.cs"); Check(view.Contains("\"Ways are listed for these two\"", StringComparison.Ordinal), "they stand without their reason"); Check(!Regex.IsMatch(view, @"""[^""\n]*\b([Mm]ust|[Oo]nly|[Aa]llowed|[Vv]alid|[Yy]our)\b|ButtonPressed|ToggleMode"), "they look like a rule or a choice");
-        Check(view.Contains("$\"Buffer {role}: {at}\"", StringComparison.Ordinal) && view.Contains("page.Certified(role), false)", StringComparison.Ordinal), "they have no press of their own");
+        Check(view.Contains("$\"Buffer {role}: {PlaceNames.Place(at)}\"", StringComparison.Ordinal) && view.Contains("page.Certified(role), false)", StringComparison.Ordinal), "they have no press of their own");
         // They hold in every state, and the strip alone shows which buffers the solver has.
         host.Turn(); host.Page.Certified("B"); Equal(host.Sent.Count, 2); Check(!Regex.IsMatch(Read("app/Chrome/Model/OrbitPage.cs"), "solve\\.roles|StripRoles"), "the page shows the solver's buffers a second time");
         foreach (OrbitSeed seed in Enumerable.Range(0, 35).SelectMany(K2OrbitTable.Of)) Check(seed.A != seed.B, OrbitAtlas.Name(seed.Orbit) + " has one buffer");

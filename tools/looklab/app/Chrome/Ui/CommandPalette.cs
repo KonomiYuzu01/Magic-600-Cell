@@ -71,6 +71,7 @@ public abstract partial class ChromeOverlay : Control
     }
     private void FinishOpen(bool opening, bool byKeyboard)
     {
+        if (opening) TipWatch.Open(this);
         if (opening) Safe.Raise(Opening);
         if (!opening || !IsInsideTree()) return;
         TokenSet t = Tokens();

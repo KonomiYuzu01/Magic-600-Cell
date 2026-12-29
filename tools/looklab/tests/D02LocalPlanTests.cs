@@ -14,13 +14,13 @@ internal static partial class Program
         Equal(LocalPlan.Default, 0, "the default is the lowest cell id");
         Equal(plan.Cap, (int?)0, "the cap Local follows");
         Check(!plan.BySelection, "the default counts as a selection");
-        Equal(plan.Words, "Local shows cell 0's turning region by default. " + LocalPlan.Hint, "the default's readout");
+        Equal(plan.Words, "Local shows cell C1's turning region by default. " + LocalPlan.Hint, "the default's readout");
         // A Jumble naming or host cap means nothing on the base puzzle.
         Equal(plan.Follow(150, 7, null), (int?)0, "the base puzzle reads a Jumble cap");
         // ADR-D01.41: a selection re-frames Local on its sticker's cell; clearing it returns Local to cell 0.
         Equal(plan.Follow(null, null, 412), (int?)412, "the selection's cell");
         Check(plan.BySelection && plan.Cap == 0, "the selection did not frame, or it moved the cap");
-        Equal(plan.Words, "Local frames cell 412, the selected sticker's cell. Clear the selection to return to cell 0.", "the selection's readout");
+        Equal(plan.Words, "Local frames cell C413, the selected sticker's cell. Clear the selection to return to cell C1.", "the selection's readout");
         Equal(plan.Follow(null, null, 412), (int?)412, "the same selection at the next step");
         Equal(plan.Follow(null, null, 9), (int?)9, "another selection");
         Equal(plan.Follow(null, null, null), (int?)0, "the cleared selection");
@@ -28,7 +28,7 @@ internal static partial class Program
         // Auto-framing off: Local stays on cell 0 and says so.
         plan.AutoFrame = false;
         Equal(plan.Follow(null, null, 33), (int?)0, "a selection with auto-framing off");
-        Equal(plan.Words, "Local shows cell 0's turning region by default. Auto-framing is off.", "the readout with auto-framing off");
+        Equal(plan.Words, "Local shows cell C1's turning region by default. Auto-framing is off.", "the readout with auto-framing off");
         plan.AutoFrame = true;
         Equal(plan.Follow(null, null, 33), (int?)33, "the newer selection once auto-framing is on again");
         // The default is a number, never read from the state.

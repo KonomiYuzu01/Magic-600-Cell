@@ -470,14 +470,19 @@ impl ProgramJob {
     /// its report, the run is inside the command that invoked the job, and when the shell invoked it the run may prepare
     /// a preview (ONE.34; finding B2 of the KN5 boundary attack, the owner's reading of 18 November 2026).
     pub fn run(&self) -> String {
-        format!("job-{}", self.job)
+        run_name(self.job)
     }
 
     /// The job whose run `run` is, if `run` is a job's run name.
     fn job_of(run: &str) -> Option<u64> {
         let job = run.strip_prefix("job-")?.parse().ok()?;
-        (format!("job-{job}") == run).then_some(job)
+        (run_name(job) == run).then_some(job)
     }
+}
+
+/// The name of the run of program job `job` ([`ProgramJob::run`]).
+fn run_name(job: u64) -> String {
+    format!("job-{job}")
 }
 
 /// A program job's output as the runtime's sinks gave it (LP3's C6, its second common need; draft): the value its
@@ -6529,7 +6534,8 @@ impl<S: Store> CommandLayer<S> {
     ///
     /// - Before the token is spent: the pinned menu (`KN5:input.row_not_built`); the forms of `revision`, KN0.2's
     ///   `RevisionRef`, of `post`, a text, of `orbits`, a list of naturals, and of `preview`, the number of the preview
-    ///   that shows the word (`KN5:input.argument_form`);
+    ///   that shows the word (`KN5:input.argument_form`); with Jumble on, that no preview is still computed
+    ///   (`KN5:stale.no_fresh_preview`);
     ///   `letters`, a non-empty list of objects of exactly `jumble.twist.menu`'s `cap` and `letter`
     ///   (`KN5:input.argument_form`), each of which binds and resolves against the pinned menu at its cap as
     ///   `jumble.twist.menu` resolves it (`KN2:input.rotation_request_malformed`, `KN2:input.*`) and is not the menu's
@@ -6576,6 +6582,11 @@ impl<S: Store> CommandLayer<S> {
         let Some(id) = nat(args.get(PREVIEW)) else {
             return refused(code::ARGUMENT_FORM, "`preview` is the number of the preview that shows the word");
         };
+        // As `operation.execute`: a press while a preview is computed leaves its token unspent. A long word takes long to
+        // resolve, so this is said first.
+        if self.jumbled.is_some() {
+            self.none_computing()?;
+        }
         let hidden_scramble = args.get("letters") == Some(&jumble_scramble_letters());
         let explicit = if hidden_scramble {
             None
@@ -6589,9 +6600,7 @@ impl<S: Store> CommandLayer<S> {
         if self.jumbled.is_none() {
             return refused(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on");
         }
-        // As `operation.execute`: a press while a preview is computed or inside the settle interval leaves its token
-        // unspent.
-        self.none_computing()?;
+        // So does a press inside the settle interval.
         if let Some(p) = self.slot.as_ref().filter(|p| p.id == id && Self::settles(p)) {
             self.settled(p)?;
         }
@@ -6863,6 +6872,7 @@ impl<S: Store> CommandLayer<S> {
                 self.drop_pending_filter_job(job);
                 let program = self.running.remove(&job).expect("a listed runner");
                 let reason = CancelReason::Superseded(invocation.command.clone());
+                self.end_run_word(job, reason.clone());
                 self.settle(&(program.caller.scope(), program.command.clone()), Status::Cancelled(reason));
                 self.fenced.insert(job, program);
             }
@@ -6993,6 +7003,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Settles a program job that has ended and left the running ones, and gives its receipt.
     fn close_program(&mut self, program: &ProgramJob, status: Status) -> Option<Receipt> {
+        // A run that ends before its word's preview is there has no preview.
+        self.end_run_word(program.job, CancelReason::ReplacedRevision);
         let key = (program.caller.scope(), program.command.clone());
         self.settle(&key, status);
         self.generation += 1;

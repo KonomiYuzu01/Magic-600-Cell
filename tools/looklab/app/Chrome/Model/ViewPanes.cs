@@ -113,8 +113,11 @@ public static class ViewPanes
     // at least the slot's width or `OpeningShare` of its height, the smaller; longer sections scroll. None while Local has
     // nothing to draw, so its empty sentence takes the place.
     public const double OpeningShare = .6;
+    // K2: an open list below it keeps this many pixels in a low slot too, as long as the picture keeps two fifths.
+    public const int SectionsLeast = 160;
+    public const double OpeningLeast = .4;
     public static int OpeningHeight(int width, int height, bool shown, int need) => !shown || width <= 0 || height <= 0 ? 0
-        : Math.Max((int)Math.Floor(Math.Min(width, height * OpeningShare)), height - Math.Max(0, need));
+        : Math.Max((int)Math.Floor(Math.Min(width, Math.Max(height * OpeningLeast, Math.Min(height * OpeningShare, height - SectionsLeast)))), height - Math.Max(0, need));
 
     // K2 P7: the opening's height while something holds it (a pointer button, or a turn that is previewed there): what it was,
     // as far as the slot has room, so nothing that opens below it resizes the puzzle under a hand. Afterwards it changes once.

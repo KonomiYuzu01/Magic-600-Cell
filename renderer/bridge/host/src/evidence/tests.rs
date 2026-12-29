@@ -11,13 +11,13 @@ type Owned = std::os::fd::OwnedFd;
 type Owned = std::os::windows::io::OwnedHandle;
 
 /// A record that lives as long as this test program, and the reader of its pipe.
-fn recorded() -> (&'static Record, PipeReader) {
+pub(crate) fn recorded() -> (&'static Record, PipeReader) {
     let (reader, writer) = pipe().unwrap();
     let record = Record::over(File::from(Owned::from(writer)), 3).unwrap();
     (Box::leak(Box::new(record)), reader)
 }
 
-fn solve(record: &'static Record, epoch: u64) -> Solve {
+pub(crate) fn solve(record: &'static Record, epoch: u64) -> Solve {
     let mut solve = Solve { record: Some(record), genesis: Some([epoch as u8; 32]), opening: 0, told: 0 };
     solve.open(epoch);
     solve
@@ -31,6 +31,12 @@ fn rows(mut reader: PipeReader) -> Vec<Value> {
 
 fn number(row: &Value, name: &str) -> i64 {
     row.get(name).unwrap_or_else(|| panic!("no {name} in {}", row.canonical())).as_i64().unwrap()
+}
+
+/// Ends `record` and gives the kinds of its rows.
+pub(crate) fn told(record: &Record, reader: PipeReader) -> Vec<String> {
+    record.stop();
+    kinds(&rows(reader))
 }
 
 fn kinds(rows: &[Value]) -> Vec<String> {

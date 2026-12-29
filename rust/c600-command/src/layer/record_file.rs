@@ -9,6 +9,8 @@
 //! - `solve` is the number of the step that began the solve, and an orbit that was never mixed in it has that one. `of` is
 //!   `solve`, or `step` for the stretch after the finishing step `after` up to the step `step`. Only the file of a solve
 //!   has `solved`, whether every label is at home, and then `step` is the one that did it.
+//! - `macros` lists at most ten, and `macros_omitted` says how many more there are. A file of a build before that field has
+//!   no such line: when it lists ten macros, it does not say whether there were others.
 //! - `orbits` are in the rail's order; one without a `step` is not finished. `state` is the digest of the last state.
 
 use super::solve_record::{number, or_null, text, CompletionRecordRef};

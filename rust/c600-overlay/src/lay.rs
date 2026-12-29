@@ -227,6 +227,10 @@ fn bind(
     if product.router.iter().flatten().any(|spec| spec.command == *command && spec.destination.is_some()) {
         return Err(("twist-key", format!("{command} keeps its shipped keys")));
     }
+    if is_own(command) && (binding.context != GLOBAL || binding.argument.is_some()) {
+        let why = format!("{command} is your own program: its key works everywhere and names no argument");
+        return Err(("own-program", why));
+    }
     if binding.context != GLOBAL {
         return Ok(router.to_vec());
     }
@@ -241,8 +245,14 @@ fn bind(
         .collect()
 }
 
+/// Whether `command` is a row of the solver's own programs, which the window does not have: only the router runs it.
+fn is_own(command: &str) -> bool {
+    command.starts_with("tool.")
+}
+
 /// `specs` with `chord` bound as `binding` says. The router runs a row by the arguments that its `built_in` binding
-/// gives, the global one or, for a row with none, such as the editor's preview, that of another class; a row that it
+/// gives, the global one or, for a row with none, such as the editor's preview, that of another class, and a row of the
+/// solver's own programs without any; another row that it
 /// does not know, whose built-in arguments disagree or come from the focused list, or whose argument the key names, is
 /// the window's, and the router then leaves the chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts
 /// drop that binding alone.
@@ -283,7 +293,7 @@ fn route(
         let details: BTreeSet<String> = findings.into_iter().map(|finding| finding.detail).collect();
         return Err(("conflict", details.into_iter().collect::<Vec<_>>().join("; ")));
     }
-    if own.is_empty() || !one {
+    if !one || own.is_empty() && !is_own(&binding.command) {
         next.pop();
     }
     Ok(next)

@@ -315,6 +315,16 @@
    ],
    "note": "Sets how both views draw the pieces outside the focus layer. A faded or hidden one takes no click. Argument: shown, faded or hidden; none takes the next.",
    "request": "K2"
+  },
+  {
+   "id": "jumble.pose_tree",
+   "label": "Pose tree",
+   "kind": "query",
+   "contexts": [
+    "puzzle"
+   ],
+   "note": "Shows the Bruhat-Tits pose tree of a piece in Script panel 1. Argument: a written piece name and left or right; none uses the selected piece and left.",
+   "request": "K2"
   }
  ]
 }

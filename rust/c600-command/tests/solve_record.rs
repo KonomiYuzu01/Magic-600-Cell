@@ -733,7 +733,7 @@ fn no_date_is_made_up() {
     let (mut f, begun) = Solve::mixed();
     f.turn(&star(20));
     let read = f.read(begun);
-    for field in ["first", "days", "turns", "commits", "macros"] {
+    for field in ["first", "days", "turns", "commits", "macros", "macros_omitted"] {
         assert_eq!(read.get(field), Some(&Value::Null), "{field}");
     }
     assert!(day(&read, "last").is_some());
@@ -817,6 +817,47 @@ fn a_record_says_what_the_solver_did() {
     let read = f.read(0);
     assert_eq!((read.get("puzzle"), read.get("complete")), (Some(&text("jumble-on")), Some(&Value::Bool(true))));
     assert_eq!((read.get("entry"), read.get("start")), (Some(&number(0)), Some(&text("home"))));
+}
+
+/// The list of the macros is cut, and the record and its file say how many it leaves out, of the whole solve and of a
+/// stretch. Where the macros are not known, that number is not known either.
+#[test]
+fn a_record_says_how_many_macros_it_leaves_out() {
+    let (mut f, begun) = (Solve::new(), 0);
+    f.turn(&[star(33), star(20)].concat());
+    let count = |record: &Value| {
+        let listed = record.get("macros").unwrap().as_array().map(<[Value]>::len);
+        (listed, record.get("macros_omitted").expect("the number of the others").clone())
+    };
+    let mut seen = Vec::new();
+    // The last turn takes them all back, so that one stretch has them all.
+    let letters: Vec<i64> = (1..=12).collect();
+    for letter in &letters {
+        let name = format!("m{letter:02}");
+        let save = [
+            ("confirm", Value::Bool(true)),
+            ("name", text(&name)),
+            ("word", json::object([("recipe", word(&[*letter]))])),
+        ];
+        f.done(MACRO_SAVE_ROW, json::object(save));
+        let pin = json::object([("record", text(&macro_record(&name))), ("version", Value::Int(1))]);
+        let shown = f.preview_of(json::object([("draft", json::object([("macro", pin)]))]));
+        f.done("operation.execute", shown);
+        seen.push(count(&f.read(begun)));
+    }
+    let of = |n: usize| (Some(n.min(10)), number(n.saturating_sub(10) as u64));
+    assert_eq!(seen, (1..=12).map(of).collect::<Vec<_>>());
+    let step = f.turn(&[back(&letters), back(&star(20))].concat());
+    for entry in [None, Some(step)] {
+        for words in [false, true] {
+            let (file, answer) = f.file(begun, entry, words);
+            assert_eq!(count(&parsed(&file)), of(12), "{file}");
+            // A name that is not in the file is no text of it.
+            assert_eq!(answer.get("texts"), Some(&number(if words { 10 } else { 0 })));
+        }
+    }
+    let (f, imported) = Solve::mixed();
+    assert_eq!(count(&f.read(imported)), (None, Value::Null));
 }
 
 // ----- the record as a file (SM-11) -----
@@ -964,7 +1005,7 @@ fn a_file_says_solved_only_when_every_label_is_home() {
     f.undo();
     f.undo();
     let (file, _) = f.file(begun, None, false);
-    for field in ["solved", "unfinished", "turns", "commits", "days", "macros", "state", "last"] {
+    for field in ["solved", "unfinished", "turns", "commits", "days", "macros", "macros_omitted", "state", "last"] {
         assert_eq!(parsed(&file).get(field), Some(&Value::Null), "{field}: {file}");
     }
     assert_eq!(f.read(begun).get("file"), Some(&text("600-cell-solve.json")));

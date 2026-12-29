@@ -1711,3 +1711,42 @@ fn p5_14_filter_check_limits_enforces_chars_and_depth_without_tables() {
     let over_chars = "a".repeat(MAX_FILTER_CHARS + 1);
     assert_eq!(Filter::check_limits(&over_chars), Err(FilterRefusal::TooLong));
 }
+
+/// The program's window spells the names of the open solve's pieces and places itself (`tools/looklab/app/Chrome/Model/PlaceNames.cs`):
+/// from the orbit, the lowest slot of the place, and the letters of that slot's region. The letters and one name of each
+/// end of every orbit are in the file that the window's own tests read. `C600_WRITE_NAMES=1` writes it.
+#[test]
+fn the_window_spells_the_names_from_the_lowest_slot() {
+    let f = fixture();
+    let mut lowest = vec![usize::MAX; NP];
+    for (slot, &piece) in f.exact.model.slot_piece.iter().enumerate().rev() {
+        lowest[piece as usize] = slot;
+    }
+    let name = |at: usize| f.names.typed(Object::Piece(at)).expect("every piece has a name");
+    let mut letters = vec![String::new(); CELL_SLOTS];
+    for at in 0..NP {
+        if lowest[at] < CELL_SLOTS {
+            letters[lowest[at]] = name(at).rsplit('.').next().unwrap().to_owned();
+        }
+    }
+    let mut ends: BTreeMap<i64, (usize, usize)> = BTreeMap::new();
+    for at in 0..NP {
+        let (cell, region) = (lowest[at] / CELL_SLOTS + 1, &letters[lowest[at] % CELL_SLOTS]);
+        let orbit = i64::from(f.exact.model.orbit_id[at]);
+        let spelled = if orbit < 0 { format!("C{cell}.{region}") } else { format!("O{orbit:02}.C{cell}.{region}") };
+        assert_eq!(name(at), spelled, "piece {at}");
+        assert_eq!(f.names.typed(Object::Position(at)).unwrap(), format!("@{spelled}"), "position {at}");
+        ends.entry(orbit).and_modify(|ends| ends.1 = at).or_insert((at, at));
+    }
+    let known: Vec<String> = ends
+        .values()
+        .flat_map(|&(first, last)| [first, last])
+        .map(|at| format!("  \"{at}\": \"{}\"", name(at)))
+        .collect();
+    let written = format!("{{\n \"letters\": \"{}\",\n \"names\": {{\n{}\n }}\n}}\n", letters.join(" "), known.join(",\n"));
+    let path = assets_dir().join("..").join("tools").join("looklab").join("tests").join("host_names.json");
+    if std::env::var_os("C600_WRITE_NAMES").is_some() {
+        fs::write(&path, &written).expect("the file of the window's tests is written");
+    }
+    assert_eq!(fs::read_to_string(&path).expect("the file of the window's tests").replace("\r\n", "\n"), written);
+}

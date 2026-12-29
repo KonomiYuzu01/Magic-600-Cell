@@ -16,12 +16,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 K2 = ROOT / "renderer" / "shell" / "k2_reference"
 sys.path[:0] = [str(K2), str(ROOT / "tests")]
 
+import beside  # noqa: E402
 import check  # noqa: E402
 import driver  # noqa: E402
 import facts  # noqa: E402
@@ -132,6 +134,8 @@ class ScriptHostWindow:
         interrupt_at_do: int | None = None,
         hold_key_on_do: bool = False,
         drop_record: bool = False,
+        look: dict | None = None,
+        laid: dict | None = None,
     ) -> None:
         self.world = world
         self.journal = world / "session" / "journal"
@@ -148,6 +152,7 @@ class ScriptHostWindow:
         self.interrupt_at_do = interrupt_at_do
         self.hold_key_on_do = hold_key_on_do
         self.drop_record = drop_record
+        self.look, self.laid = look, laid  # what differs in its rows of the customisations; {} for no row
         self.record = None
         self.running = False
         self.down: list[str] = []
@@ -168,6 +173,22 @@ class ScriptHostWindow:
         self.palette_open = False
         self.typed = ""
         self.line = None
+        self.later, self.sleeps = [], clock.sleep  # what the program does by itself, and when
+        clock.sleep = self._sleep
+
+    def _sleep(self, seconds: float) -> None:
+        self.sleeps(seconds)
+        for due in [one for one in self.later if one[0] <= self.clock.monotonic()]:
+            self.later.remove(due)
+            due[1]()
+            self._written()
+
+    def _written(self) -> None:
+        """Until the record has the rows: the pipe is read beside."""
+        import time as _t
+        deadline = _t.monotonic() + 5.0
+        while self.record.stream.n < self.host_written + self.launch_no and not self.record.lost and _t.monotonic() < deadline:
+            _t.sleep(0.001)
 
     def _emit_host(self, kind: str, **fields: object) -> None:
         if not self.record or self.record.lost or self.drop_record:
@@ -219,7 +240,7 @@ class ScriptHostWindow:
             self.redo_stack.append(popped)
             post = self.state_stack[-1]
             self._append_journal(post)
-            self._emit_host("action", work="dispatch", id=wid, order=len(self.state_stack), state=post)
+            self._emit_host("action", work="dispatch", id=wid, order=private_record.solve(self.journal.read_bytes())["length"], state=post)
             self._emit_host("end", work="dispatch", id=wid, fate="committed")
             return
         if redo:
@@ -231,7 +252,7 @@ class ScriptHostWindow:
             post = self.redo_stack.pop()
             self.state_stack.append(post)
             self._append_journal(post)
-            self._emit_host("action", work="dispatch", id=wid, order=len(self.state_stack), state=post)
+            self._emit_host("action", work="dispatch", id=wid, order=private_record.solve(self.journal.read_bytes())["length"], state=post)
             self._emit_host("end", work="dispatch", id=wid, fate="committed")
             return
         if preview:
@@ -245,7 +266,7 @@ class ScriptHostWindow:
             self.redo_stack.clear()
             self.has_preview = False
             self._append_journal(post)
-            self._emit_host("action", work="dispatch", id=wid, order=len(self.state_stack), state=post)
+            self._emit_host("action", work="dispatch", id=wid, order=private_record.solve(self.journal.read_bytes())["length"], state=post)
             self._emit_host("end", work="dispatch", id=wid, fate="committed")
             return
         self._emit_host("end", work="dispatch", id=wid, fate="completed")
@@ -256,7 +277,14 @@ class ScriptHostWindow:
         self.seq = 0
         if self.record:
             self.line = self.record.launch()
-            self._emit_host("opening", opening=1, genesis=sha("genesis"), epoch=1)
+            file = private_record.customised(self.world)
+            found = {"look": int(file is not None), "last": file or "0" * 64, "state": "0" * 64, "rows": 0} | (self.look or {})
+            if self.look != {}:
+                self._emit_host("overlay", **found)  # what was found, and then what was laid from it
+                laid = found | {"state": sha("settings"), "rows": 3 if found["look"] == 1 else 0} | (self.laid or {})
+                if self.laid != {} and found["look"] != 4:
+                    self._emit_host("overlay", **laid)
+            self._emit_host("opening", opening=1, genesis=private_record.solve(self.journal.read_bytes())["genesis"], epoch=1)
         return dict(self.ready)
 
     def facts(self) -> dict:
@@ -367,6 +395,204 @@ class ScriptHostWindow:
         return {"code": 0, "ended": False}
 
 
+class CopyWindow(ScriptHostWindow):
+    """The fake with a practice copy: another process with a window, a session, rows and numbers of its own. `fault` is what goes wrong."""
+
+    OWN = ("launch_no", "seq", "last_digest", "work_id", "state_stack", "redo_stack", "journal")
+
+    def __init__(self, *given, fault: str = "", **more) -> None:
+        super().__init__(*given, **more)
+        self.fault, self.home, self.asked, self.copies, self.behind = fault, None, False, 0, []
+        import rehearse
+        self.new = rehearse.load_table()["steps"]["B6.2a"]["actions"][-2]
+
+    def _in(self, own: dict) -> dict:
+        was = {name: getattr(self, name) for name in self.OWN}
+        vars(self).update(own)
+        return was
+
+    def _open_copy(self) -> None:
+        self._dispatch("session.practice")
+        if self.fault == "no copy":
+            return
+        self.copies += 1
+        folder = self.world / f"session-practice-{self.copies}"
+        folder.mkdir()
+        (folder / "journal").write_bytes(fakes.frame(record="command_session", identity=fakes.FULL, session="copy", start=self.state_stack[-1]))
+        launch = self.launch_no << 32 | self.copies
+        self._emit_host("copy", id=launch)
+        self.home = self._in({"launch_no": launch, "seq": 0, "last_digest": "", "work_id": 0, "state_stack": list(self.state_stack), "redo_stack": [],
+                              "journal": folder / "journal"})
+        self._emit_host("opening", opening=1, genesis=private_record.solve(self.journal.read_bytes())["genesis"], epoch=1)
+
+    def _close_copy(self, whole: bool = True) -> None:
+        if whole:
+            self._emit_host("closing", opening=1)
+            self._emit_host("stop", lost=1 if self.fault == "lost rows" else 0)
+            if self.fault != "no last word":
+                word = {"last": self.last_digest, "launch": self.launch_no, "rows": self.seq, "works": {"dispatch": self.work_id, "job": 0}}
+                os.write(self.line.end, private_record.canonical(word) + b"\n")
+        self._in(self.home)
+        self.home = None
+
+    def _finish_pipe(self) -> None:
+        if self.home:
+            self._close_copy(whole=False)
+        super()._finish_pipe()
+
+    def see(self) -> tuple[bytes, dict]:
+        copy = self._in(self.home) if self.home else None  # the driver's rows are counted by the program's own launch
+        picture, facts = super().see()
+        if copy:
+            self._in(copy)
+        now = int(self.clock.monotonic() * 1e9)
+        if self.behind:  # drawn right behind the picture
+            self.behind.pop()()
+            self._written()
+        return picture, facts | {"capture": [now, now + 1]} | ({"copy": True} if copy and self.fault != "not in front" else {})
+
+    def do(self, action: dict, until: float) -> str:
+        key, mods = action.get("key"), set(action.get("with", ()))
+        if action["do"] == "press" and key == "Enter" and self.palette_open and "session.practice" in self.typed:
+            self.palette_open, self.asked, self.do_count = False, True, self.do_count + 1
+            return driver.DONE
+        if action["do"] == "press" and key == "Enter" and not mods and self.asked:
+            self.asked = False
+            self._open_copy()
+            return driver.DONE
+        if not self.home:
+            return super().do(action, until)
+        if (action["do"], action.get("x"), action.get("y")) == ("click", self.new["x"], self.new["y"]):
+            self._dispatch("file.document.new")
+        elif action["do"] != "press":
+            return super().do(action, until)
+        elif (key, mods) == ("B", {"Ctrl"}):
+            self._dispatch("file.document.compile")
+        elif (key, mods) == ("Enter", {"Ctrl"}):
+            self._preview()
+        elif (key, mods) == ("Enter", {"Ctrl", "Shift"}):
+            self._commit()
+        elif (key, mods) == ("F4", {"Alt"}):
+            if self.fault != "stays":
+                self._close_copy()
+            if self.fault == "solve moved":
+                self._append_journal(sha("moved"))
+        else:
+            return super().do(action, until)
+        self.do_count += 1
+        return driver.DONE
+
+    def _preview(self) -> None:
+        self._dispatch("tool.other.tryword" if self.fault == "another tool" else "tool.mine.tryword")
+
+        def drawn() -> None:
+            self.preview_count += 1
+            shown = {"epoch": 1, "id": 1, "row": 1, "frame": self.do_count}
+            self._emit_host("frame", **shown, order=0, previews=0 if self.fault == "not drawn" else 7, state=sha("camera"), actions=1)
+            self._emit_host("delivery", **shown | ({"frame": 0} if self.fault == "not on the screen" else {}))
+        if self.fault == "drawn late":
+            self.later.append((self.clock.monotonic() + 1.5, drawn))
+        elif self.fault == "drawn behind the picture":
+            self.behind.append(drawn)
+        else:
+            drawn()
+
+    def _commit(self) -> None:
+        if self.fault == "crash":
+            self._close_copy(whole=False)
+        elif self.fault == "nothing":
+            pass
+        elif self.fault == "in the solve":
+            copy = self._in(self.home)
+            self._dispatch("operation.execute", commit=True)
+            self.home = self._in(copy)
+        elif self.fault == "pressed there":
+            copy = self._in(self.home)
+            self._emit_host("press", id=self.do_count)
+            self.home = self._in(copy)
+            self._dispatch("operation.execute", commit=True)
+        else:
+            before = self.journal.read_bytes()
+            self._dispatch("operation.execute", commit=True)
+            if self.fault == "not in the journal":
+                self.journal.write_bytes(before)
+
+
+class ResearchWindow(ScriptHostWindow):
+    """The fake with a research session, which the solve's own process holds. It knows its script's steps by the last thing that each one
+    does, and answers then as the host does. `fault` is what goes wrong."""
+
+    def __init__(self, world: Path, clock: fakes.Clock, *, fault: str = "", **more) -> None:
+        super().__init__(world, clock, **more)
+        import rehearse
+        script = next(one for one in check.load_all()[1] if one["id"] == "B9")
+        self.plan = [(step["id"], action) for step in script["steps"][1:]
+                     for batch in rehearse.plan_batches("B9", step, script["operands"], rehearse.load_table())[0] for action in batch
+                     if action["do"] != "wait"]  # the driver waits by itself
+        self.fault, self.at, self.number = fault, 0, 0
+
+    def _command(self, row: str, wait: float = 0, files: tuple = (), **end) -> None:
+        self.number += 1
+        number = self.number
+        self._emit_host("rbegin", opening=1, id=number, row=sha(row), command=sha("c"))
+        told = {"opening": 1, "id": number, "fate": "completed", "order": 0, "last": sha("manifest"), "actions": 0, "state": sha(f"data {number}")} | end
+
+        def ends() -> None:
+            for place, file in enumerate(files):
+                self._emit_host("rfile", opening=1, id=number, order=place, state=sha(file), actions=100)
+            self._emit_host("rend", **told)
+            if row == "research.check.report" and self.fault != "not shown":
+                self._emit_host("rread", opening=1, id=number, row=sha(row), state=told["state"], order=1, actions=0,
+                                last=sha("other") if self.fault == "another report shown" else told["last"],
+                                look=1 if self.fault == "of an earlier state" else 0)
+        if wait:
+            self.later.append((self.clock.monotonic() + wait, ends))
+        else:
+            ends()
+
+    def _step(self, name: str) -> None:
+        fault, run = self.fault, {"order": 1, "last": sha("run")}
+        if name == "1b" and fault != "no session":
+            self._emit_host("ropen", opening=1, epoch=0)
+            self._command("research.open", fate="failed" if fault == "not opened" else "completed")
+        elif name == "2a":
+            self._command("research.archive.import", files=("manifest", "R01"), actions=0 if fault == "nothing imported" else 5)
+        elif name == "2b":
+            self._command("research.claims", order=510, actions=0 if fault == "not ready" else 1)
+        elif name == "3a" and fault != "no check":
+            self._command("research.check.run", 999 if fault == "no end" else 0 if fault == "at once" else 1.5,
+                          ("R02" if fault == "another file" else "R01", "menu"),
+                          **run | ({"order": 2} if fault == "it fails" else {"fate": "cancelled"} if fault == "stopped" else {}))
+        elif name == "4a":
+            self._command("research.check.report", **run | ({"last": sha("other")} if fault == "report of another run" else {}))
+            if fault == "closed early":
+                self._emit_host("rclose", opening=1)
+        elif name == "4b":
+            self._command("research.run.reproduce", **run | ({"order": 0} if fault == "another answer" else {"last": sha("other")} if fault == "another run" else {}))
+        elif name == "5" and fault != "still open":
+            self._emit_host("rclose", opening=1)
+        if (name, fault) in (("3a", "solve moved"), ("5", "solve moved at the end")):
+            self._append_journal(sha("moved"))
+
+    def do(self, action: dict, until: float) -> str:
+        if not self.running:
+            raise driver.Exited(0)
+        self.do_count += 1
+        self.done.append(action)
+        self.sent.append(["event", action["do"], self.clock.time()])
+        if self.at < len(self.plan) and action == self.plan[self.at][1]:
+            name, self.at = self.plan[self.at][0], self.at + 1
+            if self.at == len(self.plan) or self.plan[self.at][0] != name:
+                self._step(name)
+        return driver.DONE
+
+    def see(self) -> tuple[bytes, dict]:
+        self.clock.sleep(0.01)
+        picture, facts = super().see()
+        now = int(self.clock.monotonic() * 1e9)
+        return picture, facts | {"capture": [now, now + 1]}
+
+
 class RehearseTest(unittest.TestCase):
     """Tests for unit.py, rehearse.py, rehearse.json, and all 'What must never happen' rules."""
 
@@ -386,7 +612,7 @@ class RehearseTest(unittest.TestCase):
     def _run_rehearse(self, task_ids: list[str], out: Path, *, win_factory=None, api=None, ledger_path: Path | None = None):
         import rehearse
         for tid in task_ids:
-            if not (self.start / f"{tid}.json").exists():
+            if tid.startswith("M") and not (self.start / f"{tid}.json").exists():
                 make_start(self.start, tid)
         clock = fakes.Clock()
         fake_api = api or fakes.Windows()
@@ -721,13 +947,13 @@ class RehearseTest(unittest.TestCase):
 
         def judged(*more):
             return rehearse.verify_step("B1", step, [*begun, *more], still, still, 1, 1, {}, {"state": "d0"}, table, [])[0]
-        self.assertTrue(rehearse.at_work(begun))
+        self.assertTrue(beside.at_work(begun))
         self.assertEqual(judged(), "failed")
         other = [row(kind="begin", work="job", id=2, command="x"), row(kind="end", work="job", id=2, fate="completed")]
         self.assertEqual(judged(*other), "failed")  # the end of something else
         for fate, status in (("completed", "ok"), ("cancelled", "failed")):
             end = row(kind="end", work="job", id=1, fate=fate)
-            self.assertFalse(rehearse.at_work([*begun, end]))
+            self.assertFalse(beside.at_work([*begun, end]))
             self.assertEqual(judged(end), status)
 
     def test_a_refusal_before_the_host_is_shown_and_not_counted_as_proven(self) -> None:
@@ -747,6 +973,15 @@ class RehearseTest(unittest.TestCase):
         self.assertEqual(batches[-1][0], rehearse.VIEW_KEY)
         self.assertIn("> operation.phase.select Core", [one.get("text") for batch in batches for one in batch])
 
+    def test_a_row_of_the_table_comes_before_the_key_of_the_script(self) -> None:
+        """The key of a layout acts only once a view is chosen, and then the table says what a person does in its place."""
+        import rehearse
+        table = rehearse.load_table()
+        script = next(one for one in check.load_all()[1] if one["id"] == "B9")
+        step = next(one for one in script["steps"] if one["id"] == "1a")
+        self.assertEqual(rehearse.plan_batches("B9", step, script["operands"], table), ([table["steps"]["B9.1a"]["actions"]], None))
+        self.assertEqual(rehearse.plan_batches("B9", step, script["operands"], table | {"steps": {}})[0], [[rehearse.parse_key(step["key"])]])
+
     def test_a_step_in_the_practice_copy_is_held_against_its_own_journal(self) -> None:
         import rehearse
         world = self.root / "copy_world"
@@ -754,7 +989,172 @@ class RehearseTest(unittest.TestCase):
             (world / name).mkdir(parents=True)
             (world / name / "journal").write_bytes(fakes.frame(record="command_session", session=name, start="0"))
         self.assertEqual(rehearse.journal_state(world)["session"], "session")
-        self.assertEqual(rehearse.journal_state(world, True)["session"], "session-practice-10")
+        side = beside.Beside(world)
+        self.assertEqual(side.folder(), "")
+        for name in ("session-practice-2", "session-practice-10"):  # the one that the copy names itself, and not the newest
+            side.genesis = private_record.solve((world / name / "journal").read_bytes())["genesis"]
+            self.assertEqual(rehearse.journal_state(world, side.folder())["session"], name)
+        side.genesis = private_record.solve((world / "session" / "journal").read_bytes())["genesis"]
+        self.assertEqual(side.folder(), "")  # and never the solve's
+
+    def _m6(self, fault: str = "", **more) -> dict:
+        out = self.root / f"out_m6_{fault or 'whole'}".replace(" ", "_")
+        report = self._run_rehearse(["M6"], out, win_factory=lambda w, c: CopyWindow(w, c, build=self.build_id, fault=fault, **more))
+        return report["tasks"][0]
+
+    def test_a_practice_copy_is_played_and_held_against_its_own_record(self) -> None:
+        task = self._m6()
+        self.assertEqual((task["status"], task["record"], task["playable"]), ("played", "kept", True), task["steps"])
+        found = {step["id"]: (step["status"], step["why"]) for step in task["steps"]}
+        self.assertEqual({name for name, (status, _) in found.items() if status != "ok"}, {"2b"})
+        self.assertIn("operation.preview", found["4"][1])
+        self.assertEqual(found["6"][1], "the practice copy closed, and the solve stands in front as it was left")
+
+    def test_a_preview_that_comes_after_the_picture_is_looked_at(self) -> None:
+        """A busy machine draws it a moment after the tool's work ended, and nobody commits what no picture has shown."""
+        for slow in ("drawn late", "drawn behind the picture"):
+            with self.subTest(slow):
+                task = self._m6(slow)
+                self.assertEqual((task["status"], task["record"], task["playable"]), ("played", "kept", True), task["steps"])
+
+    def test_never_a_step_in_the_copy_that_its_own_record_does_not_bear_out(self) -> None:
+        """What the solve did, what the copy only says, what nobody drew, and a window that is not the copy's: each is a failed step."""
+        for fault, step, why in (
+                ("no copy", "1", "told of 0 new practice copies"), ("not in front", "1", "not the window in front"),
+                ("another tool", "4", "of the practice copy showed no dispatch"), ("not drawn", "4", "no frame on the screen"),
+                ("not on the screen", "4", "no frame on the screen"), ("nothing", "5", "of the practice copy showed no dispatch"),
+                ("in the solve", "5", "did not stay as it was left"), ("pressed there", "5", "the solve's own window took a part"),
+                ("not in the journal", "5", "does not hold what the copy told"), ("crash", "5", "not the window in front"),
+                ("solve moved", "6", "did not stay as it was left"), ("stays", "6", "did not say that it closed"), ("lost rows", "6", "lost rows")):
+            with self.subTest(fault):
+                task = self._m6(fault)
+                self.assertEqual((task["status"], task["playable"]), (f"stopped at step {step}", False), task["steps"])
+                self.assertIn(why, task["steps"][-1]["why"])
+                self.assertEqual(task["steps"][-1]["id"], step)
+
+    def test_never_a_copy_that_crashed_told_as_whole(self) -> None:
+        for fault in ("crash", "no last word", "lost rows"):
+            with self.subTest(fault):
+                task = self._m6(fault)
+                self.assertFalse(task["playable"])
+                self.assertEqual(task["record"], "a practice copy did not say how it ended, or lost rows")
+
+    def test_nothing_is_pressed_into_the_wrong_one_of_two_windows(self) -> None:
+        side = beside.Beside(self.root)
+        for place, turn, copy, right in (("", "", False, True), ("", "", True, False), ("practice", "opens", False, True), ("practice", "opens", True, False),
+                                         ("practice", "stays", True, True), ("practice", "stays", False, False), ("practice", "back", True, True),
+                                         ("practice", "back", False, False), ("research", "stays", True, False), ("research", "back", False, True)):
+            seen = [{"copy": True}, {}] if not copy else [{}, {"copy": True}]
+            self.assertEqual(side.ready(place, turn, seen) is None, right, (place, turn, copy))
+
+    def test_never_a_row_of_the_copy_counted_for_the_solve(self) -> None:
+        import rehearse
+        table, still = rehearse.load_table(), {"frames": 1, "last": "a", "length": 0, "session": "s"}
+        step = {"id": "3b", "command": "file.document.save_as", "expect": {"state": "o0"}}
+
+        def verify(told: int, launch: int | None) -> str:
+            rows = [{"body": {"from": "host", "kind": "dispatch", "launch": told, "id": 1, "row": sha("file.document.save_as")}},
+                    {"body": {"from": "host", "kind": "end", "work": "dispatch", "launch": told, "id": 1, "fate": "completed"}}]
+            return rehearse.verify_step("B6", step, rows, still, still, 1, 1, {}, {"state": "o0"}, table, [], launch)[0]
+        first, second = 1 << 32 | 1, 1 << 32 | 2
+        for told, launch, status in ((1, None, "ok"), (first, None, "failed"), (first, first, "ok"), (1, first, "failed"), (second, first, "failed")):
+            self.assertEqual(verify(told, launch), status, (told, launch))
+        side = beside.Beside(self.root)  # not even where the step finds what it looks for beside it
+        with self.assertRaisesRegex(beside.Wrong, "in a step that is not its own"):
+            side.after("", "", step, [{"body": {"from": "host", "kind": "dispatch", "launch": first, "id": 1, "row": ""}}], 0, 0, [])
+
+    def test_a_row_that_came_late_belongs_to_the_step_before(self) -> None:
+        import rehearse
+        table, launch = rehearse.load_table(), 1 << 32 | 1
+        world = self.root / "late_world"
+        for name in ("session", "session-practice-1"):
+            (world / name).mkdir(parents=True)
+            (world / name / "journal").write_bytes(fakes.frame(record="command_session", session=name, start="0"))
+        side = beside.Beside(world)
+        side.launch, side.genesis = launch, private_record.solve((world / "session-practice-1" / "journal").read_bytes())["genesis"]
+        side.before(beside.OPENS)
+        rows = [{"body": {"from": "host", "kind": "dispatch", "at": 90, "launch": launch, "id": 1, "row": sha("file.document.close")}},
+                {"body": {"from": "host", "kind": "end", "work": "dispatch", "at": 110, "launch": launch, "id": 1, "fate": "completed"}}]
+        step, still = {"id": "3c", "in": "practice", "command": "file.document.close"}, rehearse.journal_state(world, "session-practice-1")
+        looks = [{"kind": "seen", "copy": True}]
+        for since, status in ((80, "ok"), (100, "failed")):
+            self.assertEqual(rehearse.verify_place(side, "practice", "stays", "B6", step, rows, 0, since, still, (1, 1), {}, {}, table, looks, None)[0], status)
+        side.opening, side.files = 1, {sha("R01")}  # and so does a command of the research session
+        step, about = {"id": "3a", "in": "research", "command": "research.check.run"}, {"from": "host", "launch": 1, "opening": 1, "id": 4}
+        rows = [{"body": about | {"kind": "rbegin", "at": 90, "row": sha("research.check.run")}},
+                {"body": about | {"kind": "rfile", "at": 105, "state": sha("R01")}},
+                {"body": about | {"kind": "rend", "at": 110, "fate": "completed", "order": 1, "last": sha("run")}}]
+        for since, held in ((80, ("ok", "the research session completed research.check.run")), (100, ("failed", "the research session began no research.check.run"))):
+            self.assertEqual(rehearse.verify_place(side, "research", "stays", "B9", step, rows, 0, since, still, (1, 1), {}, {}, table, [], None), held)
+
+    def test_what_goes_on_beside_the_window_is_waited_for(self) -> None:
+        copy = 1 << 32 | 1
+
+        def works(*bodies) -> bool:
+            return beside.at_work([{"body": {"from": "host", "launch": 1} | body} for body in bodies])
+        begun, ended = {"kind": "rbegin", "opening": 1, "id": 4}, {"kind": "rend", "opening": 1, "id": 4}
+        job = {"kind": "begin", "work": "job", "id": 1}
+        for going, over in (
+                ([begun], ended), ([begun, ended | {"id": 3}], ended), ([begun, ended | {"opening": 2}], {"kind": "rclose", "opening": 1}),
+                ([{"kind": "copy", "id": copy}], {"kind": "opening", "launch": copy}), ([{"kind": "closing", "launch": copy}], {"kind": "stop", "launch": copy}),
+                ([job | {"launch": copy}, job | {"kind": "end"}], job | {"kind": "end", "launch": copy})):  # the same number in another process
+            self.assertEqual((works(*going), works(*going, over)), (True, False), going)
+            told = [{"body": {"from": "host", "launch": 1, "at": at} | body} for at, body in enumerate([*going, over, {"kind": "end", "work": "dispatch"}], 1)]
+            self.assertEqual(beside.last_end(told), len(going) + 1, over)  # the picture has to be younger than this
+        self.assertEqual(beside.last_end([{"body": {"from": "host", "launch": 1, "at": 5} | begun}]), 0)
+
+    def _m9(self, fault: str = "") -> dict:
+        out = self.root / f"out_m9_{fault or 'whole'}".replace(" ", "_")
+        report = self._run_rehearse(["M9"], out, win_factory=lambda w, c: ResearchWindow(w, c, build=self.build_id, fault=fault))
+        return report["tasks"][0]
+
+    def test_a_research_session_is_played_and_held_against_its_own_rows(self) -> None:
+        import rehearse
+        task = self._m9()
+        self.assertEqual((task["status"], task["record"], task["playable"]), ("played", "kept", True), task["steps"])
+        found = {step["id"]: (step["status"], step["why"]) for step in task["steps"]}
+        self.assertEqual({name: why for name, (status, why) in found.items() if status != "ok"},
+                         {name: rehearse.load_table()["uncompared"][f"B9.{name}"] for name in ("1a", "3b")})
+        self.assertEqual(found["3a"][1], "the research session completed research.check.run")
+        self.assertEqual(found["5"][1], "the research session closed, and the solve stands as it was left")
+
+    def test_never_a_step_of_the_research_that_its_own_rows_do_not_bear_out(self) -> None:
+        """What did not begin, did not end, ended otherwise, is about another run or stands on no screen: each is a failed step."""
+        for fault, step, why in (
+                ("no session", "1b", "told of 0 new research sessions"), ("not opened", "1b", "research.open ended as failed"),
+                ("nothing imported", "2a", "found nothing"), ("not ready", "2b", "found nothing"), ("no check", "3a", "began no research.check.run"),
+                ("no end", "3a", "told no end"), ("stopped", "3a", "ended as cancelled"), ("it fails", "3a", "did not end in a pass"),
+                ("another file", "3a", "read none of the imported files"), ("solve moved", "3a", "did not stay as it was left"), ("at once", "3b", "no picture was taken while the check ran"),
+                ("report of another run", "4a", "is about another run"), ("not shown", "4a", "did not show the report"),
+                ("another report shown", "4a", "did not show the report"), ("of an earlier state", "4a", "did not show the report"), ("closed early", "4a", "the research session has closed"),
+                ("another answer", "4b", "did not end in the same answer"), ("another run", "4b", "is about another run"),
+                ("still open", "5", "was not closed"), ("solve moved at the end", "5", "did not stay as it was left")):
+            with self.subTest(fault):
+                task = self._m9(fault)
+                self.assertEqual((task["status"], task["playable"]), (f"stopped at step {step}", False), task["steps"])
+                failed = next(one for one in task["steps"] if one["status"] == "failed")
+                self.assertEqual(failed["id"], step)
+                self.assertIn(why, failed["why"])
+
+    def test_the_solve_stays_as_it_was_but_for_its_layout(self) -> None:
+        """Its layout is written a moment after it changed, which may be in the next step. Anything else in its journal is a change."""
+        world, step = self.root / "stood_world", {"id": "1b"}
+        journal = world / "session" / "journal"
+        journal.parent.mkdir(parents=True)
+        opened = [{"body": {"from": "host", "launch": 1, "opening": 1} | body} for body in (
+            {"kind": "ropen"}, {"kind": "rbegin", "id": 1, "row": sha("research.open")}, {"kind": "rend", "id": 1, "fate": "completed"})]
+        for kind, post, stands in (("workspace", "0", True), ("protection", "0", False), ("record", "0", False), ("commit", "1", False),
+                                   ("workspace", "1", False)):
+            journal.write_bytes(fakes.frame(record="command_session", session="s", start="0"))
+            side = beside.Beside(world)
+            side.before(beside.OPENS)
+            journal.write_bytes(journal.read_bytes() + fakes.frame(record="command_action", transaction={"kind": kind, "post": post}))
+            with self.subTest((kind, post)):
+                if stands:
+                    self.assertIn("opened beside the solve", side.after("research", "opens", step, opened, 0, 0, []))
+                else:
+                    with self.assertRaisesRegex(beside.Wrong, "did not stay as it was left"):
+                        side.after("research", "opens", step, opened, 0, 0, [])
 
     def test_an_opening_is_no_entry_and_a_step_of_the_layout_no_move(self) -> None:
         import rehearse
@@ -789,7 +1189,8 @@ class RehearseTest(unittest.TestCase):
         for script in check.load_all()[1]:
             for step in script["steps"]:
                 sid = f"{script['id']}.{step['id']}"
-                if not step.get("command") and step.get("act") not in (rehearse.START_ACT, rehearse.RESTART_ACT) and sid not in table["missing"]:
+                held = beside.places(script["steps"])[step["id"]][1] in (beside.OPENS, beside.BACK)  # by the record of the place itself
+                if not step.get("command") and not held and step.get("act") not in (rehearse.START_ACT, rehearse.RESTART_ACT) and sid not in table["missing"]:
                     self.assertIn(sid, table["uncompared"])
 
     def test_rehearse_plays_m1_and_reports_playable(self) -> None:
@@ -803,6 +1204,69 @@ class RehearseTest(unittest.TestCase):
         self.assertTrue(report["tasks"][0]["playable"])
         md = (out / "report.md").read_text(encoding="utf-8")
         self.assertTrue(md.rstrip().endswith("playable: 1 of 1"))
+
+    def test_a_walk_is_played_from_its_tasks_start_and_never_moves_the_solve(self) -> None:
+        """K2 C5: a walk of rehearse.json has actions of its own; what it shows is in its pictures, and a turn in it is a failure."""
+        import rehearse
+        make_start(self.start, "M1")
+        window = lambda w, c: ScriptHostWindow(w, c, build=self.build_id)
+        table = rehearse.load_table()
+        for name, walk in table["walks"].items():
+            self.assertTrue(all(0 < len(step["actions"]) <= driver.ACTIONS and step["reason"] for step in walk["steps"]), name)
+            self.assertEqual(len({step["id"] for step in walk["steps"]} | {"0"}), len(walk["steps"]) + 1, name)
+            self.assertEqual(json.loads((K2 / "overlays" / name / "overlay.json").read_text(encoding="utf-8"))["format"], "magic600-overlay", name)
+        report = self._run_rehearse(["C5"], self.root / "walk", win_factory=window)["tasks"][0]
+        self.assertEqual((report["task"], report["status"], report["playable"], report["safe"]), ("C5", "played", True, False))
+        self.assertEqual([(step["status"], step["why"]) for step in report["steps"][1:]], [("not compared", step["reason"]) for step in table["walks"]["C5"]["steps"]])
+        self.assertTrue(all((self.root / "walk" / step["after_picture"]).is_file() for step in report["steps"][1:]))
+        turn = {"id": "a", "reason": "a turn", "actions": [{"do": "press", "key": "J", "with": []}]}
+        with mock.patch.object(rehearse, "load_table", lambda: table | {"walks": {"C5": {"task": "M1", "steps": [turn]}}}):
+            report = self._run_rehearse(["C5"], self.root / "turn", win_factory=window)["tasks"][0]
+        self.assertEqual((report["steps"][1]["status"], report["steps"][1]["why"], report["playable"]), ("failed", "the solve moved in a walk", False))
+
+    def test_never_a_play_whose_customisations_are_not_those_of_its_file(self) -> None:
+        """K2 C5: every start says what is in force of the program folder's overlay, and a play that says another file is none."""
+        own = self.program / "overlay" / "overlay.json"
+        own.unlink()
+        report = self._run_rehearse(["M1"], self.root / "bare", win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+        self.assertEqual(report["tasks"][0]["customisations"], [{"launch": 1, "file": None, "look": "none", "state": sha("settings"), "left_out": 0}])
+        self.assertEqual(report["playable"], 1)
+        report = self._run_rehearse(["M1"], self.root / "safe", win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id, look={"look": 4}))
+        self.assertEqual(report["tasks"][0]["customisations"], [{"launch": 1, "file": None, "look": "safe mode", "state": "0" * 64, "left_out": 0}])
+        self.assertEqual(report["playable"], 1)
+        own.write_bytes(b"{}")
+        file = sha("{}")
+        none, settings = {"last": "0" * 64}, sha("settings")[:12]
+        other, silent = "launch 1 ran with another customisation file than it was given", "launch 1 did not say which customisations it laid"
+        plays = [(None, None, 1, "used", f"customisations: launch 1 used {file[:12]}, settings {settings}, 3 entries left out"),
+                 (none | {"look": 2}, None, 1, "set aside", f"customisations: launch 1 set aside, settings {settings}, 0 entries left out"),
+                 (none | {"look": 4}, None, 0, "safe mode", other),
+                 ({"last": sha("another")}, None, 0, "used", other),
+                 (none | {"look": 0}, None, 0, "none", other),
+                 # The host reads the file again when it lays it: another one by then, or one that it cannot read any more.
+                 (None, {"last": sha("another")}, 0, "used", f"used {sha('another')[:12]}, settings {settings}, 3 entries left out; {other}"),
+                 (None, none | {"look": 3}, 0, "unreadable", other),
+                 (None, {}, 0, "used", silent),
+                 ({}, None, 0, None, silent)]
+        for number, (look, laid, playable, found, words) in enumerate(plays):
+            with self.subTest(look=look, laid=laid):
+                out = self.root / f"play{number}"
+                report = self._run_rehearse(["M1"], out, win_factory=lambda w, c, look=look, laid=laid: ScriptHostWindow(w, c, build=self.build_id, look=look, laid=laid))
+                self.assertEqual((report["playable"], [one["look"] for one in report["tasks"][0]["customisations"]]), (playable, [found] if found else []))
+                self.assertIn(words, (out / "report.md").read_text(encoding="utf-8"))
+
+    def test_a_later_change_of_the_customisations_keeps_its_own_file_and_settings(self) -> None:
+        """K2 C5: each entry of the report is one row of the host's, never the file of one with the settings of another."""
+        import rehearse
+        stream = self.root / "stream.jsonl"
+        def told(look: int, last: str, state: str, rows: int) -> dict:
+            return {"body": {"from": "host", "kind": "overlay", "launch": 1, "look": look, "last": last, "state": state, "rows": rows}}
+        a, b, zeros = sha("a"), sha("b"), "0" * 64
+        rows = [told(1, a, zeros, 0), told(1, a, sha("of a"), 2), told(1, b, sha("of b"), 1), told(0, zeros, sha("shipped"), 0)]
+        stream.write_text("\n".join(["{}", *map(json.dumps, rows)]) + "\n", encoding="utf-8")
+        entry = {"launch": 1, "file": a, "look": "used", "state": sha("of a"), "left_out": 2}
+        self.assertEqual(rehearse.in_force(SimpleNamespace(paths={"stream": stream}, launches=[{"overlay": a}])),
+                         ([entry, entry | {"file": b, "state": sha("of b"), "left_out": 1}, entry | {"file": None, "look": "none", "state": sha("shipped"), "left_out": 0}], None))
 
     def test_rehearse_json_holds_no_script_answer_and_covers_all_142_steps(self) -> None:
         """rehearse.json is pure ASCII, holds no script answers, and step classification accounts for all 142 steps."""

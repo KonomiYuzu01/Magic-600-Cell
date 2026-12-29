@@ -24,6 +24,7 @@ the solver. Never give a solver this packet or any file beside it.
 | `facts.py` | What a program is by its own files: its build, kernel, tables, overlay and models | `play.py` |
 | `calls.py` | How many calls of Codex a formal run may still make; starts each of them | whoever drives the runs |
 | `private_record.py` | The private record of an attempt, if the unit's file asks for one | driver, checker |
+| `handson.py`, `handson/` | Plays a short unscored hands-on in the program's window and makes its pictures and sheet; the scripts of the two outside readers | whoever drives the runs; a reader gets only what it makes |
 
 State of these files on 28 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
 All of it was tested without the program's window, a model or money, on stand-ins for them, and nothing was played yet. All eleven tasks
@@ -131,7 +132,7 @@ on the sealed program and written down with the run:
 |---|---|
 | The program opens a given session, says in `ready.json` that it takes input and in `previews` when it puts one up, keeps an opaque window of one size, and ends quietly within a minute | asked for above; the driver ends the unit if one of them fails |
 | The start state's folder `files` is opened through the program when step 0 is over | the program opens it by itself, because it lies beside the folder of the session; a name in it is typed as `files/<name>` |
-| The practice copy opens, is driven and closes, and the unit's window comes back | tested with the fake only |
+| The practice copy opens, is driven and closes, and the unit's window comes back | shown by the rehearsal of M6 in the real window (28 December 2026), on a build that is not the sealed one |
 | The window's own picture (`PrintWindow`) holds the puzzle and the chrome, with the overlay and in safe mode | only an empty picture is noticed |
 | No list and no dialog of files leads out of the unit's world | the program's own doing |
 | A preview is on the next picture whenever `previews` has counted it, also after a long computation and with a script's preview | the picture is taken at rest, at least a tenth of a second after the count |
@@ -235,7 +236,7 @@ before the action is sent, and the row of its outcome before the next one.
 |---|---|
 | `began` | the unit, its limits, whether its run is formal, what each start has to show of itself, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
 | `trial` | what the subscription's client reported in the trial before the unit |
-| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed; its exit code, and whether it had to be ended |
+| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed, with the digest of the customisation file that it found (`customised`); its exit code, and whether it had to be ended |
 | `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, how many previews had come up before the large picture was taken, and how far the session's journal went at that moment, with its digest |
 | `told` | what the solver was told, with the limits, and the row of the look (`seen`) whose picture went with it |
 | `decision`, `refused`, `note` | each reply that counted with its id and those of its calls, and `on` which picture it followed: the row that told it, its look, its digest and its previews; why a call was refused; the solver's notes |
@@ -273,7 +274,7 @@ first one, until somebody has looked at it.
 | Class | Ends the unit | Ends the run too |
 |---|---|---|
 | finished, paused | "finish", "paused" | |
-| solver | "decisions used up", "actions used up", "minutes used up", "two replies without a call", "the solver closed the program" | |
+| solver | "decisions used up", "actions used up", "minutes used up", "two replies without a call", "the solver closed the program", "closed over unsaved text" (exit code 4 after an input of the solver; where the driver closes the window it stands beside the end and changes nothing) | |
 | product | "crash" (also an exit that did not follow an input of the solver directly, and an error at the end), "no answer from the program" | |
 | infrastructure | "refusal by the model", "no reply", "unusable reply", "unit stopped by the ledger", "unit cap reached", "lost focus", "wrong keyboard", "wrong size", "missing service", "incomplete evidence" | "private text in reach", "sample data", "wrong identity", "damaged evidence", "budget refused", "run stopped by the ledger", "channel failure", "keys still down", "program still runs", "interrupted" |
 | driver, fixture | "driver error", "fixture" | "driver died" |
@@ -496,3 +497,51 @@ start/restart, or the small control table `rehearse.json` (which holds no answer
 the private record and journal against `expect`, marks uncomparable steps `not compared` (never `ok`), writes sanitized
 `report.json` and `report.md` without local paths, and ends with `playable: X of 11`. A task is playable only when every step
 is `ok` or `not compared` for a reason named in `rehearse.json` and its private record is kept whole.
+
+A step beside the solve is held against the record of its own place (`beside.py`). In a practice copy only the rows of that copy's
+process count, its journal has to grow by what it told, and nothing is pressed while the other window stands in front. In a research
+session the row's own command has to begin and end there, the report and the reproduction have to be about the run of the check, and the
+check has to have read an imported file. In both, the solve's journal has to stay as it was when it was left, but for its layout, and
+the step back needs the end that the copy or the session told. A row that came before the step's first press belongs to the step before.
+After each step the rehearsal waits for the work that goes on beside the window, and looks again if that ended after the last picture:
+the driver holds back what is pressed at something that no picture has shown.
+
+The report names the customisations that each start said were in force, and a play whose program names another file than the one in
+the program folder's `overlay` is not playable. A walk of `rehearse.json` (`rehearse.py C5 ...`) starts as its task does and then has
+steps of its own: its pictures show them, and a step that moves the solve fails. The program folder of the walk C5 is made with
+`program.py ... --overlay renderer/shell/k2_reference/overlays/C5`: customisations that give a key to help and ask for more than they may.
+
+## 13. The hands-on of the two readers
+
+Each of the two outside readers, Codex Astra and Gemini Neon, tries the program for a few minutes in both runs (owner, 27 December 2026).
+`handson.py` plays a script that was written beforehand, `handson/astra.json` or `handson/neon.json`, in the program's real window, and the
+reader gets the pictures and `sheet.md` and writes what it notices. The scripts are short: at most 30 steps and five minutes.
+
+- **How it plays.** Through the same driver, window, surroundings and private record as `rehearse.py`, on the channel `script`, with the run's own
+  program folder (`program.py`) and start states (`fixtures.py`): `handson.py SCRIPT PROGRAM OUT --start FOLDER --private FILE`. The session, the
+  evidence and the records lie in `OUT-run`, beside the reader's folder and never in it. `OUT` is made only when every step went through, and it
+  holds nothing but the pictures and the sheet.
+- **What the sheet says.** Of each step: what was sent, what the picture has to show, and what the program itself wrote down of it. The
+  script names every command that the program takes in a step, in its order. A step whose record says something else (another command, one
+  more or one less, another outcome, or a puzzle that changed when it should not have) ends the run, and there is no sheet. Whether a
+  picture shows what the sheet says, no code can tell: **a person or the integrator looks at every picture before a reader gets them**, and
+  a picture of something else is a reason to repair the script and play it again.
+- **Private text in a picture.** The search reads only the script and the sheet, so a person or a model looks at every picture for one
+  before it goes out.
+- **Unscored.** There is no score, no pass rule and no comparison with a task. The questions ask only what the reader saw, and what felt slow,
+  hidden or unclear.
+- **Who pays.** Each reader's hands-on is paid from its own share of the run (section 10), and no call goes past the counter of that share. It
+  is never booked in `spend.py`, which holds only the share of the Claude API.
+
+| Reader | Script, start state | The call | Counted |
+|---|---|---|---|
+| Astra | `astra.json`, M5 | `calls.py call run1/M5/1 --kind ... --packet ...` (`run2/M5/1` in run 2) | as one call of the run's ChatGPT share, on the disk before it starts |
+| Neon | `neon.json`, M7 | `tools/agents/gemini_call.py --task solver-run1 --hard-cap-gbp ...` (`solver-run2` in run 2) | in the run's pool of the Gemini share, whose worst case is reserved before it is sent |
+
+- **The calls.** The unit's name says only which start state the hands-on had; a reading of the scored unit is a call of its own under the same
+  name. Whoever writes down the number of a run's calls (`calls.py begin`) counts the hands-on in. Gemini takes only files inside the checkout:
+  the reader's folder is copied under `work/`, and each file is named with `--file` and `--allow-ignored`.
+- **Nothing of it enters a unit.** The start states are those of M5 and M7, and the pictures show how some of the program's moves are made. So no
+  picture, note or answer of a hands-on goes into a solver's prompt, card, start state or evidence. **Whoever changes `solver_prompt.md`, the
+  cards or a task's text does not get the readers' notes before both runs are over**; what the notes find wrong with the program goes to its
+  builders as a finding about the window, without the script. The scripts use other pieces, places, orbits and caps than the reference scripts.

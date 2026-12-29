@@ -474,6 +474,7 @@ internal static partial class Program
         tests.AddRange(K2P1Tests());
         // K2 packages C1 and C2: the customisation overlay in the shell.
         tests.AddRange(K2C1Tests());
+        tests.AddRange(K2C5Tests());
         tests.AddRange(HandTests());
         // K2 wiring package P2: the solve's lifecycle in the window.
         tests.AddRange(K2P2Tests());
@@ -523,6 +524,8 @@ internal static partial class Program
         tests.AddRange(K2RailTests());
         // K2 gap package 8: the strip of the open solve and the ways under its Target.
         tests.AddRange(K2StripTests());
+        // K2: what a solver could not see or read in a small window.
+        tests.AddRange(K2RoomTests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
         tests.AddRange(K2FindTests());
@@ -571,6 +574,8 @@ internal static partial class Program
         tests.AddRange(K2JTurnTests());
         // K2: small faults of an ordinary solve, before the solver run.
         tests.AddRange(K2TidyTests());
+        // K2 pose tree in the window.
+        tests.AddRange(K2PoseTreeTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

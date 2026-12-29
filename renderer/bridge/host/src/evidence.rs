@@ -120,6 +120,7 @@ enum Row {
     REnd { opening: u64, id: u64, fate: Fate, state: Digest, last: Digest, order: u64, actions: u64 },
     RRead { opening: u64, id: u64, row: Digest, state: Digest, last: Digest, look: u64, order: u64, actions: u64 },
     RRefused { opening: u64, row: Digest, command: Digest },
+    Customised { laid: Digest, file: Digest, found: u64, left: u64 },
     Stop { lost: u64, works: [u64; 2], research: u64 },
 }
 
@@ -222,6 +223,9 @@ impl Line {
             Row::RRefused { opening, row, command } => {
                 ("rrefused", vec![("opening", int(*opening)), ("row", digest(row)), ("command", digest(command))])
             }
+            Row::Customised { laid, file, found, left } => ("overlay", vec![
+                ("state", digest(laid)), ("last", digest(file)), ("look", int(*found)), ("rows", int(*left)),
+            ]),
             Row::Stop { lost, .. } => ("stop", vec![("lost", int(*lost))]),
         };
         let place = [("at", int(self.at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(launch))];
@@ -429,6 +433,15 @@ pub(crate) fn active() -> bool {
 /// The record can not be whole any more: something happened that no row tells.
 pub(crate) fn lose() {
     record().inspect(|record| record.lose());
+}
+
+/// What is in force of the solver's customisations from here on: `laid`, the digest of the effective settings, "" when the
+/// program's own stand and nothing was laid over them; `file`, the digest of the file that they were laid from, or "";
+/// `found`, how that file was found (the README's "The stream"); and `left`, how many of its entries are not in force.
+pub(crate) fn customised(laid: &str, file: &str, found: u64, left: usize) {
+    let Some(r) = record() else { return };
+    let (Some(laid), Some(file)) = (maybe_digest(r, laid), maybe_digest(r, file)) else { return };
+    r.state().tell(Row::Customised { laid, file, found, left: left as u64 });
 }
 
 fn maybe_digest(record: &Record, text: &str) -> Option<Digest> {
@@ -887,7 +900,10 @@ impl Solve {
             return r.state().tell(Row::Preview { opening:self.opening, id:p.id, order:self.told,
                 base, draft, literal, size:p.word.len() as u64 });
         }
-        let Some(p) = layer.preview().filter(|p| Some(p.id) == job) else { return };
+        // A run's own preview has a number of its own, and its caller names the run's job.
+        let of = |p: &&c600_command::Preview| job.is_some_and(|job| p.id == job
+            || matches!(&p.caller, c600_command::Caller::Runtime { run } if *run == format!("job-{job}")));
+        let Some(p) = layer.preview().filter(of) else { return };
         let (Some(base), Some(draft), Some(literal)) =
             (digest(&layer.revision().digest), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
         r.state().tell(Row::Preview { opening: self.opening, id: p.id, order: self.told, base, draft, literal,
@@ -1082,7 +1098,7 @@ mod os {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[test]
 fn j5_list_without_a_value_keeps_recording() {

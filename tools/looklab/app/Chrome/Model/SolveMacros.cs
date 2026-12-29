@@ -501,7 +501,8 @@ public sealed class SolveMacros
 public static class SolveMacroWords
 {
     public const string NoSolve = "No session is open", Reading = "Reading the library", None = "No macro yet", NoMatch = "No macro has that in its name", Searching = "Still reading the library", NoMatchSoFar = "No macro read so far has that in its name",
-        ReadAgain = "Read again", Stay = "Stay", NoneChosen = "No macro chosen", ReadingDraft = "Reading the draft";
+        ReadAgain = "Read again", Stay = "Stay", NoneChosen = "No macro chosen", ReadingDraft = "Reading the draft",
+        Tile = "Tile", Copy = "Copy"; // On the presses of the narrow dock.
     public static string Failed(SolveRefusal why) => "The library cannot be read: " + why.Why;
     public static string RestFailed(SolveRefusal why) => "The rest of the library cannot be read: " + why.Why;
     public static string ChosenFailed(SolveRefusal why) => "The chosen macro cannot be read: " + why.Why;

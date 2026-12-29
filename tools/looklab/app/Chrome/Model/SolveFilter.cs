@@ -608,7 +608,7 @@ public sealed class SolveFilter
         if (page.GetProperty("opening").GetString() != s.Now!.Opening || FilterPair.Read(page.GetProperty("total")).Pieces != number || !Same(host, s.Serial)) return Other;
         foreach (JsonElement member in page.GetProperty("members").EnumerateArray())
         {
-            string piece = member.GetProperty("piece_name").GetString() ?? "piece " + member.GetProperty("piece").GetInt32().ToString(CultureInfo.InvariantCulture),
+            string piece = member.GetProperty("piece_name").GetString() ?? Found.PieceWord(member.GetProperty("piece").GetInt32()),
                 place = member.GetProperty("position_name").GetString() ?? "@" + member.GetProperty("position").GetInt32().ToString(CultureInfo.InvariantCulture);
             names.Add(place == "@" + piece ? piece : piece + " " + place);
         }

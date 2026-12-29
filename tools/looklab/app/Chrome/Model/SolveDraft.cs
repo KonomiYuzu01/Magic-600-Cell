@@ -33,6 +33,8 @@ public interface IDraftSource
     // its length, and is not edited there.
     (string Text, bool Whole) Field(string phase) => ("", true);
     void Type(string phase, string text) { }
+    // Whether a way was just put around Core and the phases that it filled are read: true once, for the view that shows them.
+    bool Filled() => false;
 }
 
 public sealed class SampleDraft(OperationDraft draft) : IDraftSource
@@ -193,6 +195,7 @@ public sealed class SolveDraft : IDraftSource
             tested = receipt is { Result: ("check", var digest), Command: { } command, Request: { } request } ? (command, request, digest) : null;
             look |= tested != null;
         }
+        filled |= receipt.Row == SetupSearch.Use && ran;
         route = host.Route();
         if (receipt.Row == PhaseRow && ran && Active is { } chosen) { host.Library(chosen, false); told = true; }
         if (receipt.Row == AppendRow && Active is { } at)
@@ -214,8 +217,16 @@ public sealed class SolveDraft : IDraftSource
     // Another solve, or none: nothing of this one stays, and no word that was typed for it.
     private void Leave() { Forget(); typed.Clear(); refused.Clear(); (opening, opened, told) = (null, null, false); }
 
+    private bool filled;
+    public bool Filled()
+    {
+        if (!filled || phases.Wants) return false;
+        filled = false; return true;
+    }
+
     private void Forget()
     {
+        filled = false;
         phases.Forget(); policy.Forget(); behind = null;
         (present, route, undo, ours, check, look, works, held, asked, naming) = (null, 0, default, null, null, false, false, null, null, null);
         (checking, tested, verdict) = (null, null, null);
