@@ -101,10 +101,13 @@ internal sealed partial class OrbitLines : Control
     private void Hover(int row)
     {
         if (hovered == row) return;
-        hovered = row; QueueRedraw();
+        hovered = row; QueueRedraw(); Retip();
+    }
+    private void Retip()
+    {
         TooltipText = hovered >= 0 && hovered < Rows.Count ? Rows[hovered].Text + "\n" + Press : Press;
     }
-    public void Refresh() { CustomMinimumSize = new Vector2(0, Rows.Count * tokens().Px("row.height")); QueueRedraw(); }
+    public void Refresh() { CustomMinimumSize = new Vector2(0, Rows.Count * tokens().Px("row.height")); Retip(); QueueRedraw(); }
 
     public override void _GuiInput(InputEvent @event)
     {
@@ -121,9 +124,8 @@ internal sealed partial class OrbitLines : Control
         (int first, int count) = VirtualRows.Range(rows.Count, high, scroll.ScrollVertical, scroll.Size.Y);
         for (int i = first; i < first + count; i++)
         {
-            using var line = new TextLine { Width = Size.X - 2 * pad, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis };
-            line.AddString(rows[i].Text, font, size);
-            line.Draw(GetCanvasItem(), new Vector2(pad, i * high + (high - line.GetSize().Y) / 2), t.C(page.Earlier ? "state.stale" : "text.primary"));
+            DrawString(font, new Vector2(pad, i * high + (high - font.GetHeight(size)) / 2 + font.GetAscent(size)), NumberKeeper.Words(this, font, size, rows[i].Text, pad, Size.X - 2 * pad),
+                HorizontalAlignment.Left, -1, size, t.C(page.Earlier ? "state.stale" : "text.primary"));
             bool own = page.Chosen?.Position == rows[i].Position;
             if (own || i == hovered) DrawRect(new Rect2(1, i * high + 1, Size.X - 2, high - 2), t.C(own ? "strip.link" : "panel.border"), false, 1);
         }

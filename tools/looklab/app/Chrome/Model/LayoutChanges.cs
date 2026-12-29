@@ -30,6 +30,8 @@ public sealed class LayoutChanges
     // Changes that follow one another within BurstSeconds are one burst. A changed cell's mark shows once, for
     // MarkSeconds, and clears with no curve.
     public const double BurstSeconds = 2, MarkSeconds = 3;
+    // The line goes after this, as the frame's notices do (F30 of run 1).
+    public const double LineSeconds = 6;
 
     private LayoutFacts? seen;
     private int notes, named, own;
@@ -90,11 +92,12 @@ public sealed class LayoutChanges
         return true;
     }
 
-    // Time passes: a burst ends, and a mark clears by itself.
+    // Time passes: a burst ends, and a mark and then the line clear by themselves.
     public void Tick(double seconds)
     {
         sinceChange += seconds;
         if (markLeft > 0 && (markLeft -= seconds) <= 0) { marked = Array.Empty<string>(); Safe.Raise(Changed); }
+        if (sinceChange >= LineSeconds) Clear();
     }
 
     // The line's words, about eight, or null where no line stands. undoKey is the key of layout.undo; newest is

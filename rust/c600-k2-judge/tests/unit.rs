@@ -1164,8 +1164,8 @@ fn an_end_by_anything_else_is_unprovable() {
 }
 
 /// A unit of two parts, whose first launch ended with `code` as the driver's log tells of it.
-fn rested(name: &str, code: usize, told: &[Value]) -> (Value, String) {
-    let p = Played::new(name, "run1/EJ/1", "EJ", "m5_ok");
+fn rested(name: &str, task: &str, code: usize, told: &[Value]) -> (Value, String) {
+    let p = Played::new(name, &format!("run1/{task}/1"), task, "m5_ok");
     p.edit(|stream, _, log| {
         let last = stream.last_mut().unwrap();
         set(last, "code", int(code));
@@ -1189,7 +1189,7 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
     let end = |class: &str| object([("kind", text("end")), ("class", text(class))]);
     let closed = |code: usize, ended: bool| object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]);
     let left = object([("kind", text("exit")), ("code", int(4))]);
-    let (general, said) = rested("rest-unsaved", 4, &[end("paused"), closed(4, false)]);
+    let (general, said) = rested("rest-unsaved", "EJ", 4, &[end("paused"), closed(4, false)]);
     assert_eq!(general, text("Passed"), "{said}");
     for (tag, code, told) in [
         ("finished", 4, vec![end("finished"), closed(4, false)]),
@@ -1200,9 +1200,20 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
         ("untold", 4, vec![end("paused")]),
         ("left-before", 4, vec![left, end("paused"), closed(4, false)]),
     ] {
-        let (general, said) = rested(&format!("rest-{tag}"), code, &told);
+        let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);
         assert_eq!(general, text("Unprovable"), "{tag}: {said}");
         assert!(said.contains("without a known end"), "{tag}: {said}");
+    }
+}
+
+/// A task with a judge of its own passes no crash either: its judge asks, or the general part does.
+#[test]
+fn a_crash_is_never_passed_whatever_the_task() {
+    for n in 1..=11 {
+        let task = format!("M{n}");
+        let (general, said) = rested(&format!("crash-m{n}"), &task, 1, &[object([("kind", text("closed")), ("code", int(1)), ("ended", Value::Bool(false))])]);
+        assert!(!said.contains(r#""verdict":"Passed""#), "{task}: {said}");
+        if matches!(n, 5 | 9 | 11) { assert!(general != text("Passed") && said.contains("without a known end"), "{task}: {said}") }
     }
 }
 

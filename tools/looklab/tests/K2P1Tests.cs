@@ -229,7 +229,9 @@ internal static partial class Program
         feed.Take(session.Did("protection.orbit.set", "step", moves: false, args: new { orbits = new[] { 0, 4 } }));
         foreach (string outcome in new[] { "refused", "cancelled", "unknown" }) feed.Take(session.Did("jumble.twist.menu", null, outcome: outcome));
         feed.Take(session.Did("protection.policy.set", null, outcome: "no_effect", args: new { policy = "net" }));
-        Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"C4·5\");", "session.undo();", "jumble.word.commit(\"C4·5 C8·2\");", "protection.orbit.set(\"0,4\");", "protection.policy.set(\"net\");" },
+        // An arrangement that the window packed itself is no argument that anyone gives: the line names the row alone.
+        feed.Take(session.Did("work.layout.set", "step", moves: false, args: new { layout = new { hand1 = "Ij0AgEAB2+xf" } }));
+        Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"C4·5\");", "session.undo();", "jumble.word.commit(\"C4·5 C8·2\");", "protection.orbit.set(\"0,4\");", "protection.policy.set(\"net\");", "work.layout.set();" },
             "the echo: " + string.Join(" | ", feed.Console.Console));
         CommandRegistry registry = LabRegistry();
         foreach (string line in feed.Console.Console) Check(CallLine.Read(line, registry) != null, "the echo does not read back: " + line);

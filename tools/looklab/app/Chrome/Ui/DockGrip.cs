@@ -3,7 +3,7 @@ using Godot;
 
 namespace Magic600.Chrome;
 
-// K2, 28 December 2026: the inner edge of a side panel that holds a drawing. A drag moves it as it moves the edges between the panes; the
+// K2, 28 December 2026: the inner edge of a side panel. A drag moves it as it moves the edges between the panes; the
 // frame says how far (ChromeFrame.SideDock), and keeps the width for the panel. It looks as the other edges do: the pointer's
 // shape tells it.
 internal sealed partial class DockGrip : Control

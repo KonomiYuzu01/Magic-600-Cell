@@ -47,6 +47,12 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
     public bool Puzzle => Layout == "puzzle";
     public bool Table => Layout is "table" or "puzzle";
     public bool ProgramView => Author == OwnView.ProgramAuthor;
+    /// <summary>For each column of a table, how long its longest number is, or 0 where one of its cells is a word.</summary>
+    public IReadOnlyList<int> Digits() => Enumerable.Range(0, Columns.Count).Select(at =>
+    {
+        string[] cells = Cells.Select(row => at < row.Length ? row[at] : null).OfType<string>().ToArray();
+        return cells.Length > 0 && cells.All(cell => double.TryParse(cell, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out _)) ? cells.Max(cell => cell.Length) : 0;
+    }).ToArray();
 
     // The chart inks that are roles of a chart and no tokens of the window (panels/record.rs, chart_token_table).
     private static readonly IReadOnlyDictionary<string, string> Roles = new Dictionary<string, string>

@@ -5,8 +5,9 @@ module example_points requires [];
 # kind says what a row stands for: "piece", "cap", "step" or "none". x, y, value, size, label, link
 # and status each name a field of the rows, or are "".
 # value is coloured by ink, which has one more entry than cuts. size is drawn by radii.
+# This one has a row for each pose. A drawing has at most 4,096 rows, so it is for a solve with few jumbled turns.
 export view draw() -> Unit effects [snapshot, view] {
-    let table = read_snapshot<record { lattice_key: Text, poses: Map<Text, record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> }>("heights");
+    let table = read_snapshot<record { poses: Map<Text, record { count: Nat, heights: List<Nat> }> }>("heights");
     let poses = entries(table.poses, ascending);
     let rows = repeat(length(poses), list<record { count: Nat, left: Nat, right: Nat }>(), fn(done: List<record { count: Nat, left: Nat, right: Nat }>) -> List<record { count: Nat, left: Nat, right: Nat }> {
         let pose = index(poses, length(done)).value;

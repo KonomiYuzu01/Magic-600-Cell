@@ -187,7 +187,7 @@ public sealed partial class CapMapControl : Control, IOwnKeys
         if (numeral == null || k is not (CapClass.AtFloor or CapClass.AboveFloor)) return;
         float width = font.GetStringSize(numeral, HorizontalAlignment.Left, -1, size).X;
         float baseline = inner.Position.Y + (inner.Size.Y + font.GetAscent(size) - font.GetDescent(size)) / 2;
-        on.DrawString(font, new Vector2(inner.End.X - width - line, baseline), numeral, HorizontalAlignment.Left, -1, size, ink);
+        if (NumberKeeper.Whole(on, font, size, numeral, inner.End.X - width - line)) on.DrawString(font, new Vector2(inner.End.X - width - line, baseline), numeral, HorizontalAlignment.Left, -1, size, ink);
     }
 
     // The marks over a cell's pattern: the Query set outline at a threshold member, the meeting square, the selection

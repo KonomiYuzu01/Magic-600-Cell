@@ -293,6 +293,12 @@ fn general_ends(rows: &[Value], choices: &[Value], rested: &BTreeSet<u64>) -> Re
     ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")
 }
 
+/// The one gate before `Passed`, whatever a task's own judge asked: everything ended in a known way (`general_ends`). ES alone bears a
+/// tail of rows that were lost behind its exit, and its judge asks for the rest itself.
+fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -> Result<()> {
+    if overall == m1::Outcome::Passed && task != "ES" { ends() } else { Ok(()) }
+}
+
 /// Whether what the window heard at `at` came from an input of the solver: the driver's last press before it put something in.
 /// `choices` are those of one launch.
 fn sent(choices: &[&Value], at: u64) -> bool {
@@ -531,10 +537,12 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             }
         } else if judged { return Err(missing("no handoff of matched pictures was given")); }
 
+        // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
+        let ends = || general_ends(&sbodies, &cbodies, &rested(&log, &sbodies));
+        let general = || ends().and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared));
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
-            general_ends(&sbodies, &cbodies, &rested(&log, &sbodies))?;
-            general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+            general()?;
             v.general = "Passed";
             return Ok(());
         }
@@ -560,7 +568,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 if let Some((place, inside)) = found.end {
                     v.facts = object([("in_layer", Value::Bool(inside)), ("name", m5::name(place).as_deref().map_or(Value::Null, text)), ("place", int(place))]);
                 }
-                general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+                general()?;
                 (found.outcome, found.lines)
             }
             "M7" => { v.task_judge = "M7"; let (o, l) = m1::m7(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
@@ -584,8 +592,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             }
             "M9" => {
                 v.task_judge = "M9";
-                general_ends(&sbodies, &cbodies, &rested(&log, &sbodies))?;
-                general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+                general()?;
                 let played = m9::Played { report: &main_rep, rows: &sbodies, choices: &cbodies, start: &start, prepared, genesis: string(&end_solves[main_idx], "genesis")?, statement: &v.statement, research: &research };
                 let lines = m9::judge(&played)?;
                 for (i, f) in lines.iter().enumerate().filter_map(|(i, line)| Some((i + 1, line.as_ref().err()?))) {
@@ -596,6 +603,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             _ => unreachable!(),
         };
         v.lines = lines.iter().map(|&o| text(label(o))).collect();
+        passes(&task, overall, ends)?;
         match overall {
             m1::Outcome::Passed => v.verdict = "Passed",
             m1::Outcome::Failed => {
@@ -643,5 +651,35 @@ pub fn unit(unit_folder: &Path, start: &Path, out: &Path, opts: UnitOptions<'_>)
         0 => Ok(payload),
         2 => Err(bad(verdict.reasons.join("; "))),
         _ => Err(missing(verdict.missing.join("; "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_passes_over_an_end_that_nobody_knows() {
+        let row = |kind: &str, own: &[(&str, Value)]| {
+            let fields = [("kind", text(kind)), ("launch", int(2))].into_iter().chain(own.iter().cloned());
+            Value::Object(fields.map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let ends = |rows: &[Value], choices: &[Value]| general_ends(rows, choices, &BTreeSet::new());
+        let whole = [row("stop", &[("lost", int(0))]), row("exit", &[("code", int(0))])];
+        let cases = [
+            (vec![row("exit", &[("code", int(1))])], vec![]),
+            (vec![row("stop", &[("lost", int(3))])], vec![]),
+            (vec![row("end", &[("fate", text("unknown_outcome"))])], vec![]),
+            (whole.to_vec(), vec![row("press", &[("press", int(1)), ("at", int(5)), ("outcome", text("unknown"))])]),
+        ];
+        for n in 1..=11 {
+            let task = format!("M{n}");
+            passes(&task, m1::Outcome::Passed, || ends(&whole, &[])).unwrap();
+            for (rows, choices) in &cases {
+                assert_eq!(passes(&task, m1::Outcome::Passed, || ends(rows, choices)).unwrap_err().exit, 4, "{task}");
+                // What failed stays failed, and what is not proven stays so.
+                for other in [m1::Outcome::Failed, m1::Outcome::Unprovable, m1::Outcome::Contradiction] { passes(&task, other, || ends(rows, choices)).unwrap() }
+            }
+        }
     }
 }

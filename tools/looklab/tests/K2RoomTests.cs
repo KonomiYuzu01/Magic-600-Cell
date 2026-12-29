@@ -57,7 +57,7 @@ internal static partial class Program
             Equal(new OrbitLine(431, 77, false).Text, $"@{target} · holds {Name(77)}"); Equal(OrbitPlace.Words(431, null), $"@{target} · holds not known");
             // A line of the orbit page is short enough for its column: a place that holds its own piece says that it is turned, and only that.
             Equal(new OrbitLine(431, 431, true).Text, $"@{target} · turned");
-            K2P4InOrder(Read("app/Chrome/Ui/OrbitPage.cs"), "a longer line is cut without a word", "TooltipText = hovered >= 0 && hovered < Rows.Count ? Rows[hovered].Text + \"\\n\" + Press : Press;", "TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis");
+            K2P4InOrder(Read("app/Chrome/Ui/OrbitPage.cs"), "a longer line is cut without a word", "TooltipText = hovered >= 0 && hovered < Rows.Count ? Rows[hovered].Text + \"\\n\" + Press : Press;", "NumberKeeper.Words(this, font, size, rows[i].Text, pad, Size.X - 2 * pad)");
             Equal(new PieceInspection(20616, 27710, 27, false, null).Line, "O33.C64.d · sticker C64 · cell C28");
             Equal(StatusLine.PickName(20616, 27710, null), "O33.C64.d · sticker C64 · off lattice");
         }
@@ -130,7 +130,7 @@ internal static partial class Program
     private static void K2RoomNoTooltipHidesAnAnswer()
     {
         K2P4InOrder(Read("app/Chrome/Ui/CommandPalette.cs"), "every overlay", "private void FinishOpen(bool opening, bool byKeyboard)", "if (opening) TipWatch.Open(this);", "if (opening) Safe.Raise(Opening);");
-        string tip = Read("app/Chrome/Ui/TipWatch.cs"); K2P4InOrder(tip, "an open overlay keeps its own tooltip alone", "public static bool Stands(bool open, bool own) => !open || own;", "tree.NodeAdded += Made;", "if (!Stands(true, over.IsAncestorOf(tip)))"); Check(!Regex.IsMatch(tip, @"QueueFree|\.Free\(|_Process"), "the engine's own window is freed, or looked for in every frame"); Check(Read("app/Chrome/Ui/OrbitRail.cs").Contains("if (source.Question != null) return \"\";", StringComparison.Ordinal), "an orbit's tooltip comes over the question");
+        string tip = Read("app/Chrome/Ui/TipWatch.cs"); K2P4InOrder(tip, "an open overlay keeps its own tooltip alone", "public static bool Stands(bool open, bool own) => !open || own;", "tree.NodeAdded += Made;", "if (!Stands(true, over.IsAncestorOf(tip)))"); Check(!Regex.IsMatch(tip, @"QueueFree|\.Hide\(|_Process"), "a tooltip is only hidden, or freed after the step in which it still takes the Escape, or looked for in every frame"); Check(Read("app/Chrome/Ui/OrbitRail.cs").Contains("if (source.Question != null) return \"\";", StringComparison.Ordinal), "an orbit's tooltip comes over the question");
     }
 
     private static void K2RoomUseSaysWhatItNeeds()
@@ -142,7 +142,7 @@ internal static partial class Program
     private static void K2RoomTheNarrowLibraryIsWhole()
     {
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), panel = Read("app/Chrome/Ui/SolveMacrosPanel.cs");
-        K2P4InOrder(frame, "the dock tells the panel", "FrameFit.SideDockContentLeast(Tokens.Px(\"dock.width\"))", "if (open.Content.Content is INarrow fits) { fits.Narrow(folds);");
+        K2P4InOrder(frame, "the dock tells the panel", "FrameFit.SideDockContentLeast(Tokens.Px(\"dock.width\"))", "if (open.Content.Content is INarrow fits) { fits.Narrow(folds && width < FrameFit.SideDockContentLeast(");
         // The part that any line of it may take is less than the least dock by hand has at the reference window.
         int dock = 230, least = FrameFit.SideDockWidth(dock, 1280, 720, .16, true); Check(.38 * dock <= least, $"a line of {.38 * dock} in a dock of {least}");
         K2P4InOrder(panel, "a name that is cut has no tooltip", "TooltipText = name + \"\\n\" + detail", "holder.TooltipText += \"\\n\" + SolveMacroWords.Effect(macro);", "(name.TooltipText, name.MouseFilter) = ");

@@ -527,7 +527,7 @@ internal static partial class Program
         tests.AddRange(K2StripTests());
         // K2: what a solver could not see or read in a small window.
         tests.AddRange(K2RoomTests());
-        tests.AddRange(K2PanelsTests());
+        tests.AddRange(K2PanelsTests()); tests.AddRange(K2NumbersTests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
         tests.AddRange(K2FindTests());

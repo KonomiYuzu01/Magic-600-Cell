@@ -551,7 +551,8 @@ public sealed class EditorPanel : IShellModule
         _diagnostics.Clear();
         _places.Clear();
         var problems = new List<TextFinding>();
-        foreach (var diagnostic in root.GetProperty("diagnostics").EnumerateArray())
+        var empty = EditorWords.IsEmpty(_ask!.Text);
+        foreach (var diagnostic in root.GetProperty("diagnostics").EnumerateArray().Where(_ => !empty))
         {
             var at = diagnostic.GetProperty("at");
             var (line, column) = at.ValueKind == JsonValueKind.Object
@@ -586,7 +587,7 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
-        Say(EditorWords.Of(root.GetProperty("verdict").GetString()!, _places.Count, Named(root.GetProperty("module").GetString(), _entries), _ran));
+        Say(empty ? EditorWords.Empty : EditorWords.Of(root.GetProperty("verdict").GetString()!, _places.Count, Named(root.GetProperty("module").GetString(), _entries), _ran));
     }
 
     /// <summary>A frame passed and the text is still being read: what the lists say is of the text of before, so it goes.</summary>
