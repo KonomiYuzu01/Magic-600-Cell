@@ -180,8 +180,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      - First the vertex stage (an own 4D to 3D projection), then the fragment stage (colour), each with two or three examples to edit.
      - The picked light, fog and highlights are built-in shaders and not part of this item. The customisation overlay's rule that shaders
        compile offline stays for the overlay; a user stage compiles at run time with DXC (owner, 18 November 2026).
-     - **Waits for the owner's acceptance under PHS.52:** running user stages in the core's product frames, for one view at a time. It is
-       not among the six changes above, and nothing in the core is built for it before that.
+     - **Accepted under PHS.52** (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-core-changes.md)):
+       running user stages in the core's product frames, for one view at a time. It is not among the six changes above.
      - It is measured with the light and the fog in this step's one full gate, as rows of that sitting. If it fails there, it is not in 1.0.
      - **Ceilings** (owner, 27 December 2026). The program allows what the gate has measured, and nothing above it.
        - The row is `RPI79`'s workload with the built-in light, fog and highlights and one user view at its ceiling: 256 operations per
@@ -208,7 +208,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
         pieces that are left. The tracer's source and inputs come into the repository with the first still that ships.
      - The owner picks from pictures of the real renderer. The imitation's look cost is measured like any other, and it passes the one full gate
        together with the other light. If it fails there, both scenes keep the glaze.
-     - **Waits for the owner's acceptance under PHS.52:** the imitation changes the render core and is not among the six changes above.
+     - **Accepted under PHS.52** (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-core-changes.md)):
+       the imitation changes the render core and is not among the six changes above.
 6. **Wiring round 2.** Its engine halves may be built while step 5 runs (owner, 27 December 2026).
    - It wires what step 5 added: new data, slots and refinement behaviour.
    - It wires the parts that run 2's benchmark touches and that still run on sample data.
