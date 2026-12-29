@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-28] decision | The card before the first solver-agent run
+
+Recorded in [owner-decisions-2026-12-28-run-1-card](decisions/owner-decisions-2026-12-28-run-1-card.md): every recommended answer, but the units start at any hour and a person's thinking time comes before the second run.
+
 ## [2026-12-28] update | The frame-rate gate of the core with interface 12
 
 Recorded in [core-interface-12-gate-2026-12-28](evidence/core-interface-12-gate-2026-12-28.md) the full gate of the render core that wiring round 1 changed: met on an NVIDIA GeForce RTX 4080 SUPER, with one refused run named.

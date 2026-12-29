@@ -20,7 +20,7 @@ go beside it, and the entry's world and the client's folders beside the unit's w
 to be there for every unit, because it holds the marks of the evidence. The file holds:
 
     unit          the name, <run>/<task>/<number>
-    channel       "paid" (M3 and M6, with ANTHROPIC_API_KEY in the environment) or "subscription"
+    channel       "paid" (M3 alone, with ANTHROPIC_API_KEY in the environment) or "subscription"
     long          whether the unit may be paused: Ctrl+C asks for it, and a second one does not wait for the next decision
     start         the folder that fixtures.py wrote
     world         the folder in which the program runs, empty before the unit begins
@@ -32,10 +32,11 @@ to be there for every unit, because it holds the marks of the evidence. The file
     private       the list of the person's private texts (surroundings.py)
     client        the command of Claude Code, and in `login` the folder with the sign-in made for these runs (subscription). It lies
                   outside of the person's home folder, whose path names the person: the client's environment holds the path
-    record        only for a unit with a private record (private_record.py): its `folder`, which is there already and lies apart from the
-                  unit's folder, from the one that holds the world, and from program, start, login and this checkout. What c600-k2-judge
-                  has to be told of the build comes from the seal. The result says in `record` whether it was `kept`; a unit that loses it
-                  ends, and after an entry that lost it no task begins
+    record        for a unit with a private record (private_record.py), which every unit of a formal run has: its `folder`, which is there
+                  already and lies apart from the unit's folder, from the one that holds the world, and from program, start, login and
+                  this checkout. What c600-k2-judge has to be told of the build comes from the seal. The result says in `record` whether
+                  it was `kept`; a unit that loses it ends, also if a sealed part of it is gone when the unit wants to go on, and after
+                  an entry that lost it no task begins
 
 `{world}`, `{program}` and `{events}` stand in command and environment for the folders; each start of the program has a new folder
 {events}, into which the program writes `ready.json` (driver.READY) once it takes input. The program's window opens on this
@@ -64,6 +65,7 @@ sys.path.insert(0, str(HERE))
 import cards  # noqa: E402
 import check  # noqa: E402
 import facts  # noqa: E402
+import fixtures  # noqa: E402
 import paid  # noqa: E402
 import private_record  # noqa: E402
 import record  # noqa: E402
@@ -71,9 +73,10 @@ import serve  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
 import window  # noqa: E402
-from driver import ENTRY, REASONS, UNPROVEN, Stop, Unit, fault, unproven  # noqa: E402
+from driver import ENTRY, REASONS, UNPROVEN, Before, Stop, Unit, bereft, fault  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
+PAID = "M3"  # the one task that costs money (owner, 28 December 2026)
 SEAL = "m600-k2-program/2"  # the format of the list of a program's files
 NAMED = "run.json"  # in the program's folder: the run that it belongs to
 FIELDS = {"unit": str, "channel": str, "long": bool, "start": str, "world": str, "program": str, "command": list,
@@ -103,17 +106,23 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     if (config["channel"] == "script") != is_rehearse or config["channel"] == "script" and config["long"]:
         raise Stop("fixture", "channel script is only for short rehearse/<task>/<n> units")
     run = named_run(config["unit"])
+    if run in spend.FORMAL and not kept:
+        raise Stop("fixture", "a unit of a formal run has a private record: its file has to name the folder in `record`")
     is_long = named[1] in check.LONG_IDS
     if is_long and config["channel"] != "subscription":
         raise Stop("fixture", f"{named[1]} uses the subscription channel only; paid is refused")
+    if config["channel"] == "paid" and named[1] != PAID:
+        raise Stop("fixture", f"{named[1]} uses the subscription channel: {PAID} alone is paid")
     if config["long"] != is_long:
         raise Stop("fixture", f"`long` must be {'true' if is_long else 'false'} for {named[1]}")
     if {name: type(value) for name, value in config["ready"].items()} != {"session": str, "services": list}:
         raise Stop("fixture", "`ready` holds the session and the services, and the build is the seal's")
-    pool = check.load_long()["tasks"] if is_long else check.load(HERE / "tasks.json")["tasks"]
-    task = next((task for task in pool if task["id"] == named[1]), None)
+    pool = check.load_long() if is_long else check.load(HERE / "tasks.json")
+    task = next((task for task in pool["tasks"] if task["id"] == named[1]), None)
     if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
+    if any((Path(config["start"]) / name).exists() for one in fixtures.EJ_HIDDEN for name in (one, f"{one}.json")):
+        raise Stop("fixture", "the folder of the start state holds a hidden one too: a unit gets a folder without it (unit.py)")
     if "limits" in config:
         if run in spend.FORMAL:
             raise Stop("fixture", "only a trial unit may give limits of its own")
@@ -121,7 +130,8 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         if list(given_limits) != ["decisions", "actions", "minutes"] or not all(type(n) is int and n > 0 for n in given_limits.values()):
             raise Stop("fixture", "trial limits must give positive whole decisions, actions and minutes")
         task = task | {"limits": given_limits}
-    open_fields = [name for name, value in task["limits"].items() if value is None]
+    others = is_long and run in spend.FORMAL and run != pool.get("run")  # the limits in the file are those of the other formal run
+    open_fields = [name for name, value in task["limits"].items() if value is None or others]
     if run == "run1" and "orbits" in task and task["orbits"] is None:
         open_fields.append("orbits")
     if open_fields:
@@ -257,6 +267,13 @@ class Parts:
         name = self.named(part)
         return record.Evidence(self.folder / part, world, spend.LEDGER.with_name("units") / f"{name}.json", self.ledger.marked(name))
 
+    def recorder(self, world: Path, evidence: record.Evidence) -> private_record.Record | None:
+        """The private record of the attempt with this evidence, if the unit's file asks for one."""
+        kept = self.config.get("record")
+        return private_record.Record(Path(kept["folder"]), self.named(evidence.folder.name), evidence.folder, {
+            "build": self.known["program"], "fixture": self.state["files_digest"], "unit": self.config["unit"]},
+            {name: self.is_[name] for name in private_record.PINS}, world) if kept else None
+
     def unit(self, task: dict, world: Path, evidence: record.Evidence, back: str | None = None, long: bool = False, rest=bool) -> Unit:
         customised = None
 
@@ -283,12 +300,9 @@ class Parts:
             aside = any((world / facts.OVERLAY).glob("overlay.set-aside-*"))
             return seat.facts() | {"overlay": "laid aside" if aside else self.known["shows"]["overlay"], "customised": None if self.config["safe"] else customised}
         seat = window.Window(started, self.api, self.clock)
+        seat.record = self.recorder(world, evidence)
         unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, seat, evidence, long=long, rest=rest, clock=self.clock,
-                    allow_restart=self.config["channel"] == "script", channel=self.config["channel"])
-        if kept := self.config.get("record"):
-            unit.record = seat.record = private_record.Record(Path(kept["folder"]), self.named(evidence.folder.name), evidence.folder, {
-                "build": self.known["program"], "fixture": self.state["files_digest"], "unit": self.config["unit"]},
-                {name: self.is_[name] for name in private_record.PINS}, world)
+                    allow_restart=self.config["channel"] == "script", channel=self.config["channel"], recorder=seat.record)
         unit.back = unit.back if back is None else back
 
         def same_unsealed() -> None:
@@ -340,33 +354,50 @@ def rested(end: dict) -> bool:
 
 
 def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) -> dict:
-    """The entry and then the task. A unit that was killed in between, or in one of them, gets its end; a long one goes on."""
+    """The entry and then the task. A unit that was killed in between, or in one of them, gets its end; a long one goes on, if nothing that
+    any of its evidence tells of keeps it from that. All of this is asked before a client starts. An entry has its evidence folder, and so its
+    number, before anything is copied for it: what a driver that died left half copied stays as it is, and the next entry has another number."""
     parts, long = Parts(path, config, task, state, api, clock), config["long"]
     whole = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world), long=long, rest=rest)
-    asked = set()  # the moments about which an entry was asked already
+    asked, played = set(), False  # the moments about which an entry was asked already, and whether there was one
     for number in itertools.count(1):
         part, place = f"entry-{number}", parts.world.with_name(f"{parts.world.name}-entry-{number}")
         if not parts.begun(part):
+            if place.exists():  # a former driver made the world first, and died
+                continue
             break
         kept = parts.evidence(part, place)
-        lost = unproven(kept.rows)
-        asked |= {row["moment"] for row in kept.rows if row["kind"] == "answer"}
-        if kept.rows and kept.rows[-1]["kind"] != "result":
-            parts.unit(ENTRY, place, kept).played(None)
-        elif lost or kept.rows and kept.rows[-1]["stops_run"] and not (long and rested(kept.rows[-1])):
+        was = Before(kept.rows)
+        if not was.rows:
+            continue
+        played, end = True, parts.unit(ENTRY, place, kept).played(None) if was.died else was.rows[-1]
+        asked |= {row["moment"] for row in was.rows if row["kind"] == "answer"}
+        stopped = end["stops_run"] and not (long and rested(end))
+        if not was.died and (stopped or was.lost):
             raise Stop("incomplete evidence", "the unit has ended")
-        if kept.rows and (lost or not long) and not whole.dead:
+        if stopped and long:
+            return end
+        if whole.dead:
+            continue
+        if was.lost or not long:
             whole.dead = Stop("driver died", "in the entry or right after it")
+        elif why := bereft(was, parts.recorder(place, kept)):
+            whole.dead = Stop("incomplete evidence", f"{part}: {why}")
     if whole.dead:
         return whole.played(None)
     whole.same()
     plays = channel(parts, whole.tools)
+    if number == 1:
+        surroundings.empty(parts.world)  # from the first entry's number on, whatever is there is the copy of a driver that died
+    kept = parts.evidence(part, place)
     if whole.evidence.rows:
-        shutil.copytree(parts.world, place)
-    else:  # an entry that was there before had its own world, and nobody has played in the unit's
-        for world in (parts.world, place)[number > 1:]:
-            surroundings.prepare(world, parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
-    first = plays(parts.unit(ENTRY, place, parts.evidence(part, place), whole.back))
+        shutil.copytree(surroundings.far(parts.world), surroundings.far(place))
+    else:
+        made = parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY
+        if not played:  # before any entry is played, the unit's world is whole, and nobody has played in it since
+            surroundings.prepare(parts.world, *made, again=number > 1)
+        surroundings.prepare(place, *made)
+    first = plays(parts.unit(ENTRY, place, kept, whole.back))
     lost = first.get("record") == "lost"
     if first["stops_run"]:
         return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" and not first["also"] and not lost else {})
@@ -413,6 +444,8 @@ def main(argv: list[str]) -> int:
             path = Path(argv[0]).resolve()
             if check.load(path).get("long"):
                 signal.signal(signal.SIGINT, rest)
+                if hasattr(signal, "SIGBREAK"):  # Windows sends only this one to a process that another one started in a group of its own
+                    signal.signal(signal.SIGBREAK, rest)
             result = play(path, asked.is_set)
     except Exception as error:
         result = {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True)}

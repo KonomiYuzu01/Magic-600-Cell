@@ -116,6 +116,51 @@ public static class FrameFit
     // O-2: the least width a side panel's contents keep; in a narrower panel they scroll sideways (DockScroll).
     public static int SideDockContentLeast(int tokenWidth) => (int)Math.Ceiling(tokenWidth * SideDockLeast);
 
+    // K2, 28 December 2026: a side panel that holds a script's or the program's drawing has DrawingLeast pixels in every window, or
+    // DrawingShare of the dock's token width where the display's scale makes that more. The solver drags its edge: no further in than
+    // that, and no further out than the views and the panes allow. Every other side panel keeps the rules above, O-2 among them.
+    public const int DrawingLeast = 300;
+    public const double DrawingShare = 1.3;
+    // The room between two parts of the frame that share an edge which can be dragged.
+    public const int Divider = 8;
+    // The least width of a free pane in a window too small for all: under FreePaneMinWidth, and only beside an open drawing.
+    public const int FreePaneFloor = 96;
+
+    // One side dock's shown panel: the width it would like, the least it keeps, and whether it holds a drawing.
+    public readonly record struct SidePanel(int Wants, int Least, bool Draws);
+
+    // `rule` is what SideDockWidth gives, `dragged` what the solver dragged the edge to, or 0.
+    public static SidePanel SidePanelOf(int rule, int tokenWidth, bool draws, int dragged)
+    {
+        if (!draws) return new SidePanel(rule, rule, false);
+        int least = Math.Max(DrawingLeast, (int)Math.Ceiling(tokenWidth * DrawingShare));
+        return new SidePanel(Math.Max(least, dragged), least, true);
+    }
+
+    // What the panels and the centre have together: the window without the two rails (`rails`, with the frame's own margin) and
+    // the edge of a panel with a drawing.
+    public static int SideRoom(float windowWidth, int rails, SidePanel? left, SidePanel? right) =>
+        (int)windowWidth - rails - (left is { Draws: true } ? Divider : 0) - (right is { Draws: true } ? Divider : 0);
+
+    /// <summary>
+    /// The widths of the two side panels and the least width of a free pane in `room` pixels; `centre` gives the centre's least
+    /// width for a pane's. Without a drawing nothing gives way here. Beside one, where the room is too small for all, the drawing
+    /// first gives what it was dragged out; then the free panes go down to FreePaneFloor; then the other side's panel gives way, and
+    /// the drawing comes last. So the frame never grows past its window.
+    /// </summary>
+    public static (int Left, int Right, int Pane) SidePanels(int room, SidePanel? left, SidePanel? right, Func<int, int> centre)
+    {
+        int l = left?.Wants ?? 0, r = right?.Wants ?? 0, pane = FreePaneMinWidth;
+        bool leftDraws = left is { Draws: true };
+        if (!leftDraws && right is not { Draws: true }) return (l, r, pane);
+        int Over() => l + r + centre(pane) - room;
+        void Give(bool side, int least) { int cut = Math.Clamp(Over(), 0, Math.Max(0, (side ? l : r) - least)); if (side) l -= cut; else r -= cut; }
+        Give(true, left?.Least ?? 0); Give(false, right?.Least ?? 0);
+        while (pane > FreePaneFloor && Over() > 0) pane--;
+        Give(!leftDraws, 0); Give(leftDraws, 0);
+        return (l, r, pane);
+    }
+
     // The bottom dock's open panel: its token height, at most BottomDockShare of a known window height.
     public static int BottomDockBody(int tokenHeight, float windowHeight) =>
         windowHeight > 0 ? (int)Math.Min(tokenHeight, Math.Floor(windowHeight * BottomDockShare)) : tokenHeight;

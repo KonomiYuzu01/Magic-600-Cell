@@ -96,7 +96,7 @@ internal static partial class Program
         var asked = new K2P5Host(); var filter = new SolveFilter(); Check(filter.Told(null) && !filter.Told(5), "nothing is told"); asked.Goes("saved"); filter.Follow(asked, 2);
         int? had = filter.Now!.SelectedPiece; Check(filter.Told(had) && !filter.Told(5), "the answer says it"); filter.Select(asked, 5); Check(filter.Told(5) && !filter.Told(had), "it is told"); filter.Select(asked, null); Check(filter.Told(null) && !filter.Told(5), "none is told");
         Equal(OwnView.Ready("""{"version":1,"row":"tool.look.at","ready":true}"""), "tool.look.at"); Equal(OwnView.Ready("""{"version":1,"row":"tool.look.at","ready":false}"""), null);
-        Equal(Regex.Matches(own, "\"program\\.again\"").Count, 1); Check(!Regex.IsMatch(own, "\"(operation|history|macro|target|buffer|protection)\\."), "it names a row of the session");
+        Equal((Regex.Matches(own, "\"program\\.again\"|OwnView\\.AgainRow").Count, OwnView.AgainRow), (1, "program.again")); Check(!Regex.IsMatch(own, "\"(operation|history|macro|target|buffer|protection)\\."), "it names a row of the session");
         // Esc ends the preview first, for that is nearer to the puzzle, then the wait, and only then a job's stop.
         string chrome = Repo("renderer/shell/project/ShellChrome.cs"); K2P4InOrder(chrome[chrome.IndexOf("case \"transient.close\":", StringComparison.Ordinal)..], "Esc", "ShellPreview.CancelRow", "ShellAdapters.Views.Escape()", "Feed.Jobs.Feedback.ArmsFirst");
         // The host is told of the selection in the filter's step, which comes after this one, so the gift goes in a later step.

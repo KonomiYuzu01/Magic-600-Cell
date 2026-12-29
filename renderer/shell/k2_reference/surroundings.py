@@ -53,16 +53,31 @@ def environment(world: Path, added: dict[str, str], machine: dict[str, str] | No
                    "LOCALAPPDATA": str(home / "local"), "TEMP": str(world / "temp"), "TMP": str(world / "temp")} | added
 
 
-def prepare(world: Path, made: Path, record: dict, overlay: Path | None = None) -> None:
-    """A new world with the unit's own copy of the start state `made`, a task's folder as fixtures.py wrote it, and of the run's
-    customisations `overlay`. The program opens the folder `files` by itself, because it lies beside that of its session."""
+def far(path: Path) -> Path:
+    """The same path in the form that has no limit of 260 characters on Windows. The engine names its kept shaders so long that they reach it
+    in a world, and pass it in the world of an entry; the program writes and reads them there, and Python does not without this form."""
+    return Path("\\\\?\\" + os.path.abspath(path)) if os.name == "nt" else path
+
+
+def empty(world: Path) -> None:
+    """Nobody's files stand where a world is going to be."""
     if world.exists() and any(world.iterdir()):
+        raise Stop("fixture", "the world is not empty")
+
+
+def prepare(world: Path, made: Path, record: dict, overlay: Path | None = None, again: bool = False) -> None:
+    """A new world with the unit's own copy of the start state `made`, a task's folder as fixtures.py wrote it, and of the run's
+    customisations `overlay`. The program opens the folder `files` by itself, because it lies beside that of its session. `again`: a driver that
+    died had begun this very copy, and nobody has played in it. Then all of it is copied once more over what there is, if that holds no other file."""
+    copies = [(made, world), *([(overlay, world / "overlay")] if overlay else [])]
+    if not again:
+        empty(world)
+    elif {path for path in world.rglob("*") if path.is_file()} - {to / path.relative_to(of) for of, to in copies for path in of.rglob("*")}:
         raise Stop("fixture", "the world is not empty")
     if not made.is_dir() or fixtures.digest(made) != record.get("files_digest"):
         raise Stop("fixture", "the start state is not the one of its record")
-    shutil.copytree(made, world, dirs_exist_ok=True)
-    if overlay:
-        shutil.copytree(overlay, world / "overlay")
+    for of, to in copies:
+        shutil.copytree(of, to, dirs_exist_ok=True)
     for name in FOLDERS:
         (world / name).mkdir(parents=True, exist_ok=True)
     for path in (*world.rglob("*"), world):
@@ -165,7 +180,7 @@ class Search:
 
     def files(self, folder: Path, seen: dict[str, tuple]) -> list[str]:
         """What stands in the files of a folder. `seen` keeps for each how it looked and what was found in it."""
-        found = []
+        found, folder = [], far(folder)
         for path in sorted(folder.rglob("*")):
             name = path.relative_to(folder).as_posix()
             try:

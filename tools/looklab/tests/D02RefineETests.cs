@@ -8,7 +8,7 @@ internal static partial class Program
         string source = Read("app/Chrome/Ui/ChromeFrame.cs");
         int capture = source.IndexOf("var focusOwner = IsInsideTree() ? GetViewport().GuiGetFocusOwner()", StringComparison.Ordinal);
         int detach = source.IndexOf("foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content)", StringComparison.Ordinal);
-        int attach = source.IndexOf("middle.AddChild(SideDock(DockSide.Right))", detach, StringComparison.Ordinal);
+        int attach = source.IndexOf("SideDock(docks[1], DockSide.Right", detach, StringComparison.Ordinal);
         int restore = source.IndexOf("focusOwner.GrabFocus()", StringComparison.Ordinal);
         Check(capture >= 0 && capture < detach && detach < attach && attach < restore,
             "the frame must restore a dock control's keyboard focus after reattaching it");

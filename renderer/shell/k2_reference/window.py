@@ -119,13 +119,14 @@ class Window:
 
     A practice copy is a second process of the program in the same job, with a window of the same size and a folder `practice-<n>` of its own
     beside that file. `handle` is the window of the last picture, and `home` the unit's own. Input goes only into the window of the last
-    picture: one that came up since then is shown first."""
+    picture: one that came up since then is shown first. A preview that came up since then is too: `seen` is how many that picture had."""
 
     def __init__(self, program: Callable[[], tuple[list[str], dict, Path, Path]], api=None, clock=time) -> None:
         self.program, self.api, self.clock = program, api or Api(), clock
         self.process, self.handle, self.home, self.down, self.sent = None, None, None, [], []
         self.counted = Path()  # where the program counts its previews
         self.touched, self.shown = 0.0, None  # when the last event went in, and the last picture's pixels
+        self.seen = 0
         self.record = None  # the attempt's private record (private_record.py), which hears of each start and each end
 
     def alive(self) -> None:
@@ -170,7 +171,7 @@ class Window:
         self.api.bring_to_front(self.handle)
         if not self.until(STEP, lambda: self.api.front() == self.handle):
             raise Stop("lost focus", "the window does not come to the front")
-        self.touched, self.shown = self.clock.monotonic(), None
+        self.touched, self.shown, self.seen = self.clock.monotonic(), None, 0
         return found[1]
 
     def facts(self) -> dict:
@@ -276,7 +277,7 @@ class Window:
         way = [step for step in fresh if step[1] != last]
         if len(way) > ROW:
             way = [way[number * (len(way) - 1) // (ROW - 1)] for number in range(ROW)]
-        self.shown, (width, height) = last, SIZE
+        self.shown, self.seen, (width, height) = last, before, SIZE
         if way:
             last, height = last + side_by_side([pixels for _, pixels in way]), height + height // ROW
         times = [round(at - self.touched, 3) for at, _ in [*fresh[:1], *way]]
@@ -306,7 +307,8 @@ class Window:
         return sent
 
     def do(self, action: dict, until: float) -> str:
-        """Does an action as far as it goes until the moment `until` of the clock."""
+        """Does an action as far as it goes until the moment `until` of the clock. Nothing of it is done if a preview has come up since the
+        last picture. That is looked at last of all, after everything that may wait, and never again once the first event is in."""
         self.alive()
         self.clean(True)
         for number, event in enumerate(events(action)):
@@ -326,6 +328,8 @@ class Window:
                         or event[0] != "move" and self.api.pointer() != place:
                     return before
                 event = ("move", *place) if event[0] == "move" else event
+            if not number and self.previews() != self.seen:
+                return NOTHING
             if not self.put(event):
                 return before
             self.clock.sleep(LETTER if event[0] == "letter" else GAP)

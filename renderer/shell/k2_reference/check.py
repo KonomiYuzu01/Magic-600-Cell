@@ -57,6 +57,7 @@ ATLAS = ROOT / "assets" / "seed_atlas.json"
 TASKS_FORMAT = "m600-k2-tasks/1"
 LONG_FORMAT = "m600-k2-long-units/1"
 LONG_IDS = ("ES", "EJ")
+LONG_RUNS = ("run1", "run2")
 GLOSSARY = ROOT / "docs" / "progress" / "1.0" / "glossary" / "terms.json"
 EJ_WORDS = HERE / "ej_words.json"
 START_RS = ROOT / "renderer" / "bridge" / "host" / "src" / "bin" / "c600-k2-fixtures" / "start.rs"
@@ -162,8 +163,8 @@ SEEN = {
     "M9": "48cd970629f6de9c46e10ec0be3bea14b6221487cfb1baf767e64a614049a2f1",
     "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
-    "ES": "5e8a1cea3ade4776221dd6666e0e3e5310627eb54939b0cfbc56ef7fceee699d",
-    "EJ": "ee583aa825053bc186773b61fa9eef2c4a35e893d8a5844e55828fed4a37c0c0",
+    "ES": "fc46aff4153d490f342bfd699b1a22011043eedc05259aba9b795a1f3ba0d535",
+    "EJ": "5da6a726d516816cd874a1c46f4668fc4f7907ef1b56d213889c30b26c043954",
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
     "formal": "f997875d5608c9f27e99bddf2d504c6878b12a3e9174919876de8a676dd444e0",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
@@ -371,10 +372,17 @@ def digests(tasks: dict, prompt: str, long_units: dict | None = None) -> dict[st
     return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
 
 
+def orbits_line(orbits: list[int]) -> str:
+    """The one sentence of ES's brief that says which orbits a run has, written as the window writes them. It says nothing else."""
+    return f"This time I restore three orbits only, in this order: {', '.join(f'O{orbit:02d}' for orbit in orbits)}."
+
+
 def check_long(doc: dict, table: Table | None = None) -> list[str]:
     errors = []
     if doc.get("format") != LONG_FORMAT or type(doc.get("version")) is not int:
         errors.append(f"long_units: the format is {LONG_FORMAT} with a whole version")
+    if doc.get("run") not in LONG_RUNS:
+        errors.append(f"long_units: run says whose limits these are, {' or '.join(LONG_RUNS)}")
     tasks = doc.get("tasks", [])
     ids = [task.get("id") for task in tasks]
     if ids != doc.get("order") or ids != list(LONG_IDS):
@@ -403,6 +411,13 @@ def check_long(doc: dict, table: Table | None = None) -> list[str]:
                     not isinstance(task["orbits"], list) or len(task["orbits"]) != 3
                     or len(set(task["orbits"])) != 3 or not all(form("OrbitId", o) for o in task["orbits"]))):
                 errors.append("ES: orbits is null or three distinct OrbitIds")
+            elif task["orbits"] is not None:
+                if doc.get("run") != "run1":
+                    errors.append("ES: only run 1 names orbits; run 2 has all of them")
+                line = orbits_line(task["orbits"])
+                if brief.count(line) != 1:
+                    errors.append(f"ES: the brief has to say once: {line}")
+                brief = brief.replace(line, "", 1)  # what is left of it is held to the rules below: no orbit's number in it
             if task.get("start") != "ES":
                 errors.append("ES: start must be 'ES'")
         elif name == "EJ" and (task.get("start") != "EJ4" or "-h" in str(task.get("start"))):

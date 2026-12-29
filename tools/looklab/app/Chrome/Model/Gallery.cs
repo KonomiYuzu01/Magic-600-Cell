@@ -253,7 +253,9 @@ public sealed class FocusLayers
     }
 
     // Whether the focused predicate dims or hides its non-members now.
-    public bool Dimming => Inactive != InactiveMode.Normal && Focused is string f && predicates.First(p => p.Id == f).Applies;
+    public bool Dimming => Inactive != InactiveMode.Normal && Leads;
+    // Whether a predicate that applies here is focused, so that the cycle has pieces to dim or hide.
+    public bool Leads => Focused is string f && predicates.First(p => p.Id == f).Applies;
 
     // How strongly a piece shows under the focused predicate: a member or a breakthrough fully, the rest by the mode.
     public double ShownPiece(bool member, bool breaksThrough = false) =>

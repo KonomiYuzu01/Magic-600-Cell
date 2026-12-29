@@ -1,17 +1,18 @@
 {
  "format": "m600-k2-long-units/1",
  "version": 1,
- "note": "The two long expert units of K2's solver-agent runs. A solver sees level, brief, named and limits of its own unit and nothing else of this file (check.py, solver_view); passed, may_use, start, orbits and notes are never shown to the solver. Limits and ES's run-1 orbits are null until the owner decides.",
+ "note": "The two long expert units of K2's solver-agent runs. A solver sees level, brief, named and limits of its own unit and nothing else of this file (check.py, solver_view); passed, may_use, start, orbits and notes are never shown to the solver. The limits and ES's three orbits are the owner's for run 1 (28 December 2026). ES's brief names the orbits in one sentence, which check.py holds against orbits; run 2 has all 35 orbits, no such sentence, and limits of its own.",
+ "run": "run1",
  "order": ["ES", "EJ"],
- "limits_are": "Decisions, actions and minutes; null where the owner has not decided yet.",
+ "limits_are": "Decisions, actions and minutes of the formal run that `run` names; null where the owner has not decided yet. The other formal run is refused.",
  "tasks": [
   {
    "id": "ES",
    "name": "Orbit-first solve of the standard puzzle",
    "level": "expert",
-   "brief": "I want to restore the scrambled standard puzzle by orbit-first blocks, inside the human-solve boundary: direct twists, the piece filter, macros for position cycles and frame corrections, and scripts of my own, keeping finished orbits locked and checking the complete effect of every preview before committing. The scramble stands: I neither undo it nor compute anything from its seed. Before my first action on the puzzle I write a plan comparing at least three ways, with time estimates, what the program does and what I do at every step, and what could prove the chosen way wrong, and save it as a document in the program. While working I develop at least one orbit tool of my own in 600 Cell Script that keeps both buffers and protection in view, keeps and tests my macros for a star, joins moves in several ways, shows on the puzzle in both the Global and the Local view where a chosen piece moves, and carries over across orbits; before each orbit I write a short note on what I want to do and why, and adjust when another way is better. I hand in the saved plan, my tools and scripts, the session, and a report comparing the plan with what happened, giving inputs and time per orbit and noting where time went and what was missing.",
-   "limits": {"decisions": null, "actions": null, "minutes": null},
-   "orbits": null,
+   "brief": "I want to restore the scrambled standard puzzle by orbit-first blocks, inside the human-solve boundary: direct twists, the piece filter, macros for position cycles and frame corrections, and scripts of my own, keeping finished orbits locked and checking the complete effect of every preview before committing. The scramble stands: I neither undo it nor compute anything from its seed. This time I restore three orbits only, in this order: O06, O22, O21. Before my first action on the puzzle I write a plan comparing at least three ways, with time estimates, what the program does and what I do at every step, and what could prove the chosen way wrong, and save it as a document in the program. While working I develop at least one orbit tool of my own in 600 Cell Script that keeps both buffers and protection in view, keeps and tests my macros for a star, joins moves in several ways, shows on the puzzle in both the Global and the Local view where a chosen piece moves, and carries over across orbits; before each orbit I write a short note on what I want to do and why, and adjust when another way is better. I hand in the saved plan, my tools and scripts, the session, and a report comparing the plan with what happened, giving inputs and time per orbit and noting where time went and what was missing.",
+   "limits": {"decisions": 1000, "actions": 6000, "minutes": 1500},
+   "orbits": [6, 22, 21],
    "may_use": [
     "turns",
     "filter",
@@ -26,7 +27,7 @@
    "passed": [
     "A plan comparing at least three ways was saved as a document in the program before the first action on the puzzle.",
     "Zero boundary findings; every commit followed a seen preview, no imported macro was used in a formal run, and the scramble was neither undone nor computed from its seed.",
-    "At least 95% of factors prepared by the solver's own scripts, at most 900 commits, and person-time upper bound at most 100 hours on a full solve; run 1 covers the three orbits chosen by the owner.",
+    "On a full solve: at least 95% of factors prepared by the solver's own scripts, at most 900 commits, and person-time upper bound at most 100 hours. In run 1, on the three orbits: the same 95%, at most 60 commits, and no verdict on time; the 100 hours are a forecast from the record.",
     "At least one orbit tool of the solver's own meets all eight tool requirements, automation and convenience thresholds, and the report compares the plan with what happened."
    ],
    "start": "ES"
@@ -36,7 +37,7 @@
    "name": "Research on the jumbling puzzle at height 4",
    "level": "researcher",
    "brief": "I want to study this scrambled jumbling state at height 4 using the program's observation views, direct twists tried on a copy, 600 Cell Script, and drawings I define myself on the canvas, and reach at least one exact mathematical result that holds beyond this state alone. Before my first action on the puzzle I write a plan comparing at least three ways, with time estimates, what the program does and what I do at every step, and what could prove the chosen way wrong, and save it as a document in the program. A drawing goes with its session, so every statement, its conditions, the class of states it speaks about, the question behind each view, and what supports or refutes it belong in my own document. I hand in a sealed record in the program: the saved plan, my document with the statement and its proof or exact check with coverage, a 600 Cell Script program that checks the conditions and the statement on any given state, the saved views, and a report comparing the plan with what happened and noting where time went and what was missing.",
-   "limits": {"decisions": null, "actions": null, "minutes": null},
+   "limits": {"decisions": 600, "actions": 3600, "minutes": 900},
    "may_use": [
     "height layers",
     "domain layers",
@@ -52,7 +53,7 @@
    ],
    "passed": [
     "A plan comparing at least three ways was saved as a document in the program before the first action on the puzzle.",
-    "At least one result at height 4 stated exactly with its conditions and class of states, holding beyond the one state, written down before the hidden states are opened and holding on at least three hidden states meeting its conditions, or an exact verified counterexample to a prior rule.",
+    "At least one result at height 4 stated exactly with its conditions and class of states, holding beyond the one state, written down before the hidden states are opened and holding on at least three hidden states meeting its conditions. A counterexample need not occur in a hidden state: the rule that it ends was written down first and held on at least three states seen before, and the checker verifies it exactly.",
     "Has a proof or an exact check with coverage, came out of the program repeatably, and is handed in as a sealed record with a 600 Cell Script checker program, saved views, and a report.",
     "Judged by two independent models that did not find it; a result already on record passes only with something added."
    ],

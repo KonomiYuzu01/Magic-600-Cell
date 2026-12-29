@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Magic600.Chrome;
 
@@ -61,11 +62,48 @@ internal static class ScriptImports
 /// <summary>What the panel's line says of a text that was read (K2 gap 26w). Until a command ran, it names the key that runs one.</summary>
 internal static class EditorWords
 {
-    public const string First = "First mistake", RunKey = "Ctrl+Enter runs the command at the cursor";
+    public const string First = "First mistake", RunKey = "Ctrl+Enter runs the command at the cursor",
+        Waits = "the script waits for your click: the views say for what", WaitsNoMore = "the script no longer waits for a click";
+    private static readonly Regex Code = new(@"\b[A-Z]{2,3}\d*:[a-z0-9_]+(?:\.[a-z0-9_]+)+(?::\s*)?", RegexOptions.CultureInvariant);
+
+    /// <summary>How a run ended, in a sentence. Its job and its code are in the Console's record (<see cref="RunLines"/>).</summary>
+    public static string Ended(string status, string? detail)
+    {
+        var words = Code.Replace(detail ?? string.Empty, string.Empty).Trim();
+        return "the run ended: " + RunLines.Shown(words.Length == 0 ? status : words);
+    }
 
     public static string Of(string verdict, int mistakes, string names, bool ran) =>
         verdict != "checked" ? mistakes switch { 0 => verdict, 1 => "1 mistake", _ => $"{mistakes} mistakes" }
         : $"no mistakes; Check makes {names} a candidate" + (ran ? string.Empty : $". Once it is active, {RunKey}");
+}
+
+/// <summary>Whether the line that says that a script waits for a click still holds. The wait ends without a word from the run: by Escape,
+/// the stop key or another puzzle. The views may read a wait some frames after the run says it, so only one that they had can end.</summary>
+internal sealed class ClickWait
+{
+    private uint? _said;
+    private bool _seen;
+
+    /// <summary>The line says it now; says: the number of what it said.</summary>
+    public void Begins(uint says) => (_said, _seen) = (says, false);
+
+    /// <summary>Once a frame: true when the wait is over and the line still says that there is one.</summary>
+    public bool Over(bool waits, uint says)
+    {
+        if (_said != says)
+        {
+            _said = null;
+            return false;
+        }
+        if (waits || !_seen)
+        {
+            _seen |= waits;
+            return false;
+        }
+        _said = null;
+        return true;
+    }
 }
 
 /// <summary>Whether Enter takes a word from the list that is open, or begins a line. The words come a frame or more after the letter, so
