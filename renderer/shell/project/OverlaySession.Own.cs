@@ -84,8 +84,9 @@ public sealed partial class OverlaySession
             }
             string? why = covers.Select(p => left.GetValueOrDefault(p) ?? (_refused.TryGetValue(p, out var no) && no.Value == live.GetValueOrDefault(p) ? no.Reason : null)).FirstOrDefault(reason => reason != null);
             bool stands = covers.Any(live.ContainsKey), same = covers.All(p => live.GetValueOrDefault(p) == file.GetValueOrDefault(p));
-            return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, why != null ? !stands : same, why == null,
-                why != null ? (stands ? OwnChanges.CannotKeep : NotInUse) + ": " + why : same ? null : OwnChanges.NotKept) { Covers = covers };
+            bool kept = why != null ? !stands : same, here = !kept && Settings?.Brings(place) == true;
+            return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, kept, why == null,
+                why != null ? (here ? OwnChanges.HereOnly : stands ? OwnChanges.CannotKeep : NotInUse) + ": " + why : same ? null : here ? OwnChanges.HereOnly : OwnChanges.NotKept) { Covers = covers, Here = here };
         }
         // The keys of a key set are one change, whether the set is in use or its keys are kept.
         if (SetIn(live) is { } set)
@@ -97,14 +98,14 @@ public sealed partial class OverlaySession
         return all.OrderBy(change => Array.FindIndex(Order, start => change.Place.StartsWith(start, StringComparison.Ordinal))).ToArray();
     }
 
-    /// <summary>What closing the program lets go: every change that no file has. <see cref="OwnChange.CanKeep"/> tells the ones that
-    /// "Keep" can write.</summary>
+    /// <summary>Every change that the customisations do not have. Closing the program lets go those that are not
+    /// <see cref="OwnChange.Here"/>, and <see cref="OwnChange.CanKeep"/> tells the ones that "Keep" can write.</summary>
     public IReadOnlyList<OwnChange> NotKept => Own().Where(change => !change.Kept).ToArray();
 
     /// <summary>The same for the one question of a close. It asks where at least one of them can be kept, and names them all then:
     /// one that cannot be kept is lost whatever the solver answers. Another solve loses none. A layout of which only a dock's
     /// panel was opened or closed does not ask: every look at a list does that. What the settings bring back is not lost.</summary>
-    internal IReadOnlyList<Loss> Lost => NotKept.Where(change => Settings?.Brings(change.Place) != true).ToArray() is var lost && lost.Any(change => change.CanKeep && !OnlyDocks(change.Place)) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
+    internal IReadOnlyList<Loss> Lost => NotKept.Where(change => !change.Here).ToArray() is var lost && lost.Any(change => change.CanKeep && !OnlyDocks(change.Place)) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
 
     private bool OnlyDocks(string place)
     {
