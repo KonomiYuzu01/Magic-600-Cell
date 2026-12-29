@@ -2,8 +2,10 @@
 
 Status: the requirements are the owner's ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md), 24 December
 2026), and so are ES's thresholds, its orbit tool and the weights
-([decision](../../wiki/decisions/owner-decisions-2026-12-26-expert-automation.md), 26 December 2026). Everything marked **draft** is the integrator's proposal. The short tasks M1 to M11 of the
-benchmark stay as they are. The expert units are two more, long ones: **ES** on the standard puzzle and **EJ** on the jumbling puzzle.
+([decision](../../wiki/decisions/owner-decisions-2026-12-26-expert-automation.md), 26 December 2026) and the counting rules marked
+**owner** ([decision](../../wiki/decisions/owner-decisions-2026-12-28-run-1-card.md), 28 December 2026).
+Everything marked **draft** or as a reading is the integrator's. The short tasks M1 to M11 of the benchmark stay as they are. The expert units are two more, long ones: **ES** on the standard puzzle and
+**EJ** on the jumbling puzzle.
 
 ## 1. What both units share
 
@@ -20,8 +22,9 @@ benchmark stay as they are. The expert units are two more, long ones: **ES** on 
   missing and what a change would save. These rows feed the round of changes after run 1.
 - **How it feels in the hands** is judged here too, at the first entry and after a break, as a person would feel it (owner, 25 December 2026):
   [k2-first-feel.md](k2-first-feel.md).
-- Run 1 plays both units at small scale: of ES three orbits, a small, a middle and a large one, and of EJ height 4 only, through to a conclusion. Run 2 plays
-  both in full, and each must pass (owner, 27 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-27-solver-runs.md)).
+- Run 1 plays both units at small scale: of ES three orbits, a small, a middle and a large one, and of EJ height 4 only, through to a conclusion. The
+  orbits and the limits stand in `renderer/shell/k2_reference/long_units.json`. Run 2 plays both in full, and each
+  must pass (owner, 27 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-27-solver-runs.md)).
 
 ## 2. ES: the standard puzzle
 
@@ -62,10 +65,10 @@ corrections. The stage 03 checker replayed both to the identity on all 259,800 s
    were restored, if that came earlier, are written down beside the result and count for nothing (owner, 25 December 2026:
    [decision](../../wiki/decisions/owner-decisions-2026-12-25-solved-by-labels.md)).
 4. The total time is a person's time for every input, for reading every preview once, for the plan and for writing and correcting the
-   scripts, plus the measured waits. It is labelled "played by an agent, timed by a model of a person".
+   scripts, plus the measured waits. It is labelled "played by an agent, timed by a model of a person". Run 1 gives no verdict on it (rule 9).
 
-If the measured number of turns turns out to be more than a run can carry, the owner is asked together with the one estimate. Until then
-nothing is shortened. (An earlier draft let the driver repeat shown inputs on the other orbits. It was dropped on 24 December 2026.)
+If the measured number of turns turns out to be more than a run can carry, the owner is asked before run 2. Until then nothing
+is shortened. (An earlier draft let the driver repeat shown inputs on the other orbits. It was dropped on 24 December 2026.)
 
 **Pass (owner, 24 December 2026).** All three, on one played solve:
 
@@ -77,27 +80,37 @@ nothing is shortened. (An earlier draft let the driver repeat shown inputs on th
 
 The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a milder one (90%, 4,500 commits, 300 hours).
 
-**How the three numbers are counted (draft).** The integrator's reading, after the design of the checker. Where two readings were possible, the
-stricter one stands.
+**How the three numbers are counted.** What is marked **owner** was decided on 28 December 2026 ([decision](../../wiki/decisions/owner-decisions-2026-12-28-run-1-card.md)).
+The rest is the integrator's reading, after the design of the checker; where two readings were possible, the stricter one stands.
 
-1. A factor is what the reference counts: one conjugated three-cycle, also one that sets its frames, or one frame correction (a pair, a triple
-   or the end of the buffers). A correction that is built from several cycles is one factor. The kinds are fixed in writing before the run.
-2. The checker finds the factors in the words that were applied, each with its whole effect on all stickers. It takes no count from the solver.
-   Where a word can be divided in more than one way, the 95% must hold for every one of them. If that cannot be shown, the answer is "not
-   provable", which is not a pass.
-3. A script prepared a factor when the whole factor lies in the output of a program of the solver's own, and the record ties that run, its
-   output, the preview and the commit together. A fork of a built-in tool counts within the first point of the boundary and is listed apart. A
-   word that was typed, recorded or imported, or whose origin is not known, is handwork.
-4. The 95% must hold twice: over everything that was applied, given-up branches included, and over the branch that ends at the solved puzzle.
-   So neither discarded script work nor discarded handwork improves the number.
-5. A commit is every new step that the history of moves stores after the start: a batch, a correction, a direct twist, a partial undo, and also
-   one that is undone later. Undo, redo and going back to a checkpoint are not commits. They cost time.
-6. A direct twist has no preview before it: the input itself names the grip and the turn, and the window shows the state after it. The same holds
-   for the key that applies a saved macro at once. Both are commits by hand, and twists by hand that make up a factor are a factor by hand.
-7. The time is a range and not one number. Its upper end counts against the 100 hours, and only if the model also met the part of the owner's
-   stretch that it was not fitted to. Time that the evidence cannot bound makes the answer "not provable".
+1. A step of a commit's recipe (1 to 256 steps) is a factor if its exact effect on an orbit is one three-cycle of pieces, with or without their
+   frames, or one frame correction (a pair, a triple or the end of the buffers). What it does to other orbits is free within the rules.
+2. A commit is scripted when the record ties its whole recipe to a run of the solver's own script, its output, the preview and the commit. Each
+   of its steps earns one credit if a piece of an orbit on which it is a factor comes home in it, in place and frame, and stays home to the end;
+   a piece gives only one. Forks of built-in tools and given-up branches are listed apart.
+3. All else is handwork, one unit for each turn: words typed, recorded or imported, direct twists, commits of unknown origin. **Owner:** a saved
+   macro of the solver's own that is applied by hand counts by its factors, the pieces that it brings home, and not by its turns. Reading: the
+   larger of the two counts, the turns of a macro made by hand count once, when it is saved, and without a record of which macro it was
+   each turn counts.
+4. The 95% are 19 credits for each unit of handwork, with at least one credit, on an exactly solved puzzle, in run 1 on its three orbits. What
+   cannot be shown is "not provable", which is not a pass.
+5. A commit is every new entry in the history of moves: a batch, a correction, a direct twist, the key that applies a macro at once, a partial
+   undo, and also one that is undone later. Undo, redo and going back to a checkpoint are not commits. They cost time.
+6. **Owner:** the result of every commit must have stood on the screen, also between two quick turns.
+7. **Owner:** one key press, chord, click, drag or wheel turn is one input, and a text typed into one field and confirmed is one. Reading: its
+   characters still cost time.
+8. **Owner:** whether a target was in sight is judged by a second model that sees the picture only. Reading: it gets the one that the solver
+   had before the commit, and points at the piece and its goal.
+9. **Owner:** a person's thinking time, and the 30 minutes that the owner plays for it, come before run 2, so run 1 gives no verdict on time. Its
+   record keeps every input, commit, script start, wait and preview, and the forecast is reckoned from it once the charges stand. Reading: the
+   upper end counts then, and time that the evidence or the owner's stretch does not support is "not provable".
 
-- For comparison: factor by factor, the owner's upper bound of 3,000 hours leaves 122 seconds for each of 88,352 factors.
+**Run 1, on three orbits.** **Owner:** at least 95% by the solver's own scripts, unchanged, and at most 60 commits; the 100 hours are a forecast. The
+three orbits have 5,771 of the 88,352 factors, and this share of 900 commits is 58.8. The integrator reads the other lines so: the three orbits are exact
+and still locked at the end; the tool is checked at every commit, filled up to 50 with previews on a practice copy, and T7 at 20 places in each of the
+three orbits and one in each of the others; the ten pieces by hand are played on a practice copy, outside all counts; the third orbit is held against the
+first, and only reported; the forecast takes plan and tool once, commits times 15.3, and the start and end of an orbit times 35/3.
+
 - How the 100 hours are made up, as a calculation and not a measurement: 900 commits at 90 seconds are 22.5 hours; plan, scripts and the ends
   of 35 orbits at one hour each on average are 35 hours; the rest is reserve for waits, wrong turns and reading.
 - The twists are reported against the reference and do not decide.
@@ -226,12 +239,15 @@ into mathematics with 600 Cell Script and views drawn from it, and reach a resul
 5. came out of the program: the chain from view to conjecture to check can be repeated in the window;
 6. is judged by two models that did not find it, each on its own first. A computation settles a difference.
 
-How points 1 to 3 are checked (draft):
+How points 1 to 3 are checked (draft, but for the owner's point):
 
 - The result is handed in as one sealed record: the text, the conditions and the statement as a program in 600 Cell Script, with the views, the
   question and the report that belong to it. After the hidden states are opened nothing in it changes, and there is no second try on them.
 - The program answers two things for a state: whether the conditions hold, and whether the statement does. The checker finds the height and the
-  class of the state itself. Fewer than three hidden states that meet the conditions is "not covered", which is not a pass.
+  class of the state itself.
+- The result has to hold on at least three states that the solver never saw. Three hidden states of height 4 exist: one that does not meet the
+  conditions leaves the result "not covered", which is not a pass, and more hidden states are made then, before the verdict (**owner**, 28 December 2026).
+  The sealed result stays as it is.
 - A counterexample need not occur in a hidden state. For this form, the rule that it ends was written down first and held on at least three
   states that the agent had seen, and the checker verifies the counterexample exactly.
 
@@ -249,9 +265,10 @@ This is research inside the solver runs only. The owner stopped the research lin
   M11 only. The solver sees the window as pictures and acts with keyboard and pointer, as a person does.
 - **Four small tests come before more is built on them** ([k2-small-tests.md](k2-small-tests.md)): how many factors one preview can hold; a session with a whole solve that is closed,
   resumed, exported and replayed; a script that draws points and lines on the canvas; and the driver on the real window for one short task.
-- **The time model is calibrated on a person.** The owner plays one short stretch in the window, and the model is held against it.
-- **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes. The ceilings of both runs stand in the
-  [plan](k2-plan.md).
+- **The time model is calibrated on a person** before run 2: the owner plays 30 minutes in the window, and the model is held against them.
+- **The estimate and the ceilings of run 1** have the owner's yes (28 December 2026). Both units play on the subscription and cost no dollars. The
+  ceilings of both runs stand in the [plan](k2-plan.md).
+- **Before run 2** both units are tried once in part, unscored, on the subscription (owner, 28 December 2026).
 - **Astra and Gemini** read every unit on their own and have a short hands-on by a complete script, unscored (owner, 27 December 2026).
 - The checker needs the hidden states, the height 8 start and the time model.
 - **The program records a run for the checker.** The history alone cannot tell which program made a word, which input led to a commit, or what

@@ -325,7 +325,8 @@ The measured unit is M3 run once on the subscription, unscored, with the exact p
 of `spend.estimate`, decision timing and whether the limits suffice. It tries the entry and the questions too. The estimate for M3
 uses the measured prefix tokens, tools included, the measured costs of its decisions, and a reservation simulation through the last
 decision. Where it does not fit, section 10's order applies; the cards are never cut and the caps never raised. K2 steps 2 to 7 are
-the benchmark's build, overlay, wiring, fix and run-2 phases; P10 is the fixture-generator package; the named overlay is the benchmark's designated UI overlay layer (disabled in safe mode).
+the benchmark's build, overlay, wiring, fix and run-2 phases; P10 is the fixture-generator package; the
+named overlay is the benchmark's designated UI overlay layer (disabled in safe mode).
 
 | When | Frozen |
 |---|---|
