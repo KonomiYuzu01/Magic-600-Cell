@@ -605,8 +605,9 @@ pub unsafe extern "C" fn m6h_choose_document_on(
             }
             let fields = docs.with(|store| store.document(id)).map_err(failed)?;
             if version == Version::File {
-                // The script has the text of a file now, as one that was opened has.
+                // The script has the text of a file now, as one that was opened has, and no run of its older text counts.
                 shell.bench.kept(DOCUMENT_OPEN_ROW, &fields, services);
+                shell.bench.look(id, services);
             }
             shell.answer = versioned(stamped(fields, &shell.opening));
             Ok(())

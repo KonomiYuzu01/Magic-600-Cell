@@ -354,7 +354,7 @@ impl Bench {
 
     /// Looks at the script `id` as the session has it now. A change of it that no call told of is heard of here, so that no
     /// run counts for a text that is not there any more.
-    pub(super) fn look(&self, id: &str, services: &Services) {
+    pub(crate) fn look(&self, id: &str, services: &Services) {
         let script = services.script(id);
         Arc::make_mut(&mut self.lock().changes).has(id, script.as_ref().map(|script| &*script.digest));
     }

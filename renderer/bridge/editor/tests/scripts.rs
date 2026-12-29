@@ -17,6 +17,7 @@ use std::path::Path;
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_shell_host::own_views::m6h_own_view_read;
+use c600_shell_host::services::m6h_choose_document_on;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -99,6 +100,33 @@ impl Window {
     fn closes(&self, id: &str) {
         let args = [("document", Value::String(id.to_owned())), ("discard", Value::Bool(true))];
         self.host.document_row("file.document.close", &json::object(args));
+    }
+
+    /// Another program writes `contents` to the file `name` of the script `id`, and the solver goes on with that text. The
+    /// editor's field does not tell of it.
+    fn takes_file(&self, id: &str, name: &str, contents: &str) {
+        std::fs::write(Path::new(&self.folder).join(name), contents).expect("the script's file");
+        let document = self.host.document(id);
+        let mark =
+            ["document", "number", "edit", "sha256", "file"].map(|key| (key, document.get(key).unwrap().clone()));
+        let opening = document.get("opening").unwrap().clone();
+        let expect = json::object([("opening", opening), ("document", json::object(mark))]).canonical();
+        let sha256 = sha256_hex(contents.as_bytes());
+        let [expect, sha256, version] = [&*expect, &*sha256, "file"].map(str::as_bytes);
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe {
+            m6h_choose_document_on(
+                self.host.host,
+                expect.as_ptr(),
+                expect.len(),
+                sha256.as_ptr(),
+                sha256.len(),
+                version.as_ptr(),
+                version.len(),
+            )
+        };
+        self.host.ok(code, "choose");
+        assert_eq!(field(&self.host.document(id), "contents"), contents, "the file's text was taken");
     }
 
     /// The solver's own script in the file `name`, opened from there, so that it has the same id each time.
@@ -225,7 +253,7 @@ type Change = fn(&Window, &str, &str, &str);
 /// Never 1 and 2: each change of the run's own script voids what is on its way and what is there, in the same words.
 #[test]
 fn a_change_of_the_runs_own_script_voids_it() {
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 8] = [
         ("typed", |window, id, _, source| window.types(id, &format!("{source}\n"))),
         ("told and not yet read", |window, _, _, _| window.host.changed()),
         ("typed and undone", |window, id, _, source| {
@@ -245,6 +273,9 @@ fn a_change_of_the_runs_own_script_voids_it() {
             window.closes(id);
             std::fs::write(Path::new(&window.folder).join(name), format!("{source}\n")).expect("the script's file");
             assert_eq!(window.opens(name), id, "the same id");
+        }),
+        ("its file's text taken while it is open", |window, id, name, source| {
+            window.takes_file(id, name, &format!("{source}\n"));
         }),
     ];
     let window = Window::open("own-script");
