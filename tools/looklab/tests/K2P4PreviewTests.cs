@@ -157,9 +157,9 @@ internal static partial class Program
         Check(!run.Follow(K2P4State(9, true)), "the host's preview is taken again"); run.Stage.Word.Clear(); Equal(run.Preview.Facts?.Id, 9UL, "the end of the staged word takes another preview along");
         run.Preview.Cancel(); Equal((run.Preview.Facts, run.Model.Pending), ((RepairPreviewFacts?)null, (Preview?)null), "the host's preview cannot be dropped");
         // What the views and the bar call it.
-        run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview pending"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
+        run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview ready"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
         run.Model.Work(null); run.Model.MarkDone(); Equal(PreviewWords.Of(run.Model).Text, "Preview committed"); run = new K2P4Preview(); run.Model.MarkStale("old"); Equal(PreviewWords.Of(run.Model).Text, "Preview out of date");
-        string dress = K2P4Method("private void Dress()"); Check(dress.Contains("PreviewWords.Of(Model)", StringComparison.Ordinal) && !dress.Contains("\"Preview pending\"", StringComparison.Ordinal), "the views call an old preview pending");
+        string dress = K2P4Method("private void Dress()"); Check(dress.Contains("PreviewWords.Of(Model)", StringComparison.Ordinal) && !dress.Contains("\"Preview ready\"", StringComparison.Ordinal), "the views call an old preview pending");
         K2P4InOrder(K2P4Method("internal void Tick()"), "a frame", "if (!waits() && HostNow() is { } now) Take(now);", "bar.FollowSettle();", "library.ScrubPreview(");
         Check(Read("app/Chrome/Ui/SessionPanels.cs").Contains("if (Model.Pending is not { Status: PreviewStatus.Ready }) yield break;", StringComparison.Ordinal), "an old preview keeps its picture");
     }

@@ -597,11 +597,11 @@ class LayoutFitAndTokens(unittest.TestCase):
         """On frames like the art probe's (docs/progress/1.0/art-capacity-probe.md, 'Not the art')."""
         recorded = [
             {"group": "view:Local", "name": "Status", "text": "nothing hovered  ·  revision 4", "fault": "shortened"},
-            {"group": "frame", "name": "@Label@12", "text": "Preview pending", "fault": "touches the chip's top edge"},
+            {"group": "frame", "name": "@Label@12", "text": "Preview ready", "fault": "touches the chip's top edge"},
             {"group": "frame", "name": "@Label@40", "text": "Repair 2 at cap 150", "fault": "shortened"},
         ]
         found = self.problems(self.dumps(staged=recorded[:2], committed=recorded))
-        for words in ("view:Local's status line is shortened", "the Preview pending chip's text touches its top edge",
+        for words in ("view:Local's status line is shortened", "the Preview ready chip's text touches its top edge",
                       "'Repair 2 at cap 150' is shortened"):
             self.assertTrue(any(words in problem for problem in found), (words, found))
         # A shortened text the design allows (ADR-D01.7) elsewhere is not one of these defects.
@@ -3265,7 +3265,7 @@ class C23ViewLines(unittest.TestCase):
         c = imported("d03_c")
         self.assertEqual((c.LINES_CAP, c.LINES_JOIN), (96, "  \u00b7  "))
         self.assertEqual((c.gestures_kept(c.LINES_POINTER + c.LINES_KEYS), c.gestures_kept(c.LINES_POINTER)), (5, 5))
-        self.assertEqual((c.gestures_kept(c.LINES_POINTER, 10), c.gestures_kept(c.LINES_POINTER, 9), c.gestures_kept([])), (1, 0, 0))
+        self.assertEqual((c.gestures_kept(c.LINES_POINTER, 15), c.gestures_kept(c.LINES_POINTER, 14), c.gestures_kept([])), (1, 0, 0))
         self.assertEqual([c.gesture_icon(words) for words in c.LINES_POINTER + c.LINES_KEYS],
                          ["gesture.drag", "gesture.drag", "gesture.wheel", "gesture.drag", "gesture.click", "gesture.click",
                           "gesture.drag", "bind.key", "bind.key"])
@@ -3411,8 +3411,8 @@ class C23ViewLines(unittest.TestCase):
         self.assertTrue(any(problem.startswith("step 3: Global's row names")
                             for problem in broken(lambda d: lines(d, 3, "Global").update(all=c.LINES_JOIN.join(c.LINES_POINTER)))))
         self.assertTrue(any(problem.startswith("step 7: Local's row draws 3 glyphs") for problem in broken(lambda d: lines(d, 7, "Local").update(glyphs=3))))
-        self.assertTrue(any(problem.startswith("step 9: Global's status line still carries ['drag: turn']")
-                            for problem in broken(lambda d: status(d, 9).update(Global="nothing hovered" + c.LINES_JOIN + "drag: turn" + c.LINES_JOIN + "revision 0"))))
+        self.assertTrue(any(problem.startswith("step 9: Global's status line still carries ['drag: turn view']")
+                            for problem in broken(lambda d: status(d, 9).update(Global="nothing hovered" + c.LINES_JOIN + "drag: turn view" + c.LINES_JOIN + "revision 0"))))
         self.assertTrue(any(problem.startswith("step 5: Local's wheel asked for 1") for problem in broken(lambda d: lines(d, 5, "Local")["zoom"].update(asked=1))))
         self.assertTrue(any(problem.startswith("step 5: Local's status line reads") for problem in broken(lambda d: status(d, 5).update(Local="nothing hovered"))))
         self.assertTrue(any(problem.startswith("step 5: Local's status line reads")

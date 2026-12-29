@@ -118,7 +118,7 @@ public sealed partial class ViewFrame : PanelContainer
         var line = new PanelContainer { ThemeTypeVariation = "BarBottom", CustomMinimumSize = new Vector2(0, tokens.Px("status.height")) };
         var footer = new FitScroll(line, "FooterScroll", tokens.Px("status.height"));
         footerBox = footer;
-        column.Add(footer, footer.NaturalHeight);
+        column.Add(footer, footer.NaturalHeight, lines: footer.LineEnds);
         var lines = new VBoxContainer(); lines.AddThemeConstantOverride("separation", 0); line.AddChild(lines);
         Readouts.AddThemeConstantOverride("separation", 0); lines.AddChild(Readouts);
         // ADR-D03 C6 (D03-G-03): the status line has the footer's whole width on a row of its own and wraps rather than
@@ -494,6 +494,7 @@ public sealed partial class ChromeFrame : Control
         PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };
         Build();
         AddChild(Overlays); Overlays.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        AddChild(new NumberKeeper(), false, InternalMode.Back);
     }
 
     public void SetMainViews(Control global, Control local) { globalContent = global; localContent = local; Build(); }
@@ -1097,7 +1098,12 @@ public sealed partial class ChromeFrame : Control
     public override void _Input(InputEvent input)
     {
         if (input is InputEventMouse mouse) { pointer = GetCanvasTransform().AffineInverse() * mouse.Position; if (input is InputEventMouseButton) lastKey = false; }
-        else if (input is InputEventKey { Pressed: true }) lastKey = true;
+        else if (input is InputEventKey { Pressed: true } key)
+        {
+            lastKey = true;
+            // F2 of run 1: the engine spends an Escape on a tooltip that is up. Gone before that, it leaves the key to what is open.
+            if (key.Keycode == Key.Escape) TipWatch.Clear(this);
+        }
         if (changes == null) return;
         // C21: a button's press or release and a drag are the pointer acting, until the frame's next process step; a
         // key ends it. A control's own signal (a tab's press, a splitter's drag) comes after this, in the same event.
@@ -1117,13 +1123,14 @@ public sealed partial class ChromeFrame : Control
         Flush();
         Hover(pointer is not { } mouse ? null : Global.GetGlobalRect().HasPoint(mouse) ? Global : Local.GetGlobalRect().HasPoint(mouse) ? Local : null);
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
+        if (pointer is { } at) TipWatch.Follow(GetViewport().GuiGetHoveredControl(), at);
         if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
         if (changes == null) return;
         // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows
         // only while its step is the layout history's newest, which the history says after the frame is laid out.
         changes.Pointer = false; changes.Tick(delta);
         if (!ReferenceEquals(marksShown, changes.Marked)) ShowLayoutMarks();
-        if (layoutLine != null && IsInstanceValid(layoutLine) && LayoutLine is { } words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; }
+        if (layoutLine != null && IsInstanceValid(layoutLine) && (LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; layoutLine.Visible = words.Length > 0; }
     }
 
     private Container Tight(Container container) { container.AddThemeConstantOverride("separation", 0); return container; }
@@ -1353,7 +1360,7 @@ public sealed partial class ChromeFrame : Control
         return body;
     }
 
-    // K2: the widths that the solver dragged the drawings' panels to, in this window; no stored layout holds one.
+    // K2: the widths that the solver dragged the side panels to, in this window; no stored layout holds one.
     private readonly Dictionary<string, int> dockWidths = new(StringComparer.Ordinal);
     private int paneLeast = FrameFit.FreePaneMinWidth;
     private int CentreLeast(int pane) => Model.OnlyPairShown ? Model.PairLeast : Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider);
@@ -1409,12 +1416,12 @@ public sealed partial class ChromeFrame : Control
             // O-2: over the fold the panel may be narrower than its contents' least width; they scroll sideways then.
             if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px("dock.width"))), panelBody.CustomMinimumSize.Y);
             // K2: a panel that knows how to stand in that width does, instead of being cut at the dock's edge.
-            if (open.Content.Content is INarrow fits) { fits.Narrow(folds); if (folds) panelBody.CustomMinimumSize = panelBody.CustomMinimumSize with { X = 0 }; }
+            if (open.Content.Content is INarrow fits) { fits.Narrow(folds && width < FrameFit.SideDockContentLeast(Tokens.Px("dock.width"))); if (folds) panelBody.CustomMinimumSize = panelBody.CustomMinimumSize with { X = 0 }; }
             holder.AddChild(scroll);
             layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
             // At the right the panel stands before the rail.
             row.AddChild(holder); if (side == DockSide.Right) row.MoveChild(holder, 0);
-            if (wanted is not { Draws: true, Least: var least }) return;
+            if (wanted is not { Least: var least }) return;
             var grip = new DockGrip(side, () => (int)holder.CustomMinimumSize.X, wide =>
             {
                 wide = Math.Clamp(wide, Math.Min(least, width), Math.Max(width, most - CentreLeast(paneLeast)));
@@ -1754,12 +1761,15 @@ internal sealed partial class LocalOpeningLayout : Container
 internal sealed partial class FitColumn : Container
 {
     private readonly Dictionary<Control, Func<int>> naturals = new();
+    private readonly Dictionary<Control, Func<IReadOnlyList<int>>> ends = new();
     private Control? main;
 
-    public void Add(Control child, Func<int>? natural = null, bool main = false)
+    // `lines`: where the part's lines end, for one that gives way by whole lines.
+    public void Add(Control child, Func<int>? natural = null, bool main = false, Func<IReadOnlyList<int>>? lines = null)
     {
         AddChild(child);
         if (natural != null) naturals[child] = natural;
+        if (lines != null) ends[child] = lines;
         if (main) this.main = child;
     }
 
@@ -1790,7 +1800,7 @@ internal sealed partial class FitColumn : Container
         var sizes = parts.Select(part =>
         {
             int floor = (int)Math.Ceiling(part.GetCombinedMinimumSize().Y);
-            return new FrameFit.Part(naturals.TryGetValue(part, out Func<int>? natural) ? Math.Max(floor, natural()) : floor, floor);
+            return new FrameFit.Part(naturals.TryGetValue(part, out Func<int>? natural) ? Math.Max(floor, natural()) : floor, floor, ends.GetValueOrDefault(part)?.Invoke());
         }).ToList();
         int[] heights = FrameFit.Heights(sizes, main == null ? -1 : parts.IndexOf(main), (int)Math.Floor(Size.Y));
         float y = 0;
@@ -1825,6 +1835,27 @@ internal sealed partial class FitScroll : ScrollContainer
         Vector2 min = content.GetCombinedMinimumSize();
         int bar = Size.X > 0 && min.X > Size.X + .5f ? (int)Math.Ceiling(GetHScrollBar().GetCombinedMinimumSize().Y) : 0;
         return (int)Math.Ceiling(min.Y) + bar;
+    }
+
+    // The heights at which the part ends below a whole line of its content.
+    public IReadOnlyList<int> LineEnds() { int bar = NaturalHeight() - (int)Math.Ceiling(content.GetCombinedMinimumSize().Y); return Ends(content, 0).Select(end => (int)Math.Ceiling(end) + bar).ToArray(); }
+
+    private static IEnumerable<float> Ends(Control part, float top)
+    {
+        float high = part.GetCombinedMinimumSize().Y;
+        if (part is VBoxContainer or PanelContainer or MarginContainer)
+        {
+            top += part switch { PanelContainer => part.GetThemeStylebox("panel").GetMargin(Side.Top), MarginContainer => part.GetThemeConstant("margin_top"), _ => 0 };
+            foreach (Control child in part.GetChildren().OfType<Control>().Where(child => child.Visible))
+            {
+                foreach (float end in Ends(child, top)) yield return end;
+                if (part is VBoxContainer) top += child.GetCombinedMinimumSize().Y + part.GetThemeConstant("separation");
+            }
+            yield break;
+        }
+        int lines = Math.Max(1, part switch { HFlowContainer flow => flow.GetLineCount(), Label label => label.GetLineCount(), _ => 1 });
+        int between = part is HFlowContainer ? part.GetThemeConstant("v_separation") : 0;
+        for (int line = 1; line <= lines; line++) yield return top + (high + between) * line / lines - between;
     }
 
     // The content's height changed: the floor follows it, and the column lays its parts out again.

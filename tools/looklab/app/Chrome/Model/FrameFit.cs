@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Magic600.Chrome;
 
@@ -31,8 +32,9 @@ public static class FrameFit
     // their floors before the pair goes below it, so the views stay large in a low window.
     public const double PairShare = .4;
 
-    // One part of a column: the height it would like and the least it can take (a scrolling part's floor).
-    public readonly record struct Part(int Natural, int Floor);
+    // One part of a column: the height it would like and the least it can take (a scrolling part's floor); and where its lines end,
+    // for a part that gives way by whole lines.
+    public readonly record struct Part(int Natural, int Floor, IReadOnlyList<int>? Lines = null);
 
     /// <summary>
     /// The heights of a column's parts in `height` whole pixels. Every part but `main` takes its natural height
@@ -71,6 +73,10 @@ public static class FrameFit
             int spare = heights[i] - Math.Max(0, parts[i].Floor), cut = Math.Min(spare, owed);
             heights[i] -= cut; owed -= cut;
         }
+        // F22 of run 1: no line is cut in half. What is left of one goes to the main part.
+        for (int i = 0; i < parts.Count; i++)
+            if (i != main && parts[i].Lines is { } ends && heights[i] < parts[i].Natural)
+                heights[i] = Math.Max(Math.Max(0, parts[i].Floor), ends.Where(end => end <= heights[i]).DefaultIfEmpty(0).Max());
         if (hasMain)
         {
             int used = 0;
@@ -118,7 +124,8 @@ public static class FrameFit
 
     // K2, 28 December 2026: a side panel that holds a script's or the program's drawing has DrawingLeast pixels in every window, or
     // DrawingShare of the dock's token width where the display's scale makes that more. The solver drags its edge: no further in than
-    // that, and no further out than the views and the panes allow. Every other side panel keeps the rules above, O-2 among them.
+    // that, and no further out than the views and the panes allow. Every other side panel opens by the rules above, O-2 among them, and
+    // since run 1 (F13) its edge is dragged too: in to its contents' least width, or to the rule's where that is less.
     public const int DrawingLeast = 300;
     public const double DrawingShare = 1.3;
     // The room between two parts of the frame that share an edge which can be dragged.
@@ -126,36 +133,41 @@ public static class FrameFit
     // The least width of a free pane in a window too small for all: under FreePaneMinWidth, and only beside an open drawing.
     public const int FreePaneFloor = 96;
 
-    // One side dock's shown panel: the width it would like, the least it keeps, and whether it holds a drawing.
-    public readonly record struct SidePanel(int Wants, int Least, bool Draws);
+    // One side dock's shown panel: the width it would like, the least that a drag leaves it, the one it has before a drag, and whether
+    // it holds a drawing.
+    public readonly record struct SidePanel(int Wants, int Least, int Rests, bool Draws);
 
     // `rule` is what SideDockWidth gives, `dragged` what the solver dragged the edge to, or 0.
     public static SidePanel SidePanelOf(int rule, int tokenWidth, bool draws, int dragged)
     {
-        if (!draws) return new SidePanel(rule, rule, false);
+        if (!draws)
+        {
+            int narrow = Math.Min(rule, SideDockContentLeast(tokenWidth));
+            return new SidePanel(dragged > 0 ? Math.Max(narrow, dragged) : rule, narrow, rule, false);
+        }
         int least = Math.Max(DrawingLeast, (int)Math.Ceiling(tokenWidth * DrawingShare));
-        return new SidePanel(Math.Max(least, dragged), least, true);
+        return new SidePanel(Math.Max(least, dragged), least, least, true);
     }
 
     // What the panels and the centre have together: the window without the two rails (`rails`, with the frame's own margin) and
-    // the edge of a panel with a drawing.
+    // the edge of each panel.
     public static int SideRoom(float windowWidth, int rails, SidePanel? left, SidePanel? right) =>
-        (int)windowWidth - rails - (left is { Draws: true } ? Divider : 0) - (right is { Draws: true } ? Divider : 0);
+        (int)windowWidth - rails - (left == null ? 0 : Divider) - (right == null ? 0 : Divider);
 
     /// <summary>
     /// The widths of the two side panels and the least width of a free pane in `room` pixels; `centre` gives the centre's least
-    /// width for a pane's. Without a drawing nothing gives way here. Beside one, where the room is too small for all, the drawing
-    /// first gives what it was dragged out; then the free panes go down to FreePaneFloor; then the other side's panel gives way, and
-    /// the drawing comes last. So the frame never grows past its window.
+    /// width for a pane's. Where the room is too small for all, a panel first gives what it was dragged out, and one of words as much
+    /// as its edge takes. Without a drawing nothing else gives way here. Beside one, the free panes then go down to FreePaneFloor;
+    /// then the other side's panel gives way, and the drawing comes last. So the frame never grows past its window.
     /// </summary>
     public static (int Left, int Right, int Pane) SidePanels(int room, SidePanel? left, SidePanel? right, Func<int, int> centre)
     {
         int l = left?.Wants ?? 0, r = right?.Wants ?? 0, pane = FreePaneMinWidth;
         bool leftDraws = left is { Draws: true };
-        if (!leftDraws && right is not { Draws: true }) return (l, r, pane);
         int Over() => l + r + centre(pane) - room;
         void Give(bool side, int least) { int cut = Math.Clamp(Over(), 0, Math.Max(0, (side ? l : r) - least)); if (side) l -= cut; else r -= cut; }
-        Give(true, left?.Least ?? 0); Give(false, right?.Least ?? 0);
+        Give(true, left?.Rests ?? 0); Give(false, right?.Rests ?? 0);
+        if (!leftDraws && right is not { Draws: true }) { Give(true, left?.Rests - Divider ?? 0); Give(false, right?.Rests - Divider ?? 0); return (l, r, pane); }
         while (pane > FreePaneFloor && Over() > 0) pane--;
         Give(!leftDraws, 0); Give(leftDraws, 0);
         return (l, r, pane);

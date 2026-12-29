@@ -23,7 +23,7 @@ public static class GripMarks
         var colour = tokens.C("window.background", .9f);
         if (label.Length == 1) on.DrawCircle(at, radius, colour);
         else on.DrawRect(new Rect2(at - new Vector2(width / 2 + 3, radius), new Vector2(width + 6, radius * 2)), colour);
-        on.DrawString(font, at + new Vector2(-width / 2, (font.GetAscent(size) - font.GetDescent(size)) / 2),
+        if (NumberKeeper.Whole(on, font, size, label, at.X - width / 2)) on.DrawString(font, at + new Vector2(-width / 2, (font.GetAscent(size) - font.GetDescent(size)) / 2),
             label, HorizontalAlignment.Left, -1, size, tokens.C("text.primary"));
     }
 }

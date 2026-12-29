@@ -397,8 +397,10 @@ internal static partial class Program
         Check(changes.Marked.Count > 0 && desk.Raised == raised, "the marks cleared before their time");
         changes.Tick(.5);
         Check(changes.Marked.Count == 0 && desk.Raised == raised + 1 && ReferenceEquals(changes.Line, stands), "the marks did not clear by themselves, or the line went with them");
-        changes.Tick(60);
-        Check(desk.Raised == raised + 1 && changes.Line != null, "the cleared marks cleared again");
+        // F30 of run 1: the line goes by itself too, once, and a change after it is told as the first.
+        changes.Tick(LayoutChanges.LineSeconds - LayoutChanges.MarkSeconds - .5);
+        Check(desk.Raised == raised + 1 && ReferenceEquals(changes.Line, stands), "the line went before its time");
+        changes.Tick(.5); Check(desk.Raised == raised + 2 && changes.Line == null, "the line stands on after its time"); changes.Tick(60); Equal(desk.Raised, raised + 2, "the cleared line cleared again");
         Equal(LayoutChanges.Slot, "layout.change", "the slot's name");
     }
 
@@ -2313,15 +2315,15 @@ internal static partial class Program
         Equal(icons.Icons[ViewGestures.Click], new IconEntry("pointer", "c"));
         Equal(ViewGestures.Keys, "bind.key"); Check(icons.Icons.ContainsKey(ViewGestures.Keys), "the key binding's icon is not in the icon set");
         // The row keeps gestures from the first while their words stay under the line's cap; the tooltip's line has all.
-        ViewGesture[] shell = ViewGestures.Of(new[] { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" }).ToArray();
+        ViewGesture[] shell = ViewGestures.Of(new[] { "drag: turn view", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" }).ToArray();
         Equal(ViewGestures.Kept(shell), 5);
         Check(ViewGestures.Line(shell.Take(5)).Length <= StatusLine.Cap && ViewGestures.Line(shell.Take(6)).Length > StatusLine.Cap, "the row's cap is not the status line's");
         Equal(ViewGestures.Kept(shell, 4096), 8);
         Equal(ViewGestures.Kept(Array.Empty<ViewGesture>()), 0);
         Equal(ViewGestures.Kept(new[] { new ViewGesture(ViewGestures.Keys, new string('x', StatusLine.Cap + 1)) }), 0);
-        Equal(ViewGestures.Kept(shell, 10), 1); Equal(ViewGestures.Kept(shell, 9), 0);
+        Equal(ViewGestures.Kept(shell, 15), 1); Equal(ViewGestures.Kept(shell, 14), 0);
         Refuse(() => ViewGestures.Kept(shell, 7), "cap");
-        Equal(ViewGestures.Line(shell.Take(2)), "drag: turn  ·  right drag: turn in 4D");
+        Equal(ViewGestures.Line(shell.Take(2)), "drag: turn view  ·  right drag: turn in 4D");
         // A zoom is a set and an effective value. Nothing at the opening zoom; one factor where the view draws what
         // was asked; both where the view's limit allows less.
         Equal<string?>(ViewValues.Zoom(1, null), null); Equal<string?>(ViewValues.Zoom(1, 14.2), null); Equal<string?>(ViewValues.Zoom(1.002, 55), null);

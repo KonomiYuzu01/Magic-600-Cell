@@ -4026,7 +4026,7 @@ def expect_preview(dumps: list[dict], source: dict, state: str | None) -> list[s
         check(bool(preview.get("overlay")) == (name == "overlay"), f"{name}: the script overlay did not follow its toggle")
         for view in ("Global", "Local"):
             words = texts(screens[name], f"view:{view}")
-            check(("Preview pending" in words) == bool(preview.get("id")), f"{name}: the pending chip is wrong in {view}")
+            check(("Preview ready" in words) == bool(preview.get("id")), f"{name}: the pending chip is wrong in {view}")
             check(("script" in words) == (name == "overlay"), f"{name}: the overlay's script frame is wrong in {view}")
     staged, again = previews["staged"], previews["again"]
     for name in ("staged", "overlay", "overlay_off"):

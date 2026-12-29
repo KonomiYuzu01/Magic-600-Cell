@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -44,7 +45,7 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
             PinnedCard card = model.Cards[i];
             var body = new VBoxContainer { Name = "PinnedCard" + i };
             AddChild(body);
-            var head = new HBoxContainer(); body.AddChild(head);
+            var head = new HFlowContainer(); body.AddChild(head);
             head.AddChild(Text(card.Title, "HeadingLabel"));
             Button unpin = ChromeWidgets.Tool("Unpin", "Unpin " + card.Title + " (" + card.Id + ")");
             unpin.Name = "Unpin";
@@ -69,7 +70,7 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
     // ADR-D03.34 (B11): how many cards are pinned against the cap, one card fewer or more (1 to 8), and Remove all.
     private Control Head()
     {
-        var head = new HBoxContainer { Name = "CardsHead" };
+        var head = new HFlowContainer { Name = "CardsHead" };
         Label count = Text(model.CountWords, "DimLabel"); count.Name = "CardsCount"; head.AddChild(count);
         Button fewer = ChromeWidgets.Tool("-", FormattableString.Invariant($"Allow one card fewer (down to {PinnedCards.MinCap})")); fewer.Name = "CardsFewer";
         fewer.Disabled = model.Cap <= PinnedCards.MinCap;
@@ -88,6 +89,9 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
         Label label = ChromeWidgets.Text(text, variation);
         label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        // F15 of run 1: in a narrow dock a word stood one letter to a line. A label has the room of its longest word.
+        label.TreeEntered += () => label.CustomMinimumSize = new Vector2(Mathf.Ceil(text.Split(' ', '\n').Max(word =>
+            label.GetThemeFont("font").GetStringSize(word, HorizontalAlignment.Left, -1, label.GetThemeFontSize("font_size")).X)), 0);
         return label;
     }
 }
