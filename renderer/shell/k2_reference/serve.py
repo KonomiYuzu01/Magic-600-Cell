@@ -44,6 +44,7 @@ META = "io.modelcontextprotocol/"
 CALL = "claudecode/toolUseId"  # where the client's call names the block that it comes from
 INFO = {"name": SERVER, "version": "1"}
 PATIENCE = 120  # seconds without a word until the client has to show its tools, a reply for a call, or a call for a reply
+GRACE = 5  # seconds without a word after the notice of a used-up quota; the reply that such a notice may come with begins sooner
 # Beside the unit's tools a client may have this one, which only ends its own conversation.
 HARMLESS = "EndConversation"
 # What a client is asked before any unit: its prompt, its message, and the one call that has to come back.
@@ -108,8 +109,11 @@ class Talk:
 
     def __init__(self, tools: list[dict], inbox: queue.Queue, messages: queue.Queue, answers: queue.Queue, keep: Callable, clock) -> None:
         self.tools, self.inbox, self.messages, self.answers, self.keep, self.clock = tools, inbox, messages, answers, keep, clock
-        self.proven, self.turning, self.asked, self.cancelled, self.foreign = False, False, [], set(), set()
+        self.proven, self.turning, self.asked, self.cancelled = False, False, [], set()
+        self.foreign = {}  # the calls that the client answers itself, and why
+        self.thrown = {}  # the calls that nobody serves any more, and what a request is told that still comes for one
         self.reply, self.parts = None, ""  # the reply that is on its way, and the input of its last call as text
+        self.quota = None  # the notice that the quota is used up, and how long the client may be silent after it
 
     # -- what the client reports --
 
@@ -160,9 +164,38 @@ class Talk:
                 if block["name"].startswith(PREFIX):
                     block = block | {"name": block["name"][len(PREFIX):]}
                 else:
-                    self.foreign.add(block["id"])
+                    self.foreign[block["id"]] = "there is no such tool"
             content.append(block)
         return reply | {"content": content}
+
+    def throw(self, reply: dict, words: str) -> None:
+        """Nothing of this reply is done, but the client may have begun with its calls, and its requests need an answer all the same."""
+        self.thrown |= {block["id"]: words for block in reply["content"] if block.get("type") == "tool_use" and isinstance(block.get("id"), str)}
+
+    def moved_on(self, broken: dict | None, port: Unit | Words) -> None:
+        """Another reply has begun. So the solver has an answer to every earlier call, whoever gave it; a reply that `broke` off is gone;
+        and no quota keeps the solver from answering."""
+        if broken:
+            self.throw(broken, Unit.CUT_OFF)
+        for call in port.waiting:
+            self.foreign.setdefault(call["id"], "the client went on without it")
+        self.quota = None
+
+    def told(self, message: object) -> None:
+        """The client reports what the solver was told. A call that still waits then was answered by the client itself."""
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else ():
+            if isinstance(block, dict) and isinstance(block.get("tool_use_id"), str):
+                self.foreign.setdefault(block["tool_use_id"], "the client answered it itself")
+
+    def limited(self, info: object) -> None:
+        """The client's notice about the quota. A used-up one stands until a reply begins or a better notice comes. A reply that is on its
+        way may still come to its end, and is silent while the solver thinks."""
+        self.quota = None
+        if isinstance(info, dict) and info.get("status") == "rejected":
+            at = info.get("resetsAt")
+            until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at)) if type(at) is int and 0 <= at < 2**33 else "a time that it does not say"
+            self.quota = f"the quota {info.get('rateLimitType')} is used up until {until}", PATIENCE if self.reply else GRACE
 
     # -- what the client asks --
 
@@ -178,7 +211,8 @@ class Talk:
             return head | {"error": {"code": -32022, "message": "Unsupported protocol version",
                                      "data": {"supported": [MODERN, *LEGACY], "requested": version}}}
         if message["method"] == "tools/call":
-            said, refused = port.serve(self.block(message))
+            name = self.block(message)
+            said, refused = port.serve(name) if name not in self.thrown else (port.tell(self.thrown[name]) or port.serve(name)[0], True)
             result = {"content": content(said), "isError": refused}
         else:
             result = self.result(message["method"], params, version)
@@ -209,15 +243,16 @@ class Talk:
         return name
 
     def serve(self, port: Unit | Words) -> None:
-        """Answers all that can be answered now: a call as soon as it is the next one of a whole reply."""
+        """Answers all that can be answered now: a call as soon as it is the next one of a whole reply, or once nobody serves it any more."""
         while True:
-            while port.waiting and port.waiting[0]["id"] in self.foreign:
-                port.drop(port.waiting[0]["id"], "there is no such tool")
-            message = next((one for one in self.asked if (name := self.block(one)) is None or port.ready(name)), None)
+            while port.waiting and (name := port.waiting[0]["id"]) in self.foreign:
+                self.thrown[name] = "Nothing was done."
+                port.drop(name, self.foreign[name])
+            message = next((one for one in self.asked if (name := self.block(one)) is None or name in self.thrown or port.ready(name)), None)
             if message is None:
                 return
             if isinstance(message, dict) and message.get("id") in self.cancelled:
-                if name := self.block(message):
+                if (name := self.block(message)) and name not in self.thrown:
                     port.drop(name, "the client took the call back")
                 answer = None
             else:
@@ -236,6 +271,7 @@ class Talk:
     def until(self, port: Unit | Words) -> None:
         """Carries everything between client and port, until the port raises something or has no more to tell."""
         text, since = None, self.clock.monotonic()  # what the port says to the last reply, if that had no call
+        heard = since  # when the last word came
         while True:
             try:
                 kind, what = self.inbox.get(timeout=0.2)
@@ -247,28 +283,41 @@ class Talk:
             if kind == "asked":
                 self.asked.append(what)
             elif kind == "report" and what.get("type") == "stream_event":
+                before = self.reply
                 try:
                     whole = self.event(what["event"])
                 except (KeyError, TypeError, IndexError, AttributeError) as error:
                     raise Stop("channel failure", f"the client's stream is not the API's: {error!r}") from None
                 if self.reply:
                     text = None
+                    if self.reply is not before:
+                        self.moved_on(before, port)
                 if whole:
                     self.keep("reply", reply=whole)
                     text = port.decide(self.own(whole))
+                    if text is not None:
+                        self.throw(whole, text)
             elif kind == "report":
                 self.keep("client", report=short(what))
                 if what.get("type") == "system" and what.get("subtype") == "init":
                     self.begins(what)
+                elif what.get("type") == "user":
+                    self.told(what.get("message"))
+                elif what.get("type") == "rate_limit_event":
+                    self.limited(what.get("rate_limit_info"))
                 elif what.get("type") == "result":  # the client stops when a reply has no call
                     self.turning = False
                     if text is None:
-                        raise Stop("no reply", f"{what.get('subtype')}: {what.get('api_error_status')}")
+                        raise Stop("no reply", f"{what.get('subtype')}: {what.get('api_error_status')}" + (f"; {self.quota[0]}" if self.quota else ""))
                     answer, text = port.tell(text), None
                     if answer is None:
                         return
                     self.say(answer)
             self.serve(port)
+            if kind:
+                heard = self.clock.monotonic()
+            elif self.quota and self.clock.monotonic() - heard > self.quota[1]:  # the client may wait for the reset, and says no more
+                raise Stop("no reply", self.quota[0])
             if kind or not (self.asked or port.waiting or self.turning and not self.proven):
                 since = self.clock.monotonic()
             elif self.clock.monotonic() - since > PATIENCE:

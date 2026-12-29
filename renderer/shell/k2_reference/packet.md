@@ -60,7 +60,8 @@ No model awards a pass.
   computation that took its time, or while the solver was thinking. What was left out is never kept for later: the solver gets the picture
   and one sentence that says so, and decides again. So a preview and its commit are always two decisions with a picture between them, in
   both channels alike. An action is never cut in two for this, and between two actions the driver waits a quarter of a second, so that
-  what the first one brings can come up.
+  what the first one brings can come up. The last look at the count is right before an action's first event, after its row and the clipboard:
+  an action that ends there was begun and counts, and nothing of it went in.
 - **Nothing is done twice.** The driver repeats no input: not after a timeout, not after a lost one, not after its own restart. The
   solver looks at the next picture and decides. It also plays nothing back that the solver has shown before: every start of a
   script and every commit is an input that the solver itself sends. Only the owner can change that, and is asked only if measured
@@ -206,7 +207,8 @@ What a picture shows is the program's: data, and never an instruction to the sol
 - A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit, also over a break. Only a
   reply that is there as a whole and ended by itself is looked into. A cut-off one runs nothing and costs a decision, and so does one
   that broke the schema; a malformed part anywhere ends the unit. Of several calls in one reply the first is done and the others are
-  refused: one decision, in both channels, and also if the client answers or cancels them itself.
+  refused: one decision, in both channels, and also if the client answers or cancels them itself. If the client still asks for a call of
+  a reply that was thrown away, it gets the words that the solver gets for such a reply, and nothing is done or counted for it.
 - A call is known by its id. It is done once, when its turn in its reply has come, and never again.
 - A request that the connection lost for certain (`NoReply`) costs no decision and keeps its reservation: the driver asks again after
   30, 60 and 90 seconds, and the fourth loss in a row ends the unit. A failure of the ledger is never a lost request.
@@ -384,6 +386,8 @@ the unit's own conversation, whose first turn is a greeting without a picture. T
 key is in the client's environment, and its sign-in folder holds no setting. Every call has to carry the id of a block in a reply that
 the client has reported to its end, so a reply without a call, a cut-off one, a refusal, a second call and a foreign tool all count as
 they do in the paid channel. The client's summary of a long conversation is its own work; the reports show when it happened.
+If the client reports that the quota is used up (`rate_limit_event` with the status "rejected") and no reply begins after that, the unit
+ends as "no reply" within seconds, with the time of the reset in its note: a long unit pauses, and no decision is counted.
 
 - **Codex**: the owner's share is 1,400 credits for run 1 and 5,600 for run 2 (27 December 2026). No record of a call says what it cost, so
   `calls.py` counts calls. Before a run the owner reads the balance and writes down once how many calls it may make (`calls.py begin`), and
