@@ -3132,10 +3132,12 @@ pub unsafe extern "C" fn m6h_view_result(handle: *mut ShellHost, ticket: u64, ou
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            shell.poll_pose_trees();
             let record = shell
                 .views
                 .records
                 .get(&ticket)
+                .or_else(|| shell.trees.record(ticket))
                 .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("no view job or draft has ticket {ticket}")))?;
             let row = record.row();
             if row.status == M6H_VIEW_STATUS_REFUSED {
@@ -3562,7 +3564,6 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
                 shell.finish_opening();
             }
             if shell.lifecycle.durable() {
-                shell.trees.close();
                 let record = lifecycle::close(shell)?;
                 let pass = matches!(record.get("pass"), Some(Value::Bool(true)));
                 shell.check = record.canonical();

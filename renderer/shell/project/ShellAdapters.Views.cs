@@ -49,7 +49,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
             if (moment.Mode == "jumble_off") return "Jumble is off";
             return OwnView.ParsePoseTreeArgument(argument, D02.ShellPick.Selection?.Piece).Error;
         }
-        return _view.Asks is { } asks ? asks.Text : _view.Last == null ? "no script has run in this solve" : null;
+        return _view.NoAgain;
     }
 
     public void Execute(string command, string? argument, UserEvent? asked)
@@ -57,6 +57,11 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (command == OwnView.PoseTreeRow)
         {
             PoseTree(argument);
+            return;
+        }
+        if (_view.NoAgain is { } why)
+        {
+            _seat?.Frame.Say(RowWords.Plain(why), true);
             return;
         }
         _wish = ("", asked);
@@ -310,8 +315,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         {
             Escape();
         }
-        else if (_seat is { } seat && _view.Run!.Job.ToString(CultureInfo.InvariantCulture) is { } id
-            && (seat.Feed.Jobs.Named(id) ?? seat.Feed.Jobs.Named("view:" + id)) is { } job)
+        else if (_seat is { } seat && _view.BusyJob is { } id && seat.Feed.Jobs.Named(id) is { } job)
         {
             seat.Feed.Jobs.Stop(job);
         }

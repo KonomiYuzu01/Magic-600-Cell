@@ -16,6 +16,9 @@ internal static partial class Program
         (nameof(K2PoseTreePickOnlyInspectsAndNamesPieceHeightVisits), K2PoseTreePickOnlyInspectsAndNamesPieceHeightVisits),
         (nameof(K2PoseTreeCutHistorySaysCutOff), K2PoseTreeCutHistorySaysCutOff),
         (nameof(K2PoseTreeTypedFormAndDraftRow), K2PoseTreeTypedFormAndDraftRow),
+        (nameof(K2PoseTreeRepair1WindowTaskFromListedViewJob), K2PoseTreeRepair1WindowTaskFromListedViewJob),
+        (nameof(K2PoseTreeRepair2StopNamesOnlyViewJob), K2PoseTreeRepair2StopNamesOnlyViewJob),
+        (nameof(K2PoseTreeRepair8RunAgainClosedWhileTreeShown), K2PoseTreeRepair8RunAgainClosedWhileTreeShown),
     };
 
     private static string K2PoseTreeAnswer(string entry = "O33.C64.d (left)", string coverage = "null", string? extraMark = null)
@@ -126,6 +129,59 @@ internal static partial class Program
         string adapter = Repo("renderer/shell/project/ShellAdapters.Views.cs");
         Check(adapter.Contains("OwnView.PoseTreeRow", StringComparison.Ordinal) && adapter.Contains("OwnViewPoseTree", StringComparison.Ordinal),
             "ViewsAdapter must wire PoseTreeRow to OwnViewPoseTree");
-        Check(adapter.Contains("\"view:\"", StringComparison.Ordinal), "ViewsAdapter.Stop must stop view jobs too");
+    }
+
+    private static void K2PoseTreeRepair1WindowTaskFromListedViewJob()
+    {
+        // Window SessionJobs follows a listed "view" pose-tree job through ViewEnd/OfView to Ok, Failed, Cancelled (never Unknown).
+        string hostLib = Repo("renderer/bridge/host/src/lib.rs");
+        string viewResultBody = hostLib.Substring(hostLib.IndexOf("pub unsafe extern \"C\" fn m6h_view_result(", StringComparison.Ordinal), 800);
+        Check(viewResultBody.Contains("trees", StringComparison.Ordinal), "m6h_view_result must answer pose-tree view job tickets");
+        static TaskState EndFor(ulong job, uint status, string? refusal)
+        {
+            var jobs = new SessionJobs(OwnView.Name) { ViewEnd = id => id == job ? SessionJobs.OfView(status, refusal) : null };
+            string live = $$"""{"version":1,"jobs":[{"owner":"view","job":{{job}},"command":"view:{{job}}","request":"piece:0:left","row":"jumble.pose_tree","state":"running"}],"results":[]}""";
+            string done = """{"version":1,"jobs":[],"results":[]}""";
+            jobs.Take(live);
+            Equal(jobs.Feedback.Tasks.Single().Name, "Pose tree");
+            Equal(jobs.Feedback.Tasks.Single().State, TaskState.Running);
+            jobs.Take(done);
+            return jobs.Feedback.Tasks.Single().State;
+        }
+        Equal(EndFor(42, 1, null), TaskState.Ok, "published pose-tree job must end Ok");
+        Equal(EndFor(43, 2, """{"code":"KN5:stale.revision_changed","reason":"the tree is of an earlier state; ask again"}"""), TaskState.Failed, "refused pose-tree job must end Failed");
+        Equal(EndFor(44, 2, """{"code":"KN7:cancelled.by_user","reason":"cancelled by user"}"""), TaskState.Cancelled, "cancelled pose-tree job must end Cancelled");
+    }
+
+    private static void K2PoseTreeRepair2StopNamesOnlyViewJob()
+    {
+        // With both session job 42 and view job 42 live, stopping a running pose tree must name only "view:42".
+        OwnView view = K2V1View(K2PoseTreeAnswer(), K2PoseTreeState(1, status: "running"));
+        Equal(view.BusyJob, "view:42", "running pose tree must target view:42 alone");
+        var jobs = new SessionJobs(OwnView.Name);
+        var stopped = new List<(string Owner, ulong Job)>();
+        jobs.Stopping += j => stopped.Add((j.Owner, j.Job));
+        jobs.Take("""{"version":1,"jobs":[{"owner":"session","job":42,"command":"c1","request":"r1","row":"tool.plot.draw","state":"running"},{"owner":"view","job":42,"command":"view:42","request":"piece:0:left","row":"jumble.pose_tree","state":"running"}],"results":[]}""");
+        SessionJob? target = jobs.Named(view.BusyJob);
+        Check(target != null && target.Owner == "view" && target.Job == 42, "Named(BusyJob) must match only the view job");
+        jobs.Stop(target!);
+        Sequence(stopped, new[] { ("view", 42UL) }, "stopping pose tree must never stop session job 42");
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Views.cs");
+        Check(adapter.Contains("_view.BusyJob", StringComparison.Ordinal), "ViewsAdapter.Stop must use _view.BusyJob");
+    }
+
+    private static void K2PoseTreeRepair8RunAgainClosedWhileTreeShown()
+    {
+        // When a script ran earlier in the solve and a pose tree is now shown, program.again must be closed with words.
+        string stateWithEarlierScript = """{"version":1,"change":12,"run":{"job":42,"row":"jumble.pose_tree","status":"completed","view":"drawn","code":null,"detail":null},"drawing":{"generation":1,"row":"jumble.pose_tree","stale":null,"takes":null},"asks":null,"again":{"row":"tool.look.at","given":[]}}""";
+        OwnView view = K2V1View(K2PoseTreeAnswer(), stateWithEarlierScript);
+        Equal(view.Last, "tool.look.at");
+        Check(view.NoAgain != null && view.NoAgain.Contains("not a script", StringComparison.Ordinal),
+            "program.again must be closed with words while a pose tree is shown: " + (view.NoAgain ?? "null"));
+        // Once a script drawing is shown again, program.again is open.
+        OwnView scriptView = K2V1View(K2V1Answer(new[] { K2V1Mark(0, .5, .5) }), """{"version":1,"change":13,"run":{"job":43,"row":"tool.look.at","status":"completed","view":"drawn","code":null,"detail":null},"drawing":{"generation":2,"row":"tool.look.at","stale":null,"takes":null},"asks":null,"again":{"row":"tool.look.at","given":[]}}""");
+        Equal(scriptView.NoAgain, null, "program.again must stay open for a script view");
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Views.cs");
+        Check(adapter.Contains("_view.NoAgain", StringComparison.Ordinal), "ViewsAdapter must gate program.again on _view.NoAgain");
     }
 }

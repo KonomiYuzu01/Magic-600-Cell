@@ -529,6 +529,14 @@ public sealed class OwnView
 
     public bool Busy => Run is { Status: "running", View: not null };
 
+    /// <summary>The job name for <see cref="SessionJobs.Named"/> while busy: "view:&lt;job&gt;" for a pose tree, else "&lt;job&gt;".</summary>
+    public string? BusyJob => !Busy ? null : (Run!.Row == PoseTreeRow ? "view:" : "") + Run.Job.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Why <c>program.again</c> in command search is closed, or null.</summary>
+    public string? NoAgain => Asks is { } asks ? asks.Text
+        : Drawing is { ProgramView: true } ? "this is the program's own view, not a script; ask for Pose tree again"
+        : Last == null ? "no script has run in this solve" : null;
+
     /// <summary>The row that "Run again" runs, the one place that decides it, or null: the program whose drawing is shown, or
     /// with none the newest run's when that was to draw and gave nothing else. Never another program's, and none while one
     /// that draws is at work or a script waits.</summary>

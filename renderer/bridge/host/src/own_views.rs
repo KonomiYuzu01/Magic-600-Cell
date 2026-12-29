@@ -21,7 +21,7 @@
 //! No call waits. While a key batch holds the session, [`m6h_own_view_status`] leaves the panel's number as it was, and the
 //! other calls answer [`crate::M6H_E_UNAVAILABLE`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -29,25 +29,24 @@ use c600_command::journal::event_order;
 use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE};
 use c600_command::receipt::{code as cmd_code, Revision};
 use c600_command::{
-    Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, Transaction, TransactionKind,
+    Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, TransactionKind,
 };
-use c600_digest::sha256_hex;
+use c600_digest::{sha256, sha256_hex};
 use c600_display::jumble as display_jumble;
 use c600_display::pick::PickBinding;
 use c600_display::plan::{Mode, ObjectId, RevisionRef, SourceLink, ViewId};
 use c600_display::produce::fixture_context;
 use c600_display::validate::Context;
-use c600_jumble::levels;
 use c600_jumble::model::NP;
+use c600_jumble::q5::{matrix_compact, transpose};
 use c600_jumble::rotation;
-use c600_jumble::state::{State as JumbleState, Status as JumbleStatus};
-use c600_jumble::twist::{Menu, Twist};
-use c600_jumble::Context as Exact;
+use c600_jumble::state::Status as JumbleStatus;
+use c600_jumble::twist::Twist;
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{IdentityBlock, Kernel, Snapshot};
 use c600_names::{Names, Object as NameObject};
 use c600_run::interp::code::HOST_EXHAUSTED;
-use c600_run::meter::code::NOT_GRANTED;
+use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
 use c600_run::step::Operation;
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
@@ -56,7 +55,7 @@ use crate::panels::layout::{fit, EncodedInk, EncodedRadius, FitBounds, PlacedMar
 use crate::panels::pick::{resolve_selection, HitCandidate, PickStamp, SelectionOutcome, SelectionTarget};
 use crate::panels::pose_input::{
     compute_tree, CancelPhase, PoseInputRefusal, PoseTreeAnswer, PoseTreeJobs, PoseTreeRequest, TreeFactor,
-    MAX_PREFIXES,
+    MAX_DISTINCT_POSES, MAX_PREFIXES,
 };
 use crate::panels::publication::{build_publication, PublicationInputs, SourceOrigin, ViewPublication};
 use crate::panels::record::{
@@ -66,12 +65,18 @@ use crate::panels::record::{
 use crate::programs::inputs::{self, Click, Named};
 use crate::programs::Basis;
 use crate::results::{JobRow, M6H_JOB_VIEW};
-use crate::{utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE};
+use crate::turns::Turns;
+use crate::view::{Record as ViewRecord, RECORDS as VIEW_RECORDS, SUPERSEDED};
+use crate::{
+    utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_VIEW_KIND_RUN,
+    M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
+};
 
 /// The row ID of the built-in pose-tree view.
 pub const POSE_TREE_ROW: &str = "jumble.pose_tree";
 /// The author label of the program's own views (never a script's).
 pub const PROGRAM_AUTHOR: &str = "program";
+const POSE_TREE_STALE: &str = "the tree is of an earlier state; ask again";
 
 /// The version of this module's answers.
 pub const OWN_VIEWS_VERSION: i64 = 1;
@@ -640,10 +645,7 @@ impl OwnViews {
             }
             ShownBasis::PoseTree { revision, .. } => {
                 if shown.stale.is_none() && (revision.digest != now.digest() || revision.mode != now.mode()) {
-                    shown.stale = Some(LayerError::new(
-                        cmd_code::REVISION_CHANGED,
-                        "the state changed after the pose tree was built",
-                    ));
+                    shown.stale = Some(LayerError::new(cmd_code::REVISION_CHANGED, POSE_TREE_STALE));
                     self.change = number();
                 }
                 revision.mode == now.mode()
@@ -667,7 +669,7 @@ impl OwnViews {
             return;
         }
         if shown.stale.is_none() {
-            shown.stale = run_is_stale(revision, &pos.revision);
+            shown.stale = pose_tree_stale(revision, &pos.revision);
             if shown.stale.is_some() {
                 self.change = number();
             }
@@ -675,6 +677,11 @@ impl OwnViews {
         if self.seen.replace(pos.moves) != Some(pos.moves) && revision.mode == pos.revision.mode && solved {
             self.clear();
         }
+    }
+
+    fn marked_row(&self) -> Option<&str> {
+        self.marked.as_ref()?;
+        self.shown.as_ref().map(|s| s.row.as_str())
     }
 
     fn answer(&self, run: Json, [asks, again]: [Json; 2]) -> Json {
@@ -963,7 +970,12 @@ pub unsafe extern "C" fn m6h_own_view_input(
             views(shell)?;
             let turns = shell.turns()?;
             let live: Vec<_> = turns.live_jobs().into_iter().filter_map(|job| job.row).collect();
-            turns.programs.views.mark(generation, &live, rows)
+            turns.programs.views.mark(generation, &live, rows)?;
+            if !rows.is_empty() {
+                shell.trees.cancel_all(SUPERSEDED, "a script took the panel");
+                if let Some(turns) = shell.turns.as_mut() { turns.programs.views.latest_is_tree = false; }
+            }
+            Ok(())
         })
     }
 }
@@ -1062,6 +1074,7 @@ struct BuiltTree {
 pub(crate) struct PoseTrees {
     slot: Option<(String, PoseTreeJobs)>,
     built: HashMap<u64, Arc<Mutex<Option<BuiltTree>>>>,
+    records: BTreeMap<u64, ViewRecord>,
     names: Arc<OnceLock<Result<Names, String>>>,
     pub(crate) watch: Option<PoseTreeWatch>,
 }
@@ -1070,7 +1083,47 @@ impl PoseTrees {
     pub(crate) fn jobs(&self) -> Vec<JobRow> { self.slot.as_ref().map(|(_, j)| j.jobs()).unwrap_or_default() }
     pub(crate) fn holds_live(&self, job: u64) -> bool { self.slot.as_ref().is_some_and(|(_, j)| j.holds_live(job)) }
     pub(crate) fn cancel(&mut self, job: u64) -> bool { self.slot.as_ref().is_some_and(|(_, j)| j.cancel(job)) }
+    pub(crate) fn record(&self, ticket: u64) -> Option<&ViewRecord> { self.records.get(&ticket) }
+
+    fn record_pending(&mut self, ticket: u64, revision: u64) {
+        self.records.insert(ticket, ViewRecord {
+            kind: M6H_VIEW_KIND_RUN, status: M6H_VIEW_STATUS_PENDING, revision, digest: [0; 32],
+            frame: 0, cleared: 0, value: None, refusal: String::new(), after: 0,
+        });
+        while self.records.len() > VIEW_RECORDS {
+            let old = self.records.iter().find(|(_, r)| r.status != M6H_VIEW_STATUS_PENDING).map(|(t, _)| *t);
+            match old { Some(t) => { self.records.remove(&t); } None => break }
+        }
+    }
+
+    fn record_published(&mut self, ticket: u64, answer: &str) {
+        if let Some(r) = self.records.get_mut(&ticket) {
+            r.status = M6H_VIEW_STATUS_PUBLISHED;
+            r.frame = 1;
+            r.value = Some(sha256(answer.as_bytes()));
+        }
+    }
+
+    fn record_refused(&mut self, ticket: u64, code: &str, reason: impl Into<String>) {
+        if let Some(r) = self.records.get_mut(&ticket) {
+            if r.status != M6H_VIEW_STATUS_PENDING { return; }
+            r.status = M6H_VIEW_STATUS_REFUSED;
+            r.refusal = json::object([("code", text(code)), ("reason", text(reason))]).canonical();
+        }
+    }
+
+    fn cancel_all(&mut self, code: &str, reason: &str) {
+        let live: Vec<u64> = self.jobs().into_iter().map(|j| j.job).collect();
+        for job in live {
+            self.cancel(job);
+            self.record_refused(job, code, reason);
+        }
+    }
+
     pub(crate) fn close(&mut self) {
+        let pending: Vec<u64> = self.records.iter()
+            .filter(|(_, r)| r.status == M6H_VIEW_STATUS_PENDING).map(|(t, _)| *t).collect();
+        for job in pending { self.record_refused(job, CANCELLED_BY_USER, "the solve closed or switched"); }
         if let Some((_, jobs)) = self.slot.take() { let _ = jobs.close(); }
         self.built.clear();
     }
@@ -1080,86 +1133,30 @@ impl Drop for PoseTrees {
     fn drop(&mut self) { self.close(); }
 }
 
+fn pose_tree_stale(built: &Revision, now: &Revision) -> Option<LayerError> {
+    run_is_stale(built, now).map(|_| LayerError::new(cmd_code::REVISION_CHANGED, POSE_TREE_STALE))
+}
+
+fn script_name(row: &str) -> String {
+    row.strip_prefix("tool.").unwrap_or(row).to_owned()
+}
+
+fn script_in_panel(turns: &Turns) -> Option<String> {
+    if let Some(row) = turns.programs.asks_answer()[0].get("row").and_then(Json::as_str) {
+        return Some(script_name(row));
+    }
+    let run = turns.programs.run_answer();
+    if run.get("status").and_then(Json::as_str) == Some("running") && run.get("view").is_some_and(|v| *v != Json::Null) {
+        if let Some(row) = run.get("row").and_then(Json::as_str) { return Some(script_name(row)); }
+    }
+    if let Some(row) = turns.live_jobs().into_iter().filter_map(|j| j.row).find(|r| r.starts_with("tool.")) {
+        return Some(script_name(&row));
+    }
+    turns.programs.views.marked_row().map(script_name)
+}
+
 fn check_stop(stop: &AtomicBool, phase: CancelPhase, done: usize) -> Result<(), PoseInputRefusal> {
     if stop.load(Ordering::Relaxed) { Err(PoseInputRefusal::Cancelled { phase, completed: done }) } else { Ok(()) }
-}
-
-fn apply_all(ctx: &Exact, state: &mut JumbleState, twists: &[Twist], stop: &AtomicBool, why: &str) -> Result<(), PoseInputRefusal> {
-    for (idx, tw) in twists.iter().enumerate() {
-        check_stop(stop, CancelPhase::CollectPrefixes, idx)?;
-        let out = state.apply(ctx, tw, None, &[]).map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
-        if out.status != JumbleStatus::Admissible { return Err(PoseInputRefusal::InvalidTrace(format!("{why} at {idx}"))); }
-    }
-    Ok(())
-}
-
-fn push_jumble_twists(ctx: &Exact, tx: &Transaction, stop: &AtomicBool, out: &mut Vec<Twist>) -> Result<(), PoseInputRefusal> {
-    let records: &[Json] = match tx.kind {
-        TransactionKind::JumbleMove => tx.rotation.as_ref().map(std::slice::from_ref)
-            .ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("{} has no rotation record", tx.event)))?,
-        TransactionKind::JumbleWord => &tx.rotations,
-        _ => &[],
-    };
-    for record in records {
-        check_stop(stop, CancelPhase::WordProvenance, out.len())?;
-        let tw = rotation::replay(ctx, record)
-            .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: out.len(), reason: e.to_string() })?;
-        out.push(tw);
-    }
-    Ok(())
-}
-
-fn exact_state_at_crossing(
-    ctx: &Exact,
-    kernel: &Kernel,
-    menu: &Arc<Menu>,
-    crossing_order: u64,
-    parent: &HashMap<u64, u64>,
-    by_order: &HashMap<u64, &Transaction>,
-    stop: &AtomicBool,
-) -> Result<JumbleState, PoseInputRefusal> {
-    let crossing = by_order.get(&crossing_order)
-        .ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("missing crossing e{crossing_order}")))?;
-    let mut state = JumbleState::new(Some(Arc::clone(menu)));
-    if state.digest(ctx) == crossing.post { return Ok(state); }
-    let exit_event = match crossing.crossing.as_ref().and_then(|c| c.get("entrance")).and_then(Json::as_str) {
-        Some("exit_root") => Some(crossing.crossing.as_ref().and_then(|c| c.get("crossing")).and_then(Json::as_str)
-            .and_then(event_order).ok_or_else(|| PoseInputRefusal::InvalidTrace("exit_root names no exit".into()))?),
-        _ => None,
-    };
-    let (mut commits, mut cur, target) = (Vec::new(), *parent.get(&crossing_order).unwrap_or(&0), exit_event.unwrap_or(0));
-    while cur != target && cur != 0 {
-        check_stop(stop, CancelPhase::WordProvenance, commits.len())?;
-        if let Some(tx) = by_order.get(&cur).filter(|tx| tx.kind == TransactionKind::Commit) { commits.push(*tx); }
-        cur = *parent.get(&cur).unwrap_or(&0);
-    }
-    if cur != target { return Err(PoseInputRefusal::InvalidTrace("exit_root path did not reach its exit".into())); }
-    if let Some(exit) = exit_event {
-        let (mut prev, mut walk) = (Vec::new(), *parent.get(&exit).unwrap_or(&0));
-        while walk != 0 {
-            check_stop(stop, CancelPhase::WordProvenance, prev.len())?;
-            let tx = by_order.get(&walk).ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("missing e{walk}")))?;
-            if tx.kind == TransactionKind::Crossing { break; }
-            prev.push(*tx);
-            walk = *parent.get(&walk).unwrap_or(&0);
-        }
-        state = exact_state_at_crossing(ctx, kernel, menu, walk, parent, by_order, stop)?;
-        let mut twists = Vec::new();
-        for tx in prev.into_iter().rev() { push_jumble_twists(ctx, tx, stop, &mut twists)?; }
-        apply_all(ctx, &mut state, &twists, stop, "prior jumble stretch twist refused")?;
-    }
-    for tx in commits.into_iter().rev() {
-        let recipe = kernel.recipe(&tx.recipe).map_err(|e| PoseInputRefusal::EngineError(e.message))?;
-        let letters = kernel.letters(&recipe).map_err(|e| PoseInputRefusal::EngineError(e.message))?;
-        let twists: Vec<Twist> = letters.into_iter()
-            .map(|l| levels::primitive(ctx, i64::from(l)).map_err(|e| PoseInputRefusal::EngineError(e.to_string())))
-            .collect::<Result<_, _>>()?;
-        apply_all(ctx, &mut state, &twists, stop, "retained witness twist refused")?;
-    }
-    if state.digest(ctx) != crossing.post {
-        return Err(PoseInputRefusal::InvalidTrace(format!("crossing {} digest disagrees with solve", crossing.event)));
-    }
-    Ok(state)
 }
 
 fn resolve_piece_input(
@@ -1186,27 +1183,68 @@ impl ShellHost {
     pub(crate) fn poll_pose_trees(&mut self) {
         if self.turns.is_none() { return; }
         if self.trees.slot.as_ref().is_some_and(|(o, _)| o != &self.opening) { self.trees.close(); return; }
-        if let Some(answer) = self.trees.slot.as_ref().and_then(|(_, jobs)| jobs.take_answer()) {
+        let script_took = self.turns.as_ref().is_some_and(|turns| {
+            let run = turns.programs.run_answer();
+            let newer_script = run.get("job").and_then(Json::as_i64) != turns.programs.views.script_job_at_tree
+                && run.get("view").is_some_and(|v| *v != Json::Null);
+            script_in_panel(turns).is_some() || !turns.programs.views.latest_is_tree || newer_script
+        });
+        if script_took {
+            if !self.trees.jobs().is_empty() {
+                self.trees.cancel_all(SUPERSEDED, "a script took the panel");
+            }
+            if let Some(turns) = self.turns.as_mut() { turns.programs.views.latest_is_tree = false; }
+        }
+        while let Some(answer) = self.trees.slot.as_ref().and_then(|(_, jobs)| jobs.take_answer()) {
             let slot = self.trees.built.remove(&answer.job());
             let opening = self.opening.clone();
-            if let Some(turns) = self.turns.as_mut() {
-                let now_rev = turns.position().revision.clone();
-                match answer {
-                    PoseTreeAnswer::Ready(done) => if let Some(b) = slot.and_then(|s| s.lock().ok().and_then(|mut g| g.take())).filter(|b| b.opening == opening) {
-                        if let Some(why) = run_is_stale(&b.revision, &now_rev) {
-                            turns.programs.views.pose_tree_ended(done.job, "void", Some(why.code.to_owned()), Some(why.detail));
-                        } else {
-                            turns.programs.views.pose_tree_drawn(done.job, b.opening, b.revision, b.moves, b.drawn);
+            match answer {
+                PoseTreeAnswer::Ready(done) => {
+                    let built = slot.and_then(|s| s.lock().ok().and_then(|mut g| g.take()));
+                    match built {
+                        Some(b) if b.opening == opening && !script_took => {
+                            let now_rev = self.turns.as_ref().unwrap().position().revision.clone();
+                            if let Some(why) = pose_tree_stale(&b.revision, &now_rev) {
+                                self.trees.record_refused(done.job, why.code, &why.detail);
+                                self.turns.as_mut().unwrap().programs.views.pose_tree_ended(
+                                    done.job, "void", Some(why.code.to_owned()), Some(why.detail),
+                                );
+                            } else {
+                                self.trees.record_published(done.job, &b.drawn.answer);
+                                self.turns.as_mut().unwrap().programs.views.pose_tree_drawn(
+                                    done.job, b.opening, b.revision, b.moves, b.drawn,
+                                );
+                            }
                         }
-                    },
-                    PoseTreeAnswer::Refused { job, refusal } =>
-                        turns.programs.views.pose_tree_ended(job, "failed", Some(refusal.code().to_owned()), Some(refusal.to_string())),
-                    PoseTreeAnswer::Cancelled { job } => turns.programs.views.pose_tree_ended(job, "cancelled", None, None),
-                    PoseTreeAnswer::Replaced { .. } => {}
+                        _ => self.trees.record_refused(done.job, SUPERSEDED, "a script took the panel"),
+                    }
+                }
+                PoseTreeAnswer::Refused { job, refusal } => {
+                    self.trees.record_refused(job, refusal.code(), refusal.to_string());
+                    if !script_took {
+                        self.turns.as_mut().unwrap().programs.views.pose_tree_ended(
+                            job, "failed", Some(refusal.code().to_owned()), Some(refusal.to_string()),
+                        );
+                    }
+                }
+                PoseTreeAnswer::Cancelled { job } => {
+                    self.trees.record_refused(job, CANCELLED_BY_USER, "cancelled by user");
+                    if !script_took {
+                        self.turns.as_mut().unwrap().programs.views.pose_tree_ended(job, "cancelled", None, None);
+                    }
+                }
+                PoseTreeAnswer::Replaced { job, .. } => {
+                    self.trees.record_refused(job, SUPERSEDED, "replaced by a newer pose tree request");
                 }
             }
         }
         if let Some(turns) = self.turns.as_mut() {
+            if let Some(running) = turns.programs.views.tree_run.as_ref().filter(|r| r.status == "running").map(|r| r.job) {
+                if !self.trees.holds_live(running) {
+                    self.trees.record_refused(running, CANCELLED_BY_USER, "the pose tree job ended");
+                    turns.programs.views.pose_tree_ended(running, "cancelled", None, None);
+                }
+            }
             let Some(s) = turns.session() else { return };
             let solved = match s.layer.jumbled() {
                 Some(j) => j.state().moved_count() == 0,
@@ -1245,19 +1283,23 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                 other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a tree side (0 left, 1 right)"))),
             };
             shell.poll_pose_trees();
-            let (easel, opening, kernel) = (Easel::of(shell), shell.opening.clone(), Arc::clone(&shell.kernel));
+            let (easel, opening, kernel, revision_num) =
+                (Easel::of(shell), shell.opening.clone(), Arc::clone(&shell.kernel), shell.revision);
             let jumble_off = || (M6H_E_HOST, "Jumble is off; switch Jumble on to inspect a piece's pose tree".to_owned());
-            let (piece_id, resolved_name, exact, menu, history_reader, pos, jumbled_identity, script_job) = {
+            let (piece_id, resolved_name, exact, head_state, history_reader, pos, jumbled_identity, script_job) = {
                 let turns = shell.turns()?;
-                let menu = turns.pinned_menu().map_err(|e| (M6H_E_HOST, e))?;
+                if let Some(script) = script_in_panel(turns) {
+                    return Err((M6H_E_HOST, format!("the panel is in use by {script}; stop it or ask again")));
+                }
                 let script_job = turns.programs.run_answer().get("job").and_then(Json::as_i64);
-                let (exact, _) = turns.jumbled_snapshot().ok_or_else(jumble_off)?;
+                let (exact, derived) = turns.jumbled_snapshot().ok_or_else(jumble_off)?;
                 let session = turns.session().ok_or_else(|| (M6H_E_UNAVAILABLE, "no session is open".to_owned()))?;
-                let jumbled = session.layer.jumbled().ok_or_else(jumble_off)?;
-                if session.layer.revision().mode != JUMBLE_ON_MODE { return Err(jumble_off()); }
+                if session.layer.jumbled().is_none() || session.layer.revision().mode != JUMBLE_ON_MODE {
+                    return Err(jumble_off());
+                }
                 let (piece_id, resolved_name) = resolve_piece_input(session.layer, piece_text)?;
-                (piece_id, resolved_name, exact, menu, session.layer.store().history_reader(),
-                    session.layer.position(), jumbled.identity().clone(), script_job)
+                (piece_id, resolved_name, exact, derived.state().clone(), session.layer.store().history_reader(),
+                    session.layer.position(), derived.identity().clone(), script_job)
             };
             let job = shell.next_command;
             shell.next_command += 1;
@@ -1273,44 +1315,96 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
             let previous = shell.trees.slot.as_ref().expect("pose tree slot").1.submit_work(job, label, move |ctx, stop| {
                 if let Some(hook) = &watch { hook(); }
                 check_stop(stop, CancelPhase::WordProvenance, 0)?;
-                let history = history_reader.history().map_err(|e| PoseInputRefusal::EngineError(e.detail))?;
-                let (mut parent, mut by_order, mut head) = (HashMap::new(), HashMap::new(), 0u64);
-                for (idx, tx) in history.transactions.iter().enumerate() {
-                    if tx.order > target_order { break; }
-                    if idx % 256 == 0 { check_stop(stop, CancelPhase::WordProvenance, idx)?; }
-                    match tx.kind {
-                        TransactionKind::Commit | TransactionKind::Crossing | TransactionKind::JumbleMove
-                        | TransactionKind::JumbleWord | TransactionKind::Exit => {
-                            parent.insert(tx.order, head); by_order.insert(tx.order, tx); head = tx.order;
-                        }
-                        TransactionKind::Undo | TransactionKind::Redo => if let Some(h) = event_order(&tx.revision.head) { head = h; },
-                        _ => {}
-                    }
-                }
                 let expected_head = event_order(&target_revision.head)
                     .ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("unreadable head {}", target_revision.head)))?;
-                if head != expected_head {
-                    return Err(PoseInputRefusal::InvalidTrace(format!("head e{head} disagrees with e{expected_head}")));
+                let max_turns = MAX_PREFIXES - 1;
+                // Copy ONLY the active jumble rotation records (at most max_turns) under the store lock.
+                let (rev_records, total_turns) = history_reader
+                    .read_transactions(|txs| -> Result<(Vec<Json>, usize), PoseInputRefusal> {
+                        let (mut parent, mut idx_of, mut head) = (HashMap::new(), HashMap::new(), 0u64);
+                        for (idx, tx) in txs.iter().enumerate() {
+                            if tx.order > target_order { break; }
+                            if idx % 256 == 0 { check_stop(stop, CancelPhase::WordProvenance, idx)?; }
+                            match tx.kind {
+                                TransactionKind::Commit | TransactionKind::Crossing | TransactionKind::JumbleMove
+                                | TransactionKind::JumbleWord | TransactionKind::Exit => {
+                                    parent.insert(tx.order, head); idx_of.insert(tx.order, idx); head = tx.order;
+                                }
+                                TransactionKind::Undo | TransactionKind::Redo =>
+                                    if let Some(h) = event_order(&tx.revision.head) { head = h; },
+                                _ => {}
+                            }
+                        }
+                        if head != expected_head {
+                            return Err(PoseInputRefusal::InvalidTrace(format!("head e{head} disagrees with e{expected_head}")));
+                        }
+                        let (mut rev_records, mut total_turns, mut cur) = (Vec::new(), 0usize, head);
+                        loop {
+                            check_stop(stop, CancelPhase::WordProvenance, total_turns)?;
+                            let &idx = idx_of.get(&cur)
+                                .ok_or_else(|| PoseInputRefusal::InvalidTrace("no jumble.on crossing".into()))?;
+                            let tx = &txs[idx];
+                            if tx.kind == TransactionKind::Crossing { break; }
+                            match tx.kind {
+                                TransactionKind::JumbleMove => {
+                                    let rec = tx.rotation.as_ref().ok_or_else(|| {
+                                        PoseInputRefusal::InvalidTrace(format!("{} has no rotation record", tx.event))
+                                    })?;
+                                    total_turns += 1;
+                                    if rev_records.len() < max_turns { rev_records.push(rec.clone()); }
+                                }
+                                TransactionKind::JumbleWord => {
+                                    total_turns += tx.rotations.len();
+                                    for rec in tx.rotations.iter().rev() {
+                                        if rev_records.len() < max_turns { rev_records.push(rec.clone()); } else { break; }
+                                    }
+                                }
+                                _ => {}
+                            }
+                            cur = *parent.get(&cur).unwrap_or(&0);
+                        }
+                        Ok((rev_records, total_turns))
+                    })
+                    .map_err(|e| PoseInputRefusal::EngineError(e.detail))??;
+
+                // Undo turns backwards from the head's exact state, stopping at the 256-distinct-pose bound.
+                let mut cur_state = head_state;
+                let mut seen_poses: HashSet<String> = HashSet::new();
+                seen_poses.insert(matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece_id])));
+                let mut kept_rev: Vec<Twist> = Vec::with_capacity(rev_records.len());
+                let mut cut_for_poses = false;
+                for (idx, record) in rev_records.iter().enumerate() {
+                    check_stop(stop, CancelPhase::CollectPrefixes, idx)?;
+                    let tw = rotation::replay(ctx, record)
+                        .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
+                    let inv = Twist::new(ctx, tw.grip, transpose(&tw.matrix))
+                        .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
+                    let out = cur_state.apply(ctx, &inv, None, &[])
+                        .map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
+                    if out.status != JumbleStatus::Admissible {
+                        return Err(PoseInputRefusal::InvalidTrace(format!("backward undo refused at step {idx}")));
+                    }
+                    let key = matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece_id]));
+                    if !seen_poses.contains(&key) && seen_poses.len() >= MAX_DISTINCT_POSES {
+                        let back = cur_state.apply(ctx, &tw, None, &[])
+                            .map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
+                        if back.status != JumbleStatus::Admissible {
+                            return Err(PoseInputRefusal::InvalidTrace("failed to restore pose-cut start state".into()));
+                        }
+                        cut_for_poses = true;
+                        break;
+                    }
+                    seen_poses.insert(key);
+                    kept_rev.push(tw);
                 }
-                let (mut jumble_nodes, mut cur) = (Vec::new(), head);
-                let crossing_order = loop {
-                    check_stop(stop, CancelPhase::WordProvenance, jumble_nodes.len())?;
-                    let tx = by_order.get(&cur).ok_or_else(|| PoseInputRefusal::InvalidTrace("no jumble.on crossing".into()))?;
-                    if tx.kind == TransactionKind::Crossing { break cur; }
-                    jumble_nodes.push(*tx);
-                    cur = *parent.get(&cur).unwrap_or(&0);
-                };
-                let mut all_twists = Vec::new();
-                for tx in jumble_nodes.into_iter().rev() { push_jumble_twists(ctx, tx, stop, &mut all_twists)?; }
-                let omitted = all_twists.len().saturating_sub(MAX_PREFIXES - 1);
-                let mut start = exact_state_at_crossing(ctx, &kernel, &menu, crossing_order, &parent, &by_order, stop)?;
-                apply_all(ctx, &mut start, &all_twists[..omitted], stop, "earlier committed turn refused")?;
-                let req = PoseTreeRequest { piece: piece_id, word: Arc::from(&all_twists[omitted..]), start, factor, eval_budget: None };
+                kept_rev.reverse();
+                let omitted = total_turns.saturating_sub(kept_rev.len());
+                let req = PoseTreeRequest { piece: piece_id, word: Arc::from(kept_rev), start: cur_state, factor, eval_budget: None };
                 let (trace, mut tree) = compute_tree(ctx, &req, stop)?;
                 if trace.end_digest() != target_revision.digest {
                     return Err(PoseInputRefusal::InvalidTrace("pose tree end state disagrees with head".into()));
                 }
-                if omitted > 0 { tree.mark_history_cut(omitted); }
+                if omitted > 0 { tree.mark_history_cut(omitted, cut_for_poses); }
                 check_stop(stop, CancelPhase::PairwiseDistances, 0)?;
                 let piece_name = resolved_name.unwrap_or_else(|| {
                     names_cache.get_or_init(|| Names::new(kernel.clone(), exact_for_names.clone()).map_err(|e| e.0))
@@ -1337,7 +1431,11 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                 }
                 Ok((trace, tree))
             }).map_err(|e| (M6H_E_HOST, e.to_string()))?;
-            if let Some(prev) = previous { shell.trees.built.remove(&prev.job()); }
+            if let Some(prev) = previous {
+                shell.trees.built.remove(&prev.job());
+                shell.trees.record_refused(prev.job(), SUPERSEDED, "replaced by a newer pose tree request");
+            }
+            shell.trees.record_pending(job, revision_num);
             shell.trees.built.insert(job, built_slot);
             if let Some(turns) = shell.turns.as_mut() { turns.programs.views.pose_tree_started(job, script_job); }
             if !out_job.is_null() { out_job.write(job); }

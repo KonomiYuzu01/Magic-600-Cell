@@ -232,12 +232,19 @@ pub struct Coverage {
     pub complete: bool,
     pub stopped_at: Option<StoppedStep>,
     pub omitted_turns: usize,
+    pub pose_limit: bool,
 }
 
 impl Coverage {
     pub fn tag(&self) -> String {
         match (&self.stopped_at, self.omitted_turns) {
             (None, 0) => format!("complete:{}/{}", self.admitted_steps, self.word_len),
+            (None, omitted) if self.pose_limit => format!(
+                "Showing the last {} of {} turns since Jumble was switched on (cut at the {}-pose limit).",
+                self.admitted_steps,
+                self.admitted_steps + omitted,
+                MAX_DISTINCT_POSES,
+            ),
             (None, omitted) => format!(
                 "Showing the last {} of {} turns since Jumble was switched on.",
                 self.admitted_steps,
@@ -496,9 +503,10 @@ impl TreeData {
         (&self.rows, &self.edges, &self.coverage)
     }
 
-    pub fn mark_history_cut(&mut self, omitted_turns: usize) {
+    pub fn mark_history_cut(&mut self, omitted_turns: usize, pose_limit: bool) {
         if omitted_turns > 0 {
             self.coverage.omitted_turns = omitted_turns;
+            self.coverage.pose_limit = pose_limit;
             self.coverage.complete = false;
         }
     }
@@ -868,6 +876,7 @@ pub fn collect_poses(
             complete,
             stopped_at,
             omitted_turns: 0,
+            pose_limit: false,
         },
     })
 }

@@ -11,8 +11,9 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use std::{ptr, slice, thread};
 
+use c600_check::{Grant, Policy};
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
-use c600_digest::sha256_hex;
+use c600_digest::{hex, sha256, sha256_hex};
 use c600_jumble::model::NP;
 use c600_jumble::q5::identity4;
 use c600_jumble::state::{State, Status};
@@ -20,17 +21,21 @@ use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
+use c600_module::{resolve, Entry, Files, HostPolicy, Identity, Manifest, ModuleSets};
 use c600_names::{Names, Object};
 use c600_render::abi::*;
 use c600_render::{CoreAbi, EngineImage, FakeCore, PoseArrays, PreparationInput};
+use c600_run::provenance::{self, Author, Profile};
 use c600_shell_host::lifecycle::m6h_lifecycle;
 use c600_shell_host::own_views::*;
 use c600_shell_host::panels::pose_input::{
     collect_poses, tree_rows, PoseBudget, PoseInputRefusal, TreeFactor, MAX_DISTINCT_POSES,
 };
 use c600_shell_host::preload::load_exact;
+use c600_shell_host::programs::{m6h_program_text, m6h_set_program};
 use c600_shell_host::results::*;
 use c600_shell_host::*;
+use c600_tools::tool::{checker, contract};
 
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
@@ -710,7 +715,7 @@ fn never_cut_history_drawn_as_whole() {
     let solved = State::new(Some(menu.clone()));
     let trace = collect_poses(exact, piece, &[tws0[r_idx].clone()], &solved, PoseBudget::unlimited()).unwrap();
     let mut tree = tree_rows(exact, &trace, TreeFactor::Left, PoseBudget::unlimited()).unwrap();
-    tree.mark_history_cut(1);
+    tree.mark_history_cut(1, false);
     assert!(matches!(tree.height_record_value(), Err(PoseInputRefusal::HistoryCut { .. })));
 }
 
@@ -1014,5 +1019,442 @@ fn measure_256_poses_4096_turns_and_frame_thread() {
         end_to_end_4096_ms,
         drawing_4096_us,
         draw4096.get("coverage").unwrap().canonical(),
+    );
+}
+
+fn view_result(host: *mut ShellHost, ticket: u64) -> Result<(M6hViewResult, String), (i32, String)> {
+    let mut rec = M6hViewResult::default();
+    let code = unsafe { m6h_view_result(host, ticket, &mut rec) };
+    let err = read_text(|b, s, o| unsafe { m6h_last_error(host, b, s, o) });
+    if code == M6H_OK { Ok((rec, err)) } else { Err((code, err)) }
+}
+
+fn witness_distinct_poses(target: usize) -> (usize, Vec<(u32, u64)>, String) {
+    let (_, exact, menu, _) = models();
+    let solved = State::new(Some(menu.clone()));
+    let piece = (0..NP).find(|&p| exact.model.signature(p).len() >= 4).unwrap();
+    let home_sig = exact.model.signature(piece);
+    let mut probe = solved;
+    let mut seen_k: HashSet<u16> = HashSet::from([0u16]);
+    let mut pairs: Vec<(u32, u64)> = Vec::new();
+    let mut cap_cursor = 0usize;
+    while seen_k.len() < target {
+        let cur_k = probe.pose_of(piece).kidx().unwrap();
+        let perm = &exact.kplus.perms[cur_k as usize];
+        let mut advanced = false;
+        for step in 0..home_sig.len() {
+            let cap = perm[home_sig[(cap_cursor + step) % home_sig.len()] as usize] as usize;
+            let tws = menu.for_cap(exact, cap).unwrap();
+            for (item, tw) in tws.iter().enumerate() {
+                if tw.kidx.is_some() && *tw.matrix != identity4() {
+                    let next_k = exact.kplus.compose(tw.kidx.unwrap(), cur_k);
+                    if seen_k.insert(next_k) {
+                        assert_eq!(probe.apply(exact, tw, None, &[]).unwrap().status, Status::Admissible);
+                        pairs.push((cap as u32, item as u64));
+                        cap_cursor = cap_cursor + step + 1;
+                        advanced = true;
+                        break;
+                    }
+                }
+            }
+            if advanced { break; }
+        }
+        assert!(advanced, "must advance distinct pose count");
+    }
+    (piece, pairs, probe.digest(exact))
+}
+
+fn install_running_script(run: &HostRun) {
+    const CODE: &str = "edition \"6cs-1\";\nmodule plot requires [];\nexport command draw() -> Unit effects [view] {\n    return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = \"piece\", label = \"\", layout = \"xy\", link = \"piece\", radii = list<Nat>(), rows = list<record { piece: List<Nat>, x: Nat }>(record { piece = list<Nat>(7), x = 1 }), size = \"\", status = \"\", v = 1, value = \"\", x = \"x\", y = \"x\" });\n}\n";
+    let digest = sha256_hex(CODE.as_bytes());
+    let route = "typed";
+    unsafe {
+        run.ok(m6h_program_text(
+            run.host,
+            digest.as_ptr(),
+            digest.len(),
+            route.as_ptr(),
+            route.len(),
+            ptr::null(),
+            0,
+        ));
+    }
+    let meta = run.answer();
+    let id_json = meta.get("identity").unwrap().clone();
+    let parsed = provenance::parse(id_json.canonical().as_bytes()).unwrap();
+    let identity = Identity::from_json(&parsed).unwrap();
+    let manifest = Manifest {
+        module: "plot".into(),
+        edition: "6cs-1".into(),
+        source: sha256(CODE.as_bytes()),
+        dependencies: vec![],
+        capabilities: vec![],
+        boundary: None,
+        principle: None,
+        supports: vec![identity.clone()],
+    }
+    .bytes();
+    let files = Files::new().with("src/root.6cs", CODE.as_bytes());
+    let lock = resolve(&manifest, &files).unwrap().bytes();
+    let mut sets = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()));
+    let entry = Entry {
+        module: "plot".into(),
+        function: "draw".into(),
+        author: Author::Own,
+        profile: Profile::Solving,
+        grant: Grant::none(),
+        policy: Policy::interim(),
+    };
+    let checked = sets.of(&identity).check(&manifest, &lock, &files, &[entry]).unwrap();
+    let bundle = json::object([
+        ("module", Value::String("plot".into())),
+        ("file", Value::String("src/root.6cs".into())),
+        ("text", Value::String(CODE.into())),
+        ("manifest", Value::String(String::from_utf8(manifest).unwrap())),
+        ("lock", Value::String(String::from_utf8(lock).unwrap())),
+        ("author", Value::String("own".into())),
+        ("entries", Value::Array(vec![Value::String("draw".into())])),
+        ("closure", Value::String(hex(&checked.digest))),
+        ("puzzle", meta.get("puzzle").unwrap().clone()),
+        ("profile", meta.get("profile").unwrap().clone()),
+        ("identity", id_json),
+    ])
+    .canonical();
+    let runtime = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows"))
+        .join("System32/sort.exe")
+        .to_string_lossy()
+        .into_owned();
+    unsafe { run.ok(m6h_set_program(run.host, bundle.as_ptr(), bundle.len(), runtime.as_ptr(), runtime.len())) };
+    run.turns().register_row("plot", "draw", "Draw", None).expect("register script row");
+}
+
+fn commit_retained_letters(run: &HostRun, letters: &[i32], seq: &mut u64) {
+    let moves: Vec<Value> = letters.iter().map(|&l| Value::Int(i64::from(l))).collect();
+    let step = json::object([("kind", Value::String("word".into())), ("moves", Value::Array(moves))]);
+    let draft = json::object([("recipe", Value::Array(vec![step]))]);
+    let turns = run.turns();
+    let r = turns.invoke("operation.preview", json::object([("draft", draft)])).expect("retained preview");
+    assert!(matches!(r.status.name(), "accepted" | "completed" | "running"), "retained preview status: {:?}", r.status);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let pending = loop {
+        turns.run_jobs().unwrap();
+        if let Some(p) = turns.pending() { break p; }
+        assert!(Instant::now() < deadline, "retained preview timed out");
+        thread::sleep(Duration::from_millis(2));
+    };
+    *seq += 1;
+    let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
+    let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: *seq };
+    let frame = PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn };
+    turns.present(&frame).expect("present retained preview");
+    let r2 = turns.invoke("operation.execute", json::object([("preview", Value::Int(pending.id as i64))])).expect("execute retained");
+    assert_eq!(r2.status.name(), "committed", "retained commit: {:?}", r2.status);
+    unsafe { run.ok(m6h_pump(run.host)) };
+}
+
+/// Repair 1: pose-tree job terminal answers via m6h_view_result (published, refused, cancelled).
+#[test]
+fn repair1_view_result_for_published_refused_and_cancelled() {
+    let run = HostRun::open("rep1", M6H_PUZZLE_JUMBLE_ON);
+    let (j1_idx, _) = first_jumble_item(0);
+    run.twist(0, j1_idx as u64);
+
+    // 1. Published end.
+    let job_ok = run.ask_pose_tree("0", false).expect("published job");
+    let _ = run.wait_pose_tree(job_ok);
+    let (rec_ok, _) = view_result(run.host, job_ok).expect("m6h_view_result must hold published pose-tree ticket");
+    assert_eq!(rec_ok.status, M6H_VIEW_STATUS_PUBLISHED, "published tree must report M6H_VIEW_STATUS_PUBLISHED");
+
+    // 2. Cancelled end (user cancels running tree).
+    let (begun_tx, begun_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            let _ = begun_tx.send(());
+            let _ = go_rx.lock().unwrap().recv();
+        })));
+    }
+    let job_cancel = run.ask_pose_tree("0", false).expect("cancel job");
+    begun_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered");
+    let mut ended = 0u32;
+    unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_VIEW, job_cancel, &mut ended)) };
+    assert_eq!(ended, 1);
+    let _ = go_tx.send(());
+    let _ = run.wait_pose_tree(job_cancel);
+    let (rec_c, err_c) = view_result(run.host, job_cancel).expect("m6h_view_result must hold cancelled pose-tree ticket");
+    assert_eq!(rec_c.status, M6H_VIEW_STATUS_REFUSED);
+    let parsed_c = json::parse(err_c.as_bytes()).expect("refusal JSON");
+    assert!(
+        parsed_c.get("code").and_then(Value::as_str).is_some_and(|c| c.contains(":cancelled.")),
+        "cancelled tree must carry :cancelled. code, got {err_c}"
+    );
+
+    // 3. Refused end (state moves while tree is in flight -> refused with non-cancelled code and reason).
+    let (b2_tx, b2_rx) = mpsc::channel::<()>();
+    let (g2_tx, g2_rx) = mpsc::channel::<()>();
+    let g2_rx = Arc::new(Mutex::new(g2_rx));
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            let _ = b2_tx.send(());
+            let _ = g2_rx.lock().unwrap().recv();
+        })));
+    }
+    let job_ref = run.ask_pose_tree("0", false).expect("refused job");
+    b2_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered");
+    let (_, exact, menu, _) = models();
+    let tws0 = menu.for_cap(exact, 0).unwrap();
+    let r_idx = (1..tws0.len()).find(|&i| tws0[i].kidx.is_some() && *tws0[i].matrix != identity4()).unwrap();
+    run.twist(0, r_idx as u64);
+    let _ = g2_tx.send(());
+    let _ = run.wait_pose_tree(job_ref);
+    let (rec_r, err_r) = view_result(run.host, job_ref).expect("m6h_view_result must hold refused pose-tree ticket");
+    assert_eq!(rec_r.status, M6H_VIEW_STATUS_REFUSED);
+    let parsed_r = json::parse(err_r.as_bytes()).expect("refusal JSON");
+    let code_r = parsed_r.get("code").and_then(Value::as_str).unwrap_or("");
+    assert!(!code_r.is_empty() && !code_r.contains(":cancelled."), "refused tree must report failure code, got {err_r}");
+    assert!(
+        parsed_r.get("reason").and_then(Value::as_str).is_some_and(|r| !r.is_empty()),
+        "refused tree must carry reason, got {err_r}"
+    );
+}
+
+/// Repair 5: >256 distinct poses cuts the history further back instead of refusing the whole tree.
+#[test]
+fn repair5_over_256_distinct_poses_cuts_instead_of_refusing() {
+    let (piece, pairs, post_digest) = witness_distinct_poses(260);
+    assert_eq!(pairs.len(), 259);
+    let run = HostRun::open("rep5", M6H_PUZZLE_JUMBLE_ON);
+    let mut seq = 0u64;
+    run.commit_word(&pairs, &post_digest, &mut seq);
+    unsafe { run.ok(m6h_pump(run.host)) };
+
+    let job = run.ask_pose_tree(&piece.to_string(), false).expect("260-pose tree job starts");
+    let read = run.wait_pose_tree(job);
+    assert_eq!(
+        read.get("run").unwrap().get("status").and_then(Value::as_str),
+        Some("completed"),
+        ">256 distinct poses must cut history rather than fail: {}",
+        read.canonical()
+    );
+    let gen = read.get("drawing").unwrap().get("generation").unwrap().as_i64().unwrap() as u64;
+    let draw = run.own_view_drawing(gen).unwrap();
+    let cov = draw.get("coverage").unwrap();
+    assert_eq!(cov.get("incomplete").and_then(Value::as_i64), Some(1), "cut coverage must mark incomplete");
+    let stated = cov.get("stated").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        stated.contains("255") && stated.contains("259") && stated.contains("256"),
+        "coverage must report cut turns and 256-pose limit: {stated}"
+    );
+}
+
+/// Repair 6: a script that runs or waits keeps the panel, and a script that starts later takes the panel and ends the tree.
+#[test]
+fn repair6_script_holds_panel_and_takes_over_from_tree() {
+    let run = HostRun::open("rep6", M6H_PUZZLE_JUMBLE_ON);
+    install_running_script(&run);
+
+    // 1. Script running in panel refuses pose tree before starting.
+    let r = run.turns().invoke("tool.plot.draw", json::object([])).expect("invoke script");
+    assert_eq!(r.status.name(), "running");
+    let script_job1 = r.job.expect("script job");
+    run.turns().run_jobs().unwrap();
+    unsafe { run.ok(m6h_pump(run.host)) };
+    let err = run.ask_pose_tree("0", false).expect_err("pose tree must be refused while script runs");
+    assert_eq!(err, "the panel is in use by plot.draw; stop it or ask again");
+
+    // Stop the running script so the panel is free, then start a watched pose tree.
+    let mut ended = 0u32;
+    unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, script_job1, &mut ended)) };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        unsafe { run.ok(m6h_pump(run.host)) };
+        let jobs = run.jobs();
+        let live = jobs.get("jobs").and_then(Value::as_array).unwrap();
+        let read = run.own_view_read();
+        if live.is_empty() && read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str) != Some("running") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "cancelled script did not stop");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let (begun_tx, begun_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go_rx = Arc::new(Mutex::new(go_rx));
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            let _ = begun_tx.send(());
+            let _ = go_rx.lock().unwrap().recv();
+        })));
+    }
+    let tree_job = run.ask_pose_tree("0", false).expect("pose tree starts when panel free");
+    begun_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered");
+
+    // Script starts later -> takes the panel and ends the tree.
+    let r2 = run.turns().invoke("tool.plot.draw", json::object([])).expect("script starts");
+    let script_job2 = r2.job.expect("script job 2");
+    run.turns().run_jobs().unwrap();
+    unsafe { run.ok(m6h_pump(run.host)) };
+    let _ = go_tx.send(());
+    thread::sleep(Duration::from_millis(80));
+    unsafe { run.ok(m6h_pump(run.host)) };
+
+    let read = run.own_view_read();
+    assert_eq!(
+        read.get("run").and_then(|r| r.get("row")).and_then(Value::as_str),
+        Some("tool.plot.draw"),
+        "script must hold panel: {}",
+        read.canonical()
+    );
+    assert_eq!(read.get("drawing"), Some(&Value::Null), "late pose tree must not draw over script: {}", read.canonical());
+    let (rec, err_json) = view_result(run.host, tree_job).expect("ended tree must have view result");
+    assert_eq!(rec.status, M6H_VIEW_STATUS_REFUSED);
+    assert!(err_json.contains(":cancelled."), "superseded tree must report cancelled: {err_json}");
+
+    let mut ended2 = 0u32;
+    unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, script_job2, &mut ended2)) };
+}
+
+/// Repair 7: outdated tree words say the tree is of an earlier state, never "its result is void".
+#[test]
+fn repair7_outdated_tree_words_never_say_void_script() {
+    let run = HostRun::open("rep7", M6H_PUZZLE_JUMBLE_ON);
+    let (j1_idx, _) = first_jumble_item(0);
+    run.twist(0, j1_idx as u64);
+
+    // 1. Drawn tree becomes outdated after a later turn.
+    let job1 = run.ask_pose_tree("0", false).unwrap();
+    let _ = run.wait_pose_tree(job1);
+    let (_, exact, menu, _) = models();
+    let tws0 = menu.for_cap(exact, 0).unwrap();
+    let r_idx = (1..tws0.len()).find(|&i| tws0[i].kidx.is_some() && *tws0[i].matrix != identity4()).unwrap();
+    run.twist(0, r_idx as u64);
+    let _ = run.own_view_status();
+    let stale_read = run.own_view_read();
+    let stale = stale_read.get("drawing").unwrap().get("stale").and_then(Value::as_str).unwrap_or("");
+    assert_eq!(stale, "the tree is of an earlier state; ask again");
+
+    // 2. Tree that finishes after state moved while in flight.
+    let (b_tx, b_rx) = mpsc::channel::<()>();
+    let (g_tx, g_rx) = mpsc::channel::<()>();
+    let g_rx = Arc::new(Mutex::new(g_rx));
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            let _ = b_tx.send(());
+            let _ = g_rx.lock().unwrap().recv();
+        })));
+    }
+    let job2 = run.ask_pose_tree("0", false).unwrap();
+    b_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    run.twist(0, r_idx as u64);
+    let _ = g_tx.send(());
+    let void_read = run.wait_pose_tree(job2);
+    let detail = void_read.get("run").unwrap().get("detail").and_then(Value::as_str).unwrap_or("");
+    assert_eq!(detail, "the tree is of an earlier state; ask again");
+    assert!(!detail.contains("void"), "must not speak of script run result being void: {detail}");
+}
+
+/// Repair 9: a failed durable close keeps the session open and never strands the pose tree in "running".
+#[test]
+fn repair9_failed_durable_close_does_not_strand_tree_running() {
+    let run = HostRun::open_durable("rep9");
+    // Create an unsaved script document so durable close fails and keeps the solve open.
+    let r = run.turns().invoke("file.document.new", json::object([("kind", Value::String("script".into()))])).expect("new doc");
+    assert_eq!(r.status.name(), "completed");
+    unsafe { run.ok(m6h_pump(run.host)) };
+
+    let (b_tx, b_rx) = mpsc::channel::<()>();
+    let (g_tx, g_rx) = mpsc::channel::<()>();
+    let g_rx = Arc::new(Mutex::new(g_rx));
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            let _ = b_tx.send(());
+            let _ = g_rx.lock().unwrap().recv();
+        })));
+    }
+    let _job = run.ask_pose_tree("0", false).unwrap();
+    b_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Release the worker shortly after close is attempted so a premature close() would kill it instead of hanging.
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        let _ = g_tx.send(());
+    });
+    let mut pass = 0u32;
+    let close_code = unsafe { m6h_close_session(run.host, 0, &mut pass) };
+    assert_ne!(close_code, M6H_OK, "durable close with unsaved document must fail");
+    releaser.join().unwrap();
+
+    // Wait up to 5s for the panel to leave "running".
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let _ = run.own_view_status();
+        let read = run.own_view_read();
+        let status = read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str);
+        if status != Some("running") {
+            assert_eq!(status, Some("completed"), "tree job should finish cleanly after failed close: {}", read.canonical());
+            break;
+        }
+        assert!(Instant::now() < deadline, "panel stranded in running after failed durable close: {}", read.canonical());
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Repair 3 measurement: 11,000 letters before the first turn that counts (before vs after backward undo).
+#[test]
+#[ignore]
+fn measure_11000_letters_before_first_turn() {
+    // Bench A: 11,000 retained letters before jumble.on (ending off-solved), then jumble.on + 10 jumble twists.
+    let run_a = HostRun::open("meas-11k-ret", M6H_PUZZLE_JUMBLE_OFF);
+    let mut seq = 0u64;
+    let mut block: Vec<i32> = (0..11_000).map(|k| if k % 2 == 0 { 1 } else { -1 }).collect();
+    block[10_999] = 1; // odd step so crossing state != solved
+    commit_retained_letters(&run_a, &block, &mut seq);
+    let rev = run_a.turns().revision_ref().unwrap();
+    let on = run_a.turns().invoke("jumble.on", json::object([("revision", rev)])).expect("jumble.on");
+    assert_eq!(on.status.name(), "committed");
+    unsafe { run_a.ok(m6h_pump(run_a.host)) };
+    let (j1_idx, _) = first_jumble_item(0);
+    let (_, exact, menu, _) = models();
+    let tws0 = menu.for_cap(exact, 0).unwrap();
+    let j1_inv = (1..tws0.len())
+        .find(|&i| c600_jumble::q5::matmul(&tws0[i].matrix, &tws0[j1_idx].matrix) == identity4())
+        .unwrap();
+    for k in 0..10 {
+        run_a.twist(0, if k % 2 == 0 { j1_idx } else { j1_inv } as u64);
+    }
+    let piece = piece_in_cap(0);
+    let ta = Instant::now();
+    let job_a = run_a.ask_pose_tree(&piece.to_string(), false).unwrap();
+    let sub_a_us = ta.elapsed().as_micros();
+    let read_a = run_a.wait_pose_tree(job_a);
+    let e2e_a_ms = ta.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(read_a.get("run").unwrap().get("status").and_then(Value::as_str), Some("completed"));
+
+    // Bench B: 11,000 jumble turns before a 4,095-turn window (15,095 total turns since jumble.on).
+    let run_b = HostRun::open("meas-11k-jmb", M6H_PUZZLE_JUMBLE_ON);
+    let r_idx = (1..tws0.len()).find(|&i| tws0[i].kidx.is_some() && *tws0[i].matrix != identity4()).unwrap();
+    let r_inv = (1..tws0.len())
+        .find(|&i| c600_jumble::q5::matmul(&tws0[i].matrix, &tws0[r_idx].matrix) == identity4())
+        .unwrap();
+    let pairs_500: Vec<(u32, u64)> = (0..500).map(|k| (0, if k % 2 == 0 { r_idx } else { r_inv } as u64)).collect();
+    let post_b = run_b.turns().head().unwrap().digest();
+    let mut seq_b = 0u64;
+    for _ in 0..30 {
+        run_b.commit_word(&pairs_500, &post_b, &mut seq_b);
+    }
+    let pairs_95: Vec<(u32, u64)> = (0..94).map(|k| (0, if k % 2 == 0 { r_idx } else { r_inv } as u64)).collect();
+    run_b.commit_word(&pairs_95, &post_b, &mut seq_b);
+    run_b.twist(0, r_idx as u64); // 15,095 turns total
+    let tb = Instant::now();
+    let job_b = run_b.ask_pose_tree(&piece.to_string(), false).unwrap();
+    let sub_b_us = tb.elapsed().as_micros();
+    let read_b = run_b.wait_pose_tree(job_b);
+    let e2e_b_ms = tb.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(read_b.get("run").unwrap().get("status").and_then(Value::as_str), Some("completed"));
+    eprintln!(
+        "MEASURE_11K: benchA_11k_retained_then_10_e2e_ms={:.2} (sub_us={}) | benchB_11k_omitted_plus_4095_e2e_ms={:.2} (sub_us={})",
+        e2e_a_ms, sub_a_us, e2e_b_ms, sub_b_us
     );
 }
