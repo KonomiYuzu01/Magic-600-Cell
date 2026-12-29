@@ -129,8 +129,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
     }
 
-    // A plain start opens the last solve, once the window shows a frame and while nothing lies over it. A press of the line that
-    // says so stops it.
+    // A plain start opens the last solve, and the solver another one, once the window shows a frame and while nothing lies over it.
+    // A press of the line that says so stops it.
     private void OpensLast()
     {
         if (_seat is not { } seat || _lifecycle is not { } lifecycle || Engine.GetFramesDrawn() == 0 || seat.Frame.OpenOverlay is not null)
@@ -147,7 +147,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         else if (line is null)
         {
-            line = ChromeWidgets.Tool($"Opening {opening.Name}… Press to stop.", "");
+            line = ChromeWidgets.Tool(lifecycle.OpeningWords!, "");
             (line.Name, line.AutowrapMode, line.Alignment) = ("OpensLast", TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left);
             line.Pressed += () =>
             {
@@ -156,13 +156,28 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             };
             readouts.AddChild(line);
         }
+        else
+        {
+            line.Text = lifecycle.OpeningWords!;
+        }
         if (came?.End == SolveEnd.Listed)
         {
             ShellAdapters.Solves.Show(came.Words);
         }
         else if (came is not null)
         {
-            Ended(seat, came);
+            if (came is { End: SolveEnd.Refused, Words: { } why })
+            {
+                Refuse(seat, SessionLifecycle.Resume, why);
+            }
+            else
+            {
+                Ended(seat, came);
+            }
+            if (came.End == SolveEnd.Asked)
+            {
+                Ask(seat, lifecycle);
+            }
         }
     }
 
@@ -650,6 +665,16 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         // Why a start opens nothing may name a folder of the solver's: the window says it, and the log does not.
         public (ulong Job, string? Answer, string? Why) Begin(string request) =>
             _library.LifecycleStart(_host, request, out var job) == HostLibrary.Ok ? (job, _library.Answer(_host), null) : (0, null, _library.LastError(_host));
+
+        // A host that is busy says nothing of the job, which goes on.
+        public (bool Stands, ulong Done, ulong Total)? At(ulong job) =>
+            _library.Jobs(_host) == HostLibrary.Ok ? SessionLifecycle.ReadCourse(_library.Answer(_host), job) : (false, 0, 0);
+
+        public void Drop(ulong job)
+        {
+            _library.CancelJob(_host, HostLibrary.JobOpening, job, out _);
+            // The host is followed where this is called: SessionLifecycle.Stops goes on with its Follow().
+        }
 
         public (string? Answer, string? Why) Take(ulong job) =>
             _library.LifecycleTake(_host, job) == HostLibrary.Ok ? (_library.Answer(_host), null)

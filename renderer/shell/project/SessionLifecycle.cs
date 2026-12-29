@@ -88,10 +88,14 @@ internal interface ISolveHost
     (bool Taken, string Answer, string Why) Lifecycle(string request);
 
     /// <summary>Begins to open a solve beside the frame (m6h_lifecycle_start): its job, or 0 for none, and the answer, or why not.
-    /// </summary>
-    (ulong Job, string? Answer, string? Why) Begin(string request) => (0, null, SessionRows.NoSession);
+    /// With neither a job nor a reason, the request belongs to <see cref="Lifecycle"/>.</summary>
+    (ulong Job, string? Answer, string? Why) Begin(string request) => (0, null, null);
+    /// <summary>Whether the job's solve stands and waits to be taken over, and how far it is. Null for a job that ended.</summary>
+    (bool Stands, ulong Done, ulong Total)? At(ulong job) => null;
     /// <summary>The answer of the solve that the job opened, or why it opened none. Both null while it is at work.</summary>
     (string? Answer, string? Why) Take(ulong job) => (null, SessionRows.NoSession);
+    /// <summary>Ends the job: its solve is not opened.</summary>
+    void Drop(ulong job) { }
 }
 
 /// <summary>What a question is about: a row that waits for the solver's confirmation, how a close ended, the mix of a new
@@ -118,10 +122,11 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
         && Puzzle == null && standing.Puzzle == null && Texts.Count == 0 && standing.Texts.Count == 0 && Answers.SequenceEqual(standing.Answers);
 }
 
-internal enum SolveEnd { Asked, Switched, Leaves, Refused, Beside, Listed }
+internal enum SolveEnd { Asked, Switched, Leaves, Refused, Beside, Listed, Opens }
 
 /// <summary>How a row went: it asked, the host switched, the window is to close, it did not run, the practice copy goes on in a
-/// window of its own, or the list of the user's solves is to open. Words: why not, why it asks again, or the host's notice.</summary>
+/// window of its own, the list of the user's solves is to open, or a solve is being opened beside the frame, and
+/// <see cref="SessionLifecycle.Step"/> takes it over. Words: why not, why it asks again, or the host's notice.</summary>
 internal sealed record SolveCall(SolveEnd End, string? Words = null);
 
 /// <summary>Whose picture is on the screen. An opening shows its own once a frame draws its revision; until then the picture is
@@ -195,7 +200,7 @@ internal sealed class SessionLifecycle
     public const string CopysWindow = "this window is a practice copy: close it to return to your solve", NoWindow = "a practice copy opens from the solver's own window",
         NoCopy = "the folder holds no practice copy, so this window does not open it";
     /// <summary>A plain start's: why no other solve is made or opened meanwhile, and what stands over the list where it opened none.</summary>
-    public const string OpensLast = "the last solve is being opened: stop it first", NotOpened = "The last solve did not open: ";
+    public const string OpensLast = "the last solve is being opened: stop it first", OpensOne = "another solve is being opened: stop it first", NotOpened = "The last solve did not open: ";
     // The steps from one look at the opening to the next.
     private const int Every = 10;
     /// <summary>The exit code of a measured run that ended over unsaved text. The others are 0, 1 for a script that stopped
@@ -216,6 +221,10 @@ internal sealed class SessionLifecycle
     // Whether the start names no session and has not asked for the last solve yet, and the steps of its opening.
     private bool plain;
     private int steps;
+    // The solve that the solver opens, as they named it, what else the switch loses that they know of, and whether they were asked
+    // about the switch once more. The open solve can be used until then, so it is asked about when the other one stands.
+    private (string Given, IReadOnlyList<string> Loses, bool Asked)? resumes;
+    private (bool Stands, ulong Done, ulong Total)? course;
 
     /// <param name="host">The host's calls.</param>
     /// <param name="menu">The twist menu's record file, or null: the host then takes the open solve's, or says it needs one.</param>
@@ -255,9 +264,13 @@ internal sealed class SessionLifecycle
     public string? Recovery => copy != null && Path.GetDirectoryName(copy) == Open.Folder ? copy : null;
     /// <summary>The folder of the solve that the window's start names, until that solve is opened (<see cref="Start"/>).</summary>
     public string? Named { get; set; }
-    /// <summary>The host's job that opens the last solve now, and the solve's short name, or null.</summary>
+    /// <summary>The host's job that opens a solve now, the last one or the one that the solver chose, and its short name, or null.
+    /// </summary>
     public (ulong Job, string Name)? Opening { get; private set; }
-    /// <summary>Whether a plain start is still at the last solve (<see cref="Step"/>). A window that may have no practice copy beside it
+    /// <summary>What the window says of it.</summary>
+    public string? OpeningWords => Opening is not { } opening ? null
+        : $"Opening {opening.Name}\u2026 " + (course is { Total: > 0 } at ? FormattableString.Invariant($"{at.Done * 100 / at.Total}%. ") : "") + "Press to stop.";
+    /// <summary>Whether a solve is being opened, or a plain start has still to ask for the last one (<see cref="Step"/>). A window that may have no practice copy beside it
     /// is a watched one, a measured run's or a copy's, and starts without it.</summary>
     public bool Starts => plain && Beside != null || Opening != null;
     /// <summary>The fixture file that the open practice copy was made from, or null while no copy is open. The host keeps
@@ -289,7 +302,8 @@ internal sealed class SessionLifecycle
         host = null;
         Open = OpenSolve.None;
         ModeChanged = null;
-        (practised, copy, Named, Unread, Mix, Opening, plain) = (null, null, null, null, null, null, false);
+        (practised, copy, Named, Unread, Mix, plain) = (null, null, null, null, null, false);
+        Opens(null);
         Decline();
     }
 
@@ -360,8 +374,9 @@ internal sealed class SessionLifecycle
             Exit => null,
             _ when host == null => SessionRows.NoSession,
             New or Resume or Practice when CopyWindow => CopysWindow,
-            New or Resume when Starts => OpensLast,
+            New or Resume when Starts => resumes == null ? OpensLast : OpensOne,
             Practice when given == null && !Open.Practice && Beside is { Stands: true } => null,
+            Reset or Practice when resumes != null => OpensOne,
             Practice when Measured || !Open.IsOpen => Unread ?? NeedsSolve,
             Reset when !Open.IsOpen => Measured ? NoSolve : Unread ?? SessionRows.NoSession,
             New or Resume when Measured => MeasuredRun,
@@ -383,12 +398,13 @@ internal sealed class SessionLifecycle
         Named = null;
         // A copy's window never opens a solve: it reads what is in the folder before it opens it.
         if (CopyWindow && NoCopyIn(folder) is { } why) return new SolveCall(SolveEnd.Refused, why);
-        return Send(Resume, folder);
+        return Send(Resume, folder, start: true);
     }
 
-    /// <summary>One step of the window, once a frame was drawn. A plain start asks the host once for the solve that stood open last, and
-    /// takes it over when it stands. What there is to show then: the solve, or the list with the reason. Null at every other step,
-    /// and for a user without a solve. Nothing waits here, and nothing is tried again.</summary>
+    /// <summary>One step of the window, once a frame was drawn. A plain start asks the host once for the solve that stood open last. That
+    /// solve, or the one that the solver opens (<see cref="Run"/>), is taken over when it stands. What there is to show then: the
+    /// solve, the question about what the open one would lose, or why it did not open, at the start with the list. Null at every
+    /// other step, and for a user without a solve. Nothing waits here, and nothing is tried again.</summary>
     public SolveCall? Step()
     {
         if (!Starts || host == null) return null;
@@ -397,19 +413,70 @@ internal sealed class SessionLifecycle
         {
             plain = false;
             (ulong job, answer, why) = host.Begin(Request(Resume, null));
-            if (why != null) return new SolveCall(SolveEnd.Listed, NotOpened + Plain(why));
-            using JsonDocument document = JsonDocument.Parse(answer!);
-            Opening = OpenSolve.Text(document.RootElement, "last") is { } name ? (job, SolveFolders.Short(name)) : null;
+            if (answer == null) return new SolveCall(SolveEnd.Listed, NotOpened + Plain(why ?? SessionRows.NoSession));
+            using JsonDocument document = JsonDocument.Parse(answer);
+            Opens(OpenSolve.Text(document.RootElement, "last") is { } name ? (job, SolveFolders.Short(name)) : null);
             return null;
         }
         if (++steps % Every != 0) return null;
+        course = host.At(opening.Job);
+        if (resumes is { } solver)
+        {
+            if (!solver.Asked) return course is { Stands: false } ? null : Takes(solver.Given, Drops().All(solver.Loses.Contains));
+            // They left the question: the open solve stays.
+            if (Question == null) Stops();
+            return null;
+        }
         (answer, why) = host.Take(opening.Job);
         if (answer == null && why == null) return null;
-        Opening = null;
-        if (answer == null) return new SolveCall(SolveEnd.Listed, NotOpened + Plain(why!));
+        Opens(null);
+        return answer == null ? new SolveCall(SolveEnd.Listed, NotOpened + Plain(why!)) : Switches(answer);
+    }
+
+    private void Opens((ulong Job, string Name)? opening, string? given = null) =>
+        (Opening, resumes, course, steps) = (opening, given == null ? null : (given, Drops().ToArray(), false), null, Every - 1);
+
+    private void Stops()
+    {
+        if (Opening is { } opening) host?.Drop(opening.Job);
+        Opens(null);
+        Follow();
+    }
+
+    // Takes over the solve that the solver opened. The open one has a say as it is now: while they are asked about it, the other waits.
+    private SolveCall? Takes(string given, bool agreed)
+    {
+        SolveCall? call = course == null ? null : Leaving(Resume, given, agreed);
+        if (call == null)
+        {
+            (string? answer, string? why) = host!.Take(Opening!.Value.Job);
+            if (answer == null && why == null) return null;
+            if (answer != null) { Opens(null); return Switches(answer); }
+            call = Fails(Resume, given, Open.Opening, why!);
+        }
+        if (call.End == SolveEnd.Asked) resumes = resumes!.Value with { Asked = true }; else Stops();
+        return call;
+    }
+
+    private SolveCall Switches(string answer)
+    {
         string? notice = Notice(answer);
         Adopt(OpenSolve.Read(answer), true);
         return new SolveCall(SolveEnd.Switched, notice);
+    }
+
+    /// <summary>What m6h_jobs says of the opening <paramref name="job"/>, for <see cref="ISolveHost.At"/>.</summary>
+    public static (bool Stands, ulong Done, ulong Total)? ReadCourse(string answer, ulong job)
+    {
+        using JsonDocument document = JsonDocument.Parse(answer);
+        foreach (JsonElement one in document.RootElement.GetProperty("jobs").EnumerateArray())
+        {
+            if (OpenSolve.Text(one, "owner") != "opening" || one.GetProperty("job").GetUInt64() != job) continue;
+            JsonElement at = one.GetProperty("progress");
+            bool told = at.ValueKind == JsonValueKind.Object;
+            return (OpenSolve.Text(one, "state") != "running", told ? at.GetProperty("done").GetUInt64() : 0, told ? at.GetProperty("total").GetUInt64() : 0);
+        }
+        return null;
     }
 
     // Why there is no practice copy in this folder, or null. The first row of a copy's journal made it.
@@ -422,8 +489,8 @@ internal sealed class SessionLifecycle
     }
 
     /// <summary>
-    /// Runs a row. session.resume goes to the host, or shows the list of solves where it names none, and app.exit asks the window
-    /// for its close, at the solver's own key or click. The other three ask first, and only the press of the question's own button
+    /// Runs a row. session.resume begins to open its solve (<see cref="Step"/>), or shows the list of solves where it names none, and
+    /// app.exit asks the window for its close, at the solver's own key or click. The other three ask first, and only the press of the question's own button
     /// sends one, with the confirmation the host asks for: no other call can confirm. Where the open solve has unsaved texts, that
     /// one question names them too, also for session.resume. Only a new solve whose puzzle was not named with the row asks for that
     /// first (<see cref="Choose"/>), and about the texts after it. A practice copy without a fixture leaves nothing, so its
@@ -655,21 +722,33 @@ internal sealed class SessionLifecycle
     }
 
     // Sends one row, unless something that it would leave stops it.
-    private SolveCall Send(string command, string? given, bool agreed = false)
+    private SolveCall Send(string command, string? given, bool agreed = false, bool start = false)
     {
         SolveOpening of = Open.Opening;
         if (Leaving(command, given, agreed) is { } stops) return stops;
         // The host ends the keys on their way before it takes a row, and one of them may leave the solve that the row was asked
         // for in. A solve that cannot be read now is the row's to judge.
         if (Follow() == null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
-        (bool taken, string answer, string why) = Ask(Request(command, given));
-        if (taken)
+        // A journal can take long to read, so the host does it beside the frame. The solve that the window starts with is read at once.
+        if (command == Resume && !start && host is { } window)
         {
-            if (command == Practice) practised = given;
-            string? notice = Notice(answer);
-            Adopt(OpenSolve.Read(answer), true);
-            return new SolveCall(SolveEnd.Switched, notice);
+            if (resumes != null)
+            {
+                resumes = (given!, Drops().ToArray(), false);
+                return Takes(given!, true) ?? new SolveCall(SolveEnd.Opens);
+            }
+            (ulong job, _, string? cannot) = window.Begin(Request(command, given));
+            if (job != 0) { Opens((job, SolveFolders.Short(SolveFolders.NameOf(given!))), given); return new SolveCall(SolveEnd.Opens); }
+            if (cannot != null) return Fails(command, given, of, cannot);
         }
+        (bool taken, string answer, string why) = Ask(Request(command, given));
+        if (!taken) return Fails(command, given, of, why);
+        if (command == Practice) practised = given;
+        return Switches(answer);
+    }
+
+    private SolveCall Fails(string command, string? given, SolveOpening of, string why)
+    {
         // A refusal names the recovery copy that was made before it failed.
         if (why.LastIndexOf(CopyWords, StringComparison.Ordinal) is >= 0 and int named) copy = why.Substring(named + CopyWords.Length);
         Follow();
