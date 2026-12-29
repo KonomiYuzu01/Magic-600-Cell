@@ -17,6 +17,7 @@ internal static partial class Program
         K2ModulesThePanelHasButtonsAndALineThatStays,
         K2ModulesTheListSaysWhatStands, K2ModulesSafeModeOffersNothing, K2ModulesAnAnswerIsTakenByItsNumber, K2ModulesAnotherSessionGetsNoText, K2ModulesACopysTextIsOpened,
         K2ModulesUseSendsWhatTheRowShows, K2ModulesAChangeWaitsForApply, K2ModulesKeepChecksSavesAndKeeps, K2ModulesARefusedKeepLosesNothing, K2ModulesOnlyTheSolversHand,
+        K2ModulesTheExamplesAreOfTheOpenPuzzle, K2ModulesAnExampleIsTheSolversOwnScript, K2ModulesARefusedCheckNamesEveryCommand,
     }.Select(run => (run.Method.Name, run));
 
     private const string K2ModulesPanel = "renderer/shell/project/Editor/EditorPanel.cs";
@@ -96,7 +97,7 @@ internal static partial class Program
     // takes the place of one that waits.
     private sealed class K2ModulesDesk : IModulesWindow
     {
-        public readonly List<string> Asked = new(), Fresh = new(), Prepared = new(), Said = new();
+        public readonly List<string> Asked = new(), Fresh = new(), Own = new(), Prepared = new(), Said = new();
         public readonly ModuleDesk Desk;
         private readonly List<(int Number, string Request)> waits = new();
         private readonly Queue<string> done = new();
@@ -123,6 +124,7 @@ internal static partial class Program
         public void Done(string? answer, string? refused = null, bool step = true) { done.Enqueue(K2ModulesAnswer(waits[0].Number.ToString(), answer, refused, null)); waits.RemoveAt(0); if (step) Desk.Step(); }
         public void Foreign(string answer) => done.Enqueue(K2ModulesAnswer("977", answer, null, null));
         string? IModulesWindow.Fresh(string text) { if (NotFresh == null) Fresh.Add(text); return NotFresh; }
+        string? IModulesWindow.Own(string text) { if (NotFresh == null) Own.Add(text); return NotFresh; }
         public void Save(Action<string?> then) { Saves++; Saving?.Invoke(); then(NotSaved); }
         public void Prepare(string request, string name, IReadOnlyList<string> scripts) => Prepared.Add(request + " " + name + " [" + string.Join(", ", scripts) + "]");
         public void Say(string words, bool warns) => Said.Add((warns ? "! " : "") + words);
@@ -252,5 +254,52 @@ internal static partial class Program
         Check(!Regex.IsMatch(adapter + sheet, @"Commit\(|ApplyRow|Activate\(|SetProgram|RegisterRow|Services\.Invoke|\.Send\("), "the list does more than prepare"); K2P4InOrder(adapter, "the row", "public void Execute(", "asked == null", "SessionGate.SolverOnly");
         K2P4InOrder(adapter, "a call to the host", "OverlayCopies(", "Answer(", "Follow()"); K2P4InOrder(adapter, "a step", "public void Step(ulong adopted)", "Step();"); K2P4InOrder(editor, "the button", "Press(ModulesRow, ", "UserEvent.Click(\"editor\")");
         K2P4InOrder(Repo(K2ModulesPanel).Split("private void Keep()")[1], "the offer to keep", "Held() ?? ShellAdapters.Overlay.Session.Off", "return;", "ShellAdapters.Modules.Keep("); Check(Repo("renderer/shell/project/ShellAdapters.cs").Split("IShellAdapter[] { ")[1].Split(" }")[0].Split(", ").Contains("Modules"), "the list has no seat");
+    }
+
+    // ----- the examples -----
+
+    private const string K2ModulesExamples = """[{"name":"Reads, standard puzzle","puzzle":"full","text":"one\n"},{"name":"Draw points, standard puzzle","puzzle":"full","text":"two\n"},{"name":"Reads, Jumble","puzzle":"jumbling","text":"three\n"}]""";
+
+    // The list offers the examples that run on the open puzzle and no other. A press opens one, and the host is asked nothing.
+    private static void K2ModulesTheExamplesAreOfTheOpenPuzzle()
+    {
+        static string[] Lines(bool jumble) => OwnModules.Samples(K2ModulesExamples, jumble).Select(line => $"{line.Name} | {line.Stands} | " + string.Join(" ", line.Presses.Select(press => press.Word))).ToArray();
+        Sequence(Lines(false), new[] { "Reads, standard puzzle | example | Open", "Draw points, standard puzzle | example | Open" }); Sequence(Lines(true), new[] { "Reads, Jumble | example | Open" }); Equal(OwnModules.Samples("[]", true).Count, 0, "without the live editor");
+        K2ModulesDesk window = K2ModulesDesk.Open(); int asked = window.Asked.Count; ModulePress press = OwnModules.Samples(K2ModulesExamples, false)[1].Presses.Single(); window.Desk.Press(press);
+        Sequence(window.Own, new[] { "two\n" }); Equal((window.Asked.Count, window.Fresh.Count, window.Said.Count), (asked, 0, 0), "an example goes another way");
+        window.NotFresh = "no solve is open"; window.Desk.Press(press); Equal((window.Own.Count, window.Said.Single()), (1, "! no solve is open"));
+        PaletteModel model = D03RunFixPalette(true); if (model.Find("modules").Any(row => row.Command == OwnModules.OpenRow)) Check(model.Find("example").Any(row => row.Command == OwnModules.OpenRow), "the finder does not know the word");
+        // The host names the puzzle as the library of the editor does.
+        foreach (string name in new[] { "full", "jumbling" }) Check(Repo("renderer/bridge/editor/src/examples.rs").Contains($"puzzle: \"{name}\"", StringComparison.Ordinal), name);
+    }
+
+    // A refused Check says in words which command may not do what, every one of them, and the codes last; the panel gives that line more place.
+    private static void K2ModulesARefusedCheckNamesEveryCommand()
+    {
+        const string code = "LG3:capability.not_granted", rules = " (OV-5, BND.64, BND.67)";
+        static string Row(string row) => "read row `" + row + "` is outside the admitted base tier" + rules;
+        string Refusal(params (string Entry, string Detail)[] entries) => JsonSerializer.Serialize(new { code, detail = $"m.{entries[0].Entry} at entry: {entries[0].Detail}",
+            entries = entries.Select(one => new { entry = one.Entry, code, detail = one.Detail }) });
+        Equal(EditorWords.Refused(Refusal(("nu", Row("nu"))), "imported"), $"read row `nu` (nu) may not be used by an imported script. {code}{rules}");
+        Equal(EditorWords.Refused(Refusal(("one", Row("heights")), ("two", Row("nu")), ("draw", Row("heights")), ("go", "`seeds.rank` is outside the admitted base tier" + rules), ("last", "the entry is no command")), "own"),
+            $"read row `heights` (one, draw), `nu` (two) may not be used by a script; `seeds.rank` (go) may not be used by a script; the entry is no command (last). {code}{rules}, {code}");
+        // A refusal of the whole text has no commands, and one that is no JSON stays as it is.
+        Equal(EditorWords.Refused("""{"code":"EV1:input.module_not_checked","detail":"the draft does not check yet: no value"}"""), "the draft does not check yet: no value. EV1:input.module_not_checked");
+        Equal(EditorWords.Refused("no text"), "no text"); Equal(EditorWords.Refused("{}"), "{}");
+        string panel = Repo(K2ModulesPanel); K2P4InOrder(panel.Split("private void Candidate(TextFound found)")[1], "the place of a refusal", "not checked: {found.Refused}", "_status.MaxLinesVisible = RefusalLines;", "return;");
+        Check(panel.Contains("EditorWords.Refused(_library.LastError(_editor), ask.Author)", StringComparison.Ordinal), "whose script was refused");
+    }
+
+    // An example is a new script of the solver's own: the field shows the empty script, the session gets the text, the host hears of it as of one that is
+    // written here, and only then the field shows it. A text that the host gave has nothing of that. The script that was open stays as it is.
+    private static void K2ModulesAnExampleIsTheSolversOwnScript()
+    {
+        var host = new K2P3Host(); var box = new K2P3Box(host); var click = UserEvent.Click("editor"); Equal(host.Services.Field.Fresh("mine\n", click), null); Equal(box.Text, "mine\n");
+        var steps = new List<string>(); int others = box.Others; Equal(host.Services.Field.Fresh("two\n", click, () => steps.Add($"{box.Text}|{box.Others - others}|{host.Set.Active?.Held?.Text}")), null);
+        Sequence(steps, new[] { "|1|two\n" }, "what the field and the session have when the host hears of it"); Equal((box.Text, box.Editable, box.Others, host.Services.Field.Shows?.Held?.Text), ("two\n", true, others + 1, "two\n"));
+        Sequence(host.Set.Documents.Where(one => one.Held?.Kind == DocumentKind.Script).Select(one => one.Held!.Text), new[] { "mine\n", "two\n" }, "the scripts");
+        string adapter = Repo("renderer/shell/project/ShellAdapters.Modules.cs"); K2P4InOrder(adapter.Split("string? IModulesWindow.Own(string text)")[1].Split("\n    }\n")[0], "an example", "Services.Fresh(text, () => ShellAdapters.Editor.Own(text))", "why == null", "Close()");
+        Check(adapter.Split("string? IModulesWindow.Fresh(string text)")[1].Split("\n    }\n")[0].Contains("Services.Fresh(text);", StringComparison.Ordinal), "a text of the host is the solver's own");
+        Check(Repo(K2ModulesPanel).Contains("internal void Own(string text) => Context.Host.ProgramText(Context.HostHandle, ServiceAnswers.Hash(text), Typed, string.Empty);", StringComparison.Ordinal), "the route of an example");
     }
 }

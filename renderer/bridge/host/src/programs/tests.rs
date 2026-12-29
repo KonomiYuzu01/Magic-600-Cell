@@ -338,6 +338,8 @@ fn the_ends_that_are_kept_have_bounds() {
         document: None,
         draws: false,
         reads_choices: false,
+        reads_setups: false,
+        returns: None,
         takes: None,
         wants: Vec::new(),
         unfilled: None,

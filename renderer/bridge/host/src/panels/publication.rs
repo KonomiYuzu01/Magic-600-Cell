@@ -96,16 +96,27 @@ impl SourceOrigin {
         entry: &str,
         site: Option<&Operation>,
     ) -> Result<SourceOrigin, ViewRefusal> {
+        SourceOrigin::from_run_with(source_bytes, &[], module, entry, site)
+    }
+
+    /// [`SourceOrigin::from_run_site`] of a source that imports: `imports` are the texts of its imports, and of theirs.
+    pub fn from_run_with(
+        source_bytes: &[u8],
+        imports: &[&[u8]],
+        module: &str,
+        entry: &str,
+        site: Option<&Operation>,
+    ) -> Result<SourceOrigin, ViewRefusal> {
         check_source_size(source_bytes)?;
         let digest = sha256_hex(source_bytes);
-        let parsed = parse(source_bytes);
-        if !parsed.diagnostics.is_empty() || !parsed.holes.is_empty() {
+        let parsed: Vec<_> = imports.iter().copied().chain([source_bytes]).map(parse).collect();
+        if parsed.iter().any(|one| !one.diagnostics.is_empty() || !one.holes.is_empty()) {
             return Err(ViewRefusal::new(
                 RefusalKind::InvalidSource,
                 "source has syntax diagnostics or recovery holes",
             ));
         }
-        let lowered = lower(std::slice::from_ref(&parsed))
+        let lowered = lower(&parsed)
             .map_err(|e| ViewRefusal::new(RefusalKind::InvalidSource, format!("source failed lowering: {e}")))?;
         let (span, attribution) = match site {
             Some(op) => {

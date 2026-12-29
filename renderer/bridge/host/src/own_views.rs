@@ -60,7 +60,7 @@ use crate::panels::pose_input::{
 use crate::panels::publication::{build_publication, PublicationInputs, SourceOrigin, ViewPublication};
 use crate::panels::record::{
     chart_token_table, decode_sink, resolve_columns, validate, MarkKind, RefusalKind, ResolvedLink, RowStatus,
-    SubjectBounds, ViewLayout, ViewRefusal,
+    SubjectBounds, ViewLayout, ViewRefusal, RECORD_FIELDS,
 };
 use crate::programs::inputs::{self, Click, Named};
 use crate::programs::Basis;
@@ -106,6 +106,8 @@ pub(crate) struct Easel {
 pub(crate) struct Pad {
     sketch: Option<Sketch>,
     again: bool,
+    /// The refusal of a published value that is neither a drawing nor a change of the shell.
+    stray: Option<LayerError>,
     /// Set with the first drawing, for the frame thread.
     published: Arc<AtomicBool>,
 }
@@ -139,13 +141,57 @@ impl Pad {
         Ok(())
     }
 
+    /// Notes why `value`, whose refusal with `code` ends the run, is no drawing. A record with an `op` was no try at one.
+    pub(crate) fn stray(&mut self, value: &Value, bytes: &[u8], code: &'static str) {
+        if matches!(value, Value::Record(record) if record.fields().iter().any(|(field, _)| field.as_str() == "op")) {
+            return;
+        }
+        self.stray = decode_sink(value, bytes).err().map(|refusal| LayerError::new(code, malformed(&refusal)));
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.sketch.is_none()
     }
 
-    /// Why the run ended, when a second drawing ended it.
+    /// Why the run ended, when a second drawing or a value that is none ended it.
     pub(crate) fn refusal(&self) -> Option<LayerError> {
-        self.again.then(|| LayerError::new(HOST_EXHAUSTED, "one run draws one view, and this one published a second"))
+        if self.again {
+            return Some(LayerError::new(HOST_EXHAUSTED, "one run draws one view, and this one published a second"));
+        }
+        self.stray.clone()
+    }
+}
+
+/// Why a published value has not the form of a drawing, in words. A missing or unknown field and one of another type are
+/// said with the fields that a drawing has; any other refusal says it by itself.
+fn malformed(refusal: &ViewRefusal) -> String {
+    let what = match (&refusal.kind, refusal.field.as_deref(), refusal.row) {
+        (RefusalKind::InvalidType, None, _) => "a drawing is one record".to_owned(),
+        (RefusalKind::MissingField, Some(field), None) => format!("the drawing's field `{field}` is missing"),
+        (RefusalKind::UnknownField, Some(field), None) => format!("a drawing has no field `{field}`"),
+        (RefusalKind::InvalidType, Some(field), None) => {
+            let wanted = match field {
+                "cuts" | "radii" => "a list of exact numbers",
+                "edges" => "a list of pairs of row numbers",
+                "ink" => "a list of texts",
+                "rows" => "a list of records",
+                "v" => "the number 1",
+                _ => "a text",
+            };
+            format!("the drawing's field `{field}` must be {wanted}")
+        }
+        (RefusalKind::InvalidType, Some(field), Some(row)) => {
+            format!("in `{field}` at row {row}: {}", refusal.message)
+        }
+        _ => return refusal.to_string(),
+    };
+    let (last, others) = RECORD_FIELDS.split_last().expect("the fields of a drawing");
+    format!("{what}. A drawing has the fields {} and {last}.", others.join(", "))
+}
+
+impl From<ViewRefusal> for LayerError {
+    fn from(refusal: ViewRefusal) -> LayerError {
+        LayerError::new(refusal.code, refusal.to_string())
     }
 }
 
@@ -155,6 +201,8 @@ pub(crate) struct Maker<'a> {
     pub(crate) entry: &'a str,
     pub(crate) author: &'static str,
     pub(crate) text: &'a [u8],
+    /// The texts of the program's other modules.
+    pub(crate) imports: Vec<&'a [u8]>,
 }
 
 /// A complete drawing, as its run's thread built it.
@@ -185,21 +233,25 @@ impl Easel {
         (revision, state): (&Revision, &Snapshot),
         jumbled_identity: Option<&IdentityBlock>,
         stopped: impl Fn() -> bool,
-    ) -> Result<Option<Drawn>, ViewRefusal> {
+    ) -> Result<Option<Drawn>, LayerError> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
         if !matches!(maker.author, "own" | "forked_built_in") {
             return Err(ViewRefusal::new(
                 RefusalKind::InvalidSource,
                 format!("author `{}` cannot publish a view", maker.author),
-            ));
+            )
+            .into());
         }
-        let checked = validate(decode_sink(&value, &bytes)?, &SubjectBounds::default(), &self.ctx.tokens)?;
+        let record =
+            decode_sink(&value, &bytes).map_err(|refusal| LayerError::new(refusal.code, malformed(&refusal)))?;
+        let checked = validate(record, &SubjectBounds::default(), &self.ctx.tokens)?;
         let resolved = resolve_columns(&checked)?;
         if jumbled_identity.is_some() && resolved.layout == ViewLayout::Puzzle {
             return Err(ViewRefusal::new(
                 RefusalKind::UnknownLayout,
                 "puzzle-surface marks are only available with Jumble off; use xy, caps or table on a jumbled solve",
-            ));
+            )
+            .into());
         }
         if stopped() {
             return Ok(None);
@@ -208,7 +260,9 @@ impl Easel {
         if stopped() {
             return Ok(None);
         }
-        let origin = SourceOrigin::from_run_site(maker.text, maker.module, maker.entry, site.as_ref())?;
+        // A drawing links to the solver's text, so one that an imported function made links to the entry that called it.
+        let site = site.as_ref().filter(|site| site.module == maker.module);
+        let origin = SourceOrigin::from_run_with(maker.text, &maker.imports, maker.module, maker.entry, site)?;
         let (mode, digest, ctx_owned);
         let ctx = if let Some(identity) = jumbled_identity {
             mode = Mode::JumbleOn;
@@ -1424,7 +1478,7 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                     .map_err(|e| PoseInputRefusal::PublicationRefused(e.to_string()))?;
                 let (pub_view, run_record) = tree.publish(TARGET, &base, &display_ctx, vp, &origin, omitted > 0 || !tree.drawing().2.complete)?;
                 let entry_title = format!("{piece_name} ({})", factor.as_str());
-                let answer = drawing(&pub_view, &Maker { module: "pose_tree", entry: &entry_title, author: PROGRAM_AUTHOR, text: &[] }, &[]).canonical();
+                let answer = drawing(&pub_view, &Maker { module: "pose_tree", entry: &entry_title, author: PROGRAM_AUTHOR, text: &[], imports: Vec::new() }, &[]).canonical();
                 if !stop.load(Ordering::Relaxed) {
                     *worker_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(BuiltTree {
                         opening: opening_for_job, revision: target_revision, moves: target_moves,

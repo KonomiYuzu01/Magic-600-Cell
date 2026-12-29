@@ -15,7 +15,7 @@ namespace Magic600.Shell.Editor;
 public sealed unsafe class EditorLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6e_abi_version must answer it.</summary>
-    public const uint AbiVersion = 4;
+    public const uint AbiVersion = 5;
 
     public const int Ok = 0;
     public const int InvalidArgument = 1;
@@ -46,6 +46,7 @@ public sealed unsafe class EditorLibrary : IDisposable
         "m6e_activate",
         "m6e_answer",
         "m6e_last_error",
+        "m6e_examples",
         "m6e_destroy",
     };
 
@@ -181,6 +182,19 @@ public sealed unsafe class EditorLibrary : IDisposable
 
     /// <summary>The reason for the last failed call: {"code", "detail"} after <see cref="Refused"/>.</summary>
     public string LastError(IntPtr editor) => Text(editor, "m6e_last_error");
+
+    /// <summary>The example scripts: a JSON array of {"name", "puzzle", "text"}. It asks no handle, so the worker may have it.</summary>
+    public string Examples()
+    {
+        var call = (delegate* unmanaged[Cdecl]<byte*, uint, uint*, int>)_exports["m6e_examples"];
+        uint size = 0;
+        call(null, 0, &size);
+        var buffer = new byte[size];
+        fixed (byte* b = buffer)
+        {
+            return size > 0 && call(b, size, &size) == Ok ? Encoding.UTF8.GetString(buffer, 0, (int)size - 1) : "[]";
+        }
+    }
 
     /// <summary>Frees a handle.</summary>
     public void Destroy(IntPtr editor) => ((delegate* unmanaged[Cdecl]<IntPtr, void>)_exports["m6e_destroy"])(editor);

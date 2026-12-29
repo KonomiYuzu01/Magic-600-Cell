@@ -146,7 +146,7 @@ internal static class DocumentProblems
     }
 
     /// <summary>What one run left (<see cref="RunLines"/>).</summary>
-    public static void Ran(IReadOnlyList<string> lines) => console?.Log(lines);
+    public static void Ran(IReadOnlyList<string> lines, IReadOnlyList<RunLeft?>? values = null) => console?.Log(lines, values);
 
     public static void Report(DocumentSet set)
     {

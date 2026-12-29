@@ -76,6 +76,10 @@ public static class KeyMapModel
     public static bool ReadKeeps(string name) => Keymap.KeyOf(name) is "Shift" or "Ctrl" or "Alt" or "Meta" or "CapsLock" or "NumLock" || name is "Ctrl+C" or "Ctrl+A" or "Ctrl+Insert"
         || !name.Contains("Alt+", StringComparison.Ordinal) && Keymap.KeyOf(name) is "Left" or "Right" or "Up" or "Down" or "Home" or "End" or "PageUp" or "PageDown";
 
+    // The keys that copy, and those that a line of a run's result keeps: these, a modifier alone, and the way to the next control.
+    public static bool Copies(string name) => name is "Ctrl+C" or "Ctrl+Insert";
+    public static bool LineKeeps(string name) => Copies(name) || Keymap.KeyOf(name) is "Shift" or "Ctrl" or "Alt" or "Meta" or "CapsLock" or "NumLock" || name is "Tab" or "Shift+Tab";
+
     // The keys that a field keeps where it only shows a text: those that type, move or edit, Enter in each form, and of the Ctrl keys
     // the text's own, so that Ctrl+Z there undoes no turn. A function key and every other Ctrl key are the window's.
     public static bool FieldKeeps(string name)

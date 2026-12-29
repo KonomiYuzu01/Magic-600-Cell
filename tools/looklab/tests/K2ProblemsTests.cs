@@ -152,7 +152,7 @@ internal static partial class Program
 
     // An answer of m6h_program_ends as the host writes it, and one end in it.
     private static string K2Ends(ulong session, params string[] ends) => $$"""{"ends":[{{string.Join(",", ends)}}],"session":{{session}},"version":1}""";
-    private static string K2End(ulong number, string output = "1", string? script = "a.6cs", string? document = "solves/a.6cs", string status = "completed", string? code = null, string? detail = null, long cut = 0) => System.Text.Json.JsonSerializer.Serialize(new { code, cut, detail, document, entry = "e" + number, job = number + 10, module = "m", number, output, script, status });
+    private static string K2End(ulong number, string output = "1", string? script = "a.6cs", string? document = "solves/a.6cs", string status = "completed", string? code = null, string? detail = null, long cut = 0, string? type = null) => System.Text.Json.JsonSerializer.Serialize(new { code, cut, detail, document, entry = "e" + number, job = number + 10, module = "m", number, output, script, status, type });
 
     // What the host kept of the runs' ends is said once each and in its order, however many ended between two looks; ends that it does not have any more
     // are counted, and the next solve starts from its own first one.

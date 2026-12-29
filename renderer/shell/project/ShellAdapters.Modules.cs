@@ -29,7 +29,7 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (asked == null) { Say(SessionGate.SolverOnly, true); return; }
-        _sheet?.Show(_desk?.List);
+        _sheet?.Show(_desk?.List, Samples);
         _desk?.Look();
     }
 
@@ -38,9 +38,13 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
         if (ShellChrome.SampleOn || ShellAdapters.Overlay.Session.Off != null) return;
         (_seat, _desk, _sheet) = (seat, new ModuleDesk(this), new OwnModulesSheet(() => seat.Frame.Tokens));
         _sheet.Pressed += _desk.Press;
-        _desk.Changed += () => _sheet?.Refresh(_desk?.List);
+        _desk.Changed += () => _sheet?.Refresh(_desk?.List, Samples);
         seat.Frame.Overlays.AddChild(_sheet);
     }
+
+    // The examples of the puzzle that is open now: the other one's do not run there.
+    private IReadOnlyList<ModuleLine> Samples =>
+        OwnModules.Samples(ShellAdapters.Editor.Examples, _seat?.Feed.Last?.Moment is { Mode: SolveCrossing.JumbleOn });
 
     public void Step(ulong adopted) => _desk?.Step();
     public void Detach() => (_seat, _desk, _sheet) = (null, null, null);
@@ -69,6 +73,16 @@ internal sealed class ModulesAdapter : IShellAdapter, IModulesWindow
     {
         var why = ShellAdapters.Services.Fresh(text);
         if (why == null) _sheet?.Close();
+        return why;
+    }
+
+    string? IModulesWindow.Own(string text)
+    {
+        var why = ShellAdapters.Services.Fresh(text, () => ShellAdapters.Editor.Own(text));
+        if (why == null)
+        {
+            _sheet?.Close();
+        }
         return why;
     }
 
