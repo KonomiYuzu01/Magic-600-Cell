@@ -113,6 +113,8 @@ public interface IRailHost : ISolveReader
     string? Prepare();
     SentCall Send(string row, string args, bool confirms);
     void Say(string row, string why);
+    // What a row that ran has to say.
+    void Tell(string row, string words) => Say(row, words);
 }
 
 // The rail of the open solve. Its numbers are the host's of one moment. After a change they are shown as the earlier state's

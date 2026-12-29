@@ -32,6 +32,7 @@ internal static partial class Program
         (nameof(K2HistALongReturnIsSaidBeforeTheWindowStandsStill), K2HistALongReturnIsSaidBeforeTheWindowStandsStill),
         (nameof(K2HistMarksAreOfTheStateThatStands), K2HistMarksAreOfTheStateThatStands),
         (nameof(K2HistTheShellSendsWhatTheSolverAgreedTo), K2HistTheShellSendsWhatTheSolverAgreedTo),
+        (nameof(K2HistTheRowOfTheHistoryOpensThePanel), K2HistTheRowOfTheHistoryOpensThePanel),
     };
 
     private sealed record K2HistCase(JsonNode Request, SolveMoment Present, HistoryPlace Moves, string Answer);
@@ -493,6 +494,16 @@ internal static partial class Program
         (history, host) = K2HistMarked(); host.Fails = null; host.Says = (name, answer) => name == "marks" ? "{}" : answer; history.Take(K2HistReceipt("marks page")); history.Step(host, false); history.Step(host, false);
         Check(!string.IsNullOrWhiteSpace(history.Unmarked) && history.Why(K2HistReturn, SolveHistory.Of(6)) == history.Unmarked, "a list that did not come: " + history.Unmarked);
         host.Says = (_, answer) => answer; history.ReadAgain(); history.Step(host, false); history.Step(host, false); Equal((history.Unmarked, history.Marks.Count), ((string?)null, 3), "Read again reads the marks again");
+    }
+
+    // Fault F4 of run 1: the row that inspects the history was refused with "open the History panel", also while that panel was open.
+    private static void K2HistTheRowOfTheHistoryOpensThePanel()
+    {
+        const string row = "session.history"; (SolveHistory history, _) = K2HistOpen(4, K2HistTold);
+        Check(SolveHistory.Handles(row, null) && !Instead.Rows.Contains(row), "nothing answers the row"); Equal((history.Why(row, null), new SolveHistory().Why(row, null)), ((string?)null, (string?)null), "it is refused");
+        string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
+        K2P4InOrder(adapter[adapter.IndexOf("public void Execute(", StringComparison.Ordinal)..], "the row", "if (command == SolveHistory.OpenRow)", "Open(seat);", "seat.Prepare()");
+        K2P4InOrder(adapter[adapter.IndexOf("private void Open(AdapterSeat seat)", StringComparison.Ordinal)..], "the panel", "_panel?.IsVisibleInTree() == true", "seat.Frame.Say(SolveHistoryWords.Stands)", "SetFocusMode(false)", "seat.Frame.Reveal(DockSide.Right, \"history\")");
     }
 
     private static void K2HistTheShellSendsWhatTheSolverAgreedTo()
