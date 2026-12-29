@@ -243,6 +243,18 @@ class HandoffTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_the_judge_knows_every_end_of_the_driver(self) -> None:
+        """`unit.rs` names the ends by the solver and the product itself. Every other one is Unprovable there, so an end that the
+        driver learns later is never taken for one of these."""
+        import driver
+
+        source = (ROOT / "rust" / "c600-k2-judge" / "src" / "unit.rs").read_text(encoding="utf-8")
+        table = source.split("const SHORT", 1)[1].split("];", 1)[0]
+        named = set(re.findall(r'\("([^"]+)", "([^"]+)"\)', table))
+        ends = {(reason, kind) for reason, (kind, _) in driver.REASONS.items()}
+        self.assertEqual(named, {end for end in ends if end[1] in ("solver", "product")})
+        self.assertEqual({reason for reason, kind in ends if kind == "finished"}, {"finish"})
+
 
 if __name__ == "__main__":
     unittest.main()

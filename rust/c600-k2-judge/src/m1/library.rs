@@ -51,12 +51,6 @@ pub fn m4(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], st
     judge_unit(report,rows,driver,pictures,start,Task::Recording)
 }
 
-fn launch(rows:&[Value],id:u64) -> &[Value] {
-    let start = rows.partition_point(|r| n(r,"launch").is_ok_and(|v|v<id));
-    let end = rows.partition_point(|r| n(r,"launch").is_ok_and(|v|v<=id));
-    &rows[start..end]
-}
-
 fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>, task:Task) -> (Outcome,Lines) {
     let mut lines = [Unprovable;5];
     let check = || -> Check<Outcome> {
@@ -79,7 +73,7 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
                 proof.launches.insert(proof.epoch, id);
                 let state = get(e,"before")?;
                 if actions.is_empty() && state!=initial { return Err(Contradiction) }
-                let ok = opening(report,launch(rows,id),launch(driver,id),pictures,Ok(state),true,&mut [],Some(&mut proof));
+                let ok = opening(report,&launch(rows,id),&launch(driver,id),pictures,Ok(state),true,&mut [],Some(&mut proof));
                 if ok!=Passed { return Err(ok) }
             }
             actions.push(e);
@@ -159,7 +153,10 @@ impl Proof {
         self.launches.get(&n(e,"epoch")?).copied().ok_or(Unprovable)
     }
     fn input(&self,e:&Value) -> Check<bool> {
-        Ok(*self.checks.get(&n(e,"number")?).ok_or(Unprovable)?==Passed)
+        match self.checks.get(&n(e,"number")?) {
+            None | Some(Unprovable) => Err(Unprovable),
+            Some(&found) => Ok(found==Passed),
+        }
     }
     fn chain_input(&self,st:&Standing, allow_prepared:bool) -> Check<bool> {
         for &e in &st.steps {

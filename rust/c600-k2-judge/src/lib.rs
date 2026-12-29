@@ -18,7 +18,7 @@ use c600_kernel::{
     Kernel,
 };
 pub use evidence::evidence;
-pub use unit::{unit, UnitOptions};
+pub use unit::{unit, UnitOptions, USAGE};
 use full::{labels_hash, letters, Full};
 use history::Index;
 use poses::{Exact, Poses};

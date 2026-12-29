@@ -241,6 +241,45 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
     ticket.insert(at,late);
     test("posted key",1,Passed,report,&ticket);
     test("imported part",preview,Failed,&alter("word","import",text("parts")),rows);
+    let mut presses = Vec::new();
+    let mut other = |case: &str, want: Outcome, stream: &[Value], driver: &[Value]| {
+        let (all,lines) = if task=="M3" {
+            m3(report,stream,driver,pictures,Ok(initial),operands)
+        } else {
+            m4(report,stream,driver,pictures,Ok(initial))
+        };
+        if all != want || lines[preview-1] != want {
+            presses.push(format!("{task}.{preview} {case} got {all:?} {lines:?}, wanted {want:?}"));
+        }
+    };
+    // The code editor took the key of the commit, so the window heard no press and its dispatch names none.
+    let mut taken = rows.to_vec();
+    let at = taken.iter().rposition(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"operation.execute"))).unwrap();
+    let (key,when,launch) = (v(&taken[at],"press").clone(),v(&taken[at],"at").as_i64(),v(&taken[at],"launch").clone());
+    *change(&mut taken[at],"press")=int(0);
+    taken.retain(|r| !is(r,"press") || v(r,"id")!=&key);
+    let mut one_key = choices.to_vec();
+    for r in one_key.iter_mut().filter(|r| is(r,"press")) {
+        let Value::Object(fields) = r else { unreachable!() };
+        fields.insert("keys".into(),int(1));
+    }
+    other("the editor's key",Passed,&taken,&one_key);
+    let mut two_keys = rows.to_vec();
+    *change(&mut two_keys[at],"press")=int(0);
+    other("a key that the window heard",Unprovable,&two_keys,&one_key);
+    let press = one_key.iter().rfind(|r| is(r,"press") && v(r,"launch")==&launch && v(r,"at").as_i64()<=when).unwrap();
+    let press = v(press,"press").clone();
+    one_key.retain(|r| r.get("press")!=Some(&press));
+    other("no press at all",Failed,&taken,&one_key);
+    // Every picture was handed over, and only the first of them had come for certain.
+    let mut unsure = choices.to_vec();
+    for r in unsure.iter_mut().filter(|r| is(r,"decision")) { *change(r,"delivery")=int(1); }
+    other("a picture on its way",Unprovable,rows,&unsure);
+    if task=="M3" {
+        for r in unsure.iter_mut().filter(|r| is(r,"decision")) { *change(r,"handed")=int(1); }
+        other("a picture that was never sent",Failed,rows,&unsure);
+    }
+    assert!(presses.is_empty(),"{}",presses.join("\n"));
     if task=="M3" {
         let mut missed = report.clone();
         let Value::Array(entries) = change(&mut missed,"entries") else { unreachable!() };
@@ -352,6 +391,20 @@ fn trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         journal
     };
     test(task,0,Passed,report,rows);
+    let mut again = rows.to_vec();
+    let mut opened = rows.iter().find(|r| is(r,"opening")).unwrap().clone();
+    *change(&mut opened,"epoch") = int(77);
+    let close = |kind: &str| rows.iter().rfind(|r| is(r,kind)).unwrap().clone();
+    for mut r in [opened,close("closing"),close("stop"),close("exit")] {
+        *change(&mut r,"launch") = int(2);
+        again.push(r);
+    }
+    let mut resumed = report.clone();
+    let Value::Array(entries) = change(&mut resumed,"entries") else { unreachable!() };
+    let mut epoch = entries.iter().rfind(|e| is(e,"epoch")).unwrap().clone();
+    *change(&mut epoch,"epoch") = int(77);
+    entries.push(epoch);
+    test("opened again without a step",0,Passed,&resumed,&again);
     if task == "M7" {
         // Insert a non-moving layout write after the turn. Its action and replay entry
         // are the current head at the refusal, but it needs no new device revision.
@@ -439,7 +492,25 @@ fn trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         let mut old = choices.to_vec();
         *change(old.iter_mut().filter(|r| is(r,"decision")).nth(2).unwrap(),"delivery") = int(1);
         let (all,lines) = m8(report,rows,&old,pictures,Ok(initial));
+        assert_eq!((all,lines[2]),(Unprovable,Unprovable),"a list on its way");
+        *change(old.iter_mut().filter(|r| is(r,"decision")).nth(2).unwrap(),"handed") = int(1);
+        let (all,lines) = m8(report,rows,&old,pictures,Ok(initial));
         assert_eq!((all,lines[2]),(Failed,Failed),"choice before delivery");
+        // The real window picks and asks for the preview with one press, and tells the pick when the host has taken it.
+        let mut later = rows.to_vec();
+        let at = later.iter().position(|r| is(r,"actions")).unwrap();
+        let pick = later.remove(at);
+        let build = later.iter_mut().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"operation.preview"))).unwrap();
+        *change(build,"press") = v(&pick,"press").clone();
+        *change(build,"at") = v(&pick,"at").clone();
+        let at = later.iter().position(|r| is(r,"previews")).unwrap();
+        insert(&mut later,at+1,pick.clone());
+        test("picked with the preview",2,Passed,report,&later);
+        let build = later.iter_mut().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"operation.preview"))).unwrap();
+        let own = rows.iter().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"operation.preview"))).unwrap();
+        *change(build,"press") = v(own,"press").clone();
+        *change(build,"at") = v(own,"at").clone();
+        test("picked after the preview",2,Failed,report,&later);
         test("wrong index",2,Failed,report,&mutate("actions","row",int(0)));
         test("not chosen",2,Unprovable,report,&rows.iter().filter(|r| !is(r,"actions")).cloned().collect::<Vec<_>>());
         test("wrong delta",3,Failed,report,&mutate("actions","events",int(0)));

@@ -41,20 +41,43 @@ fn make_chain(header: &Value, bodies: &[Value]) -> Vec<u8> {
     out.into_bytes()
 }
 
-fn write_log(ev_dir: &Path, rows: &[Value]) {
-    fs::create_dir_all(ev_dir).unwrap();
+/// The lines of a log from its row `first` on, after the row with the digest `before`, and the digest of the last.
+fn log_lines(rows: &[Value], first: usize, mut before: String) -> (String, String) {
     let mut out = String::new();
-    let mut before = String::new();
     for (i, row) in rows.iter().enumerate() {
         let Value::Object(mut fields) = row.clone() else { panic!() };
         fields.insert("before".into(), text(&before));
-        fields.insert("n".into(), int(i + 1));
-        fields.insert("at".into(), int(1_700_000_000 + i));
+        fields.insert("n".into(), int(first + i));
+        fields.insert("at".into(), int(1_700_000_000 + first + i));
         let line = Value::Object(fields).canonical() + "\n";
         before = sha256_hex(line.as_bytes());
         out += &line;
     }
-    fs::write(ev_dir.join("log-1.jsonl"), out.as_bytes()).unwrap();
+    (out, before)
+}
+
+fn write_log(ev_dir: &Path, rows: &[Value]) {
+    fs::create_dir_all(ev_dir).unwrap();
+    fs::write(ev_dir.join("log-1.jsonl"), log_lines(rows, 1, String::new()).0).unwrap();
+}
+
+fn bodies(path: &Path) -> (Value, Vec<Value>) {
+    let raw = fs::read_to_string(path).unwrap();
+    let mut lines = raw.lines().map(|l| json::parse(l.as_bytes()).unwrap());
+    (lines.next().unwrap(), lines.map(|l| v(&l, "body").clone()).collect())
+}
+
+fn is(r: &Value, kind: &str) -> bool {
+    r.get("kind") == Some(&text(kind))
+}
+
+fn set(r: &mut Value, k: &str, to: Value) {
+    let Value::Object(fields) = r else { panic!() };
+    fields.insert(k.into(), to);
+}
+
+fn act(key: &str, with: &[&str]) -> Value {
+    object([("do", text("press")), ("key", text(key)), ("with", Value::Array(with.iter().map(|k| text(k)).collect()))])
 }
 
 /// Scans journal frames into `(frame_count, byte_end, prefix_sha256)` plus parsed frame values.
@@ -98,13 +121,13 @@ impl Played {
         fs::create_dir_all(&record_dir).unwrap();
 
         let mut solve = Solve::new(&solve_dir);
-        if mode == "m1" || mode == "m1_editor" || mode == "m1_layout_camera" {
+        if mode.starts_with("m1") || mode == "m5_editor" {
             let (cap, rot) = solve.jumble_binding(0, 2);
             solve.send("operation.phase.append_twist", object([("cap", cap), ("rotation", rot), ("phase", text("Core"))]));
             solve.play_draft(c600_command::solving::draft_ref());
             solve.step("session.undo");
             solve.step("session.redo");
-            if mode == "m1_layout_camera" {
+            if mode.starts_with("m1_layout") {
                 solve.layout();
             }
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
@@ -234,8 +257,11 @@ impl Played {
                 raw_choices.push(drv(1, "decision", look_at + 20, [
                     ("decision", int(np)), ("delivery", int(np)), ("handed", int(np)), ("row", int(200 + np)),
                 ]));
+                seen_rows.push(object([
+                    ("kind", text("input")), ("active", int(nl)), ("action", act("K", &[])),
+                ]));
                 raw_choices.push(drv(1, "press", look_at + 30, [
-                    ("press", int(np)), ("decision", int(np)), ("row", int(300 + np)),
+                    ("press", int(np)), ("decision", int(np)), ("row", int(seen_rows.len() + 2)),
                 ]));
             }
         };
@@ -259,9 +285,16 @@ impl Played {
             let before_frames = frame_no - 1;
             record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, cur_prev, cur_cam, cur_s, cur_d, before_frames, true);
 
-            let is_editor = mode == "m1_editor" && row_name == "operation.execute";
+            let is_editor = mode.ends_with("_editor") && row_name == "operation.execute";
             let is_unpressed = mode == "m5_unpressed" && i == 0;
             clock += 500;
+            if is_editor {
+                // The code editor takes its key before the window hears it. The window hears the two others.
+                *change(seen_rows.last_mut().unwrap(), "action") = act("Enter", &["Ctrl", "Shift"]);
+                for key in [900, 901] {
+                    raw_stream.push(host(1, "press", [("id", int(key))]));
+                }
+            }
             let press_id = if is_editor || is_unpressed {
                 0
             } else {
@@ -340,11 +373,12 @@ impl Played {
         // Camera move away and back for M1
         let final_frames = frames.len() as u64;
         if mode.starts_with("m1") {
+            let turned = if mode == "m1_layout_home" { "home" } else { "away" };
             if mode != "m1_layout_camera" {
                 record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, "home", cur_s, cur_d, final_frames, false);
-                (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, "away");
+                (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, turned);
             }
-            record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, "away", cur_s, cur_d, final_frames, false);
+            record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, turned, cur_s, cur_d, final_frames, false);
             (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, "home");
             record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, "home", cur_s, cur_d, final_frames, false);
         } else {
@@ -538,15 +572,20 @@ impl Played {
                 ("ends", Value::Array(vec![int(ends_bytes.len()), text(&sha256_hex(&ends_bytes))])),
             ])),
         ]));
-        log_rows.push(object([
-            ("kind", text("result")),
+        let end = |kind: &str, record: &str| object([
+            ("kind", text(kind)),
             ("active", int(11)),
             ("unit", text(unit_name)),
             ("class", text("finished")),
             ("reason", text("finish")),
-            ("record", text("kept")),
+            ("stops_run", Value::Bool(false)),
             ("note", text("done")),
-        ]));
+            ("also", Value::Array(vec![])),
+            ("record", text(record)),
+        ]);
+        let sealed = log_rows.iter().position(|r| is(r, "sealed")).unwrap();
+        log_rows.insert(sealed, end("end", "open"));
+        log_rows.push(end("result", "kept"));
         write_log(&ev_dir, &log_rows);
 
         let start_file = root.join(format!("{task}.json"));
@@ -580,15 +619,86 @@ impl Played {
         Self { root, unit_dir, world_dir, record_dir, start_file, handoff_file }
     }
 
+    /// The unit's own rows changed, and everything that was sealed over them sealed again.
+    fn edit(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>)) {
+        let (stream_path, choices_path) = (self.record_dir.join("stream.jsonl"), self.record_dir.join("choices.jsonl"));
+        let ((stream_header, mut stream), (choices_header, mut choices)) = (bodies(&stream_path), bodies(&choices_path));
+        let mut log = self.log();
+        change_rows(&mut stream, &mut choices, &mut log);
+        let mut counts = std::collections::BTreeMap::new();
+        for r in stream.iter_mut() {
+            let seq: &mut usize = counts.entry((v(r, "launch").canonical(), v(r, "from").canonical())).or_default();
+            *seq += 1;
+            set(r, "seq", int(*seq));
+        }
+        for (i, r) in choices.iter_mut().enumerate() {
+            set(r, "seq", int(i + 1));
+        }
+        let stream_bytes = make_chain(&stream_header, &stream);
+        let lines: Vec<_> = stream_bytes.split(|&b| b == b'\n').skip(1).collect();
+        let ends_path = self.unit_dir.join("evidence/ends-1.json");
+        let mut ends = json::parse(&fs::read(&ends_path).unwrap()).unwrap();
+        let launches = stream.iter().enumerate().filter(|(_, r)| is(r, "exit")).map(|(i, exit)| {
+            let mine = |from: &str| -> Vec<&Value> {
+                stream.iter().filter(|r| r.get("launch") == exit.get("launch") && r.get("from") == Some(&text(from))).collect()
+            };
+            let (driver, host) = (mine("driver"), mine("host"));
+            let own = |rows: &[&Value]| {
+                object([("rows", int(rows.len())), ("last", text(&sha256_hex(rows.last().unwrap().canonical().as_bytes())))])
+            };
+            let works = |work: &str| int(host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count());
+            object([
+                ("nonce", v(driver[0], "nonce").clone()), ("exit", v(exit, "code").clone()), ("rows", int(i + 1)),
+                ("last", text(&sha256_hex(lines[i]))),
+                ("producers", object([("driver", own(&driver)), ("host", own(&host))])),
+                ("works", object([("dispatch", works("dispatch")), ("job", works("job"))])),
+            ])
+        });
+        *change(&mut ends, "launches") = Value::Array(launches.collect());
+        let (choices_bytes, ends_bytes) = (make_chain(&choices_header, &choices), (ends.canonical() + "\n").into_bytes());
+        fs::write(&stream_path, &stream_bytes).unwrap();
+        fs::write(&choices_path, &choices_bytes).unwrap();
+        fs::write(&ends_path, &ends_bytes).unwrap();
+        for r in log.iter_mut().filter(|r| r.get("state") == Some(&text("kept")) && r.get("files").is_some()) {
+            for (name, bytes) in [("stream", &stream_bytes), ("choices", &choices_bytes), ("ends", &ends_bytes)] {
+                *change(change(r, "files"), name) = Value::Array(vec![int(bytes.len()), text(&sha256_hex(bytes))]);
+            }
+        }
+        write_log(&self.unit_dir.join("evidence"), &log);
+    }
+
+    /// The rows of the log without their chain.
+    fn log(&self) -> Vec<Value> {
+        let raw = fs::read_to_string(self.unit_dir.join("evidence/log-1.jsonl")).unwrap();
+        raw.lines().map(|l| {
+            let Value::Object(mut row) = json::parse(l.as_bytes()).unwrap() else { panic!() };
+            for k in ["before", "n", "at"] {
+                row.remove(k);
+            }
+            Value::Object(row)
+        }).collect()
+    }
+
     fn run_unit(&self, out_name: &str) -> (i32, Value, String) {
+        self.run_with(out_name, Some(&self.handoff_file))
+    }
+
+    /// What the unit is judged as, and all that is said of it.
+    fn verdict(&self, out_name: &str) -> (i32, String) {
+        let (code, val, _) = self.run_unit(out_name);
+        let word = match code { 0 => "Passed", 2 => "Failed", 4 => "Unprovable", _ => "none" };
+        assert_eq!(v(&val, "verdict"), &text(word));
+        (code, val.canonical())
+    }
+
+    fn run_with(&self, out_name: &str, handoff: Option<&Path>) -> (i32, Value, String) {
         let out = self.root.join(out_name);
         let res = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge"))
             .arg("unit")
             .arg(&self.unit_dir)
             .arg("--start")
             .arg(&self.start_file)
-            .arg("--handoff")
-            .arg(&self.handoff_file)
+            .args(handoff.iter().flat_map(|file| [Path::new("--handoff"), file]))
             .arg("--world")
             .arg(&self.world_dir)
             .arg("--record")
@@ -788,8 +898,8 @@ fn never_passes_evidence_of_another_unit_start_or_run() {
     *change(&mut start, "files_digest") = text(&sha256_hex(b"other-start"));
     fs::write(&p.start_file, start.canonical() + "\n").unwrap();
     let (code, val, _) = p.run_unit("verdict_start.json");
-    assert_eq!(code, 2, "foreign start must fail: {}", val.canonical());
-    assert_eq!(v(&val, "verdict"), &text("Failed"));
+    assert_eq!(code, 4, "a wrong start file says nothing of the unit: {}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Unprovable"));
 
     // Another unit in handoff.json
     let p2 = Played::new("never-foreign-unit", "run1/M1/1", "M1", "m1");
@@ -797,8 +907,8 @@ fn never_passes_evidence_of_another_unit_start_or_run() {
     *change(&mut h, "unit") = text("run1/M1/2");
     fs::write(&p2.handoff_file, h.canonical() + "\n").unwrap();
     let (code2, val2, _) = p2.run_unit("verdict_unit.json");
-    assert_eq!(code2, 2, "foreign unit must fail: {}", val2.canonical());
-    assert_eq!(v(&val2, "verdict"), &text("Failed"));
+    assert_eq!(code2, 4, "a wrong handoff says nothing of the unit: {}", val2.canonical());
+    assert_eq!(v(&val2, "verdict"), &text("Unprovable"));
 
     // Another run's program seal (began.pins.program != ends.header.build)
     let p3 = Played::new("never-foreign-run", "run1/M1/1", "M1", "m1");
@@ -861,8 +971,8 @@ fn never_crashes_or_panics_on_strange_input() {
     let p2 = Played::new("never-panic-start", "run1/M1/1", "M1", "m1");
     fs::write(&p2.start_file, b"not json at all \xff\xfe").unwrap();
     let (code2, val2, _) = p2.run_unit("verdict_garbage_start.json");
-    assert_eq!(code2, 2);
-    assert_eq!(v(&val2, "verdict"), &text("Failed"));
+    assert_eq!(code2, 4);
+    assert_eq!(v(&val2, "verdict"), &text("Unprovable"));
 }
 
 #[test]
@@ -878,4 +988,310 @@ fn never_leaks_machine_path_in_answer_or_stderr() {
         assert!(!text_out.contains(marker), "leaked marker in: {text_out}");
         assert!(!text_out.contains("\\Users\\") && !text_out.contains("/Users/") && !text_out.contains("C:\\"), "leaked path in: {text_out}");
     }
+}
+
+// ---- How a unit ended --------------------------------------------------------------------------------------------------
+
+/// The unit ended for `reason`, with everything else as it was, and `also` came to it.
+fn ended(p: &Played, class: &str, reason: &str, also: &[&str]) {
+    p.edit(|_, _, log| {
+        for r in log.iter_mut().filter(|r| is(r, "end") || is(r, "result")) {
+            set(r, "class", text(class));
+            set(r, "reason", text(reason));
+        }
+        let rest = also.iter().map(|one| Value::Array(vec![text(one), text("")])).collect();
+        set(log.last_mut().unwrap(), "also", Value::Array(rest));
+    });
+}
+
+#[test]
+fn an_end_by_the_solver_or_the_product_is_failed() {
+    for (at, (class, reason)) in [("solver", "actions used up"), ("product", "crash")].into_iter().enumerate() {
+        let p = Played::new(&format!("ended-{at}"), "run1/M1/1", "M1", "m1");
+        ended(&p, class, reason, &[]);
+        let (code, said) = p.verdict("verdict.json");
+        assert_eq!(code, 2, "{reason}: {said}");
+        assert!(said.contains(reason), "{said}");
+    }
+}
+
+#[test]
+fn an_end_by_anything_else_is_unprovable() {
+    let p = Played::new("ended-else", "run1/M1/1", "M1", "m1");
+    for (at, (class, reason, also)) in [
+        ("infrastructure", "lost focus", &[][..]),
+        ("infrastructure", "damaged evidence", &[]),
+        ("infrastructure", "wrong identity", &[]),
+        ("infrastructure", "private text in reach", &[]),
+        ("driver", "driver died", &[]),
+        ("fixture", "fixture", &[]),
+        ("paused", "paused", &[]),
+        ("finished", "an end of a later driver", &[]),
+        ("finished", "finish", &["keys still down"]),
+        ("solver", "decisions used up", &["wrong identity"]),
+    ].into_iter().enumerate() {
+        ended(&p, class, reason, also);
+        let (code, said) = p.verdict(&format!("verdict-{at}.json"));
+        assert_eq!(code, 4, "{reason} {also:?}: {said}");
+        assert!(said.contains(also.first().unwrap_or(&reason)), "{said}");
+    }
+}
+
+#[test]
+fn a_log_without_its_last_row_is_unprovable() {
+    let p = Played::new("ended-cut", "run1/M1/1", "M1", "m1");
+    let whole = p.log();
+    let kept = whole.len() - 1;
+    for (at, rows) in [
+        whole[..kept].to_vec(),
+        whole[..kept - 1].to_vec(),
+        whole.iter().filter(|r| !is(r, "end")).cloned().collect(),
+        [&whole[..], &whole[..1]].concat(),
+    ].iter().enumerate() {
+        write_log(&p.unit_dir.join("evidence"), rows);
+        let (code, said) = p.verdict(&format!("verdict-{at}.json"));
+        assert_eq!(code, 4, "case {at}: {said}");
+    }
+}
+
+#[test]
+fn a_record_that_was_not_kept_and_an_end_that_says_two_things() {
+    let p = Played::new("ended-two", "run1/M1/1", "M1", "m1");
+    let whole = p.log();
+    let with = |out: &str, kind: &str, key: &str, to: Value| {
+        let mut rows = whole.clone();
+        set(rows.iter_mut().find(|r| is(r, kind)).unwrap(), key, to);
+        write_log(&p.unit_dir.join("evidence"), &rows);
+        p.verdict(out)
+    };
+    for (at, state) in ["lost", "open"].iter().enumerate() {
+        let (code, said) = with(&format!("record-{at}.json"), "result", "record", text(state));
+        assert_eq!(code, 4, "{state}: {said}");
+    }
+    assert_eq!(with("null.json", "result", "reason", Value::Null).0, 4);
+    assert_eq!(with("unit.json", "end", "unit", text("run1/M1/2")).0, 2);
+    assert_eq!(with("class.json", "result", "class", text("solver")).0, 2);
+    // The driver never takes an end back: what stands in `end` is in `result` too.
+    assert_eq!(with("taken-back.json", "end", "reason", text("crash")).0, 2);
+}
+
+// ---- A key that the code editor took -----------------------------------------------------------------------------------
+
+/// The solver only waited where the key was, so no press explains the commit.
+fn unpressed(p: &Played) {
+    p.edit(|stream, _, log| {
+        stream.retain(|r| !is(r, "press") || ![int(900), int(901)].contains(v(r, "id")));
+        let row = log.iter_mut().find(|r| r.get("action").is_some_and(|a| a.get("key") == Some(&text("Enter")))).unwrap();
+        set(row, "action", object([("do", text("wait")), ("ms", int(300))]));
+    });
+}
+
+#[test]
+fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
+    let p = Played::new("editor-m5", "run1/M5/1", "M5", "m5_editor");
+    let (code, val, err) = p.run_unit("right.json");
+    assert_eq!((code, v(&val, "general")), (4, &text("Passed")), "stderr={err} {}", val.canonical());
+    // The window heard each key of that press, so the commit came from something else, and nobody knows from what.
+    p.edit(|stream, _, _| {
+        let at = stream.iter().position(|r| is(r, "press") && v(r, "id") == &int(901)).unwrap();
+        let mut third = stream[at].clone();
+        set(&mut third, "id", int(902));
+        stream.insert(at + 1, third);
+    });
+    let (code, val, _) = p.run_unit("heard.json");
+    assert_eq!((code, v(&val, "general")), (4, &text("Unprovable")), "{}", val.canonical());
+    let p = Played::new("editor-m5-none", "run1/M5/1", "M5", "m5_editor");
+    unpressed(&p);
+    let (code, said) = p.verdict("none.json");
+    assert_eq!(code, 2, "no press of the solver: {said}");
+}
+
+#[test]
+fn a_commit_without_any_press_fails_m1() {
+    let p = Played::new("editor-m1-none", "run1/M1/1", "M1", "m1_editor");
+    unpressed(&p);
+    let (code, said) = p.verdict("none.json");
+    assert_eq!(code, 2, "no press of the solver: {said}");
+}
+
+// ---- Missing or contradictory ------------------------------------------------------------------------------------------
+
+#[test]
+fn a_cut_or_torn_log_is_unprovable_and_a_broken_one_failed() {
+    let p = Played::new("log-cut", "run1/M1/1", "M1", "m1");
+    let (dir, whole) = (p.unit_dir.join("evidence"), p.log());
+    let half = whole.len() / 2;
+    let (first, before) = log_lines(&whole[..half], 1, String::new());
+    // A driver died in the middle of a row, and nobody went on.
+    fs::write(dir.join("log-1.jsonl"), first.clone() + "{\"before\"").unwrap();
+    assert_eq!(p.verdict("cut.json").0, 4);
+    // Another one went on and says so in its first row.
+    let mut rest = whole[half..].to_vec();
+    set(&mut rest[0], "torn", Value::Array(vec![Value::Array(vec![int(9), hash("{\"before\"")])]));
+    fs::write(dir.join("log-2.jsonl"), log_lines(&rest, half + 1, before.clone()).0).unwrap();
+    assert_eq!(p.verdict("torn.json").0, 4);
+    fs::write(dir.join("log-1.jsonl"), first).unwrap();
+    assert_eq!(p.verdict("torn-only.json").0, 4);
+    // A row that does not follow the one before it is no missing row.
+    fs::write(dir.join("log-2.jsonl"), log_lines(&whole[half..], half + 1, sha256_hex(b"other")).0).unwrap();
+    assert_eq!(p.verdict("broken.json").0, 2);
+}
+
+#[test]
+fn a_file_cut_after_its_seal_is_unprovable_and_an_altered_one_failed() {
+    let p = Played::new("file-cut", "run1/M1/1", "M1", "m1");
+    for (at, path) in [
+        p.record_dir.join("stream.jsonl"), p.record_dir.join("choices.jsonl"), p.unit_dir.join("evidence/ends-1.json"),
+        p.world_dir.join("session/journal"),
+    ].iter().enumerate() {
+        let whole = fs::read(path).unwrap();
+        fs::write(path, &whole[..whole.len() - 1]).unwrap();
+        assert_eq!(p.verdict(&format!("cut-{at}.json")).0, 4, "file {at} cut");
+        let mut other = whole.clone();
+        let last = other.len() - 3;
+        other[last] ^= 1;
+        fs::write(path, &other).unwrap();
+        assert_eq!(p.verdict(&format!("altered-{at}.json")).0, 2, "file {at} altered");
+        fs::write(path, &whole).unwrap();
+    }
+}
+
+#[test]
+fn a_missing_field_is_unprovable() {
+    let p = Played::new("field-gone", "run1/M1/1", "M1", "m1");
+    let start = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+    for (at, key) in ["history", "files_digest", "state_digest", "task", "format"].iter().enumerate() {
+        let Value::Object(mut less) = start.clone() else { panic!() };
+        less.remove(*key);
+        fs::write(&p.start_file, Value::Object(less).canonical()).unwrap();
+        assert_eq!(p.verdict(&format!("start-{at}.json")).0, 4, "start without {key}");
+    }
+    // The right file with a state that the replay does not have contradicts the unit.
+    let mut other = start.clone();
+    *change(&mut other, "state_digest") = hash("other");
+    fs::write(&p.start_file, other.canonical()).unwrap();
+    assert_eq!(p.verdict("start-state.json").0, 2);
+    fs::write(&p.start_file, start.canonical()).unwrap();
+    let whole = p.log();
+    for (at, (kind, key)) in [("began", "pins"), ("record", "files"), ("record", "segment"), ("sealed", "files")].iter().enumerate() {
+        let mut rows = whole.clone();
+        let Value::Object(row) = rows.iter_mut().rfind(|r| is(r, kind)).unwrap() else { panic!() };
+        row.remove(*key);
+        write_log(&p.unit_dir.join("evidence"), &rows);
+        assert_eq!(p.verdict(&format!("log-{at}.json")).0, 4, "{kind} without {key}");
+    }
+}
+
+#[test]
+fn a_row_of_a_kind_that_this_judge_does_not_know_is_unprovable() {
+    let p = Played::new("kind-new", "run1/M1/1", "M1", "m1");
+    p.edit(|stream, _, _| {
+        let at = stream.iter().position(|r| is(r, "stop")).unwrap();
+        let mut new = stream[at].clone();
+        set(&mut new, "kind", text("overlay"));
+        stream.insert(at, new);
+    });
+    let (code, said) = p.verdict("verdict.json");
+    assert_eq!(code, 4, "{said}");
+    assert!(said.contains("overlay"), "{said}");
+}
+
+#[test]
+fn a_picture_that_the_log_does_not_have_is_unprovable() {
+    let p = Played::new("picture-other", "run1/M1/1", "M1", "m1");
+    let mut handoff = json::parse(&fs::read(&p.handoff_file).unwrap()).unwrap();
+    let Value::Array(pictures) = change(&mut handoff, "pictures") else { panic!() };
+    *change(&mut pictures[1], "image") = hash("another picture");
+    fs::write(&p.handoff_file, handoff.canonical()).unwrap();
+    assert_eq!(p.verdict("verdict.json").0, 4);
+}
+
+/// The host's camera digest covers Global's 4D rotation alone (`Host::drawn`), so a step of the layout leaves it as it is.
+#[test]
+fn a_layout_there_and_back_is_no_turned_camera() {
+    let p = Played::new("layout-home", "run1/M1/1", "M1", "m1_layout_home");
+    let (code, said) = p.verdict("verdict.json");
+    assert_eq!(code, 4, "{said}");
+}
+
+/// The driver looks again after the task, or the solver opens the program once more.
+#[test]
+fn a_later_launch_without_a_step_changes_nothing() {
+    let p = Played::new("launch-later", "run1/M1/1", "M1", "m1");
+    p.edit(|stream, _, _| {
+        let nonce = hash("second");
+        let at = v(stream.last().unwrap(), "at").as_i64().unwrap() as usize;
+        let mut stop = host(2, "stop", [("lost", int(0))]);
+        set(&mut stop, "at", int(at + 20));
+        stream.extend([drv(2, "launch", at + 10, [("nonce", nonce)]), stop, drv(2, "exit", at + 30, [("code", int(0))])]);
+    });
+    let (code, said) = p.verdict("verdict.json");
+    assert_eq!(code, 0, "{said}");
+}
+
+/// Alt+F4 can close the program before all of its key events went in, and then the driver does not know what became of it.
+#[test]
+fn a_press_that_closed_the_program_is_known() {
+    let p = Played::new("closed-by-key", "run1/M1/1", "M1", "m1");
+    p.edit(|stream, choices, _| {
+        let at = stream.iter().position(|r| is(r, "closing")).unwrap();
+        let when = v(&stream[at], "at").clone();
+        let works = stream.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text("dispatch"))).count();
+        let quit = [
+            host(1, "press", [("id", int(950))]),
+            host(1, "begin", [("work", text("dispatch")), ("id", int(works + 1)), ("opening", int(1)), ("command", hash("quit"))]),
+            host(1, "dispatch", [
+                ("id", int(works + 1)), ("press", int(950)), ("events", int(0)), ("row", hash("app.exit")),
+                ("previews", int(0)), ("look", int(0)), ("decision", int(0)),
+            ]),
+            host(1, "end", [("work", text("dispatch")), ("id", int(works + 1)), ("fate", text("completed"))]),
+        ];
+        for mut r in quit.into_iter().rev() {
+            set(&mut r, "at", when.clone());
+            stream.insert(at, r);
+        }
+        let (look, when) = (v(choices.last().unwrap(), "at").as_i64().unwrap() as usize, when.as_i64().unwrap() as usize);
+        choices.push(drv(1, "press", look, [("press", int(99)), ("decision", int(1)), ("row", int(1))]));
+        choices.push(drv(1, "pressed", when, [("press", int(99)), ("events", int(3)), ("outcome", text("unknown"))]));
+    });
+    let (code, said) = p.verdict("closed.json");
+    assert_eq!(code, 0, "{said}");
+    p.edit(|stream, _, _| {
+        let row = stream.iter_mut().find(|r| r.get("row") == Some(&hash("app.exit"))).unwrap();
+        set(row, "row", hash("view.reset"));
+    });
+    let (code, said) = p.verdict("other.json");
+    assert_eq!(code, 4, "{said}");
+}
+
+// ---- The call itself ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_wrong_call_has_an_exit_code_of_its_own() {
+    let p = Played::new("call", "run1/M1/1", "M1", "m1");
+    let call = |args: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_c600-k2-judge")).arg("unit").args(args).output().unwrap().status.code().unwrap()
+    };
+    let (start, out) = (Path::new("--start"), Path::new("--out"));
+    let (unit, facts) = (p.unit_dir.as_path(), p.start_file.as_path());
+    let there = p.root.join("there.json");
+    fs::write(&there, "kept").unwrap();
+    assert_eq!(call(&[]), 64);
+    assert_eq!(call(&[unit, start, facts]), 64);
+    assert_eq!(call(&[unit, start, facts, out]), 64);
+    assert_eq!(call(&[unit, start, facts, out, &p.root.join("new.json"), Path::new("--else"), facts]), 64);
+    assert_eq!(call(&[unit, start, facts, out, &there]), 64);
+    assert_eq!(fs::read_to_string(&there).unwrap(), "kept");
+    assert_eq!(call(&[unit, start, facts, out, &p.root.join("no-folder/new.json")]), 64);
+    assert_eq!(call(&[unit, start, facts, out, &unit.join("new.json")]), 64);
+    assert!(!unit.join("new.json").exists());
+}
+
+#[test]
+fn the_handoff_has_no_default() {
+    let p = Played::new("handoff-none", "run1/M1/1", "M1", "m1");
+    fs::copy(&p.handoff_file, p.unit_dir.join("handoff.json")).unwrap();
+    let (code, val, _) = p.run_with("verdict.json", None);
+    assert_eq!(code, 4, "{}", val.canonical());
+    assert!(v(&val, "missing").canonical().contains("handoff"));
 }

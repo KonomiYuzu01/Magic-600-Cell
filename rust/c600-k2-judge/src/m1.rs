@@ -25,6 +25,49 @@ fn one<'a>(mut it: impl Iterator<Item = &'a Value>) -> Check<&'a Value> {
     Ok(r)
 }
 
+/// The rows of one launch. A practice copy's rows, which have a number of their own, stand among those of the launch that opened it.
+fn launch(rows:&[Value], id:u64) -> Vec<Value> {
+    rows.iter().filter(|r| n(r,"launch") == Ok(id)).cloned().collect()
+}
+
+/// The solver's press behind a commit whose row names none. The code editor takes its own key before the window hears it, and the
+/// window hears the other keys of the chord (`Shell.Presses.cs`, `ShellAdapters.Editor.cs`). So of the driver's presses between the
+/// look at `lo` and the commit at `at` it is the one that put down more keys than the window `heard`. `keys` is how many a press
+/// put down, and null where the solver pressed nothing. No press there at all: the solver did not commit.
+pub(crate) fn taken<'a>(presses:impl Iterator<Item=&'a Value>, heard:&[u64], lo:u64, at:u64) -> Check<&'a Value> {
+    let within: Vec<_> = presses.filter(|p| n(p,"at").is_ok_and(|t| lo <= t && t <= at)).collect();
+    let (mut some, mut found) = (false, Vec::new());
+    for (i,p) in within.iter().enumerate() {
+        if p.get("keys") == Some(&Value::Null) { continue }
+        some = true;
+        let (from, next) = (n(p,"at")?, within.get(i+1).map_or(Ok(at+1), |p| n(p,"at"))?);
+        let count = heard.iter().filter(|&&t| from <= t && t < next).count() as u64;
+        if n(p,"keys").is_ok_and(|keys| keys > count) { found.push(*p); }
+    }
+    match found[..] {
+        [press] => Ok(press),
+        _ if some => Err(Unprovable),
+        _ => Err(Failed),
+    }
+}
+
+/// Whether nobody knows what became of an input. The last press of a launch can close the program before all of its key events went
+/// in (Alt+F4). The driver calls it unknown then, but the program says that it closed by this press, and nothing can follow it.
+pub(crate) fn unsure<'a>(mut sent:impl Iterator<Item=&'a Value>, driver:&[Value], rows:&[Value]) -> bool {
+    let quit = sha256_hex(b"app.exit");
+    sent.any(|r| {
+        if !matches!(s(r,"outcome"), Ok("unknown" | "unknown_outcome")) && s(r,"fate") != Ok("unknown_outcome") { return false }
+        let mine = |o:&&Value| o.get("launch") == r.get("launch");
+        let last = driver.iter().filter(mine).rfind(|p| is(p,"press"));
+        let Some(press) = last.filter(|p| p.get("press") == r.get("press")) else { return true };
+        let (Ok(from), Ok(to)) = (n(press,"at"), n(r,"at")) else { return true };
+        let within = |o:&&Value| is(o,"press") && n(o,"at").is_ok_and(|at| from <= at && at <= to);
+        let heard: Vec<_> = rows.iter().filter(mine).filter(within).filter_map(|o| o.get("id")).collect();
+        !rows.iter().filter(mine).any(|d| is(d,"dispatch") && s(d,"row") == Ok(&quit) && d.get("press").is_some_and(|p| heard.contains(&p))
+            && rows.iter().filter(mine).any(|e| is(e,"end") && e.get("id") == d.get("id") && s(e,"work") == Ok("dispatch") && s(e,"fate") == Ok("completed")))
+    })
+}
+
 /// `boundary` is the pinned d0 only after the file/chain, picture, manifest, start and stream
 /// checks. Propagate their failure here (exit 2 contradicts, any other error leaves no proof).
 pub fn judge(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
@@ -42,9 +85,21 @@ fn history(moved: &[&Value], initial: &Value) -> Check<bool> {
         && redo.get("after") == commit.get("after"))
 }
 
+/// The epoch of the last step after the `prepared` ones. An opening without a step has an entry too, and no number.
+fn last_epoch(entries: &[Value], prepared: u64) -> Option<&Value> {
+    entries.iter().rev().find(|e| n(e,"number").is_ok_and(|v| v > prepared)).or(entries.last())?.get("epoch")
+}
+
 fn prove(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
          boundary: Result<&Value>, every_commit: bool, lines: &mut [Outcome]) -> Outcome {
-    opening(report,rows,driver,pictures,boundary,every_commit,lines,None)
+    // The steps stand in one launch. The driver or the solver can start the program again after them.
+    let first = if lines.len() == 5 { 3 } else { 0 };
+    let last = report.get("entries").and_then(Value::as_array).and_then(|entries| last_epoch(entries, first));
+    let opened = last.and_then(|epoch| rows.iter().find(|r| is(r,"opening") && r.get("epoch") == Some(epoch)));
+    let id = opened.map_or(Ok(1), |r| n(r,"launch")).unwrap_or(1);
+    let whole = rows.iter().all(|r| !(is(r,"exit") && n(r,"code") != Ok(0) || is(r,"stop") && n(r,"lost") != Ok(0)));
+    if !whole && n(report,"exit") != Ok(2) { return Unprovable }
+    opening(report,&launch(rows,id),&launch(driver,id),pictures,boundary,every_commit,lines,None)
 }
 
 fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture],
@@ -55,13 +110,13 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         let initial = boundary.map_err(|_| Unprovable)?;
         let host = |k: &'static str| rows.iter().filter(move |r| is(r, k));
         let choices = |k: &'static str| driver.iter().filter(move |r| is(r, k));
-        let launch = if library { n(one(host("exit"))?,"launch")? } else { 1 };
+        let launch = n(one(host("exit"))?,"launch")?;
         if n(report, "exit")? != 0 || n(one(host("exit"))?, "code")? != 0 || n(one(host("stop"))?, "lost")? != 0
             || rows.iter().chain(driver).any(|r| n(r, "launch") != Ok(launch)) { return Err(Unprovable) }
         let entries = report.get("entries").and_then(Value::as_array).ok_or(Unprovable)?;
         let prepared = unit.as_ref().map_or(if lines.len()==5 {3} else {0}, |u| u.prepared);
         // Work numbers span the launch. Journal orders, revisions and preview IDs can recur.
-        let epoch = unit.as_ref().map(|u| int(u.epoch)).or_else(|| entries.last()?.get("epoch").cloned());
+        let epoch = unit.as_ref().map(|u| int(u.epoch)).or_else(|| last_epoch(entries, prepared).cloned());
         let epoch = epoch.as_ref();
         let actions = entries.iter().filter(|e| n(e,"number").is_ok_and(|v| v > prepared)
             && (!library || e.get("epoch")==epoch));
@@ -99,8 +154,7 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         let host = |k: &'static str| scoped.iter().copied().filter(move |r| is(r,k));
         let active = n(opening,"at")?..=n(close,"at")?;
         if host("end").any(|r| s(r,"fate") == Ok("unknown_outcome"))
-            || driver.iter().any(|r| (!multiple || n(r,"at").is_ok_and(|t| active.contains(&t)))
-                && (matches!(s(r,"outcome"), Ok("unknown" | "unknown_outcome")) || s(r,"fate") == Ok("unknown_outcome"))) {
+            || unsure(driver.iter().filter(|r| !multiple || n(r,"at").is_ok_and(|t| active.contains(&t))), driver, rows) {
             return Err(Unprovable)
         }
         let first = host("handed").rev().find(|r| n(r,"order") == Ok(prepared)).ok_or(Unprovable)?;
@@ -111,6 +165,8 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         let moved: Vec<_> = actions.clone().filter(|e| e.get("before") != e.get("after")).collect();
         if !library && lines.is_empty() && (!history(&moved,initial)? || s(moved[0],"row")? != "operation.execute"
             || !is(moved[0],"word") || n(moved[0],"effect_size")? == 0) { return Err(Failed) }
+        // Input and pictures are read within one opening, so steps on both sides of a restart are not judged here.
+        if !library && actions.clone().any(|e| e.get("epoch") != epoch) { return Err(Unprovable) }
 
         let mut frames = BTreeMap::new();
         let key = |r: &Value| -> Check<[u64; 4]> { Ok([n(r,"epoch")?, n(r,"id")?, n(r,"row")?, n(r,"frame")?]) };
@@ -192,11 +248,11 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
                 None => w[0].3 <= sent_at && sent_at < w[1].3,
             }).ok_or(Unprovable)?;
             let (lo, hi) = (span[0].3, span[1].3);
-            if editor_commit && host("press").any(|r| n(r, "at").is_ok_and(|t| lo <= t && t <= sent_at)) {
-                return Err(Unprovable);
-            }
             let cands: Vec<_> = choices("press").filter(|r| n(r,"at").is_ok_and(|t| lo <= t && t < hi)).collect();
-            let press = if cands.len() == 1 {
+            let press = if editor_commit {
+                let heard: Vec<_> = host("press").filter_map(|r| n(r,"at").ok()).collect();
+                taken(choices("press"), &heard, lo, sent_at)?
+            } else if cands.len() == 1 {
                 cands[0]
             } else if cands.len() > 1 {
                 let mut narrowed = cands.into_iter().filter(|p| {
@@ -224,13 +280,17 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
         if !lines.is_empty() {
             let mut by_solver = |r: &Value| {
                 let (rec_seq,decision,_) = input(r,None)?;
-                if !is(r,"actions") || n(decision,"delivery")? == 0 { return Ok(0) }
-                let delivery = one(choices("delivery").filter(|d| d.get("delivery")==decision.get("delivery")))?;
-                let id = n(delivery,"look")?;
-                let &(_,frame,_,at) = seen.iter().find(|v| v.0==id).ok_or(Unprovable)?;
-                if at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
-                    || n(frame,"seq")? >= rec_seq { return Err(Unprovable) }
-                n(frame,"seq")
+                if !is(r,"actions") { return Ok((0,0)) }
+                let picture = |key: &str| -> Check<u64> {
+                    if n(decision,key)? == 0 { return Ok(0) }
+                    let delivery = one(choices("delivery").filter(|d| d.get("delivery")==decision.get(key)))?;
+                    let id = n(delivery,"look")?;
+                    let &(_,frame,_,at) = seen.iter().find(|v| v.0==id).ok_or(Unprovable)?;
+                    if at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
+                        || n(frame,"seq")? >= rec_seq { return Err(Unprovable) }
+                    n(frame,"seq")
+                };
+                Ok((picture("delivery")?, picture("handed").unwrap_or(0)))
             };
             match jumble::sentences(lines, entries, &moved, &scoped, initial, &mut by_solver) {
                 Err(Unprovable) if lines.contains(&Unprovable) => (),
@@ -286,14 +346,19 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
                 rollback = Some(key);
             }
             if let Some(u) = unit.as_mut() {
-                let is_exec = s(route, "row") == Ok(&sha256_hex(b"operation.execute"));
-                let has_host_press = host("press").any(|r| n(r, "at").is_ok_and(|t| t <= n(route, "at").unwrap_or(0)));
-                if n(route,"press")? == 0 && n(route,"events")? == 0 && (!is_exec || has_host_press) {
-                    u.checks.insert(order,Failed);
+                if n(route,"press")? == 0 && n(route,"events")? == 0 && s(e,"row")? != "operation.execute" {
+                    // The window stores its own layout later than the press that changed it, and names none (`FlushLayout`).
+                    u.checks.insert(order, if s(e,"row")? == "work.layout.set" { Unprovable } else { Failed });
                     continue
                 }
             }
-            let (rec_seq,decision,press) = input(route,Some((n(e,"frame")?,action)))?;
+            let (rec_seq,decision,press) = match input(route,Some((n(e,"frame")?,action))) {
+                Err(Failed) if library => {
+                    if let Some(u) = unit.as_mut() { u.checks.insert(order,Failed); }
+                    continue
+                }
+                found => found?,
+            };
             if let Some(u) = unit.as_mut() {
                 u.checks.insert(order,Passed);
                 if target && !library::target_matches(e,route)? { u.checks.insert(order,Failed); }
@@ -329,14 +394,19 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
                         || n(p,"actions")? != size || p.get("opening") != opening.get("opening") {
                         return Err(Contradiction)
                     }
-                    if n(decision,"delivery")? == 0 { return Err(Failed) }
-                    let delivery = one(choices("delivery").filter(|d| d.get("delivery") == decision.get("delivery")))?;
-                    let look = n(delivery,"look")?;
-                    let &(_, frame, _, at) = seen.iter().find(|v| v.0 == look).ok_or(Unprovable)?;
-                    if n(frame,"previews")? != id || n(frame,"order")? != base || n(p,"order")? < draft
-                        || n(p,"seq")? >= n(frame,"seq")? || n(frame,"seq")? >= rec_seq
-                        || at > n(delivery,"at")? || n(delivery,"at")? > n(decision,"at")?
-                        || n(decision,"at")? > n(press,"at")? { return Err(Failed) }
+                    let had = |key: &str| -> Check<bool> {
+                        if n(decision,key)? == 0 { return Ok(false) }
+                        let delivery = one(choices("delivery").filter(|d| d.get("delivery") == decision.get(key)))?;
+                        let look = n(delivery,"look")?;
+                        let &(_, frame, _, at) = seen.iter().find(|v| v.0 == look).ok_or(Unprovable)?;
+                        Ok(n(frame,"previews")? == id && n(frame,"order")? == base && n(p,"order")? >= draft
+                            && n(p,"seq")? < n(frame,"seq")? && n(frame,"seq")? < rec_seq
+                            && at <= n(delivery,"at")? && n(delivery,"at")? <= n(decision,"at")?
+                            && n(decision,"at")? <= n(press,"at")?)
+                    };
+                    // `delivery` is the last picture that the solver had for certain, `handed` the last one on its way. A picture
+                    // that nobody knows to have arrived is missing evidence.
+                    if !had("delivery")? { return Err(if had("handed") == Ok(true) { Unprovable } else { Failed }) }
                     let shown = one(host("look").filter(|r| n(r,"previews") == Ok(id)))?;
                     let before = rec_seq;
                     let (visible, _) = confirmed.values().filter(|(_,ack)| n(ack,"seq").is_ok_and(|t| t < before))
@@ -377,6 +447,8 @@ fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
             if every_commit || adopted.is_some() { return Err(Failed) }
         }
         if library || !lines.is_empty() { return Ok(Passed) }
+        // A frame's `state` is the digest of the 4D rotation that the host drew Global with (`Host::drawn`), without zoom and pan. The
+        // arrangement of the panels, their density and Local's view have no part in it, so none of them there and back is a turn.
         let home = seen.first().ok_or(Unprovable)?.1;
         if n(home,"actions")? & 2 == 0 || n(home,"order")? != base { return Err(Unprovable) }
         let last = seen.last().ok_or(Unprovable)?.1;

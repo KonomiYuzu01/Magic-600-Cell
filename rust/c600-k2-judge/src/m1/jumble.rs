@@ -18,7 +18,7 @@ fn route(r:&Value, row:&str) -> bool { is(r,"dispatch") && s(r,"row").ok() == So
 fn array<'a>(v:&'a Value,k:&str) -> Check<&'a [Value]> { v.get(k).and_then(Value::as_array).ok_or(Unprovable) }
 
 pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value], rows:&[&Value],
-                        initial:&Value, input:&mut impl FnMut(&Value)->Check<u64>) -> Check<()> {
+                        initial:&Value, input:&mut impl FnMut(&Value)->Check<(u64,u64)>) -> Check<()> {
     let host = |k:&'static str| rows.iter().copied().filter(move |r| is(r,k));
     let by = |r:&Value,id:&Value| s(r,"work") == Ok("dispatch") && r.get("id") == id.get("id");
     let prepared = if lines.len()==3 { 0 } else { 3 };
@@ -159,11 +159,16 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
     let preview = one(host("previews").filter(|r| r.get("id")==execute.get("previews")))?;
     let build = host("dispatch").rev().find(|d| route(d,"operation.preview") && seq(d)<seq(preview)).ok_or(Unprovable)?;
     if n(build,"decision")? != 1 { lines[2]=Failed; return Ok(()) }
-    let chosen = seq(displayed)<input(pick)? && seq(pick)<seq(build)
+    // One press picks a row and asks for its preview, and the window tells the pick when the host has taken it.
+    let first = seq(pick)<seq(build) || n(pick,"press")? != 0 && pick.get("press")==build.get("press");
+    let (had,handed) = input(pick)?;
+    let chosen = seq(displayed)<had.max(handed) && first
         && fresh(list,pick) && fresh(list,execute) && n(pick,"row")? > 0
         && !host("events").any(|r| seq(r)>seq(displayed) && seq(r)<seq(execute) && n(r,"id")!=Ok(job))
         && !requests.values().any(|d| seq(d)>seq(request) && seq(d)<seq(execute));
     if !chosen { lines[2] = Failed; return Ok(()) }
+    // The list was on its way to the solver, and nobody knows that it arrived.
+    if seq(displayed)>=had { return Err(Unprovable) }
     input(build)?;
     let Some(row) = pairs.get(n(pick,"row")? as usize-1).and_then(Value::as_array) else { lines[2]=Failed; return Ok(()) };
     let [x,d,y,z,delta] = row else { return Err(Unprovable) };
