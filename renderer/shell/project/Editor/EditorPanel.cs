@@ -162,7 +162,7 @@ public sealed class EditorPanel : IShellModule
         // The field hears this before it acts on the key: without the list, Enter begins a line.
         _code.GuiInput += e =>
         {
-            if (e is InputEventKey { Pressed: true, Keycode: Key.Enter or Key.KpEnter } && Offers && !_offered.EnterTakes(Now)) _code.CancelCodeCompletion();
+            if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Enter or Godot.Key.KpEnter } && Offers && !_offered.EnterTakes(Now)) _code.CancelCodeCompletion();
         };
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () =>

@@ -568,7 +568,7 @@ class D01MotionShell(unittest.TestCase):
         # A key that comes up with no turn under it (Shift let go before Down) leaves the turn that is being checked.
         self.assertLess(finish.index("if ((Model.Previewing ?? Model.Barred) is not { } preview) return;"), finish.index("Drop();"))
         self.assertIn("chrome.CheckSliceTwist(twist, revision, out var owed)", finish)
-        self.assertIn("Model.Check(revision, release, System.Environment.TickCount64);", finish)
+        self.assertIn("Model.Check(revision, release, System.Environment.TickCount64, layerRev);", finish)
         self.assertEqual(slice_shell.count("Model.Release()"), 1)
         self.assertNotIn("InputEventMouse", slice_shell)
         self.assertIn("Model.SetShell(max);", slice_shell)
@@ -1025,7 +1025,9 @@ class HopfRun(unittest.TestCase):
         self.assertIn('"the ring sheet drew a sweep"', text(CORE / "src" / "gpu_test.cpp"))
         turn = text(ROOT / "renderer" / "shell" / "project" / "D02" / "ShellTurn.cs")
         self.assertIn('if (kind == "sweep" && ShellHopf.Drawn != ShellHopf.Chain)', turn)
-        self.assertIn("if (Cap != (int)ActiveGripCap)", turn)
+        # The cap of the armed turn, which a typed turn or one of the slice names itself; else the named grip's.
+        self.assertIn("var armedCap = _armedCap ?? (int)ActiveGripCap;", turn)
+        self.assertIn("if (Cap != armedCap)", turn)
         style = text(ROOT / "renderer" / "shell" / "project" / "D02" / "ShellStyle.cs")
         self.assertIn("if (slot != 1 && ShellTurn.OutlineOnly)", style)
 
