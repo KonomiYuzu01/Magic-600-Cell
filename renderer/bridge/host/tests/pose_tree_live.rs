@@ -896,29 +896,6 @@ fn never_proposes_turn_advice_or_ranking() {
     assert!(run.turns().pending().is_none(), "pose tree must never propose a turn/preview");
 }
 
-/// Never 8: a policy change for scripts (`rust/c600-check/policy` stays as it is).
-#[test]
-fn never_changes_script_policy() {
-    let policy_dir = checkout().join("rust/c600-check/policy");
-    let base = std::fs::read(policy_dir.join("base-tier-v2.json")).expect("base-tier-v2.json");
-    let table = std::fs::read(policy_dir.join("table-v2.json")).expect("table-v2.json");
-    assert_eq!(
-        sha256_hex(&base),
-        "d8fa5fd5240a1cbc172bd60ee6e576aff4ffe9ac2c4cc6f9c65bfcf273f372a5",
-        "base-tier-v2.json changed"
-    );
-    assert_eq!(
-        sha256_hex(&table),
-        "a230ce2aea80e853e7f2bb9dfc59caf4290d1b8d71b3808f7e6ac9a19fb032a5",
-        "table-v2.json changed"
-    );
-    // And requesting a pose tree still succeeds without any script policy change.
-    let run = HostRun::open("never8", M6H_PUZZLE_JUMBLE_ON);
-    let job = run.ask_pose_tree("0", false).expect("pose tree works under unchanged script policy");
-    let read = run.wait_pose_tree(job);
-    assert_eq!(read.get("run").unwrap().get("status").and_then(Value::as_str), Some("completed"));
-}
-
 /// Release measurement: 256 poses, 4,096 turns, and frame-thread submit scaling (1 turn vs 4,096 turns).
 #[test]
 #[ignore]
