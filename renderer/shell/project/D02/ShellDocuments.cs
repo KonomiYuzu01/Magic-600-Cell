@@ -167,6 +167,18 @@ internal static class ShellDocuments
         ShellAdapters.Editor.GoTo(row);
     }
 
+    /// <summary>K2 C5 (ADR-D01.4 item 4): shows the open script that drew, at its line (<see cref="OwnView.Where"/>), or says why not.</summary>
+    internal static string? Open(OwnDrawing drawing, string? pick)
+    {
+        if (sampleOn || documents is not { } set) return SessionRows.NoSession;
+        Document[] scripts = set.Documents.Where(one => one.Kind == DocumentKind.Script).ToArray();
+        string[] texts = scripts.Select(one => one.Text).ToArray();
+        if (OwnView.Where(drawing, pick, texts) is not { } at) return OwnView.NotOpen(drawing, texts);
+        Document of = scripts[at.Script];
+        Open(new Problem(0, default, "", of.Name, at.Line, null, 1) { At = new TextPlace(of, of.Digest, at.Column, false, null) });
+        return null;
+    }
+
     /// <summary>K2 P3: the open row's argument matches open documents only, so the searchable list opens with it.</summary>
     internal static void Search(string argument) => row?.ShowList(argument);
 

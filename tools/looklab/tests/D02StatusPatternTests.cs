@@ -46,6 +46,72 @@ internal static partial class Program
         }
     }
 
+    private static void D02StatusJustMovedAndRoles()
+    {
+        var tokens = new TokenSet(Design, Themes()[0], Design.Densities[0], 1);
+        var table = StatusPatterns.Parse(Read("data/design/status-patterns.json"), tokens);
+        // Never #1: conflict, protected, unchecked_prefix, preview and stale all override just_moved (6),
+        // marks (bits 3..5) and roles (bits 6..7) coexist without replacing any pattern or mark.
+        int[][] patterns = { new[] { 1 }, new[] { 2 }, new[] { 3 }, new[] { 4 }, new[] { 5 } };
+        int[][] marks = { new[] { 1, 6 }, new[] { 2 }, Array.Empty<int>(), Array.Empty<int>() };
+        int[] justMoved = { 1, 2, 3, 4, 5, 6 };
+        var stripRoles = new StripRoles(33, new StripTarget(new StripPlace(7, 2), 6, 1, true), null, null);
+        var roles = StatusPatterns.RolesOf(stripRoles, 8);
+        Check(roles[0].SequenceEqual(new[] { 2 }) && roles[1].SequenceEqual(new[] { 6 }) && roles[2].Length == 0,
+            "target/wanted from solve.roles and empty in_the_way");
+        var bytes = table.Encode(8, patterns, marks, justMoved, roles);
+        Equal(bytes[1], (byte)(StatusPatterns.Protected | (1 << 3)));
+        Equal(bytes[2], (byte)(StatusPatterns.Conflict | (2 << 3) | (StatusPatterns.RoleTarget << 6)));
+        Equal(bytes[3], StatusPatterns.UncheckedPrefix);
+        Equal(bytes[4], StatusPatterns.Preview);
+        Equal(bytes[5], StatusPatterns.Stale);
+        Equal(bytes[6], (byte)(StatusPatterns.JustMoved | (1 << 3) | (StatusPatterns.RoleWanted << 6)));
+        // Without roles or justMoved, output is byte-for-byte identical to the 3-arg Encode.
+        Check(table.Encode(8, patterns, marks, null, null).SequenceEqual(table.Encode(8, patterns, marks)),
+            "default Encode differs");
+        // Never #5: role table validation refuses unknown shape, out-of-range width, and unknown colour token.
+        const string validRoles = """
+            {"format":"magic600-role-styles/1","roles":{
+              "target":{"shape":"solid","colour":"state.preview","width":0.08},
+              "wanted":{"shape":"double","colour":"state.protected","width":0.10},
+              "in_the_way":{"shape":"broken","colour":"state.invalid","width":0.06}
+            }}
+            """;
+        var parsed = StatusPatterns.ParseRoles(validRoles, tokens);
+        Equal(parsed.Entries.Count, 3);
+        // Repair #3: RoleTable has a private constructor only, so no caller can construct an out-of-range code (e.g. 4).
+        Equal(typeof(StatusPatterns.RoleTable).GetConstructors().Length, 0, "RoleTable must have no public constructor");
+        Check(parsed.Entries.Select(e => e.Code).SequenceEqual(new byte[] { 1, 2, 3 }), "role codes must be 1..3");
+        foreach (var bad in new[] {
+            validRoles.Replace("\"solid\"", "\"zigzag\"", StringComparison.Ordinal),
+            validRoles.Replace("0.08", "0.5", StringComparison.Ordinal),
+            validRoles.Replace("0.08", "0.001", StringComparison.Ordinal),
+            validRoles.Replace("\"state.invalid\"", "\"not.a.token\"", StringComparison.Ordinal),
+            validRoles.Replace("\"in_the_way\":{\"shape\":\"broken\",\"colour\":\"state.invalid\",\"width\":0.06}",
+                "\"in_the_way\":{\"shape\":\"broken\",\"colour\":\"state.invalid\",\"width\":0.06},\"extra\":{\"shape\":\"solid\",\"colour\":\"state.preview\",\"width\":0.05}", StringComparison.Ordinal),
+        })
+        {
+            bool refused = false;
+            try { StatusPatterns.ParseRoles(bad, tokens); } catch (InvalidDataException) { refused = true; }
+            Check(refused, "an invalid role table was accepted");
+        }
+        // Repair #4: 5-entry shipped status-patterns.json leaves row 6 empty; 6 entries with just_moved populates code 6; 7 entries refused.
+        Equal(table.Patterns.Count, 5);
+        Check(table.Patterns.All(e => e.Code != StatusPatterns.JustMoved), "5-entry table must leave row 6 empty");
+        string shipped = Read("data/design/status-patterns.json");
+        string sixPatterns = shipped.Replace("\"stale\": {",
+            "\"just_moved\": {\"shape\": \"stripes\", \"colour\": \"state.preview\", \"spacing\": 8, \"width\": 0.25, \"angle\": 0.5}, \"stale\": {", StringComparison.Ordinal);
+        var table6 = StatusPatterns.Parse(sixPatterns, tokens);
+        Equal(table6.Patterns.Count, 6);
+        Equal(table6.Patterns[5].Code, StatusPatterns.JustMoved);
+        Equal(table6.Patterns[5].ShapeCode, 5u);
+        string sevenPatterns = sixPatterns.Replace("\"stale\": {",
+            "\"extra\": {\"shape\": \"hatch\", \"colour\": \"state.preview\", \"spacing\": 8, \"width\": 0.25, \"angle\": 0.5}, \"stale\": {", StringComparison.Ordinal);
+        bool refusedSeven = false;
+        try { StatusPatterns.Parse(sevenPatterns, tokens); } catch (InvalidDataException) { refusedSeven = true; }
+        Check(refusedSeven, "7 pattern entries must be refused");
+    }
+
     private static void D02DraftRowsWithStatusRequests()
     {
         const string request = "ADR-D01.65";

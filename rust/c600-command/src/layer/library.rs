@@ -68,7 +68,8 @@ pub struct LibraryMacro {
     pub word: Option<LibraryWord>,
     /// What `macro.add` answers for this macro now, whatever the draft holds; `None` when the draft takes it.
     pub refusal: Option<Error>,
-    /// Where the word came from, `{"kind", "phase", "entries", "label"}` ([`CommandLayer::library_origin`]); null for a
+    pub import: Option<Import>,
+    /// Where the word came from, including the optional `import` for the host ([`CommandLayer::library_origin`]); null for a
     /// record that gives no macro.
     pub origin: Value,
     /// When the version that stands was saved, as `2026-12-25T12:03:04Z`; `None` where no note says it.
@@ -100,9 +101,8 @@ pub(super) struct SavedWord {
 
 /// Whether `block` is canonical text of FP.17's nine fields.
 fn block_form(block: &str) -> Option<Value> {
-    let read = json::parse(block.as_bytes()).ok()?;
-    let nine = read.as_object().is_some_and(|fields| fields.len() == 9 && fields.contains_key("block"));
-    (nine && read.canonical() + "\n" == block).then_some(read)
+    let read = crate::store::block_reads(block).then(|| json::parse(block.as_bytes()).ok()).flatten()?;
+    read.as_object().is_some_and(|fields| fields.len() == 9 && fields.contains_key("block")).then_some(read)
 }
 
 /// The content digests of the parts of the host's block of a word the solver wrote (BND.23, BND.24): a manual word of the
@@ -200,12 +200,15 @@ impl<S: Store> CommandLayer<S> {
         let value = held.value.as_ref()?;
         let read = read_macro(value);
         let taken = read.as_ref().map_err(Error::clone).and_then(|read| self.takes_macro(read, value, true));
+        let import = if value.provenance == MACRO_PROVENANCE { None } else { self.block_import(&value.provenance) };
+        let origin = read.as_ref().map_or(Value::Null, |read| self.library_origin(read, &value.provenance));
         Some(LibraryMacro {
             reference: MacroRevisionRef { record: record.to_owned(), version: held.version },
             name: record.strip_prefix(MACRO_PREFIX)?.to_owned(),
             // Turning Jumble off helps only a macro that nothing else keeps out.
             refusal: taken.and_then(|()| self.retained_mode()).err(),
-            origin: read.as_ref().map_or(Value::Null, |read| self.library_origin(read, &value.provenance)),
+            import,
+            origin: Import::mark(origin, import),
             saved: self
                 .origins
                 .get(record)
@@ -281,7 +284,9 @@ impl<S: Store> CommandLayer<S> {
             ("next", next),
         ]);
         if read.alphabet == Alphabet::Full && block != MACRO_PROVENANCE && !own_block(&block, &[]) {
-            self.ledger.proposed.add(read.literal, Some(Arc::new(notes::Maker { block, document: None })));
+            self.ledger
+                .proposed
+                .add(read.literal, Some(Arc::new(notes::Maker { block, document: None, import: None })));
         }
         Ok(page)
     }
@@ -554,5 +559,51 @@ impl<S: Store> CommandLayer<S> {
             && read.source == source
             && ways.iter().all(|way| self.way_stands(way, &run.letters))
             && as_written
+    }
+
+    pub(super) fn macro_library_snapshot(&self, check: u64) -> crate::documents::MacroSnap {
+        let (mut rows, mut existing) = (Vec::new(), BTreeMap::new());
+        for (n, r) in &self.records {
+            if n.starts_with(MACRO_PREFIX) || n.starts_with(super::macro_notes::NOTE_PREFIX) {
+                let d = r.value.as_ref().map_or(Value::Null, |v| Value::String(v.digest()));
+                let v = Value::Int(r.version as i64);
+                rows.push(json::object([("d", d), ("n", Value::String(n.clone())), ("v", v)]));
+            }
+            if let (Some(short), Some(v)) = (n.strip_prefix(MACRO_PREFIX), &r.value) {
+                let w = Macro::read(&v.payload).ok().map(|m| (m.alphabet, m.identity, m.literal));
+                existing.insert(short.to_owned(), w);
+            }
+        }
+        let menu = self.twists.as_ref().map(|t| crate::documents::MenuCheck(t.context.clone(), t.menu.clone()));
+        crate::documents::MacroSnap {
+            check: format!("{}:{check}", self.revision.epoch),
+            solve: self.completion.solve,
+            menu,
+            library: digest(&Value::Array(rows)),
+            existing,
+        }
+    }
+
+    pub(super) fn macro_export(&self, macros: &Value, dest: &str) -> Result<crate::documents::MacroExport, Error> {
+        let form = |m: &str| Error::new(code::ARGUMENT_FORM, m);
+        dest.ends_with(crate::documents::MACRO_SET_SUFFIX).then_some(()).ok_or_else(|| form("need `.c600macros`"))?;
+        let list = macros.as_array().filter(|l| !l.is_empty()).ok_or_else(|| form("empty"))?;
+        let (mut seen, mut entries, mut parts) = (BTreeSet::new(), Vec::with_capacity(list.len()), BTreeMap::new());
+        for item in list {
+            let pin = self.macro_pin(item)?;
+            seen.insert(pin.record.clone()).then_some(()).ok_or_else(|| form("duplicate"))?;
+            let val = self.record(&pin.record).expect("checked");
+            let prov = if val.provenance == MACRO_PROVENANCE {
+                let r = self.provenance.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "needs reader"))?;
+                r.assemble("draft", None, &[])?
+            } else {
+                self.provenance.as_ref().map_or(Ok(()), |r| r.check(val.provenance.as_bytes()))?;
+                val.provenance.clone()
+            };
+            parts.extend(self.parts_of(&[&prov]));
+            entries.push((read_macro(val)?, self.macro_note(&pin.record), prov));
+        }
+        entries.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        Ok((self.kernel.identity(), entries, parts))
     }
 }

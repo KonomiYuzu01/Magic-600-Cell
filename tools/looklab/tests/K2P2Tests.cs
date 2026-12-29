@@ -550,12 +550,15 @@ internal static partial class Program
         // Another session, the same one opened anew, and the same opening with the other puzzle.
         host.Opens(before, "sb"); Check(Follows(out why) && why == null, "the window stays with the solve that the host left"); Sequence(changes, new[] { before }); Equal((life.Open.Session, life.Open.EngineRevision), ("sb", host.Revision));
         Check(!Follows(out why), "a switch is made twice"); Equal(changes.Count, 1);
-        host.Opens(before, "sb"); Check(Follows(out why), "the same solve opened anew passes for the same opening"); host.Mode = SessionLifecycle.Jumbling; host.Says(); Check(Follows(out why), "a head of the other puzzle passes for the same one"); Equal(changes.Count, 3);
+        var modeChanges = new List<(string? Was, string? Now)>(); life.ModeChanged += (w, n) => modeChanges.Add((w, n));
+        host.Opens(before, "sb"); Check(Follows(out why), "the same solve opened anew passes for the same opening");
+        host.Mode = SessionLifecycle.Jumbling; host.Says(); Check(!Follows(out why), "a mode change in the same opening switched solves");
+        Equal((changes.Count, life.Open.Puzzle, modeChanges.Count), (2, SessionLifecycle.Jumbling, 1)); Equal(modeChanges[0], (SessionLifecycle.Standard, SessionLifecycle.Jumbling));
         // An answer that cannot be read keeps nothing of the solve that the host has left, and says why.
         host.Opens(@"C:\solves\three", "s3"); host.RefusesStatus = "KN4:persistence.io: the folder is gone (os error 3)";
-        Check(Follows(out why) && why == SessionRows.NoSession + ": the folder is gone" && !life.Open.IsOpen, "the window shows a solve that the host has left"); Equal((changes.Count, changes[^1]), (4, null)); Check(!Follows(out why), "a window without a solve follows one");
+        Check(Follows(out why) && why == SessionRows.NoSession + ": the folder is gone" && !life.Open.IsOpen, "the window shows a solve that the host has left"); Equal((changes.Count, changes[^1]), (3, null)); Check(!Follows(out why), "a window without a solve follows one");
         // The next row finds the solve that is open. It was asked for without one, so it does not run in that one.
-        host.RefusesStatus = null; Equal(life.Run(SessionLifecycle.Resume, @"C:\solves\two", K2P2Press), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal((life.Open.Folder, host.Rows.Count, changes.Count), (@"C:\solves\three", 0, 5));
+        host.RefusesStatus = null; Equal(life.Run(SessionLifecycle.Resume, @"C:\solves\two", K2P2Press), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal((life.Open.Folder, host.Rows.Count, changes.Count), (@"C:\solves\three", 0, 4));
         // A key on its way undoes the opening while the question of a row stands: the row is not sent to the other solve.
         foreach (string row in new[] { SessionLifecycle.Reset, SessionLifecycle.New, SessionLifecycle.Practice })
         {
@@ -856,7 +859,7 @@ internal static partial class Program
         foreach (string call in new[] { "repairPreview?.Forget();", "_posted.Clear();", "ShellMotion.Forget();", "_editor?.Forget();", "_boundRevision = null;", "Feed.End();" }) Check(switched.Contains(call, StringComparison.Ordinal), "the shell's switch keeps what goes with " + call);
         Check(Regex.IsMatch(shell, @"if \(_boundRevision is null && ShellAdapters\.Lifecycle\.Durable\)\s*\{\s*WireGrip\(\);"), "the grip stays with the solve that the window started with");
         Check(Repo(K2P2Source + "D02/ShellPreview.cs").Contains("(_session || ShellAdapters.Lifecycle.Missing is null) && _hostLibrary is { } library", StringComparison.Ordinal), "a solve that opens later has no preview");
-        Check(Repo(K2P2Source + "ShellChrome.cs").Contains("if (ShellAdapters.Owner(command, argument) is ILifecycleAdapter) return;", StringComparison.Ordinal), "a question is echoed as a row that ran");
+        Check(Repo(K2P2Source + "ShellChrome.cs").Contains("if (ShellAdapters.Owner(command, argument) is ILifecycleAdapter or IStripAdapter { Reads: true }) return;", StringComparison.Ordinal), "a question is echoed as a row that ran");
     }
 
     // What the window's own models keep of a solve is gone with it: the time, the grip's marks, the cap that Local drew and
@@ -1011,8 +1014,8 @@ internal static partial class Program
     {
         using var temp = new TestFolder();
         LearnLadder ladder = LearnLadder.Load(D03ELearnFolder); LearnLevel level = ladder.Levels.First(l => l.Fixture != null);
-        Equal(SessionLifecycle.LevelFixture(temp.Path, level), ((string?)null, level.Id + ": not in this build yet (practice fixture " + level.Fixture + ")"));
-        Equal(SessionLifecycle.LevelFixture(null, level).Missing, level.Id + ": not in this build yet (practice fixture " + level.Fixture + ")");
+        Equal(SessionLifecycle.LevelFixture(temp.Path, level), ((string?)null, level.Id + SessionLifecycle.NoStart));
+        Equal(SessionLifecycle.LevelFixture(null, level).Missing, level.Id + ": its start is not in this build yet; practise on a copy of your solve with \"Open full-model practice copy\"");
         string file = Path.Combine(Directory.CreateDirectory(Path.Combine(temp.Path, "practice", level.Fixture!)).FullName, "fixture.json"); File.WriteAllText(file, "{}");
         Equal(SessionLifecycle.LevelFixture(temp.Path, level), (file, (string?)null));
         Equal(SessionLifecycle.LevelFixture(temp.Path, level with { Fixture = null }), ((string?)null, level.Id + ": " + SessionLifecycle.NeedsFixture));

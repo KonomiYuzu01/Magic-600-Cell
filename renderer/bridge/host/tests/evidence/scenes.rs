@@ -8,8 +8,12 @@ use c600_render::FakeCore;
 use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep};
 use c600_shell_host::preload::load_exact;
-use c600_shell_host::research::{m6h_research_open, m6h_research_palette};
+use c600_shell_host::research::{
+    m6h_research_close, m6h_research_grant_read, m6h_research_invoke, m6h_research_open, m6h_research_palette,
+    m6h_research_read, m6h_research_status,
+};
 use c600_shell_host::results::*;
+use c600_shell_host::services::m6h_open_folder;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use c600_tools::tool::named_word_block;
@@ -20,6 +24,8 @@ use std::sync::Arc;
 use std::{io, ptr};
 
 const VARIABLE: &str = "M600_EVIDENCE";
+mod customised;
+mod m2;
 
 pub fn play(name: &str, root: &Path) {
     let input = io::stdin().as_raw_handle() as usize;
@@ -30,8 +36,10 @@ pub fn play(name: &str, root: &Path) {
     match name {
         "commands" => commands(root),
         "pictures" => pictures(root),
+        "still" => still(root),
         "preview" => preview(root),
         "m1" => m1(root),
+        "m2-start" => m2::start(root),
         "rollback" => rollback(root),
         "playback" => playback(root),
         "openings" => openings(root),
@@ -41,6 +49,7 @@ pub fn play(name: &str, root: &Path) {
         "made" => made(root),
         "silent" => silent(root),
         "turns" => turns(root),
+        "customised" => customised::play(root),
         other => panic!("no scene {other}"),
     }
 }
@@ -359,7 +368,9 @@ fn m1(root: &Path) {
     let twin = std::env::var("J4_CASE").unwrap();
     let run = preview_host();
     let shim = run.shim;
-    run.resume(&root.join("M1/session"));
+    let task = if twin.starts_with('M') { twin.split('_').next().unwrap() } else { "M1" };
+    if task=="M2" { m2::resume(&run,root); }
+    else { run.resume(&root.join(task).join("session")); }
     let mut event = 100;
     let mut press = || {
         signal("press");
@@ -385,6 +396,13 @@ fn m1(root: &Path) {
         show();
     };
     show();
+    if task == "M2" { return m2::play(&run,&twin,press,show); }
+    if matches!(task, "M3" | "M4") {
+        return library(&run, root, task, press, show);
+    }
+    if task != "M1" {
+        return jumble(&run, &twin, press, show);
+    }
     if twin == "early" || twin == "pending" {
         press();
         camera(true);
@@ -409,7 +427,7 @@ fn m1(root: &Path) {
     m6h_evidence(3, id, 0);
     press();
     if twin == "zero" { m6h_evidence(1, 0, 0); }
-    if twin == "retry" {
+    if twin.starts_with("retry") {
         // As in results.rs, occupy the first turn's revision so the deferred adoption fails.
         let labels: Vec<_> = (0..SLOTS as u32).collect();
         let image = EngineImage { revision: 3, labels: &labels, pose: None, digest: [0; 32] };
@@ -420,16 +438,28 @@ fn m1(root: &Path) {
     assert_eq!(word(&run.answer(), "status/name"), "committed");
     // SAFETY: same live handle and pane.
     unsafe {
-        if twin == "retry" {
+        if twin.starts_with("retry") {
             assert_eq!(m6h_pump(run.host), M6H_E_UNAVAILABLE);
+            if twin == "retry_draft" {
+                signal("held"); // Still seeing the preview while the committed head awaits recovery.
+                press();
+                run.key("KeyJ");
+            }
             run.ok(m6h_recover(run.host));
         }
         run.ok(m6h_set_pane_flags(run.host, 0, 0));
     }
     show();
+    if twin == "retry_draft" {
+        press();
+        run.invoke("session.undo", hint(3, 3));
+        assert_eq!(word(&run.answer(), "status/name"), "committed");
+        show();
+    }
     for row in ["session.undo", "session.redo"] {
         press();
         let order = if row == "session.undo" { 2 } else { 3 };
+        let order = if twin == "retry_draft" { order + 2 } else { order };
         run.invoke(row, hint(order, 2));
         assert_eq!(word(&run.answer(), "status/name"), "committed");
         if twin == "pending" && row == "session.redo" {
@@ -464,6 +494,366 @@ fn m1(root: &Path) {
     }
 }
 
+fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: impl Fn()) {
+    let case = std::env::var("J4_CASE").unwrap();
+    let send = |press: &mut dyn FnMut(), row: &str, args| {
+        press();
+        if row.starts_with("Key") {
+            run.key(row);
+        } else {
+            run.invoke(row, args);
+            let receipt = run.answer();
+            assert_ne!(word(&receipt,"status/name"), "refused", "{row} {}", receipt.canonical());
+        }
+        show();
+    };
+    let send_job = |press: &mut dyn FnMut(), row: &str, args| -> Value {
+        press();
+        let job = run.invoke(row, args);
+        assert!(job > 0, "{row} {}", run.answer().canonical());
+        let command = word(&run.answer(), "command").to_owned();
+        let start = Instant::now();
+        while !run.ended(job as i64) {
+            assert!(start.elapsed() < Duration::from_secs(300));
+            run.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let receipt = run.receipts().into_iter().find(|r| word(r, "command") == command).unwrap();
+        let digest = word(&receipt, "result/digest").to_owned();
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe {
+            m6h_job_result(run.host, command.as_ptr(), command.len(), ptr::null(), 0, digest.as_ptr(), digest.len())
+        });
+        let value = at(&run.answer(), "value").clone();
+        show();
+        value
+    };
+    let open_docs = |run: &Run, dir: &Path| -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = path(dir);
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe { m6h_open_folder(run.host, p.as_ptr(), p.len()) });
+        word(&run.answer(), "folder").to_owned()
+    };
+    let undo_last = |run: &Run, auto: bool, press: &mut dyn FnMut()| {
+        let last = run.receipts().pop().unwrap();
+        let hint = at(&last, "history/mechanical/undo").clone();
+        if auto {
+            m6h_evidence(1, 0, 0);
+        } else {
+            press();
+        }
+        run.invoke("session.undo", json::object([("hint", hint)]));
+        assert_eq!(word(&run.answer(), "status/name"), "committed", "{}", run.answer().canonical());
+        show();
+    };
+    let fixture = json::parse(std::env::var("J5_OPERANDS").unwrap().as_bytes()).unwrap();
+    let mut m3_macro: Option<String> = None;
+    if case == "M3_import" {
+        let docs = root.parent().unwrap().join("docs");
+        let folder = open_docs(run, &docs);
+        let file = format!("{folder}/pack.c600macros");
+        let s_name = word(&fixture, "S");
+        let s_short = s_name.strip_prefix("macro/").unwrap();
+        let s_ref = json::object([("record", text(s_name)), ("version", Value::Int(1))]);
+        send_job(&mut press, "file.macro.export", json::object([("destination", text(&file)), ("macros", Value::Array(vec![s_ref]))]));
+        let ans = send_job(&mut press, "file.macro.check", args([("file", &file)]));
+        let checked = json::object([
+            ("check", at(&ans, "check").clone()),
+            ("file", text(&file)),
+            ("sha256", at(&ans, "sha256").clone()),
+        ]);
+        send(&mut press, "file.macro.import", json::object([
+            ("checked", checked),
+            ("confirm", Value::Bool(true)),
+            ("rename", json::object([(s_short, text("brought"))])),
+        ]));
+        let brought = json::object([("record", text("macro/brought")), ("version", Value::Int(1))]);
+        send(&mut press, "macro.select", json::object([("macro", brought.clone())]));
+        send(&mut press, "macro.add", json::object([("macro", brought), ("phase", text("Core"))]));
+        play_draft(run, &mut press, &show);
+        let committed = run.receipts().pop().unwrap();
+        let entry = at(&committed, "history/mechanical/undo/target").clone();
+        undo_last(run, false, &mut press);
+        let hist = json::object([("history", json::object([("first", entry.clone()), ("last", entry)]))]);
+        send(&mut press, "macro.save", json::object([("name", text("laundered")), ("word", hist), ("confirm", Value::Bool(true))]));
+        m3_macro = Some("macro/laundered".into());
+    }
+    if task == "M3" {
+        send(&mut press, "orbit.switch", json::object([("orbit", Value::Int(33))]));
+        for role in ["A", "B"] {
+            send(&mut press, "buffer.assign", json::object([("role",text(role)), ("position",at(&fixture,role).clone())]));
+        }
+        let x = at(&fixture,"X").clone();
+        send(&mut press, "target.current.set", json::object([("piece",x.clone()), ("destination",x)]));
+        send(&mut press, "setup.search", args([("for","target")]));
+    } else if std::env::var("J5_PHASE").unwrap() == "save" {
+        if case == "M4_import" {
+            let docs = root.parent().unwrap().join("docs");
+            let folder = open_docs(run, &docs);
+            let file = format!("{folder}/pack.c600macros");
+            let recipe = Value::Array(vec![json::object([
+                ("kind", text("word")),
+                ("moves", Value::Array(vec![Value::Int(1), Value::Int(2)])),
+            ])]);
+            send(&mut press, "macro.save", json::object([
+                ("name", text("brought")),
+                ("word", json::object([("recipe", recipe)])),
+                ("confirm", Value::Bool(true)),
+            ]));
+            let mref = json::object([("record", text("macro/brought")), ("version", Value::Int(1))]);
+            send_job(&mut press, "file.macro.export", json::object([
+                ("destination", text(&file)),
+                ("macros", Value::Array(vec![mref])),
+            ]));
+            undo_last(run, false, &mut press);
+            let ans = send_job(&mut press, "file.macro.check", args([("file", &file)]));
+            let checked = json::object([
+                ("check", at(&ans, "check").clone()),
+                ("file", text(&file)),
+                ("sha256", at(&ans, "sha256").clone()),
+            ]);
+            send(&mut press, "file.macro.import", json::object([("checked", checked), ("confirm", Value::Bool(true))]));
+            send(&mut press, "recording.start", args([("name", "take")]));
+            let brought = json::object([("record", text("macro/brought")), ("version", Value::Int(3))]);
+            send(&mut press, "macro.select", json::object([("macro", brought.clone())]));
+            send(&mut press, "macro.add", json::object([("macro", brought), ("phase", text("Core"))]));
+            play_draft(run, &mut press, &show);
+            send(&mut press, "recording.stop", args([("recording", "take")]));
+        } else {
+            send(&mut press, "recording.start", args([("name","take")]));
+            send(&mut press, "KeyK", Value::Null);
+            send(&mut press, "KeyL", Value::Null);
+            send(&mut press, "recording.stop", args([("recording","take")]));
+        }
+        send(&mut press, "recording.convert", args([("recording","take"), ("target","draft")]));
+        let word = args([("record","draft/recording/take")]);
+        send(&mut press, "macro.save", json::object([("name",text("mine")), ("word",word), ("confirm",Value::Bool(true))]));
+        if case == "M4_reopen" {
+            run.close();
+            run.resume(&root.join(task).join("session"));
+            show();
+        } else if case != "M4_unbroken" {
+            return;
+        }
+    }
+    let name = m3_macro.as_deref().unwrap_or(if task == "M3" { word(&fixture,"S") } else { "macro/mine" });
+    let mut reference = json::object([("record",text(name)), ("version",Value::Int(1))]);
+    send(&mut press, "macro.select", json::object([("macro",reference.clone())]));
+    let rollback = |press: &mut dyn FnMut(), target| {
+        let order = number(&run.receipts().pop().unwrap(),"history/mechanical/undo/order");
+        send(press,"session.rollback",hint(order,target));
+    };
+    if matches!(case.as_str(),"M4_rollback"|"M4_turns") {
+        let target = number(&run.receipts().pop().unwrap(),"history/mechanical/undo/target");
+        for _ in 0..2 {
+            if case=="M4_turns" { send(&mut press,"KeyK",Value::Null); }
+            else { send(&mut press,"macro.add",json::object([("macro",reference.clone()),("phase",text("Prepare"))])); }
+        }
+        rollback(&mut press,target);
+    }
+    if matches!(case.as_str(), "M4_undo" | "M4_undo_auto") {
+        send(&mut press, "macro.add", json::object([("macro", reference.clone()), ("phase", text("Prepare"))]));
+        undo_last(run, case == "M4_undo_auto", &mut press);
+    }
+    let add_row = if matches!(case.as_str(), "M3_import" | "M4_import") { "macro.replace" } else { "macro.add" };
+    send(&mut press, add_row, json::object([("macro",reference.clone()), ("phase",text("Core"))]));
+    if matches!(case.as_str(), "M3_undo" | "M3_undo_auto" | "M4_undo") {
+        send(&mut press, "macro.add", json::object([("macro", reference), ("phase", text("Core"))]));
+        undo_last(run, case == "M3_undo_auto", &mut press);
+    }
+    if task == "M3" {
+        let setup = json::parse(word(&fixture,"K").as_bytes()).unwrap();
+        let row = json::object([("for",text("target")), ("orbit",Value::Int(33)),
+            ("node",at(&setup,"node").clone()), ("position",at(&fixture,"X").clone())]);
+        send(&mut press, "setup.row.use", json::object([("row",row)]));
+        if case == "M3_undo" {
+            undo_last(run, false, &mut press);
+            let redo_hint = at(&run.receipts().pop().unwrap(), "history/mechanical/redo").clone();
+            send(&mut press, "session.redo", json::object([("hint", redo_hint)]));
+            send(&mut press, "operation.phase.edit", json::object([("phase", text("Prepare")), ("word", args([("text", "word[+1]")]))]));
+            undo_last(run, false, &mut press);
+        }
+    }
+    play_draft(run, &mut press, &show);
+    if case == "M4_twice" {
+        play_draft(run, &mut press, &show);
+    }
+    if case == "M4_again" {
+        for _ in 0..3 { undo_last(run,false,&mut press); }
+        let redo = at(&run.receipts().pop().unwrap(),"history/mechanical/redo").clone();
+        send(&mut press,"session.redo",json::object([("hint",redo)]));
+        reference = json::object([("record",text(name)), ("version",Value::Int(3))]);
+        send(&mut press,"macro.select",json::object([("macro",reference.clone())]));
+        send(&mut press,"macro.add",json::object([("macro",reference),("phase",text("Core"))]));
+        play_draft(run, &mut press, &show);
+    }
+    if task == "M3" {
+        press();
+        let z = at(&fixture,"Z").clone();
+        run.invoke("target.current.set",json::object([("piece",z.clone()),("destination",z)]));
+        assert_ne!(word(&run.answer(),"status/name"),"refused");
+        show();
+    }
+}
+
+fn play_draft(run: &Run, press: &mut impl FnMut(), show: &impl Fn()) {
+    use c600_render::abi::PANE_PREVIEW;
+    press();
+    let id = run.invoke("operation.preview", json::object([("draft",c600_command::solving::draft_ref())]));
+    assert!(id > 0, "{}", run.answer().canonical());
+    let start = Instant::now();
+    while !run.ended(id as i64) {
+        assert!(start.elapsed() < Duration::from_secs(300));
+        run.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    run.settle();
+    // SAFETY: same live handle and fake pane throughout the scene.
+    unsafe {
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, PANE_PREVIEW));
+    }
+    show();
+    m6h_evidence(3,id,0);
+    press();
+    run.invoke("operation.execute", json::object([("preview",Value::Int(id as i64))]));
+    assert_eq!(word(&run.answer(),"status/name"), "committed", "{}",run.answer().canonical());
+    // SAFETY: restore the live pane on the same handle.
+    run.ok(unsafe { m6h_set_pane_flags(run.host, 0, 0) });
+    show();
+}
+
+fn jumble(run: &Run, task: &str, mut press: impl FnMut(), show: impl Fn()) {
+    use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+    use c600_render::abi::PANE_PREVIEW;
+    use c600_shell_host::preview::m6h_preview_build;
+    let base = || at(run.receipts().last().unwrap(), "after").clone();
+    let revision = || json::object([("revision", base())]);
+    if task.starts_with("M7") {
+        let again = task == "M7_again";
+        if again {
+            for row in ["jumble.on", "jumble.off"] {
+                press();
+                run.invoke(row, revision());
+                assert_eq!(word(&run.answer(),"status/name"), "committed");
+                show();
+            }
+        }
+        press();
+        run.invoke("jumble.on", revision());
+        assert_eq!(word(&run.answer(),"status/name"), "committed");
+        show();
+        press();
+        let set = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c".to_owned();
+        let order = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c".to_owned();
+        let letter = Binding { request: menu_request(&set, &order, 17), cap: 57, operation: Operation::MenuDirect,
+            menu: Some(MenuPin { set, order }) };
+        let Value::Object(mut fields) = letter.to_json() else { unreachable!() };
+        let cap = fields.remove("cap").unwrap();
+        run.invoke("jumble.twist.menu", json::object([("cap", cap), ("letter", Value::Object(fields)), ("revision", base())]));
+        assert_eq!(word(&run.answer(),"status/name"), "committed");
+        show();
+        press();
+        run.invoke("jumble.off", revision());
+        assert_eq!(word(&run.answer(),"status/name"), "refused");
+        show();
+        press();
+        let turn = if again { 4 } else { 2 };
+        run.invoke("session.undo", hint(turn,turn));
+        assert_eq!(word(&run.answer(),"status/name"), "committed");
+        show();
+        press();
+        run.invoke("jumble.off", revision());
+        assert_eq!(word(&run.answer(),"status/name"), "committed");
+        return show()
+    }
+    let ask = |cap, cancel| {
+        let job = run.invoke("jumble.repair.list", json::object([
+            ("snapshot", base()), ("cap", Value::Int(cap)), ("max_chunk", Value::Int(8))]));
+        assert_ne!(job,0);
+        let command = word(&run.answer(),"command").to_owned();
+        if cancel { run.cancel(M6H_JOB_SESSION, job); }
+        let start = Instant::now();
+        while !run.ended(job as i64) {
+            assert!(start.elapsed().as_secs() < 300);
+            run.pump();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        (job, command)
+    };
+    let read = |command: &str| {
+        // SAFETY: live handle, readable command and empty optional digests.
+        run.ok(unsafe { m6h_job_result(run.host,command.as_ptr(),command.len(),ptr::null(),0,ptr::null(),0) });
+        run.answer()
+    };
+    let mut late = None;
+    if matches!(task, "M8_other" | "M8_uncommitted" | "M8_cancel") {
+        let cancel = task == "M8_cancel";
+        let cap = if cancel { 57 } else { 56 };
+        press();
+        m6h_evidence(9,cap,0);
+        show();
+        press();
+        let (_, command) = ask(cap as i64, cancel);
+        if cancel { read(&command); } else { late = Some(command); }
+        show();
+    }
+    press();
+    m6h_evidence(9,57,0);
+    show();
+    press();
+    let (job, command) = ask(57, false);
+    let answer = read(&command);
+    let list = at(&answer,"value/rows");
+    let rows = list.as_array().unwrap();
+    let index = rows.len() as u64;
+    let row = rows.last().unwrap().as_array().unwrap();
+    let [x,d,y,z] = [0,1,2,3].map(|i| row[i].as_i64().unwrap() as u64);
+    let tag = u64::from_str_radix(&sha256_hex(list.canonical().as_bytes())[..15],16).unwrap();
+    m6h_evidence(10,job,tag);
+    show();
+    if let Some(other) = late { assert_eq!(at(&read(&other),"value/parameters/cap"), &Value::Int(56)); }
+    if task == "M8_uncommitted" { return }
+    if task == "M8_twice" { assert_eq!(read(&command), answer); }
+    press();
+    m6h_evidence(11,job,((-row[4].as_i64().unwrap() as u64)<<44)|(index<<28)|(x<<22)|(d<<12)|(y<<6)|z);
+    show();
+    press();
+    let word = [[57,x as u32],[d as u32,y as u32],[57,z as u32]];
+    // SAFETY: the word and the single fake pane live through these calls.
+    unsafe {
+        run.ok(m6h_preview_build(run.host, word.as_ptr(), if z == 0 { 2 } else { 3 }));
+        let built = run.answer();
+        let id = at(&built,"id").as_i64().unwrap();
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, PANE_PREVIEW));
+        show();
+        m6h_evidence(3,id as u64,0);
+        press();
+        run.invoke("jumble.word.commit", at(&built,"commit_args").clone());
+        assert_eq!(at(&run.answer(),"status/name").as_str(),Some("committed"));
+        run.ok(m6h_set_pane_flags(run.host, 0, 0));
+    }
+    show();
+    if task == "M8_again" {
+        press();
+        let (later, command) = ask(57, false);
+        let checked = read(&command);
+        let rows = at(&checked,"value/rows");
+        if !rows.as_array().unwrap().is_empty() {
+            m6h_evidence(10,later,u64::from_str_radix(&sha256_hex(rows.canonical().as_bytes())[..15],16).unwrap());
+        }
+        show();
+    }
+    for (order, row) in [(4,"session.undo"),(5,"session.redo")] {
+        press();
+        run.invoke(row,hint(order,4));
+        assert_eq!(at(&run.answer(),"status/name").as_str(),Some("committed"));
+        show();
+    }
+}
+
 fn pictures(root: &Path) {
     let run = Run::new();
     run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
@@ -478,6 +868,19 @@ fn pictures(root: &Path) {
     }
     run.settle();
     run.show();
+}
+
+/// A window that stands draws on, and only what changes is told.
+fn still(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    (0..40).for_each(|_| run.show());
+    m6h_evidence(1, 101, 0);
+    (0..40).for_each(|_| run.show());
+    let other = [1., 0., 0., 0., 0., 0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1.];
+    // SAFETY: the handle is live and the matrix holds 16 floats.
+    unsafe { run.ok(m6h_set_camera(run.host, other.as_ptr())) };
+    (0..40).for_each(|_| run.show());
 }
 
 fn commands(root: &Path) {
@@ -709,17 +1112,172 @@ fn views() {
     runs("forever");
 }
 
-/// A research session is no solve, and what is sent to it has no row.
+/// A full M9 research flow beside a live solve: refused import, valid import, claims, R01 check + report + read +
+/// reproduce, second failed check, synchronously refused call, close, and solve untouched.
 fn research(root: &Path) {
     let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    run.key("KeyJ");
     let folder = path(&root.join("research"));
-    // SAFETY: a live handle and readable bytes.
+    // SAFETY: live handle and readable UTF-8 path.
     run.ok(unsafe { m6h_research_open(run.host, folder.as_ptr(), folder.len(), 0) });
-    // SAFETY: a live handle.
+    // SAFETY: live handle.
     while unsafe { m6h_research_palette(run.host) } != M6H_OK {
         run.pump();
         std::thread::sleep(Duration::from_millis(2));
     }
+    let grant = |name: &str, file: &Path, expect_ready: bool| {
+        let p = path(file);
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe { m6h_research_grant_read(run.host, name.as_ptr(), name.len(), p.as_ptr(), p.len()) });
+        loop {
+            run.pump();
+            // SAFETY: live handle.
+            run.ok(unsafe { m6h_research_status(run.host) });
+            let ans = run.answer();
+            let st = word(at(&ans, "grants").get(name).unwrap(), "state");
+            if st != "loading" {
+                assert_eq!(st == "ready", expect_ready, "{name}: {st}");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    const MANIFEST: &str = "work/experiments/language-lx/envelope-facts/MANIFEST.json";
+    const R01: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json";
+    const R01_CHECK: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json";
+    const STOP: &str = "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json";
+    const JAMS: &str = "research/jumbling/restoration/16-six-jams/jams.json";
+    const TABLE: &str = "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json";
+    const MENU: &str = "fixtures/wj-I_a.menu.json";
+    const R01_GROUP: &str = "15/macro:research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json#";
+    const R01_DIGEST: &str = "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472";
+    // Build a valid ps1.38-git-manifest/1 for the 4 real corpus members plus the menu file in root.
+    let members = [R01, R01_CHECK, STOP, JAMS];
+    let mut records = Vec::new();
+    let mut entries_for_hash: Vec<(String, String)> = Vec::new();
+    for m in members {
+        let bytes = std::fs::read(checkout().join(m)).expect(m);
+        let sha = sha256_hex(&bytes);
+        let canon = json::parse(&bytes).expect("json").canonical();
+        let csha = sha256_hex(canon.as_bytes());
+        let blob = "0".repeat(40);
+        entries_for_hash.push((m.to_owned(), blob.clone()));
+        records.push(json::object([
+            ("path", text(m)),
+            ("git_blob", text(&blob)),
+            ("stored_sha256", text(&sha)),
+            ("stored_bytes", Value::Int(bytes.len() as i64)),
+            ("decoded_sha256", text(&sha)),
+            ("decoded_bytes", Value::Int(bytes.len() as i64)),
+            ("canonical_sha256", text(&csha)),
+            ("canonical_bytes", Value::Int(canon.len() as i64)),
+        ]));
+    }
+    entries_for_hash.sort();
+    let full: String = entries_for_hash.iter().map(|(p, b)| format!("{p}\0{b}\n")).collect();
+    let rec_sha = sha256_hex(Value::Array(records.clone()).canonical().as_bytes());
+    let full_sha = sha256_hex(full.as_bytes());
+    let manifest_val = json::object([
+        ("format", text("ps1.38-git-manifest/1")),
+        ("records", Value::Array(records)),
+        ("auxiliary_corpus", Value::Array(vec![])),
+        ("record_manifest_sha256", text(&rec_sha)),
+        ("full_corpus_manifest_sha256", text(&full_sha)),
+        ("full_corpus_entries", Value::Int(members.len() as i64)),
+    ]);
+    let manifest_path = root.join("manifest.json");
+    std::fs::write(&manifest_path, manifest_val.canonical()).unwrap();
+    let fixture = std::fs::read(checkout().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    let menu_bytes = at(&json::parse(&fixture).unwrap(), "menu").canonical();
+    let menu_path = root.join("menu.json");
+    std::fs::write(&menu_path, menu_bytes).unwrap();
+
+    grant(MANIFEST, &manifest_path, true);
+    grant(R01, &checkout().join(R01), true);
+    grant(R01_CHECK, &checkout().join(R01_CHECK), true);
+    grant(STOP, &checkout().join(STOP), true);
+    grant(TABLE, &checkout().join(TABLE), true);
+    grant(MENU, &menu_path, true);
+    // Refused grant (missing file).
+    grant("missing.json", &root.join("does-not-exist.json"), false);
+
+    let r_invoke = |row: &str, args: Value| -> (String, String, u64) {
+        let s = args.canonical();
+        let mut job = 0;
+        // SAFETY: live handle and readable bytes.
+        run.ok(unsafe { m6h_research_invoke(run.host, row.as_ptr(), row.len(), s.as_ptr(), s.len(), &mut job) });
+        let ans = run.answer();
+        (word(&ans, "command").to_owned(), word(&ans, "request").to_owned(), job)
+    };
+    let r_wait_read = |cmd: &str, req: &str| -> Value {
+        loop {
+            run.pump();
+            // SAFETY: live handle and readable bytes.
+            run.ok(unsafe { m6h_research_read(run.host, cmd.as_ptr(), cmd.len(), req.as_ptr(), req.len()) });
+            let ans = run.answer();
+            if word(&ans, "state") != "loading" {
+                return ans;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    // Refused import (jams.json not yet granted).
+    let import_args = json::object([
+        ("manifest", text(MANIFEST)),
+        ("members", Value::Array(members.iter().map(|m| text(m)).collect())),
+    ]);
+    let (c, q, _) = r_invoke("research.archive.import", import_args.clone());
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "error");
+    // Grant jams.json and import cleanly.
+    grant(JAMS, &checkout().join(JAMS), true);
+    let (c, q, _) = r_invoke("research.archive.import", import_args);
+    let imp = r_wait_read(&c, &q);
+    assert_eq!(word(&imp, "state"), "current", "{}", imp.canonical());
+    // Claims read.
+    let (c, q, _) = r_invoke("research.claims", args([("group", R01_GROUP)]));
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "current");
+    // Passing check run of R01.
+    let check_args = json::object([
+        ("checker", text("s15.macro")),
+        ("certificate", text(R01)),
+        ("inputs", args([("table", TABLE), ("menu", MENU), ("jams", JAMS)])),
+        ("level", text("poses")),
+        ("digest", text(R01_DIGEST)),
+        ("puzzle", text("jumbling")),
+    ]);
+    let (c, q, _) = r_invoke("research.check.run", check_args.clone());
+    let run_ans = r_wait_read(&c, &q);
+    assert_eq!(word(&run_ans, "state"), "current", "{}", run_ans.canonical());
+    let run_sha = word(&run_ans, "answer/answer/run").to_owned();
+    // Report read.
+    let (c, q, _) = r_invoke("research.check.report", json::object([("run", text(&run_sha)), ("check", Value::Int(0))]));
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "current");
+    // Reproduce.
+    let (c, q, _) = r_invoke("research.run.reproduce", args([("run", &run_sha)]));
+    let repro_ans = r_wait_read(&c, &q);
+    assert_eq!(word(&repro_ans, "answer/answer/answer/kind"), "same");
+    // Second check run that fails (unknown checker) — must never report the earlier run's verdict.
+    let bad_check = json::object([
+        ("checker", text("no.such.checker")),
+        ("certificate", text(R01)),
+        ("inputs", args([("table", TABLE), ("menu", MENU), ("jams", JAMS)])),
+        ("level", text("poses")),
+        ("digest", text(R01_DIGEST)),
+        ("puzzle", text("jumbling")),
+    ]);
+    let (c, q, _) = r_invoke("research.check.run", bad_check);
+    assert_eq!(word(&r_wait_read(&c, &q), "state"), "error");
+    // Synchronously refused solving row in research session.
+    let bad_row = "twist.apply";
+    let mut job = 0;
+    // SAFETY: live handle and readable bytes.
+    let code = unsafe { m6h_research_invoke(run.host, bad_row.as_ptr(), bad_row.len(), ptr::null(), 0, &mut job) };
+    assert_ne!(code, M6H_OK);
+    // Close research session cleanly.
+    // SAFETY: live handle.
+    run.ok(unsafe { m6h_research_close(run.host) });
+    say(&json::object([("run", text(&run_sha))]));
 }
 
 /// Two solves by the row that makes one, the second beside the first, and a practice copy after one that fails.

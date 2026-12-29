@@ -2140,3 +2140,74 @@ pub fn journal<S: Store>(layer: &CommandLayer<S>, arg: &[u8], ty: &QTy) -> Resul
     };
     Ok(Value::record(order.iter().map(|&name| (name, value(name))).collect()))
 }
+
+/// The names the solver chose, read with `read_snapshot<T>("choices", ())`. The unit argument makes this an
+/// engine read, so a workspace record of the same name cannot answer it.
+pub const CHOICES: &str = "choices";
+const CHOICE_FIELDS: [&str; 7] = ["buffer_a", "buffer_b", "locked_orbits", "orbit", "picked", "target", "wanted"];
+const PICK_LIMIT: usize = 1_000;
+
+/// Exact lists in the declared order. A zero is a name, never an absent choice.
+pub fn choices_type() -> QTy {
+    exact(Ty::Record(CHOICE_FIELDS.map(|name| (name.to_owned(), list(Ty::Nat))).into()))
+}
+
+/// Two buffer numbers, every lock, the orbit, target, wanted piece and all picks. Charge one
+/// pass over that bounded answer. Each integer fits in the space of the largest home position.
+pub fn choices_read_tariff(arg: &[u8], ty: &QTy) -> Result<RowTariff, &'static str> {
+    if ty != &choices_type() {
+        return Err(TYPE_MISMATCH);
+    }
+    if arg != b"null\n" {
+        return Err(code::ARGUMENT_FORM);
+    }
+    let empty = Value::record(CHOICE_FIELDS.map(|name| (name, Value::list(vec![]))).into()).size();
+    let count = (2 + ORBITS + 3 + PICK_LIMIT) as u128;
+    Ok(RowTariff { kernel_cost: count, result_bound: empty + count * Value::int(PIECES - 1).size() })
+}
+
+/// Refuse the entire selection, with its size, before copying any of its members into the answer.
+pub fn check_picked(names: &c600_command::layer::roles::Choices) -> Result<(), c600_command::Error> {
+    let count = names.picked.len();
+    if count > PICK_LIMIT {
+        let why = format!("choices cannot read {count} picked pieces. Select at most {PICK_LIMIT}.");
+        return Err(c600_command::Error::new(code::ARGUMENT_FORM, why));
+    }
+    Ok(())
+}
+
+/// A live layer supplies its own names. A worker's layer has the copied state and locks but no workspace,
+/// so it takes the names copied with them at launch.
+pub fn choices<S: Store>(
+    layer: &CommandLayer<S>,
+    copied: Option<&c600_command::layer::roles::Choices>,
+    arg: &[u8],
+    ty: &QTy,
+) -> Result<Value, &'static str> {
+    choices_read_tariff(arg, ty)?;
+    if layer.jumbled().is_some() {
+        return Err(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+    }
+    let live;
+    let names = match copied {
+        Some(names) => names,
+        None => {
+            live = layer.choices();
+            &live
+        }
+    };
+    check_picked(names).map_err(|error| error.code)?;
+    let [buffer_a, buffer_b] = names.buffers;
+    let (target, wanted) = names.target.unzip();
+    let numbers = |ns: Vec<i64>| Value::list(ns.into_iter().map(Value::int).collect());
+    let lists = [
+        buffer_a.into_iter().collect(),
+        buffer_b.into_iter().collect(),
+        layer.protected().orbits().iter().map(|&n| n as i64).collect(),
+        names.orbit.into_iter().collect(),
+        names.picked.iter().map(|&n| n as i64).collect(),
+        target.into_iter().collect(),
+        wanted.into_iter().collect(),
+    ];
+    Ok(Value::record(CHOICE_FIELDS.into_iter().zip(lists.map(numbers)).collect()))
+}

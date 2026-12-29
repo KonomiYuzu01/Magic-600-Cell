@@ -137,6 +137,7 @@ fn fixture() -> &'static Value {
         json::parse(&fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap()
     })
 }
+pub fn jumble_pin() -> Value { identity_json(&ctx().identity(Some(&menu()))) }
 fn menu() -> Menu {
     Menu::from_record(&ctx(), v(fixture(), "menu")).unwrap()
 }
@@ -153,10 +154,6 @@ impl Provenance for Reader {
         Ok(())
     }
     fn assemble(&self, _: &str, _: Option<&str>, parts: &[String]) -> Result<String, Error> {
-        // As the tools' reader has it: a draft of the solver's own steps is the solver's own word.
-        if parts.is_empty() {
-            return Ok("{\"author\":\"own\",\"producer\":{\"kind\":\"manual\"}}\n".into());
-        }
         let part =
             |block: &String| object([("role", text("content")), ("sha256", text(&sha256_hex(block.as_bytes())))]);
         let block = object([

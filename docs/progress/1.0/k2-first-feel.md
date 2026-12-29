@@ -37,8 +37,11 @@ The levels are those of the benchmark's tasks M1 to M11, and the two long [exper
 
 ## 4. The suggestions
 
-Each level hands in at most ten, in order of weight, and also names what already feels right and must not change. Each suggestion gives the moment, the evidence (picture, number, note), what this person feels there (lost, slowed, tired, bored, or pleased),
-the likely cause, the change, and how one would see that it helped. Large changes are welcome, also those that would change an accepted design.
+The suggestions are mainly changes to the design: the layout, finding one's way, what hands and keys do, what is shown and said, and the rules behind these. Large changes are welcome, also those that would change an accepted ADR
+([decision](../../wiki/decisions/owner-decisions-2026-12-28-solver-feedback.md), 28 December 2026).
+
+Each level hands in at most ten, in order of weight. Each gives the moment, the evidence (picture, number, note), what this person feels there (lost, slowed, tired, bored, or pleased), the likely cause, the change, whether it is large or small,
+the rule of the design that would have to give way, and how one would see that it helped. Things that are plainly broken take none of the ten places and have a list of their own. A third list names what already feels right and must not change.
 
 A second reader, another model, writes its own list from the same record before it sees the first one. Where the two differ, both views are shown.
 
@@ -46,7 +49,8 @@ A second reader, another model, writes its own list from the same record before 
 
 - A unit without its report on the feel is not complete. The report never turns a failed task into a passed one, or the reverse.
 - "A person of this level would be lost here, or would give up" is a finding like a failed task: it gets a row, a test where one is possible, and is closed before run 2.
-- The other suggestions go into the art and refinement round after run 1, where the owner chooses. Run 2 plays the same moments again and compares.
+- What is plainly broken gets a row in the same way, and is closed before run 2.
+- After the run each suggestion gets the ADR clause that it would change, or "none". A suggestion changes nothing by itself: the owner chooses in the art and refinement round after run 1, from a list in which the large changes come first. Run 2 plays the same moments again and compares.
 - There is no score to reach. The owner may set one after run 1.
 
 ## 6. What a model cannot tell
@@ -67,14 +71,17 @@ Tested with stand-ins only; no model has answered the form yet, and whether it l
 
 | Measure of section 3 | From |
 | --- | --- |
-| Time, decisions and actions until the session's journal grew for the first time | the driver. Whether it was a turn and not a lock or a layout: the recorder |
+| Time, decisions and actions until the session's journal grew for the first time | the driver. Whether it was a turn and not a lock or a layout: the recorder names the first command that did something |
 | Time from an input to the first visible answer | the driver, from pictures a tenth of a second apart |
 | Lists that the driver refused, actions that were not done, lists after which the picture was the same | the driver |
 | Changes between keyboard and pointer | the driver |
-| Time to the first result that was wanted | **missing**: the recorder has to say which command an input started, and how it ended |
-| Words on the screen, and words that had to be read, before the first action | **missing**: the visible texts at each picture |
-| Actions that the program refused, look-ups, ways back | **missing**: each refusal, each panel or help that opened, and the command of each input |
+| Time to the first result that was wanted | **missing**: the recorder says what a command did, and only the answers say whether that was wanted |
+| Words on the screen, and words that had to be read, before the first action | **missing**: the visible texts at each picture; the recorder holds no text |
+| Actions that the program refused, each with its reason, and steps that were undone | the recorder |
+| Look-ups, and panels and modes that were left again | **missing**: the window opens and closes them by itself, and the recorder has no row for it |
 | Things that had to be kept in mind | **missing**: the visible texts, and a reader |
-| The same numbers for the second and the fifth time | **missing**: the command of each input, to know that it is the same thing |
+| Presses, refusals and time for the first, the second and the fifth time of the same command | the recorder |
 
-The recorder is the program's own private record of a run ([k2-expert-units.md](k2-expert-units.md), section 4). It is designed and not built.
+The recorder is the program's own private record of a run ([k2-expert-units.md](k2-expert-units.md), section 4). It is built, and `feel.py read`
+takes these numbers from it (28 December 2026): from a whole record only, and otherwise it says why there are none. Tried on the
+records of rehearsals, which a script played.

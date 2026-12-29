@@ -13,7 +13,7 @@ namespace Magic600.Shell.Editor;
 internal sealed record TextAsk(string Text, string Digest, string? Author, string Lineage, bool Candidate = false, ulong? Caret = null, string Modules = "")
 {
     /// <summary>Whether what is found in the one holds for the other: the same bytes of the same author class, with the
-    /// same copies in the place of built-in modules (m6e_set_modules).</summary>
+    /// same copies in the place of built-in modules and for the same puzzle (m6e_set_modules).</summary>
     public bool Same(TextAsk? other) => other is { } one && (Digest, Author, Lineage, Modules) == (one.Digest, one.Author, one.Lineage, one.Modules);
 }
 
@@ -25,6 +25,26 @@ internal static class ScriptImports
 
     /// <summary>Whether <paramref name="text"/> may import a module, so that the question is worth asking.</summary>
     public static bool In(string text) => text.Contains("import", StringComparison.Ordinal);
+
+    /// <summary>What m6e_set_modules takes: the identity of the puzzle that the text is read for, and the host's answer to
+    /// <see cref="Ask"/>. Either may be empty; without an identity the library reads for the full puzzle.</summary>
+    public static string With(string puzzle, string stands)
+    {
+        if (puzzle.Length == 0)
+        {
+            return stands;
+        }
+        if (stands.Length == 0)
+        {
+            return $$"""{"identity":{{puzzle}}}""";
+        }
+        using var told = JsonDocument.Parse(stands);
+        return $$"""{"identity":{{puzzle}},"stands":{{told.RootElement.GetProperty("stands").GetRawText()}}}""";
+    }
+
+    /// <summary>The part of the check's sentence that says for which puzzle, where it is not the full one.</summary>
+    public static string For(JsonElement check) =>
+        check.TryGetProperty("puzzle", out var puzzle) && puzzle.GetString() == "jumbling" ? " for the jumbled puzzle" : string.Empty;
 
     /// <summary>The end of the check's sentence: which text each import uses. Empty for a script that imports nothing.</summary>
     public static string Line(JsonElement check) => !check.TryGetProperty("imports", out var imports) ? string.Empty
@@ -46,6 +66,19 @@ internal static class EditorWords
     public static string Of(string verdict, int mistakes, string names, bool ran) =>
         verdict != "checked" ? mistakes switch { 0 => verdict, 1 => "1 mistake", _ => $"{mistakes} mistakes" }
         : $"no mistakes; Check makes {names} a candidate" + (ran ? string.Empty : $". Once it is active, {RunKey}");
+}
+
+/// <summary>Whether Enter takes a word from the list that is open, or begins a line. The words come a frame or more after the letter, so
+/// that a list can open while Enter is on its way: it takes none before the list stood for a moment. Tab takes one at once.</summary>
+internal sealed class OfferedWords
+{
+    public const double Moment = 0.3;
+    private double? _since;
+
+    /// <summary>Once a frame, before that frame's words are laid in: a list counts from the first look at it, since it was drawn by then.</summary>
+    public void Look(bool open, double now) => _since = open ? _since ?? now : null;
+
+    public bool EnterTakes(double now) => _since is { } since && now - since >= Moment;
 }
 
 /// <summary>What the library found in one text: its diagnosis, the checked candidate or why there is none, the words at the caret,

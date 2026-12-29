@@ -23,6 +23,8 @@ internal static partial class Program
         ("SM02JumbleIsTheSameSolve", SM02JumbleIsTheSameSolve),
         ("SM02ASolveThatDidNotReadGoesOn", SM02ASolveThatDidNotReadGoesOn),
         ("SM02OnlyTheHostsMomentsCount", SM02OnlyTheHostsMomentsCount),
+        ("SM02WhatComesHomeIsToldOnce", SM02WhatComesHomeIsToldOnce),
+        ("SM02TheRouteIsTheHosts", SM02TheRouteIsTheHosts),
         ("SM02ALostReceiptIsNotPassedOver", SM02ALostReceiptIsNotPassedOver),
         ("SM02NothingStaysAfterASwitch", SM02NothingStaysAfterASwitch),
         ("SM02NoFrameWaitsForAReading", SM02NoFrameWaitsForAReading),
@@ -37,7 +39,7 @@ internal static partial class Program
     private sealed class K2EvHost : ISolveReader
     {
         private readonly List<(long Number, string Json)> receipts = new();
-        private readonly List<object> earned = new();
+        private readonly List<(string Moment, object Json)> earned = new();
         private object? left;
         private long sequence, cursor;
         private int state, workspace;
@@ -47,6 +49,8 @@ internal static partial class Program
         public long Order;
         public ulong Revision = 1;
         public bool Complete, Fails;
+        // Where the next turn goes, as m6h_press_facts numbers it: a phase, 4 more while turns go into the draft, 0 for none.
+        public int Route = 1, Routed;
         public readonly List<string> Asked = new();
         public Action? Meanwhile;
 
@@ -89,11 +93,15 @@ internal static partial class Program
             Add(row, changed ? "workspace" : "none", changed ? "step" : null, changed ? 1 : 0, outcome, job == null ? "invoke" : "job", job, null, before, Array.Empty<object>());
         }
 
-        private object[] Earn(string? moment, long pieces)
+        // One moment, or several with a space between them; an orbit's with its number, as orbit_finished:33. The host keeps every
+        // one but those of the pieces, of which it keeps the newest.
+        private object[] Earn(string? moments, long pieces)
         {
-            if (moment == null) return Array.Empty<object>();
-            var one = new { moment, entry = Order, left = pieces }; earned.Add(one); Complete = moment == "complete";
-            return new object[] { one };
+            if (moments == null) return Array.Empty<object>();
+            (string Moment, object Json)[] all = moments.Split(' ').Select(one => one.Split(':')).Select(one => (one[0], (object)new { moment = one[0], entry = Order, left = pieces, orbit = one.Length > 1 ? int.Parse(one[1], CultureInfo.InvariantCulture) : (int?)null })).ToArray();
+            if (all.Any(one => one.Moment == "piece_placed")) earned.RemoveAll(one => one.Moment == "piece_placed");
+            earned.AddRange(all); Complete = all.Any(one => one.Moment == "complete");
+            return all.Select(one => one.Json).ToArray();
         }
 
         private void Add(string? row, string changed, string? how, int steps, string outcome, string source, ulong? job, ulong? preview, object? before, object[] moments)
@@ -120,7 +128,7 @@ internal static partial class Program
             return request.Read(JsonSerializer.Serialize(new
             {
                 version = 1, read = "solve.completion", request = JsonNode.Parse(request.Json), opening = "o" + Epoch, revision = At(), reading = new { order = Order }, refused = none,
-                value = new { facts = new { complete = Complete, colours_restored = Complete, left = Complete ? 0 : 7 }, solve = new { entry = 0, start = "mixed", practice = false }, moments = earned, pieces = Array.Empty<int>(), next = none },
+                value = new { facts = new { complete = Complete, colours_restored = Complete, left = Complete ? 0 : 7 }, solve = new { entry = 0, start = "mixed", practice = false }, moments = earned.Select(one => one.Json), pieces = Array.Empty<int>(), next = none },
             }), present);
         }
     }
@@ -164,7 +172,11 @@ internal static partial class Program
             if (open != (Host.Session, Host.EpochText, Host.Mode)) Switch(); else Feed.Take(answer);
         }
         // A frame that drew `adopted`, or the newest state.
-        public void Frame(ulong? adopted = null, bool busy = false) { Take(); Events.Step(adopted ?? Host.Revision, Host, busy); }
+        public void Frame(ulong? adopted = null, bool busy = false)
+        {
+            Take(); Events.Step(adopted ?? Host.Revision, Host, busy);
+            if (!busy && Events.AsksRoute()) { Host.Routed++; Events.Route(Host.Route == 0 ? null : Host.Route >= 4); }
+        }
         public string Told() { string all = string.Join(" ", told); told.Clear(); return all; }
         public string Drawn() { string all = string.Join(" ", drawn); drawn.Clear(); return all; }
     }
@@ -205,7 +217,7 @@ internal static partial class Program
         // A recovery draws the head anew, with a higher revision and no receipt.
         window.Frame(host.Revision + 5); window.Drawn(); window.Frame(host.Revision + 6); Equal((window.Told(), window.Drawn()), ("", ""), "a recovery");
         // The solve opened again, at the same action: the reading has the moment that a receipt told in the opening before.
-        host.Open("s1", 11); window.Switch(); window.Frame(); Equal(window.Learned, 2); Equal(window.Events.Facts!.Earned.Single(), new SolveEarned(SolveKind.ColoursRestored, 11, 6)); Equal(window.Told(), "", "a solve that was opened again");
+        host.Open("s1", 11); window.Switch(); window.Frame(); Equal(window.Learned, 2); Equal(window.Events.Facts!.Earned.Single(), new SolveEarned(SolveKind.ColoursRestored, 11, 6, null)); Equal(window.Told(), "", "a solve that was opened again");
         host.Turn(); window.Frame(); Equal(window.Told(), "Committed@12");
         Equal(window.All.Select(one => one.Id).Distinct().Count(), window.All.Count, "two events have one name");
     }
@@ -283,11 +295,44 @@ internal static partial class Program
         host.Turn(); host.Digest = "s1 at 0"; host.Turn(how: "undo"); window.Frame(); Equal(window.Told(), "Committed@1 TurnedBack@2", "a puzzle that was mixed by hand from home is finished");
         host.Did("file.log.import"); host.Turn(row: "session.checkpoint.restore", steps: 3); window.Frame(); Equal(window.Told(), "Jumped@6", "an import is a finish");
         host.Open("s1", 6); window.Switch(); window.Frame(); Check(window.Events.Facts is { Complete: true, Earned.Count: 0 } && window.Told() == "", "the facts of an opening are told as an event");
-        host.Turn("orbit_finished"); window.Frame(); Equal(window.Told(), "Committed@7", "a moment that this build does not know");
+        host.Turn("a_later_one"); window.Frame(); Equal(window.Told(), "Committed@7", "a moment that this build does not know");
         SolveKind[] waits = SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Kind).ToArray(); Check(!window.All.Any(one => waits.Contains(one.Kind)), "a kind without a source is told");
         // Nothing here counts pieces or compares digests.
         string source = Regex.Replace(Repo("tools/looklab/app/Chrome/Model/SolveEvents.cs"), @"//[^\n]*", ""); foreach (string word in new[] { "Digest", "off_lattice", "\"orbits\"", "\"home\"", "\"pieces\"" }) Check(!source.Contains(word, StringComparison.Ordinal), "the window finds out for itself: " + word);
-        foreach (string name in new[] { "SolveKind.PiecePlaced", "SolveKind.BlockJoined", "SolveKind.OrbitFinished", "SolveKind.NextActivated", "SolveKind.RouteSwitched" }) Equal(Regex.Matches(source, Regex.Escape(name) + @"\b").Count, 1, name + " is told without a source");
+        Equal(Regex.Matches(source, @"SolveKind\.BlockJoined\b").Count, 1, "a joined block is told without a source");
+    }
+
+    // Never 2 and 4, for a piece and an orbit. The host says which commit brought them home, and says it once.
+    private static void SM02WhatComesHomeIsToldOnce()
+    {
+        (K2EvHost host, K2EvWindow window) = K2EvOpen(); host.Turn("piece_placed", 8); window.Frame();
+        Equal((window.Told(), window.Drawn()), ("Committed@11 PiecePlaced@11", "Committed@11 PiecePlaced@11"), "a piece"); Equal((window.All[^1].Id, window.All[^1].Left, window.All[^1].Orbit), ("s1:11:piece.placed", (long?)8, (int?)null));
+        // One commit may finish two orbits: each is an event of its own, with its number.
+        host.Turn("piece_placed orbit_finished:7 orbit_finished:33", 5); window.Frame(); Equal(window.Told(), "Committed@12 PiecePlaced@12 OrbitFinished@12 OrbitFinished@12", "two orbits of one commit");
+        Sequence(window.All.TakeLast(2).Select(one => (one.Id, one.Orbit, one.Left)), new (string, int?, long?)[] { ("s1:12:orbit.finished:7", 7, 5), ("s1:12:orbit.finished:33", 33, 5) });
+        // Back and on again bring them home again, and the host says nothing of it.
+        host.Turn(how: "undo"); host.Turn(how: "redo"); window.Frame(); Equal(window.Told(), "TurnedBack@13 Redone@14", "a turn that is repeated places a piece");
+        // The solve opened again: what was earned is known, and no news.
+        host.Open("s1", 14); window.Switch(); window.Frame(); Equal((window.Told(), window.Events.Facts!.Earned.Count), ("", 3), "an old orbit is finished again");
+        // Their receipts are lost: the reading has the orbits and the newest piece.
+        window.Drawn(); host.Turn("piece_placed", 4); host.Turn("piece_placed orbit_finished:2", 3); host.Gone = 8; host.Turn(); window.Frame(); Equal(window.Told(), "Committed@17 PiecePlaced@16 OrbitFinished@16", "what the lost receipts told");
+        Equal((window.All[^1].Orbit, window.All[^1].Id, window.All[^1].Of), ((int?)2, "s1:16:orbit.finished:2", null)); Equal(window.All.Select(one => one.Id).Distinct().Count(), window.All.Count, "two events have one name");
+    }
+
+    // Never 4, for the place where the next turn goes: a receipt that moved nothing does not say whether it changed, and the host does.
+    private static void SM02TheRouteIsTheHosts()
+    {
+        (K2EvHost host, K2EvWindow window) = K2EvOpen(); Equal(host.Routed, 1, "the route of an opening is asked once"); for (int n = 0; n < 20; n++) window.Frame(); Equal(host.Routed, 1, "the route is asked in each frame");
+        void Goes(int to, string told, bool? draft, string what) { host.Route = to; host.Did("input.destination.set", "no_effect"); window.Frame(); Equal(window.Told(), told, what); if (told.Length > 0) Equal(window.All[^1].Draft, draft, what); }
+        Goes(1, "", null, "the row that changes nothing"); Goes(5, "RouteSwitched@10", true, "into the draft"); Goes(6, "", null, "another phase of the draft"); Goes(2, "RouteSwitched@10", false, "back to the puzzle");
+        SolveEvent[] both = window.All.Where(one => one.Kind == SolveKind.RouteSwitched).ToArray(); Check(both.Length == 2 && both[0].Id != both[1].Id && both.All(one => one.Id.StartsWith("s1:1:", StringComparison.Ordinal)), "two changes have one name, or a passing one is told of for ever"); window.Frame(); Equal(window.Drawn(), "RouteSwitched@10 RouteSwitched@10", "it is not drawn once each");
+        // Without a route, as with Jumble on, there is none to change: the next one is learned.
+        Goes(0, "", null, "no route"); Goes(5, "", null, "the first one after it"); Goes(1, "RouteSwitched@10", false, "and then a change");
+        // Another solve has its own, and what the window waits for is asked later and not lost.
+        host.Route = 5; host.Open("s2"); window.Switch(); window.Frame(); Equal(window.Told(), "", "another solve's route is a change"); int asked = host.Routed; host.Route = 1; host.Turn(); window.Frame(busy: true); Equal((window.Told(), host.Routed), ("Committed@1", asked), "a key on its way is not waited for");
+        window.Frame(); Equal((window.Told(), host.Routed), ("RouteSwitched@1", asked + 1));
+        // The window asks the host for its own number, once a receipt, and never while a key is on its way.
+        string live = Repo(K2P2Source + "SolveEventsLive.cs"); Check(Regex.IsMatch(live, @"!seat\.Waits\(\) && _now\.AsksRoute\(\)\s*&& library\.KeyFacts\(seat\.Host, out var facts\) == HostLibrary\.Ok"), "the route is asked otherwise"); Check(live.Contains("_now.Route(facts.Route == 0 ? null : (facts.Route & HostLibrary.RouteDraft) != 0);", StringComparison.Ordinal), "the route is not the host's");
     }
 
     // Never 5. The host keeps a limited number of receipts, and lets go of the oldest.
@@ -345,7 +390,7 @@ internal static partial class Program
         Check(host.Asked.Count > 0 && host.Asked.All(asked => JsonNode.Parse(asked)!["read"]!.GetValue<string>() == "solve.completion"), "the stream asks for something else");
         string model = Repo("tools/looklab/app/Chrome/Model/SolveEvents.cs"), live = Repo(K2P2Source + "SolveEventsLive.cs");
         foreach (string call in new[] { ".Send", ".Run(", ".Invoke(_", "InvokeOn", "Lifecycle(", "UserEvent", ".Cancel(", "ClearPreview", ".Recover", "DllImport" }) Check(!model.Contains(call, StringComparison.Ordinal) && !live.Contains(call, StringComparison.Ordinal), "an event can do more than tell: " + call);
-        Sequence(Regex.Matches(live, @"\blibrary\.(\w+)\(").Select(call => call.Groups[1].Value).Distinct().OrderBy(name => name, StringComparer.Ordinal), new[] { "Answer", "PreviewState", "SolveRead" }, "the host is asked for something else");
+        Sequence(Regex.Matches(live, @"\blibrary\.(\w+)\(").Select(call => call.Groups[1].Value).Distinct().OrderBy(name => name, StringComparer.Ordinal), new[] { "Answer", "KeyFacts", "PreviewState", "SolveRead" }, "the host is asked for something else");
         // A listener that fails keeps nobody else from hearing.
         int heard = 0; window.Events.Happened += _ => throw new InvalidOperationException("a listener"); window.Events.Happened += _ => heard++; int failures = Safe.Failures; host.Turn(); window.Frame(); Equal(heard, 1); Check(Safe.Failures > failures, "the failure is not reported"); Safe.Reset();
     }
@@ -353,7 +398,7 @@ internal static partial class Program
     private static void SM02EveryKindNamesItsSource()
     {
         Sequence(SolveEvents.Sources.Select(one => one.Kind), Enum.GetValues<SolveKind>().OrderBy(kind => Array.IndexOf(SolveEvents.Sources.Select(one => one.Kind).ToArray(), kind)), "a kind is in no list, or in it twice"); Check(SolveEvents.Sources.All(one => one.From.Length > 0), "a kind says nothing of its source");
-        Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), new[] { "next.activated", "route.switched", "piece.placed", "block.joined", "orbit.finished" });
+        Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), new[] { "block.joined" });
         Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "route.switched", "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" });
         // The table of sounds has the same names, with one row for the two ends of a preview, and hears a repeated turn as a turn.
         string[] names = SolveEvents.Sources.Select(one => one.Name).ToArray(), heard = SmTable().Events.Select(one => one.Id).ToArray();
@@ -367,6 +412,8 @@ internal static partial class Program
         // A preview that is committed is no dropped one, and neither is told of one that no frame showed.
         window.Events.Preview(K2EvPreview(3)); window.Events.Preview(K2EvPreview(null, ended: 3, how: "dropped")); Equal(window.Told(), ""); window.Events.Preview(K2EvPreview(4, true)); window.Events.Preview(K2EvPreview(4, true)); window.Events.Preview(K2EvPreview(6)); window.Events.Preview(K2EvPreview(6, true)); Equal(window.Told(), "PreviewShown@23 PreviewDropped@23 PreviewShown@23");
         host.Turn(preview: 6); window.Frame(); window.Events.Preview(K2EvPreview(8)); Equal(window.Told(), "Committed@24", "a committed preview is dropped");
+        // Next becomes the Target by its own row, and by no other: a press on the strip names another one.
+        Is("NextActivated@25", () => host.Did("target.next.activate"));
     }
 
     private static void SM02APictureComesLaterThanASound()
@@ -397,7 +444,7 @@ internal static partial class Program
         SolveFacts facts = ((SolveTold<SolveFacts>)request.Read(answer, present)).Value; Equal((facts.Entry, facts.Start, facts.Practice, facts.Complete, facts.Colours, facts.Left, facts.Earned.Count), (0L, "home", false, (bool?)false, (bool?)false, (long?)8892, 0));
         // No kept answer has a moment, so the names are held to the host's source.
         string layer = Repo("rust/c600-command/src/layer/completion.rs"), results = Repo("renderer/bridge/host/src/results.rs").Split("pub(crate) fn moment_json(")[1].Split("\n}")[0];
-        Check(layer.Contains("MomentKind::ColoursRestored => \"colours_restored\"", StringComparison.Ordinal) && layer.Contains("MomentKind::Complete => \"complete\"", StringComparison.Ordinal), "the host names a moment otherwise"); Sequence(Regex.Matches(results, "\\(\"(\\w+)\",").Select(field => field.Groups[1].Value), new[] { "moment", "entry", "left" });
+        Sequence(Regex.Matches(layer, "MomentKind::(\\w+)(?: \\{ \\.\\. \\})? => \"(\\w+)\"").Select(name => name.Groups[1].Value + " " + name.Groups[2].Value), new[] { "PiecePlaced piece_placed", "OrbitFinished orbit_finished", "ColoursRestored colours_restored", "Complete complete" }, "the host names a moment otherwise"); Sequence(Regex.Matches(results, "\\(\"(\\w+)\",").Select(field => field.Groups[1].Value), new[] { "moment", "entry", "left", "orbit" });
     }
 
     // One place makes the events and lets go of them, at every switch. The step of the window serves no switch.
@@ -407,6 +454,8 @@ internal static partial class Program
         Check(Body(adapter, "private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)").Contains("Events.Drop(lifecycle.Open.Opening);", StringComparison.Ordinal), "a switch keeps the events of the solve before");
         Check(Regex.IsMatch(Body(adapter, "public bool Follows(string? receipts)"), @"Events\.Read\(receipts\);\s*var switched = lifecycle\.Follows\("), "the moments of the receipts are not read"); Check(Body(adapter, "private void LetGo()").Contains("Events.Detach();", StringComparison.Ordinal) && Body(live, "public void Detach()").Contains("seat.Feed.Received -= Take;", StringComparison.Ordinal), "the window's end leaves the stream at the feed");
         Check(Body(live, "public void Drop(SolveOpening next)").Contains("Go(_now.After(next.Session, next.Epoch));", StringComparison.Ordinal) && Regex.IsMatch(Body(live, "public void Read(string? receipts)"), @"Go\(_now\.AfterReset\(receipts\)\);\s*_now\.Read\(receipts\);"), "the window has another rule of what makes new events");
+        // Its start lets go of every listener, so the private record listens after every package has its seat: before, no unit told that a preview was seen.
+        Check(Regex.IsMatch(Repo(K2P2Source + "Shell.Results.cs"), @"adapter\.Attach\(seat\)\);\s*ListenEvidence\(\);") && !Body(Repo(K2P2Source + "Shell.Evidence.cs"), "private void BeginEvidence(HostLibrary library)").Contains("Begins(", StringComparison.Ordinal), "the private record listens before the start lets go of its listeners");
         // What else it does is the opening of the last solve at a plain start, which comes after the step of every package.
         Check(Regex.IsMatch(adapter, @"void IShellAdapter\.Step\(ulong adopted\)\s*\{\s*Events\.Step\(adopted\);[^;{}]*\{\s*Callable\.From\(OpensLast\)\.CallDeferred\(\);\s*\}\s*\}") && adapter.Split("Step(ulong ").Length == 2, "the lifecycle does more in a frame than tell the stream of it");
         Sequence(Directory.GetFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => Regex.IsMatch(File.ReadAllText(file), @"new SolveEvents\(|SolveEvents\??\s+\w+\s*=\s*new\(|\.After(Reset)?\((next|receipts)")).Select(Path.GetFileName), new[] { "SolveEventsLive.cs" }, "another place makes events");

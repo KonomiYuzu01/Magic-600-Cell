@@ -52,7 +52,7 @@ public partial class Shell
         if (_unit is null) return;
         if (_openRevision != _unitOpenRevision) { _unitOpenRevision = _openRevision; _unit.ResetSession(); }
         if (frame.Held == 0) _unitFrameSubmitted = true;
-        bool hasAfter = panedPreview.Any(p => p.View == "Preview after");
+        bool hasAfter = !previewWaits && panedPreview.Any(p => p.View == "Preview after");
         ulong? whole = frame.Held == 0 && frame.Panes > 0 && hasAfter ? repairPreview?.WholePreview(frame.EngineRevision) : null;
         _unit.RecordPreview(new UnitFrame(true, frame.Held != 0, (int)frame.Panes, hasAfter, frame.EngineRevision, whole));
     }

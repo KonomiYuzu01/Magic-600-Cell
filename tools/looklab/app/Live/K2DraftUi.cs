@@ -41,7 +41,14 @@ internal static class K2DraftUi
             var field = (LineEdit)line.FindChild("WordCore", true, false);
             // Never 5: the field that only shows the beginning of a long word takes every key; so does one that is not edited after Esc.
             source.Now(false); line.FocusField(); Require(field.HasFocus() && !field.Editable && field.Text.Contains('…'), fault, "the fixture: the long word's field");
-            foreach (string name in new[] { "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+Enter", "Shift+Enter", "Enter", "J", "U", "N", "1", "Space", "Left", "Alt+N", "F6", "Delete" }) { Push(name); Require(rows.Count == 0 && field.HasFocus(), fault, $"{name} in the long word's field ran " + string.Join(", ", rows)); }
+            foreach (string name in new[] { "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+Enter", "Shift+Enter", "Enter", "J", "U", "N", "1", "Space", "Left", "Alt+N", "Delete" }) { Push(name); Require(rows.Count == 0 && field.HasFocus(), fault, $"{name} in the long word's field ran " + string.Join(", ", rows)); }
+            // A function key and the other Ctrl keys are the window's there, as they are in a field that is edited.
+            foreach (string name in new[] { "F12", "Ctrl+F12", "Ctrl+S" })
+            {
+                int ran = 0; frame.HostKeys.TryGetValue(name, out Action? stood); frame.HostKeys[name] = () => ran++;
+                try { Push(name); Require(ran == 1 && field.HasFocus(), fault, $"{name} in the long word's field does not reach the window"); }
+                finally { if (stood == null) frame.HostKeys.Remove(name); else frame.HostKeys[name] = stood; }
+            }
             source.Now(true);
             foreach (bool edited in new[] { true, false })
                 foreach (string name in new[] { "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+Enter", "Shift+Enter", "J", "U", "Delete" })

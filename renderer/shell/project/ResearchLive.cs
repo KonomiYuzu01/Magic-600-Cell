@@ -23,7 +23,12 @@ internal sealed class ResearchLive : IResearchHost
     public ResearchLive(AdapterSeat seat, HostLibrary library, ResearchPane pane)
     {
         (_seat, _library, _host, _pane) = (seat, library, seat.Host, pane);
-        Desk = new ResearchDesk(this, (words, warns) => seat.Frame.Say(words, warns), DisplayServer.ClipboardSet) { LastFolder = FileDialogs.Kept(Last) };
+        Desk = new ResearchDesk(this, (words, warns) => seat.Frame.Say(words, warns), DisplayServer.ClipboardSet)
+        {
+            LastFolder = FileDialogs.Kept(Last),
+            UnitMode = FileDialogs.InUnit,
+            UnitRoot = SessionServices.StartFolder,
+        };
         Desk.Opened += Keep;
         pane.Asked += Act;
         pane.Take(Desk);
@@ -46,7 +51,11 @@ internal sealed class ResearchLive : IResearchHost
             case ResearchDesk.CloseAction: Desk.Close(); break;
             case ResearchDesk.StopAction: Desk.Halt(); break;
             case ResearchDesk.FilesAction: Choose(FileAsk.OpenMany, "Files", files => Desk.Add(files)); break;
-            case ResearchDesk.ImportAction: Choose(FileAsk.Open, "Manifest", files => Desk.ImportBy(files[0])); break;
+            case ResearchDesk.AllAction: Desk.AddAll(); break;
+            case ResearchDesk.ImportAction:
+                if (Desk.Unavailable(ResearchDesk.Import) is { } busy) _seat.Frame.Say("Research: " + busy, true);
+                else Choose(FileAsk.Open, "Manifest", files => Desk.ImportBy(files[0]));
+                break;
             case ResearchDesk.AgainAction when Desk.Model is { } model: Desk.Read(ResearchRows.RowOf(model.Tab)); break;
         }
     }
@@ -66,8 +75,23 @@ internal sealed class ResearchLive : IResearchHost
 
     public void Execute(string row, string? argument)
     {
-        if (Desk.Model is not { } model) return;
-        if (row == ResearchDesk.Import) Act(ResearchDesk.ImportAction);
+        Desk.UnitRoot = SessionServices.StartFolder;
+        if (row == ResearchDesk.OpenRow)
+        {
+            if (string.IsNullOrWhiteSpace(argument)) Act(ResearchDesk.OpenAction);
+            else Desk.OpenTyped(argument);
+        }
+        else if (Desk.Model is not { } model) return;
+        else if (row == ResearchDesk.FilesRow)
+        {
+            if (string.IsNullOrWhiteSpace(argument)) Act(ResearchDesk.FilesAction);
+            else Desk.AddTyped(argument);
+        }
+        else if (row == ResearchDesk.Import)
+        {
+            if (string.IsNullOrWhiteSpace(argument)) Act(ResearchDesk.ImportAction);
+            else Desk.ImportTyped(argument);
+        }
         else if (model.Exported(row, argument) is { } export) Choose(FileAsk.Save, "Save", files => Desk.Export(row, export.Subject, files[0]), export.File);
         else
         {

@@ -734,9 +734,10 @@ public class ResearchModel
         verdict.Kind == VerdictKind.NotChecked ? verdict.Reason ?? ResearchWords.NotChecked : ResearchWords.VerdictLine(verdict, "");
 
     // Why a research row is unavailable, or null. The two CR-17 rows wait for the command table; opening a derived
-    // state is also refused past the four-view envelope. A start waits for its declaration.
+    // state is also refused past the four-view envelope. The live pane says what to do instead (Instead). A start waits for its declaration.
     public string? Unavailable(string row, string? argument) => row switch
     {
+        ResearchRows.RunView or ResearchRows.Trace when Live => Instead.Of(row),
         ResearchRows.RunView => OpenViews() >= ViewPanes.MaxPanes ? ResearchWords.Cr17 + "; " + ResearchWords.Envelope : ResearchWords.Cr17,
         ResearchRows.Trace => ResearchWords.Cr17,
         ResearchRows.Start => StartRefusal(),
@@ -863,6 +864,18 @@ public class ResearchModel
     protected string? Typed(string? reference, string argument) => texts.GetValueOrDefault(reference + " " + argument);
     protected void Hold(string? reference, string argument, string? text) { if (text == null) texts.Remove(reference + " " + argument); else texts[reference + " " + argument] = text; }
     public string Text(ResearchLine line, ResearchControl control) => Typed(line.Ref, control.Argument!) ?? control.Value ?? "";
+
+    // A box by its line and its control: the same box in every list, however far that is scrolled.
+    public static string BoxOf(ResearchLine line, ResearchControl control) => line.Ref + " " + control.Argument;
+
+    // The line of the box that is typed in, where the lines from first on have it no longer: the pane builds that one too, or the box
+    // would go and the next keys with it, to the puzzle. Null: the box is among them, its line is gone, or nobody types.
+    public int? Aside(IReadOnlyList<ResearchLine> all, string typing, int first, int count)
+    {
+        for (int i = 0; typing.Length > 0 && i < all.Count; i++)
+            if (typing.StartsWith(all[i].Ref + " ", StringComparison.Ordinal) && Controls(all[i]).Any(control => control.TakesText && BoxOf(all[i], control) == typing)) return i >= first && i < first + count ? null : i;
+        return null;
+    }
 
     public void Type(ResearchLine line, ResearchControl control, string text)
     {

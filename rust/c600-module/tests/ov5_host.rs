@@ -73,7 +73,7 @@ fn preview_with(modules: &Modules, word: Vec<u8>) -> Answer {
 fn lp6_04_the_ordinary_host_admits_an_own_preview_under_version_1() {
     let package = package(&module("m", &[], &[], BODY), &[]);
     let host = modules();
-    assert_eq!(host.policy().map(HostPolicy::identity), Some(c600_check::PolicyTable::v1().unwrap().identity()));
+    assert_eq!(host.policy().map(HostPolicy::identity), Some(c600_check::PolicyTable::v2().unwrap().identity()));
     install(&host, &package, &[solving("preview_word", Author::Own)]).unwrap();
     assert!(matches!(preview(&host), Answer::Previewed(_)), "version 1 admits an own word");
 
@@ -190,7 +190,7 @@ fn shipped_customisation_export_needs_tier_admission() {
     install(&host, &package(&module("m", &[], &[], &own), &[]), &[solving("go", Author::Own)]).unwrap();
     let approval = host.bind("m", "go").unwrap().approval().clone();
     assert!(approval.entry.grant.capabilities.is_empty() && approval.admitted.open_cells.is_empty(), "{approval:?}");
-    let table = c600_check::PolicyTable::v1().unwrap();
+    let table = c600_check::PolicyTable::v2().unwrap();
     assert_eq!(approval.policy.as_ref().map(HostPolicy::identity), Some(table.identity()));
 }
 
@@ -308,4 +308,92 @@ fn package_of_other_bytes() -> Package {
         &module("m", &[], &[], &format!("{BODY}\nexport fn extra() -> Int effects [] {{\n    return 1;\n}}\n")),
         &[],
     )
+}
+
+/// Policy table version 2: the run's boundary takes only the rows admitted for the program's own author class, so a
+/// boundary made for an imported program refuses each of the seven jumbled-solve rows at run time while one made for
+/// the solver's own program serves them.
+#[test]
+fn v2_boundary_rows_follow_programs_author_class() {
+    use c600_ir::Ty;
+    use c600_module::RunContext;
+    use c600_run::interp::{Host, Request, RowTariff, Run, Sink};
+
+    #[derive(Default)]
+    struct ProbeEngine {
+        served: Vec<String>,
+    }
+
+    impl Host for ProbeEngine {
+        fn tariff(&mut self, _request: &Request) -> Result<RowTariff, &'static str> {
+            Ok(RowTariff { kernel_cost: 1, result_bound: 4096 })
+        }
+
+        fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
+            match request {
+                Request::Snapshot { query, .. } | Request::SnapshotWith { query, .. } => {
+                    self.served.push((*query).to_owned());
+                    Ok(Value::int(7))
+                }
+                _ => Err(NOT_GRANTED),
+            }
+        }
+
+        fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+            Ok(())
+        }
+    }
+
+    let seven: [(&str, bool); 7] = [
+        ("heights", false),
+        ("height_counts", false),
+        ("nu", false),
+        ("rim_summary", false),
+        ("covers", true),
+        ("straddlers", true),
+        ("units", true),
+    ];
+    let body = "export fn go() -> Int effects [] {\n    return 0;\n}\n";
+    let pkg = package(&module("m", &[], &[], body), &[]);
+    let ty = c600_ir::build::exact(Ty::Int);
+    let session = Identity::full();
+
+    for (author, expect_served) in [(Author::Imported, false), (Author::Own, true)] {
+        let host = modules();
+        install(&host, &pkg, &[solving("go", author)]).unwrap();
+        let binding = host.bind("m", "go").unwrap();
+        let mut engine = ProbeEngine::default();
+        let context = RunContext {
+            session: &session,
+            menu: None,
+            run: "run",
+            base: "rev-7",
+            inputs: vec![],
+            pins: pins(),
+        };
+        let mut results = Vec::new();
+        let _ = binding.run_with(context, &mut engine, &mut Store::default(), |run_host| {
+            for &(row, keyed) in &seven {
+                let req = if keyed {
+                    Request::SnapshotWith { query: row, arg: b"{\"int\":\"1\"}\n", ty: &ty }
+                } else {
+                    Request::Snapshot { query: row, ty: &ty }
+                };
+                results.push((row, run_host.perform(&req).map(|_| ())));
+            }
+            Err::<Run, ()>(())
+        });
+        for (row, answer) in results {
+            if expect_served {
+                assert_eq!(answer, Ok(()), "{author:?} boundary must serve `{row}`");
+            } else {
+                assert_eq!(answer, Err(NOT_GRANTED), "{author:?} boundary must refuse `{row}`");
+            }
+        }
+        if expect_served {
+            assert_eq!(engine.served.len(), seven.len(), "{author:?} engine served list: {:?}", engine.served);
+        } else {
+            assert!(engine.served.is_empty(), "{author:?} engine must not be asked: {:?}", engine.served);
+        }
+    }
 }

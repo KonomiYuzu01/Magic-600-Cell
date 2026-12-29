@@ -13,12 +13,14 @@
 //! - **Nobody waits.** A row goes into a queue of [`WAITING`] places without a wait, and a thread writes it to the
 //!   pipe. Once a row found no place, or nobody reads, the record is lost: its last row says so, if it still can. Only
 //!   the end of the last host waits, for at most the sum of [`PATIENCE`].
+//! - **A picture once.** The window draws the same picture hundreds of times a second. [`Shown`] tells its frames until
+//!   one of them is confirmed, and again after any other row or once the picture is another one.
 //! - **Whole or lost.** What has no row loses the record ([`lose`]): a call that panicked, and a research session.
 //!
 //! Headless tests show the rows and their order, and nothing of a window.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -39,8 +41,8 @@ const VARIABLE: &str = "M600_EVIDENCE";
 const WAITING: usize = 1 << 14;
 /// How long the writer rests when no row waits. It never sleeps on a lock that a host's thread takes.
 const REST: Duration = Duration::from_millis(4);
-/// The bytes that the writer gathers before it writes.
-const PART: usize = 1 << 15;
+/// The bytes that the writer gathers before it writes. At most one pipe buffer so two processes never tear a row.
+const PART: usize = 4096;
 /// What the end of the last host gives the reader, and then the writer that is told to stop.
 const PATIENCE: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(300)];
 
@@ -92,6 +94,10 @@ enum Row {
     Press(u64),
     Posted(u64, u64),
     Seen(u64),
+    Named(u64, u64),
+    List { id: u64, command: Digest, cap: u64, state: Digest, revision: u64, protection: u64, len: u64, hash: Digest, end: u64 },
+    Displayed(u64, u64),
+    Staged(u64, u64, u64),
     Route { id: u64, press: u64, ticket: u64, row: Digest, preview: u64, cap: u64, item: u64 },
     Refusal { work: Kind, id: u64, press: u64, reason: Digest, changed: bool },
     Preview { opening: u64, id: u64, order: u64, base: Digest, draft: Digest, literal: Digest, size: u64 },
@@ -99,12 +105,23 @@ enum Row {
     Adopted(u64, Digest),
     Drawn { key: [u64; 4], revision: u64, preview: u64, camera: Digest, panes: u64 },
     Confirmed([u64; 4]),
+    Past { key: [u64; 4], entry: u64, state: Digest },
+    Drafts(u64, bool, Digest),
     Opening { opening: u64, genesis: Digest, epoch: u64 },
     Closing { opening: u64 },
     Begin { work: Kind, id: u64, opening: u64, command: Option<Digest> },
     Action { work: Kind, id: u64, order: u64, state: Digest },
     End { work: Kind, id: u64, fate: Fate },
-    Stop { lost: u64, works: [u64; 2] },
+    Copy(u64),
+    ROpen { opening: u64, epoch: u64 },
+    RClose { opening: u64 },
+    RBegin { opening: u64, id: u64, row: Digest, command: Option<Digest> },
+    RFile { opening: u64, id: u64, order: u64, state: Digest, actions: u64 },
+    REnd { opening: u64, id: u64, fate: Fate, state: Digest, last: Digest, order: u64, actions: u64 },
+    RRead { opening: u64, id: u64, row: Digest, state: Digest, last: Digest, look: u64, order: u64, actions: u64 },
+    RRefused { opening: u64, row: Digest, command: Digest },
+    Customised { laid: Digest, file: Digest, found: u64, left: u64 },
+    Stop { lost: u64, works: [u64; 2], research: u64 },
 }
 
 struct Line {
@@ -132,6 +149,14 @@ impl Line {
             Row::Press(id) => ("press", vec![("id", int(*id))]),
             Row::Posted(id, press) => ("pressed", vec![("id", int(*id)), ("press", int(*press))]),
             Row::Seen(id) => ("look", vec![("previews", int(*id))]),
+            Row::Named(press, cap) => ("decision", vec![("press",int(*press)),("look",int(*cap))]),
+            Row::List { id, command, cap, state, revision, protection, len, hash, end } => ("rows", vec![
+                ("id",int(*id)),("command",digest(command)),("look",int(*cap)),("state",digest(state)),
+                ("order",int(*revision)),("epoch",int(*protection)),("rows",int(*len)),("last",digest(hash)),("actions",int(*end))]),
+            Row::Displayed(id, tag) => ("events",vec![("id",int(*id)),("row",int(tag & ((1<<60)-1))),("actions",int(tag>>60))]),
+            Row::Staged(press, job, row) => ("actions",vec![("press",int(*press)),("id",int(*job)),
+                ("row",int((row>>28)&65535)),("look",int((row>>22)&63)),("order",int((row>>12)&1023)),
+                ("decision",int((row>>6)&63)),("frame",int(row&63)),("events",int(row>>44))]),
             Row::Route { id, press, ticket, row, preview, cap, item } => ("dispatch", vec![
                 ("id", int(*id)), ("press", int(*press)), ("events", int(*ticket)), ("row", digest(row)),
                 ("previews", int(*preview)), ("look", int(*cap)), ("decision", int(*item)),
@@ -154,6 +179,13 @@ impl Line {
                 ("frame", own)
             }
             Row::Confirmed(key) => ("delivery", frame(*key)),
+            Row::Drafts(opening,end,state) => ("state",vec![
+                ("opening",int(*opening)),("end",int(*end as u64)),("state",digest(state))]),
+            Row::Past { key, entry, state } => {
+                let mut own = frame(*key);
+                own.extend([("order", int(*entry)), ("state", digest(state))]);
+                ("past", own)
+            }
             Row::Opening { opening, genesis, epoch } => {
                 ("opening", vec![("opening", int(*opening)), ("genesis", digest(genesis)), ("epoch", int(*epoch))])
             }
@@ -170,6 +202,30 @@ impl Line {
             Row::End { work, id, fate } => {
                 ("end", vec![("work", named(*work)), ("id", int(*id)), ("fate", text(FATES[*fate as usize]))])
             }
+            Row::Copy(id) => ("copy", vec![("id", int(*id))]),
+            Row::ROpen { opening, epoch } => ("ropen", vec![("opening", int(*opening)), ("epoch", int(*epoch))]),
+            Row::RClose { opening } => ("rclose", vec![("opening", int(*opening))]),
+            Row::RBegin { opening, id, row, command } => {
+                let command = command.as_ref().map_or(Value::Null, digest);
+                ("rbegin", vec![("opening", int(*opening)), ("id", int(*id)), ("row", digest(row)), ("command", command)])
+            }
+            Row::RFile { opening, id, order, state, actions } => ("rfile", vec![
+                ("opening", int(*opening)), ("id", int(*id)), ("order", int(*order)), ("state", digest(state)), ("actions", int(*actions)),
+            ]),
+            Row::REnd { opening, id, fate, state, last, order, actions } => ("rend", vec![
+                ("opening", int(*opening)), ("id", int(*id)), ("fate", text(FATES[*fate as usize])),
+                ("state", digest(state)), ("last", digest(last)), ("order", int(*order)), ("actions", int(*actions)),
+            ]),
+            Row::RRead { opening, id, row, state, last, look, order, actions } => ("rread", vec![
+                ("opening", int(*opening)), ("id", int(*id)), ("row", digest(row)), ("state", digest(state)),
+                ("last", digest(last)), ("look", int(*look)), ("order", int(*order)), ("actions", int(*actions)),
+            ]),
+            Row::RRefused { opening, row, command } => {
+                ("rrefused", vec![("opening", int(*opening)), ("row", digest(row)), ("command", digest(command))])
+            }
+            Row::Customised { laid, file, found, left } => ("overlay", vec![
+                ("state", digest(laid)), ("last", digest(file)), ("look", int(*found)), ("rows", int(*left)),
+            ]),
             Row::Stop { lost, .. } => ("stop", vec![("lost", int(*lost))]),
         };
         let place = [("at", int(self.at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(launch))];
@@ -180,8 +236,127 @@ impl Line {
 
 /// The record of this launch, which all its hosts share.
 pub(crate) struct Record {
+    launch: u64,
     hosts: AtomicUsize,
     state: Mutex<State>,
+}
+
+/// An earlier state in a pane: the film, the position in it, the entry and the digest of the state. Two entries may have the
+/// same state, and each is told.
+pub(crate) type Earlier = (u64, u64, u64, Digest);
+
+/// What a frame shows, as far as the record tells of it: its device, surface and generation, the numbers and the digest of
+/// its row, and the earlier state in a pane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Picture {
+    surface: [u64; 3],
+    /// The revision, the whole preview and the panes.
+    counts: [u64; 3],
+    camera: Digest,
+    past: Option<Earlier>,
+}
+
+impl Picture {
+    fn row(&self, key: [u64; 4]) -> Row {
+        let [revision, preview, panes] = self.counts;
+        Row::Drawn { key, revision, preview, camera: self.camera, panes }
+    }
+}
+
+/// The frames that a confirmation or an earlier state can still belong to, at most.
+const FRAMES: usize = 256;
+
+/// The picture that stands since the last other row.
+#[derive(Clone, Copy)]
+struct Standing {
+    picture: Picture,
+    /// The number of its first frame since then, and whether that one or a later one is confirmed.
+    first: u64,
+    confirmed: bool,
+}
+
+/// Which frames the record tells of. A frame is left out only while the same picture is confirmed already, its earlier
+/// state is told, and nothing else was told since; so each picture has a frame and a delivery, and so has each press.
+///
+/// The display may pass a frame over, and nobody hears of it. When it passed over the last ones that were told, the first
+/// one that is confirmed after them is told with its confirmation, so a standing picture ends with a confirmed frame.
+#[derive(Default)]
+struct Shown {
+    now: Option<Standing>,
+    /// The earlier state in a pane, and whether a row told of it since it came up.
+    past: (Option<Earlier>, bool),
+    /// The frames that were told and those that were left out, as long as they wait for their confirmation, and the
+    /// confirmed ones that were told.
+    told: VecDeque<([u64; 4], Picture)>,
+    left: VecDeque<([u64; 4], Picture)>,
+    confirmed: VecDeque<[u64; 4]>,
+}
+
+/// What the record says when a frame is confirmed.
+#[derive(Debug, PartialEq, Eq)]
+enum Confirmed {
+    Nothing,
+    Delivery,
+    /// The frame was left out: its own row comes first.
+    FrameToo,
+}
+
+fn keep<T>(all: &mut VecDeque<T>, one: T) {
+    all.push_back(one);
+    if all.len() > FRAMES {
+        all.pop_front();
+    }
+}
+
+impl Shown {
+    /// Whether the record tells of the frame `key`, which shows `picture`.
+    fn frame(&mut self, key: [u64; 4], picture: Picture) -> bool {
+        if self.past.0 != picture.past {
+            self.past = (picture.past, false);
+        }
+        let same = self.now.filter(|now| now.picture == picture);
+        if same.is_some_and(|now| now.confirmed) && (picture.past.is_none() || self.past.1) {
+            keep(&mut self.left, (key, picture));
+            return false;
+        }
+        if same.is_none() {
+            self.now = Some(Standing { picture, first: key[3], confirmed: false });
+        }
+        keep(&mut self.told, (key, picture));
+        true
+    }
+
+    /// What the record tells of the confirmation of the frame `key`.
+    fn delivery(&mut self, key: [u64; 4]) -> Confirmed {
+        let of = |all: &VecDeque<([u64; 4], Picture)>| all.iter().find(|(one, _)| *one == key).map(|(_, picture)| *picture);
+        let (told, left) = (of(&self.told), of(&self.left));
+        // The display goes forward: what is older on this surface is confirmed no more.
+        let older = |one: &[u64; 4]| one[..3] == key[..3] && one[3] <= key[3];
+        let passed = self.told.iter().any(|(one, _)| older(one) && *one != key);
+        let stands = |picture: Picture| self.now.is_some_and(|now| now.picture == picture && key[3] >= now.first);
+        let answer = match (told, left) {
+            (Some(_), _) => Confirmed::Delivery,
+            (None, Some(picture)) if passed && stands(picture) => Confirmed::FrameToo,
+            _ => Confirmed::Nothing,
+        };
+        if let (Some(now), Some(picture)) = (&mut self.now, told) {
+            now.confirmed |= now.picture == picture && key[3] >= now.first;
+        }
+        if told.is_some() || answer == Confirmed::FrameToo {
+            self.told.retain(|(one, _)| !older(one));
+            keep(&mut self.confirmed, key);
+        }
+        self.left.retain(|(one, _)| !older(one));
+        answer
+    }
+
+    /// Whether the record tells of the earlier state `state` in the frame `key`: when it told of the frame's delivery.
+    fn earlier(&mut self, key: [u64; 4], state: Earlier) -> bool {
+        let Some(at) = self.confirmed.iter().position(|told| *told == key) else { return false };
+        self.confirmed.remove(at);
+        self.past.1 |= self.past.0 == Some(state);
+        true
+    }
 }
 
 struct State {
@@ -196,13 +371,21 @@ struct State {
     /// The work that goes on, and the opening it belongs to.
     works: BTreeMap<(Kind, u64), u64>,
     open: Vec<u64>,
+    research_openings: u64,
+    research_open: Vec<u64>,
+    research_begun: u64,
+    research_jobs: BTreeMap<u64, u64>,
     press: u64,
+    shown: Shown,
 }
 
 impl State {
     /// The one way of a row to the writer. After the first that is lost none is handed over.
     fn tell(&mut self, row: Row) {
         let Some((rows, _)) = &self.out else { return };
+        if !matches!(row, Row::Drawn { .. } | Row::Confirmed(_) | Row::Past { .. }) {
+            self.shown.now = None;
+        }
         self.seq += 1;
         self.at = self.at.max(os::now());
         if self.lost > 0 || rows.try_send(Line { seq: self.seq, at: self.at, row }).is_err() {
@@ -242,9 +425,95 @@ fn record() -> Option<&'static Record> {
     RECORD.get()?.as_ref()
 }
 
+/// Whether a private record is active in this process. Without `M600_EVIDENCE` this is false.
+pub(crate) fn active() -> bool {
+    record().is_some()
+}
+
 /// The record can not be whole any more: something happened that no row tells.
 pub(crate) fn lose() {
     record().inspect(|record| record.lose());
+}
+
+/// What is in force of the solver's customisations from here on: `laid`, the digest of the effective settings, "" when the
+/// program's own stand and nothing was laid over them; `file`, the digest of the file that they were laid from, or "";
+/// `found`, how that file was found (the README's "The stream"); and `left`, how many of its entries are not in force.
+pub(crate) fn customised(laid: &str, file: &str, found: u64, left: usize) {
+    let Some(r) = record() else { return };
+    let (Some(laid), Some(file)) = (maybe_digest(r, laid), maybe_digest(r, file)) else { return };
+    r.state().tell(Row::Customised { laid, file, found, left: left as u64 });
+}
+
+fn maybe_digest(record: &Record, text: &str) -> Option<Digest> {
+    if text.is_empty() { Some([0; 32]) } else { digest(text).or_else(|| { record.lose(); None }) }
+}
+
+pub(crate) fn research_open(reopen: bool) -> u64 {
+    let Some(r) = record() else { return 0 };
+    let mut state = r.state();
+    if state.out.is_none() { return 0 }
+    state.research_openings += 1;
+    let opening = state.research_openings;
+    state.research_open.push(opening);
+    state.tell(Row::ROpen { opening, epoch: u64::from(reopen) });
+    opening
+}
+
+pub(crate) fn research_close(opening: u64) {
+    let Some(r) = record().filter(|_| opening != 0) else { return };
+    let mut state = r.state();
+    let left: Vec<u64> = state.research_jobs.iter().filter(|(_, &of)| of == opening).map(|(&id, _)| id).collect();
+    if !left.is_empty() {
+        state.seq += 1;
+        state.lost += 1;
+        for id in left { state.research_jobs.remove(&id); }
+    }
+    if let Some(at) = state.research_open.iter().position(|&o| o == opening) {
+        state.research_open.remove(at);
+        state.tell(Row::RClose { opening });
+    }
+}
+
+pub(crate) fn research_begin(opening: u64, row: &str, command: Option<&str>) -> u64 {
+    let Some(r) = record().filter(|_| opening != 0) else { return 0 };
+    let (row, command) = (sha256(row.as_bytes()), command.map(|c| sha256(c.as_bytes())));
+    let mut state = r.state();
+    if state.out.is_none() { return 0 }
+    state.research_begun += 1;
+    let id = state.research_begun;
+    state.research_jobs.insert(id, opening);
+    state.tell(Row::RBegin { opening, id, row, command });
+    id
+}
+
+pub(crate) fn research_file(opening: u64, id: u64, order: u64, sha: &str, len: u64) {
+    let Some(r) = record().filter(|_| opening != 0 && id != 0) else { return };
+    let Some(state) = digest(sha) else { return r.lose() };
+    r.state().tell(Row::RFile { opening, id, order, state, actions: len });
+}
+
+pub(crate) fn research_end(
+    opening: u64, id: u64, fate: Fate, research_digest: &str, primary_digest: &str, order: u64, actions: u64,
+) {
+    let Some(r) = record().filter(|_| opening != 0 && id != 0) else { return };
+    let (Some(sd), Some(pd)) = (maybe_digest(r, research_digest), maybe_digest(r, primary_digest)) else { return };
+    let mut state = r.state();
+    if state.research_jobs.remove(&id).is_some() {
+        state.tell(Row::REnd { opening, id, fate, state: sd, last: pd, order, actions });
+    }
+}
+
+pub(crate) fn research_read(
+    opening: u64, id: u64, row: &str, research_digest: &str, primary_digest: &str, look: u64, order: u64, actions: u64,
+) {
+    let Some(r) = record().filter(|_| opening != 0) else { return };
+    let (Some(sd), Some(pd)) = (maybe_digest(r, research_digest), maybe_digest(r, primary_digest)) else { return };
+    r.state().tell(Row::RRead { opening, id, row: sha256(row.as_bytes()), state: sd, last: pd, look, order, actions });
+}
+
+pub(crate) fn research_refused(opening: u64, row: &str, code: &str) {
+    let Some(r) = record() else { return };
+    r.state().tell(Row::RRefused { opening, row: sha256(row.as_bytes()), command: sha256(code.as_bytes()) });
 }
 
 impl Record {
@@ -253,8 +522,12 @@ impl Record {
         let writer = std::thread::Builder::new().name("c600-shell-evidence".to_owned());
         let writer = writer.spawn(move || drop(write(&waiting, pipe, launch))).ok()?;
         let (out, works, open) = (Some((rows, writer)), BTreeMap::new(), Vec::new());
-        let state = State { out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open, press: 0 };
-        Some(Record { hosts: AtomicUsize::new(0), state: Mutex::new(state) })
+        let state = State {
+            out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open,
+            research_openings: 0, research_open: Vec::new(), research_begun: 0, research_jobs: BTreeMap::new(),
+            press: 0, shown: Shown::default(),
+        };
+        Some(Record { launch, hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
 
     /// The producers' own lock: held for a few assignments, and never taken by the writer.
@@ -274,8 +547,12 @@ impl Record {
         for opening in state.open.clone().into_iter().chain([0]) {
             state.close(opening);
         }
+        if !state.research_open.is_empty() || !state.research_jobs.is_empty() {
+            state.seq += 1;
+            state.lost += 1;
+        }
         let Some((rows, writer)) = state.out.take() else { return };
-        let row = Row::Stop { lost: state.lost, works: state.begun };
+        let row = Row::Stop { lost: state.lost, works: state.begun, research: state.research_begun };
         let mut last = Line { seq: state.seq + 1, at: state.at.max(os::now()), row };
         drop(state);
         let asked = Instant::now();
@@ -299,6 +576,27 @@ impl Record {
     }
 }
 
+/// Writes a whole batch in one pipe call so concurrent processes never interleave inside a row.
+fn write_whole(pipe: &mut File, bytes: &[u8]) -> io::Result<()> {
+    if pipe.write(bytes)? != bytes.len() {
+        return Err(io::Error::new(io::ErrorKind::WriteZero, "short pipe write"));
+    }
+    Ok(())
+}
+
+fn push_line(pipe: &mut File, part: &mut String, line: &str) -> io::Result<()> {
+    if line.len() + 1 > PART {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "evidence row exceeds pipe buffer"));
+    }
+    if !part.is_empty() && part.len() + line.len() + 1 > PART {
+        write_whole(pipe, part.as_bytes())?;
+        part.clear();
+    }
+    *part += line;
+    part.push('\n');
+    Ok(())
+}
+
 /// The writer's thread: one body a line, and after the last row what the host counted. An error ends it, and with it
 /// every later row is lost.
 fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
@@ -315,16 +613,24 @@ fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
         };
         if let Some(line) = &line {
             let body = line.body(launch);
-            part += &body;
-            part.push('\n');
-            if let Row::Stop { works, .. } = line.row {
-                let works = json::object([0, 1].map(|kind| (KINDS[kind], int(works[kind]))));
-                let ends = [("last", text(&hex(&sha256(body.as_bytes())))), ("rows", int(line.seq)), ("works", works)];
-                part += &(json::object(ends).canonical() + "\n");
+            push_line(&mut pipe, &mut part, &body)?;
+            if let Row::Stop { works, research, .. } = line.row {
+                let works = if research == 0 {
+                    json::object([0, 1].map(|kind| (KINDS[kind], int(works[kind]))))
+                } else {
+                    json::object([(KINDS[0], int(works[0])), (KINDS[1], int(works[1])), ("research", int(research))])
+                };
+                let last = text(&hex(&sha256(body.as_bytes())));
+                let ends = if (launch >> 32) == 0 {
+                    json::object([("last", last), ("rows", int(line.seq)), ("works", works)])
+                } else {
+                    json::object([("last", last), ("launch", int(launch)), ("rows", int(line.seq)), ("works", works)])
+                };
+                push_line(&mut pipe, &mut part, &ends.canonical())?;
             }
         }
-        if line.is_none() || part.len() >= PART {
-            pipe.write_all(part.as_bytes())?;
+        if line.is_none() && !part.is_empty() {
+            write_whole(&mut pipe, part.as_bytes())?;
             part.clear();
         }
     }
@@ -332,7 +638,7 @@ fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
 
 /// One host of the launch, the first of which starts the record. Its drop comes after everything else of it: the last
 /// one's ends the record.
-pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 16]>>);
+pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 16]>>, u64);
 
 impl Host {
     pub(crate) fn new() -> Host {
@@ -340,7 +646,7 @@ impl Host {
         if let Some(record) = record {
             record.hosts.fetch_add(1, Ordering::SeqCst);
         }
-        Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))))
+        Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))), 0)
     }
 }
 
@@ -396,6 +702,10 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
         8 => { state.press = value; return }
         2 => Row::Posted(other, value),
         3 => Row::Seen(value),
+        9 => Row::Named(state.press, value),
+        10 => Row::Displayed(value, other),
+        11 => Row::Staged(state.press, value, other),
+        12 if (record.launch >> 32) == 0 && (value >> 32) == record.launch && (value & 0xFFFF_FFFF) > 0 => Row::Copy(value),
         4..=7 => Row::Refusal { work: Kind::Dispatch, id: 0, press, reason: sha256(&kind.to_le_bytes()), changed: false },
         _ => { state.lost += 1; return }
     };
@@ -407,24 +717,68 @@ fn key(s: &c600_display::pick::FrameStamp) -> [u64; 4] {
 }
 
 impl Host {
+    pub(crate) fn list(&self, row: &crate::results::ResultRow, answer: &Value) {
+        let Some(r) = self.0.filter(|_| row.kind == "repair_list") else { return };
+        // A job can end without handing over a list. Its terminal fate is already recorded.
+        let (Some(base), Some(value)) = (&row.made,&row.value) else { return };
+        let stale = answer.get("stale") == Some(&Value::Bool(true));
+        let cap = value.get("parameters").and_then(|p| p.get("cap")).and_then(Value::as_i64)
+            .and_then(|n| u64::try_from(n).ok());
+        let (Some(cap),Some(state)) = (cap,digest(&base.digest)) else { return r.lose() };
+        let rows = value.get("rows").unwrap_or(&Value::Null);
+        let end = if stale { 1 } else if value.get("status").and_then(Value::as_str) != Some("completed") { 2 } else { 0 };
+        let hash = sha256(rows.canonical().as_bytes());
+        r.state().tell(Row::List { id: row.job, command: sha256(row.command.as_bytes()), cap, state,
+            revision: base.state, protection: base.protection, len: rows.as_array().map_or(0, |a| a.len() as u64), hash, end });
+    }
+
     pub(crate) fn adopted(&self, revision: u64, state: &str) {
         let Some(r) = self.0 else { return };
         let Some(hash) = digest(state) else { return r.lose() };
         r.state().tell(Row::Adopted(revision, hash));
     }
 
-    pub(crate) fn drawn(&self, s: &c600_display::pick::FrameStamp, preview: &crate::preview::PreviewDrawing, panes: &[crate::Pane]) {
+    /// `past` is the earlier state that a pane of the frame shows.
+    pub(crate) fn drawn(
+        &self,
+        s: &c600_display::pick::FrameStamp,
+        preview: &crate::preview::PreviewDrawing,
+        panes: &[crate::Pane],
+        past: Option<Earlier>,
+    ) {
         let Some((r, view)) = self.0.zip(self.1.as_ref()) else { return };
         let live = |p: &crate::Pane| p.flags & c600_render::abi::PANE_PREVIEW == 0;
         let camera = sha256(view.map(u32::to_le_bytes).as_flattened());
         let global = panes.is_empty() || panes.iter().any(|p| live(p) && p.view == crate::VIEW);
         let panes = if s.publication_generation == 0 { 0 } else { (global || panes.iter().any(live)) as u64 + 2 * global as u64 };
         let preview = preview.whole(s.sequence).unwrap_or(0);
-        r.state().tell(Row::Drawn { key: key(s), revision: s.engine_revision, preview, camera, panes });
+        let (key, revision) = (key(s), s.engine_revision);
+        let picture = Picture { surface: [key[0], key[1], key[2]], counts: [revision, preview, panes], camera, past };
+        let mut state = r.state();
+        if state.shown.frame(key, picture) {
+            state.tell(picture.row(key));
+        }
     }
 
     pub(crate) fn confirmed(&self, s: &c600_display::pick::FrameStamp) {
-        if let Some(r) = self.0 { r.state().tell(Row::Confirmed(key(s))); }
+        let Some(r) = self.0 else { return };
+        let (mut state, key) = (r.state(), key(s));
+        let standing = state.shown.now.map(|now| now.picture);
+        let said = state.shown.delivery(key);
+        if let (Confirmed::FrameToo, Some(picture)) = (&said, standing) {
+            state.tell(picture.row(key));
+        }
+        if said != Confirmed::Nothing {
+            state.tell(Row::Confirmed(key));
+        }
+    }
+
+    pub(crate) fn past(&self, s: &c600_display::pick::FrameStamp, state: Earlier) {
+        let Some(r) = self.0 else { return };
+        let mut record = r.state();
+        if record.shown.earlier(key(s), state) {
+            record.tell(Row::Past { key: key(s), entry: state.2, state: state.3 });
+        }
     }
 }
 
@@ -432,7 +786,11 @@ impl Work {
     pub(crate) fn route(&self, input: Option<&crate::results::KeyInput>, row: &str, args: &Value) {
         let Some((r, (_, id))) = self.0 else { return };
         let number = |k| args.get(k).and_then(Value::as_i64).unwrap_or(0).max(0) as u64;
-        let (cap, item) = if row == "target.current.set" {
+        let (cap, item) = if row == "jumble.repair.list" {
+            (number("cap"), u64::from(args.get("cap").is_some()))
+        } else if row == "operation.preview" {
+            (0, u64::from(args.get("draft").and_then(|d| d.get("repair")).is_some()))
+        } else if row == "target.current.set" {
             (number("piece"), number("destination"))
         } else if args.get("letters").is_none() && (args.get("rotation").is_some() || args.get("letter").is_some()) {
             let item = crate::turns::letters(args).and_then(|v| v.first().copied()).unwrap_or_default().1;
@@ -519,13 +877,33 @@ impl Default for Solve {
 }
 
 impl Solve {
-    pub(crate) fn handed(&self, order: u64, revision: u64) {
-        if let Some(r) = self.record { r.state().tell(Row::Assigned(self.opening, order, revision)); }
+    pub(crate) fn drafts(&self, services: &crate::services::Services, end: bool) {
+        let Some(record) = self.record.filter(|_| self.opening != 0) else { return };
+        let mut texts: Vec<_> = services.scripts().into_iter().filter(|s| s.unsaved).map(|s| s.digest).collect();
+        texts.sort_unstable();
+        let state = sha256(texts.concat().as_bytes());
+        record.state().tell(Row::Drafts(self.opening,end,state));
+    }
+
+    pub(crate) fn handed(&self, host: &mut Host, order: Option<u64>, revision: u64) {
+        let Some(r) = self.record else { return };
+        // A retry depicts the last assignment even if the draft or layout advanced.
+        if let Some(order) = order { host.2 = order }
+        r.state().tell(Row::Assigned(self.opening, host.2, revision));
     }
 
     pub(crate) fn preview(&self, layer: &Layer, job: Option<u64>) {
         let Some(r) = self.record else { return };
-        let Some(p) = layer.preview().filter(|p| Some(p.id) == job) else { return };
+        if let Some(p) = layer.word_preview().filter(|p| Some(p.id) == job && !p.hidden) {
+            let (Some(base), Some(draft), Some(literal)) =
+                (digest(&p.base), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
+            return r.state().tell(Row::Preview { opening:self.opening, id:p.id, order:self.told,
+                base, draft, literal, size:p.word.len() as u64 });
+        }
+        // A run's own preview has a number of its own, and its caller names the run's job.
+        let of = |p: &&c600_command::Preview| job.is_some_and(|job| p.id == job
+            || matches!(&p.caller, c600_command::Caller::Runtime { run } if *run == format!("job-{job}")));
+        let Some(p) = layer.preview().filter(of) else { return };
         let (Some(base), Some(draft), Some(literal)) =
             (digest(&layer.revision().digest), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
         r.state().tell(Row::Preview { opening: self.opening, id: p.id, order: self.told, base, draft, literal,
@@ -720,7 +1098,37 @@ mod os {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+#[test]
+fn j5_list_without_a_value_keeps_recording() {
+    refusal_bits(|solve| {
+        let record = solve.record.unwrap();
+        // The fixture owns the pipe and stops it after this call.
+        let host = std::mem::ManuallyDrop::new(Host(Some(record), None, 0));
+        let mut row = crate::results::ResultRow {
+            opening: String::new(), owner: crate::results::M6H_JOB_SESSION, job: 1, command: "c".into(),
+            request: String::new(), row: None, kind: "repair_list", digest: String::new(),
+            revision: None, state: String::new(), made: None, reads: None, effect: None, value: None,
+        };
+        let before = record.state().seq;
+        host.list(&row, &Value::Null);
+        row.made = Some(c600_command::Revision {
+            session: "s".into(), epoch: 1, identity: "i".into(), mode: "", head: "e1".into(),
+            state: 1, workspace: 0, protection: 0, digest: hex(&[1; 32]),
+        });
+        host.list(&row, &Value::Null);
+        let answer = |cap| json::object([("parameters", json::object([("cap", Value::Int(cap))])),
+            ("status", text("completed")), ("rows", Value::Array(vec![]))]);
+        row.value = Some(answer(57));
+        host.list(&row, &Value::Null);
+        assert_eq!(record.state().lost, 0);
+        assert_eq!(record.state().seq, before + 1);
+        row.value = Some(answer(-1));
+        host.list(&row, &Value::Null);
+        assert_eq!(record.state().lost, 1, "a malformed completed cap must not wrap");
+    });
+}
 
 #[cfg(test)]
 pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
@@ -732,11 +1140,81 @@ pub(crate) fn refusal_bits(play: impl FnOnce(Solve)) -> Vec<i64> {
     let record = Box::leak(Box::new(Record::over(File::from(Owned::from(writer)), 1).unwrap()));
     let mut solve = Solve { record: Some(record), genesis: Some([0; 32]), opening: 0, told: 0 };
     solve.open(1);
+    let drain = std::thread::spawn(move || {
+        let mut rows = String::new();
+        reader.read_to_string(&mut rows).unwrap();
+        rows
+    });
     play(solve);
     record.stop();
-    let mut rows = String::new();
-    reader.read_to_string(&mut rows).unwrap();
+    let rows = drain.join().unwrap();
     rows.lines().map(|line| json::parse(line.as_bytes()).unwrap())
         .filter(|r| r.get("kind") == Some(&text("refused")) && r.get("work") == Some(&text("job")))
         .map(|r| r.get("actions").unwrap().as_i64().unwrap()).collect()
+}
+
+#[cfg(test)]
+mod shown {
+    use super::{Confirmed::*, Picture, Shown};
+
+    fn picture(revision: u64, past: Option<u64>) -> Picture {
+        let past = past.map(|entry| (1, entry, entry, [4; 32]));
+        Picture { surface: [1, 1, 1], counts: [revision, 0, 3], camera: [0; 32], past }
+    }
+
+    fn key(frame: u64) -> [u64; 4] {
+        [1, 1, 1, frame]
+    }
+
+    #[test]
+    fn frames_are_told_until_one_is_confirmed() {
+        let mut shown = Shown::default();
+        assert!((1..=3).all(|n| shown.frame(key(n), picture(7, None))));
+        assert!(shown.delivery(key(1)) == Delivery && !shown.frame(key(4), picture(7, None)));
+        // The other two are confirmed too, and the one that was left out has no delivery.
+        assert_eq!([2, 3, 4, 3].map(|n| shown.delivery(key(n))), [Delivery, Delivery, Nothing, Nothing]);
+        // Another picture, and the first one again.
+        assert!(shown.frame(key(5), picture(8, None)) && shown.frame(key(6), picture(7, None)));
+        // The delivery of another picture does not end the frames of this one.
+        assert!(shown.delivery(key(5)) == Delivery && shown.frame(key(7), picture(7, None)));
+        assert!(shown.delivery(key(6)) == Delivery && !shown.frame(key(8), picture(7, None)));
+        // Another row was told: the picture is told again, and the delivery of a frame of before does not end that.
+        shown.now = None;
+        assert!(shown.frame(key(9), picture(7, None)));
+        assert!(shown.delivery(key(7)) == Delivery && shown.frame(key(10), picture(7, None)));
+        assert!(shown.delivery(key(9)) == Delivery && !shown.frame(key(11), picture(7, None)));
+    }
+
+    #[test]
+    fn a_standing_picture_ends_with_a_confirmed_frame() {
+        let mut shown = Shown::default();
+        assert!((1..=3).all(|n| shown.frame(key(n), picture(7, None))) && shown.delivery(key(1)) == Delivery);
+        assert!((4..=9).all(|n| !shown.frame(key(n), picture(7, None))));
+        // The display passed over 2 to 5. The first one after them is told with its confirmation, and no other one.
+        assert_eq!([6, 7, 8, 3].map(|n| shown.delivery(key(n))), [FrameToo, Nothing, Nothing, Nothing]);
+        // A frame that was left out before another row does not come after it.
+        assert!(!shown.frame(key(10), picture(7, None)));
+        shown.now = None;
+        assert!(shown.frame(key(11), picture(7, None)) && shown.delivery(key(10)) == Nothing);
+        assert!(shown.delivery(key(11)) == Delivery);
+    }
+
+    #[test]
+    fn an_earlier_state_is_told_before_the_frames_end() {
+        let mut shown = Shown::default();
+        let state = |entry| picture(7, Some(entry)).past.unwrap();
+        assert!(shown.frame(key(1), picture(7, Some(4))) && shown.delivery(key(1)) == Delivery);
+        assert!(shown.frame(key(2), picture(7, Some(4))) && shown.delivery(key(2)) == Delivery);
+        // Its frame has to be confirmed, and one row of it is enough, whatever the camera does then.
+        assert!(!shown.earlier(key(3), state(4)) && shown.earlier(key(2), state(4)) && !shown.earlier(key(2), state(4)));
+        assert!(!shown.frame(key(3), picture(7, Some(4))));
+        assert!(shown.frame(key(4), picture(8, Some(4))) && shown.delivery(key(4)) == Delivery);
+        assert!(!shown.frame(key(5), picture(8, Some(4))));
+        // Another entry with the same state, and the same one after the pane was away.
+        assert!(shown.frame(key(6), picture(8, Some(5))) && shown.delivery(key(6)) == Delivery);
+        assert!(shown.frame(key(7), picture(8, Some(5))) && shown.earlier(key(6), state(5)));
+        assert!(!shown.frame(key(8), picture(8, Some(5))));
+        assert!(shown.frame(key(9), picture(8, None)) && shown.frame(key(10), picture(8, Some(5))));
+        assert!(shown.delivery(key(10)) == Delivery && shown.frame(key(11), picture(8, Some(5))));
+    }
 }

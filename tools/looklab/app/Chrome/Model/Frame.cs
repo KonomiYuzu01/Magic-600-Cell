@@ -90,6 +90,9 @@ public sealed class FrameModel
         try { change(); } finally { itself--; Settle(); }
     }
 
+    // Whether the change that is made now is one of the window's own.
+    public bool ByItself => itself > 0;
+
     // The window shows a pane: right of the main views, or where it stands already.
     public void Bring(string pane) => Itself(() => { if (IsOpen(pane)) Activate(pane); else Drop(pane, Pair, DropZone.Right); });
 
@@ -512,6 +515,11 @@ public sealed class WorkspaceSet
     // program's own parts. Only the program's file says it, so the frame asks the set that the program ships.
     public bool InBar(string id) => !unlisted.Contains(id);
     private readonly IReadOnlySet<string> unlisted;
+    // K2: the page of the program's own parts (Gallery.cs), which Look Lab and the sample have and a solver's start does not.
+    public const string Parts = "gallery";
+    // The same layouts without this one.
+    public WorkspaceSet Without(string id) => new(Order.Where(one => one != id).ToList(), Stored.Where(one => one.Key != id).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal),
+        Names.Where(one => one.Key != id).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal), unlisted.Where(one => one != id).ToHashSet(StringComparer.Ordinal));
     // Whether a stored arrangement has this pane. It holds no text but the names of panes and panels.
     public static bool Holds(string? arrangement, string pane) => arrangement?.Contains('"' + pane + '"', StringComparison.Ordinal) == true;
 

@@ -1,0 +1,201 @@
+{
+ "format": "m600-handson/3",
+ "name": "neon",
+ "minutes": 5,
+ "start": "M7",
+ "steps": [
+  {
+   "say": "Move the pointer to the empty last line of the window, and look at a solve in which Jumble is off.",
+   "actions": [
+    {"do": "move", "x": 640, "y": 700},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "The two views, the orbit rail above them and the Steps panel; the top bar says nothing of Jumble.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Open the command line with Space and turn Jumble on.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> jumble.on"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "The top bar says Jumble, on the lattice, and the rail and Steps say that they are off while Jumble is on.",
+   "host": [{"row": "jumble.on", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Name the cap C121.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> jumble.cap.name C121"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "The Local view names the cap C121 and shows its counts.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Choose the Global view with F2, hold C and press Minus: one turn of the named cap.",
+   "actions": [
+    {"do": "press", "key": "F2", "with": []},
+    {"do": "wait", "ms": 200},
+    {"do": "hold", "key": "C"},
+    {"do": "press", "key": "Minus", "with": []},
+    {"do": "release", "key": "C"},
+    {"do": "wait", "ms": 1200}
+   ],
+   "see": "The top bar says that the puzzle is off the lattice, and the counts under the views say how many pieces are.",
+   "host": [{"row": "jumble.twist.menu", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Try to turn Jumble off.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> jumble.off"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "The program refuses and says that Jumble stays on, because pieces are off the lattice.",
+   "host": [{"row": "jumble.off", "outcome": "refused"}],
+   "changes": false
+  },
+  {
+   "say": "Name another cap, C20.",
+   "actions": [
+    {"do": "press", "key": "Escape", "with": []},
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> jumble.cap.name C20"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "The Local view names the cap C20 now, with other counts.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Choose the Global view with F2, hold C and press Minus: one turn of this cap too.",
+   "actions": [
+    {"do": "press", "key": "F2", "with": []},
+    {"do": "wait", "ms": 200},
+    {"do": "hold", "key": "C"},
+    {"do": "press", "key": "Minus", "with": []},
+    {"do": "release", "key": "C"},
+    {"do": "wait", "ms": 1200}
+   ],
+   "see": "More pieces are off the lattice than before.",
+   "host": [{"row": "jumble.twist.menu", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Ask for the list of repairs at C20.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> jumble.repair.list C20"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 2500}
+   ],
+   "see": "The head of the repair list, under the Local view, holds a number now.",
+   "host": [{"row": "jumble.repair.list", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Give the views the whole window with F at the Local view, and open the list there.",
+   "actions": [
+    {"do": "click", "x": 739, "y": 638, "button": "left"},
+    {"do": "wait", "ms": 800},
+    {"do": "click", "x": 710, "y": 440, "button": "left"},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "The list is open under the Local view: its order, its columns and its first row.",
+   "host": [{"row": "work.layout.set", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Click the first row of the list, only as an example.",
+   "actions": [
+    {"do": "click", "x": 747, "y": 446, "button": "left"},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "A line under each view says that the first of three turns is outlined, and how many pieces it moves.",
+   "host": [],
+   "changes": false
+  },
+  {
+   "say": "Open the preview of the chosen row with Enter.",
+   "actions": [
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "A Preview panel shows the turns of the row and how many pieces they move; nothing is committed.",
+   "host": [{"row": "operation.preview", "outcome": "done"}, {"row": "work.layout.set", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Cancel the preview with Escape.",
+   "actions": [
+    {"do": "press", "key": "Escape", "with": []},
+    {"do": "wait", "ms": 900}
+   ],
+   "see": "The Preview panel is gone, and the puzzle is as it was before the preview.",
+   "host": [{"row": "operation.preview.cancel", "outcome": "done"}],
+   "changes": false
+  },
+  {
+   "say": "Take the last turn back with Ctrl+Z.",
+   "actions": [
+    {"do": "press", "key": "Z", "with": ["Ctrl"]},
+    {"do": "wait", "ms": 1000}
+   ],
+   "see": "Fewer pieces are off the lattice, and the top bar still says off the lattice.",
+   "host": [{"row": "session.undo", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Take the first turn back too with Ctrl+Z.",
+   "actions": [
+    {"do": "press", "key": "Z", "with": ["Ctrl"]},
+    {"do": "wait", "ms": 1000}
+   ],
+   "see": "The top bar says that the puzzle is on the lattice again.",
+   "host": [{"row": "session.undo", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Turn Jumble off.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> jumble.off"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 1000}
+   ],
+   "see": "The top bar says nothing of Jumble, and the rail and Steps work again.",
+   "host": [{"row": "jumble.off", "outcome": "done"}],
+   "changes": true
+  },
+  {
+   "say": "Open the history view at entry 2.",
+   "actions": [
+    {"do": "press", "key": "Space", "with": []},
+    {"do": "type", "text": "> view.open history:2"},
+    {"do": "press", "key": "Enter", "with": []},
+    {"do": "wait", "ms": 1500}
+   ],
+   "see": "A History view stands beside the live views and says that it is after entry 2.",
+   "host": [{"row": "view.open", "outcome": "done"}],
+   "changes": false
+  }
+ ],
+ "questions": [
+  "Was it clear when Jumble was on, and when pieces were off the lattice?",
+  "What felt slow, hidden or unclear when a cap was named and the list of repairs was opened and read?",
+  "Did the preview show clearly what the chosen row would do, before it was cancelled?",
+  "Was it clear why Jumble could not be turned off at first, and why it could after the two undos?",
+  "In the last picture, is it clear which view shows the earlier state and which the live one?",
+  "Which step would confuse a solver most who sees only these pictures?"
+ ]
+}

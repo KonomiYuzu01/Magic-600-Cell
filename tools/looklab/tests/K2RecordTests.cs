@@ -46,9 +46,9 @@ internal static partial class Program
         public string? Refuses; public bool There, Fails, Unknown; public ulong? Job;
         public SolveMoment? At;
 
-        public K2RecHost(string session = "s1", long order = 30)
+        public K2RecHost(string session = "s1", long order = 30, TimeZoneInfo? zone = null)
         {
-            Model = new RecordModel(this); Solve.Open(session, order);
+            Model = new RecordModel(this, zone ?? TimeZoneInfo.Utc); Solve.Open(session, order);
             Lay(true, "mixed", new[] { K2RecStep(20, "2026-12-20T09:00:00Z", 7, 12), K2RecStep(30, "2026-12-24T23:30:00Z", 3) }); Step();
         }
 
@@ -69,7 +69,7 @@ internal static partial class Program
             object? Of(string name, object? else_) => Value.TryGetValue(name, out object? is_) ? is_ : else_;
             object value = record ? new
             {
-                solve = Number, puzzle = Of("puzzle", "jumble-off"), start = Value["start"], practice = Value["practice"], first = none, last = none, complete = Value["complete"], entry = 30, finished = Value["finished"], unfinished = none,
+                solve = Number, puzzle = Of("puzzle", "jumble-off"), start = Value["start"], practice = Value["practice"], first = none, last = Of("last", none), complete = Value["complete"], entry = 30, finished = Value["finished"], unfinished = none,
                 words = Value["words"], elsewhere = Value["elsewhere"], file = Of("file", "600-cell-solve-2026-12-24.json"), days = Of("days", 3), turns = Of("turns", 1234), commits = 9, macros = Of("macros", new object[] { new { name = "a", times = 5 }, new { name = "b", times = 2 }, new { name = "c", times = 2 }, new { name = "d", times = 1 } }),
             } : new { facts = none, solve = new { entry = Number, start = "mixed", practice = false }, moments = Array.Empty<object>(), pieces = Array.Empty<int>(), next = none };
             return request.Read(JsonSerializer.Serialize(new
@@ -112,6 +112,7 @@ internal static partial class Program
         if (request.Read(answer, at) is not SolveTold<SolveRecord> { Value: var record }) throw new Exception("the host's own record does not read: " + request.Read(answer, at));
         Equal((record.Solve, record.Start, record.Practice, record.Complete, record.Jumble, record.Days, record.Turns, record.File), (0L, "home", false, true, false, 1L, 4L, "600-cell-solve-2026-12-25.json"));
         RecordStep step = record.Finished!.Single(); Equal((step.Entry, step.Orbits.Count, step.Orbits[6], step.Words), (5L, OrbitAtlas.Count, (6, 720L), "All of it."));
+        Equal(RecordText.Name(record, null, TimeZoneInfo.Utc), record.File, "the name for the last step's day");
         Equal((record.Words, record.Elsewhere.Count), ("Two turns there,\ntwo back.", 0)); Sequence(record.Macros!, new[] { ("back", 1L) });
         // It is home, and it is no solve: it did not start mixed.
         Check(!record.Whole, "a solve from home is a whole one"); Equal(RecordText.Head(record), "Every label is home · this solve did not start mixed");
@@ -244,7 +245,7 @@ internal static partial class Program
         var host = new K2RecHost(); host.Model.Type("Mine,\nfor good, and more than a line of a question can hold in its whole length"); Sequence(host.Model.Unsaved, new[] { "Words of the record: \u201cMine, for good, and more than a line of…\u201d" });
         host.Model.Choose(host.Of(20)); Equal(host.Model.Unsaved.Count, 0); host.Refuses = "no"; host.Model.Type("a"); host.Model.Choose(host.Of(30)); host.Model.Type("b"); Sequence(host.Model.Unsaved, new[] { "Words of the record: \u201ca\u201d", "Words of the record: \u201cb\u201d" });
         Check(Repo(K2RecShell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Record.Unsaved.Select(words => new Loss(words)));", StringComparison.Ordinal), "the close is silent about them");
-        Check(Repo(K2RecShell + "ShellAdapters.Lifecycle.cs").Contains("Drops = () => ShellAdapters.Draft.Unentered.Concat(ShellAdapters.Record.Unsaved).ToArray()", StringComparison.Ordinal), "a change of the solve is silent about them");
+        Check(Repo(K2RecShell + "ShellAdapters.Lifecycle.cs").Contains("Drops = () => ShellAdapters.Draft.Unentered.Concat(ShellAdapters.Record.Unsaved).Concat(ShellAdapters.Macros.Recording is { } recording", StringComparison.Ordinal), "a change of the solve is silent about them");
         string view = Repo("tools/looklab/app/Chrome/Ui/RecordView.cs"); foreach (string saves in new[] { "field.FocusExited += model.Save;", "save.Pressed += model.Save;", "TreeExiting += model.Save;" }) Check(view.Contains(saves, StringComparison.Ordinal), "the field does not save: " + saves);
     }
 

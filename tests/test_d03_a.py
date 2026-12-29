@@ -582,7 +582,8 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
         Escape does one thing: an open overlay, then the window of the record, then the pinned key map, then the tuning panel's live change, then the
         slice that was let go and is being checked (K2 P7), then the preview
-        (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then cancel
+        (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then the wait of a script for a
+        click (K2), then cancel
         (ADR-D01.26, "Esc cancels", when nothing is open), then focus mode, then the maximised pair."""
         shell = text(PROJECT / "ShellChrome.cs")
         case = shell.split('case "transient.close":')[1].split("break;")[0]
@@ -592,9 +593,9 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         # K2 gap 11w: the window of the solve's record lies under every overlay and over all the rest.
         self.assertEqual(steps[1], "else if (ShellAdapters.Record.Escape()) { }")
         self.assertEqual(steps[2], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
-        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "CancelLatest()",
+        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "Views.Escape()", "CancelLatest()",
                  "frame.Model.FocusMode", "frame.Model.PairMaximised"]
-        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(9)))
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(10)))
 
 
 class FixTypedHint(unittest.TestCase):
@@ -1591,7 +1592,7 @@ class A22PaletteSelection(unittest.TestCase):
         self.assertIn("            PaletteSelection.ShowAllRow => commands.Selection != null ? null : PaletteSelection.NotOver,\n", lab)
         self.assertIn("            PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,\n", shell)
         # The finder with an argument opens over the selection it names; outside sample mode the shell has none.
-        self.assertIn('            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,\n', shell)
+        self.assertIn('            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : "it takes no argument here; type what you look for",\n', shell)
         self.assertIn('                case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;\n', shell)
         self.assertLess(shell.index('"command.find" when argument != null =>'), shell.index('"command.find" or "transient.close" or "help.open"'))
         self.assertLess(shell.index("PaletteSelection.ShowAllRow => listed?.Selection"), shell.index("_ when ShellRows.Answers(command, argument)"))

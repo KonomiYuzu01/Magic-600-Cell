@@ -848,6 +848,16 @@ impl HistoryReader {
         history(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Walks durable transactions in place under the store lock so a caller copies only the fields it needs.
+    pub fn read_transactions<T>(&self, f: impl FnOnce(&[Transaction]) -> T) -> Result<T, Error> {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.settle();
+        if inner.held.genesis.is_none() {
+            return Err(Error::new(code::UNKNOWN_SESSION, "the journal holds no session"));
+        }
+        Ok(f(&inner.held.transactions))
+    }
+
     /// The notes that fit the journal, by the order of their actions.
     pub(crate) fn notes(&self) -> BTreeMap<u64, Note> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).notes()

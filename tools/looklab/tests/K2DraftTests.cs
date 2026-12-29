@@ -258,8 +258,8 @@ internal static partial class Program
         Check(line.Contains("var field = new LineEdit {", StringComparison.Ordinal), "the field is no text field");
         // Enter is the field's too, an echo writes nothing, and the focus stays: no key after it goes to the puzzle.
         Check(line.Contains("NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name))", StringComparison.Ordinal) && !line.Contains("ReleaseFocus", StringComparison.Ordinal), "Enter leaves the field");
-        // A press of the mouse on a phase leaves the keys to the turns; only the key that opens a field goes on in it.
-        Equal(Regex.Matches(line, "GrabFocus").Count, 1); Check(adapter.Contains("argument is null && _line is { } line) Callable.From(() => { if (GodotObject.IsInstanceValid(line)) line.FocusField(); })", StringComparison.Ordinal), "a press takes the keys away from the turns");
+        // Only a press that opens a field goes on in it, and it takes the keyboard in one place (K2TidyAnOpenedFieldTakesTheKeys).
+        Equal(Regex.Matches(line, "GrabFocus").Count, 1); Check(adapter.Contains("if (_model?.Takes(command, argument) is { } phase && _line is { } line", StringComparison.Ordinal), "another press takes the keys away from the turns");
         // Typing sends nothing at all.
         var host = new K2DraftHost(); foreach (string text in new[] { "w", "word[", "word[+1", "word[+1]" }) { host.Types("Core", text); host.Settle(2); }
         Sequence(host.Sent, Array.Empty<string>()); Equal(host.Phases["Core"].Count, 0);
@@ -692,7 +692,7 @@ internal static partial class Program
     // Never 5: the field of a long word gives a key to the window, and Ctrl+Z there undoes a turn. Its keys run in Godot (K2DraftUi).
     private static void K2DraftALongWordsFieldLetsNoKeyThrough()
     {
-        K2P4InOrder(Read("app/Chrome/Ui/DraftLine.cs"), "the field's keys", "if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) }) return;", "if (!field.Editable) field.AcceptEvent(); else if (!field.IsEditing()) field.Edit();");
+        K2P4InOrder(Read("app/Chrome/Ui/DraftLine.cs"), "the field's keys", "if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) } key) return;", "if (!field.Editable) { if (KeyMapModel.FieldKeeps(", "field.AcceptEvent(); }", "else if (!field.IsEditing()) field.Edit();");
     }
 
     // A preview of the draft names its turns; any other word keeps its numbers alone.

@@ -23,9 +23,12 @@ c600-digest = { path = "../../../rust/c600-digest" }
 c600-display = { path = "../../../rust/c600-display" }
 c600-input = { path = "../../../rust/c600-input" }
 c600-jumble = { path = "../../../rust/c600-jumble" }
+c600-jumble-tool = { path = "../../../rust/c600-jumble-tool" }
 c600-ir = { path = "../../../rust/c600-ir" }
 c600-kernel = { path = "../../../rust/c600-kernel" }
 c600-module = { path = "../../../rust/c600-module" }
+# The benchmark's start states name their pieces and places as the program does (src/bin/c600-k2-fixtures).
+c600-names = { path = "../../../rust/c600-names" }
 c600-overlay = { path = "../../../rust/c600-overlay" }
 # K2 J3: the pipe of a run's private record, which this process inherits (src/evidence.rs).
 c600-platform = { path = "../../../rust/c600-platform" }

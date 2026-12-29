@@ -22,6 +22,7 @@ use c600_jumble::q5::{matmul, Mat4};
 use c600_jumble::state::{Pose, State, Status as Admissibility};
 use c600_jumble::twist::{Menu, Twist};
 use c600_kernel::json::{self, Value};
+use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, Snapshot, Step};
 use c600_session::journal::{frame, scan};
 use c600_shell_host::preload::load_exact;
@@ -67,13 +68,13 @@ fn word(value: &Value) -> Vec<i64> {
     value.as_array().unwrap().iter().map(|letter| letter.as_i64().unwrap()).collect()
 }
 
-/// Two makings of a start state are equal, byte for byte: a solve, one with a practice copy beside it, one that has Jumble
-/// on, and one with two logs beside it, preferences and an unsaved document. What a session draws at random when the program
-/// makes it (its name, its epoch) is fixed here.
+/// Two makings of a start state are equal, byte for byte: a solve, one with an unsaved document, one with a practice copy
+/// beside it, one that has Jumble on, and one with two logs beside it, preferences and an unsaved document. What a session
+/// draws at random when the program makes it (its name, its epoch) is fixed here.
 #[test]
 fn two_makings_of_a_start_state_are_equal() {
-    let (one, lines) = made(&["M1", "M6", "M8", "M10"]);
-    let (two, mut again) = made(&["M10", "M8", "M6", "M1"]);
+    let (one, lines) = made(&["M1", "M2", "M6", "M8", "M10"]);
+    let (two, mut again) = made(&["M10", "M8", "M6", "M2", "M1"]);
     again.reverse();
     assert_eq!(lines, again);
     let (one, two) = (snapshot_dir(&one.0), snapshot_dir(&two.0));
@@ -143,6 +144,91 @@ fn one_star_of_the_library_brings_the_named_piece_home() {
     assert!([x, a, b].iter().all(|&piece| place(&taken, piece) != piece) && moved(&taken) == 3);
 }
 
+/// M2: a solved puzzle without a lock, both histories empty, and one script that was never saved. What must never happen:
+/// the start holds another action, the script comes back as saved or not at all, or the first day's end loses it: after two
+/// turns, one undo and a close, the text, the head and the redo of the second turn are there again, and nothing else is.
+#[test]
+fn the_second_day_begins_with_an_unsaved_script_and_empty_histories() {
+    let (out, lines) = made(&["M2"]);
+    let (line, session) = (&lines[0], out.0.join("M2/session"));
+    let kernel = Kernel::load(&repo().join("assets")).unwrap();
+    assert_eq!(at(line, "state_digest").as_str(), Some(kernel.solved().digest()));
+    for empty in ["prepared", "locks", "library", "documents"] {
+        assert_eq!(at(line, empty), &Value::Array(vec![]), "{empty}");
+    }
+    let mut names: Vec<_> = snapshot_dir(&session).into_keys().collect();
+    names.sort();
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let start = host.resume(&session, &menu()).unwrap();
+    let entries =
+        |status: &Value, kind: &str| ["cursor", "length"].map(|key| at(at(status, kind), key).as_i64().unwrap());
+    for history in ["mechanical", "workspace"] {
+        assert_eq!(entries(&start, history), [0, 0], "{history}");
+        assert_eq!(
+            (at(&start, history).get("undo"), at(&start, history).get("redo")),
+            (Some(&Value::Null), Some(&Value::Null))
+        );
+    }
+    let [draft] = at(&start, "drafts/back").as_array().unwrap() else { panic!("one unsaved document: {names:?}") };
+    let own = || {
+        assert_eq!(at(&host.documents().unwrap(), "documents").as_array().unwrap().len(), 1);
+        let document = host.document(draft.as_str().unwrap()).unwrap();
+        ["kind", "file", "dirty", "contents"].map(|key| at(&document, key).clone())
+    };
+    let kept = own();
+    let [kind, file, dirty, contents] = &kept;
+    assert_eq!((kind.as_str(), file, dirty), (Some("script"), &Value::Null, &Value::Bool(true)));
+    assert!(contents.as_str().unwrap().contains("\n# "), "it has a comment of the solver's");
+    let program = value(&host, "file.document.compile", &json::object([("document", draft.clone())]));
+    assert_eq!(at(&program, "passed"), &Value::Bool(true), "{}", program.canonical());
+
+    let turns: Vec<Value> = script_turns("B2", &["T1", "T2"]);
+    for turn in &turns {
+        let receipt = host.invoke("twist.apply", turn).unwrap();
+        assert_eq!(at(&receipt, "status/name").as_str(), Some("committed"), "{}", receipt.canonical());
+    }
+    let hint = json::object([("hint", at(&host.status().unwrap(), "mechanical/undo").clone())]);
+    host.invoke("session.undo", &hint).unwrap();
+    let left = host.status().unwrap();
+    assert_eq!((entries(&left, "mechanical"), entries(&left, "workspace")), ([1, 2], [0, 0]));
+    host.close().unwrap();
+
+    let back = host.resume(&session, &menu()).unwrap();
+    assert_eq!(at(&back, "drafts/back"), &Value::Array(vec![draft.clone()]));
+    assert_eq!(own(), kept);
+    for key in ["revision/digest", "mechanical", "workspace", "protection"] {
+        assert_eq!(at(&back, key), at(&left, key), "{key}");
+    }
+    assert_ne!(at(&back, "revision/epoch"), at(&left, "revision/epoch"), "a second day has a new epoch");
+    host.close().unwrap();
+}
+
+/// The turns `<name>.cap` and `<name>.rotation` of a reference script, as `twist.apply` takes them from the pinned menu.
+fn script_turns(script: &str, names: &[&str]) -> Vec<Value> {
+    let folder = repo().join("renderer/shell/k2_reference/scripts");
+    let script = json::parse(&std::fs::read(folder.join(format!("{script}.json"))).unwrap()).unwrap();
+    let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let exact = load_exact(&repo().join("assets")).unwrap();
+    let menu = Menu::from_record(&exact, at(&file, "menu")).unwrap();
+    let turn = |name: &&str| {
+        let operand = |part: &str| {
+            let operand = at(&script, "operands").get(&format!("{name}.{part}")).unwrap();
+            at(operand, "value").as_i64().unwrap()
+        };
+        let (cap, item) = (operand("cap"), operand("rotation"));
+        let binding = Binding {
+            request: menu_request(&menu.identity, &menu.order, item as u64),
+            cap: cap as u32,
+            operation: Operation::MenuDirect,
+            menu: Some(MenuPin { set: menu.identity.clone(), order: menu.order.clone() }),
+        };
+        let Value::Object(mut rotation) = binding.to_json() else { panic!("a binding is an object") };
+        rotation.remove("cap");
+        json::object([("cap", Value::Int(cap)), ("rotation", Value::Object(rotation))])
+    };
+    names.iter().map(turn).collect()
+}
+
 /// M5: no orbit is locked; the named piece is away from home and in the layer that the reference looks at, and the
 /// reference's turn takes it out of there. With any orbit locked that turn would be refused, so the task has no lock.
 #[test]
@@ -184,6 +270,54 @@ fn the_turn_of_the_reference_takes_the_named_piece_out_of_the_layer() {
             "orbit {orbit} lets the turn pass"
         );
     }
+}
+
+/// What a reopening must never lose, on M5's start state with all that a solver can set there: a lock, the working orbit, the
+/// buffers, the Target and the three phases of the draft. The start state itself has none of them.
+#[test]
+fn a_reopening_keeps_the_lock_the_names_and_the_draft() {
+    let (out, lines) = made(&["M5"]);
+    let session = out.0.join("M5/session");
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let start = host.resume(&session, &menu()).unwrap();
+    assert_eq!(at(&start, "protection"), &Value::Array(vec![]));
+    let done = |row: &str, args: Value| {
+        let receipt = host.invoke(row, &args).unwrap();
+        assert_eq!(at(&receipt, "status/name").as_str(), Some("completed"), "{row}: {}", receipt.canonical());
+    };
+    let text = |text: &str| Value::String(text.to_owned());
+    let kernel = Kernel::load(&repo().join("assets")).unwrap();
+    done("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(6), Value::Int(12)]))]));
+    done("orbit.switch", json::object([("orbit", Value::Int(33))]));
+    for (role, position) in ["A", "B"].into_iter().zip(kernel.orbit_buffers(33).unwrap()) {
+        done("buffer.assign", json::object([("role", text(role)), ("position", Value::Int(position as i64))]));
+    }
+    let named = at(&lines[0], "operands/Q").clone();
+    done("target.current.set", json::object([("piece", named), ("destination", Value::Int(431))]));
+    for (phase, word) in [("Prepare", "word[5,-8]"), ("Core", "word[3,-4,5]"), ("Cleanup", "word[8,-5]")] {
+        done(
+            "operation.phase.edit",
+            json::object([("phase", text(phase)), ("word", json::object([("text", text(word))]))]),
+        );
+    }
+    let stands = || {
+        let Value::Object(mut roles) = host.reading("solve.roles").unwrap() else { panic!("the roles are an object") };
+        roles.remove("revision");
+        let status = host.status().unwrap();
+        let digest = at(&status, "revision/digest").clone();
+        (at(&status, "protection").clone(), Value::Object(roles), host.reading("draft.phases").unwrap(), digest)
+    };
+    let kept = stands();
+    assert_eq!(kept.0, Value::Array(vec![Value::Int(6), Value::Int(12)]));
+    assert_eq!(at(&kept.1, "target/current"), &Value::Bool(true));
+    let letters: Vec<_> = at(&kept.2, "phases").as_array().unwrap().iter().map(|p| word(at(p, "letters"))).collect();
+    assert_eq!(letters, [vec![5, -8], vec![3, -4, 5], vec![8, -5]]);
+    for opening in ["first", "second"] {
+        host.close().unwrap();
+        host.resume(&session, &menu()).unwrap();
+        assert_eq!(stands(), kept, "the {opening} reopening");
+    }
+    host.close().unwrap();
 }
 
 /// M6's practice copy opens beside the solve through `session.practice`, which asks first, at the same state. Its journal is
@@ -256,9 +390,16 @@ fn one_jumbling_turn_blocks_the_exit_until_it_is_undone() {
     let turn = json::object([("cap", Value::Int(57)), ("letter", Value::Object(letter)), revision()]);
     assert_eq!(answer(host.invoke("jumble.twist.menu", &turn).unwrap()), "committed");
     let there = host.status().unwrap();
+    let jumbled = at(&there, "revision/digest").clone();
     let refused = host.invoke("jumble.off", &json::object([revision()])).unwrap();
     assert_eq!(at(&refused, "status/name").as_str(), Some("refused"), "{}", refused.canonical());
     assert_eq!(host.status().unwrap(), there, "the refusal changes nothing");
+    // The crossing and the turn are in the journal: after a restart the program stands there with Jumble on, and says no again.
+    host.close().unwrap();
+    let there = host.resume(&out.0.join("M7/session"), &menu()).unwrap();
+    assert_eq!(at(&there, "revision/digest"), &jumbled);
+    let refused = host.invoke("jumble.off", &json::object([revision()])).unwrap();
+    assert_eq!(at(&refused, "status/name").as_str(), Some("refused"), "{}", refused.canonical());
     let undo = json::object([("hint", at(&there, "mechanical/undo").clone())]);
     assert_eq!(answer(host.invoke("session.undo", &undo).unwrap()), "committed");
     assert_eq!(answer(host.invoke("jumble.off", &json::object([revision()])).unwrap()), "committed");
@@ -1179,4 +1320,61 @@ fn temp_dir_reserves_atomically_and_preserves_existing_contents() {
     assert_eq!(std::fs::read(&existing_file).unwrap(), b"file collision", "pre-existing file must survive");
 
     assert!(TempDir::in_dir(&root.0.join("no-such-parent"), prefix).is_err());
+}
+
+/// ES: the full standard puzzle, mixed by `session.scramble` (1,000 turns, fixed seed), committed as the program
+/// does it, draft cleared, no lock, no macro, first shipped layout, reproducible byte for byte.
+#[test]
+fn es_start_state_is_a_1000_turn_scramble_with_no_lock_no_macro_and_first_layout() {
+    let (one, lines) = made(&["ES"]);
+    let (two, again) = made(&["ES"]);
+    assert_eq!(lines, again);
+    assert_eq!(snapshot_dir(&one.0), snapshot_dir(&two.0));
+    let line = &lines[0];
+    assert_eq!(at(line, "puzzle").as_str(), Some("jumble-off"));
+    for empty in ["locks", "library", "documents"] {
+        assert_eq!(at(line, empty), &Value::Array(vec![]), "{empty}");
+    }
+    let prepared = at(line, "prepared").as_array().unwrap();
+    let rows: Vec<_> = prepared.iter().map(|s| at(s, "row").as_str().unwrap()).collect();
+    assert_eq!(rows, ["session.scramble", "operation.execute", "operation.phase.edit"]);
+    let kernel = Kernel::load(&repo().join("assets")).unwrap();
+    assert_ne!(at(line, "state_digest").as_str(), Some(kernel.solved().digest()));
+
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let status = host.resume(&one.0.join("ES/session"), &menu()).unwrap();
+    assert_eq!(at(&status, "revision/digest"), at(line, "state_digest"));
+    assert_eq!(at(&status, "protection"), &Value::Array(vec![]));
+    assert_eq!(
+        ["cursor", "length"].map(|k| at(&status, &format!("workspace/{k}")).as_i64()),
+        [Some(0), Some(0)],
+        "empty layout history uses the first shipped layout"
+    );
+    assert_eq!(["cursor", "length"].map(|k| at(&status, &format!("mechanical/{k}")).as_i64()), [Some(3), Some(3)]);
+    let completion = host
+        .reading_with(&json::object([
+            ("after", Value::Null),
+            ("at", Value::Null),
+            ("limit", Value::Int(0)),
+            ("read", Value::String("solve.completion".into())),
+        ]))
+        .unwrap();
+    assert_eq!(at(&completion, "solve/start").as_str(), Some("mixed"));
+    assert_eq!(at(&completion, "facts/complete"), &Value::Bool(false));
+    assert!(at(&completion, "facts/left").as_i64().unwrap() > 100_000);
+    let page = host
+        .reading_with(&json::object([
+            ("at", Value::Null),
+            ("before", Value::Null),
+            ("history", Value::String("moves".into())),
+            ("limit", Value::Int(10)),
+            ("read", Value::String("history.page".into())),
+        ]))
+        .unwrap();
+    let entries = at(&page, "entries").as_array().unwrap();
+    let exec = entries.iter().find(|e| at(e, "row").as_str() == Some("operation.execute")).unwrap();
+    assert_eq!(at(exec, "origin/kind").as_str(), Some("scramble"));
+    assert_eq!(at(exec, "origin/generator").as_str(), Some("c600-scramble-1"));
+    assert_eq!(at(exec, "origin/length").as_i64(), Some(1_000));
+    host.close().unwrap();
 }

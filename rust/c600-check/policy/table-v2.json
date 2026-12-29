@@ -1,5 +1,5 @@
 {
-  "policy_table": 1,
+  "policy_table": 2,
   "form": "capability_separation",
   "flow_rule": "on",
   "stop_rule": "capability_separation",
@@ -14,8 +14,8 @@
     "admitted_class"
   ],
   "transparent": {
-    "list": "base-tier-v1.json",
-    "sha256": "80cafbe0b0c34c2522c04dce55d9353ff487bdcdde80fd7644fba8e78cba35ef"
+    "list": "base-tier-v2.json",
+    "sha256": "6b5fc2b6d9eeb4e71f78dfd138d1df0505ee0b225dc007f3a1162c116effd02a"
   },
   "capabilities": [
     {

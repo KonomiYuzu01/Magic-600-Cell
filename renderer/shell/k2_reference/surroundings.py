@@ -17,6 +17,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -38,6 +39,7 @@ KEPT = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "NUMB
 NAMING = ("USERNAME", "USERDOMAIN", "COMPUTERNAME", "USERPROFILE", "ONEDRIVE")
 FOLDERS = ("events", "files", "home/roaming", "home/local", "temp")
 TIME = 1_767_225_600  # of every file at the start: 1 January 2026, in seconds since 1970
+HELD = re.compile(r"/(DXCache|D3DSCache)/", re.I)  # the graphics driver's own caches, which it keeps to itself while the program runs
 SETTINGS = ("settings.json", "settings.local.json", "CLAUDE.md")  # with one of these a sign-in changes what the client does
 # What a client looks for in its working folder and in all folders above it, and tells the solver of by itself.
 BESIDE = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude", ".mcp.json", ".git")
@@ -51,15 +53,16 @@ def environment(world: Path, added: dict[str, str], machine: dict[str, str] | No
                    "LOCALAPPDATA": str(home / "local"), "TEMP": str(world / "temp"), "TMP": str(world / "temp")} | added
 
 
-def prepare(world: Path, made: Path, record: dict) -> None:
-    """A new world with the unit's own copy of the start state `made`, a task's folder as fixtures.py wrote it."""
+def prepare(world: Path, made: Path, record: dict, overlay: Path | None = None) -> None:
+    """A new world with the unit's own copy of the start state `made`, a task's folder as fixtures.py wrote it, and of the run's
+    customisations `overlay`. The program opens the folder `files` by itself, because it lies beside that of its session."""
     if world.exists() and any(world.iterdir()):
         raise Stop("fixture", "the world is not empty")
     if not made.is_dir() or fixtures.digest(made) != record.get("files_digest"):
         raise Stop("fixture", "the start state is not the one of its record")
-    if (made / "files").is_dir() and any((made / "files").iterdir()):
-        raise Stop("fixture", "the program cannot be told yet to open the folder `files` (packet.md, section 2)")
     shutil.copytree(made, world, dirs_exist_ok=True)
+    if overlay:
+        shutil.copytree(overlay, world / "overlay")
     for name in FOLDERS:
         (world / name).mkdir(parents=True, exist_ok=True)
     for path in (*world.rglob("*"), world):
@@ -123,7 +126,10 @@ def private(listed: Path | None, machine: dict[str, str] | None = None) -> list[
 
 class Search:
     """Looks for private texts in all that a unit is given. A finding names the place and the number of the text, and never the text.
-    `given` holds what goes into a prompt; `folder` is the program's own and is read once."""
+    `given` holds what goes into a prompt; `folder` is the program's own and is read once. A short name counts only where it stands
+    by itself: a computer's name of four letters is a part of many ordinary words."""
+
+    SHORT = 8
 
     def __init__(self, texts: list[str], folder: Path, given: dict[str, str]) -> None:
         self.forms = []
@@ -141,7 +147,18 @@ class Search:
 
     def within(self, place: str, data: bytes) -> list[str]:
         data = data.lower()
-        return [f"{place} holds private text {number}" for number in sorted({one for one, form in self.forms if form in data})]
+        return [f"{place} holds private text {number}" for number in sorted({one for one, form in self.forms if self.stands(form, data)})]
+
+    @classmethod
+    def stands(cls, form: bytes, data: bytes) -> bool:
+        step = 2 if b"\0" in form else 1  # bytes of a letter
+        at = data.find(form)
+        while at >= 0 and len(form) < cls.SHORT * step:
+            before, after = data[max(at - step, 0):at], data[at + len(form):at + len(form) + step]
+            if not any(one[:1].isalnum() and one[1:] in (b"", b"\0") for one in (before, after)):
+                break
+            at = data.find(form, at + 1)
+        return at >= 0
 
     def texts(self, given: dict[str, str]) -> list[str]:
         return [found for place, text in given.items() for found in self.within(place, text.encode())]
@@ -164,5 +181,7 @@ class Search:
             except FileNotFoundError:  # it is gone again
                 continue
             except OSError:
+                if HELD.search(name) and not self.within("", name.encode()):
+                    continue  # looked at again next time
                 found.append(f"{'a file' if self.within('', name.encode()) else name} cannot be read")
         return found

@@ -161,19 +161,23 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
     private readonly RepairSteps steps;
     private readonly RepairScrub scrub;
     private readonly Func<TokenSet> tokens;
+    private readonly bool stale;
     private readonly VBoxContainer rows = new() { Name = "RepairRows" };
     private readonly ScrollContainer scroll = new() { Name = "RepairScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly Label step = new() { Name = "RepairStep" };
+    private readonly float rowHeight;
+    private (int First, int Count) built = (-1, 0);
     internal RepairListModel Model => list;
-    // The solver picked a row: by a digit or Enter, in the list's context, with the key that did it.
+    // The solver picked a row: by a digit, Enter or its preview button, with the event that did it.
     public event Action<RepairRow, UserEvent>? Picked;
 
-    public RepairListControl(RepairListModel list, RepairSteps steps, RepairScrub scrub, bool expanded, Action<bool> expand, Func<TokenSet> tokens)
+    public RepairListControl(RepairListModel list, RepairSteps steps, RepairScrub scrub, bool expanded, Action<bool> expand, Func<TokenSet> tokens, bool stale = false, Action<UserEvent>? reload = null)
     {
-        Name = "RepairList"; this.list = list; this.steps = steps; this.scrub = scrub; this.tokens = tokens;
+        Name = "RepairList"; this.list = list; this.steps = steps; this.scrub = scrub; this.tokens = tokens; this.stale = stale;
         FocusMode = FocusModeEnum.All; MouseFilter = MouseFilterEnum.Stop;
-        TooltipText = "Click, then arrow keys focus a row; 1 to 9 or Enter picks it; the preview's step keys walk its steps";
+        TooltipText = "Click a row to focus it; press its preview icon, 1 to 9, or Enter to preview; Left and Right step it";
         TokenSet t = tokens();
+        rowHeight = Math.Max(t.Px("icon.small") + 8, (float)(t.TypeSize("ui", "micro") + 8));
         AddThemeConstantOverride("separation", t.Px("space.1"));
         if (list.Error is string error)
         {
@@ -181,6 +185,7 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
             ErrorOverlays.MarkLine(GetNode<Label>("RepairError"), t, list.CheckState);
             return;
         }
+        if (stale) AddChild(StaleBar(t, reload));
         if (list.CutOffLine() is string cut) AddChild(Line(cut, "text.dim", "RepairCutOff"));
         if (GetNodeOrNull<Label>("RepairCutOff") is { } cutOff) ErrorOverlays.MarkLine(cutOff, t, list.CheckState);
         if (list.EmptyLine() is string empty)
@@ -191,11 +196,13 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         }
         if (list.Rows.Count > 0)
         {
+            AddChild(Line(JumbleRepairs.NeutralCaption, "text.dim", "RepairOrder"));
             AddChild(Row(RepairListModel.Columns, "MicroLabel", t.C("text.dim"), "RepairColumns"));
-            GetNode<HBoxContainer>("RepairColumns").AddChild(ScriptList.StateGlyph(t, list.CheckState));
-            foreach (RepairRow row in list.Rows) rows.AddChild(Row(list.Cells(row), "ReadoutLabel", t.C("text"), "RepairRow" + row.Number));
+            GetNode<HBoxContainer>("RepairColumns").AddChild(ScriptList.StateGlyph(t, stale ? DiagnosticState.Pending : list.CheckState));
             scroll.AddChild(rows);
-            scroll.CustomMinimumSize = new Vector2(0, (float)(Math.Min(list.Rows.Count, 10) * (t.TypeSize("ui", "micro") + 6)));
+            scroll.CustomMinimumSize = new Vector2(0, Math.Min(list.Rows.Count, 10) * rowHeight);
+            scroll.GetVScrollBar().ValueChanged += _ => RebuildWindow();
+            scroll.Resized += () => RebuildWindow();
             AddChild(scroll);
             step.AddThemeColorOverride("font_color", t.C("text.dim"));
             AddChild(step);
@@ -204,9 +211,61 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
             more.Pressed += () => expand(!expanded);
             AddChild(more);
             if (expanded) AddChild(Line(list.CoverageLine() ?? "", "text.dim", "RepairCoverage"));
+            if (list.Evidence != null) TreeEntered += () => list.Evidence(10, list.Job, JumbleRepairs.EvidenceTag(list.Rows, list.Focused));
         }
         TreeEntered += () => { list.Changed += Refill; scrub.Changed += Refill; Refill(); };
         TreeExiting += () => { list.Changed -= Refill; scrub.Changed -= Refill; };
+    }
+
+    internal static UserEvent Click(string target) => UserEvent.Click(target);
+
+    internal static string RunningWords(JumbleRepairs live) =>
+        live.Progress is { Total: > 0 } p ? $"{p.Done} / {p.Total} pairs" : "Computing repairs…";
+
+    internal static Control LiveState(JumbleRepairs live, string idleText, TokenSet t, Action<UserEvent> onAsk, Action<UserEvent> onStop)
+    {
+        var box = new HBoxContainer { Name = "LocalBody_repair_list" };
+        box.AddThemeConstantOverride("separation", t.Px("space.1"));
+        (string text, string colour, DiagnosticState state, bool canStop) = live.Phase switch
+        {
+            RepairPhase.Running => (RunningWords(live), "text.dim", DiagnosticState.Pending, true),
+            RepairPhase.Stopping => ("Stopping…", "text.dim", DiagnosticState.Pending, false),
+            RepairPhase.Parsing => ("Reading rows…", "text.dim", DiagnosticState.Pending, false),
+            RepairPhase.Cancelled => (live.CancelReason ?? "Stopped.", "text.dim", DiagnosticState.Pending, false),
+            RepairPhase.Failed => (live.Error ?? "Refused.", "state.invalid", DiagnosticState.Failed, false),
+            _ => (idleText, "text.dim", DiagnosticState.Pending, false),
+        };
+        box.AddChild(ScriptList.StateGlyph(t, state));
+        Label line = ChromeWidgets.Text(text, "MicroLabel");
+        line.Name = "RepairStateText";
+        line.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        line.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        line.AddThemeColorOverride("font_color", t.C(colour));
+        box.AddChild(line);
+        if (canStop) box.AddChild(IconTool("task.cancel", "Stop repair list", t, () => onStop(UserEvent.Click("repair stop")), "RepairStop"));
+        else if (live.Phase is RepairPhase.Idle or RepairPhase.Cancelled or RepairPhase.Failed)
+            box.AddChild(IconTool("script.rerun", "List repairs at this cap", t, () => onAsk(UserEvent.Click("repair ask")), "RepairAsk"));
+        return box;
+    }
+
+    private Control StaleBar(TokenSet t, Action<UserEvent>? reload)
+    {
+        var bar = new HBoxContainer { Name = "RepairStale" };
+        bar.AddThemeConstantOverride("separation", t.Px("space.1"));
+        Label note = Line(JumbleRepairs.StaleWords, "state.stale", "RepairStaleText");
+        note.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        bar.AddChild(note);
+        if (reload != null) bar.AddChild(IconTool("script.rerun", "Ask for a fresh repair list", t, () => reload(UserEvent.Click("repair list")), "RepairReload"));
+        return bar;
+    }
+
+    private static Button IconTool(string icon, string tip, TokenSet t, Action onClick, string name)
+    {
+        Button button = ChromeWidgets.Tool("", tip);
+        button.Name = name;
+        ChromeIcons.Apply(button, icon, t.Px("icon.small"));
+        button.Pressed += onClick;
+        return button;
     }
 
     private Label Line(string text, string role, string name)
@@ -231,20 +290,56 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         return line;
     }
 
+    // Virtual window: materialize only the rows in sight (with a small spare margin).
+    private void RebuildWindow(bool force = false)
+    {
+        if (!IsInstanceValid(this) || list.Rows.Count == 0) return;
+        double view = scroll.Size.Y > 0 ? scroll.Size.Y : scroll.CustomMinimumSize.Y;
+        var window = VirtualRows.Range(list.Rows.Count, Math.Max(1, rowHeight), scroll.ScrollVertical, view, spare: 4);
+        if (!force && window == built) return;
+        built = window;
+        TokenSet t = tokens();
+        SessionWidgets.Clear(rows);
+        if (window.First > 0) rows.AddChild(new Control { Name = "RepairTopPad", CustomMinimumSize = new Vector2(0, window.First * rowHeight) });
+        for (int i = window.First; i < window.First + window.Count; i++)
+        {
+            RepairRow row = list.Rows[i];
+            bool focused = list.Focused == row.Number;
+            HBoxContainer line = Row(list.Cells(row), "ReadoutLabel", t.C(stale ? "text.dim" : focused ? "state.selected" : "text"), "RepairRow" + row.Number);
+            line.CustomMinimumSize = new Vector2(0, rowHeight);
+            line.MouseFilter = MouseFilterEnum.Stop;
+            int number = row.Number;
+            line.GuiInput += ev =>
+            {
+                if (ev is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true })
+                {
+                    GrabFocus();
+                    if (!stale) list.Focus(number, UserEvent.Click("repair list"));
+                }
+            };
+            bool canStage = !stale && list.End == JobEnd.Completed && list.Error == null;
+            Button preview = IconTool("preview.moves", canStage ? "Preview this repair" : JumbleRepairs.StaleWords, t,
+                () => { if (canStage) Picked?.Invoke(row, UserEvent.Click("repair list")); }, "RepairStage" + row.Number);
+            preview.Disabled = !canStage;
+            line.AddChild(preview);
+            rows.AddChild(line);
+        }
+        int below = Math.Max(0, list.Rows.Count - window.First - window.Count);
+        if (below > 0) rows.AddChild(new Control { Name = "RepairBottomPad", CustomMinimumSize = new Vector2(0, below * rowHeight) });
+    }
+
     // The focused row's outline follows the state roles; its steps' label shows under the rows.
     private void Refill()
     {
         if (!IsInstanceValid(this)) return;
-        TokenSet t = tokens();
-        foreach (Node child in rows.GetChildren())
-            if (child is HBoxContainer line)
-            {
-                bool focused = line.Name == "RepairRow" + list.Focused;
-                foreach (Node cell in line.GetChildren())
-                    if (cell is Label label) label.AddThemeColorOverride("font_color", t.C(focused ? "state.selected" : "text"));
-                if (focused) scroll.EnsureControlVisible(line);
-            }
-        scrub.Show(list.Focused is int f ? list.Rows[f - 1] : null);
+        if (list.Focused is int f && list.Rows.Count > 0)
+        {
+            double top = (f - 1) * rowHeight, view = scroll.Size.Y > 0 ? scroll.Size.Y : scroll.CustomMinimumSize.Y;
+            if (top < scroll.ScrollVertical) scroll.ScrollVertical = (int)Math.Floor(top);
+            else if (top + rowHeight > scroll.ScrollVertical + view) scroll.ScrollVertical = (int)Math.Ceiling(top + rowHeight - view);
+        }
+        RebuildWindow(force: true);
+        scrub.Show(!stale && list.Focused is int focused ? list.Rows[focused - 1] : null);
         step.Text = scrub.Row is RepairRow row
             ? scrub.Label + " · " + steps.MovingWords(row, scrub.Step)
             : "";
@@ -260,14 +355,14 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         int digit = key.Keycode is >= Key.Key0 and <= Key.Key9 ? (int)(key.Keycode - Key.Key0) : key.Keycode is >= Key.Kp0 and <= Key.Kp9 ? (int)(key.Keycode - Key.Kp0) : -1;
         switch (key.Keycode)
         {
-            case Key.Down: list.Down(UserEvent.Key("Down")); break;
-            case Key.Up: list.Up(UserEvent.Key("Up")); break;
+            case Key.Down when !stale: list.Down(UserEvent.Key("Down")); break;
+            case Key.Up when !stale: list.Up(UserEvent.Key("Up")); break;
             // The preview's step keys (view.preview.scrub: Left back, Right forward).
             case Key.Left: scrub.Scrub("back"); break;
             case Key.Right: scrub.Scrub("forward"); break;
             case Key.Escape: list.Unfocus(); break;
-            case Key.Enter or Key.KpEnter when plain && list.Enter(contexts) is RepairRow focused: Picked?.Invoke(focused, UserEvent.Key("Enter")); break;
-            case var _ when plain && digit >= 0 && list.Digit(digit, contexts) is RepairRow row: Picked?.Invoke(row, UserEvent.Key(digit.ToString(System.Globalization.CultureInfo.InvariantCulture))); break;
+            case Key.Enter or Key.KpEnter when !stale && plain && list.Enter(contexts) is RepairRow focused: Picked?.Invoke(focused, UserEvent.Key("Enter")); break;
+            case var _ when !stale && plain && digit >= 0 && list.Digit(digit, contexts) is RepairRow row: Picked?.Invoke(row, UserEvent.Key(digit.ToString(System.Globalization.CultureInfo.InvariantCulture))); break;
             default: return;
         }
         AcceptEvent();

@@ -105,7 +105,7 @@ internal static partial class Program
     private static void K2OrbitTheOrderIsTheNumber()
     {
         K2OrbitHost host = K2OrbitOpen(); Sequence(host.Page.Lines!.Select(line => line.Position), new[] { 115, 237, 431, 512, 600 }); Equal(host.Page.Chosen, null, "a line is chosen already"); host.Turn(); host.Frames(); Equal(host.Page.Chosen, null, "a line is chosen after a turn");
-        Sequence(host.Page.Lines!.Select(line => line.Text), new[] { "115 · holds 77 · other piece", "237 · holds 237 · turned", "431 · holds 512 · other piece", "512 · holds 431 · other piece", "600 · holds 115 · other piece" });
+        Sequence(host.Page.Lines!.Select(line => line.Text), new[] { "115 · holds 77", "237 · turned", "431 · holds 512", "512 · holds 431", "600 · holds 115" });
         // The host's order is the number's, and an answer in another one is none.
         host = K2OrbitOpen(one => one.Reversed = true); Equal((host.Page.Lines, host.Page.Count), ((IReadOnlyList<OrbitLine>?)null, SessionFeed.Unreadable));
         foreach (string file in new[] { "app/Chrome/Model/OrbitPage.cs", "app/Chrome/Ui/OrbitPage.cs" })
@@ -171,7 +171,7 @@ internal static partial class Program
         K2OrbitHost host = K2OrbitOpen(); host.Page.Choose(host.Line(237)); host.Page.Buffer("A"); Equal(host.Sent.Single(), """buffer.assign {"role":"A","position":237}""", "another buffer than the certified one is held back");
         // The words say what they are, each has its own press, and none is lit, pressed or filled in.
         string view = Read("app/Chrome/Ui/OrbitPage.cs"); Check(view.Contains("\"Ways are listed for these two\"", StringComparison.Ordinal), "they stand without their reason"); Check(!Regex.IsMatch(view, @"""[^""\n]*\b([Mm]ust|[Oo]nly|[Aa]llowed|[Vv]alid|[Yy]our)\b|ButtonPressed|ToggleMode"), "they look like a rule or a choice");
-        Check(view.Contains("$\"Buffer {role}: {at}\"", StringComparison.Ordinal) && view.Contains("page.Certified(role), false)", StringComparison.Ordinal), "they have no press of their own");
+        Check(view.Contains("$\"Buffer {role}: {PlaceNames.Place(at)}\"", StringComparison.Ordinal) && view.Contains("page.Certified(role), false)", StringComparison.Ordinal), "they have no press of their own");
         // They hold in every state, and the strip alone shows which buffers the solver has.
         host.Turn(); host.Page.Certified("B"); Equal(host.Sent.Count, 2); Check(!Regex.IsMatch(Read("app/Chrome/Model/OrbitPage.cs"), "solve\\.roles|StripRoles"), "the page shows the solver's buffers a second time");
         foreach (OrbitSeed seed in Enumerable.Range(0, 35).SelectMany(K2OrbitTable.Of)) Check(seed.A != seed.B, OrbitAtlas.Name(seed.Orbit) + " has one buffer");
@@ -240,8 +240,8 @@ internal static partial class Program
         Check(own.Contains("SeedTable.Load(", StringComparison.Ordinal) && jumble.Contains("SeedTable.Load(path).Atlas", StringComparison.Ordinal) && !Regex.IsMatch(own + jumble, "OrbitAtlas\\.Parse"), "the table has a second reader");
         // The page stays while its cell is open, goes over with a switch, and closes with the cell.
         K2P4InOrder(rail, "the opened cell", "cell => cell.Working) is { } works) Expanded = works.Orbit;", "Opened?.Invoke(open)", "if (next != expansion)"); Check(own.Contains("if (_rail?.Expanded is null) page.Open(null);", StringComparison.Ordinal), "a closed page is read"); Check(own.Contains("page.Step(_rail?.IsVisibleInTree() == true, waits || first);", StringComparison.Ordinal), "it reads out of sight, or beside the rail's own numbers");
-        // The key of the Target is the page's only while a position is chosen there; else the row is what it was.
-        Check(own.Contains("command == SolveStrip.TargetRow && argument == null && Chosen != null", StringComparison.Ordinal), "the page takes the Target's row"); K2P4InOrder(own, "the key", "public void Execute(", "if (command == SolveStrip.TargetRow) _page?.Target();");
+        // The key of the Target is the page's only while a position is chosen from its list; a piece clicked in a view goes home itself.
+        Check(own.Contains("command == SolveStrip.TargetRow && argument == null && Listed", StringComparison.Ordinal), "the page takes the Target's row"); K2P4InOrder(own, "the key", "public void Execute(", "if (command == SolveStrip.TargetRow) _page?.Target();");
         // Every press of the window goes by the strip, and its mark stands with the strip's in both views.
         Check(!own.Contains("SolveStrip.BufferRow", StringComparison.Ordinal) && strip.Contains("=> _model?.Name(row, args, stands);", StringComparison.Ordinal), "a second way to the session"); Check(strip.Contains("[.. named, (SolveOrbit.Mark, chosen.Position)]", StringComparison.Ordinal), "the chosen position has no mark in the views");
         Check(!Regex.IsMatch(view, "GrabFocus|FocusModeEnum\\.All|OwnedButton|_Input\\(|_UnhandledInput|MouseButton\\.Wheel"), "the page takes the keyboard or the wheel"); foreach (string row in new[] { SolveStrip.TargetRow, SolveStrip.BufferRow }) { Check(K2KeysRegistry().Commands.ContainsKey(row), row + " is no row, so a refusal has no name"); Check(!(own + view).Contains("\"" + row + "\"", StringComparison.Ordinal), row + " is written twice"); }

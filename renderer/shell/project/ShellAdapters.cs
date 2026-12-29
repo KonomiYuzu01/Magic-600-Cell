@@ -44,7 +44,7 @@ internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, 
     public Func<bool> Follow { get; init; } = () => false;
 
     /// <summary>The views as they are drawn now, and a number that every move of one changes (Shell.Piece.cs).</summary>
-    public Func<CorePlaces, (long Seen, IReadOnlyList<D02.ShellGrip.GripPane> Panes)> Panes { get; init; } = _ => (0, []);
+    public Func<CorePlaces, (long Seen, IReadOnlyList<D02.ShellGrip.GripPane> Panes, IReadOnlyList<D02.ShellGrip.GripPane> Whole)> Panes { get; init; } = _ => (0, [], []);
 }
 
 /// <summary>
@@ -99,7 +99,7 @@ internal static partial class ShellAdapters
     public const string NotBuilt = RowWords.NotBuilt;
 
     private static IShellAdapter[]? _all;
-    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules };
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { History, Draft, Macros, Lifecycle, Services, Research, Piece, Overlay, Views, Filters, Observation, Rail, Strip, Practice, Find, Solves, Record, Modules, Crossing };
 
     /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
     /// keeps its own rows.</summary>

@@ -32,11 +32,13 @@ internal sealed class ShellCards
         ShellPick.PlacesChanged += _panel.Refresh;
         // The host and ShellTint have already subscribed, so the map, style and pose ids are ready here.
         ShellJumble.BindingChanged += Bind;
+        ShellJumble.Feed.Changed += FollowMode;
         frame.TreeExiting += () =>
         {
             ShellPick.Changed -= ObservePicks;
             ShellPick.PlacesChanged -= _panel.Refresh;
             ShellJumble.BindingChanged -= Bind;
+            ShellJumble.Feed.Changed -= FollowMode;
             if (_shown == this) _shown = null;
         };
         _shown = this;
@@ -131,6 +133,8 @@ internal sealed class ShellCards
         return _cards.Cards.Any(c => c.Kind == PinnedCardKind.TrackedPiece && c.Subject == piece);
     }
 
+    private void FollowMode(JumbleState _) => Bind();
+
     private void Bind() => ShellJumble.Timed("cards", () =>
     {
         _current = ReadState();
@@ -152,7 +156,7 @@ internal sealed class ShellCards
         CapReadout readout = record == null ? map.Readout(cap) : CapReadout.Read(record);
         var fields = readout.Slots(_unit).Select(slot => new CardField(slot.Label, slot.Value.Kind switch
         {
-            NumeralKind.Pending => ShellJumble.Solving ? LiveJumble.NotYet : Waiting,
+            NumeralKind.Pending => ShellJumble.Solving ? LiveJumble.NoNumbers(ShellJumble.Feed.State.Mode, LiveJumble.NotYet)! : Waiting,
             NumeralKind.Value when slot.Unit is { } unit => slot.Shown + " " + unit,
             _ => slot.Shown,
         }, slot.Value.Kind != NumeralKind.Pending)).ToList();

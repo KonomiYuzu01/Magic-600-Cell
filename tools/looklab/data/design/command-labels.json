@@ -61,7 +61,7 @@
     "operation.preview": "Prepares a preview of a word: its full effect, checked step by step. Nothing is committed until you commit it.",
     "operation.execute": "Commits the preview on screen as one History entry, after checking it again against the current state.",
     "macro.add": "Adds the selected Library macro to the draft's active phase, Core unless you chose another. Nothing runs.",
-    "macro.save": "Saves the previewed word as a macro of the Library under a name. Saving does not select, insert or run it.",
+    "macro.save": "Saves a phase of the draft, a stretch of the History or a recording as a macro of the Library under a name. Saving does not select, insert or run it.",
     "twist.apply": "Turns one twist on the live puzzle at once, with no preview.",
     "grip.anchor.set": "Chooses the anchor the grip keys are read from. The puzzle does not move.",
     "grip.rebind": "Applies a grip map you reviewed, keeping each slot's order and frame.",
@@ -111,7 +111,7 @@
     "operation.preview.commit": "Previews, checks again and commits your own macro in one press.",
     "session.rollback": "Rolls the move history back or forward to just after an action you name (0 is the session's start), one undo or redo at a time.",
     "research.archive.inventory": "Lists each record of a published research import: its stage, its format, and whether it was recognised, intact and read.",
-    "research.claims": "Lists the claim groups: each statement, its scope, its data status, whether it is ready to check, and its latest verdict.",
+    "research.claims": "Lists the claim groups: each statement, its scope, its data status, whether it is ready to check, and its latest verdict. With a claim's name after the row, opens that claim.",
     "research.check.report": "Shows one check's report: its verdict, the checker and the trace for each claim.",
     "evidence.word": "Shows the evidence word for a claim group's statement: the claim, the decision, the scope, the premises and the source.",
     "research.runs": "Lists the research runs: each one's input, outcome, stop reason, coverage, outputs and whether it reproduces.",
@@ -238,6 +238,10 @@
     "setup.search": { "short": "Run" },
     "work.changes.keep": { "short": "Keep" },
     "work.changes.keep@all": { "short": "Keep all" },
-    "work.changes.restore": { "short": "Put back" }
+    "work.changes.restore": { "short": "Put back" },
+    "file.macro.export": { "icon": "keymap.export", "short": "Export" },
+    "file.macro.check": { "icon": "package.install", "short": "Check file" },
+    "file.macro.import": { "icon": "package.install", "short": "Import" },
+    "file.macro.import@confirm": { "short": "Import" }
   }
 }

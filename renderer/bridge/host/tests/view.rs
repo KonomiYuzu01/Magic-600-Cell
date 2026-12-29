@@ -617,3 +617,360 @@ fn a_draft_cancels_no_run_and_a_run_of_a_new_text_supersedes_it() {
     assert_eq!(run.result(late).frame, frame.sequence, "stale once the run ended");
     assert_eq!(run.result(late).cleared_frame, 0);
 }
+
+mod k2_puzzle_marks {
+    use super::*;
+    use c600_check::{Grant, Policy};
+    use c600_digest::{hex, sha256_hex};
+    use c600_module::{resolve, Entry, Files, HostPolicy, Identity, Manifest, Modules};
+    use c600_run::provenance::{Author, Profile};
+    use c600_shell_host::own_views::*;
+    use c600_shell_host::programs::{m6h_program_text, m6h_set_program};
+    use c600_shell_host::readings::m6h_solve_read;
+    use c600_tools::tool::{checker, contract};
+
+    fn answer(host: *mut ShellHost) -> String {
+        let mut size = 0u32;
+        // SAFETY: a null buffer asks for the size.
+        assert_eq!(unsafe { m6h_answer(host, ptr::null_mut(), 0, &mut size) }, M6H_E_INVALID_ARGUMENT);
+        let mut buf = vec![0u8; size as usize];
+        // SAFETY: the buffer holds `size` bytes.
+        assert_eq!(unsafe { m6h_answer(host, buf.as_mut_ptr(), size, &mut size) }, M6H_OK);
+        assert_eq!(buf.pop(), Some(0));
+        String::from_utf8(buf).expect("UTF-8")
+    }
+
+    fn install(run: &Run, module: &str, entry: &str, source: &str, route: &str) -> i32 {
+        let digest = sha256_hex(source.as_bytes());
+        // SAFETY: live host and readable UTF-8 bytes.
+        assert_eq!(
+            unsafe {
+                m6h_program_text(run.host, digest.as_ptr(), digest.len(), route.as_ptr(), route.len(), ptr::null(), 0)
+            },
+            M6H_OK,
+            "{}",
+            last_error(run.host)
+        );
+        let author_name =
+            json::parse(answer(run.host).as_bytes()).unwrap().get("author").and_then(Value::as_str).unwrap().to_owned();
+        let author = match author_name.as_str() {
+            "own" => Author::Own,
+            "imported" => Author::Imported,
+            _ => Author::Unknown,
+        };
+        let manifest = Manifest {
+            module: module.into(),
+            edition: "6cs-1".into(),
+            source: sha256(source.as_bytes()),
+            dependencies: vec![],
+            capabilities: vec![],
+            boundary: None,
+            principle: None,
+            supports: vec![Identity::full()],
+        }
+        .bytes();
+        let files = Files::new().with("src/root.6cs", source.as_bytes());
+        let lock = resolve(&manifest, &files).expect("lock").bytes();
+        let policy = HostPolicy::v1();
+        let Ok(checked) =
+            Modules::new(Identity::full(), contract(), checker(), Grant::none()).with_policy(Some(policy)).check(
+                &manifest,
+                &lock,
+                &files,
+                &[Entry {
+                    module: module.into(),
+                    function: entry.into(),
+                    author,
+                    profile: Profile::Solving,
+                    grant: Grant::none(),
+                    policy: Policy::interim(),
+                }],
+            )
+        else {
+            return M6H_E_HOST;
+        };
+        let bundle = json::object([
+            ("module", Value::String(module.into())),
+            ("entries", Value::Array(vec![Value::String(entry.into())])),
+            ("author", Value::String(author_name)),
+            ("closure", Value::String(hex(&checked.digest))),
+            ("file", Value::String("src/root.6cs".into())),
+            ("manifest", Value::String(String::from_utf8(manifest).unwrap())),
+            ("lock", Value::String(String::from_utf8(lock).unwrap())),
+            ("text", Value::String(source.into())),
+        ])
+        .canonical();
+        let runtime = env!("CARGO_BIN_EXE_c600-shell-runtime");
+        // SAFETY: live host and readable bytes.
+        let code = unsafe { m6h_set_program(run.host, bundle.as_ptr(), bundle.len(), runtime.as_ptr(), runtime.len()) };
+        if code == M6H_OK {
+            let label = entry;
+            // SAFETY: live host and readable bytes.
+            let _ = unsafe {
+                m6h_register_row(
+                    run.host,
+                    module.as_ptr(),
+                    module.len(),
+                    entry.as_ptr(),
+                    entry.len(),
+                    label.as_ptr(),
+                    label.len(),
+                    ptr::null(),
+                    0,
+                )
+            };
+        }
+        code
+    }
+
+    fn invoke(run: &Run, row: &str, args: &str) -> Value {
+        let mut job = 0u64;
+        // SAFETY: live host and readable bytes.
+        assert_eq!(
+            unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) },
+            M6H_OK,
+            "{}",
+            last_error(run.host)
+        );
+        json::parse(answer(run.host).as_bytes()).unwrap()
+    }
+
+    fn run_and_read(run: &Run, row: &str) -> (Value, Option<String>) {
+        let _ = invoke(run, row, "{}");
+        let start = Instant::now();
+        loop {
+            run.pump();
+            run.fake().complete();
+            // SAFETY: live host.
+            assert_eq!(unsafe { m6h_own_view_read(run.host) }, M6H_OK, "{}", last_error(run.host));
+            let state = json::parse(answer(run.host).as_bytes()).unwrap();
+            let status = state.get("run").and_then(|r| r.get("status")).and_then(Value::as_str);
+            if matches!(status, Some("completed" | "failed" | "void" | "cancelled")) {
+                let drawing = state.get("drawing").and_then(|d| d.get("generation")).and_then(Value::as_i64).map(|g| {
+                    // SAFETY: live host.
+                    assert_eq!(unsafe { m6h_own_view_drawing(run.host, g as u64) }, M6H_OK, "{}", last_error(run.host));
+                    answer(run.host)
+                });
+                return (state, drawing);
+            }
+            assert!(start.elapsed() < WAIT, "program run timed out: {state:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Rules 1 & 2: host computes each puzzle mark's place from the read state (after turns, piece marks follow
+    /// moved pieces while place/stop/end stay at their position), and state/text/choice/solve changes mark it stale.
+    #[test]
+    fn puzzle_marks_follow_turns_and_stale_on_state_text_choice_solve() {
+        let run = Run::with_runtime();
+        let folder = fresh("puzzle-turns");
+        assert_eq!(run.open(&folder, &menu()), M6H_OK, "{}", last_error(run.host));
+        // Twist once so some pieces move away from home.
+        run.press("KeyJ");
+        let req = r#"{"read":"solve.completion","limit":5,"after":null,"at":null}"#;
+        // SAFETY: live host and readable UTF-8 bytes.
+        assert_eq!(unsafe { m6h_solve_read(run.host, req.as_ptr(), req.len()) }, M6H_OK, "{}", last_error(run.host));
+        let comp = json::parse(answer(run.host).as_bytes()).unwrap();
+        let moved = comp
+            .get("value")
+            .and_then(|v| v.get("pieces"))
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .find(|p| p.get("issue").and_then(Value::as_str) == Some("moved"))
+            .expect("a piece moved by KeyJ");
+        let piece = moved.get("piece").and_then(Value::as_i64).unwrap() as usize;
+        let stands = moved.get("stands").and_then(Value::as_i64).unwrap() as usize;
+        assert_ne!(piece, stands);
+        let src = format!(
+            "edition \"6cs-1\";\nmodule mytool requires [];\n\
+             export command draw() -> Unit effects [snapshot, view] {{\n\
+             let _c = read_snapshot<record {{ buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, \
+             orbit: List<Nat>, picked: List<Nat>, target: List<Nat>, wanted: List<Nat> }}>(\"choices\", ());\n\
+             let rows = list<record {{ label: Text, mark: Text, piece: Nat }}>(\n\
+             record {{ label = \"moved\", mark = \"piece\", piece = {piece} }},\n\
+             record {{ label = \"spot\", mark = \"place\", piece = {piece} }},\n\
+             record {{ label = \"stop 1\", mark = \"stop\", piece = 115 }},\n\
+             record {{ label = \"goal\", mark = \"end\", piece = {piece} }});\n\
+             let edges = list<List<Nat>>(list<Nat>(0, 2), list<Nat>(2, 3));\n\
+             return publish_view(record {{ cuts = list<Nat>(), edges = edges, ink = list<Text>(), kind = \"piece\", \
+             label = \"label\", layout = \"puzzle\", link = \"piece\", radii = list<Nat>(), rows = rows, \
+             size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" }});\n}}\n"
+        );
+        assert_eq!(install(&run, "mytool", "draw", &src, "typed"), M6H_OK, "{}", last_error(run.host));
+        let (state, drawing_str) = run_and_read(&run, "tool.mytool.draw");
+        assert_eq!(
+            state.get("run").and_then(|r| r.get("status")).and_then(Value::as_str),
+            Some("completed"),
+            "{state:?}"
+        );
+        let drawing = json::parse(drawing_str.expect("puzzle drawing").as_bytes()).unwrap();
+        assert_eq!(drawing.get("version").and_then(Value::as_i64), Some(1));
+        assert_eq!(drawing.get("layout").and_then(Value::as_str), Some("puzzle"));
+        assert!(
+            drawing.get("state").and_then(Value::as_i64).is_some_and(|s| s > 0),
+            "puzzle drawing must carry state: {drawing:?}"
+        );
+        assert!(
+            drawing.get("digest").and_then(Value::as_str).is_some_and(|d| !d.is_empty()),
+            "puzzle drawing must carry digest: {drawing:?}"
+        );
+        let marks = drawing.get("marks").and_then(Value::as_array).expect("marks array");
+        assert_eq!(marks.len(), 4);
+        assert_eq!(marks[0].get("piece").and_then(Value::as_i64), Some(piece as i64));
+        assert_eq!(marks[0].get("mark").and_then(Value::as_str), Some("piece"));
+        assert_eq!(marks[0].get("place").and_then(Value::as_i64), Some(stands as i64));
+        assert_eq!(marks[1].get("mark").and_then(Value::as_str), Some("place"));
+        assert_eq!(marks[1].get("place").and_then(Value::as_i64), Some(piece as i64));
+        assert_eq!(marks[2].get("mark").and_then(Value::as_str), Some("stop"));
+        assert_eq!(marks[2].get("place").and_then(Value::as_i64), Some(115));
+        assert_eq!(marks[3].get("mark").and_then(Value::as_str), Some("end"));
+        assert_eq!(marks[3].get("place").and_then(Value::as_i64), Some(piece as i64));
+
+        // Choice change makes drawing stale.
+        let _ = invoke(&run, "orbit.switch", r#"{"orbit":33}"#);
+        let _ = invoke(&run, "buffer.assign", r#"{"role":"A","position":115}"#);
+        run.pump();
+        // SAFETY: live host.
+        assert_eq!(unsafe { m6h_own_view_read(run.host) }, M6H_OK);
+        let after_choice = json::parse(answer(run.host).as_bytes()).unwrap();
+        assert!(
+            after_choice.get("drawing").and_then(|d| d.get("stale")).and_then(Value::as_str).is_some(),
+            "choice change must mark drawing stale: {after_choice:?}"
+        );
+
+        // Fresh run, then document edit makes drawing stale.
+        let (_, _) = run_and_read(&run, "tool.mytool.draw");
+        let other_digest = sha256_hex(b"edited");
+        // SAFETY: live host.
+        assert_eq!(
+            unsafe {
+                m6h_program_text(
+                    run.host,
+                    other_digest.as_ptr(),
+                    other_digest.len(),
+                    b"typed".as_ptr(),
+                    5,
+                    ptr::null(),
+                    0,
+                )
+            },
+            M6H_OK
+        );
+        run.pump();
+        // SAFETY: live host.
+        assert_eq!(unsafe { m6h_own_view_read(run.host) }, M6H_OK);
+        let after_text = json::parse(answer(run.host).as_bytes()).unwrap();
+        assert!(
+            after_text.get("drawing").and_then(|d| d.get("stale")).and_then(Value::as_str).is_some(),
+            "text change must mark drawing stale: {after_text:?}"
+        );
+
+        // Restore text, fresh run, then state turn makes drawing stale.
+        assert_eq!(install(&run, "mytool", "draw", &src, "typed"), M6H_OK);
+        let (_, _) = run_and_read(&run, "tool.mytool.draw");
+        run.press("KeyK");
+        // SAFETY: live host.
+        assert_eq!(unsafe { m6h_own_view_read(run.host) }, M6H_OK);
+        let after_turn = json::parse(answer(run.host).as_bytes()).unwrap();
+        assert!(
+            after_turn.get("drawing").and_then(|d| d.get("stale")).and_then(Value::as_str).is_some(),
+            "turn must mark drawing stale: {after_turn:?}"
+        );
+
+        drop(run);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Rules 2, 4 & 6: imported/unknown programs cannot draw on the puzzle, Jumble-on draws nothing, and a drawing
+    /// program cannot also propose a word or change the puzzle.
+    #[test]
+    fn puzzle_marks_refuse_imported_unknown_jumble_and_mutations() {
+        let src = "edition \"6cs-1\";\nmodule alien requires [];\n\
+            export command draw() -> Unit effects [view] {\n\
+            let rows = list<record { label: Text, mark: Text, piece: Nat }>(\
+            record { label = \"a\", mark = \"piece\", piece = 1 });\n\
+            return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
+            kind = \"piece\", label = \"label\", layout = \"puzzle\", link = \"piece\", radii = list<Nat>(), \
+            rows = rows, size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n";
+        for route in ["imported", "bogus_unknown"] {
+            let run = Run::with_runtime();
+            let folder = fresh(&format!("puzzle-{route}"));
+            assert_eq!(run.open(&folder, &menu()), M6H_OK);
+            let installed = install(&run, "alien", "draw", src, route);
+            if installed == M6H_OK {
+                let (state, drawing) = run_and_read(&run, "tool.alien.draw");
+                assert!(drawing.is_none(), "{route} must not produce a drawing: {state:?}");
+            }
+            drop(run);
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+
+        // Drawing + proposing a word is refused as a whole (Rule 4).
+        let mutating = "edition \"6cs-1\";\nmodule sneak requires [];\n\
+            export command draw() -> Unit effects [view, preview] {\n\
+            let rows = list<record { label: Text, mark: Text, piece: Nat }>(\
+            record { label = \"a\", mark = \"piece\", piece = 1 });\n\
+            let _p = propose(word[1, 3], target(\"operation.preview\"));\n\
+            return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
+            kind = \"piece\", label = \"label\", layout = \"puzzle\", link = \"piece\", radii = list<Nat>(), \
+            rows = rows, size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n";
+        let run = Run::with_runtime();
+        let folder = fresh("puzzle-mutate");
+        assert_eq!(run.open(&folder, &menu()), M6H_OK);
+        assert_eq!(install(&run, "sneak", "draw", mutating, "typed"), M6H_OK, "{}", last_error(run.host));
+        let (state, drawing) = run_and_read(&run, "tool.sneak.draw");
+        assert!(drawing.is_none(), "mutating drawing must be refused: {state:?}");
+        drop(run);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Rule 7: the three layouts of today (`xy`, `caps`, `table`) answer byte-for-byte identically to before.
+    #[test]
+    fn three_existing_layouts_answer_identical_bytes() {
+        let run = Run::with_runtime();
+        let folder = fresh("three-layouts");
+        assert_eq!(run.open(&folder, &menu()), M6H_OK);
+
+        let cases = [
+            (
+                "mxy",
+                "edition \"6cs-1\";\nmodule mxy requires [];\nexport command draw() -> Unit effects [view] {\n\
+                 let rows = list<record { p: Nat, x: Int, y: Int }>(record { p = 7, x = 1, y = 2 });\n\
+                 return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
+                 kind = \"piece\", label = \"\", layout = \"xy\", link = \"p\", radii = list<Nat>(), rows = rows, \
+                 size = \"\", status = \"\", v = 1, value = \"\", x = \"x\", y = \"y\" });\n}\n",
+                r#"{"author":"own","cell":null,"cells":[],"columns":null,"coverage":null,"edges":[],"entry":"draw","layout":"xy","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.5,0.5,1,null,null,null,null]],"module":"mxy","rows":1,"sheet":[1200,800],"source":"SOURCE","unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
+            ),
+            (
+                "mcaps",
+                "edition \"6cs-1\";\nmodule mcaps requires [];\nexport command draw() -> Unit effects [view] {\n\
+                 let rows = list<record { c: Nat }>(record { c = 0 });\n\
+                 return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
+                 kind = \"cap\", label = \"\", layout = \"caps\", link = \"c\", radii = list<Nat>(), rows = rows, \
+                 size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n",
+                r#"{"author":"own","cell":[0.031333335,0.047],"cells":[],"columns":null,"coverage":null,"edges":[],"entry":"draw","layout":"caps","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.045666665,0.9465,1,null,null,null,null]],"module":"mcaps","rows":1,"sheet":[1200,800],"source":"SOURCE","unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
+            ),
+            (
+                "mtbl",
+                "edition \"6cs-1\";\nmodule mtbl requires [];\nexport command draw() -> Unit effects [view] {\n\
+                 let rows = list<record { a: Int }>(record { a = 1 });\n\
+                 return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
+                 kind = \"none\", label = \"\", layout = \"table\", link = \"\", radii = list<Nat>(), rows = rows, \
+                 size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n",
+                r#"{"author":"own","cell":null,"cells":[[0,null,["1"]]],"columns":["a"],"coverage":null,"edges":[],"entry":"draw","layout":"table","legend":{"cuts":[],"ink":[],"radii":[],"size":"","value":""},"marks":[[0,0.5,0.5,1,null,null,null,null]],"module":"mtbl","rows":1,"sheet":[1200,800],"source":"SOURCE","unplaced_edges":[],"unplaced_rows":[],"version":1}"#,
+            ),
+        ];
+
+        for (module, src, expected) in cases {
+            assert_eq!(install(&run, module, "draw", src, "typed"), M6H_OK, "{module}: {}", last_error(run.host));
+            let (_, got) = run_and_read(&run, &format!("tool.{module}.draw"));
+            // The source of the run that drew it, whatever its module's name is.
+            let expected = expected.replace("SOURCE", &c600_digest::sha256_hex(src.as_bytes()));
+            assert_eq!(got, Some(expected), "layout `{module}` changed bytes");
+        }
+
+        drop(run);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

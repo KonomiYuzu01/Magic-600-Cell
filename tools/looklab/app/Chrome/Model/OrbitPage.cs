@@ -61,13 +61,14 @@ public sealed class SeedTable
 // own piece, turned.
 public sealed record OrbitLine(int Position, int? Piece, bool Turned)
 {
-    public string Text => $"{OrbitPlace.Words(Position, Piece)} · {(Turned ? "turned" : "other piece")}";
+    // The names say which piece it is: the position's own one has the position's name.
+    public string Text => Turned ? PlaceNames.Place(Position) + " · turned" : OrbitPlace.Words(Position, Piece);
 }
 
 // The position that the solver chose, on a line or with a sticker in a view.
 public sealed record OrbitPlace(int Position, int? Piece)
 {
-    public static string Words(int position, int? piece) => $"{position.ToString(CultureInfo.InvariantCulture)} · holds {piece?.ToString(CultureInfo.InvariantCulture) ?? SolveRail.NotKnown}";
+    public static string Words(int position, int? piece) => $"{PlaceNames.Place(position)} · holds {(piece is { } held ? PlaceNames.Piece(held) : SolveRail.NotKnown)}";
 }
 
 // A page of the host's list. Left: all that are unfinished in the orbit, or null while the host does not know it.
@@ -118,7 +119,7 @@ public sealed class SolveOrbit(SeedTable table, IRailHost host, Action<string, s
     public IReadOnlyList<OrbitLine>? Lines { get; private set; }
     public int? Left { get; private set; }
     public OrbitPlace? Chosen { get; private set; }
-    public IReadOnlyList<OrbitSeed> Seeds => Orbit is { } orbit ? table.Of(orbit) : [];
+    public IReadOnlyList<OrbitSeed> Seeds => Orbit is { } orbit && present is not { Mode: not "jumble_off" } ? table.Of(orbit) : [];
     public bool Earlier => due && Lines != null;
 
     public static string Counted(long n, string what) => n.ToString("N0", CultureInfo.InvariantCulture) + " " + what + (n == 1 ? "" : "s");
@@ -141,7 +142,11 @@ public sealed class SolveOrbit(SeedTable table, IRailHost host, Action<string, s
         SolveMoment? was = present, now = receipt.Moment;
         if (now != null && now == was) return;
         present = now;
-        if (now == null || now.Opening != was?.Opening || now.Mode != was.Mode) Empty();
+        if (now == null || now.Opening != was?.Opening || now.Mode != was.Mode)
+        {
+            if (now is { Mode: not "jumble_off" } && was?.Mode == "jumble_off") Orbit = null;
+            Empty();
+        }
         else if ((now.Epoch, now.Identity, now.State, now.Digest) != (was.Epoch, was.Identity, was.State, was.Digest)) { Chosen = null; Again(); }
         // The pages that are in cannot go on over any change, and a reading that failed may succeed now.
         else if (due || untold != null) Again();

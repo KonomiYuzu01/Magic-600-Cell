@@ -23,11 +23,11 @@ const BASE: [(&str, &str, &[&str]); 12] = [
     (ORBITS_MODULE, ORBITS_SOURCE, &ORBITS_EXPORTS),
 ];
 
-/// CT-BND-16 (part: policy table version 1's base tier, the solving profile's shipped list, admits no row marked research
+/// CT-BND-16 (part: policy table version 2's base tier, the solving profile's shipped list, admits no row marked research
 /// tier candidate; not run: the host's shipped-manifest scan in a solving session, which waits for the host switch)
 #[test]
 fn ct_bnd_16_no_base_tier_entry_is_a_research_tier_candidate() {
-    let table = PolicyTable::v1().unwrap();
+    let table = PolicyTable::v2().unwrap();
     for row in research::research_tier_rows() {
         for function in row.functions {
             assert!(!table.admits_function(row.module, function), "{}.{function} is a research candidate", row.module);
@@ -42,7 +42,7 @@ fn ct_bnd_16_no_base_tier_entry_is_a_research_tier_candidate() {
 
 #[test]
 fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
-    let table = PolicyTable::v1().unwrap();
+    let table = PolicyTable::v2().unwrap();
     let expected_functions: BTreeSet<_> =
         BASE.iter().flat_map(|&(module, _, exports)| exports.iter().map(move |&entry| (module, entry))).collect();
     assert_eq!(expected_functions.len(), 38);
@@ -73,6 +73,7 @@ fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
             "structure.layer",
             "orbits",
             "journal",
+            "choices",
             // The identity tower's rows (LP6 tower rows), one per name the checker matches (`KernelOp::row`).
             "snapshot",
             "project",
@@ -88,25 +89,39 @@ fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
             "check:retained_checkpoint",
             "check:label_checkpoint",
             "resolve",
+            // Version 2: what a solver's own script may read of a jumbled solve, for observation and drawing.
+            "heights",
+            "height_counts",
+            "nu",
+            "rim_summary",
+            "covers",
+            "straddlers",
+            "units",
         ])
     );
 }
 
+/// A source is `<file>#<name>`: no line number, so code that moves in its file changes no policy identity.
 #[test]
 fn b0_each_source_points_at_its_definition() {
-    let table = PolicyTable::v1().unwrap();
+    let table = PolicyTable::v2().unwrap();
     let root = common::repository();
     for tier in table.base_tier() {
-        let (path, line) = tier.source.rsplit_once(':').unwrap();
-        let signature = match &tier.item {
-            TierItem::Function { entry, .. } => {
-                assert!(path.ends_with(".6cs"), "{}", tier.source);
-                format!("export fn {entry}(")
+        let source = &tier.source;
+        let (path, name) = source.split_once('#').unwrap_or_else(|| panic!("{source}: no name of a definition"));
+        let contents = fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+        // The name that the entry itself has in that file, the block its definition stands in, and how the line starts.
+        let (own, block, signature) = match &tier.item {
+            TierItem::Function { module, entry } => {
+                assert!(path.ends_with(".6cs"), "{source}");
+                let of = format!("module {module} ");
+                assert!(contents.lines().any(|line| line.starts_with(&of)), "{source}: not the file of `{module}`");
+                (entry.clone(), None, format!("export fn {entry}("))
             }
-            // An identity-tower row points at its `KernelOp` variant, a `check:<goal>` row at its `Goal` variant, in
-            // the IR (LP6 tower rows); every other row at its host function.
+            // An identity-tower row names its `KernelOp` variant, a `check:<goal>` row its `Goal` variant, in the IR
+            // (LP6 tower rows); every other row its host function.
             TierItem::Row(row) if path == "rust/c600-ir/src/lib.rs" => {
-                let name = row.strip_prefix("check:").unwrap_or(row);
+                let (kind, name) = row.strip_prefix("check:").map_or(("KernelOp", row.as_str()), |goal| ("Goal", goal));
                 let variant: String = name
                     .split('_')
                     .map(|part| {
@@ -115,22 +130,37 @@ fn b0_each_source_points_at_its_definition() {
                     })
                     .collect();
                 let operand = matches!(name, "snapshot" | "project" | "compare");
-                format!("    {variant}{}", if operand { "(" } else { "," })
+                let signature = format!("    {variant}{}", if operand { "(" } else { "," });
+                (format!("{kind}::{variant}"), Some(format!("pub enum {kind} {{")), signature)
+            }
+            // A row of the jumbled puzzle names the arm that answers it.
+            TierItem::Row(row) if tier.classes.is_some() => {
+                assert_eq!(path, "rust/c600-jumble-tool/src/rows.rs");
+                (row.clone(), None, format!("            (\"{row}\", "))
             }
             TierItem::Row(row) => {
                 assert_eq!(path, "rust/c600-tools/src/kernel_rows.rs");
-                format!("pub fn {}<", row.replace('.', "_"))
+                let function = row.replace('.', "_");
+                let signature = format!("pub fn {function}<");
+                (function, None, signature)
             }
         };
-        let contents = fs::read_to_string(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
-        let declaration = contents.lines().nth(line.parse::<usize>().unwrap() - 1).unwrap_or_default();
-        assert!(declaration.starts_with(&signature), "{}: expected {signature}, got {declaration:?}", tier.source);
+        assert_eq!(name, own, "{source} names another definition than its entry's");
+        let defines = |line: &&str| line.starts_with(&signature);
+        let found = match &block {
+            Some(open) => {
+                let inside = contents.lines().skip_while(|line| line != open).take_while(|line| *line != "}");
+                inside.filter(defines).count()
+            }
+            None => contents.lines().filter(defines).count(),
+        };
+        assert_eq!(found, 1, "{source}: `{signature}` stands there {found} times, expected once");
     }
 }
 
 #[test]
 fn b0_facts_agree_with_the_checker_inference() {
-    let table = PolicyTable::v1().unwrap();
+    let table = PolicyTable::v2().unwrap();
     let sources = BASE.map(|(_, source, _)| source);
     let program = lower_sources(&sources).unwrap();
     let report = check(&program).unwrap();
@@ -173,7 +203,7 @@ fn b0_facts_agree_with_the_checker_inference() {
 
 #[test]
 fn b1_an_own_tool_over_the_library_is_admitted_for_in_entries_and_refused_for_out_entries() {
-    let table = PolicyTable::v1().unwrap();
+    let table = PolicyTable::v2().unwrap();
     let client = r#"edition "6cs-1";
 module client requires [];
 import words "WORDS_DIGEST";

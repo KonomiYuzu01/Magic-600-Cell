@@ -131,13 +131,13 @@ public sealed class FilterPicture
     public byte[] Mask { get; }
     public bool[] Outside { get; }
 
-    /// <summary>What a view leaves out: its own layer's pieces and the filter's, without those of a pressed number, or null for
-    /// nothing. A layer of another length is none.</summary>
-    public static bool[]? Among(bool[]? view, FilterPicture? filter, bool[]? marked)
+    /// <summary>What a view leaves out: its own layer's pieces and the filter's, without those of a pressed number and without the
+    /// piece that the window has selected, which the host may not know yet; or null for nothing. A layer of another length is none.</summary>
+    public static bool[]? Among(bool[]? view, FilterPicture? filter, bool[]? marked, int? selected = null)
     {
         if (filter is not { Outside: { } outside }) return view;
         var all = new bool[outside.Length]; bool[]? own = view?.Length == all.Length ? view : null, shown = marked?.Length == all.Length ? marked : null;
-        for (int piece = 0; piece < all.Length; piece++) all[piece] = (outside[piece] || own?[piece] == true) && shown?[piece] != true;
+        for (int piece = 0; piece < all.Length; piece++) all[piece] = (outside[piece] && piece != selected || own?[piece] == true) && shown?[piece] != true;
         return all;
     }
 
@@ -225,7 +225,12 @@ public sealed class SolveFilter
     /// <summary>The kept count that the solver asked for, fresh or not, or null while there is none.</summary>
     public FilterCount? Counted => s.Doing is Doing.Counting or Doing.Staging or Doing.Staged ? null : s.Now?.Counts.FirstOrDefault(one => one.Predicate == s.Asked);
     /// <summary>What the Apply button applies, or null while it cannot be pressed.</summary>
-    public string? Applicable => !Busy && s.Current && Counted is { Fresh: true } count ? count.Preview : null;
+    public string? Applicable => Not() == null && !Busy && s.Current && Counted is { Fresh: true } count ? count.Preview : null;
+    /// <summary>Why no filter question can run now, or null (one mode and state guard shared by panel, Enter and command search).</summary>
+    public string? Closed => Not();
+    /// <summary>The same for one row. Opening the panel and choosing the working orbit ask the host nothing, so a filter at work
+    /// does not hold them; in Jumble and without a solve they are held as every other row.</summary>
+    public string? ClosedFor(string row) => row is SolveFilterRows.Open or SolveFilterRows.Working && s.Now is { Jumble: false } ? null : Not();
 
     /// <summary>The picture that a frame of this revision draws, or null for every piece. While the present state is counted it is
     /// the one before, which goes with the pieces and is marked as earlier (<see cref="Sign"/>).</summary>
@@ -330,7 +335,7 @@ public sealed class SolveFilter
     public void Edit() { if (NoEdit == null) SetText(s.Now!.Filter!.Text); }
 
     // Why nothing can be asked of the host now, or null. A count that still runs gives way to the next one.
-    private string? Not() => s.Now == null ? SessionRows.NoSession : !s.Current ? Earlier : s.Doing is Doing.Applying or Doing.Saving ? "It still works on the last press." : null;
+    private string? Not() => s.Now == null ? SessionRows.NoSession : s.Now.Jumble ? SolveRail.JumbleOff : !s.Current ? Earlier : s.Doing is Doing.Applying or Doing.Saving ? "It still works on the last press." : null;
 
     private bool Begin(Action<IFilterHost> again)
     {
@@ -344,7 +349,7 @@ public sealed class SolveFilter
     /// <summary>Counts the two conditions: any of the orbits, the places on the cells that share a face with the cell, or both.</summary>
     public void CountConditions(IFilterHost host)
     {
-        if (NoConditions is { } no) { s.Problem = no; return; }
+        if ((Not() ?? NoConditions) is { } no) { s.Problem = no; return; }
         (int? cell, string? bad) = s.Near.Trim().Length == 0 ? (null, null) : CapNaming.Parse(s.Near);
         if (bad != null) { s.Problem = bad; return; }
         var conditions = new List<string>();
@@ -357,7 +362,7 @@ public sealed class SolveFilter
     public string? NoLayer => s.Around.Trim().Length == 0 ? "Type a cell first" : s.Depth == null ? "Choose a layer" : null;
     public void CountLayer(IFilterHost host)
     {
-        (int? cell, string? bad) = NoLayer is { } no ? (null, no) : CapNaming.Parse(s.Around);
+        (int? cell, string? bad) = (Not() ?? NoLayer) is { } no ? (null, no) : CapNaming.Parse(s.Around);
         if (cell is not { } around) { s.Problem = bad; return; }
         if (!Begin(CountLayer)) return;
         s.Layer = (around, s.Depth!.Value);
@@ -367,7 +372,7 @@ public sealed class SolveFilter
     public string? NoText => s.Text.Trim().Length == 0 ? "Type an expression first" : null;
     public void CountText(IFilterHost host)
     {
-        if (NoText is { } no) { s.Problem = no; return; }
+        if ((Not() ?? NoText) is { } no) { s.Problem = no; return; }
         Prepare(host, "{\"text\":" + JsonSerializer.Serialize(s.Text.Trim()) + "}", CountText);
     }
 
@@ -375,6 +380,7 @@ public sealed class SolveFilter
     public string? NoEverything => s.Now is { Applied: "none" } or null ? "Every piece shows" : s.Now.Pairs.TryGetValue("left_out", out FilterPair left) && left.Pieces == 0 ? "Every piece shows" : null;
     public void Everything(IFilterHost host)
     {
+        if (Not() is { } no) { s.Problem = no; return; }
         if (NoEverything != null) return;
         Prepare(host, """{"text":"all"}""", Everything);
         s.Everything = s.Asked != null;
@@ -396,7 +402,7 @@ public sealed class SolveFilter
     public string? NoPreset => s.Orbits.Count == 1 ? null : "Choose one orbit first";
     public void Preset(IFilterHost host, string preset)
     {
-        if (NoPreset is { } no) { s.Problem = no; return; }
+        if ((Not() ?? NoPreset) is { } no) { s.Problem = no; return; }
         int orbit = s.Orbits.First();
         Stage(host, SolveFilterRows.Preset, "{\"object\":{\"id\":" + orbit.ToString(CultureInfo.InvariantCulture) + ",\"kind\":\"orbit\"},\"preset\":" + JsonSerializer.Serialize(preset) + "}", again => Preset(again, preset));
     }
@@ -404,7 +410,7 @@ public sealed class SolveFilter
     public string? NoLoad(string? name) => s.Now?.Saved.FirstOrDefault(one => one.Name == name) is not { } saved ? "No focus layer has this name" : saved.Why;
     public void Load(IFilterHost host, string name)
     {
-        if (NoLoad(name) is { } no) { s.Problem = RowWords.Plain(no); return; }
+        if ((Not() ?? NoLoad(name)) is { } no) { s.Problem = RowWords.Plain(no); return; }
         Stage(host, SolveFilterRows.Load, "{\"filter\":" + s.Now!.Saved.First(one => one.Name == name).Filter + "}", again => Load(again, name));
     }
 
@@ -425,6 +431,7 @@ public sealed class SolveFilter
     public void Apply(IFilterHost host, string shown)
     {
         if (Busy) return;
+        if (Not() is { } no) { s.Problem = no; return; }
         if (Applicable != shown) { s.Problem = Late; return; }
         (s.Problem, s.Done) = (null, null);
         Send(host, Doing.Applying, SolveFilterRows.Apply, "{\"preview\":" + shown + "}");
@@ -601,7 +608,7 @@ public sealed class SolveFilter
         if (page.GetProperty("opening").GetString() != s.Now!.Opening || FilterPair.Read(page.GetProperty("total")).Pieces != number || !Same(host, s.Serial)) return Other;
         foreach (JsonElement member in page.GetProperty("members").EnumerateArray())
         {
-            string piece = member.GetProperty("piece_name").GetString() ?? "piece " + member.GetProperty("piece").GetInt32().ToString(CultureInfo.InvariantCulture),
+            string piece = member.GetProperty("piece_name").GetString() ?? Found.PieceWord(member.GetProperty("piece").GetInt32()),
                 place = member.GetProperty("position_name").GetString() ?? "@" + member.GetProperty("position").GetInt32().ToString(CultureInfo.InvariantCulture);
             names.Add(place == "@" + piece ? piece : piece + " " + place);
         }
@@ -618,6 +625,10 @@ public sealed class SolveFilter
         (s.Told, s.WasTold) = (piece, true);
         Tell(host, "selected_piece", piece);
     }
+
+    /// <summary>Whether the host was told that this piece, or none, is the selected one. A run that reads the solver's choices holds only
+    /// when they stay as they were at its start.</summary>
+    public bool Told(int? piece) => (s.WasTold ? s.Told : s.Now?.SelectedPiece) == piece;
 
     /// <summary>The argument of orbit.switch: an orbit as in O05. Why it is none, or null with the orbit.</summary>
     public static string? WorkingOrbit(string? argument, out int? orbit)

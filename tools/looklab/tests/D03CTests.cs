@@ -318,8 +318,8 @@ internal static partial class Program
         public readonly LayoutChanges Changes = new() { Title = id => char.ToUpperInvariant(id[0]) + id.Substring(1) };
         public readonly WorkspaceSet Presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
         public string Layout = "solve", Density = "compact"; public bool Labels, Held; public int Raised;
-        public ChangeDesk() { Model.Changed += () => Changes.Note(Held); Changes.Changed += () => Raised++; Changes.See(Facts()); }
-        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels);
+        public ChangeDesk() { Changes.Itself = () => Model.ByItself; Model.Changed += () => Changes.Note(Held); Changes.Changed += () => Raised++; Changes.See(Facts()); }
+        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels, Model.Arranged());
         // One step and the frame laid out again: by a key, by the pointer, or by neither (a script, a palette row).
         public bool Step(Action change, string? key = null, bool pointer = false)
         {
@@ -845,11 +845,11 @@ internal static partial class Program
     // host's own word for a view (not drawn) wins; with nothing under the pointer the line says nothing is hovered.
     private static void D03CStatusLineNamesTheHoveredSticker()
     {
-        Equal(StatusLine.PickName(12, 900, 2), "piece 12 · sticker 900 · cell 2", "a hovered sticker's name");
+        Equal(StatusLine.PickName(12, 900, 2), "piece 12 · sticker 900 · cell C3", "a hovered sticker's name");
         Equal(StatusLine.PickName(12, 900, null), "piece 12 · sticker 900 · off lattice", "an off-lattice sticker's name");
         Equal(StatusLine.PickName(7, 41, 0), new PieceInspection(7, 41, 0, false, null).Line, "the inspector's words");
         string hovered = StatusLine.Compose(StatusLine.Hovered(null, StatusLine.PickName(7, 41, 0)), new[] { "J K L: twist" }, "revision 3");
-        Check(hovered.StartsWith("piece 7 · sticker 41 · cell 0" + StatusLine.Separator, StringComparison.Ordinal), "the line does not open with the hover: " + hovered);
+        Check(hovered.StartsWith("piece 7 · sticker 41 · cell C1" + StatusLine.Separator, StringComparison.Ordinal), "the line does not open with the hover: " + hovered);
         Equal(StatusLine.Hovered("not drawn", StatusLine.PickName(7, 41, 0)), "not drawn", "the host's word for the view");
         Check(StatusLine.Compose(StatusLine.Hovered(null, null), Array.Empty<string>(), null).StartsWith("nothing hovered", StringComparison.Ordinal),
             "with nothing hovered the line does not say so");

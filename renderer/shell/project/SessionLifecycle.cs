@@ -20,24 +20,25 @@ namespace Magic600.Shell;
 // (rust/c600-session/src/documents.rs). The tabs of the folder's workspace.json could hold such a text as well, but nothing
 // compares those. So the window writes no text there and reads none, and the host leaves that file as it is.
 
-/// <summary>One opening of one solve with one puzzle, as the host names it in each revision: all null for no solve.</summary>
-internal readonly record struct SolveOpening(string? Session, string? Epoch, string? Puzzle)
+/// <summary>One opening of one solve, as the host names it: session, epoch and opening id; all null for no solve. Mode changes within one opening.</summary>
+internal readonly record struct SolveOpening(string? Session, string? Epoch, string? Opening = null)
 {
     /// <summary>The opening that a revision of the host's is of.</summary>
-    public static SolveOpening Of(JsonElement revision) => revision.ValueKind != JsonValueKind.Object ? default
-        : new(OpenSolve.Text(revision, "session"), revision.TryGetProperty("epoch", out JsonElement epoch) ? epoch.GetRawText() : null, OpenSolve.Text(revision, "mode"));
+    public static SolveOpening Of(JsonElement revision, string? opening = null) => revision.ValueKind != JsonValueKind.Object ? default
+        : new(OpenSolve.Text(revision, "session"), revision.TryGetProperty("epoch", out JsonElement epoch) ? epoch.GetRawText() : null, opening);
 
     /// <summary>Whether both are one opening of one solve. Its head may have the other puzzle meanwhile: what the host keeps for
     /// the session, a running job or a registered row, goes on then.</summary>
     public bool Continues(SolveOpening earlier) => (Session, Epoch) == (earlier.Session, earlier.Epoch);
 
-    /// <summary>What the host has installed, by an answer of m6h_receipts: the place that its newest receipt gives as the one
-    /// after it. Null where it has none.</summary>
-    public static SolveOpening? Newest(string receipts)
+    /// <summary>What the host has installed, by an answer of m6h_receipts: the solve identity and mode of its newest receipt. Null where it has none.</summary>
+    public static (SolveOpening Opening, string? Mode)? Newest(string receipts)
     {
         using JsonDocument document = JsonDocument.Parse(receipts);
         JsonElement list = document.RootElement.GetProperty("receipts");
-        return list.GetArrayLength() is > 0 and int count ? Of(list[count - 1].GetProperty("after")) : null;
+        if (list.GetArrayLength() is not (> 0 and int count)) return null;
+        JsonElement last = list[count - 1], after = last.GetProperty("after");
+        return (Of(after, OpenSolve.Text(last, "opening")), OpenSolve.Text(after, "mode"));
     }
 }
 
@@ -53,10 +54,12 @@ internal sealed record OpenSolve(string? Folder, string? Session, string? Epoch,
     public bool Practice => PracticeOf != null;
     /// <summary>Whether it is a practice copy, also one that is open by itself, beside no solve.</summary>
     public bool Copy { get; init; }
-    /// <summary>The puzzle of its head, by the host's name of it.</summary>
+    /// <summary>The host's opening id of this solve, or null where none is named.</summary>
+    public string? OpeningId { get; init; }
+    /// <summary>The puzzle mode of its head, by the host's name of it; changes within one opening on a crossing or its undo.</summary>
     public string? Puzzle { get; init; }
-    /// <summary>The one opening that this is.</summary>
-    public SolveOpening Opening => new(Session, Epoch, Puzzle);
+    /// <summary>The one opening that this is (session, epoch and opening id; never includes the mode).</summary>
+    public SolveOpening Opening => new(Session, Epoch, OpeningId);
 
     public static OpenSolve Read(string answer)
     {
@@ -65,10 +68,12 @@ internal sealed record OpenSolve(string? Folder, string? Session, string? Epoch,
         if (Text(root, "folder") is not { } folder) return None with { Root = Text(root, "root") };
         JsonElement practice = root.GetProperty("practice");
         bool copy = practice.ValueKind == JsonValueKind.Object;
-        var (_, epoch, puzzle) = SolveOpening.Of(root.GetProperty("revision"));
+        JsonElement rev = root.GetProperty("revision");
+        string? openingId = Text(root, "opening");
+        var (_, epoch, _) = SolveOpening.Of(rev, openingId);
         return new OpenSolve(folder, Text(root, "session"), epoch, root.GetProperty("engine_revision").GetUInt64(),
             copy ? Text(practice, "session") : null, copy ? Text(practice, "fixture") : null, null)
-            { Puzzle = puzzle, Copy = copy || root.TryGetProperty("copy", out JsonElement one) && one.ValueKind == JsonValueKind.True };
+            { OpeningId = openingId, Puzzle = Text(rev, "mode"), Copy = copy || root.TryGetProperty("copy", out JsonElement one) && one.ValueKind == JsonValueKind.True };
     }
 
     internal static string? Text(JsonElement of, string field) =>
@@ -107,6 +112,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
 
     /// <summary>How that solve is mixed once it is made, or null: it starts solved.</summary>
     public MixWish? Mix { get; init; }
+
+    /// <summary>Whether it is the standing question with other lines: its buttons stay, so that a press on one is not lost.</summary>
+    public bool OnlyLinesOf(SolveQuestion? standing) => standing != null && (Asks, Row, Title) == (standing.Asks, standing.Row, standing.Title)
+        && Puzzle == null && standing.Puzzle == null && Texts.Count == 0 && standing.Texts.Count == 0 && Answers.SequenceEqual(standing.Answers);
 }
 
 internal enum SolveEnd { Asked, Switched, Leaves, Refused, Beside, Listed }
@@ -171,8 +180,12 @@ internal sealed class SessionLifecycle
     public const string AgainArgument = "again", AgainWord = "Open the copy again", AnotherWord = "A new copy";
     /// <summary>The host's names of the two puzzles of a new solve.</summary>
     public const string Standard = "jumble-off", Jumbling = "jumble-on";
-    // The row that mixes a new solve of a puzzle. A puzzle that has none here starts solved.
-    private static readonly IReadOnlyDictionary<string, string> Mixers = new Dictionary<string, string> { [Standard] = "session.scramble" };
+    // The way that mixes a new solve of each puzzle. A puzzle that has none here starts solved.
+    private static readonly IReadOnlyDictionary<string, MixWay> Mixers = new Dictionary<string, MixWay>
+    {
+        [Standard] = MixWay.Standard,
+        [Jumbling] = MixWay.Jumbling,
+    };
     // The host's own refusals (lifecycle.rs) of what the window knows already, so that a row says why before it is run.
     public const string NeedsFolder = "a session folder is required", NeedsFixture = "a practice fixture is required",
         NeedsSolve = "practice requires an open solve", InPractice = "leave practice with a confirmed practice action first",
@@ -262,6 +275,8 @@ internal sealed class SessionLifecycle
     /// <summary>The whole change of the window to <see cref="Open"/>, made before anything else is done for that solve: another
     /// opening, no solve, or a reset in the open one.</summary>
     public Action Changed { get; set; } = () => { };
+    /// <summary>The mode changed within the open solve: (old mode, new mode), told once per adoption, for a crossing as for an undo or redo of one.</summary>
+    public event Action<string?, string?>? ModeChanged;
 
     /// <summary>Whether these rules still hold the host that they started with, and it is the one that the window holds.
     /// </summary>
@@ -273,6 +288,7 @@ internal sealed class SessionLifecycle
     {
         host = null;
         Open = OpenSolve.None;
+        ModeChanged = null;
         (practised, copy, Named, Unread, Mix, Opening, plain) = (null, null, null, null, null, null, false);
         Decline();
     }
@@ -281,9 +297,13 @@ internal sealed class SessionLifecycle
     // opening or another. A standing question is about the solve that was open, or was asked without one.
     private void Adopt(OpenSolve now, bool anew = false, string? unread = null)
     {
-        SolveOpening before = Open.Opening;
+        (SolveOpening before, string? wasMode) = (Open.Opening, Open.Puzzle);
         (Open, Unread) = (now, unread);
-        if (now.Opening == before && !anew) return;
+        if (now.Opening == before && !anew)
+        {
+            if (now.Puzzle != wasMode) ModeChanged?.Invoke(wasMode, now.Puzzle);
+            return;
+        }
         Mix = null;
         Decline();
         Changed();
@@ -304,6 +324,9 @@ internal sealed class SessionLifecycle
         plain = !measured && folder == null && menu != null && !CopyWindow;
     }
 
+    /// <summary>What a level says whose own start this build has not.</summary>
+    public const string NoStart = ": its start is not in this build yet; practise on a copy of your solve with \"Open full-model practice copy\"";
+
     /// <summary>The fixture file that a practice copy of a level of Learn is made from, or why there is none, which names it.
     /// It stands in the ladder's folder as practice/ID/fixture.json with its session/ beside it, the form that the host reads
     /// (renderer/bridge/host/src/fixture.rs).</summary>
@@ -311,7 +334,7 @@ internal sealed class SessionLifecycle
     {
         if (level.Fixture is not { } name) return (null, level.Id + ": " + NeedsFixture);
         string file = Path.Combine(learn ?? "", "practice", name, "fixture.json");
-        return learn != null && File.Exists(file) ? (file, null) : (null, level.Id + ": " + RowWords.NotBuilt + " (practice fixture " + name + ")");
+        return learn != null && File.Exists(file) ? (file, null) : (null, level.Id + NoStart);
     }
 
     /// <summary>The host's reason in plain words: without its code and the system's error number. A code that says the outcome
@@ -346,7 +369,7 @@ internal sealed class SessionLifecycle
             New when given != null && PuzzleOf(given) == null => Puzzles,
             Resume when given == null => Listed == null ? NeedsFolder : null,
             Practice when Open.Copy && !Open.Practice => InACopy,
-            Practice when given == null && !Open.Practice => Beside == null ? NoWindow : Open.Puzzle == Jumbling ? NeedsJumbleOff : null,
+            Practice when given == null && !Open.Practice => Beside == null ? NoWindow : Open.Puzzle is Jumbling or SolveCrossing.JumbleOn ? NeedsJumbleOff : null,
             _ => null,
         };
     }
@@ -475,7 +498,7 @@ internal sealed class SessionLifecycle
     // What the question of a row says that the row does.
     private IReadOnlyList<string> Tells(string command, string? given, MixWish? mix = null) => (command switch
     {
-        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + mix.Words }.Where(line => line.Length > 0).ToArray(),
+        New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + (WayOf(PuzzleOf(given) ?? Standard) ?? MixWay.Standard).Words(mix.Turns ?? MixWish.Usual, mix.Seed) }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),
@@ -507,8 +530,11 @@ internal sealed class SessionLifecycle
         return Question = of with { Puzzle = chosen, Mix = starts, Lines = Tells(New, chosen, starts) };
     }
 
+    /// <summary>How a new solve of this puzzle starts mixed, or null.</summary>
+    public static MixWay? WayOf(string? puzzle) => puzzle != null && Mixers.TryGetValue(puzzle, out MixWay? way) ? way : null;
+
     /// <summary>Why a new solve of this puzzle cannot start mixed, or null.</summary>
-    public static string? NoMix(string? puzzle) => puzzle != null && Mixers.ContainsKey(puzzle) ? null : RowWords.NotBuilt;
+    public static string? NoMix(string? puzzle) => WayOf(puzzle) != null ? null : RowWords.NotBuilt;
 
     /// <summary>What the window asks about <see cref="Mix"/> now: its stop while it runs, and the one thing that is left to do where it
     /// ended before it was whole. Null for a solve that is mixed whole, and without a mix. It says of the solve only what is so.
@@ -518,13 +544,13 @@ internal sealed class SessionLifecycle
         get
         {
             if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
-            string? why = mix.Why is { } said ? Plain(said) : null, left = mix.Left is { } still ? "The scramble still stands in the draft: " + Plain(still) : null;
+            string? why = mix.Why is { } said ? Plain(said) : null, left = mix.Left is { } still ? (mix.UsesDraft ? "The scramble still stands in the draft: " : "The staged scramble could not be cleared: ") + Plain(still) : null;
             var (title, lines, answers) = mix.At switch
             {
                 MixAt.Mixed => ("The solve is mixed", new[] { left }, new[] { ClearWord, CloseWord }),
                 MixAt.Unknown => ("It is not known whether the solve is mixed", new[] { why }, new[] { CloseWord }),
                 MixAt.Failed or MixAt.Stopped => ("The solve is there and still solved", new[] { why, left }, new[] { MixWord, CloseWord }),
-                _ => ("Mixing", new[] { mix.Words, mix.Held }, new[] { StopWord }),
+                _ => ("Mixing", new[] { mix.Words, mix.Status, mix.Held }, new[] { StopWord }),
             };
             return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers);
         }
@@ -562,7 +588,21 @@ internal sealed class SessionLifecycle
     public bool Follows(string? receipts, out string? why)
     {
         why = null;
-        if (Unread != null ? tried == Frame() : Measured || !Open.IsOpen || receipts == null || SolveOpening.Newest(receipts) is not { } installed || installed == Open.Opening) return false;
+        if (Unread != null)
+        {
+            if (tried == Frame()) return false;
+        }
+        else if (Measured || !Open.IsOpen || receipts == null || SolveOpening.Newest(receipts) is not var (installed, mode)) return false;
+        else if (installed == Open.Opening)
+        {
+            if (mode != null && mode != Open.Puzzle)
+            {
+                string? was = Open.Puzzle;
+                Open = Open with { Puzzle = mode };
+                ModeChanged?.Invoke(was, mode);
+            }
+            return false;
+        }
         (SolveOpening before, tried) = (Open.Opening, Frame());
         if (Read() is { } unread) Adopt(OpenSolve.None, unread: why = SessionRows.NoSession + ": " + Plain(unread));
         return Open.Opening != before;

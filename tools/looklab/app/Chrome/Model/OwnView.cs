@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
@@ -24,6 +25,15 @@ public readonly record struct OwnMark(int Row, double X, double Y, int Units, in
 public sealed record OwnDrawing(ulong Generation, string Name, string Layout, double Width, double Height, double CellWidth, double CellHeight,
     int Rows, IReadOnlyList<OwnMark> Marks, IReadOnlyList<(int From, int To)> Edges, IReadOnlyList<string> Inks)
 {
+    public string Author { get; init; } = "";
+    /// <summary>ADR-D01.4 item 4: whose program drew, as the host recorded it. The frame around the drawing says it.</summary>
+    public AuthorClass By => ScriptMarks.Of(false, false, Author is "own" or "forked_built_in");
+    public string Module { get; init; } = "";
+    /// <summary>The SHA-256 of the text that the run was of.</summary>
+    public string Source { get; init; } = "";
+    public long? State { get; init; }
+    public string? Digest { get; init; }
+    public IReadOnlyList<PuzzleMark> PuzzleMarks { get; init; } = Array.Empty<PuzzleMark>();
     public IReadOnlyList<string> Columns { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string?[]> Cells { get; init; } = Array.Empty<string?[]>();
     // By name, what the record has and the drawing has no place for.
@@ -34,7 +44,9 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
     // What each ink means, and what the size, the outline and the wider square of a mark mean, where it has them.
     public IReadOnlyList<(string Ink, string Words)> Legend { get; init; } = Array.Empty<(string, string)>();
     public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
-    public bool Table => Layout == "table";
+    public bool Puzzle => Layout == "puzzle";
+    public bool Table => Layout is "table" or "puzzle";
+    public bool ProgramView => Author == OwnView.ProgramAuthor;
 
     // The chart inks that are roles of a chart and no tokens of the window (panels/record.rs, chart_token_table).
     private static readonly IReadOnlyDictionary<string, string> Roles = new Dictionary<string, string>
@@ -62,27 +74,44 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
             return at;
         }
         string layout = Text(root.GetProperty("layout"))!;
+        string module = Text(root.GetProperty("module")) ?? "", author = Text(root.GetProperty("author")) ?? "";
+        string entry = Text(root.GetProperty("entry")) ?? "";
+        string name = author == OwnView.ProgramAuthor ? "Pose tree · " + entry : module + "." + entry;
         JsonElement sheet = root.GetProperty("sheet"), cell = root.GetProperty("cell");
         var cells = root.GetProperty("cells").EnumerateArray().ToArray();
-        OwnMark[] marks = layout == "table"
+        bool tableLike = layout is "table" or "puzzle";
+        OwnMark[] marks = tableLike
             ? cells.Select(row => new OwnMark(row[0].GetInt32(), 0, 0, 0, Ink("text.primary"), Text(row[1]), -1, null)).ToArray()
             : root.GetProperty("marks").EnumerateArray().Select(mark => new OwnMark(mark[0].GetInt32(), mark[1].GetDouble(), mark[2].GetDouble(),
                 mark[3].ValueKind == JsonValueKind.Null ? 1 : mark[3].GetInt32(), Ink(Text(mark[4])), Text(mark[5]),
                 mark[6].ValueKind == JsonValueKind.Null ? -1 : mark[6].GetInt32(), Text(mark[7]))).ToArray();
+        PuzzleMark[] puzzleMarks = layout != "puzzle" ? Array.Empty<PuzzleMark>()
+            : root.GetProperty("marks").EnumerateArray().Select(m => new PuzzleMark(m.GetProperty("row").GetInt32(), m.GetProperty("piece").GetInt32(),
+                Text(m.GetProperty("mark")) ?? "", m.GetProperty("place").ValueKind == JsonValueKind.Null ? null : m.GetProperty("place").GetInt32(),
+                Text(m.GetProperty("status")), Text(m.GetProperty("label")))).ToArray();
         var of = new Dictionary<int, int>(marks.Length);
         for (int i = 0; i < marks.Length; i++) of.Add(marks[i].Row, i);
+        (int From, int To)[] edges = root.GetProperty("edges").EnumerateArray().Select(edge => (of[edge[0].GetInt32()], of[edge[1].GetInt32()])).ToArray();
+        if (layout == "puzzle" && (puzzleMarks.Length > Magic600.Chrome.PuzzleMarks.MaxMarks || edges.Length > Magic600.Chrome.PuzzleMarks.MaxEdges))
+            throw J.Error("puzzle", "puzzle layout allows at most 64 marks and 64 edges");
         JsonElement coverage = root.GetProperty("coverage"), legend = root.GetProperty("legend");
         bool covered = coverage.ValueKind == JsonValueKind.Object;
         string value = Text(legend.GetProperty("value"))!, size = Text(legend.GetProperty("size"))!;
         string[] Texts(string name) => legend.GetProperty(name).EnumerateArray().Select(one => one.GetString()!).ToArray();
-        return new OwnDrawing(generation, Text(root.GetProperty("module")) + "." + Text(root.GetProperty("entry")), layout, sheet[0].GetDouble(), sheet[1].GetDouble(),
+        return new OwnDrawing(generation, name, layout, sheet[0].GetDouble(), sheet[1].GetDouble(),
             cell.ValueKind == JsonValueKind.Null ? 0 : cell[0].GetDouble(), cell.ValueKind == JsonValueKind.Null ? 0 : cell[1].GetDouble(),
-            root.GetProperty("rows").GetInt32(), marks, root.GetProperty("edges").EnumerateArray().Select(edge => (of[edge[0].GetInt32()], of[edge[1].GetInt32()])).ToArray(), inks)
+            root.GetProperty("rows").GetInt32(), marks, edges, inks)
         {
+            Author = author,
+            Module = module,
+            Source = Text(root.GetProperty("source"))!,
+            State = layout == "puzzle" && root.TryGetProperty("state", out JsonElement st) && st.ValueKind == JsonValueKind.Number ? st.GetInt64() : null,
+            Digest = layout == "puzzle" && root.TryGetProperty("digest", out JsonElement dg) ? Text(dg) : null,
+            PuzzleMarks = puzzleMarks,
             Columns = root.GetProperty("columns") is { ValueKind: JsonValueKind.Array } columns ? columns.EnumerateArray().Select(name => name.GetString()!).ToArray() : Array.Empty<string>(),
             Cells = cells.Select(row => row[2].EnumerateArray().Select(Text).ToArray()).ToArray(),
             // The rows of a table all have their place in it.
-            Unplaced = layout == "table" ? Array.Empty<string>() : root.GetProperty("unplaced_rows").EnumerateArray().Select(row =>
+            Unplaced = tableLike ? Array.Empty<string>() : root.GetProperty("unplaced_rows").EnumerateArray().Select(row =>
                 (Text(row[2]) ?? "row " + Count(row[0].GetInt32())) + (Text(row[1]) is { } status ? " (" + status + ")" : "")).ToArray(),
             LooseEdges = root.GetProperty("unplaced_edges").GetArrayLength(),
             Incomplete = covered ? coverage.GetProperty("incomplete").GetInt32() : 0,
@@ -91,7 +120,7 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
             Notes = new[]
             {
                 size.Length == 0 ? null : "size, from small to large: " + string.Join("; ", Steps(size, Texts("radii"))),
-                layout != "table" && marks.Any(mark => mark.Hollow) ? "outline: not established, or no value" : null,
+                !tableLike && marks.Any(mark => mark.Hollow) ? "outline: not established, or no value" : null,
                 marks.Any(mark => mark.Anchor >= 0) ? "wider square: an incomplete row ends here" : null,
             }.OfType<string>().ToArray(),
         };
@@ -108,6 +137,19 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
 /// for the panel: "drawn" when it drew the drawing, "none" when its program draws and there is no drawing of this run, and
 /// null when it is another program's and the panel says and does nothing about it.</summary>
 public sealed record OwnRun(ulong Job, string Row, string Status, string? View, string? Code, string? Detail);
+
+/// <summary>The script that waits for the solver's click: the number of this wait, its row, the name of the parameter that the
+/// click fills, what that is (piece, place or orbit), and the inputs that it has.</summary>
+public sealed record OwnAsk(ulong Number, string Row, string Name, string Kind, IReadOnlyList<(string Name, int Value)> Given)
+{
+    public string Text => $"{OwnView.Name(Row)} wants {(Kind == "orbit" ? "an" : "a")} {Kind}{(Name == Kind ? "" : $" ({Name})")}: click one";
+    /// <summary>What it has so far, and the way out.</summary>
+    public string More => string.Concat(Given.Select(one => $"{one.Name} is {one.Value.ToString(CultureInfo.InvariantCulture)}. ")) + "A row or a mark in Script panel 1 is one too. Esc: none.";
+}
+
+/// <summary>What the solver gave it: a row of the drawing <paramref name="Drawing"/>, or with 0 the piece whose sticker they
+/// clicked in the puzzle's picture of <paramref name="Revision"/>.</summary>
+public readonly record struct OwnGift(ulong Drawing, uint Id, ulong Revision);
 
 /// <summary>What the panel asks of the host each frame. No call waits.</summary>
 public interface IOwnViewHost
@@ -130,6 +172,31 @@ public sealed class OwnView
     private const double Smallest = 1, Largest = 64, Step = 1.25, EndRing = 3;
     /// <summary>The numbers of one mark in the buffer of a coloured two-dimensional multimesh.</summary>
     public const int Stride = 12;
+    public const string ProgramAuthor = "program", PoseTreeRow = "jumble.pose_tree";
+
+    public static (string? Piece, bool Right, string? Error) ParsePoseTreeArgument(string? argument, uint? selectedPiece)
+    {
+        string text = (argument ?? "").Trim();
+        string? Selected() => selectedPiece is uint p ? p.ToString(CultureInfo.InvariantCulture) : null;
+        if (text.Length == 0)
+            return Selected() is { } s ? (s, false, null) : (null, false, "select a piece or name one, as in O33.C64.d");
+        string[] parts = text.Split(new[] { ' ', '\t', ':' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1)
+        {
+            if (string.Equals(parts[0], "left", StringComparison.OrdinalIgnoreCase))
+                return Selected() is { } s ? (s, false, null) : (null, false, "select a piece or name one, as in O33.C64.d");
+            if (string.Equals(parts[0], "right", StringComparison.OrdinalIgnoreCase))
+                return Selected() is { } s ? (s, true, null) : (null, false, "select a piece or name one, as in O33.C64.d");
+            return (parts[0], false, null);
+        }
+        if (parts.Length == 2)
+        {
+            if (string.Equals(parts[1], "left", StringComparison.OrdinalIgnoreCase)) return (parts[0], false, null);
+            if (string.Equals(parts[1], "right", StringComparison.OrdinalIgnoreCase)) return (parts[0], true, null);
+            return (null, false, $"unknown side '{parts[1]}': use left or right");
+        }
+        return (null, false, "name a piece and optionally left or right");
+    }
 
     public OwnDrawing? Drawing { get; private set; }
     public OwnRun? Run { get; private set; }
@@ -137,6 +204,11 @@ public sealed class OwnView
     public string? Row { get; private set; }
     public string? Stale { get; private set; }
     public string? Takes { get; private set; }
+    /// <summary>The script that waits for a click, or null; and the script that one key runs again, or null before the first.</summary>
+    public OwnAsk? Asks { get; private set; }
+    public string? Last { get; private set; }
+    /// <summary>What the solver gave the script that waits, until the host has it (<see cref="Took"/>).</summary>
+    public OwnGift? Gift { get; private set; }
     /// <summary>The mark in focus, as an index of the drawing's marks, or -1.</summary>
     public int Focus { get; private set; } = -1;
     /// <summary>The marked rows, in the order in which they were marked.</summary>
@@ -154,6 +226,9 @@ public sealed class OwnView
     private Place now = new(1, 0, 0, 0, 0);
     // What the last picture was made of: the presses are of this one.
     private (ulong Generation, Place Place) seen;
+    // The wait that the solver sees, and the clicks in the views up to now.
+    private ulong? asked;
+    private int clicks;
 
     /// <summary>Follows the host, once a frame: one number is asked, and only another number is read further. True when there is
     /// something new to show.</summary>
@@ -173,7 +248,7 @@ public sealed class OwnView
     // A host that does not answer: nothing of it is shown as the present.
     private bool Lose()
     {
-        bool had = Drawing != null || Run != null;
+        bool had = Drawing != null || Run != null || Asks != null;
         Forget();
         return had;
     }
@@ -187,6 +262,10 @@ public sealed class OwnView
         static string? Text(JsonElement of, string name) => of.GetProperty(name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
         Run = run.ValueKind == JsonValueKind.Null ? null : new OwnRun(run.GetProperty("job").GetUInt64(), Text(run, "row")!, Text(run, "status")!,
             Text(run, "view"), Text(run, "code"), Text(run, "detail"));
+        JsonElement asks = document.RootElement.GetProperty("asks"), again = document.RootElement.GetProperty("again");
+        Asks = asks.ValueKind == JsonValueKind.Null ? null : new OwnAsk(asks.GetProperty("number").GetUInt64(), Text(asks, "row")!, Text(asks, "name")!, Text(asks, "kind")!,
+            asks.GetProperty("given").EnumerateArray().Select(one => (one[0].GetString()!, one[1].GetInt32())).ToArray());
+        Last = again.ValueKind == JsonValueKind.Null ? null : Text(again, "row");
         if (shown.ValueKind == JsonValueKind.Null) { Clear(); return; }
         ulong generation = shown.GetProperty("generation").GetUInt64(); string row = Text(shown, "row")!;
         if (Drawing?.Generation != generation)
@@ -207,7 +286,31 @@ public sealed class OwnView
     }
 
     /// <summary>The session or the host is gone: nothing of it stays, and its next answer is read whatever its number.</summary>
-    public void Forget() { Clear(); Run = null; seen = default; change = 0; Fit(); }
+    public void Forget() { Clear(); (Run, Asks, Last, Gift) = (null, null, null, null); seen = default; change = 0; Fit(); }
+
+    // ---- what a script waits for
+
+    /// <summary>Once a frame, after <see cref="Follow"/>: how many clicks the views had so far, and the piece that the last one
+    /// chose with the revision of its picture, or null. Only a click after the wait was shown is for the script that waits.</summary>
+    public void Clicked(int count, (uint Piece, ulong Revision)? chosen)
+    {
+        if (Asks?.Number != asked) (asked, Gift) = (Asks?.Number, null);
+        else if (count != clicks && Asks != null) Gift = chosen is { } one ? new OwnGift(0, one.Piece, one.Revision) : null;
+        clicks = count;
+    }
+
+    /// <summary>The answer of m6h_own_view_give and m6h_own_view_again: the row to send directly after it, or null while the script
+    /// wants more.</summary>
+    public static string? Ready(string answer)
+    {
+        using JsonDocument document = J.Parse(answer);
+        return document.RootElement.GetProperty("ready").GetBoolean() ? document.RootElement.GetProperty("row").GetString() : null;
+    }
+
+    /// <summary>The host was told of the gift: it is given once.</summary>
+    public void Took() => Gift = null;
+
+    private void Offer() { if (Asks != null && Focus >= 0 && Drawing is not { ProgramView: true }) Gift = new OwnGift(Drawing!.Generation, (uint)Drawing.Marks[Focus].Row, 0); }
 
     // ---- where things stand
 
@@ -330,14 +433,17 @@ public sealed class OwnView
     }
 
     /// <summary>A press: the topmost mark under it gets the focus, a second press there the one behind it. With
-    /// <paramref name="mark"/> the mark in focus there is marked, or no longer. False where there is none.</summary>
+    /// <paramref name="mark"/> the mark in focus there is marked, or no longer. While a script waits, a press gives it the mark in
+    /// focus there, or else the topmost. False where there is none.</summary>
     public bool Press(double x, double y, bool mark)
     {
+        bool program = Drawing is { ProgramView: true };
+        if (program) mark = false;
         IReadOnlyList<int> under = Under(x, y);
         if (under.Count == 0) { if (!mark) Focus = -1; return false; }
         int at = under.ToList().IndexOf(Focus);
-        if (at < 0 || !mark) Focus = under[(at + 1) % under.Count];
-        if (mark) Toggle(Focus);
+        if (at < 0 || !mark && (Asks == null || program)) Focus = under[(at + 1) % under.Count];
+        if (mark) Toggle(Focus); else Offer();
         return true;
     }
 
@@ -350,11 +456,11 @@ public sealed class OwnView
     public void Unmark() => marked.Clear();
 
     /// <summary>Draws the box from (x, y); <see cref="EndBand"/> marks every mark whose middle is in it.</summary>
-    public void DragBand(double x, double y) => Band = Band is { } band ? band with { ToX = x, ToY = y } : (x, y, x, y);
+    public void DragBand(double x, double y) { if (Drawing is not { ProgramView: true }) Band = Band is { } band ? band with { ToX = x, ToY = y } : (x, y, x, y); }
 
     public void EndBand()
     {
-        if (Band is not { } band || Drawing is not { } drawing) { Band = null; return; }
+        if (Band is not { } band || Drawing is not { ProgramView: false } drawing) { Band = null; return; }
         Band = null;
         if (seen.Generation != drawing.Generation) return;
         (double left, double right) = (Math.Min(band.X, band.ToX), Math.Max(band.X, band.ToX));
@@ -373,7 +479,8 @@ public sealed class OwnView
 
     /// <summary>A key of the panel, by its name. False: the panel does nothing with it, and it goes on. Left and Up, Right and
     /// Down, Home and End go through the marks in the record's order, with Shift they mark what they pass; with Ctrl they move the
-    /// picture. Space marks the mark in focus. Plus, Minus and 0 zoom around it and fit. Escape ends one thing at a time.</summary>
+    /// picture. Space marks the mark in focus, Enter gives it to the script that waits. Plus, Minus and 0 zoom around it and fit.
+    /// Escape ends one thing at a time.</summary>
     public bool Key(string key, bool shift, bool ctrl)
     {
         if (ctrl && key is not ("Left" or "Up" or "Right" or "Down")) return false;
@@ -393,14 +500,15 @@ public sealed class OwnView
             case "Up" or "Down" when ctrl: Move(0, -by * now.Height / 8); return true;
             case "Left" or "Up" or "Right" or "Down" or "Home" or "End":
                 int to = key switch { "Home" => 0, "End" => last, _ => Focus < 0 ? (by > 0 ? 0 : last) : Math.Clamp(Focus + by, 0, last) };
-                if (shift)
+                if (shift && !drawing.ProgramView)
                 {
                     int from = Focus < 0 ? to : Focus; var have = marked.ToHashSet();
                     for (int i = from; ; i += Math.Sign(to - from)) { if (have.Add(drawing.Marks[i].Row)) marked.Add(drawing.Marks[i].Row); if (i == to) break; }
                 }
                 Focus = to; Show(drawing);
                 return true;
-            case "Space" when Focus >= 0: Toggle(Focus); return true;
+            case "Space" when Focus >= 0 && !drawing.ProgramView: Toggle(Focus); return true;
+            case "Enter" or "KpEnter" when Focus >= 0 && Asks != null && !drawing.ProgramView: Offer(); return true;
             case "Plus" or "Minus" when !drawing.Table:
                 (double x, double y) = Focus >= 0 ? Middle(drawing, Focus, now) : (now.Width / 2, now.Height / 2);
                 Zoom(key == "Plus" ? 1 : -1, x, y); return true;
@@ -420,23 +528,35 @@ public sealed class OwnView
     // ---- what is said
 
     /// <summary>Why the marked rows cannot go into a run, or null.</summary>
-    public string? NoInput => Drawing == null ? "nothing is drawn" : Takes == null ? "the program takes no marked rows: it needs one parameter of the type List<Nat>"
+    public string? NoInput => Drawing == null ? "nothing is drawn"
+        : Drawing.ProgramView ? "this is the program's own view, not a script"
+        : Takes == null ? "the program takes no marked rows: it needs one parameter of the type List<Nat>"
         : Stale != null ? "the drawing is out of date: run it again first" : marked.Count == 0 ? "no row is marked" : null;
 
     public bool Busy => Run is { Status: "running", View: not null };
 
+    /// <summary>The job name for <see cref="SessionJobs.Named"/> while busy: "view:&lt;job&gt;" for a pose tree, else "&lt;job&gt;".</summary>
+    public string? BusyJob => !Busy ? null : (Run!.Row == PoseTreeRow ? "view:" : "") + Run.Job.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Why <c>program.again</c> in command search is closed, or null.</summary>
+    public string? NoAgain => Asks is { } asks ? asks.Text
+        : Drawing is { ProgramView: true } ? "this is the program's own view, not a script; ask for Pose tree again"
+        : Last == null ? "no script has run in this solve" : null;
+
     /// <summary>The row that "Run again" runs, the one place that decides it, or null: the program whose drawing is shown, or
     /// with none the newest run's when that was to draw and gave nothing else. Never another program's, and none while one
-    /// that draws is at work.</summary>
-    public string? Again => Busy ? null : Row ?? (Run is { View: "drawn" } or { View: "none", Status: not "completed" } ? Run.Row : null);
+    /// that draws is at work or a script waits.</summary>
+    public string? Again => Busy || Asks != null || Drawing is { ProgramView: true } || Row == PoseTreeRow ? null
+        : Row ?? (Run is { Row: not PoseTreeRow, View: "drawn" } or { Row: not PoseTreeRow, View: "none", Status: not "completed" } ? Run.Row : null);
 
     /// <summary>A row's program in words.</summary>
-    public static string Name(string row) => row.StartsWith("tool.", StringComparison.Ordinal) ? row[5..] : row;
+    public static string Name(string row) => row == PoseTreeRow ? "Pose tree" : row.StartsWith("tool.", StringComparison.Ordinal) ? row[5..] : row;
 
     /// <summary>What the panel says now, the most urgent first. Nothing that is missing from the picture goes unsaid.</summary>
     public IReadOnlyList<Said> Says()
     {
         var said = new List<Said>();
+        if (Asks is { } asks) said.Add(new("asks", asks.Text + ".", asks.More));
         static string S(int n, string one, string many) => OwnDrawing.Count(n) + " " + (n == 1 ? one : many);
         if (Run is { View: not null } run)
         {
@@ -452,6 +572,7 @@ public sealed class OwnView
             if (said.Count == 0) said.Add(new("empty", "Nothing is drawn. Run a program of your own that publishes a view: it is shown here."));
             return said;
         }
+        if (drawing.ProgramView) said.Add(new("info", "Program view (not a script)."));
         if (Stale != null) said.Add(new("stale", "Out of date: " + Stale + "."));
         if (drawing.Rows == 0) said.Add(new("empty", "The program published a view without rows."));
         if (drawing.Incomplete > 0)
@@ -467,6 +588,32 @@ public sealed class OwnView
         return said;
     }
 
+    /// <summary>ADR-D01.4 item 4, the way from a drawing to its source: which of the open scripts drew it, and the line and the
+    /// column there. <paramref name="pick"/> is the host's answer about the mark in focus, whose line it is then; without one it is
+    /// the line where the program begins. Null: no open script is the text of the run that drew, whatever its module's name is.</summary>
+    public static (int Script, int Line, int Column)? Where(OwnDrawing drawing, string? pick, IReadOnlyList<string> scripts)
+    {
+        int of = Enumerable.Range(0, scripts.Count).FirstOrDefault(i => Drew(drawing, scripts[i]), -1);
+        if (of < 0) return null;
+        (int Line, int Column)? drew = null;
+        if (pick != null)
+        {
+            using JsonDocument document = J.Parse(pick); JsonElement source = document.RootElement.GetProperty("source");
+            if (source.ValueKind == JsonValueKind.Object) drew = (source.GetProperty("line").GetInt32(), source.GetProperty("column").GetInt32());
+        }
+        if (drew is { } at) return (of, at.Line, at.Column);
+        string entry = drawing.Name[(drawing.Module.Length + 1)..];
+        return (of, Math.Max(1, 1 + Array.FindIndex(scripts[of].Split('\n'), line => Regex.IsMatch(line, @"^\s*export\s+\w+\s+" + Regex.Escape(entry) + @"\b"))), 1);
+    }
+
+    // Whether the run that drew was of this text. The editor hands a text over with its own line ends.
+    private static bool Drew(OwnDrawing drawing, string script) => new[] { script, script.Replace("\r\n", "\n") }.Any(text => Document.Hash(System.Text.Encoding.UTF8.GetBytes(text)) == drawing.Source);
+
+    /// <summary>What is said where <see cref="Where"/> finds no script: the open ones of the module are other versions, or there is
+    /// none.</summary>
+    public static string NotOpen(OwnDrawing drawing, IReadOnlyList<string> scripts) => scripts.Any(script => OwnModules.NameOf(script) == drawing.Module)
+        ? "The open script is not the version that drew this: run it again first" : $"Its script is not open: open the file of the module {drawing.Module} first";
+
     /// <summary>The answer of m6h_own_view_pick in lines: what the mark is, what the record says of it, and where the program drew
     /// it. An answer about another mark than the one in focus says nothing.</summary>
     public IReadOnlyList<string> Details(string answer)
@@ -477,6 +624,7 @@ public sealed class OwnView
         static string? Text(JsonElement of, string name) => of.GetProperty(name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
         JsonElement target = root.GetProperty("target"), source = root.GetProperty("source"); string kind = Text(target, "kind")!;
         var head = new List<string> { kind + " " + target.GetProperty("id").GetRawText() };
+        if (root.TryGetProperty("piece_name", out JsonElement pn) && pn.ValueKind == JsonValueKind.String && pn.GetString() is { } pieceName) head.Add(pieceName);
         if (kind != "row") head.Add("row " + root.GetProperty("row").GetRawText());
         if (Text(root, "label") is { } label) head.Add(label);
         if (Text(root, "status") is { } status) head.Add(status);
@@ -484,6 +632,8 @@ public sealed class OwnView
         lines.Add(string.Join("; ", root.GetProperty("fields").EnumerateArray().Select(field => field[0].GetString() + " = " + (field[1].GetString() ?? "none"))));
         if (source.ValueKind == JsonValueKind.Object)
             lines.Add($"{(Text(root, "attribution") == "executed_site" ? "Drawn by" : "Drawn by the program that begins at")} line {source.GetProperty("line").GetRawText()}: {Text(source, "text")}");
+        else if (drawing.ProgramView)
+            lines.Add("Program view (not a script)");
         return lines;
     }
 }

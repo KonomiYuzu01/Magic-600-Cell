@@ -413,8 +413,9 @@ public sealed class SessionFeed
     private (string Text, bool Warns)? Line(CommandReceipt receipt)
     {
         if (receipt.Row == null) return null;
-        // The host names the service a row waits for; to the solver the row is not in this build.
+        // The host names the service a row waits for; to the solver the row is not in this build, and what to do instead (Instead).
         string? why = receipt.Code?.EndsWith("row_not_built", StringComparison.Ordinal) == true ? RowWords.NotBuilt : RowWords.Plain(receipt.Message);
+        why = Instead.Told(receipt.Row, why);
         return receipt.Outcome switch
         {
             CommandOutcome.Unknown => ($"{Label(receipt.Row)}: {OutcomeUnknown}", true),

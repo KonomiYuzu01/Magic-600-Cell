@@ -420,8 +420,15 @@ public sealed class TokenSet
             if (value != colours[entry.Key].Value && system.Layers.Layer(role.Id) == FrameLayer.Instrument) NonStandardColours = true;
             colours[entry.Key] = new ResolvedColour(value, true);
         }
+        // K2 C5: whose a drawing is stays to be seen. Own colours that leave its frame no edge give it the host's: black or white.
+        Rgb panel = colours["surface.panel"].Value, black = new(0, 0, 0), white = new(1, 1, 1);
+        if (overrides != null && Oklch.Contrast(colours["script.frame"].Value, panel) < LeastEdge)
+            colours["script.frame"] = new ResolvedColour(Oklch.Contrast(black, panel) > Oklch.Contrast(white, panel) ? black : white, true);
         Colours = colours;
     }
+
+    /// <summary>The contrast that the frame of a script's drawing keeps against the panel that it stands on.</summary>
+    public const double LeastEdge = 1.5;
 
     // A name no theme has never throws while the frame draws: it shows as a loud colour, or as one unit, and is
     // reported once. The token lint keeps such a name out of the sources.

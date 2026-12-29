@@ -57,7 +57,7 @@ internal static class D03UiA
             bool AsBefore() => solve.Demo.State.Orbit == home && string.Join("|", solve.Demo.State.Cells()) == before;
             rail.Choose(to);
             Require(AsBefore(), fault, $"one click switched to {OrbitAtlas.Name(solve.Demo.State.Orbit)} and unset the roles");
-            Require(Asked() && frame.GetViewport().GuiGetFocusOwner()?.Name == "OrbitConfirm", fault, "the click opened no question, or the question has not the keyboard");
+            Require(Asked() && frame.GetViewport().GuiGetFocusOwner()?.Name == "OrbitCancel", fault, "the click opened no question, or the question has not the keyboard");
             Require((rail.FindChild("OrbitQuestion", true, false) as Label)?.Text.Contains(OrbitAtlas.Name(to), StringComparison.Ordinal) == true, fault, "the question does not name the orbit");
             Named("OrbitCancel")!.EmitSignal(BaseButton.SignalName.Pressed);
             Require(AsBefore() && Named("OrbitConfirm") == null && frame.GetViewport().GuiGetFocusOwner() == null, fault, "Cancel did not leave everything as it was");
@@ -708,6 +708,8 @@ internal static class D03UiA
         var palette = new CommandPalette(model, () => frame.Tokens);
         var asked = new List<(PaletteRow Row, string Radial)>();
         palette.Radial += (row, radial) => asked.Add((row, radial));
+        // The item that binds a key is there only for a host that hears it.
+        palette.Bind += _ => { };
         host.AddChild(palette);
         try
         {

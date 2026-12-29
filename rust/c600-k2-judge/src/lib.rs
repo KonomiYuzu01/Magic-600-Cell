@@ -9,6 +9,7 @@ pub mod m1;
 mod poses;
 mod replay;
 mod setups;
+pub mod unit;
 mod versions;
 
 use c600_digest::{hex, sha256_hex, Sha256};
@@ -17,6 +18,7 @@ use c600_kernel::{
     Kernel,
 };
 pub use evidence::evidence;
+pub use unit::{unit, UnitOptions, USAGE};
 use full::{labels_hash, letters, Full};
 use history::Index;
 use poses::{Exact, Poses};
@@ -178,7 +180,7 @@ impl Report {
                 "command_epoch" => {
                     input.inspect(&frame)?;
                     fold.reopen(nat(&frame.value, "epoch")?)?;
-                    fold.boundary("epoch", self.frame)
+                    fold.resumed(&index,self.frame)
                 }
                 "command_action" => {
                     let tx = field(&frame.value, "transaction")?;
@@ -190,16 +192,16 @@ impl Report {
                         nat(tx, "order")? == self.actions && string(tx, "event")? == format!("e{}", self.actions),
                         "discontinuous action order",
                     )?;
-                    let origin = input.origin(&frame.hash, self.actions)?;
+                    let (origin, import) = input.origin(&frame.hash, self.actions)?;
                     let row = fold.action(&mut index, tx, offset, self.frame, class, origin.clone())?;
                     let from = versions.action(&input, &mut index, tx, &origin)?;
-                    extend(row, [("recording", from)])
+                    versions.facts(&input, &mut index, tx, &origin, import.as_deref(), extend(row, [("recording", from)]))?
                 }
                 "command_workspace" => {
                     // The last state binds the actions. Only the digest of the file binds what stands beside them.
                     required(&expect, "journal")?;
                     let (kind, own) =
-                        versions.auxiliary(&frame, &input, &mut index, &kernel, &genesis, self.actions)?;
+                        versions.auxiliary(&frame, &input, &mut index, &kernel, &fold.full, &genesis, self.actions)?;
                     extend(fold.boundary(kind, self.frame), own)
                 }
                 other => return Err(missing(format!("unsupported journal record {other}"))),

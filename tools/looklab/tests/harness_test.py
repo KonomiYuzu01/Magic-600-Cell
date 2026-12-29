@@ -54,7 +54,9 @@ class HarnessTests(unittest.TestCase):
             self.assertNotIn("LOOKLAB_TEST_TOKEN", env)
             self.assertEqual(env["LOOKLAB_PYTHON"], sys.executable)
             self.assertEqual(kwargs["cwd"], check.ROOT)
-            self.assertEqual(kwargs["timeout"], check.BUILD_TIMEOUT)
+            # The window's tests grow with it and a build does not: under a build's limit they ended a full run on GitHub.
+            tests = command[1].endswith("LookLab.Tests.dll")
+            self.assertEqual(kwargs["timeout"], check.TEST_TIMEOUT if tests else check.BUILD_TIMEOUT)
             seen.append((command, temporary))
             return subprocess.CompletedProcess(command, 0, "all tests passed\n")
 
@@ -65,6 +67,7 @@ class HarnessTests(unittest.TestCase):
             for flag in ("-nodeReuse:false", "-p:UseSharedCompilation=false", "--disable-build-servers"):
                 self.assertIn(flag, command)
             self.assertIn("--artifacts-path", command)
+        self.assertGreaterEqual(check.TEST_TIMEOUT, 3 * check.BUILD_TIMEOUT)
         self.assertEqual(seen[2][0][-1], str(check.ROOT))
         self.assertFalse(seen[0][1].exists())
 

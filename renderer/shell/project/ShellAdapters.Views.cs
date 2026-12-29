@@ -9,6 +9,8 @@ namespace Magic600.Shell;
 /// the panel's rules are in <see cref="OwnView"/>.</summary>
 internal interface IViewsAdapter : IShellAdapter
 {
+    /// <summary>Esc: a script waits for a click no more. False when none did.</summary>
+    bool Escape();
 }
 
 internal static partial class ShellAdapters
@@ -18,18 +20,72 @@ internal static partial class ShellAdapters
 
 /// <summary>Script panel 1 shows the drawing. Each frame asks the host for one number, and only another number is read
 /// further (<see cref="OwnView.Follow"/>): no frame waits for a program or its layout, which the host makes on the run's own
-/// thread.</summary>
+/// thread. A script that waits for a piece, a place or an orbit gets the solver's next click, and the row program.again runs the
+/// last script once more with its inputs. Both send the script's own row; neither commits.</summary>
 internal sealed class ViewsAdapter : IViewsAdapter
 {
-    private const string Panel = "slot.1";
+    private const string Panel = "slot.1", AgainRow = "program.again", Line = "OwnViewAsks";
     private readonly OwnView _view = new();
+    private readonly PuzzleMarksOverlay _marks = new();
     private AdapterSeat? _seat;
     private D02.ShellOwnView? _panel;
     private Asked? _host;
     // The mark whose details are on the panel.
     private (ulong Generation, int Mark) _picked = (0, -1);
+    // What the views say of the script that waits, or null while they are to be told again.
+    private string? _line;
+    // The run that the solver asked for again, until what they chose before it is settled.
+    private (string Row, UserEvent? By)? _wish;
 
     public string? Missing => null;
+
+    public bool Handles(string command, string? argument) => _seat != null && (command == AgainRow || command == OwnView.PoseTreeRow);
+
+    public string? Unavailable(string command, string? argument)
+    {
+        if (command == OwnView.PoseTreeRow)
+        {
+            if (_seat?.Feed.Last?.Moment is not { } moment) return SessionRows.NoSession;
+            if (moment.Mode == "jumble_off") return "Jumble is off";
+            return OwnView.ParsePoseTreeArgument(argument, D02.ShellPick.Selection?.Piece).Error;
+        }
+        return _view.NoAgain;
+    }
+
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (command == OwnView.PoseTreeRow)
+        {
+            PoseTree(argument);
+            return;
+        }
+        if (_view.NoAgain is { } why)
+        {
+            _seat?.Frame.Say(RowWords.Plain(why), true);
+            return;
+        }
+        _wish = ("", asked);
+    }
+
+    private void PoseTree(string? argument)
+    {
+        if (_seat is not { Library: { } library } seat) return;
+        if ((seat.Prepare() ?? ShellAdapters.Services.Held()) is { } no)
+        {
+            seat.Frame.Say(RowWords.Plain(no), true);
+            return;
+        }
+        (string? piece, bool right, string? error) = OwnView.ParsePoseTreeArgument(argument, D02.ShellPick.Selection?.Piece);
+        if (error != null || piece == null)
+        {
+            seat.Frame.Say(RowWords.Plain(error ?? "select a piece or name one"), true);
+            return;
+        }
+        if (library.OwnViewPoseTree(seat.Host, piece, right, out _) != HostLibrary.Ok)
+        {
+            seat.Frame.Say(RowWords.Plain(library.LastError(seat.Host)), true);
+        }
+    }
 
     public void Attach(AdapterSeat seat)
     {
@@ -39,19 +95,26 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
         _seat = seat;
         _host = new Asked(seat.Library, seat.Host);
-        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop);
+        _marks.Attach(seat);
+        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop, Source, ToggleMarks, () => _marks.Hidden);
         seat.Frame.SetContent(Panel, _panel);
         seat.Frame.Recoloured += _panel.Refresh;
+        seat.Frame.Recoloured += Undress;
+        seat.Frame.Rebuilt += Undress;
     }
 
     public void Detach()
     {
+        _marks.Detach(_seat);
         _view.Forget();
         if (_seat is { } seat && _panel is { } panel)
         {
             seat.Frame.Recoloured -= panel.Refresh;
+            seat.Frame.Recoloured -= Undress;
+            seat.Frame.Rebuilt -= Undress;
+            Dress(seat);
         }
-        (_seat, _panel, _host, _picked) = (null, null, null, (0, -1));
+        (_seat, _panel, _host, _picked, _line, _wish) = (null, null, null, (0, -1), null, null);
     }
 
     public void Step(ulong adopted)
@@ -65,6 +128,115 @@ internal sealed class ViewsAdapter : IViewsAdapter
             panel.Refresh();
         }
         Pick(library, seat, panel);
+        _marks.Step(seat, _view, adopted);
+        _view.Clicked(D02.ShellPick.Pressed.Count, D02.ShellPick.Pressed.Found is { } chosen ? (chosen.Piece, chosen.Revision) : null);
+        Dress(seat);
+        // What the solver chose before a run is the run's: a click that has not come back, a piece that is being found, and the
+        // host's word of either, which would void a run that reads the solver's choices.
+        if (seat.Waits() || D02.ShellPick.Picking || ShellAdapters.Find.Seeks || !ShellAdapters.Filters.Told)
+        {
+            return;
+        }
+        Give(library, seat);
+        Again(library, seat);
+    }
+
+    // The gift goes to the script that waits, and with the last one its row is sent.
+    private void Give(HostLibrary library, AdapterSeat seat)
+    {
+        if (_view is not { Asks: { } asks, Gift: { } gift })
+        {
+            return;
+        }
+        if (ShellAdapters.Services.Held() is { } no)
+        {
+            _view.Took();
+            seat.Frame.Say(RowWords.Plain(no), true);
+            return;
+        }
+        var code = library.OwnViewGive(seat.Host, asks.Number, gift);
+        if (code == HostLibrary.Unavailable)
+        {
+            return;
+        }
+        _view.Took();
+        if (code != HostLibrary.Ok)
+        {
+            seat.Frame.Say(RowWords.Plain($"{OwnView.Name(asks.Row)}: {library.LastError(seat.Host)}"), true);
+            return;
+        }
+        if (OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row, UserEvent.Click("script input")))
+        {
+            library.OwnViewLeave(seat.Host, asks.Number, true);
+        }
+    }
+
+    // Both views say what the script that waits wants, for the solver looks there.
+    private void Dress(AdapterSeat seat)
+    {
+        var words = _view.Asks?.Text ?? "";
+        if (words == _line)
+        {
+            return;
+        }
+        _line = words;
+        foreach (var view in new[] { seat.Frame.Global, seat.Frame.Local })
+        {
+            ViewLine.Set(view, Line, _view.Asks?.Text, _view.Asks?.More, seat.Frame.Tokens.C("state.pending"));
+        }
+    }
+
+    private void Undress() => _line = null;
+
+    public bool Escape()
+    {
+        if (_seat is not { Library: { } library } seat || _view.Asks is not { } asks)
+        {
+            return false;
+        }
+        library.OwnViewLeave(seat.Host, asks.Number, false);
+        return true;
+    }
+
+    // Runs a script once more with the inputs that the host kept: the one of a row, or with "" the one that ran last.
+    private void Again(HostLibrary library, AdapterSeat seat)
+    {
+        if (_wish is not var (of, asked))
+        {
+            return;
+        }
+        _wish = null;
+        if ((seat.Prepare() ?? ShellAdapters.Services.Held()) is { } no)
+        {
+            seat.Frame.Say(RowWords.Plain(no), true);
+            return;
+        }
+        if (library.OwnViewAgain(seat.Host, of) != HostLibrary.Ok)
+        {
+            seat.Frame.Say(RowWords.Plain(library.LastError(seat.Host)), true);
+            return;
+        }
+        if (OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row, asked))
+        {
+            library.OwnViewLeave(seat.Host, 0, false);
+        }
+    }
+
+    // The one way to a run: the script's own row, with the solver's action behind it. Whether it runs.
+    private static bool Sent(AdapterSeat seat, string row, UserEvent? asked)
+    {
+        var sent = seat.Send(row, "{}", asked);
+        if (sent.State == SentState.NotSent)
+        {
+            seat.Frame.Say(RowWords.Plain(sent.Why ?? SessionRows.NoSession), true);
+        }
+        return sent.State == SentState.Running;
+    }
+
+    private void ToggleMarks()
+    {
+        _marks.ToggleHidden();
+        _panel?.Refresh();
     }
 
     // The details follow the focus. While keys hold the session the host cannot say them, and the next frame asks again.
@@ -92,9 +264,9 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _picked = at;
     }
 
-    // Runs the program that drew once more, with the marked rows or without: the solver pressed the panel's button. What it
-    // runs is OwnView.Again, asked of the host as it is after the keys on their way. The rows are given directly before the
-    // run, and forgotten when no run came of it.
+    // Runs the program that drew once more, with the marked rows or with its last inputs: the solver pressed the panel's button.
+    // What it runs is OwnView.Again, asked of the host as it is after the keys on their way. The rows are given directly before
+    // the run, and forgotten when no run came of it.
     private void Run(bool marked)
     {
         if (_seat is not { Library: { } library } seat || _panel is not { } panel || _host is not { } host)
@@ -114,31 +286,58 @@ internal sealed class ViewsAdapter : IViewsAdapter
         {
             return;
         }
-        if (((marked ? _view.NoInput : null) ?? ShellAdapters.Services.Held()) is { } no)
+        var asked = UserEvent.Click("own view");
+        if (!marked)
+        {
+            _wish = (row, asked);
+            return;
+        }
+        if ((_view.NoInput ?? ShellAdapters.Services.Held()) is { } no)
         {
             seat.Frame.Say(RowWords.Plain(no), true);
             return;
         }
         var generation = _view.Drawing?.Generation ?? 0;
-        if (library.OwnViewInput(seat.Host, generation, marked ? _view.Marked.Select(one => (uint)one).ToArray() : Array.Empty<uint>()) != HostLibrary.Ok)
+        if (library.OwnViewInput(seat.Host, generation, _view.Marked.Select(one => (uint)one).ToArray()) != HostLibrary.Ok)
         {
             seat.Frame.Say(RowWords.Plain(library.LastError(seat.Host)), true);
             return;
         }
-        var sent = seat.Send(row, "{}", UserEvent.Click("own view"));
-        if (sent.State != SentState.Running)
+        if (!Sent(seat, row, asked))
         {
             library.OwnViewInput(seat.Host, generation, Array.Empty<uint>());
         }
-        if (sent.State == SentState.NotSent)
+    }
+
+    // ADR-D01.4 item 4: the script that drew, at the line that drew the mark in focus. The host knows the line only while no key
+    // is on its way.
+    private void Source()
+    {
+        if (_seat is not { Library: { } library } seat || _view.Drawing is not { } drawing)
         {
-            seat.Frame.Say(RowWords.Plain(sent.Why ?? SessionRows.NoSession), true);
+            return;
+        }
+        var no = seat.Prepare();
+        string? pick = null;
+        if (no == null && _view.Focus >= 0)
+        {
+            var told = library.OwnViewPick(seat.Host, drawing.Generation, (uint)drawing.Marks[_view.Focus].Row) == HostLibrary.Ok;
+            pick = told ? library.Answer(seat.Host) : null;
+            no = told ? null : library.LastError(seat.Host);
+        }
+        if ((no ?? D02.ShellDocuments.Open(drawing, pick)) is { } why)
+        {
+            seat.Frame.Say(RowWords.Plain(why), true);
         }
     }
 
     private void Stop()
     {
-        if (_seat is { } seat && _view.Busy && seat.Feed.Jobs.Named(_view.Run!.Job.ToString(CultureInfo.InvariantCulture)) is { } job)
+        if (!_view.Busy)
+        {
+            Escape();
+        }
+        else if (_seat is { } seat && _view.BusyJob is { } id && seat.Feed.Jobs.Named(id) is { } job)
         {
             seat.Feed.Jobs.Stop(job);
         }

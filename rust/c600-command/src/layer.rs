@@ -128,6 +128,7 @@ use c600_kernel::{
     Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
 };
 
+use crate::assistance::Import;
 use crate::availability::Availability;
 use crate::budget::Budget;
 use crate::customisation::{self, OverlayStep, OVERLAY_PREFIX, OVERLAY_RECORD};
@@ -224,6 +225,18 @@ pub const POLICY_ROW: &str = "protection.policy.set";
 pub const LAYOUT_UNDO_ROW: &str = "layout.undo";
 /// ADR-D01.14's layout-history redo row (draft): it repeats the layout history's top undone step.
 pub const LAYOUT_REDO_ROW: &str = "layout.redo";
+pub(crate) const HAND: &str = "overlay/hand1";
+
+// Opaque to the engine. Only the window decodes the two arrangements. The existing
+// overlay/ reservation excludes workspace.set and program outputs, including old rows.
+fn hand_data(data: &Value) -> bool {
+    data.as_str().is_some_and(|s| {
+        (4..=8192).contains(&s.len())
+            && s.len() % 4 == 0
+            && s.len() - s.trim_end_matches('=').len() <= 2
+            && s.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+    })
+}
 /// ADR-D01.39's explore state (draft): while it is on, the commit rows of the move history are paused.
 pub const EXPLORE_ROW: &str = "explore.set";
 /// ADR-D01.15's partial undo (owner, 22 November 2026, item 4; draft): a commit that steps back inside the head's
@@ -420,7 +433,7 @@ impl Preview {
         if let (Value::Object(fields), Some(source)) = (&mut summary, &self.source) {
             fields.insert("source".to_owned(), source.clone());
         }
-        summary
+        Import::mark(summary, self.import)
     }
 }
 
@@ -457,14 +470,19 @@ impl ProgramJob {
     /// its report, the run is inside the command that invoked the job, and when the shell invoked it the run may prepare
     /// a preview (ONE.34; finding B2 of the KN5 boundary attack, the owner's reading of 18 November 2026).
     pub fn run(&self) -> String {
-        format!("job-{}", self.job)
+        run_name(self.job)
     }
 
     /// The job whose run `run` is, if `run` is a job's run name.
     fn job_of(run: &str) -> Option<u64> {
         let job = run.strip_prefix("job-")?.parse().ok()?;
-        (format!("job-{job}") == run).then_some(job)
+        (run_name(job) == run).then_some(job)
     }
+}
+
+/// The name of the run of program job `job` ([`ProgramJob::run`]).
+fn run_name(job: u64) -> String {
+    format!("job-{job}")
 }
 
 /// A program job's output as the runtime's sinks gave it (LP3's C6, its second common need; draft): the value its
@@ -718,8 +736,9 @@ pub struct Position {
     pub order: u64,
     pub moves: HistoryPosition,
     pub layout: HistoryPosition,
-    /// Every moment the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
-    /// are the ones the command earned.
+    /// The moments the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
+    /// are the ones the command earned. Of the turns that placed a piece only the newest of each solve is here, so the
+    /// list stays short in a long solve.
     pub moments: Vec<completion::Moment>,
 }
 
@@ -953,7 +972,7 @@ fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>
 
 /// The refusal of a row that nothing here carries out.
 fn not_built(id: &str) -> Error {
-    Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not built in the headless layer"))
+    Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not in this build yet"))
 }
 
 /// The argument checks an invocation makes before its row's own: the arguments are an object, a confirmable row's
@@ -982,8 +1001,12 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     }
     // `jumble.word.commit` names the preview it commits beside its row's arguments (K2 P4, rule 2; draft).
     let shown = row.id == JUMBLE_WORD_ROW;
+    let macro_import = row.id == crate::documents::MACRO_IMPORT_ROW;
     let names = args.keys().map(String::as_str).filter(|name| {
-        !(confirmable && *name == "confirm") && !(replaceable && *name == REPLACE) && !(shown && *name == PREVIEW)
+        !(confirmable && *name == "confirm")
+            && !(replaceable && *name == REPLACE)
+            && !(shown && *name == PREVIEW)
+            && !(macro_import && matches!(*name, "leave_out" | "rename"))
     });
     if !forms::names_fit(row, names) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{}` takes {:?}", row.id, row.arguments)));
@@ -1684,17 +1707,24 @@ impl<S: Store> CommandLayer<S> {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
                 let note = |write: &RecordWrite| macro_notes::read(&write.name, write.value.as_ref()?);
-                if stored.records.iter().any(|write| note(write).is_some()) {
+                if stored.row != crate::documents::MACRO_IMPORT_ROW
+                    && stored.records.iter().any(|write| note(write).is_some())
+                {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
                 }
                 if stored.row == JUMBLE_SCRAMBLE_ROW {
                     self.replay_jumble_scramble(stored)?;
+                } else if stored.row == crate::documents::MACRO_IMPORT_ROW {
+                    self.replay_macro_import(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
                 } else if !roles::switches(&stored.row)
                     && stored.records.iter().any(|write| reserved_by_row(&write.name))
                 {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
+                }
+                if stored.records.iter().any(|write| write.name == HAND) && !hand_record(stored) {
+                    return Err(unadmitted("invalid hand layout"));
                 }
                 if customisation::change_in(stored).is_err() {
                     return Err(unadmitted(
@@ -2367,6 +2397,25 @@ impl<S: Store> CommandLayer<S> {
         self.hint(History::Layout, direction)
     }
 
+    /// The window's 100 positions around the cursor. Null entries move through
+    /// the ordinary prepared overlay route. Never return another row's records.
+    pub fn hand_layouts(&self) -> Value {
+        let redo = self.layout_redo.len().min(99 - self.layout_undo.len().min(50));
+        let at = self.layout_undo.len().min(99 - redo);
+        let undo = self.layout_undo.iter().rev().take(at).rev();
+        let steps = undo.chain(self.layout_redo.iter().rev().take(redo)).map(|order| {
+            if let Some(Change::Records { after, .. }) = self.changes.get(order) {
+                if let [RecordWrite { name, value: Some(v) }] = after.as_slice() {
+                    if name == HAND && v.provenance == HAND {
+                        return v.payload.clone();
+                    }
+                }
+            }
+            Value::Null
+        });
+        json::object([("at", Value::Int(at as i64)), ("steps", Value::Array(steps.collect()))])
+    }
+
     /// The multi-step rollback's hint (ADR-D01.15; draft): the current order and `target`, read together, when
     /// `session.rollback` reaches the state just after action `target` (0: the session's start) by undoing or redoing
     /// the move history; `None` when `target` is the head's own action or on neither of its stacks.
@@ -2828,6 +2877,9 @@ impl<S: Store> CommandLayer<S> {
         let documents = documents.map(|job| (job.scope.clone(), job.command.clone()));
         let documents: Vec<Key> = documents.chain(self.awaited_document().cloned()).collect();
         self.end_document_jobs();
+        for (_, digest) in self.docs.macro_checks.drain(..) {
+            self.docs.results.remove(&digest);
+        }
         self.jobs.clear();
         self.running.clear();
         self.fenced.clear();
@@ -3200,9 +3252,9 @@ impl<S: Store> CommandLayer<S> {
     /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
     /// backup vouches for it.
     fn mutates(row: &Row) -> bool {
-        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW};
+        use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
@@ -3668,14 +3720,16 @@ impl<S: Store> CommandLayer<S> {
             // Letters that the solver enters need no admission, whoever made the word first (BND.13, BND.84): when the preview
             // lands, the block says whose it is, in its label, the journal and the assistance.
             let (recipe, origin) = (self.kernel.recipe(recipe)?, self.entered(caller));
-            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared, block: None })
+            let digest = digest(draft);
+            (recipe, Drafted { digest, resolved: None, origin, import: None, whole: None, prepared, block: None })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             self.record_draft(caller, draft, name)?
         } else if let Some(reference) = only("macro") {
             let (recipe, resolved) = self.resolve_macro(caller, draft, reference)?;
             let origin = notes::Entered::Known(self.around_ways(&resolved, |word| self.record_origin(caller, word)));
+            let import = self.word_import(&resolved, None);
             let (digest, resolved) = (resolved.digest(), Some(resolved));
-            (recipe, Drafted { digest, resolved, origin, whole: None, prepared, block: None })
+            (recipe, Drafted { digest, resolved, origin, import, whole: None, prepared, block: None })
         } else {
             let detail = "a draft is `{\"recipe\": [...]}`, `{\"record\": name}` or `{\"macro\": reference}`";
             return refused(code::ARGUMENT_FORM, detail);
@@ -3698,9 +3752,10 @@ impl<S: Store> CommandLayer<S> {
             None => self.record_origin(caller, word),
         });
         let block = again.map(|(_, block)| block);
+        let import = self.word_import(&resolved, block.as_deref());
         let (digest, resolved, origin) = (resolved.digest(), Some(resolved), notes::Entered::Known(origin));
         let prepared = matches!(caller, Caller::Runtime { .. });
-        Ok((recipe, Drafted { digest, resolved, origin, whole: None, prepared, block }))
+        Ok((recipe, Drafted { digest, resolved, origin, import, whole: None, prepared, block }))
     }
 
     /// Queues a preview's job on the exclusive lane. The solver's preview takes the place of one that a worker still
@@ -3843,6 +3898,29 @@ impl<S: Store> CommandLayer<S> {
             fields.insert("tools".to_owned(), Value::Array(tools.clone()));
         }
         Some((source, tools))
+    }
+
+    fn block_import(&self, block: &str) -> Option<Import> {
+        Import::of(&[block], true, &self.parts_of(&[block]))
+    }
+
+    fn word_import(&self, word: &ResolvedDraft, extra: Option<&str>) -> Option<Import> {
+        let reads = word.reads.iter().filter(|r| !solving::reserved(&r.record));
+        let records: Vec<_> = reads.map(|r| (&r.record, self.record(&r.record))).collect();
+        let unchanged = match records.as_slice() {
+            [(_, Some(value))] => {
+                let letters = value.operation().or_else(|| Macro::from_payload(&value.payload).map(|m| m.letters));
+                letters.as_ref() == Some(&word.letters)
+            }
+            _ => false,
+        };
+        let blocks = records.iter().filter_map(|(name, value)| {
+            let block = value.map_or("", |v| v.provenance.as_str());
+            // Pre-library inline macros have a marker in place of a block.
+            (!(name.starts_with(MACRO_PREFIX) && block == MACRO_PROVENANCE)).then_some(block)
+        });
+        let blocks: Vec<_> = blocks.chain(extra).collect();
+        Import::of(&blocks, unchanged, &self.parts_of(&blocks))
     }
 
     /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the
@@ -4182,6 +4260,7 @@ impl<S: Store> CommandLayer<S> {
                 state: PreviewState::Ready,
                 replaced: self.replacing(),
                 source: self.source_of(Some(&resolved)),
+                import: self.word_import(&resolved, None),
                 origin: self.around_ways(&resolved, |word| self.record_origin(caller, word)),
             },
             resolved: Some(resolved),
@@ -4361,6 +4440,9 @@ impl<S: Store> CommandLayer<S> {
         let written = transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref());
         let written = written.map(|value| &value.provenance).chain(&transaction.block);
         let mut new = self.parts_of(&written.map(String::as_str).collect::<Vec<_>>());
+        for block in &transaction.blocks {
+            new.entry(sha256_hex(block.as_bytes())).or_insert_with(|| block.clone());
+        }
         new.retain(|digest, _| !self.blocks.contains_key(digest));
         new.into_values().collect()
     }
@@ -4438,7 +4520,12 @@ impl<S: Store> CommandLayer<S> {
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
         let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
+        let solve = self.completion.solve;
         self.follow_completion(&transaction, &tree);
+        // A picked piece is a choice of the solve in which it was picked.
+        if self.completion.solve != solve && self.selected_piece().is_some() {
+            self.set_selected_piece(None).expect("clearing the selection is always valid");
+        }
         self.follow_timer(&transaction);
         self.follow_marks(&transaction);
         match tree {
@@ -5456,6 +5543,25 @@ impl<S: Store> CommandLayer<S> {
         args: &BTreeMap<String, Value>,
         approved: Option<customisation::Reference>,
     ) -> Result<(Option<u64>, Status), Error> {
+        if let Some(data) =
+            args.get("layout").filter(|_| row.id == customisation::LAYOUT_SET_ROW).and_then(|v| v.get("hand1"))
+        {
+            self.commit_lane()?;
+            let layout = &args["layout"];
+            if args.len() != 1
+                || layout.as_object().is_none_or(|o| o.len() != 1)
+                || !hand_data(data)
+                || *caller != Caller::Shell
+            {
+                return refused(code::ARGUMENT_FORM, "invalid hand layout");
+            }
+            let value = RecordValue { payload: data.clone(), provenance: HAND.into() };
+            let record = RecordWrite { name: HAND.into(), value: Some(value) };
+            let writes = self.checked_writes(&row.id, &digest(data), Cow::Owned(vec![record]))?;
+            let job = self.next_job();
+            let adoption = self.workspace_adoption(Meta::of(caller, invocation, request), job, writes, None);
+            return self.transact(adoption);
+        }
         forms::check(row, args, &self.revision)?;
         let place = customisation::Place {
             session: &self.revision.session,
@@ -6428,7 +6534,8 @@ impl<S: Store> CommandLayer<S> {
     ///
     /// - Before the token is spent: the pinned menu (`KN5:input.row_not_built`); the forms of `revision`, KN0.2's
     ///   `RevisionRef`, of `post`, a text, of `orbits`, a list of naturals, and of `preview`, the number of the preview
-    ///   that shows the word (`KN5:input.argument_form`);
+    ///   that shows the word (`KN5:input.argument_form`); with Jumble on, that no preview is still computed
+    ///   (`KN5:stale.no_fresh_preview`);
     ///   `letters`, a non-empty list of objects of exactly `jumble.twist.menu`'s `cap` and `letter`
     ///   (`KN5:input.argument_form`), each of which binds and resolves against the pinned menu at its cap as
     ///   `jumble.twist.menu` resolves it (`KN2:input.rotation_request_malformed`, `KN2:input.*`) and is not the menu's
@@ -6475,6 +6582,11 @@ impl<S: Store> CommandLayer<S> {
         let Some(id) = nat(args.get(PREVIEW)) else {
             return refused(code::ARGUMENT_FORM, "`preview` is the number of the preview that shows the word");
         };
+        // As `operation.execute`: a press while a preview is computed leaves its token unspent. A long word takes long to
+        // resolve, so this is said first.
+        if self.jumbled.is_some() {
+            self.none_computing()?;
+        }
         let hidden_scramble = args.get("letters") == Some(&jumble_scramble_letters());
         let explicit = if hidden_scramble {
             None
@@ -6488,9 +6600,7 @@ impl<S: Store> CommandLayer<S> {
         if self.jumbled.is_none() {
             return refused(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on");
         }
-        // As `operation.execute`: a press while a preview is computed or inside the settle interval leaves its token
-        // unspent.
-        self.none_computing()?;
+        // So does a press inside the settle interval.
         if let Some(p) = self.slot.as_ref().filter(|p| p.id == id && Self::settles(p)) {
             self.settled(p)?;
         }
@@ -6762,6 +6872,7 @@ impl<S: Store> CommandLayer<S> {
                 self.drop_pending_filter_job(job);
                 let program = self.running.remove(&job).expect("a listed runner");
                 let reason = CancelReason::Superseded(invocation.command.clone());
+                self.end_run_word(job, reason.clone());
                 self.settle(&(program.caller.scope(), program.command.clone()), Status::Cancelled(reason));
                 self.fenced.insert(job, program);
             }
@@ -6892,6 +7003,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Settles a program job that has ended and left the running ones, and gives its receipt.
     fn close_program(&mut self, program: &ProgramJob, status: Status) -> Option<Receipt> {
+        // A run that ends before its word's preview is there has no preview.
+        self.end_run_word(program.job, CancelReason::ReplacedRevision);
         let key = (program.caller.scope(), program.command.clone());
         self.settle(&key, status);
         self.generation += 1;
@@ -7038,6 +7151,9 @@ fn reserved_name(name: &str) -> Result<(), Error> {
 
 /// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
 fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if name == HAND {
+        return hand_record(transaction);
+    }
     if name == JUMBLE_SCRAMBLE_RECORD {
         return transaction.row == JUMBLE_SCRAMBLE_ROW;
     }
@@ -7050,10 +7166,22 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if solving::reserved(name) {
         return solving::row(&transaction.row) || setups::row(&transaction.row);
     }
+    if transaction.row == crate::documents::MACRO_IMPORT_ROW {
+        return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
+    }
     match OWNERS.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
         Some((_, row)) => transaction.row == row,
         None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
     }
+}
+
+fn hand_record(t: &Transaction) -> bool {
+    t.row == customisation::LAYOUT_SET_ROW
+        && t.kind == TransactionKind::Workspace
+        && !t.confirm
+        && matches!(t.records.as_slice(), [RecordWrite { name, value: Some(v) }]
+            if name == HAND && v.provenance == HAND && hand_data(&v.payload)
+                && t.result.as_ref() == Some(&digest(&v.payload)))
 }
 
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write

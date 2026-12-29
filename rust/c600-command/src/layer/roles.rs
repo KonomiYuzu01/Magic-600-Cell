@@ -10,8 +10,9 @@
 //! is. The solver names every role and the program none: the certified buffers are told beside them as a fact of the
 //! model, and the unfinished positions come in the order of their numbers, which says nothing else.
 //!
-//! A role belongs to the solve in which it was named ([`CommandLayer::completion`]): a scramble, a reset, an import and a
-//! practice copy begin without one, and an undo past such a beginning gives the roles of the solve before again.
+//! A role belongs to the solve in which it was named ([`CommandLayer::completion`]): a scramble, a reset and an import begin
+//! without one, and an undo past such a beginning gives the roles of the solve before again. A practice copy begins with
+//! those of its solve, which the host names there again by these rows.
 //! `solving/orbit` is the one source of the working orbit, for the filters and the short names too
 //! ([`CommandLayer::working_orbit`]).
 
@@ -117,6 +118,39 @@ pub fn working_orbit<S: Store>(layer: &CommandLayer<S>) -> Option<i64> {
 /// The positions of the buffers A and B, each as far as the solver assigned it in the present solve.
 pub fn buffers<S: Store>(layer: &CommandLayer<S>) -> [Option<i64>; 2] {
     BUFFERS.map(|record| layer.named_role(record, "position"))
+}
+
+/// Only the names the solver supplied. A run already copies the locked orbits in its protected set.
+#[derive(Clone, Debug)]
+pub struct Choices {
+    pub orbit: Option<i64>,
+    pub buffers: [Option<i64>; 2],
+    /// Destination and wanted piece, both by home position.
+    pub target: Option<(i64, i64)>,
+    pub picked: std::collections::BTreeSet<usize>,
+}
+
+/// Role writes (including undo) and transient picks have separate counters. Locks use the protection revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChoiceRevision {
+    roles: [u64; 4],
+    picked: u64,
+}
+
+impl<S: Store> CommandLayer<S> {
+    pub fn choice_revision(&self) -> ChoiceRevision {
+        let roles = SWITCHED.map(|name| self.records.get(name).map_or(0, |record| record.version));
+        ChoiceRevision { roles, picked: self.filter_state.selected_piece_gen }
+    }
+
+    pub fn choices(&self) -> Choices {
+        Choices {
+            orbit: working_orbit(self),
+            buffers: buffers(self),
+            target: self.named_target().map(|t| (t.destination, t.piece)),
+            picked: self.selected_piece().into_iter().collect(),
+        }
+    }
 }
 
 fn form(detail: &str) -> Error {
@@ -270,11 +304,11 @@ impl<S: Store> CommandLayer<S> {
         }
         let orbit = self.working_orbit().ok_or_else(|| invalid("choose a working orbit first"))?;
         if self.orbit_members()?[orbit].binary_search(&position).is_err() {
-            return Err(invalid(format!("position {position} is outside the working orbit O{orbit:02}")));
+            return Err(invalid(format!("{} is outside the working orbit O{orbit:02}", self.place_words(position))));
         }
         let (held, other) = (buffers(self), 1 - role);
         if held[role] == Some(position) {
-            return Err(invalid(format!("buffer {} is at position {position} already", ROLES[role])));
+            return Err(invalid(format!("buffer {} is at {} already", ROLES[role], self.place_words(position))));
         }
         let taken = match self.named_target() {
             _ if held[other] == Some(position) => Some(format!("buffer {}", ROLES[other])),
@@ -283,7 +317,8 @@ impl<S: Store> CommandLayer<S> {
         };
         match taken {
             Some(taken) => Err(invalid(format!(
-                "{taken} is at position {position}: the Target and the buffers are three different positions"
+                "{taken} is at {}: the Target and the buffers are three different positions",
+                self.place_words(position)
             ))),
             None => {
                 let payload = json::object([("position", Value::Int(position))]);

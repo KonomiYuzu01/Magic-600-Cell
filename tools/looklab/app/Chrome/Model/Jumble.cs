@@ -226,9 +226,8 @@ public static class JumbleChrome
 public sealed class LocalAccordion
 {
     public const string Unavailable = "unavailable";
-    // The sections that a live solve fills (K2): the named cap's facts, and the twist checks, whose releases are the solver's
-    // and whose answers the host's. Nothing gives a cap's covers or a repair list yet.
-    public static readonly IReadOnlyList<string> Live = new[] { "named_cap", "twist_check" };
+    // The sections that a live solve fills (K2): the named cap's facts, the twist checks, and the repair list.
+    public static readonly IReadOnlyList<string> Live = new[] { "named_cap", "twist_check", "repair_list" };
     private readonly Dictionary<string, (int Count, string? Status)> counts =
         JumbleChrome.LocalSections.ToDictionary(s => s, _ => (0, (string?)null), StringComparer.Ordinal);
     public string? Open { get; private set; }
@@ -244,11 +243,12 @@ public sealed class LocalAccordion
 
     public int Count(string section) => counts[section].Count;
 
-    public void SetCount(string section, int count, string? status = null)
+    public void SetCount(string section, int count, string? status = null, bool quiet = false)
     {
         if (!counts.ContainsKey(section)) throw new ArgumentException("not a Local section: " + section);
         if (counts[section] == (count, status)) return;
-        counts[section] = (count, status); Safe.Raise(Changed);
+        counts[section] = (count, status);
+        if (!quiet) Safe.Raise(Changed); // Quiet: the caller changes the words that stand there itself.
     }
 
     // Opens a section and closes the open one; the open section again closes it.

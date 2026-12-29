@@ -348,8 +348,7 @@ fn the_shipped_template_goes_the_whole_way() {
     // SAFETY: a live handle.
     host.ok(unsafe { m6h_overlay_commit(host.host, preview) }, "apply");
     let applied = host.answer();
-    // The router has no built-in binding of a tool's row, so the key is the window's: it looks the key up in the key map
-    // of its last answer and invokes that row.
+    // The router runs a key of the solver's own itself (K2 C5), and the window's key map names it.
     let row = |answer: &Value| {
         let keys = answer.get("keymap").and_then(|keymap| keymap.get("bindings")).and_then(Value::as_array).unwrap();
         keys.iter().find(|held| field(held, "key") == "Ctrl+F10").map(|held| field(held, "command").to_owned())
@@ -362,9 +361,7 @@ fn the_shipped_template_goes_the_whole_way() {
     assert_eq!(field(&state(), "recorded"), "in-use");
     host.focus(M6H_FOCUS_PUZZLE);
     host.press("Ctrl+F10");
-    assert_eq!(host.programs().1, result, "the router leaves the key to the window");
-    let (receipt, _) = host.invoke(&row(&applied).expect("the new key is in the window's key map"));
-    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    assert!(row(&applied).is_some(), "the new key is in the window's key map");
     let (_, again) = host.ran();
     assert_eq!(operations(&again), STUDIO, "the new key runs the approved entry");
     assert_ne!(number(&again), number(&result), "another run is another proposal");
@@ -520,19 +517,30 @@ fn a_refused_check_and_a_wrong_activation_leave_the_module_set() {
 }
 
 /// FREEZE-02: a job the layer admitted on a Jumble-on session is never run under a substituted Full identity. A
-/// Full-only pure entry (its approval names 600-cell-Full with no menu), registered as an overlay row on a Jumble-on
-/// session and invoked, fails with `KN1:input.identity_mismatch` before it binds or runs, and leaves no result. The same
-/// module's job in a Jumble-off session runs.
+/// Full-only pure entry (its approval names 600-cell-Full with no menu) is refused when installed directly on a
+/// Jumble-on session, and if installed with Jumble off before crossing `jumble.on`, invoking it fails with
+/// `KN1:input.identity_mismatch` before it binds or runs and leaves no result. The same module's job in a Jumble-off
+/// session runs.
 #[test]
 fn a_job_from_a_jumble_on_session_is_refused_before_its_entry_runs() {
     let editor = Editor::new();
     let (document, program) = editor.program(&BROKEN.replace("true", FIX));
 
-    let host = Host::open_puzzle("freeze-02-on", Puzzle::JumbleOn);
+    let on = Host::open_puzzle("freeze-02-on", Puzzle::JumbleOn);
+    on.text(&document);
+    assert_eq!(on.set_program_at(&program, "no runtime"), M6H_E_HOST);
+    assert!(on.error().contains("KN1:input.identity_mismatch"), "{}", on.error());
+
+    // Installed on Jumble-off, then crossed to Jumble-on: no child is even started, and the reason is the identity's.
+    let host = Host::open("freeze-02-cross");
     host.text(&document);
-    // No child is even started: this runtime does not exist, and the reason is the identity's, not its.
     assert_eq!(host.set_program_at(&program, "no runtime"), M6H_OK, "{}", host.error());
     assert_eq!(host.register("flow", "shown", "Show the flow word", ""), M6H_OK, "{}", host.error());
+    let rev = host.receipt().get("after").expect("revision").clone();
+    let args = c600_kernel::json::object([("revision", rev)]).canonical();
+    let (crossed, _) = host.invoke_with("jumble.on", &args);
+    assert_eq!(status(&crossed), "committed", "{}", crossed.canonical());
+    host.present();
     let (receipt, _) = host.invoke(ROW);
     assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
     let (ran, result) = host.ran();

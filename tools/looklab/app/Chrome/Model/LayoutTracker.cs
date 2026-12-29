@@ -23,6 +23,25 @@ public sealed class LayoutTracker
     public LayoutHistory Layout { get; }
     // A step was put back or a named run recorded: the host draws its History panel again.
     public event Action? Restored;
+    public Func<LayoutStep, bool>? Journal { get; set; }
+    public LayoutStep Current => Layout.Steps[Layout.Cursor];
+    public string Capture() => string.Join(Cut, state!());
+
+    // The dock holds this same LayoutHistory for the lifetime of the frame.
+    public void Picture(IReadOnlyList<LayoutStep> steps, int at, bool apply = true)
+    {
+        Layout.Close();
+        var list = (List<LayoutStep>)Layout.Steps;
+        list.Clear();
+        list.AddRange(steps);
+        Layout.RollTo(at);
+        if (apply) Restore(Current); else Safe.Raise(Restored);
+    }
+
+    private void Add(string name, string value, string? merge = null)
+    {
+        if (Journal?.Invoke(new LayoutStep(name, value)) != true) Layout.Record(name, value, merge);
+    }
     public bool Tracking => state != null;
     private readonly Func<string, string> workspaceName;
     private readonly Action flush;
@@ -61,7 +80,7 @@ public sealed class LayoutTracker
         else if (now[1] != before[1]) name = "Workspace: " + workspaceName(now[1]);
         else if (now.Count > 4 && before.Length > 4 && now[4] != before[4]) name = "Key bindings";
         else if (now.Count > 5 && before.Length > 5 && now[5] != before[5] && now[2] == before[2]) name = now[5] == Maximised ? MaximiseStep : RestoreStep;
-        Layout.Record(name, string.Join(Cut, now), merge);
+        Add(name, string.Join(Cut, now), merge);
     }
 
     public bool Restore(LayoutStep? step)
@@ -78,7 +97,7 @@ public sealed class LayoutTracker
     {
         restoring = true;
         try { change(); flush(); } finally { restoring = false; }
-        if (state != null) Layout.Record(name, string.Join(Cut, state()));
+        if (state != null) Add(name, Capture());
         Safe.Raise(Restored);
     }
 

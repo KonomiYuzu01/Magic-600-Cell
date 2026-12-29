@@ -230,8 +230,27 @@ def run_frames(directory, run, columns, timing):
     return values, ticks, [], reasons
 
 
-def trace_step_reasons(entries, run, frame_ticks):
-    """Exactly one entry per measured present step, with trace coverage of the interval."""
+def presents_around(directory, run, columns):
+    """The declared chain's last present before the measured interval and its first at or after the end; None where the
+    capture has none there. Rows that were lost at an end leave no gap between two presents of the interval itself."""
+    begin, end = interval_ticks(run)
+    declared, before, after = run['presentmon']['swap_chain'].strip(), None, None
+    with (directory / 'presentmon.csv').open(encoding='utf-8-sig', newline='') as stream:
+        for row in csv.DictReader(stream, strict=True):
+            if (csv_integer(row.get(columns['process'])) != run['presentmon']['process_id']
+                    or (row.get(columns['swap_chain']) or '').strip() != declared):
+                continue
+            ticks = csv_integer(row.get(columns['time']))
+            if ticks < begin:
+                before = ticks if before is None else max(before, ticks)
+            elif ticks >= end:
+                after = ticks if after is None else min(after, ticks)
+    return before, after
+
+
+def trace_step_reasons(entries, run, frame_ticks, around=None):
+    """Exactly one entry per measured present step, with trace coverage of the interval. `around` (presents_around) joins the
+    steps over both ends; a capture that does not reach over an end cannot show that it lost no row there."""
     begin, end = interval_ticks(run)
     window = [entry for entry in entries if begin <= entry['qpc'] < end]
     if not window:
@@ -239,16 +258,19 @@ def trace_step_reasons(entries, run, frame_ticks):
     reasons = set()
     edge = EDGE_S * run['qpc_frequency']
     times = [entry['qpc'] for entry in entries]
+    if around is not None:
+        frame_ticks = [around[0], *frame_ticks, around[1]]
     steps = zip(frame_ticks, frame_ticks[1:])
-    if (any(bisect.bisect_right(times, after) - bisect.bisect_right(times, before) != 1 for before, after in steps)
+    if (None in frame_ticks
+            or any(bisect.bisect_right(times, after) - bisect.bisect_right(times, before) != 1 for before, after in steps)
             or window[0]['qpc'] > begin + edge or window[-1]['qpc'] < end - edge):
         reasons.add('trace-incomplete')
     return sorted(reasons)
 
 
-def trace_reasons(entries, run, frame_ticks):
+def trace_reasons(entries, run, frame_ticks, around=None):
     """Check trace steps, continuous clock-driven turns and immediate revision adoption."""
-    reasons = set(trace_step_reasons(entries, run, frame_ticks))
+    reasons = set(trace_step_reasons(entries, run, frame_ticks, around))
     if 'trace-empty' in reasons:
         return sorted(reasons)
     begin, end = interval_ticks(run)
@@ -320,10 +342,11 @@ def summarize_private(directories, columns=None, timing='presentmon'):
                 raise ValueError('duplicate-run')
             run_ids.add(run['run_id'])
             values, ticks, ignored, reasons = run_frames(directory, run, columns, timing)
+            around = presents_around(directory, run, columns) if timing == 'presentmon' else None
             reasons += condition_reasons(run.get('environment'))
             if run['scene'] in GATE_SCENES:
                 entries = read_trace(directory)
-                reasons += trace_reasons(entries, run, ticks)
+                reasons += trace_reasons(entries, run, ticks, around)
                 if run['scene'] == 'wj':
                     markers = run['markers']
                     drawn = sorted({entry['revision'] for entry in entries
@@ -332,7 +355,7 @@ def summarize_private(directories, columns=None, timing='presentmon'):
                     if check['status'] != 'pass' or not drawn or check['revisions'] != drawn:
                         reasons.append('pose-check-failed')
             elif run['scene'] == 'w3f':
-                reasons += trace_step_reasons(read_trace(directory), run, ticks)
+                reasons += trace_step_reasons(read_trace(directory), run, ticks, around)
             if timing == 'trace':
                 window = run.get('window')
                 if not isinstance(window, dict):

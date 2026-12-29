@@ -119,11 +119,13 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         string Named(string field) => string.Join(", ", effect.GetProperty(field).EnumerateArray().Select(orbit => orbit.GetInt32()));
         string held = Named("protected"), against = Named("conflicts");
         string? source = SourceOf(effect.GetProperty("origin"));
-        string? refusal = source == null ? UnknownSource : against.Length == 0 ? null : "it moves the protected orbit" + (against.Contains(',') ? "s " : " ") + against;
+        string? importMark = MacroFiles.ImportLabel(MacroFiles.ReadImport(effect) ?? MacroFiles.ReadImport(value));
+        string? refusal = source == null || importMark == MacroFiles.UnknownSource ? UnknownSource : against.Length == 0 ? null : "it moves the protected orbit" + (against.Contains(',') ? "s " : " ") + against;
         string protection = held.Length == 0 ? "No protected orbits" : (against.Length == 0 ? "Protected and not moved: orbit " : "Protected: orbit ") + held;
         bool menu = value.TryGetProperty("commit_args", out JsonElement call) && call.ValueKind == JsonValueKind.Object;
+        string shownSource = source == null ? MacroFiles.UnknownSource : importMark == null ? source : source + " \u00b7 " + importMark;
         return new HostWord(new RepairPreviewFacts(id, end.ValueKind == JsonValueKind.String ? end.GetString()! : "", Array.Empty<int>(), effects, protection, pieces),
-            steps, source ?? "Unknown source", menu ? WordCommit.Row : PreviewWords.CommitRow, menu ? call.GetRawText() : PreviewWords.Named(id), refusal) { Literal = value.TryGetProperty("literal", out JsonElement of) ? of.GetString() : null };
+            steps, shownSource, menu ? WordCommit.Row : PreviewWords.CommitRow, menu ? call.GetRawText() : PreviewWords.Named(id), refusal) { Literal = value.TryGetProperty("literal", out JsonElement of) ? of.GetString() : null };
     });
 }
 

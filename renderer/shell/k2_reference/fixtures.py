@@ -11,6 +11,7 @@ For a task that was made it holds then:
 - `M3/session/`: the solve that the program resumes. A unit gets a copy of its own; a resume writes into the folder.
 - `M6/practice/fixture.json`, for M6 alone: the start of the practice copy, as `session.practice` takes it; the record names
   it `practice_fixture`. The opening is an entry of the copy, so its prepared entries are read from it once it is open.
+- `M2/session/` holds a script that was never saved, where the program keeps one; the window's first layout has the history.
 - `M9/files/`, for M9 alone: every file that the research session is granted, at the path that is its name in the program's list.
   The session itself is not there: the program makes a new, empty one beside `M9/session`, and the files are granted to it then.
 - `M10/files/`, for M10 alone: the two logs. The folder is granted to the solve, and in the program's list each name begins with
@@ -48,7 +49,9 @@ import check  # noqa: E402
 
 FORMAT = "m600-k2-fixture/1"
 # What a line of the generator says of a start state that it made.
-MADE = {"task", "session", "puzzle", "state_digest", "history", "prepared", "locks", "library", "documents", "operands"}
+MADE = {"task", "session", "puzzle", "state_digest", "history", "prepared", "locks", "library", "documents", "operands",
+        "names"}
+ES_TASK = "ES"
 EJ_WORDS = HERE / "ej_words.json"
 EJ_TASKS = (
     "EJ4", "EJ4-h1", "EJ4-h2", "EJ4-h3",
@@ -78,14 +81,17 @@ def digest(folder: Path) -> str:
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def on_screen(ty: str, value: object) -> str:
-    """The text under which the program shows an operand (`OrbitAtlas` in tools/looklab/app/Chrome/Model/Solving.cs)."""
+def on_screen(ty: str, value: object, written: str | None = None) -> str:
+    """The text under which the program shows an operand and reads it back. `written` is the generator's name of a piece or a place
+    (`O30.C3.bad`, `@O30.C3.bad`): its number is no name in the program."""
     if ty in ("PieceId", "PositionId"):
-        return f"{'pc' if ty == 'PieceId' else 'p'}{value:04}"
+        if not written or not re.fullmatch(rf"{'' if ty == 'PieceId' else '@'}O\d\d\.C\d+(\.[a-d]+)?", written):
+            raise ValueError(f"the generator gives no name of a {ty}: {written!r}")
+        return written
     if ty == "TermOrCommandId":
         rows = {row["id"]: row["label"] for row in check.load(check.TABLE)["commands"]}
         return check.load(check.DESIGN / "command-labels.json")["labels"].get(value, rows[value])
-    return ", ".join(value) if ty == "List<Text>" else str(value)
+    return " and ".join(value) if ty == "List<Text>" else str(value)
 
 
 def complete(script: dict, operands: dict) -> dict:
@@ -100,14 +106,14 @@ def complete(script: dict, operands: dict) -> dict:
                                   for name, spec in script["operands"].items()}}
 
 
-def names(task: dict, script: dict) -> dict[str, str]:
+def names(task: dict, script: dict, written: dict[str, str]) -> dict[str, str]:
     """The text for each name that the task gives to its solver. Several files under one name stand sorted: the script's own
     order would say which is which (M10's damaged log)."""
     several: dict[str, list[str]] = {}
     for name, spec in script["operands"].items():
         key = check.called(name, spec)
         if key in task.get("named", {}) and not name.endswith(".home"):  # a piece is named by its home
-            several.setdefault(key, []).append(on_screen(spec["type"], spec["value"]))
+            several.setdefault(key, []).append(on_screen(spec["type"], spec["value"], written.get(name)))
             if spec["type"] == "FileRef":
                 several[key].sort()
     named = {key: " and ".join(shown) for key, shown in several.items()}
@@ -156,7 +162,7 @@ def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
             os.utime(path, (FILE_TIME, FILE_TIME))
     if task["id"] == "M11":
         operands = {"control": CONTROL, "earlier": made["prepared"][0]["event"]}
-    record = {"format": FORMAT, **made, "operands": operands, "named": names(task, complete(script, operands)),
+    record = {"format": FORMAT, **made, "operands": operands, "named": names(task, complete(script, operands), made["names"]),
               "files_digest": digest(out / task["id"])}
     practice = f"{task['id']}/practice/fixture.json"
     if (out / practice).is_file():
@@ -165,6 +171,14 @@ def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
     if found:
         raise ValueError(f"the visible part of {task['id']} gives away {found}")
     return record
+
+
+def es_record_of(made: dict, out: Path) -> dict:
+    if made["puzzle"] != "jumble-off" or made["locks"] or made["library"] or made["documents"] or made["operands"]:
+        raise ValueError("ES: unexpected start state fields")
+    if not made["prepared"] or made["history"] != len(made["prepared"]) or made["prepared"][-1]["post"] != made["state_digest"]:
+        raise ValueError("ES: prepared history disagrees with state_digest")
+    return {"format": FORMAT, **made, "named": {}, "files_digest": digest(out / ES_TASK)}
 
 
 def ej_record_of(made: dict, out: Path) -> dict:
@@ -208,6 +222,8 @@ def make(binary: Path, out: Path, wanted: tuple[str, ...] = ()) -> tuple[dict[st
         row["task"]: (
             ej_record_of(row, out)
             if row["task"] in EJ_TASKS
+            else es_record_of(row, out)
+            if row["task"] == ES_TASK
             else record_of(row, by_id[row["task"]], by_task[row["task"]], out)
         )
         for row in rows

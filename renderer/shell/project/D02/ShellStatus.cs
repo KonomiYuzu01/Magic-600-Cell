@@ -33,12 +33,13 @@ internal static class ShellStatus
     private static readonly byte[] EmptyBytes = new byte[Pieces];
     private static ChromeFrame? chrome;
     private static StatusPatterns? table;
+    private static StatusPatterns.RoleTable? roleTable, sentRoleTable;
     private static StatusPatterns.Fixture? fixture, activeFixture;
     private static HostLibrary? library;
     private static IntPtr host;
     private static HostLibrary.Submitted lastFrame;
     private static PieceBytes? prepared, sent, drawn;
-    private static TokenSet? sentTokens, drawnTokens;
+    private static TokenSet? sentTokens, drawnTokens, sentRoleTokens;
     private static byte[]? moving;
     private static StatusPatterns.PreviewFeed repair;
     private static bool collect, sampleOn, dirty;
@@ -55,7 +56,8 @@ internal static class ShellStatus
         Switched(null, null);
         fixture = activeFixture = null;
         prepared = sent = drawn = null;
-        sentTokens = drawnTokens = null;
+        sentTokens = drawnTokens = sentRoleTokens = null;
+        roleTable = sentRoleTable = null;
         lastFrame = default;
         moving = null;
         repair = default;
@@ -81,6 +83,7 @@ internal static class ShellStatus
 
     public static bool Handles(string row) => row is Protect or Sample;
     public static bool Conflict(int piece) => conflicts.Contains(piece);
+    internal static void SetRoleTable(StatusPatterns.RoleTable? roles) => roleTable = roles;
 
     public static void Execute(string row, string? argument)
     {
@@ -247,6 +250,9 @@ internal static class ShellStatus
         if (table is null || chrome is null) return;
         if (sentTokens != chrome.Tokens && bridge.SetStatusStyle(handle, table, chrome.Tokens, collect) == HostLibrary.Ok)
             sentTokens = chrome.Tokens;
+        if ((roleTable != sentRoleTable || (roleTable is not null && sentRoleTokens != chrome.Tokens))
+            && bridge.SetRoleStyle(handle, roleTable, chrome.Tokens) == HostLibrary.Ok)
+            (sentRoleTable, sentRoleTokens) = (roleTable, roleTable is null ? null : chrome.Tokens);
         if (prepared is { } next && next.Revision == revision && next != sent
             && bridge.SetPieceStyle(handle, revision, HostLibrary.StyleStatus, next.Empty ? null : next.Bytes, false) == HostLibrary.Ok)
             sent = next;
@@ -309,7 +315,7 @@ internal static class ShellStatus
             {
                 var ids = Enumerable.Range(0, Pieces).Where(p => ((bytes[p] >> shift) & 7) == entry.Code).ToArray();
                 json.WriteStartObject(entry.Id);
-                json.WriteString("source", sources?[entry.Code - 1] ?? "fed");
+                json.WriteString("source", (sources is { } named && entry.Code <= named.Length ? named[entry.Code - 1] : null) ?? "fed");
                 json.WriteNumber("code", entry.Code);
                 json.WriteNumber("count", ids.Length);
                 json.WriteNumber("global", ids.Count(p => (global[p / 32] & (1u << (p % 32))) != 0));

@@ -138,12 +138,12 @@ public sealed partial class SetupSlotView : VBoxContainer
 // in a low window, where the phases must stay in sight under it.
 public sealed partial class SetupWaysView : VBoxContainer
 {
-    public const string ScrollName = "WaysScroll", ReasonName = "WaysReason", UseName = "WayUse";
+    public const string ScrollName = "WaysScroll", ReasonName = "WaysReason", UseName = "WayUse", NeedsName = "WaysNeed";
     private const int FewLines = 3, ManyLines = 8, HighWindow = 900;
     // What a list covers, in short. The host's whole sentence is its tip.
-    public const string CoversShort = "the program's table, in its order; other ways exist";
+    public const string CoversShort = "the program's table, in its order; other ways exist", UseNeeds = "Use: ";
     private readonly ISetupSource source; private readonly Func<TokenSet> tokens;
-    private readonly Label head, reason, covers;
+    private readonly Label head, reason, covers, needs;
     private readonly VBoxContainer rows = new() { Name = "Ways", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { Name = ScrollName, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly List<Button> uses = new();
@@ -162,6 +162,7 @@ public sealed partial class SetupWaysView : VBoxContainer
         reason = Wrapped("", "MicroLabel"); reason.Name = ReasonName;
         var room = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; room.AddChild(reason); room.AddChild(rows); scroll.AddChild(room);
         AddChild(scroll);
+        needs = ChromeWidgets.Text("", "AccentLabel", true); needs.Name = NeedsName; AddChild(needs);
         covers = ChromeWidgets.Text("", "MicroLabel", true); covers.MouseFilter = MouseFilterEnum.Pass; AddChild(covers);
         Refresh();
     }
@@ -176,7 +177,10 @@ public sealed partial class SetupWaysView : VBoxContainer
     {
         StripWays? list = source.Ways; string? why = source.NoUse;
         head.Visible = scroll.Visible = covers.Visible = source.Opened;
+        // Why Use is off stands under the list, in the list's own room: neither the lines nor what is below them move for it.
+        needs.Visible = source.Opened && list is { Ways.Count: > 0 } && why != null; needs.Text = needs.TooltipText = UseNeeds + why;
         scroll.CustomMinimumSize = new Vector2(0, (IsInsideTree() && GetViewportRect().Size.Y >= HighWindow ? ManyLines : FewLines) * SetupSlotView.RowHeight);
+        if (needs.Visible) scroll.CustomMinimumSize -= new Vector2(0, needs.GetCombinedMinimumSize().Y + 1);
         head.Text = head.TooltipText = source.Head ?? " "; reason.Text = source.Reason ?? ""; reason.Visible = source.Reason != null; covers.Text = list != null ? CoversShort : " "; covers.TooltipText = list?.Covers ?? "";
         // The same list stays as it is drawn, with its place in the scroll.
         if (list == null || !list.Same(drawn))

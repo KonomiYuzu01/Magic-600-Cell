@@ -33,9 +33,9 @@ impl Open {
             _ => unreachable!(),
         }
     }
-    pub fn end_film(&mut self) {
+    pub fn take_film(&mut self) -> Option<Film> {
         self.rows.retain(|(_, name)| !name.starts_with("record/"));
-        self.film = None;
+        self.film.take()
     }
     fn take(&mut self) -> Result<Option<Job>, Error> {
         self.hand.take().ok_or_else(|| Error::new(code::NOT_GRANTED, "Only the solver can open or close this view."))?
@@ -59,11 +59,16 @@ impl SessionViews {
     }
     pub fn follow(&mut self, layer: &Layer) -> Result<(), String> {
         let mut open = self.0.lock().unwrap();
-        if !open.rows.is_empty() && layer.completion().solve != open.current {
+        let dropped = if !open.rows.is_empty() && layer.completion().solve != open.current {
             open.rows.retain(|(_, name)| name.is_empty());
-            open.film = None;
-        }
-        open.modules.follow(layer)
+            open.film.take()
+        } else {
+            None
+        };
+        let res = open.modules.follow(layer);
+        drop(open);
+        drop(dropped);
+        res
     }
     pub fn json(&self, global: bool, local: bool) -> Value {
         let open = self.0.lock().unwrap();
@@ -77,8 +82,8 @@ impl SessionViews {
             if name.is_empty() {
                 return modules.next().unwrap();
             }
-            let status = open.film.as_ref().filter(|f| f.view == *id).map_or("current", |f| f.status().0);
-            row(id, text(name), false, status)
+            let film = open.film.as_ref().filter(|f| f.view == *id);
+            row(id, text(name), film.is_some_and(|f| f.drawn.is_some()), film.map_or("current", |f| f.status().0))
         }));
         Value::Array(rows)
     }
@@ -193,9 +198,9 @@ impl Views for SessionViews {
         let Some(i) = open.rows.iter().position(|(id, _)| id == view) else {
             return Err(Error::new("EV3:input.view_not_closable", "Only an open record or map can be closed."));
         };
-        if open.rows.remove(i).1.starts_with("record/") {
-            open.film = None;
-        }
+        let dropped = if open.rows.remove(i).1.starts_with("record/") { open.film.take() } else { None };
+        drop(open);
+        drop(dropped);
         Ok(())
     }
 }

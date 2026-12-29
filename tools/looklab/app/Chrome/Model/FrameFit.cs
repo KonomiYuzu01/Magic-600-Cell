@@ -14,6 +14,17 @@ public static class FrameFit
     public const int FreePaneMinWidth = 200;
     // A main view's least opening height: the drawing the views reserve (ViewPanes.MainSlotMinHeight).
     public const int MinSlotHeight = ViewPanes.MainSlotMinHeight;
+    // K2: under this height a main view gives its room to the picture and to an open list first, and its lines of numbers fold to
+    // one (ViewFrame.Fold).
+    public const int FoldsBelow = 4 * MinSlotHeight;
+    public static bool Folds(int viewHeight) => viewHeight > 0 && viewHeight < FoldsBelow;
+    // How many of the parts, in their order, stand on a first line of this width: at least one.
+    public static int OnOneLine(IReadOnlyList<int> widths, int between, int width)
+    {
+        int count = 0, used = 0;
+        while (count < widths.Count && (count == 0 || used + between + widths[count] <= width)) { used += (count == 0 ? 0 : between) + widths[count]; count++; }
+        return count;
+    }
     // The most of the window's height the bottom dock's open panel takes; it gives way to the views first.
     public const double BottomDockShare = .25;
     // The share of the centre column's height the pair would like: the strips and the bottom dock give way towards

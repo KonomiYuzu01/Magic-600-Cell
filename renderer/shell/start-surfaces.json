@@ -145,6 +145,9 @@
   "renderer/shell/project/ShellAdapters.Rail.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the orbit rail of the open solve over the two views"}
   ],
+  "renderer/shell/project/ShellAdapters.Repairs.cs": [
+   {"at": "if (!D02.ShellJumble.Solving) return;", "verdict": "live", "what": "the live repair list of the open jumbled solve at the cap the solver names"}
+  ],
   "renderer/shell/project/ShellAdapters.Strip.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the relation strip of the open solve in the steps, and its marks in the views"}
   ],
@@ -153,6 +156,7 @@
    {"at": "\"M600_D02_DATA\"", "verdict": "look", "what": "the fonts and packages beside the watch command's folder"},
    {"at": "StatusPatterns.AddCommandLabels(iconRows)", "verdict": "live", "what": "the icons of the pattern rows"},
    {"at": "ShellMotion.ApplyRawClip", "verdict": "live", "what": "the raw view's clip moves with its motion"},
+   {"at": "workspaces = workspaces.Without(WorkspaceSet.Parts)", "verdict": "left out", "what": "the page of the program's own parts: its layout, its keys and its pane"},
    {"at": "LocalDrawn = live && ShellJumble.On", "verdict": "live", "what": "Local is a drawn view"},
    {"at": "ChromeErrors.FileNames = ShellJumble.On", "verdict": "live", "what": "a failure names its file without the path"},
    {"at": "PanelStates.TwoAxes", "verdict": "live", "what": "a panel can be stale and busy at once"},
@@ -168,6 +172,8 @@
    {"at": "keymap = keymap.Without(SampleRows.Has)", "verdict": "left out", "what": "keys and radial entries of a sample's rows"},
    {"at": "var contextMenus = ShellJumble.On", "verdict": "live", "what": "the context menus, without a sample's rows"},
    {"at": "findLadder: ShellJumble.On", "verdict": "live", "what": "the Learn ladder"},
+   {"at": "ShellJumble.Solving ? Instead.At(place)", "verdict": "live", "what": "an empty panel or pane says what to do instead"},
+   {"at": "ShellJumble.Solving ? Instead.Told(", "verdict": "live", "what": "a row that this build has not says what to do instead"},
    {"at": "SampleRows.Has(command) => NotHere", "verdict": "left out", "what": "the rows that only a sample carries out"},
    {"at": "command == RadialEdits.Row) => null", "verdict": "live", "what": "a radial menu's own row"},
    {"at": "ThemeRows.Row when ShellJumble.On", "verdict": "live", "what": "themes by name"},

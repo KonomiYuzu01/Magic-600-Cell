@@ -239,6 +239,7 @@ public partial class Shell : Control
         try
         {
             _chrome = new ShellChrome(this, folder, _host != IntPtr.Zero, () => RotationLinked);
+            if (_evidence != null && _chrome.Jumble is { } jumble) jumble.Evidence = _evidence.Evidence;
             // ADR-D03 C5: both main views' status lines name the sticker under the pointer (the shared pick's hover).
             if (D02.ShellJumble.On)
             {
@@ -393,7 +394,7 @@ public partial class Shell : Control
         if (_frameSeen.TryGetValue(view, out var seen) && seen != frame)
         {
             _frameSeen[view] = frame;
-            return "the core draws no frame marks yet; the value is kept here";
+            return "no frame marks are drawn in this build; the value is kept";
         }
         return null;
     }
@@ -484,6 +485,7 @@ public partial class Shell : Control
         if (_log is { } log)
         {
             log.Describe(window, puzzle);
+            log.Customised(() => (ShellAdapters.Overlay.Session.Digest, ShellAdapters.Overlay.Session.Differs));
             log.SwapChain(surface.SwapChain());
             RenderingServer.FramePreDraw += OnFramePreDraw;
             RenderingServer.FramePostDraw += OnFramePostDraw;
@@ -819,7 +821,10 @@ public partial class Shell : Control
         // Owner, 1 December 2026: right-drag rotates in 4D, left-drag in 3D, Ctrl+left-drag pans the view under the
         // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
         var beforeTurns = _camera.Turns;
+        bool pastBlocked = contextMenuOpen || _contextMenuPress || !OfOpenSolve(@event) || let || _chrome?.Frame.OpenOverlay != null;
+        var pastTurned = !carried && TurnPast(@event, pastBlocked);
         var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
+        turned |= pastTurned;
         if (_camera.Turns > beforeTurns)
         {
             _log?.Steps("camera_turn", qpc);
@@ -977,6 +982,7 @@ public partial class Shell : Control
         {
             return false;
         }
+        if (_pastDrag.Owned) return false;
         if (D02.ShellLocal.Linked)
         {
             return _camera.Follow(input, point => InOpening(point) || InLocal(point));
@@ -1177,16 +1183,18 @@ public partial class Shell : Control
     private void SetPanes(HostLibrary library, Rect2I global, Magic600.Chrome.PaneLayout? layout)
     {
         var local = layout is null ? default : _chrome!.LocalOpening();
-        var globalPane = layout is null && previewPanes.Length == 0 ? default : global;
+        var globalPane = layout is null && previewPanes.Length == 0 && pastPane is null ? default : global;
         if (_paned == (globalPane, local) && _panedSplit == D02.ShellSlice.Split && _panedRaw == D02.ShellRaw.PaneKey
-            && panedPreview.SequenceEqual(previewPanes))
+            && _panedPast == pastPane && panedPreview.SequenceEqual(previewPanes))
         {
+            if (previewWaits) SetPreviewPanes(library, previewFirst);
+            if (pastWaits) SetPastPane(library, pastFirst);
             return;
         }
         Require(library, "m6h_clear_pane", library.ClearPane(_host, 0));
         Require(library, "m6h_clear_pane", library.ClearPane(_host, 1));
         Require(library, "m6h_clear_pane", library.ClearPane(_host, 2));
-        if (previewPanes.Length > 0 || panedPreview.Length > 0)
+        if (previewPanes.Length > 0 || panedPreview.Length > 0 || pastPane is not null || _panedPast is not null)
             Require(library, "m6h_clear_pane", library.ClearPane(_host, 3));
         uint nextPane = 1;
         if (layout is not null)
@@ -1228,12 +1236,13 @@ public partial class Shell : Control
                 D02.ShellPick.ViewMoved();
             }
         }
-        else if (previewPanes.Length > 0)
+        else if (previewPanes.Length > 0 || pastPane is not null)
         {
             var g = global.Position - _area.Position;
             Require(library, "m6h_set_pane", library.SetPane(_host, 0, HostLibrary.View, g.X, g.Y, (uint)global.Size.X, (uint)global.Size.Y, 1));
         }
         SetPreviewPanes(library, nextPane);
+        SetPastPane(library, nextPane + (uint)previewPanes.Length);
         _paned = (globalPane, local);
         _panedSplit = D02.ShellSlice.Split;
         _panedRaw = D02.ShellRaw.PaneKey;
@@ -1440,7 +1449,12 @@ public partial class Shell : Control
         Rect2 Rect(Magic600.Chrome.PaneRect pane) => new(pane.X + _area.Position.X, pane.Y + _area.Position.Y, pane.Width, pane.Height);
         if (_chrome?.Opening() is { Size.X: > 0, Size.Y: > 0 } opening && _globalShape is { } shape)
         {
-            var rect = _layout is { } panes ? Rect(panes.Panes[0].Rect) : new Rect2(opening.Position, opening.Size);
+            var drawn = Magic600.Chrome.PuzzleMarks.DrawnGlobalRect(
+                _layout is { } panes ? panes.Panes[0].Rect : null,
+                _paned.Global is { Size.X: > 0, Size.Y: > 0 } pg ? new(pg.Position.X, pg.Position.Y, pg.Size.X, pg.Size.Y) : null,
+                new(_area.Position.X, _area.Position.Y, _area.Size.X, _area.Size.Y),
+                new(opening.Position.X, opening.Position.Y, opening.Size.X, opening.Size.Y));
+            var rect = new Rect2(drawn.X, drawn.Y, drawn.Width, drawn.Height);
             var view = GlobalProjection(shape, (double)rect.Size.X / rect.Size.Y);
             if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain)
                 view = view with { Chart = D02.ShellGrip.Chart(D02.ShellHopf.Drawn, places, Transposed(_camera.Spin)) };
@@ -1510,6 +1524,7 @@ public partial class Shell : Control
         FollowSolve();
         var (area, layout) = Openings(global);
         (area, layout) = PreviewOpenings(global, area, layout);
+        (area, layout) = PastOpenings(global, area, layout);
         _steady = area == _wanted ? _steady + 1 : 0;
         _wanted = area;
         // The core refuses a surface under SA2_MIN_TEXTURE_PX (sa2_interop.h) on a side: a smaller opening (a frame

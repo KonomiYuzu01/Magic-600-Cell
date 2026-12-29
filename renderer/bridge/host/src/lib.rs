@@ -17,7 +17,7 @@
 //! - Two views (ADR-D02 B18b, version 11, a candidate behind the shell's --d02): [`m6h_open_local`] opens Local
 //!   ([`LOCAL`]) beside the view ([`VIEW`], Global). Each adoption publishes every open view from the same bundle, a
 //!   preparation per view. With panes set ([`m6h_set_pane`]), [`m6h_frame`] draws them as one composite frame (the
-//!   core's ABI 8), and only when every drawn pane's view shows the adopted revision; until then it submits nothing
+//!   core's ABI 8), and only when every drawn live pane shows the adopted revision; until then it submits nothing
 //!   and the surface keeps the last frame ([`M6hFrame::held`]), so a frame never mixes two revisions. A hidden Local
 //!   ([`m6h_set_view_visible`]) gets no pane and no draw. With no pane set, frames are the one-view frames of before.
 //!   Picks per view (B17) are not built: a pick on a composite frame will take surface coordinates and answer the
@@ -108,7 +108,7 @@ use c600_display::{Error, Status as CommandStatus};
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
-    piece_style_valid, Sa2Pane, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
+    piece_style_valid, Sa2Pane, Sa2RoleStyle, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
     StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
     STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
@@ -135,6 +135,7 @@ pub mod observation;
 pub mod overlay;
 pub mod own_views;
 pub mod panels;
+pub mod past;
 pub mod place;
 pub mod preload;
 pub mod preview;
@@ -313,7 +314,7 @@ pub struct M6hFrame {
     pub publication_revision: u64,
     /// The panes of a composite frame (version 11), or 0 for a one-view frame.
     pub panes: u32,
-    /// 1 when no frame was submitted because a drawn pane's view did not show the adopted revision yet (version 11):
+    /// 1 when no live pane was drawn or a drawn live pane did not show the adopted revision yet (version 11):
     /// the surface keeps the last frame, which the other fields name (all 0 before the first frame).
     pub held: u32,
 }
@@ -530,6 +531,8 @@ pub struct ShellHost {
     cropped: BTreeSet<ViewId>,
     /// The last frame submitted, which a held frame names.
     last_frame: M6hFrame,
+    /// Reference rectangles of the last submission, independent of subsequent pane edits and holds.
+    last_references: Vec<Sa2Pane>,
     /// ADR-D02 B17: each live pick's ticket and the engine revision its frame drew.
     picks: BTreeMap<u64, u64>,
     views: view::Views,
@@ -543,6 +546,10 @@ pub struct ShellHost {
     poisoned: bool,
     /// The editor's document and the threads of the programs' runs, which outlive a session ([`programs`]).
     bench: programs::Bench,
+    /// K2 pose-tree jobs in the own-views panel ([`own_views::PoseTrees`]).
+    trees: own_views::PoseTrees,
+    /// K2 past pane: reference slots, off-thread bundle worker and record pane bindings ([`past`]).
+    past: past::Past,
     /// The view runs that the record of the run has no end of yet, by ticket.
     viewed: Vec<(u64, evidence::Work)>,
     /// Drops last: the last host's end is the end of the record.
@@ -560,6 +567,7 @@ struct Awaiting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pane {
     view: ViewId,
+    reference: u64,
     x: i32,
     y: i32,
     width: u32,
@@ -738,6 +746,7 @@ impl ShellHost {
             leaving_out: [false; STYLE_SLOTS as usize],
             cropped: BTreeSet::new(),
             last_frame: M6hFrame::default(),
+            last_references: Vec::new(),
             picks: BTreeMap::new(),
             views: view::Views::default(),
             presented: VecDeque::new(),
@@ -747,6 +756,8 @@ impl ShellHost {
             error: String::new(),
             poisoned: false,
             bench: programs::Bench::default(),
+            trees: own_views::PoseTrees::default(),
+            past: past::Past::default(),
             viewed: Vec::new(),
             _recorded: evidence::Host::new(),
         };
@@ -938,10 +949,18 @@ impl ShellHost {
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
-        self.end_film();
+        let was_lost = self.device_lost();
+        if was_lost {
+            self.past.on_device_lost();
+            self.end_film();
+        }
         self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
+            if !was_lost {
+                self.past.on_device_lost();
+                self.end_film();
+            }
             if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
                 self.host.pump();
             } else {
@@ -962,7 +981,7 @@ impl ShellHost {
                 let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
                 self.assigned += 1;
                 let revision = self.assigned;
-                turns.solve.handed(turns.position().order, revision);
+                turns.solve.handed(&mut self._recorded, None, revision);
                 self.again.push(revision);
                 let adopted = self.adopt(&head, revision);
                 self.picture(revision, adopted);
@@ -976,12 +995,14 @@ impl ShellHost {
 
     /// Makes `turns` the handle's session and gives its opening a receipt, first shown at engine revision `revision`.
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
+        self.trees.close();
         self.further = turns.services().views.as_ref().map(|v| Arc::downgrade(&v.0)).unwrap_or_default();
+        self.past.exact = turns.jumbled_snapshot().map(|(e, _)| e);
         self.opening = services::fresh_opening();
         turns.services().opening = self.opening.clone();
         turns.begin(&self.bench, self.lifecycle.of_the_solver());
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
-        turns.solve.handed(opening.after.order, revision);
+        turns.solve.handed(&mut self._recorded, Some(opening.after.order), revision);
         if revision == self.revision { self._recorded.adopted(revision, &opening.after.revision.digest); }
         self.lifecycle.describe_opening(&mut opening);
         self.start = revision;
@@ -1010,6 +1031,8 @@ impl ShellHost {
     // After a staged switch's final durable write, no fallible operation can reject
     // the switch. Picture failures use the same recovery path as a committed turn.
     fn finish_retirement(&mut self) {
+        self.trees.close();
+        self.past.on_session_end(&mut self.host.backend);
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
         self.retired = Some(turns.position().clone());
@@ -1363,6 +1386,7 @@ impl ShellHost {
         self.land_opening();
         self.observe(false);
         self.poll_jumble();
+        self.poll_pose_trees();
         self.collect_views();
         self.host.pump();
         self.settle_views();
@@ -1381,6 +1405,12 @@ impl ShellHost {
     #[doc(hidden)]
     pub fn watch_reads(&mut self, watch: reads::Watch) {
         self.turns.as_mut().expect("an open session").watch_reads(watch);
+    }
+
+    /// Test hook called on the pose-tree worker before computing a job.
+    #[doc(hidden)]
+    pub fn watch_pose_trees(&mut self, watch: Option<own_views::PoseTreeWatch>) {
+        self.trees.watch = watch;
     }
 
     #[doc(hidden)]
@@ -1421,6 +1451,48 @@ impl ShellHost {
         self.sync_drawing()
     }
 
+    /// Bind the optional ABI 12 table without changing the creation contract of the live-only shell.
+    ///
+    /// # Safety
+    /// The exports must belong to this host's loaded core and remain callable for the life of the host.
+    pub unsafe fn bind_references(&mut self, functions: c600_render_ffi::ReferenceFunctions) {
+        unsafe { self.host.backend.core.bind_references(functions) };
+        self.past.bound = true;
+    }
+
+    pub fn upload_reference(&mut self, bundle: &EngineBundle) -> Result<u64, Failure> {
+        self.host.backend.upload_reference(bundle).map_err(host_error)
+    }
+
+    pub fn retire_reference(&mut self, slot: u64) -> Result<(), Failure> {
+        self.host.backend.retire_reference(slot).map_err(host_error)
+    }
+
+    /// Zero returns the pane to the live head. Replacing or clearing a pane also removes its binding.
+    pub fn set_pane_reference(&mut self, pane: u32, slot: u64) -> Result<(), Failure> {
+        let set = self
+            .panes
+            .get_mut(pane as usize)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "a reference needs a set pane".to_owned()))?;
+        if slot != 0 && (set.style != 0 || set.flags & c600_render::abi::PANE_PREVIEW != 0) {
+            return Err((M6H_E_INVALID_ARGUMENT, "a reference takes no live style or preview".to_owned()));
+        }
+        set.reference = slot;
+        self.past.clear_pane(pane, &mut self.host.backend);
+        Ok(())
+    }
+
+    /// The latest produced pane's actual source in submission order (live panes first).
+    pub fn pane_source(&mut self, pane: u32) -> Result<c600_render::abi::Sa2ReferenceRow, Failure> {
+        let frame = self
+            .host
+            .backend
+            .newest_frame()
+            .ok_or_else(|| (M6H_E_UNAVAILABLE, "no frame was submitted yet".to_owned()))?;
+        self.host.backend.frame_reference(frame, pane).map_err(host_error)
+    }
+
     /// Today's one-view frame of the view (no pane set).
     fn frame_one(&mut self) -> Result<M6hFrame, Failure> {
         let stamp = self.host.frame(VIEW).map_err(host_error)?;
@@ -1446,29 +1518,51 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.last_references.clear();
+        self.past.record_submitted(frame.sequence, 0, &[], &[]);
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
-        self._recorded.drawn(&stamp, &self.preview, &[]);
+        self._recorded.drawn(&stamp, &self.preview, &[], None);
         Ok(frame)
     }
 
-    /// The panes of the table that a frame draws, in pane order: not a hidden Local's, and no preview pane without a
-    /// current picture.
-    fn drawn_panes(&self) -> Vec<Pane> {
+    /// The single pane classification for frames, `m6h_views`, evidence `frame` rows and picking:
+    /// visibility first (a hidden Local has no pane, record or not), then record/reference binding.
+    pub(crate) fn classify_panes(&self) -> (Vec<Pane>, Vec<Pane>) {
         let preview = self.preview.current(self.revision, self.assigned);
-        let drawn = |pane: &Pane| {
-            (pane.view == VIEW || self.local_visible) && (pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview)
-        };
-        self.panes.iter().flatten().copied().filter(drawn).collect()
+        let (mut live, mut references) = (Vec::with_capacity(M6H_PANES_MAX as usize), Vec::new());
+        for (idx, slot) in self.panes.iter().enumerate() {
+            let Some(mut pane) = *slot else { continue };
+            if pane.view != VIEW && !self.local_visible {
+                continue;
+            }
+            if let Some(view) = self.past.panes[idx].as_deref() {
+                if let Some(ref_slot) = self.past.active_slot_for(view) {
+                    pane.reference = ref_slot;
+                    references.push(pane);
+                }
+                continue;
+            }
+            if pane.reference != 0 {
+                references.push(pane);
+            } else if pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview {
+                live.push(pane);
+            }
+        }
+        (live, references)
     }
 
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
-    /// when every drawn pane's view shows its installed publication of the adopted revision; otherwise nothing is
+    /// when every live pane shows its installed publication of the adopted revision; otherwise nothing is
     /// submitted and the last frame is named as held. A pane outside the surface (after a resize) answers
     /// [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet, [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
-        let drawn = self.drawn_panes();
+        let (live, references) = self.classify_panes();
+        let mut drawn = Vec::with_capacity(live.len() + references.len());
+        drawn.extend_from_slice(&live);
+        drawn.extend_from_slice(&references);
+        let (live, references) = drawn.split_at(live.len());
         if drawn.iter().any(|pane| !pane.rect().inside(viewport)) {
             return Err((
                 M6H_E_INVALID_ARGUMENT,
@@ -1479,37 +1573,50 @@ impl ShellHost {
         let mut specs = Vec::with_capacity(drawn.len());
         for pane in &drawn {
             let Some(view) = self.host.view(pane.view).filter(|v| v.open) else { break };
-            let installed = self.host.installed(pane.view).filter(|i| i.view_generation == view.generation);
-            match installed {
-                Some(i) if !i.available => {
-                    return Err((M6H_E_UNAVAILABLE, "a pane's view has no resources on this device yet".to_owned()));
+            let publication_generation = if pane.reference != 0 {
+                0
+            } else {
+                let installed = self.host.installed(pane.view).filter(|i| i.view_generation == view.generation);
+                match installed {
+                    Some(i) if !i.available => {
+                        return Err((
+                            M6H_E_UNAVAILABLE,
+                            "a pane's view has no resources on this device yet".to_owned(),
+                        ));
+                    }
+                    Some(i) if i.publication.base.state == adopted => i.generation,
+                    _ => break,
                 }
-                Some(i) if i.publication.base.state == adopted => specs.push(PaneSpec {
-                    view: pane.view,
-                    view_generation: view.generation,
-                    publication_generation: i.generation,
-                    camera: view.camera,
-                    x: pane.x,
-                    y: pane.y,
-                    width: pane.width,
-                    height: pane.height,
-                    style: pane.style,
-                    flags: pane.flags,
-                }),
-                _ => break,
-            }
+            };
+            specs.push(PaneSpec {
+                view: pane.view,
+                view_generation: view.generation,
+                publication_generation,
+                camera: view.camera,
+                x: pane.x,
+                y: pane.y,
+                width: pane.width,
+                height: pane.height,
+                style: pane.style,
+                flags: pane.flags,
+            });
         }
-        if drawn.is_empty() || specs.len() < drawn.len() {
-            return Ok(M6hFrame { panes: drawn.len() as u32, held: 1, ..self.last_frame });
+        if live.is_empty() || specs.len() < drawn.len() {
+            return Ok(M6hFrame { held: 1, ..self.last_frame });
         }
         let first = specs[0].view;
-        self.host.backend.set_panes(specs);
+        if references.is_empty() {
+            self.host.backend.set_panes(specs);
+        } else {
+            let slots = drawn.iter().map(|pane| pane.reference).collect();
+            self.host.backend.set_reference_panes(specs, slots).map_err(host_error)?;
+        }
         let stamp = self.host.frame(first);
         self.host.backend.set_panes(Vec::new());
         let stamp = stamp.map_err(host_error)?;
         let _ = self.host.backend.read_frame_reports();
         // The view jobs' notes are about the view: only a frame that drew it is noted.
-        if drawn.iter().any(|pane| pane.view == VIEW) {
+        if live.iter().any(|pane| pane.view == VIEW) {
             let command = self.host.installed(VIEW).map_or(0, |installed| installed.command.0);
             let stale = self.host.stale(VIEW);
             self.views.submitted(stamp.sequence, command, stale);
@@ -1524,9 +1631,14 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.last_references.clear();
+        self.last_references.extend(references.iter().map(Pane::rect));
+        let frame_id = self.host.backend.newest_frame().unwrap_or(0);
+        self.past.record_submitted(frame.sequence, frame_id, &drawn, references);
         self.results.submitted(&frame);
-        self.preview.submitted(frame.sequence, frame.engine_revision, &drawn, self.shows_preview());
-        self._recorded.drawn(&stamp, &self.preview, &drawn);
+        self.preview.submitted(frame.sequence, frame.engine_revision, live, self.shows_preview());
+        // The record of a unit counts what shows the present state: a pane of an earlier one is none of it.
+        self._recorded.drawn(&stamp, &self.preview, live, self.past.submitted_state());
         Ok(frame)
     }
 
@@ -1586,6 +1698,18 @@ impl ShellHost {
             sequence: s.sequence,
         };
         LayerFrame { preview, stamp, chain: FrameChain::BuiltIn }
+    }
+}
+
+impl Drop for ShellHost {
+    fn drop(&mut self) {
+        if self.past.bound {
+            if self.device_lost() {
+                self.past.on_device_lost();
+            } else {
+                self.past.retire_all(&mut self.host.backend);
+            }
+        }
     }
 }
 
@@ -1683,12 +1807,13 @@ unsafe fn with_host(handle: *mut ShellHost, body: impl FnOnce(&mut ShellHost) ->
     let done = catch_unwind(AssertUnwindSafe(|| {
         let result = body(shell);
         if matches!(result, Err((M6H_E_UNAVAILABLE, _))) && shell.device_lost() {
+            shell.past.on_device_lost();
             shell.end_film();
         }
         result
     }));
-    // No row tells what a call that panicked had begun, or what a research session was sent.
-    if done.is_err() || research::revision(&shell.research).is_some() {
+    // No row tells what a call that panicked had begun.
+    if done.is_err() {
         evidence::lose();
     }
     match done {
@@ -1745,7 +1870,11 @@ pub unsafe extern "C" fn m6h_create(
         // SAFETY: the table and the context come from one loaded core and stay valid (the contract).
         let core = unsafe { DllCore::new(*functions, context) }
             .map_err(|status| (M6H_E_CORE, format!("the core context was not bound: {}", status.name())))?;
-        ShellHost::create(core, Preload::deferred(Path::new(path)), preview::PreviewDrawing::new(context, unsafe { (*functions).last_error }))
+        ShellHost::create(
+            core,
+            Preload::deferred(Path::new(path)),
+            preview::PreviewDrawing::new(context, unsafe { (*functions).last_error }),
+        )
     }));
     // SAFETY: as above.
     unsafe { created(attempt, out) }
@@ -2018,6 +2147,10 @@ pub unsafe extern "C" fn m6h_pick_request(handle: *mut ShellHost, x: u32, y: u32
                 .ok_or_else(|| (M6H_E_UNAVAILABLE, "no frame was submitted yet".to_owned()))?;
             if shell.last_frame.publication_revision != shell.last_frame.engine_revision {
                 return Err((M6H_E_UNAVAILABLE, "the frame's pick resources are not ready".to_owned()));
+            }
+            // Live picks stay refused in any rect where the last confirmed frame or any frame submitted since showed a record.
+            if shell.past.blocks_live_pick(x, y) {
+                return Err((M6H_E_UNAVAILABLE, "a reference pane has no live pick".to_owned()));
             }
             let ticket = shell.host.backend.request_pick(frame, x, y).map_err(host_error)?;
             shell.picks.insert(ticket.0, shell.last_frame.engine_revision);
@@ -2544,7 +2677,7 @@ pub unsafe extern "C" fn m6h_set_pane(
             if style > STYLE_SLOTS {
                 return invalid("a pane's style is 0 or a style slot 1..4");
             }
-            let set = Pane { view: id, x, y, width, height, style, flags: 0 };
+            let set = Pane { view: id, x, y, width, height, style, flags: 0, reference: 0 };
             let viewport = shell.host.view(VIEW).map_or((0, 0), |v| v.viewport);
             if !set.rect().inside(viewport) {
                 return invalid("a pane's rectangle is empty or lies outside the viewport");
@@ -2554,6 +2687,7 @@ pub unsafe extern "C" fn m6h_set_pane(
                 return invalid("a pane overlaps another pane");
             }
             shell.panes[pane as usize] = Some(set);
+            shell.past.clear_pane(pane, &mut shell.host.backend);
             Ok(())
         })
     }
@@ -2574,6 +2708,7 @@ pub unsafe extern "C" fn m6h_clear_pane(handle: *mut ShellHost, pane: u32) -> i3
                 return Err((M6H_E_INVALID_ARGUMENT, "a pane index is 0..3".to_owned()));
             }
             shell.panes[pane as usize] = None;
+            shell.past.clear_pane(pane, &mut shell.host.backend);
             Ok(())
         })
     }
@@ -2597,6 +2732,7 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
             let picture = shell.settle(deferred::Wait::Done);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.sync_past();
             shell.preview.told()?;
             picture
         })
@@ -2611,7 +2747,7 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
 /// read and dropped here. The frame names the preview the view shows, if any.
 ///
 /// With panes set (version 11, ADR-D02 B18b) the frame is a composite frame of the drawn panes, submitted only when
-/// every drawn pane's view shows the adopted revision; otherwise nothing is submitted, `*out` names the last frame with
+/// at least one live pane is drawn and every live pane shows the adopted revision. Otherwise `*out` names the last frame with
 /// `held` 1, and the call answers [`M6H_OK`]. `panes` counts the drawn panes.
 ///
 /// # Safety
@@ -2626,6 +2762,7 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
             let picture = shell.settle(deferred::Wait::No);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.sync_past();
             shell.preview.told()?;
             picture?;
             // ADR-D02 B18b: with no pane set, today's one-view frame.
@@ -2693,6 +2830,7 @@ pub unsafe extern "C" fn m6h_read_presented(
             for frame in &frames {
                 shell.views.confirmed(frame.stamp.sequence);
                 shell._recorded.confirmed(&frame.stamp);
+                shell.confirm_past(&frame.stamp);
             }
             // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41);
             // while a key batch holds the session, the reports wait for it (brief SF2).
@@ -2994,10 +3132,12 @@ pub unsafe extern "C" fn m6h_view_result(handle: *mut ShellHost, ticket: u64, ou
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            shell.poll_pose_trees();
             let record = shell
                 .views
                 .records
                 .get(&ticket)
+                .or_else(|| shell.trees.record(ticket))
                 .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("no view job or draft has ticket {ticket}")))?;
             let row = record.row();
             if row.status == M6H_VIEW_STATUS_REFUSED {
@@ -3158,7 +3298,8 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
 /// non-empty `chord` (the key map's form, `Ctrl+Shift+KeyR`) the router binds the row's key in the global map and the
 /// palette shows it; an empty or null `chord` binds none. Every text is UTF-8 with its length. The caller registers an
 /// entry once its module has a checked and active version; the program job of each invocation binds the version active
-/// when the host takes it. A refused registration (a second one of the row, a key bound already or one the map
+/// when the host takes it. A key that the customisations gave to another program of the solver's gives way to `chord`.
+/// A refused registration (a second one of the row, a key bound already or one the map
 /// refuses) changes nothing and answers [`M6H_E_HOST`]; no open session answers [`M6H_E_SESSION`]. [`m6h_answer`]
 /// gives `{"row"}`.
 ///
@@ -3188,7 +3329,9 @@ pub unsafe extern "C" fn m6h_register_row(
                 (true, 0) => None,
                 _ => Some(utf8(chord, chord_len, "chord")?).filter(|chord| !chord.is_empty()),
             };
+            overlay::make_way(shell, chord.unwrap_or_default())?;
             let row = shell.turns()?.register_row(module, entry, label, chord).map_err(|e| (M6H_E_HOST, e))?;
+            overlay::came(shell);
             shell.answer = json::object([("row", Value::String(row))]).canonical();
             Ok(())
         })
@@ -3432,6 +3575,8 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             }
             lifecycle::nothing_unsaved(shell)?;
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
+            shell.trees.close();
+            shell.past.on_session_end(&mut shell.host.backend);
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();
             let shown = (shown_revision != 0).then(|| turns::Shown {
@@ -3559,13 +3704,18 @@ pub unsafe extern "C" fn m6h_set_pane_flags(handle: *mut ShellHost, pane: u32, f
             let invalid = |why: &str| Err((M6H_E_INVALID_ARGUMENT, why.to_owned()));
             use c600_render::abi::{PANE_ANTIPODE, PANE_PREVIEW, PANE_PREVIEW_BEFORE};
             if flags & !(PANE_ANTIPODE | PANE_PREVIEW | PANE_PREVIEW_BEFORE) != 0
-                || (flags & PANE_PREVIEW_BEFORE != 0 && flags & PANE_PREVIEW == 0) {
+                || (flags & PANE_PREVIEW_BEFORE != 0 && flags & PANE_PREVIEW == 0)
+            {
                 return invalid("invalid pane flags");
             }
             if flags & PANE_PREVIEW != 0 && !shell.preview.current(shell.revision, shell.assigned) {
                 return invalid("a preview pane needs a current preview pose set");
             }
+            let is_record = shell.past.panes.get(pane as usize).is_some_and(Option::is_some);
             match shell.panes.get_mut(pane as usize).and_then(Option::as_mut) {
+                Some(set) if (set.reference != 0 || is_record) && flags & PANE_PREVIEW != 0 => {
+                    invalid("a reference takes no preview")
+                }
                 Some(set) => {
                     set.flags = flags;
                     Ok(())
@@ -3645,6 +3795,35 @@ pub unsafe extern "C" fn m6h_set_status_style(handle: *mut ShellHost, style: *co
                 return Err((M6H_E_INVALID_ARGUMENT, "invalid status style value".to_owned()));
             }
             shell.host.backend.set_status_style(style).map_err(host_error)
+        })
+    }
+}
+
+/// K2: bind `sa2_role_style_set` without changing `CoreFunctions`.
+/// # Safety
+/// `handle` is live on this thread; `role_style_set` is null or this core's `sa2_role_style_set`.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_bind_role_style(
+    handle: *mut ShellHost, role_style_set: Option<c600_render_ffi::RoleStyleSet>,
+) -> i32 {
+    unsafe { with_host(handle, |s| { s.host.backend.core.bind_role_style(role_style_set); Ok(()) }) }
+}
+
+/// K2: replace the display-only role table; null clears it.
+/// # Safety
+/// `handle` is live on this thread; non-null `style` points to a readable `Sa2RoleStyle` when `struct_size` matches.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_set_role_style(handle: *mut ShellHost, style: *const Sa2RoleStyle) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            if !style.is_null() && style.cast::<u32>().read() as usize != std::mem::size_of::<Sa2RoleStyle>() {
+                return Err((M6H_E_INVALID_ARGUMENT, "invalid role style size".to_owned()));
+            }
+            let style = style.as_ref();
+            if style.is_some_and(|row| !row.in_range()) {
+                return Err((M6H_E_INVALID_ARGUMENT, "invalid role style value".to_owned()));
+            }
+            shell.host.backend.set_role_style(style).map_err(host_error)
         })
     }
 }

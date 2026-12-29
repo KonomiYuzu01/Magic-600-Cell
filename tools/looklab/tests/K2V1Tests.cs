@@ -39,17 +39,19 @@ internal static partial class Program
     private static string K2V1Mark(int row, double x, double y, int units = 1, string ink = "a", string status = "admissible", int anchor = -1) =>
         $"[{row},{K2V1N(x)},{K2V1N(y)},{units},{(ink == "" ? "null" : $"\"{ink}\"")},\"{status}\",{(anchor < 0 ? "null" : anchor)},null]";
 
+    // The digest of the text that the run was of, as the host tells it with the drawing.
+    private static string K2V1Source = new('0', 64);
     private static string K2V1Answer(IEnumerable<string> marks, string layout = "xy", string edges = "", string cells = "", string rows = "", string loose = "",
         string coverage = "null", string legend = """{"value":"","cuts":[],"ink":[],"size":"","radii":[]}""", string cell = "null")
     {
         string[] all = marks.ToArray();
-        return $$"""{"version":1,"module":"plot","entry":"draw","author":"own","layout":"{{layout}}","sheet":[1200,800],"cell":{{cell}},"rows":{{(layout == "table" ? cells.Split("],[").Length : all.Length)}},"marks":[{{string.Join(",", all)}}],"edges":[{{edges}}],"columns":{{(layout == "table" ? "[\"name\",\"x\"]" : "null")}},"cells":[{{cells}}],"unplaced_rows":[{{rows}}],"unplaced_edges":[{{loose}}],"coverage":{{coverage}},"legend":{{legend}}}""";
+        return $$"""{"version":1,"module":"plot","entry":"draw","author":"own","source":"{{K2V1Source}}","layout":"{{layout}}","sheet":[1200,800],"cell":{{cell}},"rows":{{(layout == "table" ? cells.Split("],[").Length : all.Length)}},"marks":[{{string.Join(",", all)}}],"edges":[{{edges}}],"columns":{{(layout == "table" ? "[\"name\",\"x\"]" : "null")}},"cells":[{{cells}}],"unplaced_rows":[{{rows}}],"unplaced_edges":[{{loose}}],"coverage":{{coverage}},"legend":{{legend}}}""";
     }
 
-    private static string K2V1State(int generation, string? stale = null, string? takes = null, string status = "completed", string? detail = null, string row = "tool.plot.draw", string? view = "")
+    private static string K2V1State(int generation, string? stale = null, string? takes = null, string status = "completed", string? detail = null, string row = "tool.plot.draw", string? view = "", string asks = "null")
     {
         static string S(string? text) => text == null ? "null" : $"\"{text}\"";
-        return $$"""{"version":1,"change":5,"run":{"job":7,"row":"{{row}}","status":"{{status}}","view":{{S(view == "" ? (status == "completed" ? "drawn" : "none") : view)}},"code":null,"detail":{{S(detail)}}},"drawing":{{(generation == 0 ? "null" : $$"""{"generation":{{generation}},"row":"tool.plot.draw","stale":{{S(stale)}},"takes":{{S(takes)}}}""")}}}""";
+        return $$"""{"version":1,"change":5,"run":{"job":7,"row":"{{row}}","status":"{{status}}","view":{{S(view == "" ? (status == "completed" ? "drawn" : "none") : view)}},"code":null,"detail":{{S(detail)}}},"drawing":{{(generation == 0 ? "null" : $$"""{"generation":{{generation}},"row":"tool.plot.draw","stale":{{S(stale)}},"takes":{{S(takes)}}}""")}},"asks":{{asks}},"again":null}""";
     }
 
     // One drawing on a panel of 600 by 400, drawn once: a part of the sheet is as many pixels as it has halves.
@@ -336,7 +338,8 @@ internal static partial class Program
         Check(!(adapter + panel).Contains("Thread") && !(adapter + panel).Contains(".Wait("), "the window waits");
         // One way to a run, with the solver's own action behind it and the row that drew: nothing here names another row.
         Equal((adapter + panel).Split(".Send(").Length, 2, "the ways to a run");
-        K2P4InOrder(K2P4Body(adapter, "private void Run(bool marked)"), "a run", "OwnViewInput", "seat.Send(row, \"{}\", UserEvent.Click(", "sent.State != SentState.Running", "OwnViewInput");
+        K2P4InOrder(K2P4Body(adapter, "private void Run(bool marked)"), "a run", "OwnViewInput", "!Sent(seat, row, asked)", "OwnViewInput");
+        K2P4InOrder(K2P4Body(adapter, "private static bool Sent(AdapterSeat seat, string row, UserEvent? asked)"), "the one way", "seat.Send(row, \"{}\", asked)", "sent.State == SentState.Running");
         foreach (string word in new[] { "operation.", "history.", "macro." }) Check(!(adapter + panel).Contains('"' + word), "the panel names a row of the session: " + word);
         Check(!panel.Contains("AddChild(new ColorRect") && panel.Contains("DrawMultimesh("), "the boxes are drawn in one mesh");
         K2P4InOrder(K2P4Body(adapter, "public void Detach()"), "the end", "_view.Forget()", "= (null, null, null");

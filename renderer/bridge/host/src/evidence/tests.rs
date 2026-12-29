@@ -11,13 +11,13 @@ type Owned = std::os::fd::OwnedFd;
 type Owned = std::os::windows::io::OwnedHandle;
 
 /// A record that lives as long as this test program, and the reader of its pipe.
-fn recorded() -> (&'static Record, PipeReader) {
+pub(crate) fn recorded() -> (&'static Record, PipeReader) {
     let (reader, writer) = pipe().unwrap();
     let record = Record::over(File::from(Owned::from(writer)), 3).unwrap();
     (Box::leak(Box::new(record)), reader)
 }
 
-fn solve(record: &'static Record, epoch: u64) -> Solve {
+pub(crate) fn solve(record: &'static Record, epoch: u64) -> Solve {
     let mut solve = Solve { record: Some(record), genesis: Some([epoch as u8; 32]), opening: 0, told: 0 };
     solve.open(epoch);
     solve
@@ -31,6 +31,12 @@ fn rows(mut reader: PipeReader) -> Vec<Value> {
 
 fn number(row: &Value, name: &str) -> i64 {
     row.get(name).unwrap_or_else(|| panic!("no {name} in {}", row.canonical())).as_i64().unwrap()
+}
+
+/// Ends `record` and gives the kinds of its rows.
+pub(crate) fn told(record: &Record, reader: PipeReader) -> Vec<String> {
+    record.stop();
+    kinds(&rows(reader))
 }
 
 fn kinds(rows: &[Value]) -> Vec<String> {
@@ -237,4 +243,69 @@ fn a_digest_is_read_as_it_is_written() {
     assert_eq!([digest("ab"), digest(&"g".repeat(64)), digest(&"é".repeat(32))], [None; 3]);
     let (first, second) = (os::now(), os::now());
     assert!(0 < first && first <= second);
+}
+
+/// Part 1: two writers sharing one pipe never tear a row, every write fits in one pipe buffer, and a copy's launch
+/// carries its launch ID on its summary line; without M600_EVIDENCE `m6h_evidence(12, ...)` does nothing.
+#[test]
+fn two_writers_share_one_pipe_without_tearing_rows() {
+    assert!(PART <= 4096, "PART ({PART}) exceeds PIPE_BUF so concurrent writes can interleave mid-row");
+    let (mut reader, writer) = pipe().unwrap();
+    let writer2 = writer.try_clone().unwrap();
+    let main = Box::leak(Box::new(Record::over(File::from(Owned::from(writer)), 1).unwrap()));
+    let copy_launch = (1u64 << 32) | 1;
+    let copy = Box::leak(Box::new(Record::over(File::from(Owned::from(writer2)), copy_launch).unwrap()));
+    let drain = std::thread::spawn(move || {
+        let mut all = String::new();
+        reader.read_to_string(&mut all).unwrap();
+        all
+    });
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let s = solve(main, 1);
+            for _ in 0..400 {
+                s.dispatch(Some("m")).end(Fate::Completed);
+            }
+            drop(s);
+            main.stop();
+        });
+        scope.spawn(|| {
+            let s = solve(copy, 2);
+            for _ in 0..400 {
+                s.dispatch(Some("c")).end(Fate::Completed);
+            }
+            drop(s);
+            copy.stop();
+        });
+    });
+    let all = drain.join().unwrap();
+    assert!(all.ends_with('\n'));
+    let parsed: Vec<Value> = all.lines().map(|l| {
+        let v = json::parse(l.as_bytes()).unwrap_or_else(|_| panic!("torn line: {l}"));
+        assert_eq!(v.canonical(), l);
+        v
+    }).collect();
+    let summaries: Vec<&Value> = parsed.iter().filter(|v| v.get("works").is_some()).collect();
+    assert_eq!(summaries.len(), 2);
+    assert!(summaries.iter().any(|v| v.get("launch") == Some(&Value::Int(copy_launch as i64))),
+        "copy summary line must carry its launch id");
+    // Without M600_EVIDENCE, reporting a copy launch does nothing.
+    m6h_evidence(12, copy_launch, 0);
+}
+
+/// Part 2 (Never 6 & 7): research never unconditionally loses the record in lib.rs, gates all extra work on
+/// evidence::active(), and never hashes files on the frame thread.
+#[test]
+fn research_evidence_no_work_without_variable_and_no_frame_hashing() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = std::fs::read_to_string(dir.join("lib.rs")).unwrap();
+    assert!(
+        !lib.contains("research::revision(&shell.research).is_some()"),
+        "lib.rs still unconditionally loses the record whenever a research session is open"
+    );
+    let research = std::fs::read_to_string(dir.join("research.rs")).unwrap();
+    let prod = research.split("#[cfg(test)]").next().unwrap();
+    assert!(prod.contains("evidence::active()"), "research.rs must gate evidence file gathering on evidence::active()");
+    assert!(!prod.contains("std::fs::read"), "research.rs must never read files directly on the frame thread");
+    assert!(!prod.contains("c600_digest::sha256("), "research.rs must not re-hash files on the frame thread");
 }

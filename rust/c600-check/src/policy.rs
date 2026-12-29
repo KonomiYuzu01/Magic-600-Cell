@@ -9,8 +9,8 @@ use super::{
     EFFECT_UNDECLARED, IR_VERSION_UNSUPPORTED, NEVER_GRANTED, NOT_GRANTED,
 };
 
-pub const TABLE_V1: &[u8] = include_bytes!("../policy/table-v1.json");
-pub const BASE_TIER_V1: &[u8] = include_bytes!("../policy/base-tier-v1.json");
+pub const TABLE_V2: &[u8] = include_bytes!("../policy/table-v2.json");
+pub const BASE_TIER_V2: &[u8] = include_bytes!("../policy/base-tier-v2.json");
 
 const DECLASSIFIERS: [&str; 4] = ["setup_search_named_target", "repair_pair", "solver_pick", "admitted_class"];
 
@@ -78,6 +78,7 @@ pub struct TierEntry {
     pub definition: String,
     pub facts: Facts,
     pub ruling: Ruling,
+    pub classes: Option<BTreeSet<AuthorClass>>,
     pub clauses: Vec<String>,
     pub reason: String,
     pub lean: String,
@@ -127,7 +128,7 @@ impl PolicyTable {
     pub fn load(table: &[u8], base_tier: &[u8]) -> Result<Self, PolicyError> {
         let mut root = Parser::parse(table, "table")?.object("table")?;
         let version = root.integer("policy_table")?;
-        if version != 1 {
+        if version != 2 {
             return Err(error("table.policy_table", "unsupported version"));
         }
         root.expect_text("form", "capability_separation")?;
@@ -149,7 +150,7 @@ impl PolicyTable {
         }
 
         let mut transparent = root.take("transparent")?.object("table.transparent")?;
-        transparent.expect_text("list", "base-tier-v1.json")?;
+        transparent.expect_text("list", "base-tier-v2.json")?;
         let base_tier_sha256 = transparent.text("sha256")?;
         transparent.finish()?;
         if base_tier_sha256.len() != 64 || !base_tier_sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -173,19 +174,20 @@ impl PolicyTable {
         sinks.finish()?;
         root.finish()?;
 
+        let base_tier = load_base_tier(base_tier, version, &admitted)?;
         Ok(Self {
             identity: sha256_hex(table),
             version,
             admitted,
             declassifiers,
             capabilities,
-            base_tier: load_base_tier(base_tier, version)?,
+            base_tier,
             base_tier_sha256,
         })
     }
 
-    pub fn v1() -> Result<Self, PolicyError> {
-        Self::load(TABLE_V1, BASE_TIER_V1)
+    pub fn v2() -> Result<Self, PolicyError> {
+        Self::load(TABLE_V2, BASE_TIER_V2)
     }
 
     pub fn identity(&self) -> &str {
@@ -236,8 +238,22 @@ impl PolicyTable {
         self.tier_function(module, entry).is_some_and(|item| item.ruling == Ruling::In)
     }
 
+    pub fn admits_function_for(&self, module: &str, entry: &str, author: AuthorClass) -> bool {
+        author != AuthorClass::BuiltIn
+            && self
+                .tier_function(module, entry)
+                .is_some_and(|item| item.ruling == Ruling::In && item.classes.as_ref().is_none_or(|c| c.contains(&author)))
+    }
+
     pub fn admits_row(&self, row: &str) -> bool {
         self.tier_row(row).is_some_and(|item| item.ruling == Ruling::In)
+    }
+
+    pub fn admits_row_for(&self, row: &str, author: AuthorClass) -> bool {
+        author != AuthorClass::BuiltIn
+            && self
+                .tier_row(row)
+                .is_some_and(|item| item.ruling == Ruling::In && item.classes.as_ref().is_none_or(|c| c.contains(&author)))
     }
 
     /// The rows the base tier rules `in` (OV-5): the engine rows a solver's tool may read.
@@ -246,6 +262,23 @@ impl PolicyTable {
             .iter()
             .filter_map(|entry| match &entry.item {
                 TierItem::Row(row) if entry.ruling == Ruling::In => Some(row.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn admitted_rows_for(&self, author: AuthorClass) -> BTreeSet<String> {
+        if author == AuthorClass::BuiltIn {
+            return BTreeSet::new();
+        }
+        self.base_tier
+            .iter()
+            .filter_map(|entry| match &entry.item {
+                TierItem::Row(row)
+                    if entry.ruling == Ruling::In && entry.classes.as_ref().is_none_or(|c| c.contains(&author)) =>
+                {
+                    Some(row.clone())
+                }
                 _ => None,
             })
             .collect()
@@ -307,7 +340,11 @@ fn load_capabilities(
     Ok(capabilities)
 }
 
-fn load_base_tier(bytes: &[u8], version: u64) -> Result<Vec<TierEntry>, PolicyError> {
+fn load_base_tier(
+    bytes: &[u8],
+    version: u64,
+    admitted: &BTreeSet<AuthorClass>,
+) -> Result<Vec<TierEntry>, PolicyError> {
     let mut root = Parser::parse(bytes, "base_tier")?.object("base_tier")?;
     if root.integer("policy_table")? != version {
         return Err(error("base_tier.policy_table", "version differs from the table"));
@@ -320,7 +357,7 @@ fn load_base_tier(bytes: &[u8], version: u64) -> Result<Vec<TierEntry>, PolicyEr
     let entries: Vec<_> = entries
         .into_iter()
         .enumerate()
-        .map(|(index, entry)| load_tier_entry(entry, &format!("base_tier.entries[{index}]")))
+        .map(|(index, entry)| load_tier_entry(entry, &format!("base_tier.entries[{index}]"), admitted))
         .collect::<Result<_, _>>()?;
     let mut seen = BTreeSet::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -338,11 +375,21 @@ fn load_base_tier(bytes: &[u8], version: u64) -> Result<Vec<TierEntry>, PolicyEr
     Ok(entries)
 }
 
-fn load_tier_entry(value: Json, field: &str) -> Result<TierEntry, PolicyError> {
+fn load_tier_entry(
+    value: Json,
+    field: &str,
+    admitted: &BTreeSet<AuthorClass>,
+) -> Result<TierEntry, PolicyError> {
     let mut entry = value.object(field)?;
     let item = match entry.text("kind")?.as_str() {
         "function" => TierItem::Function { module: entry.text("module")?, entry: entry.text("entry")? },
-        "row" => TierItem::Row(entry.text("row")?),
+        "row" => {
+            let row = entry.text("row")?;
+            if row.contains('*') {
+                return Err(error(&entry.field("row"), "wildcard row names are not supported"));
+            }
+            TierItem::Row(row)
+        }
         _ => return Err(error(&entry.field("kind"), "expected function or row")),
     };
     let ruling = match entry.fields.remove("ruling") {
@@ -356,9 +403,28 @@ fn load_tier_entry(value: Json, field: &str) -> Result<TierEntry, PolicyError> {
         "state-dependent" => Facts::StateDependent,
         _ => return Err(error(&entry.field("facts"), "unknown facts")),
     };
+    let classes = if entry.fields.contains_key("classes") {
+        let names = entry.texts("classes")?;
+        if names.is_empty() {
+            return Err(error(&entry.field("classes"), "expected at least one author class"));
+        }
+        let mut set = BTreeSet::new();
+        for name in names {
+            match AuthorClass::from_name(&name) {
+                Some(class) if admitted.contains(&class) => {
+                    set.insert(class);
+                }
+                _ => return Err(error(&entry.field("classes"), format_args!("cannot admit class `{name}`"))),
+            }
+        }
+        Some(set)
+    } else {
+        None
+    };
     let source = entry.text("source")?;
     if !valid_source(&source) {
-        return Err(error(&entry.field("source"), "expected a relative slash-separated path and a positive line"));
+        let expected = "expected a relative slash-separated path, `#` and the name of a definition";
+        return Err(error(&entry.field("source"), expected));
     }
     let clauses = entry.texts("clauses")?;
     if clauses.is_empty() {
@@ -368,15 +434,20 @@ fn load_tier_entry(value: Json, field: &str) -> Result<TierEntry, PolicyError> {
     let reason = entry.text("reason")?;
     let lean = entry.text("lean")?;
     entry.finish()?;
-    Ok(TierEntry { item, source, definition, facts, ruling, clauses, reason, lean })
+    Ok(TierEntry { item, source, definition, facts, ruling, classes, clauses, reason, lean })
 }
 
+/// `<file>#<name>`: the file and the definition's own name in it. It has no line number, so code that moves in its file
+/// leaves the policy identity, and with it every approval, as it is.
 fn valid_source(source: &str) -> bool {
-    source.rsplit_once(':').is_some_and(|(path, line)| {
+    source.split_once('#').is_some_and(|(path, name)| {
         !path.contains(['\\', ':'])
             && path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
-            && matches!(line.as_bytes().first(), Some(b'1'..=b'9'))
-            && line.bytes().all(|byte| byte.is_ascii_digit())
+            && name.split("::").all(|part| {
+                !part.starts_with(|first: char| first.is_ascii_digit())
+                    && !part.is_empty()
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
     })
 }
 
@@ -436,12 +507,18 @@ pub fn admit_under(
 
     let reached = Reachable::from_entry(program, module, function, &engine_row_names(table))?;
     for (&(m, name), f) in &reached.functions {
-        if shipped.contains(m) && (f.exported || (m, name) == (module, function)) && !table.admits_function(m, name) {
+        if shipped.contains(m)
+            && (f.exported || (m, name) == (module, function))
+            && !table.admits_function_for(m, name, author)
+        {
             refuse(NOT_GRANTED, format!("`{m}.{name}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
         }
     }
+    for m in reached.choice_readers.iter().filter(|m| shipped.contains(**m)) {
+        refuse(NOT_GRANTED, format!("shipped module `{m}` cannot read the solver's choices (OV-5)"));
+    }
     for row in &reached.rows {
-        if !table.admits_row(row) {
+        if !table.admits_row_for(row, author) {
             refuse(NOT_GRANTED, format!("read row `{row}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
         }
     }
@@ -508,6 +585,21 @@ pub fn admit_under(
                     .into(),
             );
         }
+    }
+    let reads_restricted_row = reached
+        .rows
+        .iter()
+        .any(|row| table.tier_row(row).is_some_and(|e| e.ruling == Ruling::In && e.classes.is_some()));
+    if reads_restricted_row
+        && !separation.prepares_previews
+        && (super::carries_word(&entry.result.ty) || reached.writes_word)
+    {
+        refuse(
+            NOT_GRANTED,
+            "a program that reads a jumbled-solve observation row prepares no preview and returns or writes no word \
+             (LG3.13, BND.39, OV-5)"
+                .into(),
+        );
     }
     if capability.display == DisplayRule::NothingAfterStateRead
         && separation.reads_state
@@ -576,6 +668,8 @@ struct Reachable<'a> {
     /// Engine rows by name: a keyed snapshot read's query, and a typed kernel operation's row (`KernelOp::row`).
     rows: BTreeSet<String>,
     workspace_reads: BTreeSet<&'a str>,
+    choice_readers: BTreeSet<&'a str>,
+    writes_word: bool,
 }
 
 impl<'a> Reachable<'a> {
@@ -595,6 +689,10 @@ impl<'a> Reachable<'a> {
             reached.functions.insert((module, name), f);
             let mut expressions = vec![&f.body];
             while let Some(expr) = expressions.pop() {
+                if matches!(expr, Expr::ReadSnapshotWith { query, .. } | Expr::ReadSnapshot { query, .. } if query == "choices")
+                {
+                    reached.choice_readers.insert(module);
+                }
                 match expr {
                     Expr::Call { callee: Callee::Fn { module: called, name }, .. }
                     | Expr::FnRef { module: called, name } => pending.push((called.as_deref().unwrap_or(module), name)),
@@ -614,6 +712,17 @@ impl<'a> Reachable<'a> {
                             reached.rows.insert(query.clone());
                         }
                         reached.workspace_reads.insert(query);
+                    }
+                    Expr::WriteWorkspace { record, ty, .. } => {
+                        if super::carries_word(&ty.ty)
+                            || record == "draft"
+                            || record.starts_with("draft/")
+                            || record.starts_with("solving/draft")
+                            || record == "macro"
+                            || record.starts_with("macro/")
+                        {
+                            reached.writes_word = true;
+                        }
                     }
                     _ => {}
                 }
@@ -650,6 +759,7 @@ fn engine_row_names(table: &PolicyTable) -> BTreeSet<String> {
     ];
     rows.extend(kernel.into_iter().chain(Goal::ALL.into_iter().map(KernelOp::Check)).map(KernelOp::row));
     rows.extend(EndTest::ALL.into_iter().map(|test| test.row().to_string()));
+    rows.insert("repair_list".into());
     rows
 }
 

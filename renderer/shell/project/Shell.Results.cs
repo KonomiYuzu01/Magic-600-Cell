@@ -64,6 +64,7 @@ public partial class Shell : ISessionHost
         seat = seat with { Prepare = ((ISessionHost)this).Prepare, SendOn = Gate.Send, Panes = PiecePanes, Waits = () => KeysWaiting, Follow = FollowSolve };
         _attached = true;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
+        ListenEvidence();
     }
 
     /// <summary>K2 P2: the shell's one switch point. An undo of session.new, by a key, leaves the open solve in the host alone:

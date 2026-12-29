@@ -100,7 +100,7 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | `KN5:busy.commit_in_flight` | refusal | active | Another commit holds the commit lane. | `after_user_request` (category default) | KN5.17 | `c600-command`, `c600-session` |
 | `KN5:input.command_id_reused` | refusal | active | A durable command ID is reused with different request content. | `after_user_change` (category default) | KN5.21 | `c600-command`, `c600-display`, `c600-session` |
 | `KN5:input.overlay_row_kind` | refusal | active | Language overlay attempts to register a forbidden row kind. | `after_user_change` (category default) | KN5.3 | `c600-command` |
-| `KN5:input.jumble_off_pieces_off_lattice` | refusal | active | Jumble off requested while pieces are off the lattice. | `after_user_change` (category default) | ENG-0J A5; DT-J1 A5 | `c600-command` |
+| `KN5:input.jumble_off_pieces_off_lattice` | refusal | active | Jumble off requested while pieces are off the lattice. | `after_user_change` (category default) | ENG-0J A5; DT-J1 A5 | `c600-command`, `c600-k2-judge` |
 | `KN5:input.jumble_off_nu_nonzero` | refusal | active | Jumble off requested with nonzero ν. No correction is selected. | `after_user_change` (category default) | ENG-0J A5; DT-J1 A5 | `c600-command` |
 | `KN5:input.jumble_off_not_shown_reachable` | refusal | active | Required journal/reachability premise for the crossing is absent. This establishes no unreachability claim. | `after_user_change` (category default) | ENG-0J A5; ONE.54 | `c600-command` |
 | `KN5:input.jumble_on_labels_only` | refusal | active | Labels supplied without the required pose witness/replay chain. | `after_user_change` (category default) | ENG-0J A5; ONE.54 | `c600-command` |

@@ -17,6 +17,7 @@ use c600_jumble::twist::Menu;
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, ProtectionMode, PIECES};
+use c600_names::{Names, Object};
 
 const SWITCH: &str = "orbit.switch";
 const ASSIGN: &str = "buffer.assign";
@@ -44,6 +45,13 @@ fn model() -> &'static (Arc<Kernel>, Arc<Context>, Value) {
         let menu = json::parse(&bytes).unwrap().get("menu").unwrap().clone();
         (Arc::new(Kernel::load(&repo.join("assets")).unwrap()), context, menu)
     })
+}
+
+/// A place as a refusal writes it: the name of the model, `@O33.C7.d`.
+fn at(position: i64) -> String {
+    static NAMES: OnceLock<Names> = OnceLock::new();
+    let names = NAMES.get_or_init(|| Names::new(model().0.clone(), model().1.clone()).unwrap());
+    names.typed(Object::Position(position as usize)).unwrap()
 }
 
 fn secret() -> Secret {
@@ -403,7 +411,7 @@ fn naming_what_stands_already_writes_nothing() {
     f.done(SWITCH, orbit(30));
     f.undo();
     f.refused(SWITCH, orbit(33), code::NAMED_OBJECT_INVALID, "O33 is the working orbit already");
-    f.refused(ASSIGN, assign("A", O33[0]), code::NAMED_OBJECT_INVALID, "buffer A is at position 115 already");
+    f.refused(ASSIGN, assign("A", O33[0]), code::NAMED_OBJECT_INVALID, &format!("buffer A is at {} already", at(115)));
     f.redo();
     assert_eq!(roles::working_orbit(&f.layer), Some(30));
 }
@@ -423,11 +431,14 @@ fn what_is_no_role_is_refused_in_words() {
     }
     f.roles_of_o33();
     let three = "the Target and the buffers are three different positions";
-    f.refused(ASSIGN, assign("A", O33[1]), invalid, &format!("buffer B is at position 237: {three}"));
-    f.refused(ASSIGN, assign("B", O33[0]), invalid, &format!("buffer A is at position 115: {three}"));
-    f.refused(ASSIGN, assign("B", O33[3]), invalid, &format!("the Target is at position 431: {three}"));
-    f.refused(ASSIGN, assign("A", O30[0]), invalid, "position 83 is outside the working orbit O33");
-    f.refused(ASSIGN, assign("A", 0), invalid, "position 0 is outside the working orbit O33");
+    f.refused(ASSIGN, assign("A", O33[1]), invalid, &format!("buffer B is at {}: {three}", at(237)));
+    f.refused(ASSIGN, assign("B", O33[0]), invalid, &format!("buffer A is at {}: {three}", at(115)));
+    f.refused(ASSIGN, assign("B", O33[3]), invalid, &format!("the Target is at {}: {three}", at(431)));
+    // The words name the place as the solver types it, and say its own orbit with that.
+    assert!(at(O30[0]).starts_with("@O30.C"), "{}", at(O30[0]));
+    for outside in [O30[0], 0] {
+        f.refused(ASSIGN, assign("A", outside), invalid, &format!("{} is outside the working orbit O33", at(outside)));
+    }
     f.refused(ASSIGN, assign("A", PIECES as i64), invalid, "Position must be an integer in 0..177119");
     let words = r#"`buffer.assign` takes {"position": "PositionId", "role": "A|B"}"#;
     f.refused(ASSIGN, json::object([("role", text("A"))]), code::ARGUMENT_FORM, words);

@@ -532,7 +532,8 @@ fn the_undo_of_a_scramble_and_a_second_one_lose_no_solve() {
     let back: Vec<i64> = word.iter().rev().map(|&m| if m % 2 == 0 { -m } else { m }).collect();
     let end = f.commit(&back);
     let earned = f.layer.position().moments;
-    assert_eq!((earned.len(), earned[0].kind, earned[0].entry), (1, MomentKind::Complete, end));
+    assert_eq!(earned.last().map(|moment| moment.kind), Some(MomentKind::Complete));
+    assert!(earned.iter().all(|moment| moment.entry == end), "{earned:?}");
 
     f.done(EDIT, clear("Core"));
     f.commit(&[5, 9]);

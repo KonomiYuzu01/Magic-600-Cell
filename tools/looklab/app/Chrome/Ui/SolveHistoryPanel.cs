@@ -297,6 +297,8 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         row.AddChild(Press(t, page.Layout ? "layout.redo" : SessionRows.Redo, "Redo this entry", argument));
         if (!page.Layout)
         {
+            string pastArg = PastView.Argument(entry.Entry);
+            row.AddChild(SessionWidgets.Gate(PastViewPanel.Button(t, "Show the puzzle right after this entry", () => Send(HistoryViews.OpenRow, pastArg)), Unavailable, HistoryViews.OpenRow, pastArg));
             row.AddChild(Press(t, SolveHistory.PartialRow, "Step back one move inside this entry", argument));
             if (Roll(t, entry.Entry) is { } roll) row.AddChild(roll);
             foreach (SolveMark place in history.Marks.Where(one => one.Entry == entry.Entry)) row.AddChild(Return(t, place, $"Return to \u201c{place.Name}\u201d \u2026"));

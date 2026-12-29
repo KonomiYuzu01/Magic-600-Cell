@@ -144,7 +144,7 @@ fn pins() -> Pins {
 }
 
 fn v1() -> BoundaryPolicy {
-    let table = PolicyTable::v1().unwrap();
+    let table = PolicyTable::v2().unwrap();
     BoundaryPolicy {
         identity: table.identity().into(),
         admitted: table.admitted().iter().map(|class| class.name().into()).collect(),
@@ -274,7 +274,7 @@ fn build(sources: &[&str], entry: &str, v1_author: Option<Author>) -> (Loaded, b
     let report = check(&program).unwrap_or_else(|e| panic!("{e}"));
     assert!(report.is_admitted(), "{:#?}", report.diagnostics);
     let reads = if let Some(author) = v1_author {
-        let table = PolicyTable::v1().unwrap();
+        let table = PolicyTable::v2().unwrap();
         let class = AuthorClass::from_name(author.name()).unwrap();
         // Take the state-read fact even on refusal to exercise the boundary's own checks.
         admit_under(&table, &program, "m", entry, class, &Grant::none(), &BTreeSet::new())

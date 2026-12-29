@@ -38,7 +38,9 @@ TASKS = {"code-read": ("review", "gemini-4-neon"), "deep-read": ("review", "gemi
          "debug": ("review", "gemini-4-neon"), "ui-check": ("review", "gemini-4-neon"),
          "text-check": ("review", "gemini-helium"), "simple": ("review", "gemini-helium"),
          "solver-assist": ("solver", "gemini-4-neon"),
-         "stage3-batch": ("solver", "gemini-4-neon"), "stage4-copy": ("stage4", "gemini-4-neon")}
+         "solver-run1": ("run1", "gemini-4-neon"), "solver-run2": ("run2", "gemini-4-neon"),
+         "stage3-batch": ("stage4", "gemini-4-neon"), "stage4-copy": ("stage4", "gemini-4-neon")}
+REVIEW = 24.4  # the review pool in GBP
 USAGE = {"promptTokenCount": 1000, "cachedContentTokenCount": 100, "toolUsePromptTokenCount": 0,
          "candidatesTokenCount": 200, "thoughtsTokenCount": 300, "totalTokenCount": 1500, "serviceTier": "standard"}
 FILES = {".gitignore": b"work/\nignored.txt\nignored-dir/\n", "prompt.md": b"Review the notes.\n",
@@ -145,7 +147,11 @@ class GeminiCallTests(unittest.TestCase):
             with self.subTest(model=model):
                 self.assertEqual((entry["thinking_level"], entry["thinking_allowance_tokens"]), ("HIGH", 32768))
         self.assertEqual({task: (t["pool"], t["model"]) for task, t in cfg["tasks"].items()}, TASKS)
-        self.assertEqual(cfg["pools_gbp"], {"review": 25, "solver": 35, "stage4": 11})
+        pools = cfg["pools_gbp"]
+        self.assertEqual(pools, {"review": REVIEW, "solver": 5.4, "run1": 7.55, "run2": 30.21, "stage4": 3.44})
+        self.assertAlmostEqual(sum(pools.values()), 71)
+        for pool, usd in (("run1", 10), ("run2", 40)):  # the owner's shares, 27 December 2026
+            self.assertLessEqual(pools[pool], usd * 71 / 94)
         self.assertEqual((cfg["usd_per_gbp"]["usd"], cfg["usd_per_gbp"]["gbp"]), (94, 71))
         self.assertEqual(gemini_call.cached_fraction(cfg), CACHED)
         self.assertIn("https://ai.google.dev/gemini-api/docs/generate-content/long-decode",
@@ -187,11 +193,12 @@ class GeminiCallTests(unittest.TestCase):
                         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:"))
                 entry = self.entries()[-1]
                 self.assertEqual((entry["task"], entry["pool"], entry["model"]), (task, pool, model))
-        # Each pool is charged for its own tasks only: review ran four neon and two helium calls, solver two neon.
+        # Each pool is charged for its own tasks only: review ran four neon and two helium calls, stage4 two neon,
+        # and each other pool one.
         rate = 71 / 94
         self.assertAlmostEqual(gemini_call.pool_spent("review"), (4 * NEON_USD + 2 * HELIUM_USD) * rate)
-        self.assertAlmostEqual(gemini_call.pool_spent("solver"), 2 * NEON_USD * rate)
-        self.assertAlmostEqual(gemini_call.pool_spent("stage4"), NEON_USD * rate)
+        for pool, calls in (("solver", 1), ("run1", 1), ("run2", 1), ("stage4", 2)):
+            self.assertAlmostEqual(gemini_call.pool_spent(pool), calls * NEON_USD * rate, msg=pool)
 
     def test_reads_run_on_neon_and_simple_work_on_helium(self):
         # Owner, 23 December 2026: Neon at High is the default, large content (deep-read) included; Helium at High takes
@@ -277,7 +284,7 @@ class GeminiCallTests(unittest.TestCase):
 
     def test_over_the_pools_budget_is_refused_after_counting(self):
         self.ledger.parent.mkdir(parents=True)
-        self.ledger.write_text(json.dumps({"pool": "review", "gbp": 24.9}) + "\n"
+        self.ledger.write_text(json.dumps({"pool": "review", "gbp": REVIEW - 0.1}) + "\n"
                                + json.dumps({"pool": "solver", "gbp": 1.0}) + "\n", encoding="utf-8")
         code, _, err = self.cli("--file", "notes.md")
         self.assertEqual(code, gemini_call.EXIT_POOL, err)
@@ -325,7 +332,7 @@ class GeminiCallTests(unittest.TestCase):
         self.assertAlmostEqual(result["usd"], (1000 * 3.0 + 700 * 15.0) / 1e6)
         spent = entry["gbp"] + thinking["gbp"] + result["gbp"]
         self.assertAlmostEqual(gemini_call.pool_spent("review"), spent)
-        self.assertAlmostEqual(result["pool_left_gbp"], 25 - spent)
+        self.assertAlmostEqual(result["pool_left_gbp"], REVIEW - spent)
 
     def test_unusual_answers_are_recorded_conservatively(self):
         self.api = FakeAPI(usage={**USAGE, "thoughtsTokenCount": 200000, "totalTokenCount": 201500,
@@ -559,22 +566,22 @@ class GeminiCallTests(unittest.TestCase):
     # Reservations (finding 5 of the 30 November 2026 Gemini read: concurrent calls could overrun a pool together).
 
     def test_an_open_reservation_counts_against_the_pool_and_its_release_returns_it(self):
-        # Another call, in another worktree or session, holds GBP 24.9 of the review pool's 25.
+        # Another call, in another worktree or session, holds all but GBP 0.1 of the review pool.
         held = {"time": "2026-11-30T11:59:00+00:00", "task": "debug", "model": "gemini-4-carbon", "id": "other",
-                "pid": 1, "event": "reserve", "pool": "review", "gbp": 24.9}
+                "pid": 1, "event": "reserve", "pool": "review", "gbp": REVIEW - 0.1}
         path = gemini_call.reservations_path()
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps(held) + "\n", encoding="utf-8")
-        self.assertAlmostEqual(gemini_call.pool_spent("review"), 24.9)
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), REVIEW - 0.1)
         self.assertEqual(gemini_call.pool_spent("solver"), 0)
-        self.assertAlmostEqual(gemini_call.call("code-read", prompt="hi", dry_run=True)["pool_left_gbp"], 25 - 24.9)
+        self.assertAlmostEqual(gemini_call.call("code-read", prompt="hi", dry_run=True)["pool_left_gbp"], 0.1)
         code, _, err = self.cli()
         self.assertEqual(code, gemini_call.EXIT_POOL, err)
         self.assertEqual(self.api.methods(), ["countTokens"])
         self.assertEqual(self.reservations(), [held])  # the refused call reserved nothing
         self.assertEqual(self.cli(task="solver-assist")[0], 0)  # another pool is not touched
         with path.open("a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps({**held, "event": "release", "gbp": -24.9}) + "\n")
+            f.write(json.dumps({**held, "event": "release", "gbp": 0.1 - REVIEW}) + "\n")
         self.assertAlmostEqual(gemini_call.pool_spent("review"), 0)
         self.assertEqual(self.cli()[0], 0)
 
@@ -612,7 +619,7 @@ class GeminiCallTests(unittest.TestCase):
         del os.environ[gemini_call.KEY_ENV]
         self.refused(gemini_call.EXIT_NO_KEY, "code-read", prompt="hi")
         self.ledger.parent.mkdir(parents=True, exist_ok=True)
-        self.ledger.write_text(json.dumps({"pool": "review", "gbp": 24.9}) + "\n", encoding="utf-8")
+        self.ledger.write_text(json.dumps({"pool": "review", "gbp": REVIEW - 0.1}) + "\n", encoding="utf-8")
         os.environ[gemini_call.KEY_ENV] = KEY
         self.api = FakeAPI()
         self.refused(gemini_call.EXIT_POOL, "code-read", prompt="hi")

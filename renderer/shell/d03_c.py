@@ -307,7 +307,7 @@ def hover_name(picked: dict) -> str:
     """StatusLine.PickName: the inspector's line on the base terms (PieceInspection.Line, Jumble off)."""
     slot = picked.get("slot")
     return (f"piece {picked.get('piece')} · sticker {picked.get('sticker')} · "
-            + (f"cell {slot // STICKERS_PER_CELL}" if slot is not None else "off lattice"))
+            + (f"cell C{slot // STICKERS_PER_CELL + 1}" if slot is not None else "off lattice"))
 
 
 def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces: list[int] | None = None) -> list[str]:

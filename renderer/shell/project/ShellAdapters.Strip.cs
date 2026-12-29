@@ -13,6 +13,18 @@ internal interface IStripAdapter : IPartAdapter
     /// <summary>A press that names a role goes the way of the strip's own (<see cref="SolveStrip.Name"/>).</summary>
     void Name(string row, string args, Func<bool> stands);
 
+    /// <summary>K2 task M3: the selected piece is wanted at its home (<see cref="SolveStrip.NamePiece"/>).</summary>
+    void NamePiece(int piece, Func<bool> stands);
+
+    /// <summary>Says why a row of the roles did nothing.</summary>
+    void Say(string row, string why);
+
+    /// <summary>Whether the roles are named on this strip: not with Jumble on, where the key of the Target names a cap.</summary>
+    bool Ordinary { get; }
+
+    /// <summary>Whether the host still reads a typed name: nothing was sent yet.</summary>
+    bool Reads { get; }
+
     /// <summary>The model's own tables, or null while they are read.</summary>
     StripPlaces? Places();
 }
@@ -47,6 +59,8 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         // A run that is watched or measured keeps its window as it is.
         if (!D02.ShellJumble.Solving) return null;
         _model = new SolveStrip(this, position => Tables()?.Orbit(position));
+        // The names of the pieces come from the same tables, and a view names a piece before any role is there.
+        _ = Tables();
         return _strip = new RelationStrip(_model, () => frame.Tokens, _ => 0);
     }
 
@@ -98,6 +112,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         {
             _told = true;
             if (read.Exception is { } error) GD.PushError($"the strip has no table of the positions: {error.InnerException?.Message}");
+            else PlaceNames.Take(read.Result);
             model.Placed();
         }
         if (_marks is not { } marks || !GodotObject.IsInstanceValid(marks)) return;
@@ -108,6 +123,12 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     }
 
     public void Name(string row, string args, Func<bool> stands) => _model?.Name(row, args, stands);
+
+    public void NamePiece(int piece, Func<bool> stands) => _model?.NamePiece(piece, stands);
+
+    public bool Ordinary => _seat != null && _model?.Ordinary == true;
+
+    public bool Reads => _model?.Reads == true;
 
     public StripPlaces? Places() => Tables();
 
@@ -122,7 +143,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     {
         // What the solver pressed last, in the strip or on the page, is stressed and is looked for in both views.
         var slot = chosen is null ? model.Pressed : SolveOrbit.Mark;
-        var pressed = chosen is null ? model.Pressed : $"Position {chosen.Position}";
+        var pressed = chosen is null ? model.Pressed : $"Position {PlaceNames.Place(chosen.Position)}";
         if (named.Count == 0)
         {
             if (_drawn != 0) marks.Put([]);
@@ -130,7 +151,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
             return;
         }
         if (Tables() is not { } tables) return;
-        var (views, panes) = seat.Panes(tables.Core);
+        var (views, _, panes) = seat.Panes(tables.Core);
         var now = named.Aggregate(HashCode.Combine(views, linked, pressed), HashCode.Combine);
         if (now == _drawn && _sought == pressed) return;
         _drawn = now;
@@ -152,13 +173,18 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         return null;
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && command is SetupSearch.Search or SetupSearch.Use;
+    public bool Handles(string command, string? argument) => _seat != null && (command is SetupSearch.Search or SetupSearch.Use or SolveStrip.BufferRow || command == SolveStrip.TargetRow && argument != null);
 
     public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : command == SetupSearch.Use ? model.NoUse ?? OnALine
-        : argument is not (null or SetupSearch.WantedArgument) ? "nothing to do for " + argument : _strip?.IsVisibleInTree() == true ? null : OutOfSight;
+        : command is SolveStrip.TargetRow or SolveStrip.BufferRow ? !model.Ordinary ? SolveRail.JumbleOff : !SolveStrip.Steps(argument) ? null : command == SolveStrip.BufferRow ? SolveStrip.ChooseOne : SolveStrip.PickOne
+        : SolveStrip.Way(argument) == null ? "nothing to do for " + argument : _strip?.IsVisibleInTree() == true ? null : OutOfSight;
 
-    /// <summary>A typed search is the press on its button.</summary>
-    public void Execute(string command, string? argument, UserEvent? asked) => _model?.Search(argument == null ? SolveStrip.ToTarget : SolveStrip.ToWanted);
+    /// <summary>A typed search is the press on its button, and a typed role is the one that its name names.</summary>
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (command is SolveStrip.TargetRow or SolveStrip.BufferRow) _model?.Type(command, argument);
+        else _model?.Search(SolveStrip.Way(argument)!);
+    }
 
     string? IRailHost.Prepare() => _seat is { } seat ? seat.Prepare() : SessionRows.NoSession;
 

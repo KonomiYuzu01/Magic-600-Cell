@@ -72,6 +72,7 @@ internal static partial class Program
         ("K2C2EveryWayToTheHostIsBound", K2C2EveryWayToTheHostIsBound),
         ("K2C2TheNextSessionsLayoutIsConfirmed", K2C2TheNextSessionsLayoutIsConfirmed),
         ("K2C2TheNextSessionHasToolsOfItsOwn", K2C2TheNextSessionHasToolsOfItsOwn),
+        ("K2C2AnOwnKeyComesWithItsProgram", K2C2AnOwnKeyComesWithItsProgram),
         ("K2C2TheCloseNamesWhatIsNotKept", K2C2TheCloseNamesWhatIsNotKept),
         ("K2C2KeptFileMeetsTheRealParser", K2C2KeptFileMeetsTheRealParser),
         ("K2C2DraggedLayoutIsOneLine", K2C2DraggedLayoutIsOneLine),
@@ -157,6 +158,7 @@ internal static partial class Program
         public string Folder = "", Product = "", Request = "";
         // The customisations at each place of the session's layout history, and the ones that the file has.
         public readonly List<K2C1Custom> Steps = new() { new K2C1Custom('0') };
+        public readonly Dictionary<int, string> Hand = new();
         public int At;
         public K2C1Custom File;
         // What the next script asks for, and what the host tells of it beside the changes that follow from it.
@@ -308,6 +310,8 @@ internal static partial class Program
         private K2C1Custom? readable;
         // What the host found: no file until one was written, and "set-aside" stands until then too.
         private string found;
+        // The digest of the file, which a change of it names.
+        private string? Base => Unreadable == null && found == "used" ? Digest(File) : null;
 
         int IOverlayHost.Preview(string request, out ulong id) { ulong given = 0; int code = Passes(() => Ends(() => Prepared(request, out given)), true); id = given; return code; }
         private int Prepared(string request, out ulong id)
@@ -316,6 +320,11 @@ internal static partial class Program
             if (Settle() is { } fault) return Fail(fault.Message);
             Middle(); if (Unreadable != null) return Fail(Unreadable);
             JsonObject asked = JsonNode.Parse(request)!.AsObject(); K2C1Custom after; string how, layout = ""; bool shows;
+            if (asked["to"] is JsonObject to)
+            {
+                if ((string?)asked["base"] != Base) return Fail("another window changed your customisations meanwhile; nothing was written: try again");
+                (asked, Request) = (to, to.ToJsonString());
+            }
             if (asked.ContainsKey("customisation")) return Fail(NoRun);
             if (asked.ContainsKey("run"))
             {
@@ -348,7 +357,7 @@ internal static partial class Program
                 (previews, held) = (next, (next, after, how, File.Text, layout));
                 JsonArray changes = Changes(File, after);
                 foreach (JsonNode? more in JsonNode.Parse(Extra)!.AsArray()) changes.Add(more!.DeepClone());
-                var json = new JsonObject { ["version"] = 1, ["id"] = next, ["digest"] = Digest(after), ["changes"] = changes, ["stored"] = JsonNode.Parse(Stored), ["look"] = Texts(after.Look), ["dropped"] = LeftOut(after) };
+                var json = new JsonObject { ["version"] = 1, ["id"] = next, ["digest"] = InForce(after), ["changes"] = changes, ["stored"] = JsonNode.Parse(Stored), ["look"] = Texts(after.Look), ["dropped"] = LeftOut(after) };
                 return Showing(json, shows ? after.Shown : null);
             });
             if (code == OverlaySession.Ok) id = next;
@@ -450,8 +459,8 @@ internal static partial class Program
             if (word == "unconfirmed") reason = Unshown;
             var state = new JsonObject
             {
-                ["version"] = 1, ["safe_mode"] = Safe, ["file"] = Safe ? "safe-mode" : Unreadable != null ? "unreadable" : found, ["line"] = line, ["overlay"] = Unreadable != null ? null : K2C1File(File),
-                ["digest"] = layouts == null ? null : Digest(File), ["kernel"] = new JsonObject { ["state"] = "unlisted", ["part"] = null }, ["recorded"] = word, ["reason"] = reason,
+                ["version"] = 1, ["safe_mode"] = Safe, ["file"] = Safe ? "safe-mode" : Unreadable != null ? "unreadable" : found, ["line"] = line, ["overlay"] = Unreadable != null ? null : K2C1File(File), ["base"] = Safe ? null : Base,
+                ["digest"] = layouts == null ? null : InForce(File), ["kernel"] = new JsonObject { ["state"] = "unlisted", ["part"] = null }, ["recorded"] = word, ["reason"] = reason,
                 ["no_effect"] = new JsonArray(word == "incomplete" ? NoEffect.Select(entry => new JsonObject { ["place"] = entry.Place, ["reason"] = entry.Reason }).ToArray() : Array.Empty<JsonNode>()),
                 ["pending"] = pending, ["applied"] = applied, ["fault"] = fault,
             };
@@ -459,6 +468,8 @@ internal static partial class Program
             return state;
         }
 
+        // Laid::digest: what is in force, so the same file has another one when a program's row comes or goes.
+        private string InForce(K2C1Custom of) => Digest(Gone.Count == 0 ? of : of with { Keys = new(of.Keys.Where(key => !Gone.Contains(key.Value))) });
         private static string Digest(K2C1Custom of) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(of.Text))).ToLowerInvariant();
         private static JsonObject Texts(Dictionary<string, string> texts) => new(texts.Select(text => KeyValuePair.Create(text.Key, (JsonNode?)text.Value)));
         private static JsonObject Showing(JsonObject json, string? layout) { if (layout != null) json["layout"] = layout; return json; }
@@ -467,7 +478,7 @@ internal static partial class Program
 
         private JsonObject Laid() => new()
         {
-            ["version"] = 1, ["digest"] = Digest(File),
+            ["version"] = 1, ["digest"] = InForce(File),
             ["layouts"] = new JsonObject { ["format"] = "magic600-design-workspaces", ["version"] = 1, ["workspaces"] = new JsonArray(Layouts(File).ToArray()) },
             ["keymap"] = new JsonObject { ["format"] = "magic600-design-keymap", ["version"] = 1, ["radials"] = new JsonObject(), ["bindings"] = new JsonArray(File.Keys.Select(key => K2C1Bound(key.Key, key.Value)).Where(bound => Refused(bound) == null).ToArray()) },
             ["look"] = Texts(File.Look), ["dropped"] = LeftOut(File),
@@ -498,6 +509,7 @@ internal static partial class Program
         // ----- the session behind the gate -----
 
         public bool Open => true;
+        string? ISessionHost.Command => "c" + sequence;
         void ISessionHost.SettleKeys() { Action? key = KeyOnItsWay; KeyOnItsWay = null; key?.Invoke(); }
         (bool Taken, bool Ended, string? Why) ISessionHost.Cancel(SessionJob job) => (false, false, null);
         string? ISessionHost.Recover() => null;
@@ -508,6 +520,15 @@ internal static partial class Program
         }
         private (bool Taken, ulong Job, string? Why) Takes(string row, string args)
         {
+            if (row == "work.layout.set")
+            {
+                Calls.Add(row);
+                Steps.RemoveRange(At + 1, Steps.Count - At - 1);
+                Steps.Add(File);
+                Hand[++At] = JsonNode.Parse(args)!["layout"]!["hand1"]!.GetValue<string>();
+                Receipt(row, "step");
+                return (true, 0, null);
+            }
             Calls.Add(row); int by = row == OverlaySession.UndoRow ? -1 : 1;
             Equal(args, "{\"hint\":" + Hint(At + by) + "}", "a step of the session's history does not go with the session's hint");
             BeforeStep?.Invoke(); BeforeStep = null;
@@ -532,6 +553,12 @@ internal static partial class Program
         /// <summary>One step back or forth of the session's layout history, whoever asked for it.</summary>
         public void Step(int by, ulong job = 0)
         {
+            if (Hand.ContainsKey(by < 0 ? At : At + 1))
+            {
+                At += by;
+                Receipt(by < 0 ? OverlaySession.UndoRow : OverlaySession.RedoRow, by < 0 ? "undo" : "redo", job: job);
+                return;
+            }
             (start, goal) = by < 0 ? (Steps[At], before[At]) : (before[At + 1], Steps[At + 1]); At += by;
             (way, follows) = (by < 0 ? "undo" : "redo", true);
             Selects();
@@ -548,6 +575,7 @@ internal static partial class Program
         /// <paramref name="from"/> to <paramref name="to"/>, which its solver may have taken back.</summary>
         public void Another(K2C1Custom? from, K2C1Custom? to, bool undone)
         {
+            Hand.Clear();
             Openings++; Steps.Clear(); before.Clear(); Steps.Add(from ?? new K2C1Custom('0')); (At, start, goal, Owed, owedWith, StepRuns) = (0, Steps[0], Steps[0], null, null, 0);
             if (to != null) { Steps.Add(to); before[1] = Steps[0]; (At, start, goal, way) = undone ? (0, to, Steps[0], "undo") : (1, Steps[0], to, "change"); }
             // What the window was not told yet of the file, the next answer still tells.
@@ -567,7 +595,7 @@ internal static partial class Program
         {
             const string revision = "{\"session\":\"s\",\"mode\":\"full\",\"digest\":\"d\",\"epoch\":1}", none = "{\"cursor\":0,\"length\":0}";
             static string Text(string? text) => text == null ? "null" : "\"" + text + "\"";
-            receipts.Add("{\"version\":1,\"sequence\":" + ++sequence + ",\"source\":" + Text(row == null ? "session" : "invoke") + ",\"ticket\":null,\"row\":" + Text(row) + ",\"args\":null,\"letters\":null,\"outcome\":" + Text(outcome) + ",\"code\":null,\"message\":null,\"preview\":null,\"job\":" + (job == 0 ? "null" : job) + ",\"before\":" + (row == null ? "null" : revision)
+            receipts.Add("{\"version\":1,\"sequence\":" + ++sequence + ",\"command\":\"c" + sequence + "\",\"source\":" + Text(row == null ? "session" : "invoke") + ",\"ticket\":null,\"row\":" + Text(row) + ",\"args\":null,\"letters\":null,\"outcome\":" + Text(outcome) + ",\"code\":null,\"message\":null,\"preview\":null,\"job\":" + (job == 0 ? "null" : job) + ",\"before\":" + (row == null ? "null" : revision)
                 + ",\"after\":" + revision + ",\"display\":{\"state\":\"current\",\"engine_revision\":" + sequence + "},\"history\":{\"changed\":" + Text(row == null || outcome != "committed" ? "none" : "workspace") + ",\"how\":" + Text(how) + ",\"steps\":1,\"mechanical\":{\"before\":null,\"after\":" + none + ",\"undo\":null,\"redo\":null},"
                 + "\"workspace\":{\"before\":null,\"after\":{\"cursor\":" + At + ",\"length\":" + (Steps.Count - 1) + "},\"undo\":" + Hint(At - 1) + ",\"redo\":" + Hint(At + 1) + "}}}");
         }
@@ -869,7 +897,7 @@ internal static partial class Program
             // Asked for by this window, or found by the host itself.
             var host = new K2C1Host(K2C1Studio) { Safe = !asked }; var window = new K2C1Window(host, asked);
             Sequence(window.Said, new[] { (OverlaySession.SafeModeLine, true) }, "safe mode is not said once");
-            Equal(window.Shows, K2C1Shipped, "safe mode uses the solver's file"); Check(window.Overlay.SafeMode, "the window does not know of its safe mode");
+            Equal(window.Shows, K2C1Shipped, "safe mode uses the solver's file"); Check(window.Overlay.SafeMode, "the window does not know of its safe mode"); Equal(window.Overlay.Digest, null, "a run in safe mode names customisations");
             Equal(window.Script(K2C1Dense), OverlaySession.SafeModeLine, "a script's change in safe mode");
             Check(!window.Overlay.Handles(OverlaySession.RetryRow, null), "safe mode has a change to try again"); window.Overlay.SessionChanged();
             // The window's own layout history goes on, and the session's stays where it is.
@@ -1136,7 +1164,9 @@ internal static partial class Program
     {
         // The change is of an earlier window: this one's layout history knows nothing of it.
         var host = new K2C1Host(K2C1Studio); var window = new K2C1Window(host);
+        string? before = window.Overlay.Digest; Equal(before, window.Overlay.InForce!.Digest, "the run names other customisations than those in force");
         Check(window.Press(K2C1Undo) && window.Shows == K2C1Shipped && host.File.Digest == '0', "a customisation cannot be undone after a restart: " + window.Shows);
+        Check(window.Overlay.Digest is { } now && now != before && now == window.Overlay.InForce!.Digest, "the run names the customisations before the undo");
         Check(window.Press(K2C1Undo) && window.Notice == "No layout change to undo" && window.Shows == K2C1Shipped, "an undo past the session's first change: " + window.Notice);
         Check(window.Press(K2C1Redo) && window.Shows == K2C1InStudio, "the redo after a restart: " + window.Shows);
         Sequence(window.Steps, new[] { "Opened", "Undo layout change", "Redo layout change" }, string.Join("; ", window.Steps));
@@ -1928,6 +1958,24 @@ internal static partial class Program
         Equal(window.ToolKeys, "global.F10 " + count + ", global.F9 " + see, "the keys of tools are the file's until the host says so"); string text = host.File.Text; window.Keep(); Equal((host.File.Text, window.Warned), (text, true), window.Notice);
         // It says so, and the list has its reasons.
         host.Refuses.Clear(); host.Foreign(host.File); window.Overlay.SessionChanged(); Equal((window.ToolKeys, string.Join(" ", Out(window))), ("global.F10 " + count, "keymap.global.Enter keymap.global.F9"), string.Join("; ", window.Own));
+    }
+
+    // F6 has a shipped row, and the file gives it to a program that is not active when the session opens. The host gives the
+    // key with the program's row (`overlay::came`), and the window follows then: until it does, F6 runs the shipped row.
+    private static void K2C2AnOwnKeyComesWithItsProgram()
+    {
+        const string see = "tool.mine.see"; var host = new K2C1Host(K2C1Studio with { Keys = new() { ["F6"] = see } }); host.Gone.Add(see); var window = new K2C1Window(host);
+        string? shipped = window.Row("F6"); Check(shipped != null, "F6 has no shipped row"); Equal(window.ToolKeys, "", "a key without its program");
+        Check(window.Own.Any(line => line.Contains(OverlaySession.NotInUse)), string.Join("; ", window.Own)); int said = window.Said.Count;
+        host.Gone.Clear(); host.Foreign(host.File); window.Overlay.Registered();
+        Equal((window.Row("F6"), window.ToolKeys, window.State, window.Said.Count), (null, "global.F6 " + see, OverlaySession.InUse, said), window.Notice);
+        Check(!window.Own.Any(line => line.Contains(OverlaySession.NotInUse)), string.Join("; ", window.Own));
+        // A row without such a key changes nothing, the layout history neither.
+        int step = window.Tracker.Layout.Cursor; window.Overlay.Registered(); Equal((window.Tracker.Layout.Cursor, window.Said.Count), (step, said), "a step for nothing");
+        // The panel asks after the last row, and before it says that one was refused.
+        string activate = Repo("renderer/shell/project/Editor/EditorPanel.cs").Split("private void Activate()")[1].Split("\n    }\n")[0], refused = activate.Split("if (!taken)")[1].Split("return;")[0];
+        const string asks = "ShellAdapters.Overlay.Session.Registered();"; string[] parts = activate.Split(asks);
+        Check(parts.Length == 3 && refused.Contains(asks, StringComparison.Ordinal) && parts[1].Contains("return;", StringComparison.Ordinal) && parts[2].TrimStart().StartsWith("RefreshPalette();", StringComparison.Ordinal), "the window does not follow a registration");
     }
 
     // ----- the join with P3: the question of a close -----

@@ -124,7 +124,7 @@ class Fixtures(unittest.TestCase):
 
     def test_every_task_is_made_or_names_its_missing_packages(self):
         self.assertEqual(sorted([*self.records, *self.missing]), sorted(TASKS["order"]))
-        self.assertLessEqual({"M1", "M3", "M4", "M6", "M7", "M8", "M9", "M10", "M11"}, set(self.records))
+        self.assertEqual((sorted(self.records), self.missing), (sorted(TASKS["order"]), {}), "every task has its recipe")
         for name, needs in self.missing.items():
             self.assertTrue(needs, name)
             self.assertLessEqual({row["package"] for row in needs}, set(check.PACKAGES), name)
@@ -172,6 +172,18 @@ class Fixtures(unittest.TestCase):
         operands = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items()}
         self.assertLessEqual({operands["manifest"], *operands["members"], *operands["inputs"].values()}, set(files))
 
+    def test_the_window_opens_the_second_day_with_the_history_in_its_layout(self):
+        # B2 counts one layout step, and opening the history would be one. A solve keeps a layout only as steps of its layout
+        # history, which is empty, so the window opens with the first shipped one (`ShellChrome.cs`).
+        self.assertEqual(BY_TASK["M2"]["start"]["sessions"]["solve"]["layout"], [])
+        shipped = json.loads((ROOT / "tools/looklab/data/design/workspaces.json").read_text(encoding="utf-8"))["workspaces"]
+        self.assertIn("history", shipped[0]["arrangement"]["docks"].values())
+        window = (ROOT / "renderer/shell/project/ShellChrome.cs").read_text(encoding="utf-8")
+        self.assertIn("frame.SelectWorkspace(frame.Workspaces.Order[0]);", window)
+        folder = self.folder / "one" / "M2"
+        self.assertEqual([path.name for path in folder.iterdir()], ["session"], "no solve that made the script is left")
+        self.assertTrue((folder / "session" / "saves" / "session.c600log").is_file(), "the unsaved script")
+
     def test_the_two_logs_lie_beside_the_solve_and_differ_in_one_digit(self):
         folder = self.folder / "one" / "M10"
         files = {path.relative_to(folder / "files").as_posix(): path.read_bytes()
@@ -217,14 +229,18 @@ class Fixtures(unittest.TestCase):
                 record = self.records[task["id"]]
                 self.assertEqual(set(record["named"]), set(check.solver_view(task).get("named", {})))
                 self.assertTrue(all(isinstance(text, str) and text for text in record["named"].values()))
-        operands = self.records["M3"]["operands"]
+        # The names that the program shows and reads back, never a number: a solver types what it is told.
+        written = self.records["M3"]["names"]
         self.assertEqual(self.records["M3"]["named"], {
-            "X": f"pc{operands['X']:04}", "Z": f"pc{operands['Z']:04}",
-            "the two buffer places": f"p{operands['A']:04} and p{operands['B']:04}"})
+            "X": written["X"], "Z": written["Z"], "the two buffer places": f"{written['A']} and {written['B']}"})
+        for operand, name in [*written.items(), *self.records["M5"]["names"].items()]:
+            self.assertRegex(name, r"\A@?O\d\d\.C\d+(\.[a-d]+)?\Z")
+            self.assertEqual(name.startswith("@"), operand in ("A", "B", "X.home"))
+        self.assertEqual(written["X.home"], "@" + written["X"])
         self.assertEqual(self.records["M11"]["named"], {"this control": "Unlock orbit"})
         given = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items() if spec["given_by"] == "fixture"}
         self.assertEqual(self.records["M9"]["named"], {
-            "the archive manifest": given["manifest"], "the claim files": ", ".join(given["members"])})
+            "the archive manifest": given["manifest"], "the claim files": " and ".join(given["members"])})
 
     def test_the_locked_orbit_comes_first_in_the_certified_order(self):
         atlas = json.loads((ROOT / "assets" / "seed_atlas.json").read_text(encoding="utf-8"))
@@ -285,7 +301,7 @@ class Fixtures(unittest.TestCase):
 
     def test_an_incomplete_answer_makes_no_record(self):
         made = {"task": "M1", "session": "M1/session", "puzzle": "jumble-off", "state_digest": "0" * 64, "history": 0,
-                "prepared": [], "locks": [], "library": [], "documents": [], "operands": {}}
+                "prepared": [], "locks": [], "library": [], "documents": [], "operands": {}, "names": {}}
         lacks = {"task": "M2", "missing": [{"needs": "view.open", "package": "P3", "code": "x"}]}
 
         def answer(*rows):
@@ -531,6 +547,50 @@ class Fixtures(unittest.TestCase):
         elapsed = time.monotonic() - t0
         self.assertLessEqual(elapsed, TIME_LIMIT_SECONDS, f"exceeded TIME_LIMIT_SECONDS ({elapsed:.1f}s)")
         print(f"\nC600_K2_EJ=1: 12-word replay {replay_s:.1f}s; 4 sessions + heights total {elapsed:.1f}s", file=sys.stderr)
+
+
+class LongFixtures(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.binary = build()
+        temp = tempfile.TemporaryDirectory(prefix="k2-es-fixtures-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.folder = Path(temp.name).resolve()
+
+    def test_es_start_state_is_made_checked_reproducible_and_hides_seed(self):
+        es_seed = str(check.es_seed())
+        one_dir, two_dir = self.folder / "es_one", self.folder / "es_two"
+        rec_one, miss_one = fixtures.make(self.binary, one_dir, ("ES",))
+        rec_two, miss_two = fixtures.make(self.binary, two_dir, ("ES",))
+        self.assertEqual((miss_one, miss_two), ({}, {}))
+        self.assertEqual(rec_one, rec_two)
+        self.assertEqual(fixtures.digest(one_dir), fixtures.digest(two_dir))
+        rec = rec_one["ES"]
+        self.assertEqual(json.loads((one_dir / "ES.json").read_text(encoding="utf-8")), rec)
+        self.assertEqual(rec["puzzle"], "jumble-off")
+        self.assertEqual((rec["locks"], rec["library"], rec["documents"], rec["named"], rec["operands"]), ([], [], [], {}, {}))
+        self.assertEqual(rec["history"], len(rec["prepared"]))
+        self.assertEqual([row["row"] for row in rec["prepared"]], ["session.scramble", "operation.execute", "operation.phase.edit"])
+        self.assertEqual(rec["prepared"][-1]["post"], rec["state_digest"])
+        self.assertEqual(rec["files_digest"], fixtures.digest(one_dir / "ES"))
+        self.assertFalse(list((one_dir / "ES").rglob("ES.json")))
+        # CLI makes ES and prints no seed.
+        said = io.StringIO()
+        before, sys.argv = sys.argv, ["fixtures.py", str(self.folder / "es_cli"), "--binary", str(self.binary), "--task", "ES"]
+        try:
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                code = fixtures.main()
+        finally:
+            sys.argv = before
+        self.assertEqual(code, 0, said.getvalue())
+        self.assertIn("ES: made,", said.getvalue())
+        self.assertNotIn(es_seed, said.getvalue())
+        # The ES seed never stands in any text that a solver reads or in packet.md.
+        for path in (check.HERE / "long_units.json", check.HERE / "tasks.json", check.HERE / "solver_prompt.md", check.HERE / "packet.md"):
+            self.assertNotIn(es_seed, path.read_text(encoding="utf-8"), path.name)
+        self.assertNotIn(es_seed, fixtures.told(rec))
+        for unit in check.load_long()["tasks"]:
+            self.assertNotIn(es_seed, json.dumps(check.solver_view(unit), sort_keys=True))
 
 
 if __name__ == "__main__":

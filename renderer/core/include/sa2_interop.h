@@ -2,7 +2,7 @@
  * sa2_interop.h: the C ABI between the Godot C# host and the native Direct3D
  * 12 producer DLL sa2_interop.dll (renderer/core/, the product copy of the
  * selected S-A2 core).
- * ABI version 8; the ABI 1 to ABI 7 declarations, layouts and behaviour are
+ * ABI version 12; the ABI 1 to ABI 11 declarations, layouts and behaviour are
  * retained, except that ABI 5 extends sa2_presented_row with display_qpc (no
  * ABI 4 core wrote that row: without a surface sa2_presented answers
  * SA2_E_UNAVAILABLE). ABI 3 adds W-J's per-piece pose path (sa2_scene_load_wj and
@@ -46,7 +46,7 @@ extern "C" {
 #define SA2_API __declspec(dllimport)
 #endif
 
-#define SA2_ABI_VERSION 11u
+#define SA2_ABI_VERSION 12u
 
 /* Code layout; must match code_layout.json and the host's CodeLayout.cs. */
 #define SA2_CODE_BLOCK_PX 8
@@ -1123,7 +1123,8 @@ SA2_API int32_t sa2_view_shape_set(sa2_context* ctx, uint64_t view, const sa2_vi
  * sa2_view_style_set sets a style slot (1 to SA2_STYLE_SLOTS). A product frame drawn by sa2_frame_submit uses slot 1;
  * a composite frame's pane names its slot. A NULL style clears the slot. tint_mode says which channels draw;
  * dim_mode which pieces dim (SA2_STYLE_DIM_MARKED: those whose fill byte has SA2_STYLE_DIM; SA2_STYLE_DIM_UNMARKED:
- * every other piece, a focus); a dimmed colour is multiplied by 1 - dim_amount. A tint mixes the palette entry
+ * every other piece, a focus); a dimmed colour goes dim_amount of the way to the scene look's background, so on a
+ * light ground it gets pale and not black. A tint mixes the palette entry
  * (shaded as the label colour is) over the label colour by its alpha; an outline mixes the entry over the band of each
  * sticker triangle within outline_width of an edge (barycentric units). The row-major 3x3 matrix then maps every drawn
  * colour (a colour-vision or contrast simulation); with the identity it is skipped. Out-of-range values, non-finite
@@ -1425,16 +1426,18 @@ SA2_API int32_t sa2_scene_look_set(sa2_context* ctx, const sa2_scene_look* look)
  * are another count and a cell id past 599. Chain, focus, slice and raw views never read it.
  */
 SA2_API int32_t sa2_charts_set(sa2_context* ctx, uint64_t revision, const uint32_t* charts, uint32_t count);
-/* ADR-D01.65 (ABI 10 before release): one byte per piece on channel 3, packed into bits 24..31 of the
- * style word. Bits 0..2 select none, protected, conflict, unchecked prefix, preview or stale (0..5);
- * bits 3..5 select none, orbit, position, identity or block (0..4). Other values and bits 6..7 are
- * refused. Like the other channels this byte is dropped on a new adoption. The table applies in all
- * panes after tint, outline, ghost and dim, before the colour matrix. Conflict bypasses focus dim
- * and hide in the colour pass. The ID pass uses the original focus and ignores the status channel.
- * A NULL table clears it. Like sa2_view_style_set, this is device-free, survives recovery and is
- * forgotten on scene unload. A missing table or zero status bytes leave drawing unchanged. */
+/* ADR-D01.65 (ABI 10; K2 adds pattern 6 and the roles): one byte per piece on channel 3, packed into bits 24..31 of
+ * the style word. Bits 0..2 select none, protected, conflict, unchecked prefix, preview, stale or just moved (0..6);
+ * bits 3..5 select none, orbit, position, identity or block (0..4); bits 6..7 select no role or one of three (0..3).
+ * Other values are refused. Like the other channels this byte is dropped on a new adoption. The table applies in all
+ * panes after tint, outline, ghost and dim, before the colour matrix; a role is drawn inside the outline, before the
+ * patterns and marks. Conflict bypasses focus dim and hide in the colour pass. The ID pass uses the original focus and
+ * ignores the status channel, as reference panes do. A NULL table clears it. Like sa2_view_style_set, both tables are
+ * device-free, survive recovery and are forgotten on scene unload. A missing table or zero status bytes leave drawing
+ * unchanged. */
 #define SA2_STYLE_CHANNEL_STATUS 3u
 #define SA2_STATUS_CONFLICT 2u
+#define SA2_STATUS_JUST_MOVED 6u
 #define SA2_STATUS_ENTRIES 8u
 #define SA2_STATUS_HATCH 1u
 #define SA2_STATUS_CROSS_HATCH 2u
@@ -1445,6 +1448,16 @@ SA2_API int32_t sa2_charts_set(sa2_context* ctx, uint64_t revision, const uint32
 #define SA2_MARK_DOT 2u
 #define SA2_MARK_CROSS 3u
 #define SA2_MARK_CORNER_TICKS 4u
+#define SA2_ROLE_NONE 0u
+#define SA2_ROLE_TARGET 1u
+#define SA2_ROLE_WANTED 2u
+#define SA2_ROLE_IN_THE_WAY 3u
+#define SA2_ROLE_ENTRIES 4u
+#define SA2_ROLE_SOLID 1u
+#define SA2_ROLE_DOUBLE 2u
+#define SA2_ROLE_BROKEN 3u
+#define SA2_ROLE_WIDTH_MIN 0.01f
+#define SA2_ROLE_WIDTH_MAX 0.25f
 
 typedef struct sa2_status_pattern {
     uint32_t shape; /* 0: none; otherwise SA2_STATUS_* for patterns and SA2_MARK_* for marks */
@@ -1457,15 +1470,20 @@ typedef struct sa2_status_pattern {
 typedef struct sa2_status_style {
     uint32_t struct_size;
     uint32_t flags; /* 0 or SA2_STATUS_CAPTURE */
-    sa2_status_pattern patterns[SA2_STATUS_ENTRIES]; /* entry 0 and entries 6..7 have shape 0 */
+    sa2_status_pattern patterns[SA2_STATUS_ENTRIES]; /* entry 0 and entry 7 have shape 0 */
     sa2_status_pattern marks[SA2_STATUS_ENTRIES]; /* entry 0 and entries 5..7 have shape 0 */
 } sa2_status_style;
+typedef struct sa2_role_entry { uint32_t shape; float width; float pad[2]; float colour[4]; } sa2_role_entry;
+typedef struct sa2_role_style { uint32_t struct_size; uint32_t reserved; sa2_role_entry entries[SA2_ROLE_ENTRIES]; } sa2_role_style;
 #ifdef __cplusplus
 static_assert(sizeof(sa2_status_pattern) == 32, "status pattern ABI");
 static_assert(sizeof(sa2_status_style) == 520, "status style ABI");
+static_assert(sizeof(sa2_role_entry) == 32, "role entry ABI");
+static_assert(sizeof(sa2_role_style) == 136, "role style ABI");
 #endif
 
 SA2_API int32_t sa2_status_style_set(sa2_context* ctx, const sa2_status_style* style);
+SA2_API int32_t sa2_role_style_set(sa2_context* ctx, const sa2_role_style* style);
 /* With SA2_STATUS_CAPTURE, reads the last product frame's rasterized status-bearing pieces for pane
  * 0..SA2_PANES_MAX-1 (0 for a one-view frame). The caller provides SA2_STATUS_WORDS u32s, with piece p
  * at bit p%32 of word p/32. A frame without capture or status returns zero bits. This waits for the
@@ -1516,6 +1534,45 @@ SA2_API int32_t sa2_preview_transform_set(sa2_context* ctx, uint64_t revision, c
  */
 #define SA2_VIEW_PAN_MAX 8191
 SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);
+
+/* ABI 12. Reference handles are local to a context. Create reserves the complete aligned image cost (including
+ * retired images still read by a frame, pick or capture). Prepare copies one validated engine image once. Retire
+ * immediately forbids new uses. Device removal invalidates every handle. After recovery create and prepare anew. */
+#define SA2_REFERENCE_BYTES 12800000u
+#define SA2_REFERENCE_MAX_PX 4096u
+#define SA2_E_REFERENCE_BUDGET 11
+#define SA2_E_REFERENCE_LOST 12
+typedef struct sa2_reference_row {
+    uint32_t struct_size; /* sizeof(sa2_reference_row) */
+    uint32_t pose_count;
+    uint64_t slot; /* zero for live */
+    uint64_t revision;
+    uint8_t digest[32];
+} sa2_reference_row;
+#ifdef __cplusplus
+static_assert(sizeof(sa2_reference_row) == 56, "sa2_reference_row requires the x64 ABI");
+#endif
+SA2_API int32_t sa2_reference_create(sa2_context* ctx, uint32_t pose_count, uint64_t* out_slot);
+SA2_API int32_t sa2_reference_prepare(sa2_context* ctx, uint64_t slot, const sa2_engine_image* image);
+SA2_API int32_t sa2_reference_retire(sa2_context* ctx, uint64_t slot);
+
+/* Bind for this submission only. slots[count] parallels panes. Zero retains ABI 8 behaviour. A reference takes
+ * its view and camera with resource_set and style zero, without preview flags. The frame stamp names the live
+ * head. Query each produced pane, even after retirement. A reference pick uses sa2_pick_request and MUST poll
+ * with sa2_pick_poll_reference (also accepts live picks). Its instance is sticker slot + 1, or zero on a miss. */
+SA2_API int32_t sa2_frame_submit_references(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes,
+                                            const uint64_t* slots, uint32_t count, uint64_t* out_frame_id);
+SA2_API int32_t sa2_frame_reference(sa2_context* ctx, uint64_t frame_id, uint32_t pane, sa2_reference_row* out);
+SA2_API int32_t sa2_pick_poll_reference(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out, sa2_reference_row* source);
+
+/* One asynchronous capture at a time, default shape, column-major camera[16], 1..SA2_REFERENCE_MAX_PX per side.
+ * Read consumes a ready ticket into exactly width*height*4 tightly packed top-down RGBA8 bytes. UNAVAILABLE
+ * means busy (render) or pending (read), WRONG_STATE means a stale ticket. Stop discards an answer immediately,
+ * even in flight. Its staging stays busy until the GPU finishes. Neither operation waits for GPU completion. */
+SA2_API int32_t sa2_reference_render(sa2_context* ctx, uint64_t slot, const float* camera, uint32_t width, uint32_t height,
+                                     uint64_t* out_ticket);
+SA2_API int32_t sa2_reference_read(sa2_context* ctx, uint64_t ticket, uint8_t* rgba, uint32_t bytes);
+SA2_API int32_t sa2_reference_stop(sa2_context* ctx, uint64_t ticket);
 
 #ifdef __cplusplus
 }

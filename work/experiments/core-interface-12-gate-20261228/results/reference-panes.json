@@ -1,0 +1,32 @@
+{
+ "format": "magic600-reference-panes-v1",
+ "scene": "w3",
+ "runs_each": 1,
+ "adapter": "NVIDIA GeForce RTX 4080 SUPER",
+ "runs": [
+  {
+   "reference_panes": 1,
+   "fps": 279.85,
+   "p99_ms": 3.646,
+   "max_ms": 27.3,
+   "vram_peak_mb": 263,
+   "choice_to_display_ms": 10.0
+  },
+  {
+   "reference_panes": 2,
+   "fps": 279.92,
+   "p99_ms": 3.648,
+   "max_ms": 27.4,
+   "vram_peak_mb": 255,
+   "choice_to_display_ms": 10.1
+  },
+  {
+   "reference_panes": 3,
+   "fps": 279.92,
+   "p99_ms": 3.689,
+   "max_ms": 25.8,
+   "vram_peak_mb": 253,
+   "choice_to_display_ms": 13.6
+  }
+ ]
+}

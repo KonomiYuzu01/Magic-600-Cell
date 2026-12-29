@@ -155,7 +155,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let now = self.clock.now();
         let utc = self
-            .note(self.order + 1, None)
+            .note(self.order + 1, None, None)
             .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "No UTC time is available."))?
             .utc;
         let pause = self.timer.open.as_ref().map(Open::elapsed);

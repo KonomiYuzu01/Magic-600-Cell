@@ -15,35 +15,68 @@
 //!   no mark of the new one ([`m6h_own_view_pick`]).
 //! - **Marked rows as input** ([`m6h_own_view_input`]): an entry whose one parameter is a `List<Nat>` gets the rows that the
 //!   solver marked, in the one run that the solver starts with them; an empty list in any other.
+//! - **What a script asks for** ([`m6h_own_view_give`], [`m6h_own_view_again`]): the panel says which script waits for a
+//!   piece, a place or an orbit, and hands it what the solver clicked ([`crate::programs::inputs`]).
 //!
 //! No call waits. While a key batch holds the session, [`m6h_own_view_status`] leaves the panel's number as it was, and the
 //! other calls answer [`crate::M6H_E_UNAVAILABLE`].
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use c600_command::receipt::Revision;
-use c600_command::{Error as LayerError, HistoryPosition};
+use c600_command::journal::event_order;
+use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE};
+use c600_command::receipt::{code as cmd_code, Revision};
+use c600_command::{
+    Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, TransactionKind,
+};
+use c600_digest::{sha256, sha256_hex};
+use c600_display::jumble as display_jumble;
 use c600_display::pick::PickBinding;
 use c600_display::plan::{Mode, ObjectId, RevisionRef, SourceLink, ViewId};
 use c600_display::produce::fixture_context;
 use c600_display::validate::Context;
+use c600_jumble::model::NP;
+use c600_jumble::q5::{matrix_compact, transpose};
+use c600_jumble::rotation;
+use c600_jumble::state::Status as JumbleStatus;
+use c600_jumble::twist::Twist;
 use c600_kernel::json::{self, Value as Json};
-use c600_kernel::Snapshot;
+use c600_kernel::{IdentityBlock, Kernel, Snapshot};
+use c600_names::{Names, Object as NameObject};
 use c600_run::interp::code::HOST_EXHAUSTED;
-use c600_run::meter::code::NOT_GRANTED;
+use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
 use c600_run::step::Operation;
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
 
-use crate::panels::layout::{fit, EncodedInk, EncodedRadius, FitBounds, Viewport};
+use crate::panels::layout::{fit, EncodedInk, EncodedRadius, FitBounds, PlacedMark, Viewport};
 use crate::panels::pick::{resolve_selection, HitCandidate, PickStamp, SelectionOutcome, SelectionTarget};
+use crate::panels::pose_input::{
+    compute_tree, CancelPhase, PoseInputRefusal, PoseTreeAnswer, PoseTreeJobs, PoseTreeRequest, TreeFactor,
+    MAX_DISTINCT_POSES, MAX_PREFIXES,
+};
 use crate::panels::publication::{build_publication, PublicationInputs, SourceOrigin, ViewPublication};
 use crate::panels::record::{
-    chart_token_table, decode_sink, resolve_columns, validate, RowStatus, SubjectBounds, ViewRefusal,
+    chart_token_table, decode_sink, resolve_columns, validate, MarkKind, RefusalKind, ResolvedLink, RowStatus,
+    SubjectBounds, ViewLayout, ViewRefusal,
 };
+use crate::programs::inputs::{self, Click, Named};
 use crate::programs::Basis;
-use crate::{with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE};
+use crate::results::{JobRow, M6H_JOB_VIEW};
+use crate::turns::Turns;
+use crate::view::{Record as ViewRecord, RECORDS as VIEW_RECORDS, SUPERSEDED};
+use crate::{
+    utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_VIEW_KIND_RUN,
+    M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
+};
+
+/// The row ID of the built-in pose-tree view.
+pub const POSE_TREE_ROW: &str = "jumble.pose_tree";
+/// The author label of the program's own views (never a script's).
+pub const PROGRAM_AUTHOR: &str = "program";
+const POSE_TREE_STALE: &str = "the tree is of an earlier state; ask again";
 
 /// The version of this module's answers.
 pub const OWN_VIEWS_VERSION: i64 = 1;
@@ -55,7 +88,7 @@ const SHEET: (u32, u32, u32) = (1200, 800, 24);
 /// The numbers of changes and drawings. One count for the process, so that no session's number comes back in another.
 static NUMBERS: AtomicU64 = AtomicU64::new(0);
 
-fn number() -> u64 {
+pub(crate) fn number() -> u64 {
     NUMBERS.fetch_add(1, Ordering::Relaxed) + 1
 }
 
@@ -63,6 +96,7 @@ fn number() -> u64 {
 #[derive(Clone)]
 pub(crate) struct Easel {
     ctx: Arc<Context>,
+    kernel: Arc<Kernel>,
     /// The digest of the solved state, at which a reset ends.
     solved: String,
 }
@@ -129,6 +163,8 @@ pub(crate) struct Drawn {
     source: Vec<u8>,
     /// What the panel draws, as [`m6h_own_view_drawing`] answers it.
     answer: String,
+    /// The written piece name for a built-in pose tree (`None` for a script's drawing).
+    piece_name: Option<String>,
 }
 
 impl Easel {
@@ -136,20 +172,35 @@ impl Easel {
         // The panel draws the plan itself, so the core's report of what it supports says nothing about it.
         let mut ctx = fixture_context(&shell.geometry, shell.host.ctx.limits.clone());
         ctx.tokens = chart_token_table();
-        Easel { ctx: Arc::new(ctx), solved: shell.kernel.solved().digest().to_owned() }
+        Easel { ctx: Arc::new(ctx), kernel: shell.kernel.clone(), solved: shell.kernel.solved().digest().to_owned() }
     }
 
     /// Checks the run's drawing and builds all that the panel shows of it. `stopped` is asked between the steps.
+    /// `jumbled_identity` is `Some` when the run read a jumbled solve, binding the publication to `Mode::JumbleOn` and
+    /// that solve's exact model/menu identity and state digest.
     pub(crate) fn draw(
         &self,
         pad: Pad,
         maker: &Maker<'_>,
         (revision, state): (&Revision, &Snapshot),
+        jumbled_identity: Option<&IdentityBlock>,
         stopped: impl Fn() -> bool,
     ) -> Result<Option<Drawn>, ViewRefusal> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
+        if !matches!(maker.author, "own" | "forked_built_in") {
+            return Err(ViewRefusal::new(
+                RefusalKind::InvalidSource,
+                format!("author `{}` cannot publish a view", maker.author),
+            ));
+        }
         let checked = validate(decode_sink(&value, &bytes)?, &SubjectBounds::default(), &self.ctx.tokens)?;
         let resolved = resolve_columns(&checked)?;
+        if jumbled_identity.is_some() && resolved.layout == ViewLayout::Puzzle {
+            return Err(ViewRefusal::new(
+                RefusalKind::UnknownLayout,
+                "puzzle-surface marks are only available with Jumble off; use xy, caps or table on a jumbled solve",
+            ));
+        }
         if stopped() {
             return Ok(None);
         }
@@ -158,22 +209,87 @@ impl Easel {
             return Ok(None);
         }
         let origin = SourceOrigin::from_run_site(maker.text, maker.module, maker.entry, site.as_ref())?;
+        let (mode, digest, ctx_owned);
+        let ctx = if let Some(identity) = jumbled_identity {
+            mode = Mode::JumbleOn;
+            digest = revision.digest.clone();
+            ctx_owned = Context {
+                identity: identity.clone(),
+                support: display_jumble::support_report(&self.ctx.limits),
+                ..(*self.ctx).clone()
+            };
+            &ctx_owned
+        } else {
+            mode = Mode::JumbleOff;
+            digest = state.digest().to_owned();
+            &*self.ctx
+        };
         let base = RevisionRef {
             session: revision.session.clone(),
             epoch: revision.epoch,
-            identity: self.ctx.identity.clone(),
-            mode: Mode::JumbleOff,
+            identity: ctx.identity.clone(),
+            mode,
             head: revision.state,
             state: revision.state,
             workspace: revision.workspace,
             protection: revision.protection,
-            digest: state.digest().to_owned(),
+            digest,
         };
         let inputs = PublicationInputs::default();
-        let view = build_publication(TARGET, &base, &self.ctx, &resolved, fitted, &origin, &inputs)?;
-        let answer = drawing(&view, maker).canonical();
-        Ok(Some(Drawn { view, source: maker.text.to_vec(), answer }))
+        let view = build_publication(TARGET, &base, ctx, &resolved, fitted, &origin, &inputs)?;
+        let places = if view.layout().layout() == ViewLayout::Puzzle {
+            puzzle_places(&self.kernel, state, view.layout().marks())?
+        } else {
+            Vec::new()
+        };
+        let answer = drawing(&view, maker, &places).canonical();
+        Ok(Some(Drawn { view, source: maker.text.to_vec(), answer, piece_name: None }))
     }
+}
+
+/// Where each mark of a `"puzzle"` drawing stands in `state`: `"piece"` follows the piece to its current position, while
+/// `"place"`, `"stop"` and `"end"` stand at the named position itself.
+fn puzzle_places(kernel: &Kernel, state: &Snapshot, marks: &[PlacedMark]) -> Result<Vec<Option<usize>>, ViewRefusal> {
+    let moved: Vec<i64> = marks
+        .iter()
+        .filter(|m| m.mark == Some(MarkKind::Piece))
+        .filter_map(|m| match m.link {
+            Some(ResolvedLink::Piece(p)) => Some(i64::from(p)),
+            _ => None,
+        })
+        .collect();
+    let mut found = if moved.is_empty() {
+        Vec::new()
+    } else {
+        kernel.positions(state, &moved).map_err(|e| ViewRefusal::new(RefusalKind::InvalidLink, e.message))?
+    }
+    .into_iter();
+    Ok(marks
+        .iter()
+        .map(|m| match (m.mark, m.link) {
+            (Some(MarkKind::Piece), Some(ResolvedLink::Piece(_))) => found.next().and_then(|pos| pos.position),
+            (Some(MarkKind::Place | MarkKind::Stop | MarkKind::End), Some(ResolvedLink::Piece(p))) => Some(p as usize),
+            _ => None,
+        })
+        .collect())
+}
+
+fn puzzle_marks_json(marks: &[PlacedMark], places: &[Option<usize>]) -> Vec<Json> {
+    marks
+        .iter()
+        .zip(places)
+        .filter_map(|(mark, &place)| {
+            let ResolvedLink::Piece(piece) = mark.link? else { return None };
+            Some(json::object([
+                ("row", int(mark.row)),
+                ("piece", Json::Int(i64::from(piece))),
+                ("mark", optional(mark.mark.map(MarkKind::as_str))),
+                ("place", place.map_or(Json::Null, int)),
+                ("status", status(mark.status)),
+                ("label", optional(mark.label.as_deref())),
+            ]))
+        })
+        .collect()
 }
 
 fn text(value: impl Into<String>) -> Json {
@@ -193,7 +309,7 @@ fn status(status: Option<RowStatus>) -> Json {
 }
 
 /// The panel's part of `view`: every mark, edge, label and cell, and by name all that has no place in the drawing.
-fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
+fn drawing(view: &ViewPublication, maker: &Maker<'_>, places: &[Option<usize>]) -> Json {
     let (layout, free) = (view.layout(), view.drawing().1);
     // The shortest text that reads back as the same binary32.
     let real = |v: f32| Json::Number(format!("{v:?}"));
@@ -221,6 +337,8 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
             label,
         ]))
     });
+    let marks =
+        if layout.layout() == ViewLayout::Puzzle { puzzle_marks_json(layout.marks(), places) } else { marks.collect() };
     let edges = layout.edges().iter().map(|edge| Json::Array(vec![int(edge.from_row), int(edge.to_row)]));
     let columns = match layout.bounds() {
         FitBounds::Table { columns, .. } => Json::Array(columns.iter().map(text).collect()),
@@ -241,16 +359,17 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
     let exact = |numbers: &[crate::panels::record::ExactNumber]| {
         Json::Array(numbers.iter().map(|number| text(number.display_text())).collect())
     };
-    json::object([
+    let mut out = json::object([
         ("version", Json::Int(OWN_VIEWS_VERSION)),
         ("module", text(maker.module)),
         ("entry", text(maker.entry)),
         ("author", text(maker.author)),
+        ("source", text(c600_digest::sha256_hex(maker.text))),
         ("layout", text(layout.layout().as_str())),
         ("sheet", Json::Array(vec![Json::Int(SHEET.0.into()), Json::Int(SHEET.1.into())])),
         ("cell", layout.cap_cell_size().map_or(Json::Null, |[w, h]| Json::Array(vec![real(w), real(h)]))),
         ("rows", int(layout.marks().len())),
-        ("marks", Json::Array(marks.collect())),
+        ("marks", Json::Array(marks)),
         ("edges", Json::Array(edges.collect())),
         ("columns", columns),
         ("cells", Json::Array(cells.collect())),
@@ -267,7 +386,15 @@ fn drawing(view: &ViewPublication, maker: &Maker<'_>) -> Json {
                 ("radii", exact(&legend.radii)),
             ]),
         ),
-    ])
+    ]);
+    if layout.layout() == ViewLayout::Puzzle {
+        if let Json::Object(ref mut fields) = out {
+            let base = &view.drawing().0.base;
+            fields.insert("state".into(), Json::Int(base.state as i64));
+            fields.insert("digest".into(), text(base.digest.clone()));
+        }
+    }
+    out
 }
 
 /// Whether a published record with these fields is a drawing: it has a layout, and not the `op` that every change of the
@@ -299,12 +426,38 @@ impl Part {
     }
 }
 
+enum ShownBasis {
+    Script(Basis),
+    PoseTree { opening: String, revision: Revision },
+}
+
+struct TreeRun {
+    job: u64,
+    status: &'static str,
+    part: Part,
+    code: Option<String>,
+    detail: Option<String>,
+}
+
+impl TreeRun {
+    fn json(&self) -> Json {
+        json::object([
+            ("job", Json::Int(self.job as i64)),
+            ("row", text(POSE_TREE_ROW)),
+            ("status", text(self.status)),
+            ("view", self.part.answer()),
+            ("code", optional(self.code.as_deref())),
+            ("detail", optional(self.detail.as_deref())),
+        ])
+    }
+}
+
 /// The drawing that the panel shows.
 struct Shown {
     generation: u64,
     row: String,
     closure: String,
-    basis: Basis,
+    basis: ShownBasis,
     drawn: Drawn,
     /// Why it is out of date, from the first change on.
     stale: Option<LayerError>,
@@ -328,11 +481,23 @@ pub(crate) struct OwnViews {
     marked: Option<Marked>,
     /// Where the move history stood when [`OwnViews::follow`] last looked for a reset.
     seen: Option<HistoryPosition>,
+    tree_run: Option<TreeRun>,
+    latest_is_tree: bool,
+    script_job_at_tree: Option<i64>,
 }
 
 impl OwnViews {
     pub(crate) fn new() -> OwnViews {
-        OwnViews { change: number(), easel: None, shown: None, marked: None, seen: None }
+        OwnViews {
+            change: number(),
+            easel: None,
+            shown: None,
+            marked: None,
+            seen: None,
+            tree_run: None,
+            latest_is_tree: false,
+            script_job_at_tree: None,
+        }
     }
 
     pub(crate) fn has_easel(&self) -> bool {
@@ -390,7 +555,10 @@ impl OwnViews {
         let shown = self.shown.as_ref().filter(same);
         let gone = || LayerError::new(NOT_GRANTED, "the rows were marked on a drawing that is no longer shown");
         let shown = shown.ok_or_else(gone)?;
-        if let Some(stale) = shown.basis.changed(now, true) {
+        let ShownBasis::Script(basis) = &shown.basis else {
+            return Err(LayerError::new(NOT_GRANTED, "this is the program's own view, not a script"));
+        };
+        if let Some(stale) = basis.changed(now, true) {
             return Err(stale);
         }
         Ok(Value::list(marked.rows.iter().map(|&row| Value::int(row)).collect()))
@@ -405,6 +573,7 @@ impl OwnViews {
         basis: &Basis,
         drawn: Option<Drawn>,
     ) {
+        self.latest_is_tree = false;
         let Some(drawn) = drawn else {
             if self.shows(&row) {
                 self.clear();
@@ -417,7 +586,7 @@ impl OwnViews {
             generation: self.change,
             row,
             closure: closure.to_owned(),
-            basis: basis.clone(),
+            basis: ShownBasis::Script(basis.clone()),
             drawn,
             stale: None,
             takes: takes.map(str::to_owned),
@@ -426,30 +595,105 @@ impl OwnViews {
 
     /// A run of `row` failed with `error`: its earlier drawing goes, and any drawing when the process was lost.
     pub(crate) fn failed(&mut self, row: &str, error: &LayerError) {
+        self.latest_is_tree = false;
         if self.shown.as_ref().is_some_and(|shown| shown.row == row || error.code == RUNTIME_LOST) {
             self.clear();
         }
     }
 
+    fn pose_tree_started(&mut self, job: u64, script_job: Option<i64>) {
+        self.tree_run = Some(TreeRun { job, status: "running", part: Part::Draws, code: None, detail: None });
+        (self.latest_is_tree, self.script_job_at_tree) = (true, script_job);
+        self.changed();
+    }
+
+    fn pose_tree_drawn(&mut self, job: u64, opening: String, revision: Revision, moves: HistoryPosition, drawn: Drawn) {
+        self.clear();
+        self.seen = Some(moves);
+        self.shown = Some(Shown {
+            generation: self.change,
+            row: POSE_TREE_ROW.to_owned(),
+            closure: String::new(),
+            basis: ShownBasis::PoseTree { opening, revision },
+            drawn,
+            stale: None,
+            takes: None,
+        });
+        self.tree_run = Some(TreeRun { job, status: "completed", part: Part::Drew, code: None, detail: None });
+        self.latest_is_tree = true;
+    }
+
+    fn pose_tree_ended(&mut self, job: u64, status: &'static str, code: Option<String>, detail: Option<String>) {
+        if status == "failed" && self.shows(POSE_TREE_ROW) { self.clear(); }
+        self.tree_run = Some(TreeRun { job, status, part: Part::Draws, code, detail });
+        self.latest_is_tree = true;
+        self.changed();
+    }
+
     /// Follows the drawing to the session `now`: out of date from the first change on, and gone after a reset.
+    /// Only a program that read choices goes stale when choices change (`programs.rs`); one that did not keeps its drawing.
     pub(crate) fn follow(&mut self, now: &Basis) {
         let Some(shown) = &mut self.shown else { return };
-        if shown.stale.is_none() {
-            shown.stale = shown.basis.changed(now, true);
-            if shown.stale.is_some() {
-                self.change = number();
+        let same_mode = match &shown.basis {
+            ShownBasis::Script(basis) => {
+                if shown.stale.is_none() {
+                    shown.stale = basis.changed(now, true);
+                    if shown.stale.is_some() {
+                        self.change = number();
+                    }
+                }
+                basis.mode() == now.mode()
             }
-        }
+            ShownBasis::PoseTree { revision, .. } => {
+                if shown.stale.is_none() && (revision.digest != now.digest() || revision.mode != now.mode()) {
+                    shown.stale = Some(LayerError::new(cmd_code::REVISION_CHANGED, POSE_TREE_STALE));
+                    self.change = number();
+                }
+                revision.mode == now.mode()
+            }
+        };
         // A reset is a step of the move history that ends at the solved state, also when the solve was there already. A turn
         // or an undo that ends there takes an out-of-date drawing with it.
         if self.seen.replace(now.moves()) != Some(now.moves())
-            && self.easel.as_ref().is_some_and(|easel| now.digest() == easel.solved)
+            && same_mode
+            && (now.is_solved() || self.easel.as_ref().is_some_and(|easel| now.digest() == easel.solved))
         {
             self.clear();
         }
     }
 
-    fn answer(&self, run: Json) -> Json {
+    fn follow_pose_tree(&mut self, opening: &str, pos: &Position, solved: bool) {
+        let Some(shown) = &mut self.shown else { return };
+        let ShownBasis::PoseTree { opening: shown_opening, revision } = &shown.basis else { return };
+        if shown_opening != opening {
+            self.clear();
+            return;
+        }
+        if shown.stale.is_none() {
+            shown.stale = pose_tree_stale(revision, &pos.revision);
+            if shown.stale.is_some() {
+                self.change = number();
+            }
+        }
+        if self.seen.replace(pos.moves) != Some(pos.moves) && revision.mode == pos.revision.mode && solved {
+            self.clear();
+        }
+    }
+
+    fn marked_row(&self) -> Option<&str> {
+        self.marked.as_ref()?;
+        self.shown.as_ref().map(|s| s.row.as_str())
+    }
+
+    fn answer(&self, run: Json, [asks, again]: [Json; 2]) -> Json {
+        let run = if self.latest_is_tree
+            && self.tree_run.is_some()
+            && run.get("job").and_then(Json::as_i64) == self.script_job_at_tree
+        {
+            self.tree_run.as_ref().unwrap().json()
+        } else {
+            run
+        };
         let drawing = self.shown.as_ref().map_or(Json::Null, |shown| {
             json::object([
                 ("generation", Json::Int(shown.generation as i64)),
@@ -463,6 +707,8 @@ impl OwnViews {
             ("change", Json::Int(self.change as i64)),
             ("run", run),
             ("drawing", drawing),
+            ("asks", asks),
+            ("again", again),
         ])
     }
 
@@ -470,6 +716,23 @@ impl OwnViews {
     fn of(&self, generation: u64) -> Result<&Shown, Failure> {
         let shown = self.shown.as_ref().filter(|shown| shown.generation == generation);
         shown.ok_or_else(|| (M6H_E_HOST, "that drawing is no longer shown".to_owned()))
+    }
+
+    /// What the mark of `row` in the drawing `generation` names, and why the drawing is not of `now`.
+    pub(crate) fn named(&self, generation: u64, row: u32, now: &Basis) -> Result<(Named, Option<String>), Failure> {
+        let shown = self.of(generation)?;
+        let ShownBasis::Script(basis) = &shown.basis else {
+            return Err((M6H_E_HOST, "a pick on a pose tree only inspects".to_owned()));
+        };
+        let mark = shown.drawn.view.layout().marks().iter().find(|mark| mark.row == row as usize);
+        let mark = mark.ok_or_else(|| (M6H_E_HOST, format!("the drawing has no row {row}")))?;
+        let Some(ResolvedLink::Piece(id)) = mark.link else {
+            return Err((M6H_E_HOST, format!("row {row} names no piece and no place")));
+        };
+        let stale = shown.stale.clone().or_else(|| basis.changed(now, true));
+        let old = stale.map(|why| format!("the drawing is out of date: {}", why.detail));
+        let place = matches!(mark.mark, Some(MarkKind::Place | MarkKind::Stop | MarkKind::End));
+        Ok((if place { Named::Place(id) } else { Named::Piece(id) }, old))
     }
 
     fn pick(&self, generation: u64, row: usize) -> Result<Json, Failure> {
@@ -507,7 +770,7 @@ impl OwnViews {
         let fields = selection.inspection.exact_fields.iter();
         let fields = fields
             .map(|(name, cell)| Json::Array(vec![text(name.clone()), optional(cell.inspection_text().as_deref())]));
-        Ok(json::object([
+        let mut out = json::object([
             ("version", Json::Int(OWN_VIEWS_VERSION)),
             ("generation", Json::Int(generation as i64)),
             ("row", int(row)),
@@ -518,7 +781,11 @@ impl OwnViews {
             ("source", place(&selection.source, &shown.drawn.source)),
             ("attribution", text(selection.attribution.as_str())),
             ("stale", optional(shown.stale.as_ref().map(|why| why.detail.as_str()))),
-        ]))
+        ]);
+        if let (Json::Object(fields), Some(name)) = (&mut out, &shown.drawn.piece_name) {
+            fields.insert("piece_name".into(), text(name.clone()));
+        }
+        Ok(out)
     }
 
     /// Keeps `rows` for the next run of the drawing's program; `live` are the rows of the jobs that were asked for already.
@@ -588,6 +855,7 @@ pub unsafe extern "C" fn m6h_own_view_status(handle: *mut ShellHost, change: *mu
     unsafe {
         with_host(handle, |shell| {
             let change = change.as_mut().ok_or((M6H_E_INVALID_ARGUMENT, "a null change number".to_owned()))?;
+            shell.poll_pose_trees();
             match &shell.turns {
                 Some(turns) => *change = turns.programs.views.change,
                 None if shell.keys.flying() => {}
@@ -598,12 +866,15 @@ pub unsafe extern "C" fn m6h_own_view_status(handle: *mut ShellHost, change: *mu
     }
 }
 
-/// What the panel says: [`crate::m6h_answer`] gives `{"version", "change", "run", "drawing"}`.
+/// What the panel says: [`crate::m6h_answer`] gives `{"version", "change", "run", "drawing", "asks", "again"}`.
 ///
 /// - `run` is the newest run of a program, as [`crate::programs::m6h_program_result`] has it; its `view` says what
 ///   the run is for the panel. Null before the first.
 /// - `drawing` is `{"generation", "row", "stale", "takes"}` or null: the number that names the drawing, the row that ran,
 ///   why the drawing is out of date or null, and the name of the parameter that takes marked rows or null.
+/// - `asks` is the script that waits for a click, `{"number", "row", "name", "kind", "given"}`, or null: the name of the
+///   parameter that the click fills, `piece`, `place` or `orbit`, and the inputs that it has, as `[name, number]`.
+/// - `again` is the script that ran last with the inputs that are kept for it, `{"row", "given"}`, or null.
 ///
 /// # Safety
 ///
@@ -613,9 +884,10 @@ pub unsafe extern "C" fn m6h_own_view_read(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            shell.poll_pose_trees();
             views(shell)?;
             let programs = &shell.turns()?.programs;
-            let answer = programs.views.answer(programs.run_answer()).canonical();
+            let answer = programs.views.answer(programs.run_answer(), programs.asks_answer()).canonical();
             shell.answer = answer;
             Ok(())
         })
@@ -623,9 +895,10 @@ pub unsafe extern "C" fn m6h_own_view_read(handle: *mut ShellHost) -> i32 {
 }
 
 /// The drawing `generation`; [`M6H_E_HOST`] when it is no longer the one shown. [`crate::m6h_answer`] gives `{"version",
-/// "module", "entry", "author", "layout", "sheet", "cell", "rows", "marks", "edges", "columns", "cells", "unplaced_rows",
-/// "unplaced_edges", "coverage", "legend"}`:
+/// "module", "entry", "author", "source", "layout", "sheet", "cell", "rows", "marks", "edges", "columns", "cells",
+/// "unplaced_rows", "unplaced_edges", "coverage", "legend"}`:
 ///
+/// - `source` is the SHA-256 of the text of the run that drew it: another version of the module did not;
 /// - `sheet` is the size in units that the drawing is fitted to, `cell` a cap's cell in parts of the sheet (`caps` only)
 ///   and `rows` how many rows the record has;
 /// - `marks` holds `[row, x, y, radius units, ink token, status, anchor, label]` for each row with a position, in the
@@ -699,7 +972,476 @@ pub unsafe extern "C" fn m6h_own_view_input(
             views(shell)?;
             let turns = shell.turns()?;
             let live: Vec<_> = turns.live_jobs().into_iter().filter_map(|job| job.row).collect();
-            turns.programs.views.mark(generation, &live, rows)
+            turns.programs.views.mark(generation, &live, rows)?;
+            if !rows.is_empty() {
+                shell.trees.cancel_all(SUPERSEDED, "a script took the panel");
+                if let Some(turns) = shell.turns.as_mut() { turns.programs.views.latest_is_tree = false; }
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Gives the script that waits under `number` its next input: the piece `id` of a sticker that the solver clicked in the
+/// picture of the engine revision `revision`, or with a `drawing` what the mark of its row `id` names. A parameter for a
+/// place gets where that piece stands now, and one for an orbit its orbit. [`crate::m6h_answer`] gives `{"version", "row",
+/// "ready"}`: when `ready`, the caller invokes `row` directly after this call, and that run alone has the inputs; else the
+/// script waits for the next one under another number. [`M6H_E_HOST`] with the reason leaves the wait as it was.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_give(
+    handle: *mut ShellHost,
+    number: u64,
+    drawing: u64,
+    id: u32,
+    revision: u64,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            views(shell)?;
+            shell.turns()?;
+            let current = revision == shell.revision && revision == shell.assigned;
+            let click = match drawing {
+                0 => Click::Picture { piece: id, current },
+                generation => Click::Drawing { generation, row: id },
+            };
+            let ShellHost { turns, geometry, kernel, .. } = &mut *shell;
+            let turns = turns.as_mut().ok_or_else(|| (M6H_E_UNAVAILABLE, "no session is open".to_owned()))?;
+            let pieces = geometry.slot_piece.bytes.as_chunks::<4>().0;
+            let piece_of = |slot: usize| u32::from_le_bytes(pieces[slot]);
+            let answer = inputs::give(turns, number, click, (kernel, piece_of))?;
+            shell.answer = answer.canonical();
+            Ok(())
+        })
+    }
+}
+
+/// Makes the inputs of the last run of `row` those of its next run, which the caller asks for directly after this call; an
+/// empty `row` is the script that ran last. [`crate::m6h_answer`] gives `{"version", "row", "ready"}`. A script that asks
+/// for something else by now gets none of them, and its run asks. [`M6H_E_HOST`] with the reason when none has run in this
+/// session, while one waits for a click, and while a run of the script is on its way.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `row` is null with length 0 or points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_again(handle: *mut ShellHost, row: *const u8, row_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let row = if row_len == 0 { "" } else { utf8(row, row_len, "row")? };
+            views(shell)?;
+            let answer = inputs::again(shell.turns()?, row)?;
+            shell.answer = answer.canonical();
+            Ok(())
+        })
+    }
+}
+
+/// Ends the wait `number`, or with 0 whatever waits or has its inputs and did not start; without one it does nothing. With
+/// `last` not 0, a script whose run was refused after its last click goes on to wait for that input.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_leave(handle: *mut ShellHost, number: u64, last: u32) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            views(shell)?;
+            inputs::leave(shell.turns()?, number, last != 0);
+            Ok(())
+        })
+    }
+}
+
+/// Optional test hook called inside a pose-tree worker job before computing.
+pub type PoseTreeWatch = Arc<dyn Fn() + Send + Sync>;
+
+struct BuiltTree {
+    opening: String,
+    revision: Revision,
+    moves: HistoryPosition,
+    drawn: Drawn,
+    _run_record: Json,
+}
+
+/// Host-owned pose-tree job slot, backed by [`PoseTreeJobs`] with no separate worker thread of its own.
+#[derive(Default)]
+pub(crate) struct PoseTrees {
+    slot: Option<(String, PoseTreeJobs)>,
+    built: HashMap<u64, Arc<Mutex<Option<BuiltTree>>>>,
+    records: BTreeMap<u64, ViewRecord>,
+    names: Arc<OnceLock<Result<Names, String>>>,
+    pub(crate) watch: Option<PoseTreeWatch>,
+}
+
+impl PoseTrees {
+    pub(crate) fn jobs(&self) -> Vec<JobRow> { self.slot.as_ref().map(|(_, j)| j.jobs()).unwrap_or_default() }
+    pub(crate) fn holds_live(&self, job: u64) -> bool { self.slot.as_ref().is_some_and(|(_, j)| j.holds_live(job)) }
+    pub(crate) fn cancel(&mut self, job: u64) -> bool { self.slot.as_ref().is_some_and(|(_, j)| j.cancel(job)) }
+    pub(crate) fn record(&self, ticket: u64) -> Option<&ViewRecord> { self.records.get(&ticket) }
+
+    fn record_pending(&mut self, ticket: u64, revision: u64) {
+        self.records.insert(ticket, ViewRecord {
+            kind: M6H_VIEW_KIND_RUN, status: M6H_VIEW_STATUS_PENDING, revision, digest: [0; 32],
+            frame: 0, cleared: 0, value: None, refusal: String::new(), after: 0,
+        });
+        while self.records.len() > VIEW_RECORDS {
+            let old = self.records.iter().find(|(_, r)| r.status != M6H_VIEW_STATUS_PENDING).map(|(t, _)| *t);
+            match old { Some(t) => { self.records.remove(&t); } None => break }
+        }
+    }
+
+    fn record_published(&mut self, ticket: u64, answer: &str) {
+        if let Some(r) = self.records.get_mut(&ticket) {
+            r.status = M6H_VIEW_STATUS_PUBLISHED;
+            r.frame = 1;
+            r.value = Some(sha256(answer.as_bytes()));
+        }
+    }
+
+    fn record_refused(&mut self, ticket: u64, code: &str, reason: impl Into<String>) {
+        if let Some(r) = self.records.get_mut(&ticket) {
+            if r.status != M6H_VIEW_STATUS_PENDING { return; }
+            r.status = M6H_VIEW_STATUS_REFUSED;
+            r.refusal = json::object([("code", text(code)), ("reason", text(reason))]).canonical();
+        }
+    }
+
+    fn cancel_all(&mut self, code: &str, reason: &str) {
+        let live: Vec<u64> = self.jobs().into_iter().map(|j| j.job).collect();
+        for job in live {
+            self.cancel(job);
+            self.record_refused(job, code, reason);
+        }
+    }
+
+    pub(crate) fn close(&mut self) {
+        let pending: Vec<u64> = self.records.iter()
+            .filter(|(_, r)| r.status == M6H_VIEW_STATUS_PENDING).map(|(t, _)| *t).collect();
+        for job in pending { self.record_refused(job, CANCELLED_BY_USER, "the solve closed or switched"); }
+        if let Some((_, jobs)) = self.slot.take() { let _ = jobs.close(); }
+        self.built.clear();
+    }
+}
+
+impl Drop for PoseTrees {
+    fn drop(&mut self) { self.close(); }
+}
+
+fn pose_tree_stale(built: &Revision, now: &Revision) -> Option<LayerError> {
+    run_is_stale(built, now).map(|_| LayerError::new(cmd_code::REVISION_CHANGED, POSE_TREE_STALE))
+}
+
+fn script_name(row: &str) -> String {
+    row.strip_prefix("tool.").unwrap_or(row).to_owned()
+}
+
+fn script_in_panel(turns: &Turns) -> Option<String> {
+    if let Some(row) = turns.programs.asks_answer()[0].get("row").and_then(Json::as_str) {
+        return Some(script_name(row));
+    }
+    let run = turns.programs.run_answer();
+    if run.get("status").and_then(Json::as_str) == Some("running") && run.get("view").is_some_and(|v| *v != Json::Null) {
+        if let Some(row) = run.get("row").and_then(Json::as_str) { return Some(script_name(row)); }
+    }
+    if let Some(row) = turns.live_jobs().into_iter().filter_map(|j| j.row).find(|r| r.starts_with("tool.")) {
+        return Some(script_name(&row));
+    }
+    turns.programs.views.marked_row().map(script_name)
+}
+
+fn check_stop(stop: &AtomicBool, phase: CancelPhase, done: usize) -> Result<(), PoseInputRefusal> {
+    if stop.load(Ordering::Relaxed) { Err(PoseInputRefusal::Cancelled { phase, completed: done }) } else { Ok(()) }
+}
+
+fn resolve_piece_input(
+    layer: &c600_command::CommandLayer<c600_session::JournalStore>,
+    text: &str,
+) -> Result<(usize, Option<String>), Failure> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() { return Err((M6H_E_INVALID_ARGUMENT, "name a piece, as in O33.C64.d".to_owned())); }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let piece = trimmed.parse::<usize>().ok().filter(|&p| p < NP)
+            .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("piece {trimmed} is out of range (0..={})", NP - 1)))?;
+        return Ok((piece, None));
+    }
+    match layer.read_object(trimmed, ExpectedKind::Piece) {
+        Ok(r) => match r.object {
+            CmdObject::Piece(p) => Ok((p, Some(r.typed))),
+            _ => Err((M6H_E_INVALID_ARGUMENT, "name a piece, as in O33.C64.d".to_owned())),
+        },
+        Err(err) => Err((M6H_E_INVALID_ARGUMENT, err.error.detail)),
+    }
+}
+
+impl ShellHost {
+    pub(crate) fn poll_pose_trees(&mut self) {
+        if self.turns.is_none() { return; }
+        if self.trees.slot.as_ref().is_some_and(|(o, _)| o != &self.opening) { self.trees.close(); return; }
+        let script_took = self.turns.as_ref().is_some_and(|turns| {
+            let run = turns.programs.run_answer();
+            let newer_script = run.get("job").and_then(Json::as_i64) != turns.programs.views.script_job_at_tree
+                && run.get("view").is_some_and(|v| *v != Json::Null);
+            script_in_panel(turns).is_some() || !turns.programs.views.latest_is_tree || newer_script
+        });
+        if script_took {
+            if !self.trees.jobs().is_empty() {
+                self.trees.cancel_all(SUPERSEDED, "a script took the panel");
+            }
+            if let Some(turns) = self.turns.as_mut() { turns.programs.views.latest_is_tree = false; }
+        }
+        while let Some(answer) = self.trees.slot.as_ref().and_then(|(_, jobs)| jobs.take_answer()) {
+            let slot = self.trees.built.remove(&answer.job());
+            let opening = self.opening.clone();
+            match answer {
+                PoseTreeAnswer::Ready(done) => {
+                    let built = slot.and_then(|s| s.lock().ok().and_then(|mut g| g.take()));
+                    match built {
+                        Some(b) if b.opening == opening && !script_took => {
+                            let now_rev = self.turns.as_ref().unwrap().position().revision.clone();
+                            if let Some(why) = pose_tree_stale(&b.revision, &now_rev) {
+                                self.trees.record_refused(done.job, why.code, &why.detail);
+                                self.turns.as_mut().unwrap().programs.views.pose_tree_ended(
+                                    done.job, "void", Some(why.code.to_owned()), Some(why.detail),
+                                );
+                            } else {
+                                self.trees.record_published(done.job, &b.drawn.answer);
+                                self.turns.as_mut().unwrap().programs.views.pose_tree_drawn(
+                                    done.job, b.opening, b.revision, b.moves, b.drawn,
+                                );
+                            }
+                        }
+                        _ => self.trees.record_refused(done.job, SUPERSEDED, "a script took the panel"),
+                    }
+                }
+                PoseTreeAnswer::Refused { job, refusal } => {
+                    self.trees.record_refused(job, refusal.code(), refusal.to_string());
+                    if !script_took {
+                        self.turns.as_mut().unwrap().programs.views.pose_tree_ended(
+                            job, "failed", Some(refusal.code().to_owned()), Some(refusal.to_string()),
+                        );
+                    }
+                }
+                PoseTreeAnswer::Cancelled { job } => {
+                    self.trees.record_refused(job, CANCELLED_BY_USER, "cancelled by user");
+                    if !script_took {
+                        self.turns.as_mut().unwrap().programs.views.pose_tree_ended(job, "cancelled", None, None);
+                    }
+                }
+                PoseTreeAnswer::Replaced { job, .. } => {
+                    self.trees.record_refused(job, SUPERSEDED, "replaced by a newer pose tree request");
+                }
+            }
+        }
+        if let Some(turns) = self.turns.as_mut() {
+            if let Some(running) = turns.programs.views.tree_run.as_ref().filter(|r| r.status == "running").map(|r| r.job) {
+                if !self.trees.holds_live(running) {
+                    self.trees.record_refused(running, CANCELLED_BY_USER, "the pose tree job ended");
+                    turns.programs.views.pose_tree_ended(running, "cancelled", None, None);
+                }
+            }
+            let Some(s) = turns.session() else { return };
+            let solved = match s.layer.jumbled() {
+                Some(j) => j.state().moved_count() == 0,
+                None => s.layer.snapshot().digest() == s.layer.kernel().solved().digest(),
+            };
+            let pos = s.layer.position();
+            turns.programs.views.follow_pose_tree(&self.opening, &pos, solved);
+        }
+    }
+}
+
+/// Starts a pose-tree job for `piece` (written name or piece id) and side (`right` 0 for left, 1 for right) over the
+/// last committed turns of the open jumbled solve back to the last time Jumble was switched on. The job runs on
+/// [`PoseTreeJobs`], is listed by [`crate::results::m6h_jobs`] under [`M6H_JOB_VIEW`], and publishes its result into
+/// the own-views panel as the program's own view (`author: "program"`).
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `piece` points to `piece_len` readable UTF-8 bytes;
+/// `out_job` is null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_pose_tree(
+    handle: *mut ShellHost,
+    piece: *const u8,
+    piece_len: usize,
+    right: u32,
+    out_job: *mut u64,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let piece_text = utf8(piece, piece_len, "piece")?;
+            let factor = match right {
+                0 => TreeFactor::Left,
+                1 => TreeFactor::Right,
+                other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a tree side (0 left, 1 right)"))),
+            };
+            shell.poll_pose_trees();
+            let (easel, opening, kernel, revision_num) =
+                (Easel::of(shell), shell.opening.clone(), Arc::clone(&shell.kernel), shell.revision);
+            let jumble_off = || (M6H_E_HOST, "Jumble is off; switch Jumble on to inspect a piece's pose tree".to_owned());
+            let (piece_id, resolved_name, exact, head_state, history_reader, pos, jumbled_identity, script_job) = {
+                let turns = shell.turns()?;
+                if let Some(script) = script_in_panel(turns) {
+                    return Err((M6H_E_HOST, format!("the panel is in use by {script}; stop it or ask again")));
+                }
+                let script_job = turns.programs.run_answer().get("job").and_then(Json::as_i64);
+                let (exact, derived) = turns.jumbled_snapshot().ok_or_else(jumble_off)?;
+                let session = turns.session().ok_or_else(|| (M6H_E_UNAVAILABLE, "no session is open".to_owned()))?;
+                if session.layer.jumbled().is_none() || session.layer.revision().mode != JUMBLE_ON_MODE {
+                    return Err(jumble_off());
+                }
+                let (piece_id, resolved_name) = resolve_piece_input(session.layer, piece_text)?;
+                (piece_id, resolved_name, exact, derived.state().clone(), session.layer.store().history_reader(),
+                    session.layer.position(), derived.identity().clone(), script_job)
+            };
+            let job = shell.next_command;
+            shell.next_command += 1;
+            if shell.trees.slot.as_ref().is_none_or(|(open, _)| open != &opening) {
+                shell.trees.close();
+                shell.trees.slot = Some((opening.clone(), PoseTreeJobs::new(Arc::clone(&exact), M6H_JOB_VIEW)));
+            }
+            let built_slot: Arc<Mutex<Option<BuiltTree>>> = Arc::new(Mutex::new(None));
+            let (worker_slot, names_cache, watch) = (Arc::clone(&built_slot), Arc::clone(&shell.trees.names), shell.trees.watch.clone());
+            let (target_order, target_revision, target_moves) = (pos.order, pos.revision.clone(), pos.moves);
+            let (opening_for_job, exact_for_names) = (opening.clone(), Arc::clone(&exact));
+            let label = format!("piece:{piece_id}:{}", factor.as_str());
+            let previous = shell.trees.slot.as_ref().expect("pose tree slot").1.submit_work(job, label, move |ctx, stop| {
+                if let Some(hook) = &watch { hook(); }
+                check_stop(stop, CancelPhase::WordProvenance, 0)?;
+                let expected_head = event_order(&target_revision.head)
+                    .ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("unreadable head {}", target_revision.head)))?;
+                let max_turns = MAX_PREFIXES - 1;
+                // Copy ONLY the active jumble rotation records (at most max_turns) under the store lock.
+                let (rev_records, total_turns) = history_reader
+                    .read_transactions(|txs| -> Result<(Vec<Json>, usize), PoseInputRefusal> {
+                        let (mut parent, mut idx_of, mut head) = (HashMap::new(), HashMap::new(), 0u64);
+                        for (idx, tx) in txs.iter().enumerate() {
+                            if tx.order > target_order { break; }
+                            if idx % 256 == 0 { check_stop(stop, CancelPhase::WordProvenance, idx)?; }
+                            match tx.kind {
+                                TransactionKind::Commit | TransactionKind::Crossing | TransactionKind::JumbleMove
+                                | TransactionKind::JumbleWord | TransactionKind::Exit => {
+                                    parent.insert(tx.order, head); idx_of.insert(tx.order, idx); head = tx.order;
+                                }
+                                TransactionKind::Undo | TransactionKind::Redo =>
+                                    if let Some(h) = event_order(&tx.revision.head) { head = h; },
+                                _ => {}
+                            }
+                        }
+                        if head != expected_head {
+                            return Err(PoseInputRefusal::InvalidTrace(format!("head e{head} disagrees with e{expected_head}")));
+                        }
+                        let (mut rev_records, mut total_turns, mut cur) = (Vec::new(), 0usize, head);
+                        loop {
+                            check_stop(stop, CancelPhase::WordProvenance, total_turns)?;
+                            let &idx = idx_of.get(&cur)
+                                .ok_or_else(|| PoseInputRefusal::InvalidTrace("no jumble.on crossing".into()))?;
+                            let tx = &txs[idx];
+                            if tx.kind == TransactionKind::Crossing { break; }
+                            match tx.kind {
+                                TransactionKind::JumbleMove => {
+                                    let rec = tx.rotation.as_ref().ok_or_else(|| {
+                                        PoseInputRefusal::InvalidTrace(format!("{} has no rotation record", tx.event))
+                                    })?;
+                                    total_turns += 1;
+                                    if rev_records.len() < max_turns { rev_records.push(rec.clone()); }
+                                }
+                                TransactionKind::JumbleWord => {
+                                    total_turns += tx.rotations.len();
+                                    for rec in tx.rotations.iter().rev() {
+                                        if rev_records.len() < max_turns { rev_records.push(rec.clone()); } else { break; }
+                                    }
+                                }
+                                _ => {}
+                            }
+                            cur = *parent.get(&cur).unwrap_or(&0);
+                        }
+                        Ok((rev_records, total_turns))
+                    })
+                    .map_err(|e| PoseInputRefusal::EngineError(e.detail))??;
+
+                // Undo turns backwards from the head's exact state, stopping at the 256-distinct-pose bound.
+                let mut cur_state = head_state;
+                let mut seen_poses: HashSet<String> = HashSet::new();
+                seen_poses.insert(matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece_id])));
+                let mut kept_rev: Vec<Twist> = Vec::with_capacity(rev_records.len());
+                let mut cut_for_poses = false;
+                for (idx, record) in rev_records.iter().enumerate() {
+                    check_stop(stop, CancelPhase::CollectPrefixes, idx)?;
+                    let tw = rotation::replay(ctx, record)
+                        .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
+                    let inv = Twist::new(ctx, tw.grip, transpose(&tw.matrix))
+                        .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
+                    let out = cur_state.apply(ctx, &inv, None, &[])
+                        .map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
+                    if out.status != JumbleStatus::Admissible {
+                        return Err(PoseInputRefusal::InvalidTrace(format!("backward undo refused at step {idx}")));
+                    }
+                    let key = matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece_id]));
+                    if !seen_poses.contains(&key) && seen_poses.len() >= MAX_DISTINCT_POSES {
+                        let back = cur_state.apply(ctx, &tw, None, &[])
+                            .map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
+                        if back.status != JumbleStatus::Admissible {
+                            return Err(PoseInputRefusal::InvalidTrace("failed to restore pose-cut start state".into()));
+                        }
+                        cut_for_poses = true;
+                        break;
+                    }
+                    seen_poses.insert(key);
+                    kept_rev.push(tw);
+                }
+                kept_rev.reverse();
+                let omitted = total_turns.saturating_sub(kept_rev.len());
+                let req = PoseTreeRequest { piece: piece_id, word: Arc::from(kept_rev), start: cur_state, factor, eval_budget: None };
+                let (trace, mut tree) = compute_tree(ctx, &req, stop)?;
+                if trace.end_digest() != target_revision.digest {
+                    return Err(PoseInputRefusal::InvalidTrace("pose tree end state disagrees with head".into()));
+                }
+                if omitted > 0 { tree.mark_history_cut(omitted, cut_for_poses); }
+                check_stop(stop, CancelPhase::PairwiseDistances, 0)?;
+                let piece_name = resolved_name.unwrap_or_else(|| {
+                    names_cache.get_or_init(|| Names::new(kernel.clone(), exact_for_names.clone()).map_err(|e| e.0))
+                        .as_ref().ok().and_then(|n| n.display(NameObject::Piece(piece_id)))
+                        .unwrap_or_else(|| format!("piece {piece_id}"))
+                });
+                let display_ctx = Context { identity: jumbled_identity.clone(), support: display_jumble::support_report(&easel.ctx.limits), ..(*easel.ctx).clone() };
+                let base = RevisionRef {
+                    session: target_revision.session.clone(), epoch: target_revision.epoch, identity: jumbled_identity,
+                    mode: Mode::JumbleOn, head: target_revision.state, state: target_revision.state,
+                    workspace: target_revision.workspace, protection: target_revision.protection, digest: target_revision.digest.clone(),
+                };
+                let vp = Viewport::new(SHEET.0, SHEET.1, SHEET.2).map_err(|e| PoseInputRefusal::PublicationRefused(e.to_string()))?;
+                let origin = SourceOrigin::missing(sha256_hex(b"program:pose_tree"), "program view: pose tree")
+                    .map_err(|e| PoseInputRefusal::PublicationRefused(e.to_string()))?;
+                let (pub_view, run_record) = tree.publish(TARGET, &base, &display_ctx, vp, &origin, omitted > 0 || !tree.drawing().2.complete)?;
+                let entry_title = format!("{piece_name} ({})", factor.as_str());
+                let answer = drawing(&pub_view, &Maker { module: "pose_tree", entry: &entry_title, author: PROGRAM_AUTHOR, text: &[] }, &[]).canonical();
+                if !stop.load(Ordering::Relaxed) {
+                    *worker_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(BuiltTree {
+                        opening: opening_for_job, revision: target_revision, moves: target_moves,
+                        drawn: Drawn { view: pub_view, source: Vec::new(), answer, piece_name: Some(piece_name) }, _run_record: run_record,
+                    });
+                }
+                Ok((trace, tree))
+            }).map_err(|e| (M6H_E_HOST, e.to_string()))?;
+            if let Some(prev) = previous {
+                shell.trees.built.remove(&prev.job());
+                shell.trees.record_refused(prev.job(), SUPERSEDED, "replaced by a newer pose tree request");
+            }
+            shell.trees.record_pending(job, revision_num);
+            shell.trees.built.insert(job, built_slot);
+            if let Some(turns) = shell.turns.as_mut() { turns.programs.views.pose_tree_started(job, script_job); }
+            if !out_job.is_null() { out_job.write(job); }
+            Ok(())
         })
     }
 }

@@ -22,7 +22,7 @@ conversation that gets the prompt, a picture and the solver's own last note. All
     open() -> dict       starts the program on the unit's session, and answers what the program says of itself (READY)
     see() -> bytes, dict the inside of the window at rest, as an RGB PNG of SIZE, or of ROWED if a row of small pictures stands under
                          it; in seconds after the last input its first `answer` and the moments of the `row`; and in `previews` how
-                         many previews the program had put up before the large picture was taken
+                         many previews the program had put up before the large picture was taken; `copy` only if it is a practice copy's
     previews() -> int    how many previews the program has put up since it started
     do(action, until)    does one action of tools.json, and nothing after the moment `until`: DONE, NOTHING or, if nobody knows,
                          PART; it raises `Exited` only as long as it has sent nothing
@@ -82,6 +82,7 @@ REASONS = {
     "finish": ("finished", False), "paused": ("paused", False),
     "decisions used up": ("solver", False), "actions used up": ("solver", False), "minutes used up": ("solver", False),
     "two replies without a call": ("solver", False), "the solver closed the program": ("solver", False),
+    "closed over unsaved text": ("solver", False),
     "crash": ("product", False), "no answer from the program": ("product", False),
     "refusal by the model": ("infrastructure", False), "no reply": ("infrastructure", False),
     "unusable reply": ("infrastructure", False), "unit stopped by the ledger": ("infrastructure", False),
@@ -97,6 +98,9 @@ REASONS = {
 }
 # After these a long unit goes on another time, if nothing else went wrong.
 PAUSES = ("paused", "interrupted", "lost focus", "no reply")
+# The program's exit code where its window closed over a draft word, a record's words or a recording that nobody had finished
+# (SessionLifecycle.UnsavedExit). It is no fault of the program, and where the driver closed the window it is nobody's.
+UNSAVED_EXIT, UNSAVED = 4, "closed over unsaved text"
 
 
 class Stop(Exception):
@@ -214,7 +218,7 @@ def tools(long: bool) -> list[dict]:
 
 def opening(task: dict, cards: str, start: dict) -> str:
     """The prompt with its three places filled. The names of the start state stand on lines of their own under the brief. Without a
-    brief it is the entry's, which tells the level's cards alone."""
+    brief it is the entry's, which tells the level's cards alone. In a `formal` run a last line says what does not count there."""
     if not task["brief"]:
         return check.marked(MESSAGES, "entry").replace("{cards of your level}", cards or "No prior lessons")
     named, wanted, brief = start.get("named"), task.get("named", {}), task["brief"]
@@ -226,14 +230,15 @@ def opening(task: dict, cards: str, start: dict) -> str:
         text = named[name]
         if not isinstance(text, str) or not text.isprintable() or not 0 < len(text) <= TEXT:
             raise Stop("fixture", f"{name} has no name that a person can read")
-        if LISTED in what:  # bare names of files, each once, and as many as the task says
+        if LISTED in what:  # names of files inside the unit's folder, as they are typed, each once, and as many as the task says
             files = text.split(" and ")
             if len(files) != {"a": 1, "two": 2}.get(what.split()[0], max(2, len(files))) or len(set(files)) != len(files) \
-                    or any(not file or file != file.strip() or re.search(r'[\\/:*?"<>|]', file) for file in files):
+                    or any(file != file.strip() or re.search(r'[\\:*?"<>|]', file) or {"", ".", ".."} & {*file.split("/")} for file in files):
                 raise Stop("fixture", f"{name} is not {what}")
         brief += f"{name}: {text}\n"
     places = {"{brief}": brief, "{cards of your level}": cards or "No prior lessons", "{n}": str(start["history"])}
-    return re.sub("|".join(map(re.escape, places)), lambda place: places[place[0]], check.marked(MESSAGES, "prompt"))
+    said = re.sub("|".join(map(re.escape, places)), lambda place: places[place[0]], check.marked(MESSAGES, "prompt"))
+    return f"{said}\n{check.marked(MESSAGES, 'formal')}" if start.get("formal") else said
 
 
 def unready(ready: object, wanted: dict) -> list[Stop]:
@@ -250,6 +255,15 @@ def unready(ready: object, wanted: dict) -> list[Stop]:
     return found
 
 
+def unlike(facts: dict, wanted: dict) -> list[Stop]:
+    """All that this start shows of itself and that is not as the run's seal has it. What a start does not show is not proven."""
+    others = {name: facts.get(name) for name in wanted if facts.get(name) != wanted[name]}
+    silent = [name for name, value in others.items() if value is None]
+    found = [Stop("incomplete evidence", f"the program does not show its {', '.join(silent)}")] if silent else []
+    others = {name: value for name, value in others.items() if value is not None}
+    return ([Stop("wrong identity", f"not as sealed: {json.dumps(others)}")] if others else []) + found
+
+
 # ---- the unit ----------------------------------------------------------------------------------------------------------
 
 def unproven(rows: list[dict]) -> bool:
@@ -260,15 +274,17 @@ def unproven(rows: list[dict]) -> bool:
 class Unit:
     """A unit named `name` (`<run>/<task>/<number>`). `task` is what `check.solver_view` answers, or ENTRY, `cards` the text of
     cards.py and `start` the start state: `named`, `history` and `practice_fixture` of fixtures.py's record, in `ready` what the
-    program has to say of itself, and in `program` the digest of the list of its files. `search` answers where a private text stands,
-    and `rest` whether a person wants a pause."""
+    program has to say of itself, in `program` the digest of the list of its files, in `shows` what each start has to show of itself,
+    and in `formal` whether the run is one of the two that count. `search` answers where a private text stands,
+    `rest` whether a person wants a pause, and `channel` names who plays: a script's unit is never a solver's."""
 
     def __init__(self, name: str, task: dict, cards: str, start: dict, window, evidence: record.Evidence,
-                 search: Callable[[], list[str]] = list, long: bool = False, rest: Callable[[], bool] = bool, clock=time) -> None:
+                 search: Callable[[], list[str]] = list, long: bool = False, rest: Callable[[], bool] = bool, clock=time,
+                 allow_restart: bool = False, channel: str | None = None) -> None:
         self.name, self.task, self.start, self.window, self.evidence = name, task, start, window, evidence
-        self.search, self.long, self.rest, self.clock = search, long, rest, clock
+        self.search, self.long, self.rest, self.clock, self.allow_restart = search, long, rest, clock, allow_restart
         self.prompt, self.tools = opening(task, cards, start), tools(long)
-        self.pins = {"unit": name, "long": long, "limits": task["limits"], "program": start.get("program"), **{
+        self.pins = {"unit": name, "channel": channel, "long": long, "limits": task["limits"], "program": start.get("program"), **{
             what: record.sha(json.dumps(value, sort_keys=True).encode())
             for what, value in (("prompt", self.prompt), ("tools", self.tools), ("start", start))}}
         rows, decisions = evidence.rows, [row for row in evidence.rows if row["kind"] == "decision"]
@@ -284,6 +300,7 @@ class Unit:
         self.shown, self.given = {}, None  # the last look, and the last one that the solver was told of
         self.ends, self.unknown, self.dead = [], None, None
         self.report = None  # whether the report on the feel is there, once it was asked for
+        self.facts = dict  # what the start that has just been shows of itself
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
         self.record = None  # the attempt's private record (private_record.py), if the unit's file asks for one
         if rows:
@@ -399,9 +416,9 @@ class Unit:
     def open(self) -> None:
         self.let_go()  # a driver that was killed may have held something
         ready = self.window.open()
-        self.opened = True
-        self.note("opened", ready=ready)
-        self.meet(unready(ready, self.start["ready"]) + self.private())
+        self.opened, facts = True, self.facts()
+        self.note("opened", ready=ready, facts=facts)
+        self.meet(unready(ready, self.start["ready"]) + unlike(facts, self.start.get("shows", {})) + self.private())
         self.window.previews()  # a program that does not count them is played no further
 
     def look(self) -> bytes:
@@ -427,9 +444,11 @@ class Unit:
         self.opened = False
         self.note("exit", code=gone.code)
         self.let_go()
+        if gone.code == UNSAVED_EXIT and self.sent:
+            raise Stop(UNSAVED, f"exit code {gone.code}")
         if gone.code or not self.sent:
             raise Stop("crash", f"exit code {gone.code}")
-        if "close the program" not in self.task["brief"]:
+        if not self.allow_restart and "close the program" not in self.task["brief"]:
             raise Stop("the solver closed the program")
         self.open()
 
@@ -627,10 +646,12 @@ class Unit:
         return self.end(end, ask)
 
     def close(self) -> None:
-        """Closes the program. One that has to be ended, or that ends with an error, has crashed."""
+        """Closes the program. One that has to be ended, or that ends with an error, has crashed. Unsaved text is said beside the end."""
         opened, self.opened = self.opened, False
         found = self.window.close()
         self.note("closed", **found)
+        if opened and found["code"] == UNSAVED_EXIT and not found["ended"]:
+            raise Stop(UNSAVED, f"at the end: {found}")
         if opened and (found["code"] or found["ended"]):
             raise Stop("crash", f"at the end: {found}")
 
@@ -646,9 +667,11 @@ class Unit:
 
     def became(self) -> dict:
         """The one end of the unit, as far as it is known now, is the strongest: a stop of the run before all others, a fault of
-        anything else before one of the solver, and `finish` last."""
-        end = max(self.ends, key=lambda one: (one.stops_run, {"finished": 0, "paused": 0, "solver": 1}.get(one.kind, 2)))
-        pause = self.long and len(self.ends) == 1 and end.reason in PAUSES
+        anything else before one of the solver, and `finish` last. Text that was unsaved when the driver closed the window takes no
+        unit's end from it."""
+        ends = [one for one in self.ends if one.reason != UNSAVED] or self.ends
+        end = max(ends, key=lambda one: (one.stops_run, {"finished": 0, "paused": 0, "solver": 1}.get(one.kind, 2)))
+        pause = self.long and len(ends) == 1 and end.reason in PAUSES
         return {"unit": self.name, "class": "paused" if pause else end.kind, "reason": end.reason,
                 "stops_run": end.stops_run and not pause, "note": end.note,
                 "also": [[one.reason, one.note] for one in self.ends if one is not end],

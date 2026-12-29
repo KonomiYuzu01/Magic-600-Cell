@@ -184,7 +184,7 @@ public sealed partial class JumbleHost
 
 // The tint legend on a view's border: the mode's title, then each entry's swatch (an outline square for the outline
 // modes, a filled one for the height ramp) with its label and its count of pieces. Its line is the legend in words.
-public sealed partial class TintLegendRow : HFlowContainer
+public sealed partial class TintLegendRow : HFlowContainer, IFolds
 {
     public const string NodeName = "JumbleTintLegend";
     private readonly Func<TokenSet> tokens;
@@ -201,6 +201,8 @@ public sealed partial class TintLegendRow : HFlowContainer
     {
         Name = NodeName; this.tokens = tokens; MouseFilter = MouseFilterEnum.Pass;
     }
+
+    public void Fold(bool on) => Visible = !on;
 
     public void Show(TintMode mode, IReadOnlyList<TintLegendEntry> entries, string line)
     {

@@ -38,6 +38,7 @@ public sealed record LiveJumble(LiveState State, string Opening, string Session,
 {
     public const string NotYet = "not known yet at this state";
     public static readonly LiveJumble Unknown = new(LiveState.Pending, "", "", "", "", "", "", 0, null, null, null);
+    public GlobalTotals? Early { get; private set; }
 
     // Why there are no numbers, or null where there are.
     public string? Why => Facts != null ? null : State == LiveState.Failed ? "could not be read: " + (Message ?? "the host gives no reason") : NotYet;
@@ -68,9 +69,18 @@ public sealed record LiveJumble(LiveState State, string Opening, string Session,
         string Of(string name) => key.ValueKind != JsonValueKind.Object ? "" : key.GetProperty(name) is var v && v.ValueKind == JsonValueKind.String ? v.GetString()! : v.GetRawText();
         var record = new LiveJumble(state, Of("opening"), Of("session"), Of("epoch"), Of("menu"), "", Of("digest"), root.GetProperty("revision").GetUInt64(),
             locks.ValueKind == JsonValueKind.Number ? locks.GetUInt64() : null, root.GetProperty("message").GetString(), null);
-        if (state is not (LiveState.Complete or LiveState.Incomplete)) return record;
         // What the answer says of its state and of the locks stands also where its numbers do not read.
-        try { return Numbers(record, seen, poses); }
+        try
+        {
+            if (root.TryGetProperty("early", out JsonElement early) && early.ValueKind != JsonValueKind.Null)
+            {
+                if (state != LiveState.Pending || seen.ValueKind != JsonValueKind.Null || record.Digest.Length == 0 ||
+                    early.GetProperty("state_digest").GetString() != record.Digest)
+                    throw new FormatException("the early totals do not match the pending state");
+                return record with { Early = GlobalTotals.Early(early, early.GetProperty("domains").GetInt32()) };
+            }
+            return state is LiveState.Complete or LiveState.Incomplete ? Numbers(record, seen, poses) : record;
+        }
         catch (Exception wrong) { return record with { State = LiveState.Failed, Message = wrong.Message }; }
     }
 
@@ -180,7 +190,7 @@ public sealed class ExitRefusal
         if (at != revision || now.Facts is not { OffLattice: { Count: > 0 } pieces } || now.Revision != revision) return null;
         string more = pieces.Count > Listed ? "\nand " + LiveJumble.N(pieces.Count - Listed) + " more. The off-lattice tint marks every one in the views." : "";
         return ("Jumble stays on: " + (pieces.Count == 1 ? "1 piece is" : LiveJumble.N(pieces.Count) + " pieces are") + " off the lattice.",
-            "Pieces off the lattice: " + string.Join(" ", pieces.Take(Listed).Select(OrbitAtlas.Piece)) + more);
+            "Pieces off the lattice: " + string.Join(" ", pieces.Take(Listed).Select(PlaceNames.Listed)) + more);
     }
 }
 

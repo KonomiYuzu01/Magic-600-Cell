@@ -17,7 +17,7 @@ pub const PAGE_BYTES: usize = 128 * 1024;
 const NO_SCRAMBLE: &str = "A scramble is not saved as a macro.";
 const NO_WORD: &str = "Only turns that the solver committed with Jumble off become a macro: no start, reset or import.";
 const NO_RUN: &str = "These entries do not follow each other.";
-const NO_BRANCH: &str = "session.branch.select is not built.";
+const NO_BRANCH: &str = "A branch is not continued here: go back to a place that you marked on it.";
 /// What the page says when an action of this opening has no note because the note could not be written.
 const NO_TIME: &str = "Time not recorded.";
 
@@ -118,7 +118,7 @@ impl Ledger {
             let (block, witness) = (entry.block.clone()?, entry.witness.as_ref()?);
             let origin = self.notes.get(order).and_then(|note| note.origin.as_ref());
             let document = origin.and_then(notes::Origin::document).map(str::to_owned);
-            Some((witness.literal.clone(), notes::Maker { block, document }))
+            Some((witness.literal.clone(), notes::Maker { block, document, import: None }))
         };
         let made = self.moves.iter().rev().filter_map(made).filter(|(_, maker)| notes::by_program(&maker.block));
         made.take(notes::PROPOSED).collect()
@@ -413,13 +413,14 @@ impl<S: Store> CommandLayer<S> {
             actions.insert("rollback".into(), self.roll_action(order));
             actions.insert("partial".into(), self.partial_action(order, None));
             actions.insert("copy".into(), self.word_action(order, false, false));
-            actions.insert("preview".into(), self.word_action(order, true, false));
+            let preview = self.word_action(order, true, false);
+            actions.insert("preview".into(), Import::mark(preview, self.import_at(order)));
             let saved = self.turns_of(order).and_then(|_| self.availability(MACRO_SAVE_ROW));
             let hint = |()| object([("entry", number(order)), ("row", text(MACRO_SAVE_ROW))]);
             actions.insert("save".into(), saved.map_or_else(|error| unavailable(&error.detail), hint));
             actions.insert("branch".into(), unavailable(NO_BRANCH));
         }
-        object([
+        let row = object([
             ("entry", number(order)),
             ("event", event),
             ("class", text(entry.class)),
@@ -434,7 +435,8 @@ impl<S: Store> CommandLayer<S> {
             ("witness", witness),
             ("partial", place(node.and_then(|n| n.partial))),
             ("actions", Value::Object(actions)),
-        ])
+        ]);
+        Import::mark(row, self.import_at(order))
     }
 
     /// Resolve {history, at, entry, action, move?, from?} against a fresh reading.
@@ -489,16 +491,18 @@ impl<S: Store> CommandLayer<S> {
             "copy" | "preview" => {
                 let word = self.word_action(order, action == "preview", true);
                 let origin = self.origin_at(order);
-                if !matches!(origin, Some(notes::Origin::Turn | notes::Origin::Typed)) {
+                let import = self.import_at(order);
+                if import.is_some() || !matches!(origin, Some(notes::Origin::Turn | notes::Origin::Typed)) {
                     // A partial undo has no block of its own: its turns are some of the word that it steps back in.
                     let whole = self.nodes.get(&order).and_then(|node| node.partial).map_or(order, |(whole, _)| whole);
                     let block = self.ledger.block(whole).map(str::to_owned);
                     let document = origin.as_ref().and_then(notes::Origin::document).map(str::to_owned);
                     // A copy is the draft itself; a preview has it in its arguments.
                     let draft = word.get("args").and_then(|args| args.get("draft")).unwrap_or(&word);
-                    self.propose(draft, block, document);
+                    let maker = |block| notes::Maker { block: self.part_block(block, import), document, import };
+                    self.propose(draft, block.map(maker));
                 }
-                word
+                Import::mark(word, import.filter(|_| action == "preview"))
             }
             "save" => self.save_action(from.unwrap_or(order), order),
             "branch" => unavailable(NO_BRANCH),

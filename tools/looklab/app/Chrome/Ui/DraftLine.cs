@@ -152,12 +152,13 @@ public sealed partial class DraftLine : PanelContainer
         field.TextChanged += text => source.Type(name, text);
         // With Shift the draft is previewed as soon as the word is in it.
         field.GuiInput += e => NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name));
-        // Every key but the two that leave the field is the field's. One that it does not use would go on to the window's rows, and
-        // Ctrl+Z to the puzzle: so does each key where it only shows the beginning of a long word, or is not edited after Esc.
+        // Every key of a text but the two that leave the field is the field's. One that it does not use would go on to the window's rows,
+        // and Ctrl+Z to the puzzle: so does each key where it only shows the beginning of a long word, or is not edited after Esc.
         field.GuiInput += e =>
         {
-            if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) }) return;
-            if (!field.Editable) field.AcceptEvent(); else if (!field.IsEditing()) field.Edit();
+            if (e is not InputEventKey { Pressed: true, Keycode: not (Key.Tab or Key.Escape) } key) return;
+            if (!field.Editable) { if (KeyMapModel.FieldKeeps(Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode)))) field.AcceptEvent(); }
+            else if (!field.IsEditing()) field.Edit();
         };
         entry.AddChild(Icon(SolveDraft.EditRow, "Write", $"Write this word into {name}", SolveDraft.Enters + name, "write"));
         Button drop = Icon(SolveDraft.EditRow, "Drop", "Throw the typed word away", SolveDraft.Drops + name); entry.AddChild(drop);
@@ -169,8 +170,8 @@ public sealed partial class DraftLine : PanelContainer
     public static bool InText(ChromeFrame frame, string key) => frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit
         && frame.Keys?.Resolve(key, frame.KeyContexts()) is { Command: SolveDraft.PreviewRow, Argument: null, Context: Keymap.Global };
 
-    // The field of the phase that a key opened takes the next keys. A press of the mouse leaves them to the turns.
-    public void FocusField() { foreach (PhaseBox box in boxes) if (box.Entry.IsVisibleInTree()) box.Field.GrabFocus(); }
+    // The field of the phase that a key or a press opened takes the next keys. One that is not in sight takes none.
+    public void FocusField(string? phase = null) { foreach (PhaseBox box in boxes) if ((phase ?? box.Name) == box.Name && box.Entry.IsVisibleInTree()) box.Field.GrabFocus(); }
 
     private static void Tell(Label label, string? text) { label.Visible = text is { Length: > 0 }; label.Text = text ?? ""; }
 
@@ -203,6 +204,8 @@ public sealed partial class DraftLine : PanelContainer
             if (box.Field.Text != text) box.Field.Text = text;
             box.Field.Editable = whole;
         }
+        // After Use the filled phase and Preview would stand below the edge of a low window.
+        if (source.Filled()) InSight.Bring(this, boxes[^1].Head, Preview);
     }
 }
 

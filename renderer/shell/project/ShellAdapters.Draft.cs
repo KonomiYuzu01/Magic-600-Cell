@@ -92,7 +92,8 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
 
     public void Step(ulong adopted)
     {
-        if (_seat is { } seat) _model?.Step(_line?.IsVisibleInTree() == true, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+        if (_seat is { } seat) _model?.Step(_line?.IsVisibleInTree() == true, D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0,
+            _bar is { Model: { Pending: null, Working: null } } bar && bar.IsVisibleInTree());
     }
 
     public bool Handles(string command, string? argument) => _seat != null && SolveDraft.Handles(command, argument);
@@ -105,8 +106,10 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
     {
         _asked = asked;
         try { _model?.Press(command, argument); } finally { _asked = null; }
-        // The key that opens a field goes on in it, once the field stands.
-        if (command == SolveDraft.EditRow && argument is null && _line is { } line) Callable.From(() => { if (GodotObject.IsInstanceValid(line)) line.FocusField(); }).CallDeferred();
+        // The field that this press opened takes the next keys, once it stands. Where a view stays chosen over a press on a panel (a
+        // measured or scripted run), the keys after a click are the view's.
+        if (_model?.Takes(command, argument) is { } phase && _line is { } line && (argument is null || _seat?.Frame.Choice is not { Kept: true }))
+            Callable.From(() => { if (GodotObject.IsInstanceValid(line)) line.FocusField(phase); }).CallDeferred();
     }
 
     private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("draft"));

@@ -15,6 +15,9 @@
 //! - A computation holds the exclusive lane against runs alone. The solver's next preview takes its place
 //!   (`cancelled(superseded)`), and the solver's other jobs go on beside it.
 //! - No preview commits while another one is computed ([`CommandLayer::computing`]).
+//! - The word that a run ended with is handed out by [`CommandLayer::take_run_preview`] alone. Its run goes on meanwhile,
+//!   its computation ends with its run, and the preview takes the slot by the rules of a run's word
+//!   ([`super::run_preview`]), which are asked again when the result comes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -30,6 +33,8 @@ pub(super) struct Held {
     stop: Stop,
     letters: usize,
     basis: Basis,
+    /// The job of the run that ended with the word, when a run did.
+    pub(super) run: Option<u64>,
 }
 
 /// Stops the computation when the layer lets go of its job.
@@ -427,20 +432,28 @@ impl<S: Store> CommandLayer<S> {
     pub fn take_preview_job(&mut self, longer_than: usize) -> Option<PreviewJob> {
         let long = |job: &Job| job.kind.letters().is_some_and(|letters| letters > longer_than);
         let at = self.jobs.iter().position(long)?;
-        let Job { id, command, scope, lane, kind } = self.jobs.remove(at)?;
-        self.generation += 1;
-        let work = match self.preview_work(id, &command, kind) {
-            Ok(work) => work,
+        let job = self.jobs.remove(at)?;
+        let key = (job.scope.clone(), job.command.clone());
+        match self.hand_out(at, job, None) {
+            Ok(work) => Some(work),
             Err(error) => {
-                self.settle(&(scope, command), Status::Failed(error));
+                self.settle(&key, Status::Failed(error));
                 self.reconcile_children();
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// Gives out the computation of preview job `job`, which is on its lane at `at` from now on as one that is computed
+    /// elsewhere. `run` is the job of the run that ended with its word.
+    pub(super) fn hand_out(&mut self, at: usize, job: Job, run: Option<u64>) -> Result<PreviewJob, Error> {
+        self.generation += 1;
+        let Job { id, command, scope, lane, kind } = job;
+        let work = self.preview_work(id, &command, kind)?;
         let stopped = Arc::new(AtomicBool::new(false));
-        let held = Held { stop: Stop(Arc::clone(&stopped)), letters: work.letters(), basis: work.basis() };
+        let held = Held { stop: Stop(Arc::clone(&stopped)), letters: work.letters(), basis: work.basis(), run };
         self.jobs.insert(at, Job { id, command, scope, lane, kind: JobKind::Computing(Box::new(held)) });
-        Some(PreviewJob { stopped, work })
+        Ok(PreviewJob { stopped, work })
     }
 
     /// Takes in what a worker computed and settles the preview's receipt, which is the answer. The result of a job that
@@ -450,11 +463,17 @@ impl<S: Store> CommandLayer<S> {
         let of = |job: &Job| matches!(&job.kind, JobKind::Computing(held) if Arc::ptr_eq(&held.stop.0, &built.stopped));
         let at = self.jobs.iter().position(of)?;
         let JobKind::Computing(held) = &self.jobs[at].kind else { unreachable!("the position names a computation") };
-        let current = self.basis_current(&held.basis);
+        let (current, run) = (self.basis_current(&held.basis), held.run);
         let key = (self.jobs[at].scope.clone(), self.jobs[at].command.clone());
         if current {
             let job = self.jobs.remove(at)?;
-            self.land(job.id, &key, built.made);
+            // The solver may see a preview by now that no frame had shown when the run ended.
+            let refused = run.and_then(|run| self.run_word_shows(run).err());
+            let made = match (built.made, refused) {
+                (Made::Preview(..), Some(error)) => Made::Failed(error),
+                (made, _) => made,
+            };
+            self.land(job.id, &key, made);
         } else {
             self.end_computing(CancelReason::ReplacedRevision);
         }
@@ -486,6 +505,7 @@ impl<S: Store> CommandLayer<S> {
             replaced: self.replacing(),
             source,
             origin: None,
+            import: None,
         };
         let (head, entered, of) = match kind {
             JobKind::Preview { recipe, drafted, caller } => {
@@ -494,12 +514,13 @@ impl<S: Store> CommandLayer<S> {
                 if let Caller::Runtime { run } = &caller {
                     self.run_may_preview(run)?;
                 }
-                let Drafted { digest, resolved, origin, whole, prepared, block } = drafted;
+                let Drafted { digest, resolved, origin, import, whole, prepared, block } = drafted;
                 let source = match &block {
                     Some(block) => self.block_source(block).map(|(label, _)| label),
                     None => self.source_of(resolved.as_ref()).or(whole),
                 };
-                let head = head(caller, &digest, source, prepared);
+                let mut head = head(caller, &digest, source, prepared);
+                head.import = import;
                 let (kernel, base) = (Arc::clone(&self.kernel), self.current.clone());
                 (head, origin, Of::Retained { kernel, base, recipe, resolved, block })
             }
@@ -541,7 +562,10 @@ impl<S: Store> CommandLayer<S> {
                 Status::Failed(error)
             }
             Made::Preview(mut slot, mut result, maker) => {
-                let named = maker.is_some_and(|maker| self.name_maker(&mut slot, &maker));
+                let named = maker.is_some();
+                if let Some(maker) = maker {
+                    self.name_maker(&mut slot, &maker);
+                }
                 let summary = match (&mut slot, self.replacing()) {
                     (Slot::Retained(preview), replaced) if named || preview.replaced != replaced => {
                         preview.replaced = replaced;
@@ -574,6 +598,7 @@ impl<S: Store> CommandLayer<S> {
         let job = self.jobs.remove(at).expect("the position is in range");
         let state = match reason {
             CancelReason::Superseded(_) => PreviewState::Replaced,
+            CancelReason::ByUser => PreviewState::Cancelled,
             _ => PreviewState::Discarded,
         };
         self.note_end(&job, state);

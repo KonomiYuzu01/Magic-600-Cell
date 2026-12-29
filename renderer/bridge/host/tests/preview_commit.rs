@@ -3,6 +3,7 @@
 //! fixture outcome, not a GPU run and not input evidence.
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod references;
 
 mod record_views {
     mod films;
@@ -460,6 +461,40 @@ fn committed(told: Told) {
 
 // ----- P4-05: a preview counts as shown only when a confirmed frame drew it
 
+#[test]
+fn only_a_confirmed_live_preview_beside_a_reference_permits_commit() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let preview = run.preview(letters(&[1]));
+    let half = SIZE.0 / 2;
+    // SAFETY: the handle and its shim are live and exclusively used here.
+    unsafe {
+        let slot = references::install(&mut *run.host);
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, half, SIZE.1, 0));
+        run.ok(m6h_set_pane(run.host, 1, VIEW.0, half as i32, 0, half, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.host, 0, AFTER));
+        assert!((*run.host).set_pane_reference(0, slot).is_err());
+        run.ok(m6h_set_pane_flags(run.host, 0, 0));
+        (*run.host).set_pane_reference(0, slot).unwrap();
+        assert_eq!(m6h_set_pane_flags(run.host, 0, AFTER), M6H_E_INVALID_ARGUMENT);
+        assert_eq!(run.frame().panes, 2);
+        run.confirm();
+        run.ok(m6h_preview_report(run.host));
+        let report = run.answer();
+        assert_eq!(member(&report, &["drawn", "panes"]).as_array().unwrap().len(), 1);
+        refused(run.execute(preview), code::NO_FRESH_PREVIEW);
+        run.ok(m6h_set_pane_flags(run.host, 1, BEFORE));
+        run.frame();
+        // The newly configured live pane cannot turn the previous frame into an after image.
+        run.ok(m6h_set_pane_flags(run.host, 1, AFTER));
+        run.confirm();
+        refused(run.execute(preview), code::NO_FRESH_PREVIEW);
+        run.frame();
+        refused(run.execute(preview), code::NO_FRESH_PREVIEW);
+        run.confirm();
+        committed(run.execute(preview));
+    }
+}
+
 /// Neither the one-view frame nor a composite without a preview pane draws the effect, so neither lets it commit.
 #[test]
 fn a_frame_without_a_preview_pane_lets_nothing_commit() {
@@ -567,7 +602,7 @@ fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
             let mut frame = M6hFrame::default();
             // SAFETY: a live handle and a writable row. A pane outside the window fails the frame.
             unsafe { m6h_frame(run.host, &mut frame) };
-            assert!(way != "Local is hidden" || (frame.held, frame.panes) == (1, 0), "{frame:?}");
+            assert!(way != "Local is hidden" || (frame.held, frame.panes) == (1, 1), "the frame that stays: {frame:?}");
         }
         let mut told = run.execute(preview);
         if is_refused(&told, code::NO_FRESH_PREVIEW) {
@@ -1229,6 +1264,23 @@ fn a_menu_word_is_drawn_and_commits_with_its_own_arguments() {
     assert_eq!(cursor("after"), cursor("before") + 1, "the whole word is one step");
     refused(run.told("jumble.word.commit", &args), code::REVISION_CHANGED);
     assert_eq!(run.head(), post);
+}
+
+/// K2: a pane that the solver moves while a word is shown is a step of the layout. The word still commits with the arguments
+/// its answer gave, and a turn in between still refuses it.
+#[test]
+fn a_shown_word_commits_after_a_step_of_the_layout() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_ON);
+    let layout = json::parse(br#"{"layout":{"hand1":"YWJj"}}"#).unwrap();
+    let receipt = run.draft(menu_letters(&twists(8)));
+    run.pane(AFTER);
+    let first = member(&run.result(&receipt), &["value", "commit_args"]).clone();
+    run.shown();
+    assert_eq!(run.told("work.layout.set", &layout).map(|(status, _)| status).as_deref(), Ok("completed"));
+    committed(run.told("jumble.word.commit", &first));
+    run.install();
+    assert_eq!(Some(run.head().as_str()), member(&first, &["post"]).as_str());
+    refused(run.told("jumble.word.commit", &first), code::REVISION_CHANGED);
 }
 
 /// B7: a letter whose cap is blocked gives only its typed reason, with the pieces in the way; the pending preview and

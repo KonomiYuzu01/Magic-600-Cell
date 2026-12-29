@@ -12,6 +12,7 @@ use std::time::Duration;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_session_inventory};
+use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::research::{
     m6h_research_grant_read, m6h_research_invoke, m6h_research_open, m6h_research_read, m6h_research_status,
 };
@@ -100,6 +101,20 @@ impl Host {
     #[allow(dead_code)] // for host/tests/k2_fixtures.rs
     pub fn status(&self) -> Result<Value, String> {
         self.send(&json::object([]))
+    }
+
+    /// The value of the reading `name`, one that takes no arguments, as the window asks for it.
+    pub fn reading(&self, name: &str) -> Result<Value, String> {
+        self.reading_with(&json::object([("read", Value::String(name.to_owned()))]))
+    }
+
+    /// The value of a reading given as its full JSON request.
+    #[allow(dead_code)] // for host/tests/k2_fixtures.rs
+    pub fn reading_with(&self, request: &Value) -> Result<Value, String> {
+        let asked = request.canonical();
+        // SAFETY: a live handle and readable bytes.
+        self.done(unsafe { m6h_solve_read(self.handle, asked.as_ptr(), asked.len()) })?;
+        self.answer()?.get("value").cloned().ok_or_else(|| "no value of reading".to_owned())
     }
 
     /// Sends `row` as the shell does; the answer is its receipt, a refusal's too.

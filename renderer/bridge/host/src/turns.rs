@@ -707,17 +707,56 @@ fn protected_pieces(exact: &Exact, orbits: &[usize]) -> Vec<u32> {
         .collect()
 }
 
+/// `args` with each revision that they name brought up to the count of workspace records, where nothing else of it changed.
+/// A pane that the solver moves is such a record (K2), and a word that the window read or showed before it is still the
+/// word of this state: the layer compares every other field, and a commit's poses, orbits and shown preview besides.
+fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> Value {
+    let now = layer.revision().to_json();
+    let named = layer.table().row(row).map(|row| &row.arguments);
+    if let (Some(named), Value::Object(fields)) = (named, &mut args) {
+        for (name, value) in
+            fields.iter_mut().filter(|(name, _)| named.get(*name).is_some_and(|ty| ty == "RevisionRef"))
+        {
+            let mut then = value.clone();
+            if let (Value::Object(then), Some(count)) = (&mut then, now.get("workspace")) {
+                then.insert("workspace".to_owned(), count.clone());
+            }
+            if then == now {
+                *value = then;
+            }
+        }
+    }
+    args
+}
+
 /// The absolute menu arguments of item `item` at cap `cap` at `revision`: the one builder the fixture's letters, a
 /// read-only preview, its explicit commit and the twist rows (read on the frame thread or ahead) all use.
-fn menu_args(pin: &MenuPin, cap: u32, item: u64, revision: Value) -> Value {
+fn menu_letter(pin: &MenuPin, item: u64) -> Value {
     let text = |s: &str| Value::String(s.to_owned());
     let request = String::from_utf8_lossy(&menu_request(&pin.set, &pin.order, item)).into_owned();
-    let letter = json::object([
+    json::object([
         ("request", Value::String(request)),
         ("operation", json::object([("kind", text("menu_direct"))])),
         ("menu", json::object([("set", text(&pin.set)), ("order", text(&pin.order))])),
-    ]);
-    json::object([("cap", Value::Int(i64::from(cap))), ("letter", letter), ("revision", revision)])
+    ])
+}
+
+fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) {
+    if row == JUMBLE_TWIST_ROW {
+        if let Value::Object(ref mut fields) = args {
+            if let Some(Value::Int(n)) = fields.get("letter") {
+                if let Ok(item) = u64::try_from(*n) {
+                    fields.insert("letter".to_owned(), menu_letter(pin, item));
+                    return (args, true);
+                }
+            }
+        }
+    }
+    (args, false)
+}
+
+fn menu_args(pin: &MenuPin, cap: u32, item: u64, revision: Value) -> Value {
+    json::object([("cap", Value::Int(i64::from(cap))), ("letter", menu_letter(pin, item)), ("revision", revision)])
 }
 
 /// The certified transform row of item `item` of `menu` at cap `cap` on `state`, a copy of the head's poses at
@@ -1208,7 +1247,8 @@ impl Turns {
                 steps.push(Step { document, ..step });
             }
         }
-        for mut open in std::mem::take(&mut self.open) {
+        let mut jobs = std::mem::take(&mut self.open).into_iter();
+        while let Some(mut open) = jobs.next() {
             let receipt = layer.outcome(&open.command, &open.request).unwrap_or_else(|| Receipt {
                 command: open.command.clone(),
                 request: open.request.clone(),
@@ -1222,8 +1262,17 @@ impl Turns {
             // The one change that no other command explains is this job's own, such as a workspace row's completion.
             let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
             let after = if ended { now.clone() } else { at.clone() };
-            // Compare the layer's position, before the step gives a refusal its no-effect position.
-            open.work.refusal(Ok(&receipt), &at, &now);
+            // Keep unexplained changes visible, but a sibling's durable receipt owns its change.
+            if open.work.is_told() && matches!(receipt.status, Status::Refused(_) | Status::Failed(_)) {
+                let sibling = at != now && jobs.as_slice().iter().any(|j| {
+                    layer.outcome(&j.command, &j.request).is_some_and(|r| match r.status {
+                        Status::Committed(_) => true,
+                        Status::Completed(c) => c.kind == c600_command::receipt::CompletionKind::Workspace,
+                        _ => false,
+                    })
+                });
+                open.work.refusal(Ok(&receipt), &at, if sibling { &after } else { &now });
+            }
             self.solve.preview(layer, open.job);
             let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), now.order);
             let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
@@ -1272,6 +1321,7 @@ impl Turns {
             services::accept(&mut self.services, layer);
         }
         self.solve.open(self.at.revision.epoch);
+        self.solve.drafts(&self.services, false);
         self.steps.get_or_insert_default();
     }
 
@@ -1309,6 +1359,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_deref_mut() {
             layer.end_document_jobs();
         }
+        self.solve.drafts(&self.services, true);
         self.services.end();
         self.reconcile(None);
         for mut step in self.take_steps() {
@@ -1776,12 +1827,23 @@ impl Turns {
     /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
     pub(crate) fn send(&mut self, row: &str, args: Value) -> Result<Result<Receipt, LayerError>, String> {
         let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
-        let prepared = self.shell.prepare(layer, row, args.clone());
-        let work = self.solve.dispatch(prepared.as_ref().ok().map(|invocation| &*invocation.command));
-        let answer = prepared.map(|invocation| self.shell.send(layer, invocation));
+        let previous = layer.revision().clone();
+        let (args, shorthand) = expand_menu_turn(&self.pin, row, args);
+        let args = standing(layer, row, args);
+        let (work, answer) = if shorthand && self.puzzle != Puzzle::JumbleOn {
+            (self.solve.dispatch(None), Err(LayerError::new("KN5:input.menu_word_needs_jumble_on", "Jumble is off")))
+        } else {
+            let prepared = self.shell.prepare(layer, row, args.clone());
+            let work = self.solve.dispatch(prepared.as_ref().ok().map(|invocation| &*invocation.command));
+            (work, prepared.map(|invocation| self.shell.send(layer, invocation)))
+        };
+        let is_menu = row == JUMBLE_TWIST_ROW;
         let row = row.to_owned();
-        self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone(), work }));
+        let moved = self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone(), work }));
         self.sync_mode()?;
+        if is_menu && moved {
+            self.read_ahead(&previous);
+        }
         Ok(answer)
     }
 
@@ -1832,6 +1894,28 @@ impl Turns {
         end
     }
 
+    /// Hands the word of one ended run to the worker when it is as long as a word of the solver's that goes there, once a
+    /// host follows the session ([`crate::computing`]). Whether the run waits for its preview: then
+    /// [`Turns::run_preview`] and [`Turns::end_run`] report it, and otherwise [`Turns::finish_run`].
+    pub(crate) fn hand_run(&mut self, job: u64, word: &RunWord) -> bool {
+        let Some(layer) = self.layer.as_deref_mut().filter(|_| self.steps.is_some()) else { return false };
+        self.computing.take_run(layer, &self.exact, job, word)
+    }
+
+    /// What came of the preview that [`Turns::hand_run`] handed to the worker; `None` while it is computed.
+    pub(crate) fn run_preview(&self, job: u64) -> Option<Result<u64, LayerError>> {
+        self.layer.as_deref()?.run_preview(job)
+    }
+
+    /// Reports the run whose word [`Turns::hand_run`] handed to the worker, once what came of its preview is known.
+    pub(crate) fn end_run(&mut self, job: u64, value: Value, word: &RunWord) -> Option<RunEnd> {
+        let layer = self.layer.as_deref_mut()?;
+        self.reported = Some((job, value.clone()));
+        let end = layer.end_run(job, value, word);
+        self.reconcile(None);
+        end
+    }
+
     /// Sets the editor's draft, the word reference `operation.preview`'s key in the editor (Ctrl+Enter) reads
     /// (`{"recipe": [...]}`), or clears it.
     pub fn set_draft(&mut self, draft: Option<Value>) {
@@ -1841,14 +1925,16 @@ impl Turns {
     /// Reports the program jobs that the services finished ([`services::run_jobs`]), one by one, then runs the jobs that
     /// the layer runs itself, such as a word preview's build or a playback's next steps, the counts of typed filters and
     /// the runs of installed programs; another program job stays for [`Turns::take_job`]. Once a host follows the session,
-    /// the preview of a long word and a repair list go to their workers and land in a later call ([`crate::computing`],
-    /// [`crate::reads`]); before that, as for a headless caller, they are built here.
+    /// the preview of a long word, the solver's or a run's, and a repair list go to their workers and land in a later call
+    /// ([`crate::computing`], [`crate::reads`]); before that, as for a headless caller, they are built here.
     pub fn run_jobs(&mut self) -> Result<(), String> {
         let Some(layer) = self.layer.as_deref_mut() else { return Ok(()) };
         let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
         for (job, result) in finished.unwrap_or_default() {
             self.report(job, result);
         }
+        // Before the worker's results come in: the word of a run that is void by now becomes no preview.
+        programs::judge_waiting(self)?;
         if let Some(layer) = self.layer.as_deref_mut() {
             if self.steps.is_some() {
                 self.computing.turn(layer, &self.exact);
@@ -1902,6 +1988,12 @@ impl Turns {
     /// Keeps the picture of the pending preview `id` for another try.
     pub(crate) fn keep_picture(&mut self, id: u64, whole: Whole) {
         self.computing.keep_picture(id, whole);
+    }
+
+    /// The previews' thread takes nothing more, and nobody has noticed it.
+    #[cfg(test)]
+    pub(crate) fn lose_preview_thread(&mut self) {
+        self.computing.lose_thread();
     }
 
     pub(crate) fn watch_previews(&mut self, watch: crate::computing::Watch) {
@@ -2154,6 +2246,11 @@ mod tests;
 
 #[test]
 fn refused_job_compares_the_observed_positions() {
+    struct Reader;
+    impl c600_command::Provenance for Reader {
+        fn check(&self, _: &[u8]) -> Result<(), LayerError> { Ok(()) }
+        fn admit(&self, _: &[u8]) -> Result<(), LayerError> { Ok(()) }
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let assets = root.join("assets");
     let folder = std::env::current_exe().unwrap().with_file_name(format!("j4-job-{}", std::process::id()));
@@ -2165,17 +2262,34 @@ fn refused_job_compares_the_observed_positions() {
         let row = "camera.rotate";
         let overlay = Overlay { module: "tools/view".into(), entry: "rotate".into() };
         turns.layer.as_deref_mut().unwrap().serve_row(row, overlay).unwrap();
-        for changed in [false, true] {
+        let layer = turns.layer.as_deref_mut().unwrap();
+        layer.set_provenance(Box::new(Reader));
+        layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
+        for case in ["same", "changed", "together"] {
             turns.invoke(row, json::object([("rotation", Value::String("quarter".into())),
                 ("view", Value::String("main".into()))])).unwrap();
             let job = turns.take_job().unwrap().job;
             // Fault injection: a different before digest at this boundary only, without writing a broken journal.
-            if changed { turns.at.revision.digest = "0".repeat(64); }
+            if case == "changed" { turns.at.revision.digest = "0".repeat(64); }
+            if case == "together" {
+                let dawn = Value::String("dawn".into());
+                turns.invoke("theme.select", json::object([("family", dawn.clone())])).unwrap();
+                let other = turns.take_job().unwrap().job;
+                let record = c600_command::RecordValue { payload: dawn, provenance: "block".into() };
+                let records = [("design/theme".to_owned(), record)].into_iter().collect();
+                let output = JobOutput { value: Value::Null, views: vec![], records };
+                let refusal = LayerError::new(code::REVISION_CHANGED, "refused");
+                turns.layer.as_deref_mut().unwrap().finish_program_job_with(job, Err(refusal)).unwrap();
+                turns.layer.as_deref_mut().unwrap().finish_program_job_with(other, Ok(output)).unwrap();
+                assert_eq!(turns.layer.as_deref().unwrap().position().layout.undo, 1);
+                turns.reconcile(None);
+                continue;
+            }
             turns.finish_job(job, Err(LayerError::new(code::REVISION_CHANGED, "refused"))).unwrap();
         }
     });
     std::fs::remove_dir_all(folder).unwrap();
-    assert_eq!(bits, [0, 1]);
+    assert_eq!(bits, [0, 1, 0]);
 }
 
 #[test]

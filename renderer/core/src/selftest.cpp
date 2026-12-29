@@ -152,7 +152,7 @@ std::pair<uint64_t, uint64_t> ready_set(sa2::Product& product, const sa2::Prepar
     return {ticket, row.resource_set};
 }
 void run_cpu(Suite& suite, const Options& options) {
-    suite.check("abi", [] { expect(sa2_abi_version() == 11, "ABI version mismatch"); });
+    suite.check("abi", [] { expect(sa2_abi_version() == 12, "ABI version mismatch"); });
     suite.check("exports", [] {
         const auto dll = executable_path().parent_path() / "sa2_interop.dll";
         HMODULE module = LoadLibraryW(dll.c_str());
@@ -168,7 +168,9 @@ void run_cpu(Suite& suite, const Options& options) {
             "sa2_surface_detach", "sa2_surface_swap_chain", "sa2_view_shape_set", "sa2_style_set", "sa2_view_style_set", "sa2_frame_submit_panes", "sa2_frame_panes",
             "sa2_view_focus_set", "sa2_view_layout_set", "sa2_transform_set", "sa2_sticker_colours_set", "sa2_scene_look_set",
             "sa2_charts_set", "sa2_preview_poses_set", "sa2_preview_transform_set",
-            "sa2_status_style_set", "sa2_status_drawn", "sa2_adapter_luid", "sa2_view_pan_set"};
+            "sa2_status_style_set", "sa2_role_style_set", "sa2_status_drawn", "sa2_adapter_luid", "sa2_view_pan_set",
+            "sa2_reference_create", "sa2_reference_prepare", "sa2_reference_retire", "sa2_frame_submit_references",
+            "sa2_frame_reference", "sa2_pick_poll_reference", "sa2_reference_render", "sa2_reference_read", "sa2_reference_stop"};
         // The header declares 19 functions (the packet's count of 21 is not
         // reflected in ABI v1). Test every declared name without inventing ABI.
         bool found = true;
@@ -1044,7 +1046,7 @@ void run_cpu(Suite& suite, const Options& options) {
     });
     suite.check("product describe", [] {
         const auto json = Json::parse(sa2::describe("abc", 0).dump());
-        expect(json.at("interface_version").integer() == 11 && json.at("backend_build").string() == "abc" && json.at("device_epoch").integer() == 1
+        expect(json.at("interface_version").integer() == 12 && json.at("backend_build").string() == "abc" && json.at("device_epoch").integer() == 1
             && json.at("device_removed").null() && json.at("evidence").array().empty(), "the SupportReport header is wrong");
         const auto& features = json.at("features");
         expect(features.object().size() == 8, "the SupportReport does not list eight rows");
@@ -1058,7 +1060,7 @@ void run_cpu(Suite& suite, const Options& options) {
         expect(sa2::removed_text(int32_t(0x887A0005)) == "0x887a0005", "the removal text is not 0x%08x");
         // ABI 5, route B: F22 and F23 on a sa2_create context with a surface.
         const auto route_b = Json::parse(sa2::describe("abc", 0, 3, true).dump());
-        expect(route_b.at("interface_version").integer() == 11 && route_b.at("device_epoch").integer() == 3, "the route B header is wrong");
+        expect(route_b.at("interface_version").integer() == 12 && route_b.at("device_epoch").integer() == 3, "the route B header is wrong");
         for (const char* row : {"F22", "F23"})
             expect(route_b.at("features").at(row).at("status").string() == "supported"
                 && route_b.at("features").at(row).at("layout_version").integer() == 1, "route B does not support F22 and F23");
@@ -1318,10 +1320,14 @@ void run_cpu(Suite& suite, const Options& options) {
         }
         std::vector<uint8_t> bytes(SA2_PIECES, 0);
         expect(rejects([&] { sa2::validate_piece_style(bytes.data(), 4); }), "a fifth channel was accepted");
-        for (uint32_t bad : {6u, 5u << 3, 0x40u, 0x80u}) {
+        for (uint32_t bad : {7u, 7u | (1u << 6), 5u << 3, 6u << 3, 7u << 3}) {
             bytes[5] = uint8_t(bad);
             expect(rejects([&] { sa2::validate_piece_style(bytes.data(), SA2_STYLE_CHANNEL_STATUS); }),
                 "a reserved status byte was accepted");
+        }
+        for (uint32_t good : {6u, 1u << 6, 2u << 6, 3u << 6, 6u | (4u << 3) | (3u << 6)}) {
+            bytes[5] = uint8_t(good);
+            sa2::validate_piece_style(bytes.data(), SA2_STYLE_CHANNEL_STATUS);
         }
         bytes[5] = 1;
         sa2::validate_piece_style(bytes.data(), SA2_STYLE_CHANNEL_SLICE);
@@ -1359,7 +1365,69 @@ void run_cpu(Suite& suite, const Options& options) {
         expect((*plan.style)[5] == ((uint32_t(status_bytes[5]) << 24) | (1u << 17)), "the slice changed the status byte");
         product.set_style(1, nullptr, SA2_STYLE_CHANNEL_SLICE);
         product.set_style(1, nullptr, SA2_STYLE_CHANNEL_STATUS);
-        expect(!product.plan(input, 256, 256).status, "a cleared status byte draws");
+        expect(!product.plan(input, 256, 256).status && !product.plan(input, 256, 256).roles, "a cleared status byte draws");
+        // K2: pattern 6 (just moved) and roles (bits 6..7) with sa2_role_style.
+        static_assert(sizeof(sa2_status_style) == 520 && sizeof(sa2_role_style) == 136);
+        static_assert(offsetof(sa2::ViewStyle, status_on) == 340 && offsetof(sa2::ViewStyle, roles_on) == 344
+            && offsetof(sa2::ViewStyle, ghost) == 352);
+        sa2_role_style roles{};
+        roles.struct_size = sizeof(roles);
+        roles.entries[SA2_ROLE_TARGET] = {SA2_ROLE_SOLID, 0.08f, {0, 0}, {1, 0.5f, 0, 1}};
+        roles.entries[SA2_ROLE_WANTED] = {SA2_ROLE_DOUBLE, 0.10f, {0, 0}, {0, 0.8f, 1, 1}};
+        roles.entries[SA2_ROLE_IN_THE_WAY] = {SA2_ROLE_BROKEN, 0.06f, {0, 0}, {1, 0.2f, 0.2f, 1}};
+        const auto bad_role = [&](auto change) { auto r = roles; change(r); return rejects([&] { product.set_role_style(&r); }); };
+        expect(bad_role([](sa2_role_style& r) { r.struct_size = 0; })
+            && bad_role([](sa2_role_style& r) { r.reserved = 1; })
+            && bad_role([](sa2_role_style& r) { r.entries[0].shape = SA2_ROLE_SOLID; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].shape = 4; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].width = 0.005f; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].width = 0.26f; })
+            && bad_role([](sa2_role_style& r) { r.entries[1].width = std::numeric_limits<float>::quiet_NaN(); })
+            && bad_role([](sa2_role_style& r) { r.entries[1].colour[0] = std::numeric_limits<float>::infinity(); })
+            && bad_role([](sa2_role_style& r) { r.entries[1].pad[0] = 1.0f; }),
+            "an invalid role table was accepted");
+        // Separate product instance: role bytes without a table draw as before, and with one they carry the status table for the capture.
+        {
+            sa2::Product role_prod;
+            role_prod.adopt(sa2::engine_image(&engine.image));
+            auto role_in = frame_input(1, 1);
+            role_prod.commit(role_in, role_prod.plan(role_in, 256, 256), 1, 0);
+            role_in.sequence = 2;
+            auto cap_status = status;
+            cap_status.flags = SA2_STATUS_CAPTURE;
+            role_prod.set_status_style(&cap_status);
+            std::fill(status_bytes.begin(), status_bytes.end(), uint8_t(0));
+            status_bytes[5] = uint8_t(SA2_ROLE_TARGET << 6);
+            role_prod.set_style(1, status_bytes.data(), SA2_STYLE_CHANNEL_STATUS);
+            auto rplan = role_prod.plan(role_in, 256, 256);
+            expect(!rplan.roles && !rplan.status && !rplan.styled && rplan.style_version == 0 && !rplan.upload,
+                "role-only bytes without a role table drew styled or asked for a copy");
+            role_prod.set_role_style(&roles);
+            rplan = role_prod.plan(role_in, 256, 256);
+            expect(rplan.roles && rplan.status && !rplan.styled && rplan.style_version != 0 && rplan.upload && rplan.pick_style_version == 0,
+                "role-only bytes with capture did not carry status table and upload once a role table was set");
+            role_prod.set_status_style(nullptr);
+            rplan = role_prod.plan(role_in, 256, 256);
+            expect(rplan.roles && !rplan.status, "role-only bytes kept status table after it was cleared");
+            role_prod.set_role_style(nullptr);
+            role_prod.set_style(1, nullptr, SA2_STYLE_CHANNEL_STATUS);
+            expect(!role_prod.piece_style(), "clearing role-only status left a piece style");
+            // An outline sent again after a change of the status alone: a new pick key never goes without a new copy, or the frame answers no pick.
+            const std::vector<uint8_t> outlined(SA2_PIECES, 1);
+            uint64_t drawn_pick = 0;
+            for (int step = 0; step < 5; ++step) {
+                if (step == 1 || step == 3) {
+                    std::fill(status_bytes.begin(), status_bytes.end(), uint8_t(0));
+                    status_bytes[7] = uint8_t(step);
+                    role_prod.set_style(1, status_bytes.data(), SA2_STYLE_CHANNEL_STATUS);
+                } else role_prod.set_style(1, outlined.data(), SA2_STYLE_CHANNEL_OUTLINE);
+                rplan = role_prod.plan(role_in, 256, 256);
+                expect(rplan.upload || rplan.pick_style_version == drawn_pick, "a new pick key went without a new copy");
+                role_prod.commit(role_in, rplan, uint64_t(step) + 2, 0);
+                drawn_pick = rplan.pick_style_version;
+                ++role_in.sequence;
+            }
+        }
         // A slot alone, with the identity and nothing to tint, changes nothing: the frame stays on the product pipeline.
         product.set_view_style(1, &style);
         expect(!product.plan(input, 256, 256).styled, "a style that changes nothing draws styled");
@@ -1506,6 +1574,79 @@ void run_cpu(Suite& suite, const Options& options) {
         product.produced(2, 100, 7);
         expect(wrong_state([&] { product.pane_rows(2, rows, 4); }), "a one-view frame answered pane rows");
     });
+    suite.check("reference reservation and fences", [] {
+        sa2::Product product;
+        EngineArrays engine(8, 0), old(2, 0);
+        product.adopt(sa2::engine_image(&engine.image));
+        auto input = frame_input(8, 1);
+        sa2_pane panes[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            panes[i].view = i + 1;
+            panes[i].view_generation = 1;
+            panes[i].x = int32_t(i * 128);
+            panes[i].width = 128;
+            panes[i].height = 256;
+            std::copy_n(input.camera_matrix, 16, panes[i].camera_matrix);
+        }
+        uint64_t slots[]{0, 1};
+        const auto plan = [&] { return product.plan_panes(input, panes, 2, 256, 256, slots); };
+        expect(wrong_state(plan), "unknown reference was bound");
+        expect(failure([&] { product.create_reference(1, SA2_MAX_POSES); }) == SA2_E_REFERENCE_BUDGET,
+               "oversize single reference was not refused by name");
+        for (uint64_t slot = 1; slot <= 12; ++slot) product.create_reference(slot, 0);
+        const auto full = [&] { return failure([&] { product.create_reference(13, 0); }) == SA2_E_REFERENCE_BUDGET; };
+        expect(full() && wrong_state(plan), "unprepared slots escaped the budget or were bound");
+        product.prepared_reference(1, old.image);
+        panes[1].flags = SA2_PANE_PREVIEW;
+        expect(rejects(plan), "reference used a preview");
+        panes[1].flags = 0;
+        panes[1].resource_set = 23;
+        expect(rejects(plan), "reference accepted a live visibility mask");
+        panes[1].resource_set = 0;
+        panes[1].style = 1;
+        expect(rejects(plan), "reference imported a live style");
+        panes[1].style = 0;
+        input.engine_revision = 2;
+        expect(wrong_state(plan), "old slot weakened the adopted head check");
+        input.engine_revision = 8;
+        product.commit(input, plan(), 3, 0);
+        const auto pick = product.pick_plan(3, 129, 0);
+        expect(pick.pass && pick.input.reference == 1, "reference pick used a live copy");
+        product.pick_commit(1, pick, 5);
+        product.retire_reference(1);
+        expect(wrong_state([&] { product.reference(1); }), "retired slot remained bindable");
+        int released = 0;
+        const auto release = [&](uint64_t id) { expect(id == 1, "wrong reference released"); ++released; };
+        product.collect_references(2, 5, release);
+        expect(!released && full(), "frame in flight lost its reference");
+        product.collect_references(3, 4, release);
+        expect(!released && full(), "ID pass in flight lost its reference");
+        product.collect_references(3, 5, release);
+        expect(released == 1 && product.pick_source(1).digest[0] == 2, "completed slot leaked or lost pick metadata");
+        // A pick in a one-view frame says the whole state that it hit, as one in a composite frame does.
+        sa2::Product single;
+        EngineArrays state(8, 2);
+        std::fill(std::begin(state.image.digest), std::end(state.image.digest), uint8_t(9));
+        single.adopt(sa2::engine_image(&state.image));
+        auto view = frame_input(1, 1);
+        view.engine_revision = 8;
+        single.commit(view, single.plan(view, 256, 256), 1, 0);
+        single.pick_commit(1, single.pick_plan(1, 0, 0), 0);
+        const auto hit = single.pick_source(1);
+        expect(!hit.slot && hit.revision == 8 && hit.pose_count == 2 && hit.digest[0] == 9 && hit.digest[31] == 9,
+               "a one-view pick lost its state");
+        expect(!single.holds_references() && product.holds_references(), "only a product with slots asks their fences");
+        product.create_reference(13, 0);
+        product.observe_removal(int32_t(0x887A0005));
+        const auto lost = [&] { return failure([&] { product.reference(13, false); }) == SA2_E_REFERENCE_LOST; };
+        expect(lost(), "removal did not name lost slots");
+        product.recovered(2);
+        expect(lost(), "recovery reused a lost handle");
+        product.create_reference(14, 0);
+        product.prepared_reference(14, old.image);
+        expect(product.reference(14).source.revision == 2, "re-upload after recovery failed");
+    });
+
     suite.check("preview poses and panes", [] {
         sa2::Product product;
         EngineArrays engine(1, 1), preview(1, 2);
@@ -1545,6 +1686,13 @@ void run_cpu(Suite& suite, const Options& options) {
             && drawn.panes[0].shape.turn == -0.5f && drawn.panes[1].shape.turn == 0.25f,
             "the preview or the main pane lost its independent pose and transform across recovery");
 
+        // The same preview beside a fixed state leaves both its motion and its adopted labels alone.
+        product.create_reference(1, 1);
+        product.prepared_reference(1, engine.image);
+        const uint64_t slots[]{1, 0};
+        const auto mixed = product.plan_panes(input, panes, 2, 256, 256, slots);
+        expect(mixed.preview == drawn.preview && mixed.panes[0].shape.turn == 0 && mixed.panes[1].shape.turn == 0.25f,
+            "a reference took live motion or broke preview motion");
         panes[1].flags |= SA2_PANE_PREVIEW_BEFORE;
         expect(plan().panes[1].shape.turn == 0, "the Before pane applied a transform");
         panes[1].flags = SA2_PANE_PREVIEW;
@@ -2005,10 +2153,12 @@ Options parse(int argc, char** argv, bool& colours, bool& error_overlay) {
             expect(options.mode.empty(), "choose exactly one mode");
             options.mode = arg.substr(2);
         } else if (arg == "--debug") options.debug = true;
+        else if (arg == "--no-debug-layer") options.no_debug_layer = true;
         else if (arg == "--stages") options.stages = true;
         else if (arg == "--poses") options.poses = true;
         else if (arg == "--shape") options.shape = true;
         else if (arg == "--style") options.style = true;
+        else if (arg == "--reference") options.reference = true;
         else if (arg == "--panes") options.panes = true;
         else if (arg == "--focus") options.focus = true;
         else if (arg == "--sweep") options.sweep = true;
@@ -2052,6 +2202,8 @@ Options parse(int argc, char** argv, bool& colours, bool& error_overlay) {
         else if (arg == "--child") options.child = value();
         else throw std::invalid_argument("unknown selftest option");
     }
+    expect(!options.no_debug_layer || (!options.debug && options.mode != "hardware" && options.measure.empty() && !options.prepares),
+        "--no-debug-layer conflicts with --debug, hardware and measurements");
     expect(!options.mode.empty(), "choose --cpu, --warp or --hardware");
     expect(options.child.empty() || options.mode != "cpu", "child checks require a device mode");
     // C9 U5: the user-stage check runs on WARP only, never on a hardware adapter.
@@ -2088,6 +2240,10 @@ Options parse(int argc, char** argv, bool& colours, bool& error_overlay) {
         && !options.style && !options.panes && !options.focus && options.hopf.empty() && !options.sweep && !options.slice
         && !options.raw && !colours && options.measure.empty() && !options.prepares), "--error requires --warp, alone");
     // ABI 11: the view pan check runs on WARP only, alone.
+    expect(!options.reference || ((options.debug || options.no_debug_layer) && options.mode == "warp" && options.child.empty() && !options.stages && !options.poses
+        && !options.shape && !options.style && !options.panes && !options.focus && options.hopf.empty() && !options.sweep
+        && !options.slice && !options.raw && !options.pan && !colours && !error_overlay && options.measure.empty() && !options.prepares),
+        "--reference requires --warp with --debug or --no-debug-layer, alone");
     expect(!options.pan || (options.mode == "warp" && options.child.empty() && !options.stages && !options.poses && !options.shape
         && !options.style && !options.panes && !options.focus && options.hopf.empty() && !options.sweep && !options.slice
         && !options.raw && !colours && !error_overlay && options.measure.empty() && !options.prepares), "--pan requires --warp, alone");
@@ -2123,6 +2279,7 @@ int main(int argc, char** argv) {
         else if (options.poses) sa2test::run_poses(suite, options);
         else if (options.shape) sa2test::run_shape(suite, options);
         else if (options.style) sa2test::run_style(suite, options);
+        else if (options.reference) sa2test::run_reference(suite, options);
         else if (options.panes) sa2test::run_panes(suite, options);
         else if (options.focus) sa2test::run_focus(suite, options);
         else if (options.chart) sa2test::run_chart(suite, options);
@@ -2139,6 +2296,12 @@ int main(int argc, char** argv) {
             char identity[4096]{};
             sa2test::expect(sa2_identity(identity, sizeof(identity)) == SA2_OK, "could not retrieve build identity");
             auto report = Json::parse(json); report["identity"] = Json::parse(identity); json = report.dump() + '\n';
+        }
+        if (options.no_debug_layer) {
+            auto report = Json::parse(json);
+            report["qualification"] = "Incomplete evidence without the D3D12 debug layer";
+            json = report.dump() + '\n';
+            std::cout << "Incomplete evidence without the D3D12 debug layer\n";
         }
         if (options.out.empty()) std::cout << json;
         else {

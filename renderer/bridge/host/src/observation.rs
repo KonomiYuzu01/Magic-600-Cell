@@ -29,18 +29,19 @@
 //! | `revision` | int | The engine revision that shows the key's head: the adopted one, which the frames name, or a later one while the answer is `pending` or `off` because the display has not adopted the present head yet. |
 //! | `protection_revision` | int or null | The solve's protection revision as it is now: a change of the locks or of the policy changes what a turn may do and not what is observed. |
 //! | `message` | string or null | Why it `failed`. |
+//! | `early` | object or null | While pending, the adopted state's digest, off-lattice count, heights and number of domains. |
 //! | `observation` | object or null | The observation's canonical metadata when `complete` or `incomplete`, else null. A cap with the status `uncertain` is pending and has no counts; `contacts.use` says that the classes are for display. |
 
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use c600_command::layer::JUMBLE_ON_MODE;
 use c600_command::Revision;
-use c600_display::jumble::observations::{live_observation_until, LiveObservation};
+use c600_display::jumble::observations::{live_observation_parts, LiveObservation};
 use c600_display::jumble::Missing;
 use c600_jumble::model::{NP, POLES};
 use c600_jumble::observe::Batch;
@@ -59,7 +60,7 @@ const BATCH: Batch = Batch { chunk: 1 << 12, budget: None, cancel_after: None };
 
 /// What a test runs on the worker's thread, given the state's digest, the number of the read's look at its flag, and the
 /// flag: before the read with the number 0, where an error fails the read, and at each look before the flag is read. It
-/// may hold the read there, or panic.
+/// may hold the read there, or panic. The marker u64::MAX comes just after the first part is ready.
 pub type Probe = Arc<dyn Fn(&str, u64, &AtomicBool) -> Result<(), String> + Send + Sync>;
 
 /// What an observation is of. The named cap is not in it: its reading is taken from the observation.
@@ -117,6 +118,7 @@ type Ended = Result<Seen, String>;
 /// The read on the worker's thread. Dropping it ends the read and waits for the thread.
 struct Run {
     key: Key,
+    early: Arc<OnceLock<Arc<str>>>,
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<Option<Ended>>>,
 }
@@ -131,6 +133,8 @@ impl Run {
         budget: Option<u64>,
     ) -> std::io::Result<Run> {
         let cancel = Arc::new(AtomicBool::new(false));
+        let early = Arc::new(OnceLock::new());
+        let first = early.clone();
         let (flag, digest) = (cancel.clone(), key.digest.clone());
         let read = move || {
             // The probe stays with the thread until it ends.
@@ -143,11 +147,35 @@ impl Run {
             }
             let looks = Cell::new(0);
             let stopped = || {
+                if flag.load(Ordering::Relaxed) {
+                    return true;
+                }
                 looks.set(looks.get() + 1);
-                let _ = probed(looks.get());
+                if probe.is_some() {
+                    let _ = probed(looks.get());
+                } else if looks.get() % 4096 == 0 {
+                    std::thread::yield_now();
+                }
                 flag.load(Ordering::Relaxed)
             };
-            let live = live_observation_until(&exact, &mut state, None, &BATCH, budget, Cancel(Some(&stopped)));
+            let publish = |part: Value| {
+                if part.get("state_digest").and_then(Value::as_str) == Some(digest.as_str())
+                    && !flag.load(Ordering::Relaxed)
+                {
+                    let _ = first.set(Arc::from(part.canonical()));
+                    let _ = probed(u64::MAX);
+                }
+            };
+            let live = live_observation_parts(
+                &exact,
+                &mut state,
+                None,
+                &BATCH,
+                budget,
+                Cancel(Some(&stopped)),
+                usize::MAX,
+                publish,
+            );
             match live.and_then(Seen::new) {
                 Ok(seen) if seen.live.state_digest == digest => Some(Ok(seen)),
                 Ok(_) => Some(Err("the observation is of another state than the adopted one".to_owned())),
@@ -157,7 +185,7 @@ impl Run {
             }
         };
         let thread = std::thread::Builder::new().name("c600-shell-observation".to_owned()).spawn(read)?;
-        Ok(Run { key, cancel, thread: Some(thread) })
+        Ok(Run { key, early, cancel, thread: Some(thread) })
     }
 
     fn ended(&self) -> bool {
@@ -186,6 +214,7 @@ impl Drop for Run {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Said {
     state: &'static str,
+    early: Option<Arc<str>>,
     key: Option<Key>,
     cap: Option<u32>,
     revision: u64,
@@ -247,7 +276,8 @@ impl Observation {
             run.cancel.store(true, Ordering::Relaxed);
         }
         if run.ended() {
-            let ended = run.take().filter(|_| Some(&run.key) == key);
+            // Undo can bring the very same key back before its cancelled worker has exited.
+            let ended = run.take().filter(|_| !run.cancel.load(Ordering::Relaxed));
             let of = run.key.clone();
             self.run = None;
             if let Some(ended) = ended {
@@ -290,8 +320,9 @@ impl Observation {
         let failure = self.ended().and_then(|ended| ended.as_ref().err());
         let message = failure.map_or(Value::Null, |words| Value::String(words.clone()));
         format!(
-            "{{\"counter\":{},\"key\":{},\"message\":{},\"observation\":{},\"protection_revision\":{},\"revision\":{},\"state\":\"{}\",\"version\":{RESULTS_VERSION}}}",
+            "{{\"counter\":{},\"early\":{},\"key\":{},\"message\":{},\"observation\":{},\"protection_revision\":{},\"revision\":{},\"state\":\"{}\",\"version\":{RESULTS_VERSION}}}",
             self.counter,
+            said.early.as_deref().unwrap_or("null"),
             key.canonical(),
             message.canonical(),
             self.seen().map_or_else(|| "null".to_owned(), |seen| seen.text(said.cap)),
@@ -316,7 +347,14 @@ impl ShellHost {
         observation.land();
         let (cap, mut state) = (observation.cap, "off");
         let Some(present) = &observation.present else {
-            return observation.say(Said { state, key: None, cap, revision: self.revision, protection: None });
+            return observation.say(Said {
+                state,
+                early: None,
+                key: None,
+                cap,
+                revision: self.revision,
+                protection: None,
+            });
         };
         let (revision, protection) = (present.at.max(self.revision), Some(present.protection));
         let shown = revision == self.revision && self.digests.get(&revision) == Some(&present.key.digest);
@@ -340,7 +378,14 @@ impl ShellHost {
                 Some(Ok(_)) => "incomplete",
             };
         }
-        observation.say(Said { state, key, cap, revision, protection });
+        let early = observation
+            .run
+            .as_ref()
+            .filter(|run| {
+                shown && state == "pending" && Some(&run.key) == key.as_ref() && !run.cancel.load(Ordering::Relaxed)
+            })
+            .and_then(|run| run.early.get().cloned());
+        observation.say(Said { state, early, key, cap, revision, protection });
     }
 }
 

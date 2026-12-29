@@ -104,6 +104,8 @@ public sealed class RepairListModel
     public event Action? Changed;
     // B13: every focus names the key that asked for it; one without counts on the boundary ledger.
     public BoundaryLedger? Ledger { get; set; }
+    public Action<uint, long, ulong>? Evidence { get; set; }
+    public long Job { get; private set; }
 
     private RepairListModel(int cap, int revision, JobEnd end, IReadOnlyList<RepairRow> rows, Coverage? coverage, string? reason, string pin,
         string inputDigest, string? mismatch)
@@ -145,6 +147,13 @@ public sealed class RepairListModel
 
     public static RepairListModel Read(JsonElement result, int revision, RepairRequest? request = null)
     {
+        // A session result keeps the job on the envelope. Bare sample lists have no session job.
+        if (result.TryGetProperty("value", out var value) && result.TryGetProperty("job", out var id))
+        {
+            var list = Read(value, revision, request);
+            list.Job = id.GetInt64();
+            return list;
+        }
         JsonElement parameters = result.GetProperty("parameters");
         int cap = parameters.GetProperty("cap").GetInt32();
         string status = result.GetProperty("status").GetString() ?? "";

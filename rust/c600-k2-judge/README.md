@@ -26,6 +26,7 @@ The caller must supply a trusted JSON object from the run boundary. Deriving the
 | `frames` | Total frames including genesis and every reopening, even an opening with no actions |
 | `last` | Last state digest, labels with Jumble off or exact poses with Jumble on |
 | `journal` | Lowercase SHA-256 of the whole journal file, needed by every solve with a recording or a playback |
+| `pieces` | Optional array of Full piece numbers to follow. For M3 supply X and Z from the checked start fixture. |
 
 Always supply `jumble`. A single turn (`twist.apply`) keeps its exact rotation with the menu that it was chosen from, also with Jumble off, so a solve with one turn ends with 4 without the block. The block belongs to the program's build, not to the solve, so one value serves a whole run.
 
@@ -41,7 +42,7 @@ Full steps are signed primitive letters. Jumble steps carry the cap and exact ma
 
 Origins come from payload-bound notes, read as the program reads them. A line counts for an action only if it is whole and fits the action's order and digest. A write that failed leaves a cut line or a blank line, and the last line may lack its end; none of these is a fault by itself. An action that no line fits, or two, has no known origin. `ignored_notes` in a complete report counts the lines within the read limit that are not blank and fit no action; it is null in a failed one. A missing or unknown origin, an unrecognised row or an auxiliary record of an unknown kind gives exit 4. A note is an attribution by the producer. It cannot prove the solver saw, selected or authored anything.
 
-An origin is an object with its `kind` and exactly the fields of that kind. A field that is missing, of another type, out of its range or not of the kind gives exit 2:
+A note has the five keys `digest`, `order`, `origin`, `utc` and `v` in canonical order, plus an optional sixth key `import` whose only values are `whole` and `parts`. An origin has its `kind` and the fields below, with no other fields. A missing required field, a wrong type, an out-of-range value or an unknown field gives exit 2.
 
 | `kind` | Fields |
 | --- | --- |
@@ -88,6 +89,27 @@ M4 records at least two turns, keeps them, closes the program, comes back and us
 
 The predicate itself must ask for two different turns and for a word that changes the puzzle, and must decide about `unsaid` and null. Neither ties a use to a recording, so M4 should not pass on them. A use of an older version is a good use of that version. The replay says nothing of a preview that was looked at, of the library on the screen, or that the program was closed and not only the solve. Those need the stream or the receipts of the program. The version of a use rests on the note, as every origin does.
 
+### M2
+
+`m1::m2` takes the same checked inputs as `m1::m4` and returns the overall outcome and five sentences in task order. Its start has empty histories. It follows a pair of solver commits and a solver layout step through a delivered earlier view, both undo targets, a clean process exit, the next opening of this solve and both redos. It tries each candidate separately. A second view, an automatic layout step or a corrected undo can coexist with a successful attempt.
+
+Replay carries the head, both pairs of targets, protection revision and orbits across each epoch. `layout_digest` hashes the canonical map of the journal's standing layout record values. The redo checks compare the other stack and its state on the two sides of each action. This proves the journaled layout. Checking the actual panels and editor still requires the window.
+
+A rollback consumes one press per gesture. Only its final landed head goes to the display. A recording's use count follows its digest across undo and redo of its save, even though the macro's version changes.
+
+### M3 and M4
+
+`m1::m3` and `m1::m4` take the checked inputs of `m1::judge` through the start digest and return an overall verdict and five sentences in task order. M3 also takes the fixture's `operands` with X, Z, A and B. The first five actions prepare its state. Genesis gives the solved digest. M4 starts at solved, with no prepared actions. Picture numbers span launches. Device frame keys, events and preview numbers are scoped to their launch and opening.
+
+| Chronology fields | Writer and moment |
+| --- | --- |
+| `home`, `orbits` | Replay at each action gives home position by requested piece number in Full, and the checked lock set. Replay checks each locked label during composition. |
+| `records` | Replay at a role, phase or macro write gives the record pin and role value, phase parts or macro letters. The pin names the record, version and content digest. |
+| `origin_digest`, `import` | Replay resolves the macro in the action note at its version, including inside a way. It carries the import mark (`whole`, `parts` or null) from the note and, where absent, from provenance blocks through their parts and pinned records. |
+| `steps`, `effect_size` on a recording | Replay at the auxiliary frame composes the surviving letters on fresh labels and counts moved slots. These fields are null on playback frames. Neither frame advances the action number. |
+
+No new host row is needed. A successful `macro.select` marks the view. The solver's `macro.add` or `macro.replace` writes the chosen pin, including for a direct command. The judge checks the input behind these choices and the writes of roles and setups. It rebuilds the draft digest from the letters, library read and three phase reads, including absent phases, and compares it with `previews.command`. The existing whole frame, confirmation, picture match and press must belong to that preview. An epoch proves a reopening. Separate launch and exit receipts establish a program restart.
+
 ## Witnesses and limits
 
 * The product and judge share the session reader, frame checks, object and transaction decoders, JSON, SHA-256, H-08 table (`docs/progress/1.0/command-table.json`), model checks, recipe parsing and star expansion. The session reader depends on the command crate transitively. Only tests invoke the command layer.
@@ -130,7 +152,28 @@ J4 uses the driver's existing vocabulary and header. These additional host bodie
 | `refused` | `work`, `id`, `press`, reason digest `command`, position changed bit `actions`. Window refusals have id zero and hash a little-endian u32 for explore (4), held document (5), post (6) or click (7). |
 | `previews`, `look` | Full job completion gives `opening`, preview `id`, journal `order`, base `state`, draft digest `command`, literal digest `last`, moved slots `actions`. The window's first PreviewShown gives `previews`. |
 | `handed`, `done` | Assign revision `id` to `opening` and journal `order` before adoption, including a new revision for a retry. Adoption records `id` and `state`. |
-| `frame`, `delivery` | Submission and its later confirmation carry device `epoch`, surface `id`, generation `row` and sequence `frame`. Submission adds revision `order`, whole `previews`, Global 4D rotation digest `state` (SHA-256 of the 16 column-major little-endian f32 values, excluding zoom and pan), and `actions` bits 1 live and 2 live Global. Held calls submit nothing. |
+| `frame`, `delivery` | Submission and its later confirmation carry device `epoch`, surface `id`, generation `row` and sequence `frame`. Submission adds revision `order`, whole `previews`, Global 4D rotation digest `state` (SHA-256 of the 16 column-major little-endian f32 values, excluding zoom and pan), and `actions` bits 1 live and 2 live Global. Held calls submit nothing. A picture that stands is told once: later frames of the same surface, revision, preview, camera, panes and earlier state have no rows once one of them is delivered, until any other row is told. When the display passed over the last frames that have rows, the next delivered one has both of its rows, written together. |
+| `past` | The host confirms a drawn reference after `delivery`, at most once for its `epoch`, `id`, `row` and `frame`. Journal `order` (zero for genesis) and its digest `state` identify the earlier pane. Live coverage still requires the frame's live bit and adopted revision. |
+| `state` | The host records `opening`, `end` (0 after restoring documents, 1 before retiring the session) and `state`, SHA-256 of the concatenated, sorted lowercase hex digests of unsaved scripts using the editor's line endings. An empty set cannot prove M2. |
+| `decision` | The window names cap `look` at input `press` before notifying the cap's observers. These four new kinds belong to the host stream only. |
+| `rows` | The host hands a repair result to the window in `m6h_job_result`. Session job `id`, command ID digest `command`, cap `look`, base digest `state`, state and protection counters `order` and `epoch`, row count `rows`, SHA-256 of the canonical row array `last`, and `actions` (0 complete, 1 stale, 2 stopped or incomplete). A cancelled job with no value has only its existing terminal fate. |
+| `events` | The window mounts the list for job `id`. The first 60 bits of the displayed tuples' SHA-256 are `row`. An initial mark sets `actions`. A bare sample has no job and cannot prove display of a session result. |
+| `actions` | The window successfully stages a pick at `press` from job `id`. One-based index `row`, x, d, y, z in `look`, `order`, `decision`, `frame`, and the positive magnitude of the drop in `events`. |
+| `copy` | The parent launch starts a practice-copy process with derived launch `id` (`(parent << 32) \| k`). Copy rows share the same pipe in whole-row writes `<= 4096` bytes, keep their own `seq`, openings and works apart from the solve, and require both an `opening` and a `stop` with matching summary in `ends.launches[*].copies`. |
+| `ropen` | A research session starts with research opening `opening` (counting from 1 per launch, apart from solve openings) and `epoch` (`0` new, `1` reopen), so M9 sessions stay separate from solves. |
+| `rclose` | Research opening `opening` closed after all its research jobs ended; an unclosed research session at `stop` fails completeness. |
+| `rbegin` | A research job `id` (from 1 per launch, counted in `works.research`) starts inside `opening` for row/operation digest `row` and optional command digest `command`, before work finishes. |
+| `rfile` | A completed research job `id` in `opening` binds file `order` (`0` manifest or certificate, `1..` members or inputs) by stored SHA-256 `state` and byte length `actions` from the worker's existing grant/report digests, so a judge can tie a scored run to imported files without re-hashing on the frame thread. |
+| `rend` | Research job `id` in `opening` ends once with `fate`, research-data digest `state`, primary run/manifest/file digest `last` (zero if absent), small closed code or count `order` (verdict `1=pass 2=fail 3=not_applicable`, reproduction `1=same 2=not_run 3=refused`, or row count; `0` if none or non-completed), and `actions` (file/check/ready count or check index). |
+| `rread` | The window reads a research receipt for job `id` in `opening`: row digest `row`, current research digest `state`, primary digest `last`, D2 state `look` (`0=current 1=empty 2=loading 3=busy 4=stale 5=error`), and this receipt's own `order` and `actions` so an earlier run's verdict is never told for a later one. |
+| `overlay` | What is in force of the solver's customisations from here on: once at each start with what was found, before anything is laid, and then whenever it changes. `state` is the digest of the effective settings, zero while the program's own stand and nothing was laid over them. `last` is the SHA-256 of the file `overlay.json` that they were laid from, zero without one. `look` says how the file was found (`0` none, `1` used, `2` damaged and set aside, `3` unreadable, `4` safe mode, which reads none), and `rows` counts its entries that are not in force. A change that the solver asked for and did not confirm, and a file that cannot be read any more, change nothing in force and have no row. |
+| `rrefused` | A synchronous research call was refused in `opening` (`0` if none) for operation digest `row` and error-code digest `command`, so refusals are recorded without losing the stream or leaking paths. |
+
+For a repair request the host's `dispatch` holds the cap and its presence bit in `look` and `decision`. A preview dispatch sets `decision` for a repair draft. A menu word's `previews` counts turns in `actions`. An exit refusal uses the existing dispatch, refusal and terminal fate. Its position comparison includes the revision, journal order and both histories.
+
+`m1::m7` and `m1::m8` take the same checked inputs as `m1::judge` through the start digest. They return the overall outcome and the sentences in task order. The same stream, input, adoption and whole-preview checks apply. Frames submitted outside the opening do not belong to it, even when confirmation crosses an opening boundary. A history change between camera looks leaves the gesture unprovable unless the camera row itself wrote it.
+
+M7 uses the replay's exact off-lattice flag and checked exit projection. M8 starts after three prepared actions. It rebuilds the pinned state from checked matrices, verifies the state digest and re-enumerates the requested list once in kernel order, without a budget or ranking. The kernel takes the state, menu and cap. Protection is bound by its revision and checked on the word by replay. The comparison uses the length and full ordered digest. Two independent all-cap rim summaries give grip N before and after the word. This work runs in the judge only. A mounted list and a matched delivery still require an independent picture match. A host-only test cannot prove window wiring or pixel content.
 
 `m1::judge` takes the replay output, validated stream and choice bodies, and independently matched pictures with journal prefix lengths counted in frames. Supply the checked start digest only after the external checks in its contract. An absent or ambiguous picture match leaves the unit unprovable. The last flag requires coverage even for a head superseded before adoption.
 
@@ -144,21 +187,21 @@ One JSON object of at most 1 MiB, kept apart from the stream while the run goes 
 | --- | --- |
 | `format` | `c600-k2-ends-1` |
 | `header` | The header that the driver gave the run |
-| `launches` | The driver's own list, one object for each launch, also one that failed: `nonce`; `exit`, the code that the driver saw; `rows` and `last`, the `n` and the line digest of its last row, taken when the launch ended; `producers`, for `driver` and `host` how many rows each gave (`rows`) and the SHA-256 of the canonical body of its last one (`last`); `works`, for `dispatch` and `job` how many began, read from the counter at the admission and not from the rows |
+| `launches` | The driver's own list, one object for each launch, also one that failed: `nonce`; `exit`, the code that the driver saw; `rows` and `last`, the `n` and the line digest of its last row, taken when the launch ended; `producers`, for `driver` and `host` how many rows each gave (`rows`) and the SHA-256 of the canonical body of its last one (`last`); `works`, for `dispatch` and `job` how many began, read from the counter at the admission and not from the rows; `overlay`, the SHA-256 of the customisation file `overlay.json` as the driver read it just before the start, null when there was none |
 | `solves` | For every folder of a solve in the world after the run, practice included, the object that `replay` takes, with `start`: how many frames the journal had before the run, 0 for a solve that the run made. At most 64, in the order of the folders on the command line |
 
 A count in `works` may be null when nothing counted that work. The answer then has null for it and names it in `unprovable`. Leaving the field out is a fault.
 
 ### The answer
 
-`launches`, `solves` (for each its `genesis`, its `openings` and its `actions` in the run), `works` (for each kind `began` and `said`) and `unprovable`. Everything but `said` is confirmed beside the stream. `unprovable` always names two things that no source shows:
+`launches`, `solves` (for each its `genesis`, its `openings` and its `actions` in the run), `works` (for each kind `began` and `said`), `customisations` (every row of the kind `overlay` in its order, with its `launch`) and `unprovable`. Everything but `said` is confirmed beside the stream, and of `customisations` the first row of each launch, which says what was found, and the first one that says what was laid of it: the file of both is the one that the driver saw. A later one, and one of a practice copy, is the program's own word. A launch that opened a solve or a research session before it said which customisations it laid, or that it lays none in safe mode, or whose driver did not look at the file, is named in `unprovable` as `customisations.<launch>`. `unprovable` always names two things that no source shows:
 
 * `works.said`: how work ended that left nothing in a journal. That a job failed, and did not only say so, is the program's own word.
 * `openings.order`: which of two solves was opened first. Each journal shows only its own openings.
 
 The reader confirms in both directions. Each opening and each action of the journals has its row, in the journal's order, from the command that the journal names, and each such row has its frame. A stream that was cut after a whole row, a launch without its last rows, a folder in the place of another and a job that no row tells of are unprovable. Work that began before its counter, and work that neither counter nor journal shows, stays invisible: a file cannot show what no source knew.
 
-In memory stand one row, one frame of each journal, the ends, and at most 4,096 pieces of work that go on at once. The two readings of the stream, first for its form and then for its meaning, keep nothing else.
+The reader keeps the ends, one frame per journal, at most 4,096 concurrent pieces of work and the launch's input and presentation keys. Its first pass identifies journal orders named by `past`. Its second retains their state digests for comparison when the pane is confirmed.
 
 ## Reproducing the workloads
 

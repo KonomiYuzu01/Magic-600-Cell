@@ -64,6 +64,7 @@ pub struct PreviewHead {
     pub source: Option<Value>,
     /// Where its word came from, as the action's note will say it; `None` when the layer does not know.
     pub origin: Option<Origin>,
+    pub import: Option<Import>,
 }
 
 impl Deref for Preview {
@@ -199,7 +200,7 @@ impl WordPreview {
         if let (Value::Object(fields), Some(replaced)) = (&mut summary, self.replaced) {
             fields.insert("replaced".to_owned(), count(replaced));
         }
-        summary
+        Import::mark(summary, self.import)
     }
 
     /// [`Preview::effect_json`] for a menu word. A moved piece counts with every sticker it carries.
@@ -236,7 +237,7 @@ fn effect_json(
 ) -> Value {
     let sum = |of: fn(&Row) -> u64| count(support.iter().map(of).sum());
     let conflicts: Vec<usize> = conflicts.iter().map(|row| row.0).collect();
-    json::object([
+    let effect = json::object([
         ("preview", count(head.id)),
         ("base", count(head.deps.state)),
         ("literal", text(&head.literal)),
@@ -250,7 +251,8 @@ fn effect_json(
         ("first_refused_prefix", optional(first_refused_prefix)),
         ("source", head.source.clone().unwrap_or(Value::Null)),
         ("origin", origin_json(&head.origin)),
-    ])
+    ]);
+    Import::mark(effect, head.import)
 }
 
 /// The one slot of the pending preview.
@@ -292,6 +294,7 @@ pub(super) struct Drafted {
     pub(super) digest: String,
     pub(super) resolved: Option<ResolvedDraft>,
     pub(super) origin: Entered,
+    pub(super) import: Option<Import>,
     pub(super) whole: Option<Value>,
     pub(super) prepared: bool,
     /// The block of a run's word, and of a word that the layer handed out again ([`Preview::block`]).
@@ -384,6 +387,27 @@ fn moves_nothing() -> Error {
     Error::new(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece")
 }
 
+/// Validates a menu macro's `60*grip + item` codes using the same rotation resolver and identity check as [`resolved`].
+pub(crate) fn check_menu_word(ctx: &Context, menu: &c600_jumble::twist::Menu, codes: &[i64]) -> Result<(), Error> {
+    use c600_kernel::request::{menu_request, MenuPin, Operation};
+    let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
+    let mut seen = BTreeSet::new();
+    for &c in codes.iter().filter(|&&c| seen.insert(c)) {
+        let (cap, item) =
+            ((c as usize / crate::macros::MENU_ITEMS) as u32, (c as usize % crate::macros::MENU_ITEMS) as u64);
+        let b = Request {
+            request: menu_request(&pin.set, &pin.order, item),
+            cap,
+            operation: Operation::MenuDirect,
+            menu: Some(pin.clone()),
+        };
+        if *rotation::resolve(ctx, Some(menu), &b)?.twist.matrix == identity4() {
+            return Err(moves_nothing());
+        }
+    }
+    Ok(())
+}
+
 /// The letters of a menu word, bound and resolved against the pinned menu at their caps as `jumble.twist.menu` resolves
 /// its own. `go_on` is asked before every letter; `None` once it says no.
 pub(super) fn resolved(
@@ -460,7 +484,7 @@ impl<S: Store> CommandLayer<S> {
             json::object([("preview", count(id)), ("letters", count(letters as u64))])
         });
         let millis = |time: Duration| count(time.as_nanos().div_ceil(1_000_000) as u64);
-        json::object([
+        let status = json::object([
             ("preview", optional(slot.map(|slot| slot.id))),
             ("presented", Value::Bool(slot.is_some_and(|slot| slot.state == PreviewState::Presented))),
             ("sequence", optional(first)),
@@ -469,7 +493,8 @@ impl<S: Store> CommandLayer<S> {
             ("origin", slot.map_or(Value::Null, |slot| origin_json(&slot.origin))),
             ("end", end),
             ("computing", computing),
-        ])
+        ]);
+        Import::mark(status, slot.and_then(|p| p.import))
     }
 
     /// The recipe of `letters`, in word steps of at most [`WORD_CHUNK`].
@@ -758,8 +783,15 @@ impl<S: Store> CommandLayer<S> {
                 let digest = resolved.as_ref().map_or_else(|| digest(draft), ResolvedDraft::digest);
                 let recipe = self.recipe_of(&letters[..cut])?;
                 let (whole, prepared) = (preview.source.clone(), preview.prepared);
-                let block = preview.block.clone();
-                let drafted = Drafted { digest, resolved, origin, whole, prepared, block };
+                let mut block = preview.block.clone();
+                if let (Some(Import::Whole), Some(whole), Some(reader)) = (preview.import, &block, &self.provenance) {
+                    block = Some(reader.assemble("draft", None, std::slice::from_ref(whole))?);
+                }
+                let import = match &resolved {
+                    Some(word) => self.word_import(word, block.as_deref()),
+                    None => preview.import.map(|_| Import::Parts),
+                };
+                let drafted = Drafted { digest, resolved, origin, import, whole, prepared, block };
                 JobKind::Preview { recipe, drafted, caller: Caller::Shell }
             }
         })

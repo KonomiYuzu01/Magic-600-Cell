@@ -29,6 +29,9 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>The solve that is open.</summary>
     OpenSolve Open => OpenSolve.None;
 
+    /// <summary>The mode changed within the open solve: (old mode, new mode), told once per adoption.</summary>
+    event Action<string?, string?>? ModeChanged { add { } remove { } }
+
     /// <summary>What happens in it, for every part of the window that shows or sounds it (SolveEventsLive.cs).</summary>
     SolveEventsLive Events { get; }
 
@@ -113,6 +116,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     public string? Unread => _lifecycle?.Unread;
     public int ExitCode => _lifecycle?.ExitCode ?? 0;
     public SolveEventsLive Events { get; } = new();
+    public event Action<string?, string?>? ModeChanged;
 
     // The events wait for their picture here. A switch of the solve does not: it is made where the comparison finds it.
     void IShellAdapter.Step(ulong adopted)
@@ -176,7 +180,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
-        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Draft.Unentered.Concat(ShellAdapters.Record.Unsaved).ToArray(), Texts = () => _texts };
+        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Draft.Unentered.Concat(ShellAdapters.Record.Unsaved).Concat(ShellAdapters.Macros.Recording is { } recording ? new[] { recording } : Array.Empty<string>()).ToArray(), Texts = () => _texts };
         // The launcher's switch for every run that brings a session of its own. Any other window is the solver's.
         var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";
         lifecycle.Begins(measured, folder);
@@ -207,6 +211,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
         lifecycle.Label = row => seat.Registry.Commands[row].Label;
         lifecycle.Changed = () => Switched(seat, lifecycle);
+        lifecycle.ModeChanged += OnModeChanged;
         lifecycle.Listed = ShellAdapters.Solves.Folder;
         lifecycle.Mixer = new MixHost(seat, () => Mixes(seat, lifecycle));
         seat.Feed.Received += receipt => lifecycle.Mix?.Take(receipt);
@@ -541,6 +546,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
     }
 
+    private void OnModeChanged(string? oldMode, string? newMode) => ModeChanged?.Invoke(oldMode, newMode);
+
     // SessionLifecycle.Changed: the earlier solve's marks, picks and words go first, so that nothing the shell then reads meets
     // them. The shell forgets that session's preview, keys, jobs and history and takes the next one over (AdapterSeat.Switched).
     private void Switched(AdapterSeat seat, SessionLifecycle lifecycle)
@@ -596,6 +603,12 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         // The host's answer would wait for a key that is on its way.
         public HostPreview? Preview() => !_seat.Waits() && _seat.Library is { } library && library.PreviewState(_seat.Host) == HostLibrary.Ok
             ? HostPreview.Read(library.Answer(_seat.Host)) : null;
+        public (ulong Done, ulong Total)? Progress(ulong job) => !_seat.Waits() && _seat.Library is { } library && library.Jobs(_seat.Host) == HostLibrary.Ok
+            ? SolveMix.ReadProgress(library.Answer(_seat.Host), job) : null;
+        public string? JobResult(string command, string request, string digest) => !_seat.Waits() && _seat.Library is { } library && library.JobResult(_seat.Host, command, request, digest) == HostLibrary.Ok
+            ? library.Answer(_seat.Host) : null;
+        public string? PreviewResult(ulong id) => !_seat.Waits() && _seat.Library is { } library && library.PreviewResult(_seat.Host, id) == HostLibrary.Ok
+            ? library.Answer(_seat.Host) : null;
         public string? Held() => _seat.Why(D02.ShellPreview.CommitRow, null);
         // The sheet may be closing right now, or another one opening.
         public void Tell() => Callable.From(_tells).CallDeferred();
@@ -653,6 +666,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
     private readonly Func<PuzzleChoice> _bodies;
     private readonly Func<SolveQuestion, string, MixWish?, SolveQuestion?> _choose;
     private SolveQuestion? _question;
+    private VBoxContainer? _lines;
 
     /// <summary>The solver's answer, with the press that gave it, or null where the solver left the sheet.</summary>
     public event Action<SolveQuestion, (string Word, UserEvent? Pressed)>? Answered;
@@ -674,6 +688,13 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
 
     public void Ask(SolveQuestion question)
     {
+        // A count that goes on changes the lines alone: a button that is built anew loses the press that is on it.
+        if (IsOpen && _lines is { } standing && question.OnlyLinesOf(_question))
+        {
+            _question = question;
+            Tell(standing, question);
+            return;
+        }
         // A question that still stands is replaced here as SessionLifecycle has replaced it: it gets no answer.
         foreach (var child in Panel.GetChildren())
         {
@@ -705,7 +726,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         column.AddChild(lines);
         column.AddChild(new HSeparator());
         column.AddChild(row);
-        _question = question;
+        (_question, _lines) = (question, lines);
         Open();
         first.GrabFocus();
     }
@@ -791,9 +812,11 @@ internal sealed partial class SolveStartView : VBoxContainer
 {
     private readonly Button _solved = Choice("Solved"), _mixed = Choice("Mixed"), _more = Choice("More"), _confirm;
     private readonly LineEdit _turns = Field("Turns", MixWish.Usual.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)), _seed = Field("Seed", "random");
+    private readonly Label _turnsLabel = ChromeWidgets.Text(MixWay.Standard.Field);
     private readonly HBoxContainer _fields = new();
     private readonly Label _why = ChromeWidgets.Text("");
     private readonly Action<MixWish?> _chosen;
+    private MixWay? _way;
 
     /// <param name="confirm">The question's Confirm.</param>
     /// <param name="chosen">Takes the solver's choice: how the solve is mixed, or null for solved.</param>
@@ -808,11 +831,11 @@ internal sealed partial class SolveStartView : VBoxContainer
             button.Pressed += Take;
             row.AddChild(button);
         }
-        foreach (var field in new[] { _turns, _seed })
+        foreach (var (field, label) in new[] { (_turns, _turnsLabel), (_seed, ChromeWidgets.Text(_seed.Name)) })
         {
             field.TextChanged += _ => Take();
             field.TextSubmitted += _ => _confirm.GrabFocus();
-            _fields.AddChild(ChromeWidgets.Text(field.Name));
+            _fields.AddChild(label);
             _fields.AddChild(field);
         }
         _why.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -825,6 +848,8 @@ internal sealed partial class SolveStartView : VBoxContainer
     public void Of(string puzzle)
     {
         var missing = SessionLifecycle.NoMix(puzzle);
+        _way = SessionLifecycle.WayOf(puzzle);
+        _turnsLabel.Text = (_way ?? MixWay.Standard).Field;
         _mixed.Disabled = missing is not null;
         _mixed.TooltipText = missing ?? _mixed.Text;
         if (missing is not null)
@@ -838,7 +863,7 @@ internal sealed partial class SolveStartView : VBoxContainer
     {
         string? why = null;
         var mixed = _mixed.ButtonPressed;
-        var mix = mixed ? MixWish.Read(_turns.Text, _seed.Text, out why) : null;
+        var mix = mixed ? MixWish.Read(_turns.Text, _seed.Text, out why, _way) : null;
         _more.Visible = mixed;
         _fields.Visible = mixed && _more.ButtonPressed;
         _why.Text = why ?? (_mixed.Disabled ? $"{_mixed.Text}: {_mixed.TooltipText}" : "");

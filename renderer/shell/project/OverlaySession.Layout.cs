@@ -1,0 +1,173 @@
+using System;
+using System.Collections.Generic;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+public sealed partial class OverlaySession
+{
+    private Func<bool>? _solve, _busy, _dragging;
+    private Func<JsonElement?>? _layouts;
+    private Func<string, bool>? _pane;
+    private LayoutStep? _home;
+    private UserEvent? _input;
+    private readonly List<(LayoutStep Step, UserEvent Press)> _pending = new();
+    private bool _warned;
+
+    internal void BindLayouts(Func<bool> solve, Func<JsonElement?> read, Func<bool> busy, Func<bool> dragging, Func<string, bool> pane)
+    {
+        (_solve, _layouts, _busy, _dragging, _pane) = (solve, read, busy, dragging, pane);
+        Within(OpenLayout);
+    }
+
+    internal void LayoutInput(UserEvent press) { if (_home != null) _input = press; }
+
+    private void OpenLayout()
+    {
+        if (_solve?.Invoke() != true || _window?.Tracker is not { Tracking: true } tracker) return;
+        _home = new LayoutStep("Opened", tracker.Capture());
+        tracker.Journal = ByHand;
+        ReadLayouts();
+    }
+
+    private void LeaveLayout()
+    {
+        _pending.Clear();
+        _input = null;
+        _warned = false;
+        if (_home != null && _window is { } window)
+        {
+            window.Tracker.Journal = null;
+            var home = _home.State.Split(LayoutTracker.Cut);
+            if (InForce != null) home[0] = Over(Here().Look);
+            if (window.Layouts.Stored.TryGetValue(InWindow(home[1]), out string? own)) home[2] = own;
+            home[^1] = _mark;
+            window.Tracker.Picture(new[] { _home with { State = string.Join(LayoutTracker.Cut, home) } }, 0);
+            window.Keeps?.LeaveSolve();
+        }
+        _home = null;
+    }
+
+    // Changes with a new overlay mark already have their own transaction.
+    private bool ByHand(LayoutStep step)
+    {
+        var tracker = _window!.Tracker;
+        if (MarkOf(tracker.Current) != MarkOf(step)) return false;
+        if (_input == null) return true;
+        if (_pending.Count > 0 && ReferenceEquals(_pending[^1].Press, _input)) _pending.RemoveAt(_pending.Count - 1);
+        if (step.State != (_pending.Count == 0 ? tracker.Current : _pending[^1].Step).State)
+            _pending.Add((step, _input));
+        if (!_busy!() && !_dragging!()) Within(FlushLayout);
+        return true;
+    }
+
+    private void FlushLayout()
+    {
+        var tracker = _window!.Tracker;
+        while (_pending.Count > 0)
+        {
+            var (step, press) = _pending[0];
+            _pending.RemoveAt(0);
+            string? data = Pack(tracker.Current, step);
+            var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
+            if (sent?.Receipt is not { Outcome: CommandOutcome.Committed, Changed: HistoryChange.Workspace, Way: HistoryWay.Step })
+            {
+                _pending.Clear();
+                tracker.Restore(tracker.Current);
+                _window.Say(sent?.Why ?? sent?.Receipt?.Message ?? "The layout change could not be recorded", true);
+                return;
+            }
+            tracker.Layout.Record(step.Name, step.State);
+        }
+    }
+
+    // hand1 is a name and both arrangements, six parts each, Brotli in base64.
+    // The previous position may be the start, or a preview with no hand data.
+    private static string? Pack(LayoutStep from, LayoutStep to)
+    {
+        static IEnumerable<string> Parts(LayoutStep step) => step.State.Split(LayoutTracker.Cut).Take(6);
+        byte[] bytes = Encoding.UTF8.GetBytes(string.Join(LayoutTracker.Cut, Parts(from).Concat(Parts(to)).Prepend(to.Name)));
+        byte[] packed = new byte[6144];
+        return bytes.Length <= 65536 && BrotliEncoder.TryCompress(bytes, packed, out int n, 5, 16)
+            ? Convert.ToBase64String(packed, 0, n) : null;
+    }
+
+    private static bool Personal(string line) => OwnSettings.Holds("theme." + line.Split('=')[0]);
+    private static string ForSolve(string look) => string.Join("\n", look.Split('\n').Where(line => !Personal(line)));
+    private string WithSettings(string look) => string.Join("\n", ForSolve(look).Split('\n').Concat(_window!.Look.Store().Split('\n').Where(Personal)));
+
+    private void MissingPart()
+    {
+        if (!_warned) _window!.Say("Some parts of this layout are unavailable. The rest are in use.", true);
+        _warned = true;
+    }
+
+    private string[] Known(string[] parts)
+    {
+        IOverlayWindow w = _window!;
+        try { LookIn(WithSettings(parts[0]), w.Look, null); }
+        catch (FormatException)
+        {
+            MissingPart();
+            var known = Values(ForSolve(w.Look.Store()));
+            foreach (string line in parts[0].Split('\n'))
+            {
+                string[] pair = line.Split('=', 2);
+                try { LookIn(line, w.Look, null); if (pair.Length == 2) known[pair[0]] = pair[1]; }
+                catch (FormatException) { }
+            }
+            parts[0] = string.Join("\n", known.Select(p => p.Key + "=" + p.Value));
+        }
+        if (!w.Layouts.Stored.ContainsKey(InWindow(parts[1])) && w.Keeps?.Stored(parts[1]) == null)
+        { parts[1] = w.Layout; MissingPart(); }
+        var model = LayoutPreviews.CopyOf(w.Model);
+        if (!model.Apply(parts[2]) || model.Arranged() != parts[2]) MissingPart();
+        foreach (string pane in model.Centre.Panes().Where(id => id != FrameModel.Pair && !_pane!(id)).ToArray())
+        { model.Itself(() => model.Close(pane)); MissingPart(); }
+        parts[2] = model.Plain();
+        if (parts[4] is not ("" or KeySets.Default) && !w.KeySets.ContainsKey(parts[4])) { parts[4] = w.KeySet ?? ""; MissingPart(); }
+        return parts;
+    }
+
+    private void ReadLayouts()
+    {
+        LayoutTracker tracker = _window!.Tracker;
+        if (Ask(_layouts!) is not { } page) { _window.Say("The layout history could not be read", true); return; }
+        int at = page.GetProperty("at").GetInt32();
+        var steps = page.GetProperty("steps").EnumerateArray().Select(item => item.GetString()).ToArray();
+        string[] live = tracker.Capture().Split(LayoutTracker.Cut);
+        var names = Enumerable.Repeat("Prepared layout", steps.Length + 1).ToArray();
+        names[0] = "Opened";
+        var states = new string[steps.Length + 1][];
+        byte[] bytes = new byte[65536], compressed = new byte[6144];
+        for (int i = 0; i < steps.Length; i++)
+        {
+            if (steps[i] is not { } packed) continue;
+            if (!Convert.TryFromBase64String(packed, compressed, out int size)
+                || !BrotliDecoder.TryDecompress(compressed.AsSpan(0, size), bytes, out int n)
+                || Encoding.UTF8.GetString(bytes, 0, n).Split(LayoutTracker.Cut) is not { Length: 13 } parts)
+            { MissingPart(); continue; }
+            names[i + 1] = parts[0];
+            states[i] = Known(parts[1..7]);
+            states[i + 1] = Known(parts[7..]);
+        }
+        // A prepared step holds no arrangement: the customisation file gives its look and its keys, as it stands now, and the panes
+        // stay as the hand left them before it.
+        for (int i = 1; i < states.Length; i++)
+            if (states[i] == null && states[i - 1] is { } before) states[i] = new[] { live[0], before[1], before[2], before[3], live[4], before[5] };
+        // A prepared step separates two runs. Only this run has the live mark.
+        int segment = steps.Take(at).Count(x => x == null), run = 0;
+        var picture = new List<LayoutStep>();
+        for (int i = 0; i < states.Length; i++)
+        {
+            if (i > 0 && steps[i - 1] == null) run++;
+            var parts = (states[i] ?? live).Take(6).Append(live[^2]).Append(run == segment ? _mark : "prepared " + run);
+            picture.Add(new LayoutStep(names[i], string.Join(LayoutTracker.Cut, parts)));
+        }
+        tracker.Picture(picture, at, states[at] != null);
+    }
+}

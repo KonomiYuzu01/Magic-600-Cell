@@ -1,4 +1,4 @@
-//! The Rust declarations against `renderer/core/include/sa2_interop.h`: every ABI 10 row's field names, offsets and
+//! The Rust declarations against `renderer/core/include/sa2_interop.h`: every ABI 12 row's field names, offsets and
 //! size under the C rules of x64 (each against the header's static_assert too) and every constant. The header is
 //! read, not copied, so a header change fails here. The function table's signatures are checked in `renderer/bridge`.
 
@@ -42,6 +42,7 @@ fn declaration(text: &str) -> (String, String, Option<usize>) {
         Some((name, count)) => {
             let count = match count.trim_end_matches(']') {
                 "SA2_STATUS_ENTRIES" => 8,
+                "SA2_ROLE_ENTRIES" => 4,
                 count => count.parse().expect("an array length"),
             };
             (ty.to_owned(), name.to_owned(), Some(count))
@@ -60,7 +61,7 @@ fn c_struct(header: &str, name: &str) -> (usize, Vec<(String, usize)>) {
         let (ty, field, count) = declaration(field);
         let (size, alignment) = if ty.ends_with('*') {
             (8, 8)
-        } else if ty == "sa2_status_pattern" {
+        } else if ty == "sa2_status_pattern" || ty == "sa2_role_entry" {
             (c_struct(header, &ty).0, 4)
         } else {
             let size = scalar(&ty);
@@ -88,7 +89,12 @@ macro_rules! rust_struct {
 #[test]
 fn every_row_has_the_header_layout() {
     let h = header();
+    assert_eq!(Sa2ReferenceRow::new().struct_size, 56);
     let rows = [
+        (
+            "sa2_reference_row",
+            rust_struct!(Sa2ReferenceRow { struct_size, pose_count, slot, revision, digest }),
+        ),
         (
             "sa2_engine_image",
             rust_struct!(Sa2EngineImage {
@@ -270,6 +276,11 @@ fn every_row_has_the_header_layout() {
     let table = rust_struct!(Sa2StatusStyle { struct_size, flags, patterns, marks });
     assert_eq!(c_struct(&h, "sa2_status_style"), table, "sa2_status_style");
     assert_eq!(Sa2StatusStyle::default().struct_size, 520, "default() sets struct_size");
+    let role_entry = rust_struct!(Sa2RoleEntry { shape, width, pad, colour });
+    assert_eq!(c_struct(&h, "sa2_role_entry"), role_entry, "sa2_role_entry");
+    let role_table = rust_struct!(Sa2RoleStyle { struct_size, reserved, entries });
+    assert_eq!(c_struct(&h, "sa2_role_style"), role_table, "sa2_role_style");
+    assert_eq!(Sa2RoleStyle::default().struct_size, 136, "default() sets struct_size");
     let sizes = [
         Sa2PollRow::new().struct_size,
         Sa2FrameInput::new().struct_size,
@@ -299,6 +310,8 @@ fn every_constant_has_the_header_value() {
         .collect();
     let mut rust: Vec<(String, i64)> = vec![
         ("ABI_VERSION".into(), i64::from(ABI_VERSION)),
+        ("REFERENCE_BYTES".into(), REFERENCE_BYTES as i64),
+        ("REFERENCE_MAX_PX".into(), i64::from(REFERENCE_MAX_PX)),
         ("SLOTS".into(), SLOTS as i64),
         ("STICKER_CLASSES".into(), STICKER_CLASSES as i64),
         ("PIECES".into(), PIECES as i64),
@@ -329,7 +342,16 @@ fn every_constant_has_the_header_value() {
         ("STYLE_CHANNEL_FILL".into(), i64::from(STYLE_CHANNEL_FILL)),
         ("STYLE_CHANNEL_OUTLINE".into(), i64::from(STYLE_CHANNEL_OUTLINE)),
         ("STYLE_CHANNEL_STATUS".into(), i64::from(STYLE_CHANNEL_STATUS)),
+        ("STATUS_JUST_MOVED".into(), i64::from(STATUS_JUST_MOVED)),
         ("STATUS_CAPTURE".into(), i64::from(STATUS_CAPTURE)),
+        ("ROLE_NONE".into(), i64::from(ROLE_NONE)),
+        ("ROLE_TARGET".into(), i64::from(ROLE_TARGET)),
+        ("ROLE_WANTED".into(), i64::from(ROLE_WANTED)),
+        ("ROLE_IN_THE_WAY".into(), i64::from(ROLE_IN_THE_WAY)),
+        ("ROLE_ENTRIES".into(), ROLE_ENTRIES as i64),
+        ("ROLE_SOLID".into(), i64::from(ROLE_SOLID)),
+        ("ROLE_DOUBLE".into(), i64::from(ROLE_DOUBLE)),
+        ("ROLE_BROKEN".into(), i64::from(ROLE_BROKEN)),
         ("STYLE_INDEX".into(), i64::from(STYLE_INDEX)),
         ("STYLE_DIM".into(), i64::from(STYLE_DIM)),
         ("STYLE_ERROR".into(), i64::from(STYLE_ERROR)),
@@ -352,13 +374,13 @@ fn every_constant_has_the_header_value() {
         ("HOPF_RINGS".into(), i64::from(HOPF_RINGS)),
         ("VIEW_PAN_MAX".into(), i64::from(VIEW_PAN_MAX)),
     ];
-    for code in 0..=10 {
+    for code in 0..=12 {
         rust.push((Status(code).name().to_owned(), i64::from(code)));
     }
     for (name, value) in rust {
         assert_eq!(defines.get(&name), Some(&value), "SA2_{name}");
     }
-    assert_eq!(Status(11).name(), "unknown");
+    assert_eq!(Status(13).name(), "unknown");
     // ABI 6's shape constants are floats, written as the header writes them.
     let h = header();
     for (name, value) in [
@@ -370,6 +392,8 @@ fn every_constant_has_the_header_value() {
         ("SHAPE_ZOOM_MAX", SHAPE_ZOOM_MAX),
         ("STYLE_OUTLINE_MAX", STYLE_OUTLINE_MAX),
         ("STYLE_MATRIX_MAX", STYLE_MATRIX_MAX),
+        ("ROLE_WIDTH_MIN", ROLE_WIDTH_MIN),
+        ("ROLE_WIDTH_MAX", ROLE_WIDTH_MAX),
     ] {
         let line = h
             .lines()

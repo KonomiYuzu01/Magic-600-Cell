@@ -450,7 +450,7 @@ pub fn layer_row(id: &str) -> bool {
 }
 
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 63] = [
+const LAYER_ROWS: [&str; 66] = [
     crate::layer::timer::START,
     crate::layer::timer::STOP,
     crate::layer::timer::REPORT,
@@ -507,6 +507,9 @@ const LAYER_ROWS: [&str; 63] = [
     crate::documents::EXIT_ROW,
     crate::documents::BACKUP_ROW,
     crate::documents::RECORD_FILE_ROW,
+    crate::documents::MACRO_EXPORT_ROW,
+    crate::documents::MACRO_CHECK_ROW,
+    crate::documents::MACRO_IMPORT_ROW,
     // K2: the roles of a solve and its setups (`layer/roles.rs`, `layer/setups.rs`; the host answers the search). No entry
     // takes their place, built or not: what they set is the solver's.
     "orbit.switch",

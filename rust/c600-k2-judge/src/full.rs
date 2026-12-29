@@ -11,6 +11,7 @@ pub(crate) struct Full {
     sources: Vec<i32>,
     destinations: Vec<i32>,
     orbit: Vec<usize>,
+    pieces: Vec<i32>,
 }
 
 impl Full {
@@ -33,7 +34,12 @@ impl Full {
             "primitive arrays",
         )?;
         let orbit = pieces.iter().map(|&p| orbits[p as usize] as usize).collect();
-        Ok(Self { offsets, sources, destinations, orbit })
+        Ok(Self { offsets, sources, destinations, orbit, pieces })
+    }
+
+    /// Position, irrespective of orientation. Both the labels and slot owners are zero based.
+    pub fn home(&self, labels: &[i32], piece: i64) -> bool {
+        self.pieces.iter().enumerate().all(|(d,&p)| i64::from(p) != piece || self.pieces[labels[d] as usize] == p)
     }
 
     pub fn apply(&self, labels: &mut [i32], letters: &[i32], locks: &[usize], strict: bool) -> Result<usize> {

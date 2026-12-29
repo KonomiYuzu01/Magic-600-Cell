@@ -15,7 +15,8 @@ worst case, hands the bytes to the driver's transport once, and books what the r
   everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it: only a request
   that `send` itself has not handed to the transport, because it was too late, gives its reservation back. Two units never
   have the same body open, so that no exchanged reply moves a cost from one unit to another.
-- Both caps are hard: the USD 100 of all runs together, and a unit's own (USD 8 for M3, USD 4 for M6, and no other task is
+- Every cap is hard: the USD 100 of all runs together, the share of each formal run in them (owner, 27 December 2026: USD 80 for
+  `run2`, and USD 20 for `run1` with every other run), and a unit's own (USD 8 for M3, USD 4 for M6, and no other task is
   paid). What is settled, every open bound and the bound of the new request have to fit under each of them before anything
   is sent. No argument raises a cap: `credit_left` can only make a reservation stricter.
 - A usage with zero cache reads stops the unit, except for the first request of a conversation, and when the last reply that
@@ -64,6 +65,9 @@ from pathlib import Path
 # Amounts are whole nano-dollars, so no sum is rounded: USD 1 for a million tokens is 1,000 nano-dollars for one token.
 USD = 1_000_000_000
 CAP = 100 * USD
+# The share of the second formal run, and the one that the first draws on with every other run, a rehearsal or a trial included.
+RUN_CAPS, OTHER_CAP = {"run2": 80 * USD}, 20 * USD
+FORMAL = ("run1", "run2")
 UNIT_CAPS = {"M3": 8 * USD, "M6": 4 * USD}
 OUTPUT_LIMIT = 16_000
 MAX_TOKENS = 10**12
@@ -129,7 +133,7 @@ ZERO_FIELDS = {"server_tool_use": ("web_search_requests", "web_fetch_requests")}
 
 LEDGER_FORMAT = "m600-k2-spend/5"
 LEDGER = Path.home() / ".magic600" / "k2-spend" / "ledger.jsonl"
-UNIT = re.compile(r"[a-z0-9-]+/(M\d+)/[1-9]\d*")
+UNIT = re.compile(r"[a-z0-9-]+/(M\d+|ES|EJ)/[1-9]\d*")
 LOCK_SECONDS = 30.0
 NO_LEDGER = "there is no ledger: `create` makes it once, and a lost one is looked for first"
 
@@ -192,6 +196,15 @@ def why(error: BaseException) -> str:
     if isinstance(error, Answered):
         return f"HTTP {error.status}, {error.kind}"
     return str(error) if isinstance(error, Failure) else type(error).__name__
+
+
+def run_of(name: str) -> str:
+    """The run that a unit of this name, or a run of this name, belongs to. The formal ones are run1 and run2. A name that only looks like one
+    is refused: it would draw on another run's share and look like that run in every row."""
+    run = name.partition("/")[0]
+    if run.startswith("run") and run not in FORMAL:
+        raise Refused(f"{run!r} is no name of a run: a formal one is {' or '.join(FORMAL)}, and no other begins with 'run'")
+    return run
 
 
 def price(model: str) -> dict[str, int]:
@@ -587,6 +600,15 @@ class Books:
         """What the requests without a settled reply may still cost."""
         return sum(row["nano"] for row in self.open.values() if unit in (None, row["unit"]))
 
+    def share(self, unit: str) -> tuple[int, int]:
+        """What the runs that draw on the same share as this unit's may cost together, and what they have, open bounds included."""
+        def drawn(name: str) -> str | None:
+            return run if (run := name.partition("/")[0]) in RUN_CAPS else None
+
+        mine = [name for name in self.units if drawn(name) == drawn(unit)]
+        return (RUN_CAPS.get(drawn(unit), OTHER_CAP),
+                sum(self.units[name]["settled"] + self.reserved(name) for name in mine))
+
 
 class Ledger:
     """The one ledger of all runs. Every call reads the whole file under the lock, so two processes never both fit."""
@@ -682,6 +704,7 @@ class Ledger:
         if not task or task[1] not in UNIT_CAPS:
             raise Refused(f"{unit!r} is no paid unit; a unit is named run/task/number, and the paid tasks are "
                           f"{' and '.join(UNIT_CAPS)}")
+        run_of(unit)
         if asked["metadata"]["user_id"] != unit:
             raise Refused("metadata.user_id must equal the unit")
         with locked(self.path):
@@ -699,6 +722,9 @@ class Ledger:
             reserved = books.reserved() + nano
             if books.settled + reserved > CAP:
                 raise Refused("the request does not fit under the cap")
+            most_of_run, spent_by_run = books.share(unit)
+            if spent_by_run + nano > most_of_run:
+                raise Refused("the request does not fit under its run's share of the cap")
             if credit_left is not None:
                 if type(credit_left) is bool or not isinstance(credit_left, (int, float, str, Decimal)):
                     raise Refused("credit_left is not a finite number of zero or more")

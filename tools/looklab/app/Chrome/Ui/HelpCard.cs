@@ -19,7 +19,11 @@ public static class HelpTopics
     private static IEnumerable<string?> Ancestors(Control? start)
     {
         for (Node? node = start; node != null; node = node.GetParent())
-            if (node is Control control && control.HasMeta(Meta)) yield return control.GetMeta(Meta).AsString();
+        {
+            if (node is not Control control) continue;
+            if (control.HasMeta(Meta)) yield return control.GetMeta(Meta).AsString();
+            if (control is Button && control.HasMeta(ChromeIcons.RowMeta)) yield return control.GetMeta(ChromeIcons.RowMeta).AsString();
+        }
     }
 }
 
@@ -32,6 +36,7 @@ public sealed partial class HelpCard : ChromeOverlay
     private readonly ScrollContainer scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private HelpLearnLink? link;
     private Vector2 pointer;
+    private Control? previousFocus;
     public event Action<HelpLearnLink>? Learn;
 
     public HelpCard(Func<TokenSet> tokens) : base(tokens, 0, 0)
@@ -50,6 +55,7 @@ public sealed partial class HelpCard : ChromeOverlay
             Close(); Safe.Raise(Learn, chosen);
         };
         column.AddChild(learn);
+        Closed += RestoreFocus;
         Resized += Place; column.MinimumSizeChanged += Place;
     }
 
@@ -59,10 +65,22 @@ public sealed partial class HelpCard : ChromeOverlay
         title.Text = card.Reading.Topic.Title;
         body.Text = card.Reading.Body; body.Visible = body.Text.Length > 0;
         figure.Show(card.Reading.Figure, card.Reading.FigureLine);
+        Control? owner = GetViewport()?.GuiGetFocusOwner();
+        if (!IsOpen) previousFocus = owner;
         base.Open(byKeyboard);
         Place(); scroll.ScrollVertical = 0;
-        // Keep Escape on the chrome's transient command even if a text field had focus.
-        GrabFocus();
+        // Keep a visible text field's focus and keys; otherwise take focus so Escape closes the card and restores it.
+        bool inText = owner is LineEdit or TextEdit && IsInstanceValid(owner) && owner.IsVisibleInTree();
+        if (inText) previousFocus = null;
+        else GrabFocus();
+    }
+
+    private void RestoreFocus()
+    {
+        Control? target = previousFocus;
+        previousFocus = null;
+        if (target != null && IsInstanceValid(target) && target.IsVisibleInTree())
+            target.GrabFocus();
     }
 
     private void Place()

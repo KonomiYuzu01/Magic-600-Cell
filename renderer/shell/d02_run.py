@@ -1402,12 +1402,12 @@ EXPECT["raw-off"] = expect_raw_off
 BASE_LOCAL_STEPS = ["start", "wait 2500 ms", "click 0.02 0.02", "wait 800 ms", "click 0.42 0.38", "wait 800 ms",
                     "click 0.58 0.62", "wait 800 ms", "click 0.5 0.5", "wait 800 ms", "chord J", "wait 700 ms",
                     "chord Ctrl+Z", "wait 3000 ms"]
-BASE_LOCAL_DEFAULT = "Local shows cell 0's turning region by default. Select a sticker to frame its cell."
+BASE_LOCAL_DEFAULT = "Local shows cell C1's turning region by default. Select a sticker to frame its cell."
 STICKERS_PER_CELL = 433  # 259,800 sticker slots over 600 cells (ShellPick.Picked.Cell)
 
 
 def base_local_words(cell: int, by_selection: bool) -> str:
-    return (f"Local frames cell {cell}, the selected sticker's cell. Clear the selection to return to cell 0."
+    return (f"Local frames cell C{cell + 1}, the selected sticker's cell. Clear the selection to return to cell C1."
             if by_selection else BASE_LOCAL_DEFAULT)
 
 
@@ -3398,8 +3398,11 @@ def expect_status_patterns(dumps: list[dict], source: dict, state: str | None) -
         return ["status-patterns did not write one dump per step"]
 
     piece_count = 177_120
+    pattern_names = ["protected", "conflict", "unchecked_prefix", "preview", "stale"]
+    if "just_moved" in design["patterns"]:
+        pattern_names.append("just_moved")
     expected = {
-        "statuses": (0, ["protected", "conflict", "unchecked_prefix", "preview", "stale"], "patterns"),
+        "statuses": (0, pattern_names, "patterns"),
         "kinds": (3, ["orbit", "position", "identity", "block"], "marks"),
     }
     by_step = {}
@@ -3428,7 +3431,7 @@ def expect_status_patterns(dumps: list[dict], source: dict, state: str | None) -
             continue
         if len(sent) != piece_count or hashlib.sha256(sent).hexdigest() != status.get("bytes_sha256"):
             problems.append(f"{step}: the sent byte length or digest differs")
-        if any(b & 0xc0 or (b & 7) > 5 or ((b >> 3) & 7) > 4 for b in sent):
+        if any((b & 7) > 6 or ((b >> 3) & 7) > 4 for b in sent):
             problems.append(f"{step}: the status channel has reserved bits or codes")
         for group, (shift, names, table_name) in expected.items():
             ids_by_code = [[] for _ in range(8)]

@@ -23,8 +23,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 pub(crate) struct Exact {
-    ctx: Context,
-    menu: Arc<Menu>,
+    pub(crate) ctx: Context,
+    pub(crate) menu: Arc<Menu>,
     identity: Value,
 }
 
@@ -298,6 +298,8 @@ fn build_anchors(model: &c600_jumble::model::Model, slot_of: &[u32], members: &[
 }
 
 impl Poses {
+    pub fn off_lattice(&self) -> bool { self.cosets.len() > 1 }
+
     pub fn solved() -> Self {
         Self {
             cosets: vec![None],

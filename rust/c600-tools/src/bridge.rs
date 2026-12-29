@@ -139,6 +139,7 @@ pub struct Bridge<'l, S: Store = MemoryStore> {
     steps: Option<Steps>,
     /// The certified guarded setup tables, if the host gave them: the `setups` row reads them.
     setups: Option<Arc<SetupTable>>,
+    choices: Option<&'l c600_command::layer::roles::Choices>,
     /// Every invocation the bridge sent, in order.
     pub sent: Vec<Sent>,
 }
@@ -150,7 +151,13 @@ impl<'l, S: Store> Bridge<'l, S> {
     /// no run's budget: an invocation of a row an entry serves declares every profile's ceiling.
     pub fn new(layer: &'l mut CommandLayer<S>, run: &str) -> Self {
         let budget = Budget::CEILING;
-        Bridge { layer, run: run.to_owned(), budget, steps: None, setups: None, sent: Vec::new() }
+        Bridge { layer, run: run.to_owned(), budget, steps: None, setups: None, choices: None, sent: Vec::new() }
+    }
+
+    /// Names taken from the live workspace when the host copied the state and protection.
+    pub fn with_choices(mut self, names: &'l c600_command::layer::roles::Choices) -> Self {
+        self.choices = Some(names);
+        self
     }
 
     /// This bridge with the run's budget, the budget of the program job the run is (`ProgramJob::budget`), which the
@@ -231,6 +238,9 @@ impl<S: Store> Host for Bridge<'_, S> {
             Request::Propose { word, .. } => {
                 Ok(RowTariff { kernel_cost: word.len() as u128, result_bound: RESULT_BOUND })
             }
+            Request::SnapshotWith { query, arg, ty } if *query == kernel_rows::CHOICES => {
+                kernel_rows::choices_read_tariff(arg, ty)
+            }
             Request::SnapshotWith { query, arg, ty } if *query == kernel_rows::POSITIONS => {
                 kernel_rows::positions_read_tariff(arg, ty)
             }
@@ -275,6 +285,9 @@ impl<S: Store> Host for Bridge<'_, S> {
             return tower::perform(self, *op, args);
         }
         if let Request::SnapshotWith { query, arg, ty } = request {
+            if *query == kernel_rows::CHOICES {
+                return kernel_rows::choices(self.layer, self.choices, arg, ty);
+            }
             if *query == kernel_rows::POSITIONS {
                 return kernel_rows::positions(self.layer, arg, ty);
             }

@@ -39,52 +39,67 @@ def build():
 
 def play(folder, twin, host, maker):
     world = folder / "world"
-    tasks = ["--task", "M1"] + (["--task", "M4"] if twin == "second" else [])
-    subprocess.run([maker, "--assets", ROOT / "assets", "--menu", ROOT / "research/jumbling/fixtures/wj-I_a.json",
-                    "--out", world, *tasks], check=True, stdout=subprocess.DEVNULL)
-    journal = world / "M1/session/journal"
+    task = twin.split("_")[0] if twin.startswith("M") else "M1"
+    base = "M1" if task == "M2" else task
+    tasks = ["--task", base] + (["--task", "M4"] if twin == "second" else [])
+    made = subprocess.run([maker, "--assets", ROOT / "assets", "--menu", ROOT / "research/jumbling/fixtures/wj-I_a.json",
+                          "--out", world, *tasks], check=True, stdout=subprocess.PIPE)
+    operands = json.loads(made.stdout.splitlines()[0])["operands"] if task == "M3" else {}
+    journal = world / base / "session/journal"
+    if task == "M2":
+        env = os.environ | dict(M600_SCENE="m2-start", M600_SCENE_ROOT=str(world))
+        subprocess.run([host, "--exact", "scene", "--nocapture"], env=env, check=True, stdout=subprocess.PIPE)
     data = journal.read_bytes()
     genesis = json.loads(data[8:8 + int.from_bytes(data[:4], "little")])
-    record = FixtureRecord(folder, "joint", folder, dict(unit="M1", build=sha(b"build"), fixture=sha(data)),
-                    dict(identity=genesis["identity"], kernel=sys.argv[3]), world)
+    record = FixtureRecord(folder, "joint", folder, dict(unit=task, build=sha(b"build"), fixture=sha(data)),
+                    dict(identity=genesis["identity"], jumble=json.loads(sys.argv[5]), kernel=sys.argv[3]), world)
     record.begin([])
     assert not record.lost, record.lost
-    line = record.launched()
-    env = os.environ | line.environment | dict(M600_SCENE="m1", M600_SCENE_ROOT=str(world), J4_CASE=twin)
-    pictures, n, pending = [], 0, False
+    pictures, n, pending, presses = [], 0, False, 0
 
     def tell(kind, **fields):
         nonlocal n
         n += 1
         record.saw(kind, n, fields)
 
-    with subprocess.Popen([host, "--exact", "scene", "--nocapture", "--test-threads=1"], env=env, **line.given,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as window:
-        line.close()
-        for message in window.stdout:
-            if not message.startswith(">> "):
-                continue
-            if message.strip() == ">> press":
-                tell("decision", what="act")
-                tell("input")
-                pending = True
-            else:
-                if pending:
-                    outcome = "interrupted" if twin == "unknown" and len(pictures) == 7 else DONE
-                    tell("became", events=[1], outcome=outcome)
-                    pending = False
-                frame = len(pictures) + (message.strip() != ">> held")
-                pictures.append([frame, solve(journal.read_bytes())["frames"]])
-                image = sha(str(frame).encode())
-                tell("seen", frame=image, previews=0)
-                tell("told", frame=image, seen=n)
-            window.stdin.write("\n")
-            window.stdin.flush()
-        code = window.wait(timeout=30)
-    record.exit(code)
-    assert not code and not record.lost, (code, record.lost)
-    assert record.close(dict(decisions=len(pictures)-1, actions=len(pictures)-1))["state"] == "kept"
-    print(json.dumps([genesis["start"], pictures]))
+    phases = ["save", "use"] if task == "M4" else ["play"]
+    if task == "M2":
+        phases = ["undo", "redo"] if twin != "M2_again" else ["undo", "look", "redo"]
+    if twin in ("M4_unbroken", "M4_reopen"):
+        phases = ["save"]
+    for launch, phase in enumerate(phases, 1):
+        line, before = record.launched(), pictures[-1][0] if pictures else 0
+        env = os.environ | line.environment | dict(M600_SCENE="m1", M600_SCENE_ROOT=str(world), J4_CASE=twin,
+                                                    J5_PHASE=phase, J5_OPERANDS=json.dumps(operands))
+        with subprocess.Popen([host, "--exact", "scene", "--nocapture", "--test-threads=1"], env=env, **line.given,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as window:
+            line.close()
+            for message in window.stdout:
+                if not message.startswith(">> "):
+                    continue
+                if message.strip() == ">> press":
+                    tell("decision", what="act")
+                    tell("input")
+                    presses += 1
+                    pending = True
+                else:
+                    if pending:
+                        outcome = "interrupted" if twin == "unknown" and len(pictures) == 7 else DONE
+                        tell("became", events=[1], outcome=outcome)
+                        pending = False
+                    frame = (pictures[-1][0] if pictures else 0) + (message.strip() != ">> held")
+                    # The picture's number, the journal's length, and which frame of which launch it is.
+                    pictures.append([frame, solve(journal.read_bytes())["frames"], launch, frame - before])
+                    image = sha(str(frame).encode())
+                    tell("seen", frame=image, previews=0)
+                    tell("told", frame=image, seen=n)
+                window.stdin.write("\n")
+                window.stdin.flush()
+            code = window.wait(timeout=30)
+        record.exit(code)
+        assert not code and not record.lost, (code, record.lost)
+    assert record.close(dict(decisions=presses, actions=presses))["state"] == "kept"
+    print(json.dumps([solve(data)["last"] if task in ("M3", "M8") else genesis["start"], pictures, operands]))
 
 
 if __name__ == "__main__":

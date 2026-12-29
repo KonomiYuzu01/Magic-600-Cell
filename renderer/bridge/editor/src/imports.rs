@@ -4,6 +4,8 @@
 use c600_editor::{Document, Envelope, ModuleContext, SourceRange};
 use c600_kernel::json::{self, Value as Json};
 use c600_module::fork::{Kept, Misplaced, Script, Stand, Stands, Used};
+use c600_module::Identity;
+use c600_run::provenance;
 
 use crate::text;
 
@@ -52,10 +54,16 @@ impl Read {
     }
 }
 
-/// What the host told of the copies in use ([`crate::m6e_set_modules`]); `None` for anything but its whole answer.
-pub(crate) fn stands(told: &str) -> Option<Stands> {
+/// What the host told of the copies in use and the open puzzle's identity ([`crate::m6e_set_modules`]); `None` for
+/// anything else.
+pub(crate) fn stands(told: &str) -> Option<(Stands, Identity)> {
     if told.is_empty() {
-        return Some(Stands::new());
+        return Some((Stands::new(), Identity::full()));
+    }
+    let parsed = json::parse(told.as_bytes()).ok()?;
+    let object = parsed.as_object()?;
+    if !object.contains_key("stands") && !object.contains_key("identity") {
+        return None;
     }
     let row = |row: &Json| {
         let word = |row: &Json, key: &str| Some(row.get(key)?.as_str()?.to_owned());
@@ -71,7 +79,28 @@ pub(crate) fn stands(told: &str) -> Option<Stands> {
         };
         Some((word(row, "replaces")?, stand))
     };
-    json::parse(told.as_bytes()).ok()?.get("stands")?.as_array()?.iter().map(row).collect()
+    let stands = match object.get("stands") {
+        Some(list) => list.as_array()?.iter().map(row).collect::<Option<Stands>>()?,
+        None => Stands::new(),
+    };
+    let identity = match object.get("identity") {
+        Some(value) => Identity::from_json(&provenance::parse(value.canonical().as_bytes())?).ok()?,
+        None => Identity::full(),
+    };
+    Some((stands, identity))
+}
+
+/// The puzzle name of `identity`: `"full"` or `"jumbling"`.
+pub(crate) fn puzzle_name(identity: &Identity) -> &'static str {
+    match identity.json().get("puzzle").and_then(|v| v.as_text()) {
+        Some("jumbling") => "jumbling",
+        _ => "full",
+    }
+}
+
+/// `identity` as `c600_kernel::json::Value` for editor JSON answers.
+pub(crate) fn identity_json(identity: &Identity) -> Json {
+    json::parse(&provenance::canonical(identity.json())).expect("canonical identity JSON")
 }
 
 /// `answer` with the text that each import uses.

@@ -9,12 +9,14 @@ namespace Magic600.Chrome;
 // draws the rows in view and raises the rows of the command table. The list is the host's, in its order. Below it stand the
 // chosen macro and the three phases of the draft; a refusal and the name for a save stand above it, where no scrolling hides
 // them. The two text fields are made once: what the solver types stays while the rows are drawn anew.
-public sealed partial class SolveMacrosPanel : VBoxContainer
+public sealed partial class SolveMacrosPanel : VBoxContainer, INarrow
 {
     private readonly SolveMacros macros;
     private readonly Func<TokenSet> tokens;
     private readonly Label count = ChromeWidgets.Text("", "MicroLabel");
-    private readonly VBoxContainer said = new() { Name = "MacrosSaid" }, naming = new() { Name = "MacroNaming", Visible = false }, below = new() { Name = "MacrosDraft" }, copy = new() { Name = "MacroCopy" };
+    private readonly HBoxContainer head = new() { Name = "MacrosHead" }, fileTools = new() { Name = "MacroFileTools" }, recBar = new() { Name = "RecorderBar" }, recTools = new() { Name = "RecorderTools" };
+    private readonly VBoxContainer recorder = new() { Name = "MacroRecorder", Visible = false }, said = new() { Name = "MacrosSaid" }, naming = new() { Name = "MacroNaming", Visible = false }, below = new() { Name = "MacrosDraft" }, copy = new() { Name = "MacroCopy" };
+    private readonly HFlowContainer recLine = new() { Name = "RecordingLine", Visible = false };
     private readonly MacroBlocksView blocks;
     private readonly Label question = Line("", "AccentLabel");
     private readonly HFlowContainer answers = new();
@@ -30,6 +32,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         TooltipText = "Search the library by name. Up and Down choose; Enter adds the chosen macro to the active phase; Shift+Enter previews it alone." };
     public LineEdit NameField { get; } = new() { Name = "MacroName", PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength, SizeFlagsHorizontal = SizeFlags.ExpandFill,
         TooltipText = "The name in the library: Enter saves, Escape lets go" };
+    public LineEdit RecName { get; } = new() { Name = "RecordingName", MaxLength = LibraryModel.NameLength, SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = "Recording name" };
     public VBoxContainer List { get; } = new() { Name = "MacroRows", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     // The order of the orbits on the rail of this window; without a rail they stand by their numbers.
     public Func<IReadOnlyList<int>?>? RailOrder { get; set; }
@@ -43,12 +46,15 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     public SolveMacrosPanel(SolveMacros macros, Func<TokenSet> tokens)
     {
         (this.macros, this.tokens, Name) = (macros, tokens, "SolveMacrosPanel");
-        AddChild(Filter); AddChild(count); AddChild(said);
+        head.AddChild(Filter); head.AddChild(fileTools); AddChild(head);
+        recBar.AddChild(RecName); recBar.AddChild(recTools); recorder.AddChild(recBar); recorder.AddChild(recLine); AddChild(recorder); AddChild(tools);
+        AddChild(count); AddChild(said);
         naming.AddChild(question); naming.AddChild(NameField); naming.AddChild(answers); AddChild(naming);
         scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
         AddChild(new HSeparator()); AddChild(copy); AddChild(blocks = new(macros.Blocks, argument => Send(SolveMacros.EmptyRow, argument), () => Copy(tokens()))); AddChild(below);
         Filter.TextChanged += text => { scroll.ScrollVertical = 0; macros.SetFilter(text); };
+        RecName.TextChanged += text => { macros.Recordings.SetName(text); Recorder(tokens()); };
         Filter.GuiInput += Key;
         Filter.FocusEntered += () => Callable.From(() => { if (Filter.HasFocus()) Filter.Edit(); }).CallDeferred();
         NameField.TextChanged += _ => Ask();
@@ -62,6 +68,35 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         macros.Changed += Refresh;
         // Deferred: a panel that is just entering the tree has no theme yet to be measured with.
         VisibilityChanged += () => { if (stale) Callable.From(() => { if (stale) Refresh(); }).CallDeferred(); };
+    }
+
+    // K2: over the fold of a small window the dock has less than half of the width that these rows are drawn for. Its parts then
+    // stand under one another and end at the dock's edge; a line that is longer has its whole text in its tooltip.
+    private bool narrow, tiles;
+    private readonly HFlowContainer tools = new() { Name = "MacrosTools", Visible = false };
+    private float Most => tokens().Px("dock.width") * .38f;
+    public void Narrow(bool on)
+    {
+        if (narrow == on) return;
+        (narrow, measured, tools.Visible) = (on, null, on);
+        ChromeWidgets.Detach(recTools); ChromeWidgets.Detach(fileTools);
+        (on ? tools : (Control)recBar).AddChild(recTools); (on ? tools : (Control)head).AddChild(fileTools);
+        Refresh();
+    }
+
+    // Words and buttons that are wider than the narrow dock take a second line.
+    private void Fit(params Control[] under)
+    {
+        if (!narrow) return;
+        foreach (Control part in under)
+        {
+            if (part.GetCombinedMinimumSize().X > Most)
+            {
+                if (part is Button button) (button.AutowrapMode, button.CustomMinimumSize) = (TextServer.AutowrapMode.WordSmart, new Vector2(Most, 0));
+                if (part is Label label) (label.AutowrapMode, label.CustomMinimumSize) = (TextServer.AutowrapMode.WordSmart, new Vector2(Most, 0));
+            }
+            Fit(part.GetChildren().OfType<Control>().ToArray());
+        }
     }
 
     // The rows in view, with some to spare on both sides (VirtualRows).
@@ -82,14 +117,56 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         stale = !IsVisibleInTree();
         if (stale) return;
         TokenSet t = tokens(); order = RailOrder?.Invoke() ?? Enumerable.Range(0, OrbitAtlas.Count).ToArray();
-        SessionWidgets.Clear(said); SessionWidgets.Clear(List); SessionWidgets.Clear(below);
+        SessionWidgets.Clear(fileTools); SessionWidgets.Clear(said); SessionWidgets.Clear(List); SessionWidgets.Clear(below);
         if (!ReferenceEquals(t, measured)) Measure(t);
+        Button exp = Press(t, MacroFiles.ExportRow, macros.MarkedCount > 0 ? $"Export {SolveHistory.Counted(macros.MarkedCount, "marked macro")} (.c600macros)" : "Export selected macro (.c600macros)");
+        exp.Name = "MacrosExport"; fileTools.AddChild(exp);
+        Button imp = Press(t, MacroFiles.ImportRow, "Check and import macros from a file (.c600macros)");
+        imp.Name = "MacrosImport"; fileTools.AddChild(imp);
+        Recorder(t);
         if (macros.Refused is { } refused) said.AddChild(Line(refused, "AccentLabel"));
         Naming();
         Rows(t);
         Copy(t);
         Choice(t);
         Draft(t);
+        Fit(naming, below);
+    }
+
+    private void Recorder(TokenSet t) { Recording(t); Fit(recTools, recLine); }
+    private void Recording(TokenSet t)
+    {
+        SessionWidgets.Clear(recTools); SessionWidgets.Clear(recLine);
+        SolveRecordings rec = macros.Recordings;
+        recorder.Visible = macros.Present != null;
+        if (!recorder.Visible) return;
+        bool running = rec.Capturing != null;
+        RecName.PlaceholderText = rec.NextName; RecName.Editable = !running;
+        string shownName = running ? rec.Capturing! : rec.TypedName;
+        if (RecName.Text != shownName) RecName.Text = shownName;
+        string row = running ? RecordingCall.Stop : RecordingCall.Start, label = running ? SolveRecordings.StopLabel : SolveRecordings.RecordLabel;
+        Button toggle = Press(t, row, running ? "Stop recording" : "Start recording", running ? SolveRecordings.RecPrefix + rec.Capturing : SolveRecordings.StartNamed, text: label);
+        toggle.Name = "RecorderToggle"; recTools.AddChild(toggle);
+        if (running) { recTools.AddChild(ChromeWidgets.Text(SolveHistory.Counted(rec.CapturedSteps, "step"), "MicroLabel")); recLine.Visible = false; return; }
+        recLine.Visible = rec.Shown != null;
+        if (rec.Shown is not { } item) return;
+        // In the narrow dock the recording takes one line and its presses two, so that the phases below stay in sight.
+        Label told = ChromeWidgets.Text($"{item.Name}: {(item.Draft is { } d ? SolveRecordings.Summary(d) : SolveHistory.Counted(item.Steps ?? 0, "step"))}", "MicroLabel", narrow); recLine.AddChild(told);
+        if (narrow) told.CustomMinimumSize = new Vector2(Most, 0);
+        if (item.Draft == null)
+        {
+            Button use = Press(t, RecordingCall.Convert, "Convert recording to a draft", SolveRecordings.RecPrefix + item.Name, text: SolveRecordings.ConvertLabel);
+            use.Name = "RecordingConvert"; recLine.AddChild(use);
+        }
+        else
+        {
+            Button prev = Press(t, PreviewWords.BuildRow, "Preview this recording; nothing is committed", SolveRecordings.RecPrefix + item.Name, place: narrow ? null : "draft", textSize: !narrow);
+            prev.Name = "RecordingPreview"; recLine.AddChild(prev);
+            Button save = Press(t, LibraryModel.SaveRow, "Save this recording as a macro", SolveRecordings.SaveArg(item.Name), text: SolveRecordings.SaveLabel);
+            save.Name = "RecordingSave"; recLine.AddChild(save);
+        }
+        Button drop = ChromeWidgets.Tool(SolveRecordings.DiscardLabel, "Hide this recording from the bar");
+        drop.Name = "RecordingDiscard"; string dropName = item.Name; drop.Pressed += () => macros.DiscardRecording(dropName); recLine.AddChild(drop);
     }
 
     // The question for a copy, or the open one: what it is, its blocks, and what can be done with the chosen one.
@@ -107,6 +184,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
             Change("earlier", "Move the chosen turn one place back (Ctrl+Left)", $"move:{at}:{at - 1}"); Change("later", "Move the chosen turn one place on (Ctrl+Right)", $"move:{at}:{at + 1}");
         }
         if (open.Name != null) Tool("Close the blocks", "The turns stay in the draft; muted ones go", () => { open.Close(); Refresh(); });
+        Fit(copy);
     }
 
     private void Measure(TokenSet t)
@@ -122,6 +200,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         tall = Math.Max(most, t.Px("row.height"));
         // A low dock scrolls as a whole, and one row of the list stays.
         scroll.CustomMinimumSize = new Vector2(0, tall);
+        if (narrow) scroll.CustomMinimumSize = new Vector2(0, 2 * tall);
     }
 
     private void Rows(TokenSet t)
@@ -213,7 +292,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     private Control MacroRow(TokenSet t, SolveMacro macro)
     {
         string argument = SolveMacros.Of(macro);
-        Control row = Row(t, macros.IsChosen(macro), macro, Press(t, PreviewWords.BuildRow, "Preview this macro alone; nothing is committed", argument), Press(t, SolveMacros.AddRow, $"Add to {macros.Active}", argument));
+        Control row = narrow ? Row(t, macros.IsChosen(macro), macro) : Row(t, macros.IsChosen(macro), macro, Press(t, PreviewWords.BuildRow, "Preview this macro alone; nothing is committed", argument), Press(t, SolveMacros.AddRow, $"Add to {macros.Active}", argument));
         row.SetMeta("macro", argument);
         row.GuiInput += e =>
         {
@@ -230,6 +309,15 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         string name = macro?.Name ?? "0", detail = macro == null ? "0" : SolveMacroWords.Detail(macro, macros.Draft.Shown);
         var holder = new PanelContainer { ThemeTypeVariation = chosen ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, tall), MouseFilter = MouseFilterEnum.Stop, TooltipText = name + "\n" + detail };
         var line = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; holder.AddChild(line);
+        if (narrow)
+        {
+            // A tile and the name, so that several macros stand in the narrow dock; what can be done with one stands under the list once it is chosen.
+            if (macro != null) holder.TooltipText += "\n" + SolveMacroWords.Effect(macro);
+            line.AddChild(new MacroTile(macro?.Tile, t, name));
+            Label called = ChromeWidgets.Text(name, "", true); (called.MouseFilter, called.SizeFlagsHorizontal) = (MouseFilterEnum.Ignore, SizeFlags.ExpandFill); line.AddChild(called);
+            return holder;
+        }
+        line.AddChild(Mark(t, macro));
         line.AddChild(new MacroTile(macro?.Tile, t, name));
         var words = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore }; words.AddThemeConstantOverride("separation", 0);
         foreach ((string text, string style) in new[] { (name, ""), (detail, "MicroLabel") })
@@ -239,6 +327,16 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         words.AddChild(new SignatureMarks(EffectSignature.Told(macro == null ? null : SolveMacroWords.Moved(macro), order), t) { TooltipText = macro == null ? "" : SolveMacroWords.Effect(macro) }); line.AddChild(words);
         foreach (Button tool in tools) line.AddChild(tool);
         return holder;
+    }
+
+    private Button Mark(TokenSet t, SolveMacro? macro)
+    {
+        bool isMarked = macro != null && macros.IsMarked(macro.Record);
+        Button mark = ChromeWidgets.Tool("", isMarked ? "Unmark for export" : "Mark for export", true, "TabButton");
+        ChromeIcons.Apply(mark, isMarked ? "task.ok" : "mark.committed", t.Px("icon.small"));
+        mark.SetPressedNoSignal(isMarked);
+        if (macro != null) { string rec = macro.Record; mark.Pressed += () => macros.ToggleMark(rec); }
+        return mark;
     }
 
     // The tile of the chosen macro: its triangles by name, the colours by number, and the plain one again.
@@ -268,10 +366,20 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         if (macros.Chosen.Untold is { } why && macros.List.Shown != null) { below.AddChild(Line(SolveMacroWords.ChosenFailed(why), "DimLabel")); below.AddChild(ReadAgain()); }
         if (chosen == null) return;
         if (chosen.Macro is not { } macro) { below.AddChild(Line(chosen.Gone?.Why ?? SolveMacroWords.NoneChosen, "DimLabel")); return; }
-        var line = new HBoxContainer { Name = "MacroChosen" }; below.AddChild(line);
-        Label name = ChromeWidgets.Text(macro.Name, "", true); name.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.AddChild(name);
+        Container line = narrow ? new HFlowContainer { Name = "MacroChosen" } : new HBoxContainer { Name = "MacroChosen" };
+        Label name = ChromeWidgets.Text(macro.Name, "", true); name.SizeFlagsHorizontal = SizeFlags.ExpandFill; (narrow ? below : (Control)line).AddChild(name); below.AddChild(line); string argument = SolveMacros.Of(macro);
         line.AddChild(Press(t, SolveMacros.AddRow, $"Add the chosen macro to {macros.Active}", text: "Add to " + macros.Active));
-        line.AddChild(Press(t, MacroBlocks.CopyRow, $"Put a copy of it into {macros.Active} and change its turns one by one; the library keeps the macro as it is", SolveMacros.Of(macro)));
+        line.AddChild(Press(t, MacroBlocks.CopyRow, $"Put a copy of it into {macros.Active} and change its turns one by one; the library keeps the macro as it is", argument, text: narrow ? SolveMacroWords.Copy : null));
+        if (narrow)
+        {
+            Button tile = ChromeWidgets.Tool(SolveMacroWords.Tile, "Show the triangles and the colours of its tile", true); tile.Name = "MacroTileOpen"; tile.SetPressedNoSignal(tiles);
+            tile.Pressed += () => { tiles = !tiles; Callable.From(Refresh).CallDeferred(); };
+            foreach (Button tool in new[] { Press(t, PreviewWords.BuildRow, "Preview this macro alone; nothing is committed", argument), tile, Mark(t, macro) }) line.AddChild(tool);
+            // What the two lines of the wide panel say is in the name's tooltip, as it is in the row's.
+            (name.TooltipText, name.MouseFilter) = ($"{macro.Name}\n{SolveMacroWords.Detail(macro, macros.Draft.Shown)}\n{SolveMacroWords.Effect(macro)}", MouseFilterEnum.Stop);
+            if (tiles) below.AddChild(Tile(t, macro));
+            return;
+        }
         below.AddChild(Line(SolveMacroWords.Detail(macro, macros.Draft.Shown), "MicroLabel")); below.AddChild(Line(SolveMacroWords.Effect(macro), "MicroLabel")); below.AddChild(Tile(t, macro));
     }
 
@@ -279,7 +387,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     private void Draft(TokenSet t)
     {
         if (macros.Present == null) return;
-        below.AddChild(ChromeWidgets.Text("Draft", "MicroLabel"));
+        if (!narrow) below.AddChild(ChromeWidgets.Text("Draft", "MicroLabel"));
         if (macros.Draft.Shown is not { } draft)
         {
             below.AddChild(Line(macros.Draft.Untold is { } why ? SolveMacroWords.DraftFailed(why) : SolveMacroWords.ReadingDraft, "DimLabel"));
@@ -290,8 +398,11 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         {
             string name = phase.Phase; var line = new HBoxContainer { Name = "Phase" + name }; below.AddChild(line);
             Button active = ChromeWidgets.Tool(name, "Add macros to " + name, true, "TabButton"); active.SetPressedNoSignal(macros.Active == name);
-            active.Pressed += () => Send(SolveMacros.PhaseRow, name); line.AddChild(active); MacroTile.Before(line, SolveMacroWords.Names(phase), macros.Macro, t);
+            active.Pressed += () => Send(SolveMacros.PhaseRow, name); line.AddChild(active); MacroTile.Before(line, narrow ? SolveMacroWords.Names(phase).Take(1) : SolveMacroWords.Names(phase), macros.Macro, t);
             Label holds = ChromeWidgets.Text(SolveMacroWords.Holds(phase), "MicroLabel", true); holds.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.AddChild(holds);
+            // In the narrow dock the two presses stand under the phase that is active: a press on another one's name brings them there.
+            if (narrow && macros.Active != name) continue;
+            if (narrow) { line = new HBoxContainer { Name = "Tools" + name }; below.AddChild(line); }
             line.AddChild(Press(t, LibraryModel.SaveRow, $"Save {name} as a macro", SolveMacros.PhasePrefix + name));
             line.AddChild(Press(t, SolveMacros.EmptyRow, $"Empty {name}", SolveMacros.EmptyPrefix + name));
         }

@@ -12,6 +12,9 @@ mod driver;
 use std::cell::Cell;
 use std::path::Path;
 use std::process::Command;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use c600_digest::{sha256, sha256_hex};
@@ -19,6 +22,8 @@ use c600_kernel::json::{self, Value};
 use c600_module::{resolve, Files, Identity, Manifest};
 use c600_run::provenance;
 use c600_shell_editor::{M6E_E_REFUSED, M6E_OK};
+use c600_shell_host::computing::PreviewStep;
+use c600_shell_host::results::{m6h_job_result, m6h_jobs};
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -45,6 +50,41 @@ const PAGED: &str = "edition \"6cs-1\";\nmodule paged requires [];\n\n\
     return read_snapshot<record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, \
     solved: Bool }>, next: Text }>(\"journal\", record { cursor = \"\", from = \"\", limit = 8 });\n}\n";
 const PAGED_ROW: &str = "tool.paged.last";
+
+#[test]
+fn choices_and_positions_share_the_launch_copy() {
+    let source = r#"edition "6cs-1";
+module mine requires [];
+export command locate() -> Int effects [snapshot] {
+    let c = read_snapshot<record {
+        buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, orbit: List<Nat>,
+        picked: List<Nat>, target: List<Nat>, wanted: List<Nat> }>("choices", ());
+    let rows = read_snapshot<List<record { home: List<Nat>, orbit: Int,
+        piece: Nat, position: Int, slots: List<Nat> }>>("positions", c.wanted);
+    return index(rows, 0).position;
+}
+"#;
+    let (host, editor) = (Host::open("choices"), Editor::new());
+    install(&host, &editor, source);
+    let choose = |row: &str, args: &str| {
+        let (receipt, _) = host.invoke_with(row, args);
+        assert_eq!(status(&receipt), "completed", "{receipt:?}");
+    };
+    choose("orbit.switch", r#"{"orbit":33}"#);
+    choose("target.current.set", r#"{"piece":364,"destination":431}"#);
+    let row = "tool.mine.locate";
+    start(&host, row);
+    let (run, result) = host.ran();
+    assert_eq!(field(&run, "status"), "completed", "{run:?}");
+    assert_eq!(field(&result, "output"), "{\"int\":\"364\"}\n");
+    choose("buffer.assign", r#"{"role":"B","position":237}"#);
+    host.present();
+    assert_eq!(field(&host.programs().1, "state"), "void");
+    start(&host, row);
+    host.present();
+    choose("buffer.assign", r#"{"role":"A","position":115}"#);
+    assert_eq!(field(&host.ran().0, "status"), "void");
+}
 /// A module of the research tier.
 const RESEARCH: &str = include_str!("../../../../rust/c600-library/src/research_slp.6cs");
 /// Far below the timeouts of 60 s that end a start or a run too, and far above what a stop takes on a busy machine.
@@ -308,6 +348,27 @@ fn a_scripts_word_names_its_document_and_its_source() {
     assert_eq!(notes(&origin), 1);
 }
 
+/// Types and commits the word: the source that its preview names, and how many commits name an author since.
+fn typed(host: &Host, letters: &[i64]) -> (String, Option<Value>, [usize; 2]) {
+    let recipe = json::object([("kind", text("word")), ("moves", word(letters))]);
+    let draft = json::object([("recipe", Value::Array(vec![recipe]))]);
+    let (receipt, _) = host.invoke_with("operation.preview", &json::object([("draft", draft)]).canonical());
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    host.computed();
+    let shown = host.preview();
+    let origin = shown.get("origin").unwrap();
+    let authors = |author: &str| {
+        let journal = String::from_utf8_lossy(&host.journal()).into_owned();
+        journal.matches(&format!(r#""block":"{{\"author\":\"{author}\","#)).count()
+    };
+    let before = ["own", "imported"].map(authors);
+    assert_eq!(host.commit(), M6H_PRESS_OTHER, "{letters:?}");
+    let after = ["own", "imported"].map(authors);
+    host.press(UNDO_KEY);
+    let named = [after[0] - before[0], after[1] - before[1]];
+    (field(origin, "kind").to_owned(), origin.get("source").cloned(), named)
+}
+
 /// Every word that a run hands out stays the script's when the solver types it, also when no preview was made of it: the
 /// word of an imported tool, which is only shown, and the words inside a value. The preview and the journal have the run's
 /// block, and the origin names the source. That holds in the session opened again, and a word that no run gave is the
@@ -318,26 +379,6 @@ fn a_runs_word_typed_again_stays_the_scripts() {
         export command given() -> record { more: List<Word>, one: Word } effects [] {\n    \
         return record { more = list<Word>(word[7], word[9, 11]), one = word[5, 3] };\n}\n";
     let editor = Editor::new();
-    // Types and commits the word: the source that its preview names, and how many commits name an author since.
-    let typed = |host: &Host, letters: &[i64]| {
-        let recipe = json::object([("kind", text("word")), ("moves", word(letters))]);
-        let draft = json::object([("recipe", Value::Array(vec![recipe]))]);
-        let (receipt, _) = host.invoke_with("operation.preview", &json::object([("draft", draft)]).canonical());
-        assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
-        host.computed();
-        let shown = host.preview();
-        let origin = shown.get("origin").unwrap();
-        let authors = |author: &str| {
-            let journal = String::from_utf8_lossy(&host.journal()).into_owned();
-            journal.matches(&format!(r#""block":"{{\"author\":\"{author}\","#)).count()
-        };
-        let before = ["own", "imported"].map(authors);
-        assert_eq!(host.commit(), M6H_PRESS_OTHER, "{letters:?}");
-        let after = ["own", "imported"].map(authors);
-        host.press(UNDO_KEY);
-        let named = [after[0] - before[0], after[1] - before[1]];
-        (field(origin, "kind").to_owned(), origin.get("source").cloned(), named)
-    };
     let program = |source: &str, author: &str| {
         assert_eq!(editor.set_author(author), M6E_OK);
         editor.program(source)
@@ -828,6 +869,315 @@ fn a_change_after_a_run_voids_its_result_in_words() {
         let (receipt, _) = host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{id}}}"));
         assert_eq!(status(&receipt), "completed", "{}", receipt.canonical());
     }
+}
+
+/// The host's worker of the previews, held at the first letter of a word or, when it is told to go on, at nothing.
+struct Held {
+    holds: Arc<AtomicBool>,
+    done: Arc<AtomicUsize>,
+}
+
+impl Drop for Held {
+    /// The end of the session waits for its worker, also after a test that failed.
+    fn drop(&mut self) {
+        self.holds.store(false, Ordering::SeqCst);
+    }
+}
+
+impl Held {
+    fn new(host: &Host) -> Held {
+        let held = Held { holds: Arc::new(AtomicBool::new(true)), done: Arc::default() };
+        let (holds, done) = (Arc::clone(&held.holds), Arc::clone(&held.done));
+        let watch = move |step| {
+            while holds.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if matches!(step, PreviewStep::Done(_)) {
+                done.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        // SAFETY: a live handle between two calls.
+        unsafe { &mut *host.host }.watch_previews(Arc::new(watch));
+        held
+    }
+
+    /// Runs `row` until the worker has its word; the run's job and the preview's number.
+    fn begin(&self, host: &Host, row: &str) -> (u64, u64) {
+        self.holds.store(true, Ordering::SeqCst);
+        let job = start(host, row);
+        let deadline = Instant::now() + SOON;
+        loop {
+            host.present();
+            if let Some(id) = host.preview().get("computing").and_then(|computing| computing.get("preview")?.as_i64()) {
+                assert_eq!(field(&host.programs().0, "status"), "running");
+                return (job, id as u64);
+            }
+            assert!(Instant::now() < deadline, "{row}: its word goes to no worker: {:?}", host.programs());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Lets the worker go on, and waits until its result is there, which no pump has read yet.
+    fn finish(&self) {
+        let before = self.done.load(Ordering::SeqCst);
+        self.holds.store(false, Ordering::SeqCst);
+        let deadline = Instant::now() + SOON;
+        while self.done.load(Ordering::SeqCst) == before {
+            assert!(Instant::now() < deadline, "the worker does not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // From the last step to the channel.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Pumps the host until the run of job `job` has ended, whatever the solver invoked since; the run and the last result.
+fn ended(host: &Host, job: u64) -> (Value, Value) {
+    let deadline = Instant::now() + SOON;
+    loop {
+        host.present();
+        let (run, result) = host.programs();
+        if run.get("job") == Some(&Value::Int(job as i64)) && field(&run, "status") != "running" {
+            return (run, result);
+        }
+        assert!(Instant::now() < deadline, "the run {job} does not end: {run:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The word that a run ended with is computed beside the frames when it is as long as a word of the solver's that is. The
+/// run goes on until the preview is there, ends once, and the preview is the run's as before.
+#[test]
+fn the_word_of_a_run_is_computed_beside_the_frames() {
+    let (host, editor) = (Host::open("beside"), Editor::new());
+    let (document, _) = install(&host, &editor, TRY);
+    let held = Held::new(&host);
+    let session = host.ends(0, 0).0;
+    let (job, id) = held.begin(&host, TRY_ROW);
+    for _ in 0..20 {
+        host.present();
+    }
+    let (run, result) = host.programs();
+    assert_eq!((field(&run, "status"), &result), ("running", &Value::Null), "{run:?}");
+    assert!(host.ends(session, 0).1.is_empty(), "the run has not ended");
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_jobs(host.host) }, "jobs");
+    let jobs = host.answer().get("jobs").and_then(Value::as_array).expect("the jobs").to_vec();
+    let key = |row: &str| {
+        let job = jobs.iter().find(|job| field(job, "row") == row).unwrap_or_else(|| panic!("no {row} in {jobs:?}"));
+        (field(job, "command").to_owned(), field(job, "request").to_owned())
+    };
+    let (of_run, of_word) = (key(TRY_ROW), key("operation.preview"));
+    held.finish();
+    let (run, result) = host.ran();
+    assert_eq!((field(&run, "status"), run.get("job")), ("completed", Some(&Value::Int(job as i64))), "{run:?}");
+    assert_eq!((field(&result, "state"), result.get("preview")), ("preview", Some(&Value::Int(id as i64))));
+    let label = result.get("label").expect("the preview's label");
+    assert!(label.canonical().contains(&document), "the script's version: {}", label.canonical());
+    let ends = host.ends(session, 0).1;
+    assert_eq!((ends.len(), field(&ends[0], "status")), (1, "completed"), "{ends:?}");
+    // The run's value is found by the run's names, and not by those of the computation of its word.
+    let found = |(command, request): &(String, String)| {
+        let (of, with) = ((command.as_ptr(), command.len()), (request.as_ptr(), request.len()));
+        // SAFETY: a live handle and readable bytes.
+        host.ok(unsafe { m6h_job_result(host.host, of.0, of.1, with.0, with.1, ptr::null(), 0) }, "job result");
+        host.answer().get("job").cloned()
+    };
+    assert_eq!((found(&of_run), found(&of_word)), (Some(Value::Int(job as i64)), None));
+    let head = host.digest();
+    assert_eq!(host.commit(), M6H_PRESS_OTHER);
+    assert_ne!(host.digest(), head);
+    assert_eq!(field(&host.programs().1, "state"), "committed");
+    assert_eq!(host.ends(session, 1).1.len(), 0, "a run ends twice");
+}
+
+/// Never: the preview of a run that is void by then. A change that comes while the word is computed, or when the result is
+/// there and nobody has read it, voids the run as one that comes during the run does.
+#[test]
+fn a_change_while_the_word_of_a_run_is_computed_voids_the_run() {
+    let (host, editor) = (Host::open("beside-stale"), Editor::new());
+    let (document, _) = install(&host, &editor, TRY);
+    let held = Held::new(&host);
+    let session = host.ends(0, 0).0;
+    let turn = Cell::new(false);
+    let other = |one: &'static str, two: &'static str| if turn.replace(!turn.get()) { one } else { two };
+    let set = |row: &str, args: &str| {
+        let (receipt, _) = host.invoke_with(row, args);
+        assert_eq!(status(&receipt), "completed", "{}", receipt.canonical());
+    };
+    let changes: [(&str, &dyn Fn()); 5] = [
+        ("document", &|| {
+            host.changed();
+            host.text(&document);
+        }),
+        ("document", &|| host.text(&sha256_hex(SHOWN.as_bytes()))),
+        ("state", &|| assert_eq!(host.press("KeyJ").press, M6H_PRESS_COMMITTED)),
+        ("protection", &|| {
+            set("protection.orbit.set", other("{\"confirm\":true,\"orbits\":[1]}", "{\"orbits\":[1,2]}"))
+        }),
+        ("protection", &|| {
+            let policy = other("{\"confirm\":true,\"policy\":\"net\"}", "{\"confirm\":true,\"policy\":\"strict\"}");
+            set("protection.policy.set", policy);
+        }),
+    ];
+    let mut ends = 0;
+    for (what, change) in changes {
+        for unread in [false, true] {
+            host.text(&document);
+            let last = host.programs().1;
+            let (job, id) = held.begin(&host, TRY_ROW);
+            if unread {
+                held.finish();
+            }
+            change();
+            let (run, result) = host.ran();
+            assert_eq!(run.get("job"), Some(&Value::Int(job as i64)));
+            assert_eq!((field(&run, "status"), field(&run, "detail")), ("void", &*void(what)), "{unread}: {run:?}");
+            assert_eq!(result.get("job"), last.get("job"), "{what}: the last result is as it was");
+            held.holds.store(false, Ordering::SeqCst);
+            // The computation that nobody wants any more ends, and is offered to nobody.
+            for _ in 0..20 {
+                host.present();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let pending = host.preview();
+            assert_eq!(pending.get("computing"), Some(&Value::Null), "{what}: {}", pending.canonical());
+            assert_ne!(pending.get("preview"), Some(&Value::Int(id as i64)), "{what}: a preview of a void run");
+            assert_eq!(host.commit(), M6H_PRESS_NONE, "{what}: no preview");
+            let (_, told) = host.ends(session, ends);
+            assert_eq!((told.len(), field(&told[0], "status")), (1, "void"), "{what}: {told:?}");
+            ends += 1;
+        }
+    }
+    host.text(&document);
+    start(&host, TRY_ROW);
+    assert_eq!(field(&host.ran().1, "state"), "preview", "the next run stands on the new state of things");
+}
+
+/// The solver ends the run, or only its preview, or asks for a preview of their own: the run ends once and says why its word
+/// is no preview, and what the solver ended comes back in no later frame.
+#[test]
+fn a_run_says_why_its_word_became_no_preview() {
+    let (host, editor) = (Host::open("beside-ended"), Editor::new());
+    install(&host, &editor, TRY);
+    let held = Held::new(&host);
+    let session = host.ends(0, 0).0;
+    let later = |id: u64| {
+        held.holds.store(false, Ordering::SeqCst);
+        for _ in 0..20 {
+            host.present();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(host.preview().get("preview"), Some(&Value::Int(id as i64)), "an ended preview comes back");
+    };
+
+    let (job, id) = held.begin(&host, TRY_ROW);
+    assert!(host.cancel(job), "{}", host.answer().canonical());
+    let (run, result) = ended(&host, job);
+    assert_eq!((field(&run, "status"), &result), ("cancelled", &Value::Null), "{run:?}");
+    later(id);
+
+    let (job, id) = held.begin(&host, TRY_ROW);
+    let (receipt, _) = host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{id}}}"));
+    assert_eq!(status(&receipt), "completed", "{}", receipt.canonical());
+    let (run, result) = ended(&host, job);
+    let why = format!("preview {id} was cancelled while it was computed");
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "value"), "{run:?} {result:?}");
+    assert_eq!(field(&result, "detail"), why);
+    later(id);
+    let stopped = id;
+
+    let (job, id) = held.begin(&host, TRY_ROW);
+    let own = r#"{"draft":{"recipe":[{"kind":"word","moves":[5]}]}}"#;
+    let (receipt, solvers) = host.invoke_with("operation.preview", own);
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (run, result) = ended(&host, job);
+    let why = format!("preview {id} was replaced while it was computed");
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "value"), "{run:?} {result:?}");
+    assert_eq!(field(&result, "detail"), why);
+    later(id);
+    assert_eq!(host.preview().get("preview"), Some(&Value::Int(solvers as i64)), "the solver's own preview stays");
+
+    let ends = host.ends(session, 0).1;
+    let told: Vec<_> = ends.iter().map(|end| field(end, "status")).collect();
+    assert_eq!(told, ["cancelled", "completed", "completed"], "one end for each run");
+    let codes: Vec<_> = ends[1..].iter().map(|end| (field(end, "code"), field(end, "detail"))).collect();
+    let how = |(id, how): (u64, &str)| format!("preview {id} was {how} while it was computed");
+    let (cancelled, replaced) = (how((stopped, "cancelled")), how((id, "replaced")));
+    assert_eq!(codes, [("KN7:cancelled.by_user", &*cancelled), ("KN5:stale.preview_replaced", &*replaced)]);
+}
+
+/// A word is the script's once the run published it, also when only its preview was cancelled. A run that was stopped
+/// or is void gave the solver nothing, so the word that they type afterwards is their own, there and in the session
+/// opened again.
+#[test]
+fn a_run_that_gave_nothing_claims_no_word() {
+    let (host, editor) = (Host::open("beside-claims"), Editor::new());
+    let own = ("typed".to_owned(), None, [0, 0]);
+    let mut words = Vec::new();
+    for (name, letters) in [("stopped", [13, 15]), ("voided", [17, 19]), ("given", [21, 23])] {
+        let [one, two] = letters;
+        let source = TRY.replace("mine", name).replace("1, 3", &format!("{one}, {two}"));
+        let (document, _) = install(&host, &editor, &source);
+        let held = Held::new(&host);
+        let (job, id) = held.begin(&host, &format!("tool.{name}.tryword"));
+        match name {
+            "stopped" => assert!(host.cancel(job), "{}", host.answer().canonical()),
+            "voided" => host.changed(),
+            _ => {
+                let (receipt, _) = host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{id}}}"));
+                assert_eq!(status(&receipt), "completed", "{}", receipt.canonical());
+            }
+        }
+        let status = field(&ended(&host, job).0, "status").to_owned();
+        assert_eq!(
+            status,
+            match name {
+                "stopped" => "cancelled",
+                "voided" => "void",
+                _ => "completed",
+            }
+        );
+        held.holds.store(false, Ordering::SeqCst);
+        let whose = match name {
+            "given" => ("script".to_owned(), Some(text(&document)), [1, 0]),
+            _ => own.clone(),
+        };
+        assert_eq!(typed(&host, &letters), whose, "{name}");
+        words.push((name, letters, whose));
+    }
+    host.reopen();
+    for (name, letters, whose) in words {
+        assert_eq!(typed(&host, &letters), whose, "{name}: after a restart");
+    }
+}
+
+/// The session closes while the word of a run is computed: no one waits for more than the letter that turns, and the
+/// session that opens next has neither the run nor its preview.
+#[test]
+fn a_session_closes_while_the_word_of_a_run_is_computed() {
+    let (host, editor) = (Host::open("beside-closed"), Editor::new());
+    install(&host, &editor, TRY);
+    let held = Held::new(&host);
+    held.begin(&host, TRY_ROW);
+    let holds = Arc::clone(&held.holds);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        holds.store(false, Ordering::SeqCst);
+    });
+    let since = Instant::now();
+    host.switch("beside-next", Puzzle::JumbleOff);
+    assert!(since.elapsed() < SOON);
+    release.join().unwrap();
+    for _ in 0..20 {
+        host.present();
+    }
+    let preview = host.preview();
+    assert_eq!((preview.get("preview"), preview.get("computing")), (Some(&Value::Null), Some(&Value::Null)));
+    assert!(host.ends(0, 0).1.is_empty());
+    install(&host, &editor, TRY);
+    start(&host, TRY_ROW);
+    assert_eq!(field(&host.ran().1, "state"), "preview");
 }
 
 /// Several commands of one script: a journal read that waits for the next pump, two values, a computation that ends at its

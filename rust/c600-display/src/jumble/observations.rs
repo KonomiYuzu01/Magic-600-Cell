@@ -209,6 +209,15 @@ pub struct HeightCounts {
 }
 
 impl HeightCounts {
+    fn metadata(&self, max_left_height: i64, phi: i64) -> Value {
+        json::object([
+            ("bins", Value::Object(self.bins.iter().map(|(k, v)| (k.clone(), Value::Int(*v))).collect())),
+            ("max_above_6", self.max_above_6.map_or(Value::Null, Value::Int)),
+            ("max_left_height", Value::Int(max_left_height)),
+            ("phi", Value::Int(phi)),
+        ])
+    }
+
     /// The count of one bin, 0 when the engine kept no such bin.
     pub fn bin(&self, key: &str) -> i64 {
         self.bins.iter().find(|(k, _)| k == key).map_or(0, |&(_, n)| n)
@@ -248,7 +257,7 @@ pub fn rim_map(engine: &Engine, state: &mut State, batch: &Batch, eval_budget: O
         },
         None => Partial::Undefined("the enumeration stopped before full coverage".to_owned()),
     };
-    let (heights, _off, _phi, _max_left, _lattice_key) = read_heights(engine, state)?;
+    let (heights, ..) = read_heights(&observe::heights(engine, state).map_err(Missing::Engine)?)?;
     Ok(RimMap { input, caps, grip_n, total_n, heights })
 }
 
@@ -732,10 +741,9 @@ fn parse_seams(facts: &Value) -> Result<Option<SeamSummary>, Missing> {
     }))
 }
 
-fn read_heights(engine: &Engine, state: &State) -> Result<(HeightCounts, u64, i64, i64, String), Missing> {
+fn read_heights(h: &Value) -> Result<(HeightCounts, u64, i64, i64, String), Missing> {
     const ROW: &str = "J07";
-    let h = observe::heights(engine, state).map_err(Missing::Engine)?;
-    let counts_val = field(&h, ROW, "height_counts")?;
+    let counts_val = field(h, ROW, "height_counts")?;
     let counts = counts_val.as_object().ok_or(Missing::Malformed { row: ROW, field: "height_counts" })?;
     let mut bins = Vec::with_capacity(counts.len());
     for (k, v) in counts.iter().filter(|(k, _)| k.as_str() != "max_above_6") {
@@ -747,10 +755,10 @@ fn read_heights(engine: &Engine, state: &State) -> Result<(HeightCounts, u64, i6
     }
     Ok((
         heights,
-        nonneg(&h, "off")?,
-        int(&h, ROW, "phi")?,
-        int(&h, ROW, "max_left_height")?,
-        text(&h, ROW, "lattice_key")?.to_owned(),
+        nonneg(h, "off")?,
+        int(h, ROW, "phi")?,
+        int(h, ROW, "max_left_height")?,
+        text(h, ROW, "lattice_key")?.to_owned(),
     ))
 }
 
@@ -858,18 +866,7 @@ impl LiveObservation {
             ("complete", Value::Bool(self.complete)),
             ("on_lattice", Value::Bool(self.on_lattice)),
             ("off_lattice", Value::Int(self.off_lattice as i64)),
-            (
-                "heights",
-                json::object([
-                    (
-                        "bins",
-                        Value::Object(self.heights.bins.iter().map(|(k, v)| (k.clone(), Value::Int(*v))).collect()),
-                    ),
-                    ("max_above_6", self.heights.max_above_6.map_or(Value::Null, Value::Int)),
-                    ("max_left_height", Value::Int(self.max_left_height)),
-                    ("phi", Value::Int(self.phi)),
-                ]),
-            ),
+            ("heights", self.heights.metadata(self.max_left_height, self.phi)),
             (
                 "seams",
                 json::object([
@@ -1014,6 +1011,33 @@ pub fn live_observation_until(
     eval_budget: Option<u64>,
     cancel: Cancel,
 ) -> Result<LiveObservation, Missing> {
+    live_observation_parts(engine, state, named_cap, batch, eval_budget, cancel, 1, |_| {})
+}
+
+/// Offers only the global height and domain totals before the expensive reads. The caller must still
+/// check the key and cancellation when adopting either part. The worker limit includes the calling thread.
+#[allow(clippy::too_many_arguments)]
+pub fn live_observation_parts(
+    engine: &Engine,
+    state: &mut State,
+    named_cap: Option<u32>,
+    batch: &Batch,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+    workers: usize,
+    early: impl FnOnce(Value),
+) -> Result<LiveObservation, Missing> {
+    #[cfg(test)]
+    let mut lap = std::time::Instant::now();
+    macro_rules! timed {
+        ($what:literal) => {
+            #[cfg(test)]
+            {
+                eprintln!("{} {:?}", $what, lap.elapsed());
+                lap = std::time::Instant::now();
+            }
+        };
+    }
     const ROW: &str = "J07";
     if let Some(cap) = named_cap.filter(|&c| (c as usize) >= POLES) {
         return Err(Missing::NoSuchCap { cap });
@@ -1021,6 +1045,21 @@ pub fn live_observation_until(
     if batch.chunk == 0 {
         return Err(Missing::Malformed { row: ROW, field: "chunk" });
     }
+    let state_digest = state.digest(engine);
+    timed!("digest");
+    let (totals, domain_count) = observe::height_totals_until(engine, state, workers, cancel).map_err(halted)?;
+    let (heights, off_lattice, phi, max_left_height, lattice_key) = read_heights(&totals)?;
+    if off_lattice != state.off_lattice_count() as u64 {
+        return Err(Missing::Malformed { row: ROW, field: "off" });
+    }
+    early(json::object([
+        ("state_digest", Value::String(state_digest.clone())),
+        ("off_lattice", Value::Int(off_lattice as i64)),
+        ("heights", heights.metadata(max_left_height, phi)),
+        ("domains", Value::Int(domain_count as i64)),
+    ]));
+    timed!("read_heights");
+    cancel.check().map_err(halted)?;
     let pose_count = state.poses().len();
     if state.pose_ids().len() != NP
         || pose_count == 0
@@ -1029,30 +1068,34 @@ pub fn live_observation_until(
     {
         return Err(Missing::Malformed { row: ROW, field: "pose_ids" });
     }
+    timed!("validation");
     let facts =
         observe::seam_facts_until(engine, state, Scope::All, batch, Rows::None, eval_budget, cancel).map_err(halted)?;
+    timed!("seam_facts_until");
     let Some(seams) = parse_seams(&facts)? else {
         return Err(Missing::Incomplete { row: ROW, status: "cancelled".to_owned() });
     };
-    let state_digest = state.digest(engine);
-    let (heights, off_lattice, phi, max_left_height, lattice_key) = read_heights(engine, state)?;
-    if off_lattice != state.off_lattice_count() as u64 {
-        return Err(Missing::Malformed { row: ROW, field: "off" });
-    }
     let (caps, rim_complete, uncertain_caps, grip_n) =
         read_rim_summary(engine, state, &state_digest, eval_budget, cancel)?;
+    timed!("read_rim_summary");
     let named_cap_summary = named_cap.map(|cap| named_cap_summary(&caps, &seams, cap)).transpose()?;
     let (rows_key, raw_rows) = observe::pose_rows(engine, state).map_err(Missing::Engine)?;
+    timed!("pose_rows");
     if rows_key != lattice_key || raw_rows.len() != pose_count || raw_rows[0].kidx != Some(0) {
         return Err(Missing::Malformed { row: ROW, field: "poses" });
     }
     let mut domains: Vec<String> = raw_rows.iter().map(|r| r.domain.clone()).collect();
     domains.sort_unstable();
     domains.dedup();
+    if domains.len() != domain_count {
+        return Err(Missing::Malformed { row: ROW, field: "domains" });
+    }
     let lattice_domain =
         domains.binary_search(&lattice_key).map_err(|_| Missing::Malformed { row: ROW, field: "lattice_key" })? as u32;
     let contacts = if seams.status == ReadStatus::Complete {
+        timed!("domains");
         let graph = contacts::contact_graph_until(engine, state, cancel).map_err(halted)?;
+        timed!("contact_graph_until");
         let idx: Vec<u32> = graph
             .keys
             .iter()
@@ -1112,6 +1155,8 @@ pub fn live_observation_until(
         raw_ids.extend_from_slice(&pid.to_le_bytes());
     }
     let complete = seams.status == ReadStatus::Complete && rim_complete && contacts.is_some();
+    #[cfg(test)]
+    eprintln!("assembly {:?}", lap.elapsed());
     Ok(LiveObservation {
         form: LIVE_FORM.to_owned(),
         identity: engine.identity(state.menu()),
@@ -1138,4 +1183,60 @@ pub fn live_observation_until(
         pose_ids,
         contacts,
     })
+}
+
+#[test]
+#[ignore = "release measurement, once per process for cold pose facts"]
+fn time_mixed_observation() {
+    use c600_jumble::{levels::primitive, q5::identity4, state::Status, twist::Menu};
+    use std::{path::Path, sync::Arc, time::Instant};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let engine = Engine::load(&root.join("assets")).unwrap();
+    let source = std::fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    let menu = Arc::new(Menu::from_record(&engine, json::parse(&source).unwrap().get("menu").unwrap()).unwrap());
+    let mut state = State::new(Some(menu.clone()));
+    // Replay c600-command's c600-jumble-scramble-10000-1 draws (seed 7). Display has no command dependency.
+    let mut seed = 7u64;
+    let mut below = |n: u64| loop {
+        seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        if z >= n.wrapping_neg() % n {
+            break z % n;
+        }
+    };
+    let items: Vec<_> = (0..menu.items.len()).filter(|&i| menu.items[i].1 != identity4()).collect();
+    let mut last = 0;
+    for step in 0..11_000 {
+        loop {
+            let twist = if step < 10_000 {
+                let m = 1 + below(1_200) as i64;
+                if m == last {
+                    continue;
+                }
+                last = m;
+                primitive(&engine, if m % 2 == 0 && below(2) == 1 { -m } else { m }).unwrap()
+            } else {
+                menu.item_at(&engine, below(600) as usize, items[below(items.len() as u64) as usize]).unwrap()
+            };
+            if state.apply(&engine, &twist, None, &[]).unwrap().status == Status::Admissible {
+                break;
+            }
+            assert!(step >= 10_000);
+        }
+    }
+    let batch = Batch { chunk: 4096, budget: None, cancel_after: None };
+    eprintln!("state {} off {} frames {}", state.digest(&engine), state.off_lattice_count(), state.coset_count());
+    eprintln!("available processors {:?}", std::thread::available_parallelism());
+    let start = Instant::now();
+    let live = live_observation_parts(&engine, &mut state, None, &batch, None, Cancel::NEVER, usize::MAX, |early| {
+        eprintln!("early {:?} {}", start.elapsed(), early.canonical());
+    })
+    .unwrap();
+    eprintln!("whole {:?} poses {} domains {}", start.elapsed(), live.poses.len(), live.domains.len());
+    assert!(live.complete);
+    assert_eq!(sha256_hex(&live.canonical_bytes()), "0ec17c5cb60e0fc30f112b3679f56be47cc6d260a86689f02c7311def9eb542e");
 }

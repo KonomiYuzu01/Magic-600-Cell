@@ -64,6 +64,13 @@ fn b1(twin: &str, expected: &str) {
         rows.push(host("handed", [("opening", int(1)), ("order", int(order)), ("id", int(rev))]));
         rows.push(host("done", [("id", int(rev)), ("state", state.clone())]));
     };
+    if twin == "outside" {
+        let opening = rows.pop().unwrap();
+        show(&mut rows, 9, 1, 0, "loading");
+        rows.push(opening);
+        choices.push(driver("look", 1003, [("look", int(9)), ("frame", hash("9"))]));
+        pictures.push((9, hash("9"), [7,8,9,9], 1));
+    }
     assign(&mut rows, 0, 10, initial);
     show(&mut rows, 1, 10, 0, "home");
     let mut next = 2;
@@ -74,8 +81,10 @@ fn b1(twin: &str, expected: &str) {
         choices.push(driver("look", at, [("look", int(n)), ("frame", hash(&look.to_string()))]));
         pictures.push((n as u64, hash(&look.to_string()), [7, 8, 9, look as u64], n as u64));
         choices.push(driver("delivery", at, [("delivery", int(n)), ("look", int(n))]));
-        let received = if i == 1 && twin == "finish" { 1 } else { n };
-        choices.push(driver("decision", at, [("decision", int(n)), ("delivery", int(received)), ("handed", int(n))]));
+        // `delivery` is the last picture that the solver had for certain, `handed` the last one that was on its way.
+        let received = if i == 1 && matches!(twin, "finish" | "unseen") { 1 } else { n };
+        let handed = if i == 1 && twin == "unseen" { 1 } else { n };
+        choices.push(driver("decision", at, [("decision", int(n)), ("delivery", int(received)), ("handed", int(handed))]));
         choices.push(driver("press", at, [("press", int(n)), ("decision", int(n))]));
         let event = if twin == "double" && i == 2 { 2 } else { n };
         rows.push(host("press", [("id", int(n))]));
@@ -132,6 +141,11 @@ fn b1(twin: &str, expected: &str) {
             ]));
         }
         rows.push(r.clone());
+        if twin == "outside" && is(r,"closing") {
+            show(&mut rows, 10, 13, 0, "closed");
+            choices.push(driver("look", 1000 + rows.len(), [("look", int(10)), ("frame", hash("10"))]));
+            pictures.push((10, hash("10"), [7,8,9,10], 5));
+        }
     }
     run.told(&rows).expect("the stream must be readable before M1 can be judged");
     let mut bodies: Vec<_> = written(&rows).0.split(|b| *b == b'\n').skip(1).filter(|b| !b.is_empty())
@@ -150,9 +164,9 @@ fn b1(twin: &str, expected: &str) {
     if twin == "missing" { pictures.remove(1); }
     if twin == "ambiguous" { pictures.push(pictures[1].clone()); }
     let initial = initial.clone();
-    if matches!(twin, "camera_record" | "camera_history" | "panel") {
+    if matches!(twin, "camera_record" | "camera_history" | "layout" | "panel") {
         let row = if twin == "camera_record" { "view.reset" } else { "panel" };
-        let history = if twin == "camera_history" { "moves" } else { "none" };
+        let history = match twin { "camera_history" => "moves", "layout" => "layout", _ => "none" };
         let Value::Array(entries) = change(&mut report,"entries") else { unreachable!() };
         let epoch = v(entries.last().unwrap(), "epoch").clone();
         entries.push(object([("frame", int(6)), ("epoch", epoch), ("row", text(row)), ("history", text(history))]));
@@ -167,7 +181,8 @@ fn b1(twin: &str, expected: &str) {
 
 #[test] fn J4_old_picture() { b1("old", "Failed"); }
 #[test] fn J4_equal_word_replacement() { b1("replaced", "Failed"); }
-#[test] fn J4_finish_only() { b1("finish", "Failed"); }
+#[test] fn J4_finish_only() { b1("finish", "Unprovable"); }
+#[test] fn J4_never_handed_over() { b1("unseen", "Failed"); }
 #[test] fn J4_prefix() { b1("prefix", "Failed"); }
 #[test] fn J4_skipped_head() { b1("skipped", "Failed"); }
 #[test] fn J4_direct_turn() { b1("direct", "Failed"); }
@@ -179,7 +194,9 @@ fn b1(twin: &str, expected: &str) {
 #[test] fn J4_superseded_before_adoption() { b1("superseded", "Failed"); }
 #[test] fn J4_unknown_job() { b1("unknown_job", "Unprovable"); }
 #[test] fn J4_camera_record() { b1("camera_record", "Failed"); }
-#[test] fn J4_camera_history() { b1("camera_history", "Failed"); }
+#[test] fn J5_camera_history() { b1("camera_history", "Unprovable"); }
+#[test] fn J5_camera_layout() { b1("layout", "Unprovable"); }
+#[test] fn J5_outside_frames() { b1("outside", "Passed"); }
 #[test] fn J4_panel() { b1("panel", "Passed"); }
 #[test] fn J4_same_epoch() { b1("same_epoch", "Unprovable"); }
 #[test] fn J4_automatic_target() { b1("automatic", "Unprovable"); }

@@ -1,0 +1,139 @@
+{
+  "format": "magic600-overlay",
+  "version": 1,
+  "keymap": [
+    {
+      "key": "F9",
+      "context": "global",
+      "command": "help.open"
+    },
+    {
+      "key": "Ctrl+Enter",
+      "context": "global",
+      "command": "help.open"
+    },
+    {
+      "key": "F8",
+      "context": "global",
+      "command": "operation.execute"
+    }
+  ],
+  "theme": {
+    "colours": {
+      "graphite": {
+        "state.committed": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.empty": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.error": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.invalid": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.loading": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.notdrawn": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.pending": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.preview": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.protected": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.selected": [
+          0.8,
+          0.02,
+          90
+        ],
+        "state.stale": [
+          0.8,
+          0.02,
+          90
+        ]
+      },
+      "paper": {
+        "state.committed": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.empty": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.error": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.invalid": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.loading": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.notdrawn": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.pending": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.preview": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.protected": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.selected": [
+          0.45,
+          0.02,
+          90
+        ],
+        "state.stale": [
+          0.45,
+          0.02,
+          90
+        ]
+      }
+    }
+  }
+}

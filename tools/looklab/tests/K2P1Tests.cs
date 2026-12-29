@@ -42,7 +42,7 @@ internal static partial class Program
         ("K2P1ARunningJobIsEchoedOnceAtItsEnd", K2P1ARunningJobIsEchoedOnceAtItsEnd),
         ("K2P1TheRecoveryNeedsNoSession", K2P1TheRecoveryNeedsNoSession),
         ("K2P1AGapEmptiesTheHistoryFirst", K2P1AGapEmptiesTheHistoryFirst),
-    }.Concat(K2MixedTests());
+    }.Concat(K2MixedTests()).Concat(K2JumbleMixedTests());
 
     // A session as the host keeps it: the numbers of its history and its engine revision, from which each receipt is made.
     private sealed class K2P1Session
@@ -248,8 +248,8 @@ internal static partial class Program
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "cancelled", message: "stopped at 3 of 8"));
         Sequence(said, new[] { (twist + ": a protected piece would move", true), (twist + ": its outcome is unknown", true), (twist + ": stopped at 3 of 8", false) }, string.Join(" | ", said));
         Equal(feed.Moves!.Entries.Count, 1, "an unknown outcome is an entry");
-        feed.Take(session.Did("jumble.twist.menu", null, outcome: "refused", code: "KN5:input.row_not_built", message: "`jumble.twist.menu` needs the host's pinned twist menu"));
-        Equal(said[^1], (twist + ": " + RowWords.NotBuilt, true), "a row the host has not built");
+        feed.Take(session.Did("jumble.twist.append", null, outcome: "refused", code: "KN5:input.row_not_built", message: "`jumble.twist.append` needs the host's pinned twist menu"));
+        Equal(said[^1], (K2P1Label("jumble.twist.append") + ": use \"Name a cap\", then turn with the keys", true), "a row the host has not built");
     }
 
     // Item 2 (owner, 23 December 2026): a refusal says in plain words why, whoever wrote it.
@@ -562,7 +562,7 @@ internal static partial class Program
         Equal(Regex.Matches(chrome + shell + results, @"\.Invoke\(_host").Count, 1, "ways to send a row");
         Equal(Regex.Matches(chrome + shell + results, @"library\.Recover\(").Count, 1, "places that recover");
         Check(!shell.Contains("library.Recover(", StringComparison.Ordinal), "Shell.cs recovers at every frame that failed");
-        Check(chrome.Contains("string? gated(string command, string? argument) => RowWords.Plain(explored(command, argument));", StringComparison.Ordinal) && chrome.Contains("_unavailable = gated;", StringComparison.Ordinal),
+        Check(chrome.Contains("string? gated(string command, string? argument) =>\n            ShellJumble.Solving ? Instead.Told(command, RowWords.Plain(explored(command, argument))) : RowWords.Plain(explored(command, argument));", StringComparison.Ordinal) && chrome.Contains("_unavailable = gated;", StringComparison.Ordinal),
             "a reason reaches the solver without RowWords");
         foreach (string asks in new[] { "new PaletteModel(registry, keymap, gated)", "new RadialOverlay(registry, gated,", "new ContextMenuOverlay(registry, gated,", "bar.Unavailable = BarUnavailable;", "history.Unavailable = DockUnavailable;" })
             Check(chrome.Contains(asks, StringComparison.Ordinal), "a control asks another function: " + asks);

@@ -9,6 +9,7 @@
 //! | Request | `value` of the answer |
 //! |---|---|
 //! | `{"read": "history.page", "history", "limit", "before", "at"}` | [`CommandLayer::history_page`]'s page |
+//! | `{"read": "layout.hand"}` | [`CommandLayer::hand_layouts`]'s window on the layout history |
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
@@ -62,8 +63,8 @@
 //!   how many of its pieces are home, stand elsewhere, are turned in place or are off the lattice (Jumble only), and how
 //!   many show every colour at home. `solve` is `{"entry", "start", "practice"}`: the action that began it (0 for the
 //!   session's start) and `mixed`, `home` or `unknown`; only a solve that started mixed earns moments, and a practice copy
-//!   earns none. `moments` are those the solve has earned, `{"moment", "entry", "left"}` as in a receipt, which tells each
-//!   when it comes ([`crate::results`]). `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
+//!   earns none. `moments` are those the solve has earned, `{"moment", "entry", "left", "orbit"}` as in a receipt, which
+//!   tells each when it comes ([`crate::results`]); of the turns that placed a piece only the newest is among them. `pieces` are up to `limit` of the pieces that are left, 0 to [`LEFT_LIMIT`], in
 //!   the order of their numbers, which says nothing else: `{"piece", "orbit", "stands", "issue"}`, where a piece's home
 //!   is the place of its own number, `stands` is null off the lattice, and `issue` is `moved`, `turned` or `off_lattice`.
 //!   `next` is the last piece of the page when more follow, for `after`.
@@ -71,8 +72,9 @@
 use c600_command::keys::Route;
 use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
+use c600_command::recording::{historical, Historical, DRAFT_PREFIX};
 use c600_command::solving::DraftPhase;
-use c600_command::{code, CommandLayer, Error, LibraryMacro, Store, TableWay, Tile};
+use c600_command::{code, CommandLayer, Error, LibraryMacro, Recording, Store, TableWay, Tile};
 use c600_jumble::completion::{CompletionFacts, LeftPiece, OrbitCompletion, PieceIssue};
 use c600_kernel::completion::moments::SolveStart;
 use c600_kernel::json::{self, Value};
@@ -140,6 +142,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     let asked = Value::Object(fields);
     let value = match read.as_str() {
         "history.page" => layer.history_page(&asked),
+        "layout.hand" if bare => Ok(layer.hand_layouts()),
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
@@ -265,7 +268,69 @@ fn selected<S: Store>(layer: &CommandLayer<S>, effects: &Effects) -> Value {
 }
 
 fn phases<S: Store>(layer: &CommandLayer<S>) -> Value {
-    json::object([("phases", Value::Array(layer.draft_phases().into_iter().map(phase_json).collect()))])
+    json::object([
+        ("phases", Value::Array(layer.draft_phases().into_iter().map(phase_json).collect())),
+        ("recordings", recordings_json(layer)),
+    ])
+}
+
+fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
+    let mut words: Vec<(usize, Vec<i64>, bool)> = Vec::new();
+    for (index, step) in rec.steps.iter().enumerate() {
+        match historical(step) {
+            Historical::PassedOver => continue,
+            Historical::Unknown => return None,
+            Historical::Completed | Historical::Committed => {}
+        }
+        if step.is_word_step() {
+            words.push((index, step.letters()?, false));
+        } else if matches!(step.row.as_str(), "session.undo" | "session.redo" | "layout.undo" | "layout.redo") {
+            let target = step.hint_target()?;
+            if let Some(at) = rec.steps[..index].iter().position(|s| s.action == Some(target)) {
+                if rec.steps[at].is_word_step() {
+                    let pos = words.iter().position(|(i, ..)| *i == at)?;
+                    words[pos].2 = step.row.ends_with(".undo");
+                }
+            }
+        }
+    }
+    Some(words.into_iter().filter(|(_, _, removed)| !removed).flat_map(|(_, w, _)| w).collect())
+}
+
+fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
+    let capturing = layer.capturing().map(|name| {
+        json::object([("name", text(name)), ("steps", number(layer.captured().len() as u64))])
+    });
+    let mut names: std::collections::BTreeSet<String> = layer.recordings().keys().cloned().collect();
+    for (record, held) in layer.records() {
+        if held.value.is_some() {
+            if let Some(name) = record.strip_prefix(DRAFT_PREFIX) {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    let items = names.into_iter().map(|name| {
+        let record = format!("{DRAFT_PREFIX}{name}");
+        let rec = layer.recording(&name);
+        let steps = rec.map(|r| number(r.steps.len() as u64)).unwrap_or(Value::Null);
+        let draft = layer.record(&record).and_then(|val| {
+            let letters = val.operation()?;
+            if rec.is_some_and(|r| recording_letters(r).as_deref() != Some(letters.as_slice())) {
+                return None;
+            }
+            let list = (letters.len() <= PHASE_BYTES / 2)
+                .then(|| Value::Array(letters.iter().copied().map(Value::Int).collect()))
+                .filter(|v| v.canonical().len() <= PHASE_BYTES);
+            Some(json::object([
+                ("record", text(&record)),
+                ("digest", text(&val.digest())),
+                ("turns", number(letters.len() as u64)),
+                ("letters", list.unwrap_or(Value::Null)),
+            ]))
+        });
+        json::object([("name", text(&name)), ("steps", steps), ("draft", draft.unwrap_or(Value::Null))])
+    });
+    json::object([("capturing", capturing.unwrap_or(Value::Null)), ("items", Value::Array(items.collect()))])
 }
 
 fn phase_json(phase: DraftPhase) -> Value {

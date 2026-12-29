@@ -82,7 +82,7 @@ impl HostPolicy {
     /// The shipped table with `c600-library`'s shipped modules and research tier, no recorded lineage and no fixed
     /// list.
     pub fn v1() -> HostPolicy {
-        let table = PolicyTable::v1().expect("the shipped policy table loads");
+        let table = PolicyTable::v2().expect("the shipped policy table loads");
         let shipped = SHIPPED.iter().map(|(name, source)| (name.to_string(), sha256(source.as_bytes()))).collect();
         let research =
             c600_library::research::research_tier_rows().into_iter().map(|row| row.module.to_string()).collect();
@@ -139,8 +139,8 @@ impl HostPolicy {
         self.lineages.get(module).map(|l| l.iter().map(String::as_str).collect()).unwrap_or_default()
     }
 
-    /// The table as the run's boundary applies it (`c600_run::boundary::BoundaryPolicy`).
-    pub fn boundary(&self) -> BoundaryPolicy {
+    /// The table as the run's boundary applies it for `author` (`c600_run::boundary::BoundaryPolicy`).
+    pub fn boundary_for(&self, author: AuthorClass) -> BoundaryPolicy {
         let table = &self.table;
         BoundaryPolicy {
             identity: table.identity().to_string(),
@@ -151,10 +151,16 @@ impl HostPolicy {
                 .map(|class| class.name().to_string())
                 .collect(),
             state_independent_rows: table.state_independent_rows(),
-            admitted_rows: table.admitted_rows(),
+            admitted_rows: table.admitted_rows_for(author),
             fixed_lists: self.fixed_lists.clone(),
             fixed_object_sets: self.fixed_object_sets.clone(),
         }
+    }
+
+    /// The table as the run's boundary applies it (`c600_run::boundary::BoundaryPolicy`), failing closed to
+    /// non-privileged rows when no author class is named; a program run uses [`Self::boundary_for`].
+    pub fn boundary(&self) -> BoundaryPolicy {
+        self.boundary_for(AuthorClass::Unknown)
     }
 
     /// The closure's modules that are shipped: those under a shipped or base-tier module's name. A module under a

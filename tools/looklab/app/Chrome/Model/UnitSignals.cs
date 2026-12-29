@@ -34,8 +34,10 @@ public sealed class UnitSignals : IDisposable
 
     public static UnitSignals? TryOpen(Func<string, string?> env, Action<bool>? onFlush = null)
     {
-        if (env(Variable) != "1" || env("M600_PRACTICE") == "1") return null;
+        if (env(Variable) != "1") return null;
         string? dir = env("M600_EVENTS_DIR");
+        // A practice copy counts its previews too, but only in a folder of its own (PracticeWindow.Events).
+        if (env("M600_PRACTICE") == "1" && Path.GetFileName(dir)?.StartsWith("practice-", StringComparison.Ordinal) != true) return null;
         if (string.IsNullOrEmpty(dir) || !Path.IsPathFullyQualified(dir) || !Directory.Exists(dir)) return null;
         var stream = new FileStream(Path.Combine(dir, PreviewsFile), FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete, 4096, FileOptions.None);
         return new UnitSignals(dir, SiblingFilesFolder(env("M600_SESSION_DIR")), stream, onFlush);

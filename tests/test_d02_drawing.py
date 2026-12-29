@@ -65,12 +65,12 @@ def fixture_folder(test, prefix):
 class CoreFocus(unittest.TestCase):
     """The core's ABI 9 on its three sides: the C header, c600-render's Rust ABI and the bridge's function table."""
 
-    def test_the_version_is_11_everywhere(self):
+    def test_the_version_is_12_everywhere(self):
         header = text(CORE / "include" / "sa2_interop.h")
-        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", header, re.M), ["11u"])
-        self.assertIn("pub const ABI_VERSION: u32 = 11;", text(ROOT / "rust" / "c600-render" / "src" / "abi.rs"))
-        self.assertIn("public const uint AbiVersion = 11;", text(PROJECT / "CoreLibrary.cs"))
-        self.assertIn("public const uint SA2_ABI_VERSION = 11;", text(ROOT / "renderer" / "acceptance" / "project" / "Native.cs"))
+        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", header, re.M), ["12u"])
+        self.assertIn("pub const ABI_VERSION: u32 = 12;", text(ROOT / "rust" / "c600-render" / "src" / "abi.rs"))
+        self.assertIn("public const uint AbiVersion = 12;", text(PROJECT / "CoreLibrary.cs"))
+        self.assertIn("public const uint SA2_ABI_VERSION = 12;", text(ROOT / "renderer" / "acceptance" / "project" / "Native.cs"))
 
     def test_the_focus_struct_and_constants_agree(self):
         header = text(CORE / "include" / "sa2_interop.h")
@@ -568,7 +568,7 @@ class D01MotionShell(unittest.TestCase):
         # A key that comes up with no turn under it (Shift let go before Down) leaves the turn that is being checked.
         self.assertLess(finish.index("if ((Model.Previewing ?? Model.Barred) is not { } preview) return;"), finish.index("Drop();"))
         self.assertIn("chrome.CheckSliceTwist(twist, revision, out var owed)", finish)
-        self.assertIn("Model.Check(revision, release, System.Environment.TickCount64);", finish)
+        self.assertIn("Model.Check(revision, release, System.Environment.TickCount64, layerRev);", finish)
         self.assertEqual(slice_shell.count("Model.Release()"), 1)
         self.assertNotIn("InputEventMouse", slice_shell)
         self.assertIn("Model.SetShell(max);", slice_shell)
@@ -594,7 +594,11 @@ class ChromeOpening(unittest.TestCase):
     def test_the_opening_height(self):
         panes = text(CHROME / "Model" / "ViewPanes.cs")
         self.assertIn("public const double OpeningShare = .6;", panes)
-        self.assertIn(": Math.Max((int)Math.Floor(Math.Min(width, height * OpeningShare)), height - Math.Max(0, need));", panes)
+        # K2: the sections keep 160 pixels in a low slot, as long as the opening keeps two fifths of it.
+        self.assertIn("public const int SectionsLeast = 160;", panes)
+        self.assertIn("public const double OpeningLeast = .4;", panes)
+        self.assertIn(": Math.Max((int)Math.Floor(Math.Min(width, Math.Max(height * OpeningLeast, Math.Min(height * OpeningShare, "
+                      "height - SectionsLeast)))), height - Math.Max(0, need));", panes)
 
     def test_the_slot_and_the_ground(self):
         frame = text(CHROME / "Ui" / "ChromeFrame.cs")
@@ -872,8 +876,8 @@ class LocalOnTheBasePuzzle(unittest.TestCase):
         self.assertIsNone(record["state"])
 
     def plan(self, framed, by_selection=False, cap=0):
-        words = (f"Local frames cell {framed}, the selected sticker's cell. Clear the selection to return to cell 0."
-                 if by_selection else f"Local shows cell {framed}'s turning region by default. Select a sticker to frame its cell.")
+        words = (f"Local frames cell C{framed + 1}, the selected sticker's cell. Clear the selection to return to cell C1."
+                 if by_selection else f"Local shows cell C{framed + 1}'s turning region by default. Select a sticker to frame its cell.")
         return {"jumble": False, "cap": cap, "framed": framed, "by_selection": by_selection, "words": words}
 
     def dump(self, do, framed, slot=None, by_selection=False, opening=True, lines=None):
@@ -1025,7 +1029,9 @@ class HopfRun(unittest.TestCase):
         self.assertIn('"the ring sheet drew a sweep"', text(CORE / "src" / "gpu_test.cpp"))
         turn = text(ROOT / "renderer" / "shell" / "project" / "D02" / "ShellTurn.cs")
         self.assertIn('if (kind == "sweep" && ShellHopf.Drawn != ShellHopf.Chain)', turn)
-        self.assertIn("if (Cap != (int)ActiveGripCap)", turn)
+        # The cap of the armed turn, which a typed turn or one of the slice names itself; else the named grip's.
+        self.assertIn("var armedCap = _armedCap ?? (int)ActiveGripCap;", turn)
+        self.assertIn("if (Cap != armedCap)", turn)
         style = text(ROOT / "renderer" / "shell" / "project" / "D02" / "ShellStyle.cs")
         self.assertIn("if (slot != 1 && ShellTurn.OutlineOnly)", style)
 
@@ -1220,6 +1226,41 @@ class GripKeycapsRun(unittest.TestCase):
         self.assertTrue(any("the map shown again's header reads" in p for p in problems))
         self.assertTrue(any("Escape left the key map shown" in p for p in problems))
         self.assertEqual(check(dumps[:2], {}, "wj-ia-300"), ["the grip keycaps script is missing a grip or keycaps checkpoint"])
+
+
+class StatusPatternsReservedRun(unittest.TestCase):
+    """K2 repair 8: d02_run.expect_status_patterns allows pattern 6 and role bits 6..7 and refuses pattern 7 / marks 5..7."""
+
+    def test_status_patterns_allows_just_moved_and_roles_and_refuses_reserved(self):
+        import base64
+        import hashlib
+        import zlib
+        run = shell_module("d02_run")
+        script = run.load(run.SCRIPTS / "status-patterns.json")
+        fixture = run.load(run.SAMPLES / "status-fixture.json")
+
+        def run_with_byte(value: int) -> list[str]:
+            raw = bytearray(177_120)
+            raw[5] = value
+            blob = base64.b64encode(zlib.compress(bytes(raw))).decode("ascii")
+            digest = hashlib.sha256(raw).hexdigest()
+            dump = {
+                "do": "start",
+                "tuning": {"state_digest": "d"},
+                "local": {"opening": [1, 1, 10, 10]},
+                "preview": {"host": {"drawn": {"panes": [{"view": "Global"}, {"view": "Local"}]}}},
+                "status_patterns": {
+                    "sent": True, "channel": 3, "panes": 2, "draw_code": 0, "state_digest": "d",
+                    "bytes_zlib": blob, "bytes_sha256": digest, "statuses": {}, "kinds": {},
+                },
+            }
+            dumps = [dump] + [dict(dump, do=f"s{i}") for i in range(len(script["steps"]))]
+            return [p for p in run.expect_status_patterns(dumps, {}, fixture["state"]) if "reserved bits or codes" in p]
+
+        for allowed in (6, 1 << 6, 2 << 6, 3 << 6, 6 | (4 << 3) | (3 << 6)):
+            self.assertEqual(run_with_byte(allowed), [], f"byte {allowed:#x} wrongly flagged reserved")
+        for reserved in (7, 7 | (1 << 6), 5 << 3, 6 << 3, 7 << 3):
+            self.assertTrue(run_with_byte(reserved), f"reserved byte {reserved:#x} was accepted")
 
 
 if __name__ == "__main__":

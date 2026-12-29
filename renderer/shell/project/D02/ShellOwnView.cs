@@ -9,15 +9,16 @@ namespace Magic600.Shell.D02;
 /// <summary>
 /// The panel of the solver's own views (K2 V1): what the drawing is and what is missing from it, the drawing, what its inks
 /// mean, and the mark in focus. <see cref="OwnView"/> has the rules; this class draws them and hands it the pointer and the
-/// keys. Every control has the keyboard: Tab goes through the buttons and into the drawing.
+/// keys. Every control has the keyboard: Tab goes through the buttons and into the drawing. The frame around it and the mark say
+/// that a program drew it and whose (ADR-D01.4 item 4): the host's word of the author makes them, and no program has a say in them.
 /// </summary>
-internal sealed partial class ShellOwnView : VBoxContainer
+internal sealed partial class ShellOwnView : PanelContainer
 {
-    private const string PanKeys = "Arrows: the next mark. Shift+arrows: mark on the way. Space: mark. Ctrl+arrows: move. Plus, Minus, 0: zoom, whole. Escape: back.\n"
-        + "Click: the mark, again for the one behind it. Ctrl+click: mark. Shift+drag: mark a box. Wheel: zoom. Middle drag: move.";
+    private const string PanKeys = "Arrows: the next mark. Shift+arrows: mark on the way. Space: mark. Ctrl+arrows: move. Plus, Minus, 0: zoom, whole. Escape: back. F12: the line that drew it.\n"
+        + "Click: the mark, again for the one behind it; a script that waits gets it, and by Enter the one in focus. Ctrl+click: mark. Shift+drag: mark a box. Wheel: zoom. Middle drag: move.";
     private readonly OwnView _view;
     private readonly Func<TokenSet> _tokens;
-    private readonly Label _title = ChromeWidgets.Text("", "CodeLabel", clip: true);
+    private readonly Label _title = ChromeWidgets.Text("", "CodeLabel", clip: true), _mark = ChromeWidgets.Text("", "MicroLabel");
     // The numbers that change with a press have a line of their own, always there: one that came and went would change the
     // drawing's size, and with it the numbers.
     private readonly Label _counts = ChromeWidgets.Text(" ", "MicroLabel", clip: true);
@@ -26,21 +27,29 @@ internal sealed partial class ShellOwnView : VBoxContainer
     // Beside the chips and not among them: a line that wraps has no width of its own in a flow.
     private readonly VBoxContainer _notes = new() { Name = "OwnViewNotes" };
     private readonly VBoxContainer _details = new() { Name = "OwnViewDetails" };
-    private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run"), _again = new("OwnViewAgain", "Run again", ""),
+    private readonly OwnedButton _stop = new("OwnViewStop", "Stop", "Stop the run, or the wait for a click"), _again = new("OwnViewAgain", "Run again", ""),
         _with = new("OwnViewWith", "Run with marked rows", ""), _clear = new("OwnViewClear", "Clear marks", "Unmark every row"),
-        _fit = new("OwnViewFit", "Fit", "Show the whole drawing");
+        _source = new("OwnViewSource", "Open script", "The line that drew the mark in focus, or where the program begins (F12 in the drawing)"),
+        _fit = new("OwnViewFit", "Fit", "Show the whole drawing"), _marks = new("OwnViewMarks", "Hide marks", "Hide or show marks on the puzzle");
+    private readonly Func<bool>? _marksHidden;
     private readonly Sheet _sheet;
     private string _told = "";
 
-    public ShellOwnView(OwnView view, Func<TokenSet> tokens, Action<bool> run, Action stop)
+    public ShellOwnView(OwnView view, Func<TokenSet> tokens, Action<bool> run, Action stop, Action source, Action? toggleMarks = null, Func<bool>? marksHidden = null)
     {
-        (_view, _tokens, Name) = (view, tokens, "OwnView");
-        _sheet = new Sheet(view, tokens, () => Callable.From(Tell).CallDeferred()) { TooltipText = PanKeys };
+        (_view, _tokens, _marksHidden, Name) = (view, tokens, marksHidden, "OwnView");
+        _sheet = new Sheet(view, tokens, () => Callable.From(Tell).CallDeferred(), source) { TooltipText = PanKeys };
         var buttons = new HFlowContainer { Name = "OwnViewButtons" };
         void Add(OwnedButton button, Action pressed) { button.Pressed += pressed; buttons.AddChild(button); }
         Add(_stop, stop); Add(_again, () => run(false)); Add(_with, () => run(true));
         Add(_clear, () => { _view.Unmark(); _sheet.QueueRedraw(); }); Add(_fit, () => { _view.Fit(); _sheet.QueueRedraw(); });
-        foreach (Control part in new Control[] { _title, buttons, _words, _sheet, _counts, _legend, _notes, _details }) AddChild(part);
+        Add(_source, source);
+        if (toggleMarks != null) Add(_marks, toggleMarks);
+        var head = new HBoxContainer { Name = "OwnViewHead" }; head.AddChild(_mark); head.AddChild(_title);
+        (_mark.MouseFilter, _title.SizeFlagsHorizontal) = (MouseFilterEnum.Pass, SizeFlags.ExpandFill);
+        var all = new VBoxContainer { Name = "OwnViewColumn" }; AddChild(all);
+        foreach (Control part in new Control[] { head, buttons, _words, _sheet, _counts, _legend, _notes, _details }) all.AddChild(part);
+        Draw += () => { if (_view.Drawing?.By is { } by) ScriptFrames.Pattern(this, by, _tokens()); };
         Refresh();
     }
 
@@ -54,6 +63,14 @@ internal sealed partial class ShellOwnView : VBoxContainer
     public void Refresh()
     {
         _title.Text = _view.Drawing?.Name ?? "Own view"; _title.TooltipText = _title.Text;
+        // Without a drawing the panel is the window's own, with the frame's room and neither border nor mark.
+        if (_view.Drawing?.By is { } by)
+        {
+            ScriptFrames.Apply(this, by); _mark.TooltipText = ScriptFrames.Tip(by, _view.Drawing!.Name);
+            ChromeIcons.Apply(_mark, "script.mark", _tokens().Px("icon.small")); _mark.AddThemeColorOverride("font_color", _tokens().C("script.frame"));
+        }
+        else { ThemeTypeVariation = ScriptMarks.Frame(AuthorClass.BuiltIn); RemoveMeta("author"); }
+        _mark.Visible = _view.Drawing != null;
         Clear(_legend); Clear(_notes);
         if (_view.Drawing is { } drawing)
         {
@@ -72,13 +89,16 @@ internal sealed partial class ShellOwnView : VBoxContainer
         _counts.Text = _counts.TooltipText = string.Join(" ", says.Where(one => one.Kind == "count").Select(one => one.Text)) is { Length: > 0 } counts ? counts : " ";
         foreach (OwnView.Said one in says.Where(one => one.Kind != "count"))
         {
-            Label line = Line(one.Text, one.Kind switch { "error" => "severity.error", "cut" => "severity.warning", "stale" => "state.stale", "busy" => "state.pending", _ => "text.dim" });
+            Label line = Line(one.Text, one.Kind switch { "error" => "severity.error", "cut" => "severity.warning", "stale" => "state.stale", "busy" or "asks" => "state.pending", _ => "text.dim" });
             line.TooltipText = one.More ?? ""; line.MouseFilter = MouseFilterEnum.Pass; _words.AddChild(line);
         }
-        _stop.Disabled = !_view.Busy; _again.Disabled = _view.Again == null;
-        _again.TooltipText = _view.Again is { } row ? "Run " + OwnView.Name(row) + " once more" : "No program that draws is there to run again";
+        _stop.Disabled = !_view.Busy && _view.Asks == null; _again.Disabled = _view.Again == null;
+        _again.TooltipText = _view.Again is { } row ? "Run " + OwnView.Name(row) + " once more, with its last inputs" : _view.Asks != null ? "A script waits for a click" : "No program that draws is there to run again";
         _with.Disabled = _view.Again == null || _view.NoInput != null; _with.TooltipText = _view.NoInput is { } no ? "Not now: " + no : "Give the program the marked rows, in the order of the marks";
-        _clear.Disabled = _view.Marked.Count == 0; _fit.Disabled = _view.Drawing == null;
+        _clear.Disabled = _view.Marked.Count == 0; _fit.Disabled = _source.Disabled = _view.Drawing == null;
+        bool puzzle = _view.Drawing is { Puzzle: true } && _marksHidden != null;
+        _marks.Visible = puzzle;
+        if (puzzle) _marks.Text = _marksHidden!() ? "Show marks" : "Hide marks";
     }
 
     private Label Line(string text, string token)
@@ -98,15 +118,15 @@ internal sealed partial class ShellOwnView : VBoxContainer
     {
         private readonly OwnView view;
         private readonly Func<TokenSet> tokens;
-        private readonly Action drawn;
+        private readonly Action drawn, source;
         private readonly MultiMesh boxes = new() { TransformFormat = MultiMesh.TransformFormatEnum.Transform2D, UseColors = true, Mesh = new QuadMesh { Size = Vector2.One } };
         private readonly List<int> outlines = new();
         private float[] squares = Array.Empty<float>(), ends = Array.Empty<float>();
         private (float, float, float)[] inks = Array.Empty<(float, float, float)>();
 
-        public Sheet(OwnView view, Func<TokenSet> tokens, Action drawn)
+        public Sheet(OwnView view, Func<TokenSet> tokens, Action drawn, Action source)
         {
-            (this.view, this.tokens, this.drawn, Name) = (view, tokens, drawn, "OwnViewSheet");
+            (this.view, this.tokens, this.drawn, this.source, Name) = (view, tokens, drawn, source, "OwnViewSheet");
             (FocusMode, MouseFilter, ClipContents) = (FocusModeEnum.All, MouseFilterEnum.Stop, true);
             SizeFlagsVertical = SizeFlags.ExpandFill; CustomMinimumSize = new Vector2(160, 160);
         }
@@ -178,6 +198,7 @@ internal sealed partial class ShellOwnView : VBoxContainer
             bool done = true;
             switch (input)
             {
+                case InputEventKey { Pressed: true, Echo: false, Keycode: Key.F12, AltPressed: false, CtrlPressed: false, ShiftPressed: false } when view.Drawing != null: source(); break;
                 case InputEventKey { Pressed: true, AltPressed: false, MetaPressed: false } key: done = view.Key(NameOf(key), key.ShiftPressed, key.CtrlPressed); break;
                 case InputEventMouseButton { Pressed: true } press:
                     (double x, double y) = (press.Position.X, press.Position.Y);

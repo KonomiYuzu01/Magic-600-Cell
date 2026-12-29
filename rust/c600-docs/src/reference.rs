@@ -145,7 +145,7 @@ fn kind(kind: FnKind) -> &'static str {
 /// is a build defect.
 pub fn shipped_policy() -> &'static PolicyTable {
     static TABLE: std::sync::OnceLock<PolicyTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| PolicyTable::v1().expect("the shipped policy table version 1 loads"))
+    TABLE.get_or_init(|| PolicyTable::v2().expect("the shipped policy table version 2 loads"))
 }
 
 /// The comment lines directly above `decl`: comments separated from it by whitespace only.

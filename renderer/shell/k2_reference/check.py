@@ -55,13 +55,18 @@ MENU = ROOT / "research" / "jumbling" / "fixtures" / "wj-I_a.json"
 ATLAS = ROOT / "assets" / "seed_atlas.json"
 
 TASKS_FORMAT = "m600-k2-tasks/1"
+LONG_FORMAT = "m600-k2-long-units/1"
+LONG_IDS = ("ES", "EJ")
+GLOSSARY = ROOT / "docs" / "progress" / "1.0" / "glossary" / "terms.json"
+EJ_WORDS = HERE / "ej_words.json"
+START_RS = ROOT / "renderer" / "bridge" / "host" / "src" / "bin" / "c600-k2-fixtures" / "start.rs"
 SCRIPT_FORMAT = "m600-k2-script/1"
 TASK_COUNT = 11
 LEVELS = ("newcomer", "practitioner", "solver", "expert", "researcher")
 # All that a solver sees of its task (benchmark, C.3). `named` holds the names that the generator gives beside the brief.
 SOLVER_FIELDS = ("level", "brief", "named", "limits")
 PACKAGES = tuple([f"P{n}" for n in range(11)] + [f"C{n}" for n in range(1, 6)])
-MESSAGES = ("prompt", "reminder", "continued", "entry", "greeting", "moment", "whole", "questions", "report", "again")  # of solver_prompt.md
+MESSAGES = ("prompt", "formal", "reminder", "continued", "entry", "greeting", "moment", "whole", "questions", "report", "again")  # of solver_prompt.md
 MARKS = ("ok", "S", "R", "D", "0", "-")
 OUTCOMES = ("done", "refused", "cancelled")
 UNDO = ("journal", "workspace", "layout", "none")
@@ -157,7 +162,10 @@ SEEN = {
     "M9": "48cd970629f6de9c46e10ec0be3bea14b6221487cfb1baf767e64a614049a2f1",
     "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
+    "ES": "5e8a1cea3ade4776221dd6666e0e3e5310627eb54939b0cfbc56ef7fceee699d",
+    "EJ": "ee583aa825053bc186773b61fa9eef2c4a35e893d8a5844e55828fed4a37c0c0",
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
+    "formal": "f997875d5608c9f27e99bddf2d504c6878b12a3e9174919876de8a676dd444e0",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
     "continued": "6e45fc0b65e9be00b9dd9c91a10910c8aad62b2873f7205d5ae4ccf493affae0",
     "entry": "ccc276f42523521a15ee1d830833c2448af228167a238c3ee3689c0da09d2a1c",
@@ -165,7 +173,7 @@ SEEN = {
     "moment": "b7d06498b9972f63d6c70717977967af51fe3fc9d11833ceccf0be22c0b7a766",
     "whole": "ed98655a8488a02145dad755e86be95d814f82e363e7cd93d9dd386a0b17ff06",
     "questions": "657c6e19b480a5fbe4d22e87d5b098451a8858ea9ea89f595edc7046eb347d78",
-    "report": "31799ed5ef3f762bf8e18fc09b179383f5a82cc6a2c4dca47a63c447f21c9a20",
+    "report": "6cdd216a7de9d9e88f9df82312a04f5a1824dc16eaaf1876ceb47c03d2a2b704",
     "again": "4ddd1eefe26205c68d925b8cc005be4aae32dfd3791e87bd78c9d0a7c1cc08af",
     "tools": "2c51240c24d35fd76f53fb1d70485aaf801cc9ad36ee367200d6e7bddde709c7",
 }
@@ -336,12 +344,91 @@ def marked(text: str, name: str) -> str:
     return re.search(rf"<!-- {name}:start -->\n(.+?)\n<!-- {name}:end -->", text, re.S)[1]
 
 
-def digests(tasks: dict, prompt: str) -> dict[str, str]:
+def load_long(folder: Path = HERE) -> dict:
+    return load(folder / "long_units.json")
+
+
+@cache
+def es_seed() -> int:
+    match = re.search(r"const ES_SEED:\s*i64\s*=\s*([0-9_]+)\s*;", START_RS.read_text(encoding="utf-8"))
+    if match is None:
+        raise ValueError("ES_SEED is missing from start.rs")
+    return int(match[1].replace("_", ""))
+
+
+@cache
+def hidden_glossary() -> tuple[str, ...]:
+    return tuple(word for term in load(GLOSSARY)["terms"] if term.get("learner_facing") is False
+                 for word in (term["term"], *term.get("aliases", ())))
+
+
+def digests(tasks: dict, prompt: str, long_units: dict | None = None) -> dict[str, str]:
     """The digest of each text that a solver sees: its task's part, the prompt, the driver's other messages and the tools."""
-    texts = {task["id"]: json.dumps(solver_view(task), sort_keys=True) for task in tasks["tasks"]}
+    units = tasks["tasks"] + (long_units or load_long())["tasks"]
+    texts = {task["id"]: json.dumps(solver_view(task), sort_keys=True) for task in units}
     texts |= {name: marked(prompt, name) for name in MESSAGES}
     texts["tools"] = json.dumps(load(HERE / "tools.json"), sort_keys=True)
     return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
+
+
+def check_long(doc: dict, table: Table | None = None) -> list[str]:
+    errors = []
+    if doc.get("format") != LONG_FORMAT or type(doc.get("version")) is not int:
+        errors.append(f"long_units: the format is {LONG_FORMAT} with a whole version")
+    tasks = doc.get("tasks", [])
+    ids = [task.get("id") for task in tasks]
+    if ids != doc.get("order") or ids != list(LONG_IDS):
+        errors.append("long_units: the order is ES and EJ, each once")
+    rows = table or Table()
+    ej = load(EJ_WORDS)["states"]
+    ej_hidden = [row["name"] for row in ej if row["hidden"]]
+    ej_seeds = [str(row["how"]["seed"]) for row in ej]
+    seed_text = str(es_seed())
+    for task in tasks:
+        name, brief = task.get("id"), task.get("brief", "")
+        if task.get("level") not in LEVELS:
+            errors.append(f"{name}: unknown level {task.get('level')!r}")
+        limits = task.get("limits", {})
+        if list(limits) != ["decisions", "actions", "minutes"] or not all(
+                v is None or (type(v) is int and v > 0) for v in limits.values()):
+            errors.append(f"{name}: limits are decisions, actions and minutes (positive int or null)")
+        for field in ("name", "brief", "start"):
+            if not isinstance(task.get(field), str) or not task[field]:
+                errors.append(f"{name}: {field} is missing")
+        for field in ("may_use", "passed"):
+            if not isinstance(task.get(field), list) or not task[field] or not all(isinstance(x, str) and x for x in task[field]):
+                errors.append(f"{name}: {field} is missing")
+        if name == "ES":
+            if "orbits" not in task or (task["orbits"] is not None and (
+                    not isinstance(task["orbits"], list) or len(task["orbits"]) != 3
+                    or len(set(task["orbits"])) != 3 or not all(form("OrbitId", o) for o in task["orbits"]))):
+                errors.append("ES: orbits is null or three distinct OrbitIds")
+            if task.get("start") != "ES":
+                errors.append("ES: start must be 'ES'")
+        elif name == "EJ" and (task.get("start") != "EJ4" or "-h" in str(task.get("start"))):
+            errors.append("EJ: start must be 'EJ4'")
+        for word in hidden_glossary():
+            if re.search(rf"(?i)(?<!\w){re.escape(word)}(?!\w)", brief):
+                errors.append(f"{name}: brief uses non-learner glossary term {word!r}")
+        for cmd in (*rows.rows, *rows.drafts):
+            if cmd in brief:
+                errors.append(f"{name}: brief names command {cmd!r}")
+        if re.search(r"(?i)\.(?:py|rs|json|md|cs|6cs|jsonl|c600log)\b|\bc600[-_]\w+|\bk2_reference\b|\b(?:recipes|protection|setups|session|jumble)\.\w+", brief):
+            errors.append(f"{name}: brief names a file or program part")
+        if re.search(r"(?i)\borbit\s*O?\d+\b|\bO\d+\b|\bword\[|\[\s*-?\d+\s*,", brief):
+            errors.append(f"{name}: brief gives an orbit number or word hint")
+        for height in re.findall(r"(?i)\bheight\s+(\d+)\b", brief):
+            if name != "EJ" or int(height) != 4:
+                errors.append(f"{name}: brief names disallowed height {height}")
+        if re.search(rf"(?<!\d){re.escape(seed_text)}(?!\d)", brief):
+            errors.append(f"{name}: brief leaks ES seed")
+        for hidden in ej_hidden:
+            if hidden in brief:
+                errors.append(f"{name}: brief leaks hidden EJ state {hidden!r}")
+        for seed in ej_seeds:
+            if re.search(rf"(?<!\d){re.escape(seed)}(?!\d)", brief):
+                errors.append(f"{name}: brief leaks EJ seed")
+    return errors
 
 
 def check_tasks(doc: dict) -> list[str]:
@@ -921,12 +1008,19 @@ def check_leaks(tasks: dict, scripts: list[dict], folder: Path = HERE) -> list[s
     patterns find a number or a text; a hint in other words is for the reader who renews the digest."""
     errors, public = [], public_forms(scripts)
     prompt = (folder / "solver_prompt.md").read_text(encoding="utf-8")
-    for name in ("tasks.json", "packet.md", "solver_prompt.md", "tools.json"):
-        text = (folder / name).read_text(encoding="utf-8")
+    seed_text = str(es_seed())
+    for name in ("tasks.json", "long_units.json", "packet.md", "solver_prompt.md", "tools.json"):
+        path = folder / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
         errors += [f"{name} gives away {found}" for script in scripts for found in leaks(script, text, public)]
-    for name, digest in digests(tasks, prompt).items():
+        if re.search(rf"(?<!\d){re.escape(seed_text)}(?!\d)", text):
+            errors.append(f"{name} gives away the ES seed")
+    long_units = load_long(folder) if (folder / "long_units.json").is_file() else load_long(HERE)
+    for name, digest in digests(tasks, prompt, long_units).items():
         if SEEN.get(name) != digest:
-            what = f"what the solver of {name} sees" if name.startswith("M") else f"the {name}"
+            what = f"what the solver of {name} sees" if name.startswith("M") or name in LONG_IDS else f"the {name}"
             errors.append(f"{what} has changed: read it for a hint at a solution, then renew SEEN[{name!r}] to {digest}")
     by_id = {task["id"]: task for task in tasks["tasks"]}
     for script in scripts:
@@ -962,7 +1056,8 @@ def check_all(tasks: dict, scripts: list[dict], table: Table) -> list[str]:
 
 def main() -> int:
     tasks, scripts = load_all()
-    errors = check_all(tasks, scripts, Table()) + check_leaks(tasks, scripts)
+    table = Table()
+    errors = check_all(tasks, scripts, table) + check_long(load_long(), table) + check_leaks(tasks, scripts)
     steps = sum(len(script["steps"]) for script in scripts)
     print(f"{len(tasks['tasks'])} tasks, {len(scripts)} scripts, {steps} steps, {len(tasks['checks'])} companion checks, "
           f"{len(errors)} errors")

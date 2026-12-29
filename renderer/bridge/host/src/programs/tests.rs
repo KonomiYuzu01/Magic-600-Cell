@@ -14,6 +14,7 @@ use c600_module::{resolve, Manifest};
 use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
 
 use super::*;
+use crate::evidence;
 use crate::preload::load_exact;
 use crate::turns::{Opening, Puzzle};
 
@@ -167,7 +168,10 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
         grant: Grant::none(),
         policy: Policy::interim(),
     };
-    let checked = modules(&HostPolicy::v1()).check(&manifest, &lock, &files, &[entry]).expect("the program checks");
+    let checked = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()))
+        .of(&Identity::full())
+        .check(&manifest, &lock, &files, &[entry])
+        .expect("the program checks");
     let utf8 = |bytes: Vec<u8>| text(String::from_utf8(bytes).unwrap());
     let bundle = json::object([
         ("module", text("mine")),
@@ -183,7 +187,10 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
     let (document, texts) = held.texts();
     document.tell(Some(&sha256_hex(SOURCE.as_bytes())), "typed", Vec::new(), texts);
     drop(held);
-    turns.programs.install(&bundle, runtime, None).expect("the program is installed");
+    turns
+        .programs
+        .install(&bundle, runtime, None, &Identity::full(), Profile::Solving)
+        .expect("the program is installed");
     (turns, bench)
 }
 
@@ -223,6 +230,50 @@ fn returned(bench: &Bench) {
 
 fn flies(turns: &Turns, job: u64) -> bool {
     turns.programs.flight.as_ref().is_some_and(|flight| flight.job == job)
+}
+
+#[test]
+fn choices_and_state_survive_changes_to_the_live_layer_together() {
+    let (mut turns, bench, folder) = open("copied-choices");
+    let layer = turns.layer().unwrap();
+    layer.set_selected_piece(Some(115)).unwrap();
+    let copy = Copied::of(layer, None);
+    turns.key_down("KeyJ", false).unwrap();
+    let live = turns.layer().unwrap();
+    live.set_selected_piece(Some(237)).unwrap();
+    assert_ne!(copy.revision.digest, live.revision().digest);
+    let mut worker = copy.layer().unwrap();
+    assert_eq!(worker.snapshot().digest(), copy.revision.digest);
+    let mut bridge = copy.bridge(&mut worker, "copy");
+    let picked = bridge
+        .perform(&Request::SnapshotWith {
+            query: kernel_rows::CHOICES,
+            arg: b"null\n",
+            ty: &kernel_rows::choices_type(),
+        })
+        .unwrap();
+    let Value::Record(record) = picked else { panic!("a record") };
+    let expected = Value::list(vec![Value::int(115)]);
+    assert!(c600_run::value::equal(record.get("picked").unwrap(), &expected));
+    drop(turns);
+    bench.close();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn choices_changed_and_taken_back_void_a_reading() {
+    let (mut turns, bench, folder) = open("choices");
+    let before = Basis::of(&mut turns).unwrap();
+    let layer = turns.layer().unwrap();
+    layer.set_selected_piece(Some(0)).unwrap();
+    layer.set_selected_piece(None).unwrap();
+    let after = Basis::of(&mut turns).unwrap();
+    assert_eq!(before.revision, after.revision);
+    let stale = before.changed(&after, true);
+    drop(turns);
+    bench.close();
+    std::fs::remove_dir_all(folder).unwrap();
+    assert_eq!(stale.map(|why| why.code), Some(code::REVISION_CHANGED));
 }
 
 /// A newer job of a running row fences the run (LI.23): the run is stopped and reported once, and the newest job runs
@@ -286,13 +337,17 @@ fn the_ends_that_are_kept_have_bounds() {
         reference: String::new(),
         document: None,
         draws: false,
+        reads_choices: false,
         takes: None,
+        wants: Vec::new(),
+        unfilled: None,
         uses: Vec::new(),
+        identity: Identity::full(),
     };
     let mut ends = Ends::default();
     let push = |ends: &mut Ends, output: &str| {
         let (program, left) = (program.clone(), Left::of(output));
-        ends.push(RunEnd { job: 7, program, script: None, status: "completed", left, why: None });
+        ends.push(RunEnd { job: 7, program, script: None, filled: Vec::new(), status: "completed", left, why: None });
     };
     let kept = |ends: &Ends, after: u64| -> Vec<(i64, String, i64)> {
         let Json::Array(ends) = ends.after(after) else { panic!("no list") };
@@ -423,6 +478,99 @@ fn a_session_admits_a_word_by_the_blocks_that_its_run_kept() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// The private record tells the same of a run and of the solver's commit of its word, whether the frame thread computed the
+/// word or the worker did.
+#[test]
+fn the_record_keeps_its_rows_when_the_worker_computes_a_runs_word() {
+    let told = |name: &str, beside: bool| {
+        let (mut turns, _bench, folder) = open(name);
+        let (record, reader) = evidence::tests::recorded();
+        turns.solve = evidence::tests::solve(record, 1);
+        let producer = provenance::Producer {
+            contract: contract(),
+            checker: Some(checker()),
+            author: Author::Own,
+            module: sha256(SOURCE.as_bytes()),
+            entry: "shown".into(),
+            profile: Profile::Solving,
+        };
+        let block = String::from_utf8(provenance::canonical(&provenance::program(&producer, false, &[]))).unwrap();
+        turns.register_row("mine", "shown", "Shown", None).expect("the row");
+        let (id, command, _) = invoke(&mut turns);
+        let layer = turns.layer().unwrap();
+        let job = layer.take_program_job().expect("the row's job");
+        let (revision, profile) = (job.revision.clone(), layer.profile());
+        let word = RunWord { command, revision, profile, letters: vec![1, 3], block, document: None };
+        let end = if beside {
+            assert!(turns.hand_run(id, &word), "the worker has the word");
+            until(&mut turns, "the worker", |turns| turns.run_preview(id).is_some());
+            turns.end_run(id, Json::Null, &word)
+        } else {
+            turns.finish_run(id, Json::Null, word)
+        };
+        let preview = end.expect("the run's end").preview.expect("a preview");
+        let shown = turns.layer().unwrap().preview().expect("the pending preview");
+        let frame = HeadlessFrames::new().built_in(shown);
+        assert_eq!(turns.present(&frame).expect("the frame"), Some(preview));
+        thread::sleep(Duration::from_millis(300));
+        let args = json::object([("preview", Json::Int(preview as i64))]);
+        let receipt = turns.invoke("operation.execute", args).expect("the commit row");
+        assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+        drop(turns);
+        let _ = std::fs::remove_dir_all(folder);
+        evidence::tests::told(record, reader)
+    };
+    let (here, beside) = (told("record-here", false), told("record-beside", true));
+    assert_eq!(here, beside);
+    // The key, its job with the preview that it hands over, and the commit: each begins once and ends once.
+    let run = ["opening 1", "begin 1", "dispatch 1", "end 1running", "begin 1", "previews 1", "end 1completed"];
+    let commit = ["begin 1", "dispatch 2", "action 2", "end 2committed", "closing 1", "stop 0", ""];
+    assert_eq!(here, [&run[..], &commit[..]].concat());
+}
+
+/// With no thread for its word, a run and its preview end in one call: nothing can void the run and leave the preview.
+#[test]
+fn a_run_and_its_preview_end_together_without_a_thread() {
+    let (mut turns, _bench, folder) = open("no-thread");
+    turns.register_row("mine", "shown", "Shown", None).expect("the row");
+    let run = invoke(&mut turns).0;
+    until(&mut turns, "the run", |turns| flies(turns, run));
+    let producer = provenance::Producer {
+        contract: contract(),
+        checker: Some(checker()),
+        author: Author::Own,
+        module: sha256(SOURCE.as_bytes()),
+        entry: "shown".into(),
+        profile: Profile::Solving,
+    };
+    let mut store = RunStore::default();
+    let block = store.keep(&provenance::canonical(&provenance::program(&producer, false, &[])));
+    let ran = Ran {
+        output: "[1,3]".into(),
+        left: Left::of("[1,3]"),
+        word: Some(vec![1, 3]),
+        offer: Some((vec![1, 3], block)),
+        withheld: None,
+        staged: None,
+        handed: Vec::new(),
+        drawn: None,
+        store,
+    };
+    // The child never answers, so the end is the test's own.
+    let (end, messages) = mpsc::channel();
+    turns.programs.flight.as_mut().expect("the run").messages = messages;
+    assert!(end.send(Message::End(End { runtime: None, ran: Ok(Box::new(ran)) })).is_ok());
+    turns.lose_preview_thread();
+    turns.run_jobs().expect("the jobs run");
+    let shown = turns.layer().unwrap().preview().map(|shown| shown.id);
+    assert!(shown.is_some(), "the word is computed here");
+    assert!(turns.programs.flight.is_none(), "the run goes on beside its preview");
+    assert_eq!(turns.programs.run.as_ref().map(|run| (run.job, run.status)), Some((run, "completed")));
+    assert_eq!(turns.programs.result.as_ref().and_then(|result| result.preview), shown);
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// Neither a frame nor the end of a session waits for a run that is being stopped, however long its process takes to end.
 /// The test holds the lock that a stop holds meanwhile, so the run cannot end before both are over.
 #[test]
@@ -513,4 +661,88 @@ fn program_restart_requires_checked_runtime() {
     drop(turns);
     bench.close();
     let _ = std::fs::remove_dir_all(build);
+}
+
+/// Must never happen #5: a Jumble-on run's immutable copy of poses (`JumbledCopy`) lives only for the run and is dropped
+/// once the worker ends, leaving no second copy of poses behind in `Programs` or `OwnViews`.
+#[test]
+fn jumbled_copy_is_not_retained_after_run() {
+    let program = std::env::current_exe().expect("the test program");
+    let folder = program.with_file_name(format!("p6-jcopy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut turns = session(&folder, |opening| Turns::create(opening, Puzzle::JumbleOn).expect("jumbled session"));
+    let bench = Bench::default();
+    turns.begin(&bench, false);
+    let (session_id, _) = session_context(&turns).expect("jumbled identity");
+    let source = "edition \"6cs-1\";\nmodule jcopy requires [];\n\n\
+        export command peek() -> Nat effects [snapshot] {\n\
+            let c = read_snapshot<record { n_0: Nat }>(\"height_counts\");\n\
+            return c.n_0;\n\
+        }\n";
+    let manifest = Manifest {
+        module: "jcopy".into(),
+        edition: "6cs-1".into(),
+        source: sha256(source.as_bytes()),
+        dependencies: vec![],
+        capabilities: vec![],
+        boundary: None,
+        principle: None,
+        supports: vec![session_id.clone()],
+    }
+    .bytes();
+    let files = Files::new().with("src/root.6cs", source.as_bytes());
+    let lock = resolve(&manifest, &files).expect("the lock").bytes();
+    let entry = Entry {
+        module: "jcopy".into(),
+        function: "peek".into(),
+        author: Author::Own,
+        profile: Profile::Solving,
+        grant: Grant::none(),
+        policy: Policy::interim(),
+    };
+    let checked = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()))
+        .of(&session_id)
+        .check(&manifest, &lock, &files, &[entry])
+        .expect("jumbled program checks");
+    let utf8 = |bytes: Vec<u8>| text(String::from_utf8(bytes).unwrap());
+    let bundle = json::object([
+        ("module", text("jcopy")),
+        ("entries", Json::Array(vec![text("peek")])),
+        ("author", text("own")),
+        ("profile", text("solving")),
+        ("puzzle", text("jumbling")),
+        ("identity", identity_json(&session_id)),
+        ("closure", text(hex(&checked.digest))),
+        ("file", text("src/root.6cs")),
+        ("manifest", utf8(manifest)),
+        ("lock", utf8(lock)),
+        ("text", text(source)),
+    ]);
+    let mut held = bench.lock();
+    let (document, texts) = held.texts();
+    document.tell(Some(&sha256_hex(source.as_bytes())), "typed", Vec::new(), texts);
+    drop(held);
+    turns.programs.install(&bundle, "sort", None, &session_id, Profile::Solving).expect("install");
+    turns.register_row("jcopy", "peek", "Peek", None).expect("row");
+
+    let (exact_handle, _) = turns.jumbled_snapshot().expect("jumbled snapshot");
+    let baseline = Arc::strong_count(&exact_handle);
+    let receipt = turns.invoke("tool.jcopy.peek", Json::Object(Default::default())).expect("invoke");
+    let job = match receipt.status {
+        c600_command::Status::Running(job) => job,
+        other => panic!("expected running, got {other:?}"),
+    };
+    until(&mut turns, "worker holds copy", |t| flies(t, job) && Arc::strong_count(&exact_handle) == baseline + 1);
+    cancel(&mut turns, job);
+    until(&mut turns, "cancelled", |t| t.programs.flight.is_none());
+    returned(&bench);
+    assert_eq!(
+        Arc::strong_count(&exact_handle),
+        baseline,
+        "JumbledCopy must be dropped after run ends (no second pose copy kept)"
+    );
+    drop(exact_handle);
+    drop(turns);
+    bench.close();
+    let _ = std::fs::remove_dir_all(folder);
 }

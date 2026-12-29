@@ -20,7 +20,7 @@
 //! - `first` is the date of its beginning and `last` that of its last commit; `days` counts the days, in UTC, that have a
 //!   commit. `commits` and `turns` count what the solver committed and what stands of it.
 //! - `macros` are the [`MACROS`] macros in the most commits, `{"name", "times"}`: a commit of the macro, of a part of it,
-//!   or of the draft whose phases name it.
+//!   or of the draft whose phases name it. `macros_omitted` counts the others, and is 0 when all are listed.
 //! - `complete` says whether every label is at home, and `entry` is the step that did it, or `solve` where none was moved.
 //! - `finished` has the steps since which orbits stand finished, in their order, `{"entry", "utc", "orbits": [{"orbit",
 //!   "pieces"}, ...], "words"}`. The entry `solve` stands for the orbits that were never mixed in it. `unfinished` counts
@@ -186,8 +186,8 @@ impl<S: Store> CommandLayer<S> {
         (commits, jumbled)
     }
 
-    /// The macros in the most of these commits, and `None` when the word of one is not known.
-    fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<Value> {
+    /// The macros in the most of these commits and how many others there are, and `None` when the word of one is not known.
+    fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<(Value, u64)> {
         let mut times: BTreeMap<String, u64> = BTreeMap::new();
         for order in commits {
             let names = match self.completion.macros.get(order) {
@@ -202,20 +202,23 @@ impl<S: Store> CommandLayer<S> {
             true => json::object([("name", text(name)), ("times", number(*times))]),
             false => json::object([("times", number(*times))]),
         };
-        Some(Value::Array(most.iter().take(MACROS).map(said).collect()))
+        let omitted = most.len().saturating_sub(MACROS) as u64;
+        Some((Value::Array(most.iter().take(MACROS).map(said).collect()), omitted))
     }
 
     /// What the solver did in these commits, all that the solve `solve` has after the action `after`, with the names of the
     /// macros where they are `named`. Of an imported solve what was before the import is not known.
-    pub(super) fn work(&self, solve: u64, after: u64, made: &BTreeMap<u64, usize>, named: bool) -> [(&str, Value); 4] {
+    pub(super) fn work(&self, solve: u64, after: u64, made: &BTreeMap<u64, usize>, named: bool) -> [(&str, Value); 5] {
         let known = self.finished_in(solve).is_some() && !(after == solve && self.completion.imports.contains(&solve));
         let count = |n: usize| Some(number(n as u64));
+        let (macros, omitted) = self.macros_in(made.keys(), named).unzip();
         let days: Option<BTreeSet<_>> = made.keys().map(|order| self.utc_of(solve, *order)?.get(..10)).collect();
         [
             ("days", days.and_then(|days| count(days.len()))),
             ("turns", count(made.values().sum())),
             ("commits", count(made.len())),
-            ("macros", self.macros_in(made.keys(), named)),
+            ("macros", macros),
+            ("macros_omitted", omitted.map(number)),
         ]
         .map(|(name, value)| (name, or_null(value.filter(|_| known))))
     }

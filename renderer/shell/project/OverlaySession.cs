@@ -96,7 +96,7 @@ public sealed record OverlayWaiting(string Name, string Step, string? Reason, IR
 /// <paramref name="Fault"/> is what this call could not do, told once. <paramref name="Digest"/> names what is in force, and
 /// <paramref name="Applied"/> is what the host has put in force since the window was last told.</summary>
 public sealed record OverlayStanding(bool SafeMode, bool Unreadable, string? Line, string? Word, string? Reason, IReadOnlyList<OverlayLeft> NoEffect,
-    string? Fault, OverlayWaiting? Waiting, string? Digest, OverlayLaid? Applied, JsonObject? File);
+    string? Fault, OverlayWaiting? Waiting, string? Digest, OverlayLaid? Applied, JsonObject? File, string? Base);
 
 /// <summary>
 /// The solver's customisations in this window (K2 C1, C2): opened once, laid once over what the program ships, changed only
@@ -118,7 +118,7 @@ public sealed partial class OverlaySession
     /// <see cref="Unknown"/>, never a success.</summary>
     public const string InUse = "In use", Unconfirmed = "Delivery not confirmed", NotYet = "Not in use yet", Partly = "Partly in use", Other = "Other settings in use", Unknown = "Unknown";
     public const string UnreadableLine = "Your customisations cannot be read now; what is in use stays", UnknownLine = "It is not known whether your last change is in use";
-    public const string TakenLine = "Your customisations changed and are in use now", NoRun = "This version does not run your programs yet";
+    public const string TakenLine = "Your customisations changed and are in use now", NoRun = "This change comes from no run of your programs; run the program again";
     /// <summary>The layout step of customisations that came into force by no step that this window saw.</summary>
     public const string FollowStep = "Customisations";
     // The one failed commit that leaves its preview for another press: the session's journal did not take the change.
@@ -156,6 +156,11 @@ public sealed partial class OverlaySession
     /// out, go by the tools of the session: until the open one has said it, those keys are the file's and nothing is left out.</summary>
     public OverlayLaid? InForce { get => _laid is { } laid && _told != _session ? laid with { ToolKeys = ToolKeysOf(_known), Left = Array.Empty<OverlayLeft>() } : _laid; private set => _laid = value; }
     private OverlayLaid? _laid;
+    /// <summary>The digest of the customisations in force, or null while the product stands alone: what a run's record names.</summary>
+    public string? Digest => _laid?.Digest;
+    /// <summary>Whether the window goes by other settings than that digest names: a change that no file has, as the number in the
+    /// bar last counted it.</summary>
+    public bool Differs { get; private set; }
     public OverlayWaiting? Waiting { get; private set; }
     /// <summary>How the session's last change of the customisations stands, in the window's words, or null without one. Until
     /// the frame has shown the layout of a change, its delivery is not confirmed.</summary>
@@ -350,10 +355,11 @@ public sealed partial class OverlaySession
     /// <summary>The host runs another session, or none, and the receipts are still to be read. What belonged to the earlier one
     /// goes: its preview, its change that waits, what its last change was and the write after that, its step on the way, the
     /// layout that it waits to hear of, why it left an entry out, and the files that its steps left. The solver's own stays:
-    /// what is in force, what is kept and what is not, and the steps of the window's layout history.</summary>
+    /// what is in force, and what was kept. LeaveLayout retires the solve's arrangement and pending gestures.</summary>
     public void Forget()
     {
         _session++;
+        LeaveLayout();
         if (_late is { } late) _late = late with { Show = null, Token = null };
         Clear();
     }
@@ -376,6 +382,13 @@ public sealed partial class OverlaySession
         if (_within == 0) Next(false);
     }
 
+    /// <summary>The open session has a program's rows now, and the host the keys that the customisations give them. The window
+    /// takes that over without a word: it lets go of those keys, and no longer says that they are not in use.</summary>
+    public void Registered()
+    {
+        if (_within == 0 && _followed == _session) Within(() => Follow(null, again: false, quiet: true));
+    }
+
     // What the ended operation took over last was still the earlier session's. What that one's step had set aside is named,
     // since the step is not waited for, and then the open session has its word: what is wrong there, or, where nothing was
     // `said` just now, that other customisations are in use.
@@ -388,6 +401,7 @@ public sealed partial class OverlaySession
         {
             if (lost.Length > 0) Leaves(OwnChanges.NotKeptLine(lost, null), true);
             Follow(null, quiet: said || lost.Length > 0);
+            OpenLayout();
         });
     }
 
@@ -403,6 +417,7 @@ public sealed partial class OverlaySession
     /// this confirms it, once for each answer: a confirmation that the host refuses is said and not repeated with every picture.</summary>
     public void Drawn()
     {
+        if (_pending.Count > 0 && !_busy!() && !_dragging!()) Within(FlushLayout);
         if (Off != null || _owed is not { Tried: false } owed || _window is not { Built: true } window || window.Layout != owed.Layout) return;
         _owed = owed with { Tried = true };
         Within(() =>
@@ -534,9 +549,9 @@ public sealed partial class OverlaySession
 
     // ----- the rows -----
 
-    /// <summary>Whether a row is this package's now. A step of the layout history is, when the session holds it: the window's
-    /// own steps stay the window's.</summary>
-    public bool Handles(string command, string? argument) => _window != null && (LineOf(command, argument) != null ? _window.Previews != null : Off == null && command switch
+    /// <summary>In a solve every layout step goes to the session, including in safe mode.</summary>
+    public bool Handles(string command, string? argument) => _home != null && LayoutTracker.Handles(command)
+        || _window != null && (LineOf(command, argument) != null ? _window.Previews != null : Off == null && command switch
     {
         RetryRow or OwnChanges.OpenRow or OwnChanges.KeepRow or OwnChanges.BackRow => _window.Tracker.Tracking,
         LayoutPreviews.ApplyRow => _window.Previews is { Overlay: not null, Current: { } preview } && LayoutPreviews.IdOf(argument) == preview.Id,
@@ -565,6 +580,7 @@ public sealed partial class OverlaySession
 
     private void Does(string command, string? argument, UserEvent? asked)
     {
+        if (_home != null && _pending.Count > 0) { Settle(); FlushLayout(); }
         // The waiting change, prepared again: the solver asks for it, and applies it as any other.
         if (command == RetryRow) { Told(Preview("{\"retry\":true}", RetryLabel, Waiting?.Name ?? "your last change", FromSession)); return; }
         string? why = command switch
@@ -573,20 +589,22 @@ public sealed partial class OverlaySession
             OwnChanges.KeepRow => Keep(argument),
             OwnChanges.BackRow => PutBack(argument),
             LayoutPreviews.ApplyRow => Apply(asked),
-            RollRow => Roll(int.Parse(argument!, CultureInfo.InvariantCulture), asked),
+            RollRow => int.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out int to)
+                && to < _window!.Tracker.Layout.Steps.Count ? Roll(to, asked) : "Choose a layout step",
             _ => Step(command, asked),
         };
         if (why != null) _window!.Say(RowWords.Plain(why)!, true);
         else if (command != LayoutPreviews.ApplyRow) _window!.Unsay();
     }
 
-    // ----- the layout history: the window's own steps, and the session's -----
+    // ----- the layout history -----
 
     /// <summary>A step of the window's layout history also has the mark of the customisations that it was made under, as its
-    /// last part. Where the next step has another mark, the step between them is the session's.</summary>
+    /// last part. Another mark means the step between them is a prepared change.</summary>
     internal IReadOnlyList<string> Beside(IReadOnlyList<string> parts)
     {
         string[] all = parts.Append(_own.ToString(CultureInfo.InvariantCulture)).Append(_mark).ToArray(); all[1] = InSteps(all[1]);
+        if (_home != null) { all[0] = ForSolve(all[0]); all[2] = _window!.Model.Arranged(); }
         return all;
     }
 
@@ -597,6 +615,7 @@ public sealed partial class OverlaySession
         _own = int.Parse(parts[^2], CultureInfo.InvariantCulture);
         _taking?.Invoke();
         string[] here = parts.ToArray(); here[1] = InWindow(here[1]);
+        if (_home != null) here[0] = WithSettings(here[0]);
         return here;
     }
 
@@ -617,6 +636,12 @@ public sealed partial class OverlaySession
     private string? Step(string way, UserEvent? asked)
     {
         Settle();
+        if (_home != null)
+        {
+            if (Hint(way) is not { } target) return "No layout change to " + (way == RedoRow ? "redo" : "undo");
+            string args = "{\"hint\":" + target + "}";
+            return Beyond(way) == _mark || Off != null ? Send(way, args, asked).Why : Across(way, asked, args);
+        }
         if (Waiting == null && Beyond(way) == _mark)
         {
             Follow(null, again: false);
@@ -646,7 +671,13 @@ public sealed partial class OverlaySession
         {
             int by = Math.Sign(to - layout.Cursor), next = layout.Cursor + by;
             LayoutStep wanted = layout.Steps[next];
-            if (MarkOf(wanted) == _mark)
+            if (_home != null)
+            {
+                int from = layout.Cursor;
+                if (Step(by < 0 ? UndoRow : RedoRow, asked) is { } stop) return stop;
+                if (layout.Cursor != from + by) return null;
+            }
+            else if (MarkOf(wanted) == _mark)
             {
                 while (next != to && MarkOf(layout.Steps[next + by]) == _mark) next += by;
                 if (Walk(next, asked) is { } late) return late;
@@ -666,8 +697,19 @@ public sealed partial class OverlaySession
         {
             if (receipt is { Outcome: CommandOutcome.Committed, Changed: HistoryChange.Workspace, Way: HistoryWay.Undo or HistoryWay.Redo })
             {
-                _written = null;
-                Follow(receipt.Way == HistoryWay.Undo ? UndoRow : RedoRow);
+                string way = receipt.Way == HistoryWay.Undo ? UndoRow : RedoRow;
+                if (_home != null && Beyond(way) == _mark)
+                {
+                    if (Walk(_window!.Tracker.Layout.Cursor + (way == UndoRow ? -1 : 1), _input) is { } why) _window.Say(why, true);
+                }
+                else
+                {
+                    _written = null;
+                    bool reload = _home != null && (Beyond(way) is not { } mark || !_marks.ContainsKey(mark));
+                    if (!reload || Beyond(way) != null) Follow(way);
+                    else Follow(null);
+                    if (reload) ReadLayouts();
+                }
             }
             Came(receipt);
         });
@@ -706,7 +748,7 @@ public sealed partial class OverlaySession
             if (taken) Take(laid, way == null ? FollowStep : _registry!.Commands[way].Label, way, way != null && InFile(now.Word));
             else { LogNew(laid); InForce = laid; }
         }
-        (_file, _known) = (now.File, now.File ?? _known);
+        (_file, _known, _base) = (now.File, now.File ?? _known, now.Base);
         Settled();
         _marks[_mark].To ??= _file;
         // What the change is shows by the file before and after it, where the host says that the file has it.
@@ -905,7 +947,7 @@ public sealed partial class OverlaySession
         return new OverlayStanding(root.GetProperty("safe_mode").GetBoolean(), unreadable, Text(root, "line"), word, reason,
             At(root, "no_effect") is { ValueKind: JsonValueKind.Array } left ? left.EnumerateArray().Select(entry => new OverlayLeft(entry.GetProperty("place").GetString()!, Text(entry, "reason") ?? "")).ToArray() : Array.Empty<OverlayLeft>(),
             Text(root, "fault"), word == NotYet ? new OverlayWaiting(pending.GetProperty("name").GetString()!, pending.GetProperty("step").GetString()!, reason, WaitingLines(pending)) : null,
-            Text(root, "digest"), applied.ValueKind == JsonValueKind.Object ? Laid(applied) : null, At(root, "overlay") is { ValueKind: JsonValueKind.Object } own ? (JsonObject)JsonNode.Parse(own.GetRawText())! : null);
+            Text(root, "digest"), applied.ValueKind == JsonValueKind.Object ? Laid(applied) : null, At(root, "overlay") is { ValueKind: JsonValueKind.Object } own ? (JsonObject)JsonNode.Parse(own.GetRawText())! : null, Text(root, "base"));
     }
 
     private IReadOnlyList<PreviewChange> WaitingLines(JsonElement pending)

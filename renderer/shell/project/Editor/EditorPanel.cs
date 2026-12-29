@@ -69,6 +69,9 @@ public sealed class EditorPanel : IShellModule
     private readonly HFlowContainer _offers = new() { Visible = false };
     private bool _dirty = true;
     private bool _focused;
+    private readonly OfferedWords _offered = new();
+    /// <summary>How often the status line was told something, the same words again included.</summary>
+    private uint _says;
     /// <summary>The field had the focus when its place was taken out of the window (<see cref="Return"/>).</summary>
     private bool _left;
     /// <summary>The text that the field shows, as the library is asked about it, or null; whether its diagnosis is here, whether a
@@ -80,6 +83,8 @@ public sealed class EditorPanel : IShellModule
     /// <summary>The exported commands of the text, with their places in the library's units.</summary>
     private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
     private Checked? _checked;
+    // The identity of the puzzle that the open solve is at, as the host told it with the text: a script is checked for that one.
+    private string _puzzle = string.Empty;
     /// <summary>The active version of each module in the open session, by the digest of its text.</summary>
     private readonly Dictionary<string, string> _active = new();
     /// <summary>The row of Problems that the caret goes to once the field is to be seen.</summary>
@@ -154,6 +159,11 @@ public sealed class EditorPanel : IShellModule
         _code.TextChanged += Changed;
         _code.TextChanged += ShellAdapters.Services.Typed;
         _code.CodeCompletionRequested += Complete;
+        // The field hears this before it acts on the key: without the list, Enter begins a line.
+        _code.GuiInput += e =>
+        {
+            if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Enter or Godot.Key.KpEnter } && Offers && !_offered.EnterTakes(Now)) _code.CancelCodeCompletion();
+        };
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () =>
         {
@@ -232,6 +242,7 @@ public sealed class EditorPanel : IShellModule
         RefreshPalette();
         ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
         ShellAdapters.Surfaces.Changed += Moved;
+        ShellAdapters.Lifecycle.ModeChanged += Crossed;
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -271,9 +282,14 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
+    /// <summary>Whether the list of words is open.</summary>
+    private bool Offers => _code.GetCodeCompletionSelectedIndex() >= 0;
+    private static double Now => Time.GetTicksMsec() / 1000.0;
+
     // What the empty field says itself is not said twice. The line shows as much as it has place for, and the whole of it on pointing.
     internal void Say(string text)
     {
+        _says++;
         _status.Text = text == _code.PlaceholderText ? string.Empty : text;
         _status.TooltipText = _status.Text;
     }
@@ -353,6 +369,9 @@ public sealed class EditorPanel : IShellModule
         Follow();
     }
 
+    // Jumble was put on or off: the text is read again for the puzzle that is there now, and a candidate for the other one goes.
+    private void Crossed(string? was, string? now) => (_dirty, _checked) = (true, null);
+
     // The field stands in another window: the host learns whose the main window's keys are now.
     private void Moved() => Focus(_focused);
 
@@ -421,11 +440,12 @@ public sealed class EditorPanel : IShellModule
         _dirty = false;
         var text = _code.Text;
         var digest = ServiceAnswers.Hash(text);
-        var (author, lineage) = (_ask?.Author, _ask?.Lineage ?? "[]");
+        var (author, lineage, puzzle) = (_ask?.Author, _ask?.Lineage ?? "[]", _puzzle);
         if (Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty) == HostLibrary.Ok)
         {
             using var told = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
             (author, lineage) = (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText());
+            _puzzle = puzzle = told.RootElement.GetProperty("identity").GetRawText();
             Tell(_whose, ScriptField.Whose(author, lineage));
             var copy = author == "forked_built_in" ? OwnModules.NameOf(text) : null;
             (_keep.Text, _keep.Visible) = ($"Keep as {copy}", copy != null);
@@ -434,8 +454,8 @@ public sealed class EditorPanel : IShellModule
                 Tell(_record, notice);
             }
         }
-        var modules = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
-        var ask = new TextAsk(text, digest, author, lineage, Modules: modules);
+        var stands = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
+        var ask = new TextAsk(text, digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
         if (ask.Same(_ask))
         {
             return;
@@ -718,7 +738,7 @@ public sealed class EditorPanel : IShellModule
             root.GetProperty("candidate").GetString()!, root.GetProperty("reference").GetString()!,
             active.ValueKind == JsonValueKind.String ? active.GetString() : null);
         Say($"checked: {_checked.Names} is a candidate ({_checked.Candidate[..12]}); "
-            + $"Activate makes it the active version{ScriptImports.Line(root)}");
+            + $"Activate makes it the active version{ScriptImports.For(root)}{ScriptImports.Line(root)}");
     }
 
     private void Activate()
@@ -785,10 +805,13 @@ public sealed class EditorPanel : IShellModule
             if (!taken)
             {
                 _registered.Remove(row);
+                ShellAdapters.Overlay.Session.Registered();
                 Say($"activated, but {row} is not in the palette: {why}");
                 return;
             }
         }
+        // The keys that the customisations give these rows came with them.
+        ShellAdapters.Overlay.Session.Registered();
         RefreshPalette();
         Say($"activated: {candidate.Names} runs {candidate.Candidate[..12]}" + (_ran ? string.Empty : $". {EditorWords.RunKey}"));
     }
@@ -830,10 +853,11 @@ public sealed class EditorPanel : IShellModule
         }
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
-        var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _status.Text);
+        var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
         Shown(run, result);
-        // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one.
-        if (_status.Text != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
+        // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one, also
+        // where the line says what the run before it did.
+        if (_says != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
         {
             Say($"{_status.Text} · it ran the activated version, not the text that is shown");
         }
@@ -854,6 +878,11 @@ public sealed class EditorPanel : IShellModule
         if (ended.GetProperty("code").GetString() is { } code)
         {
             Say($"job {ended.GetProperty("job").GetUInt64()} ended: {code}: {ended.GetProperty("detail").GetString()}");
+            return;
+        }
+        if (status == "asks")
+        {
+            Say("the script waits for your click: the views say for what");
             return;
         }
         if (status != "completed")
@@ -912,6 +941,7 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
+        _offered.Look(Offers, Now);
         var before = _ask;
         Sync();
         Take();
@@ -995,6 +1025,7 @@ public sealed class EditorPanel : IShellModule
         // The text comes home while the session can still take it.
         ShellAdapters.Surfaces.Put(Surfaces.Editor, null);
         ShellAdapters.Surfaces.Changed -= Moved;
+        ShellAdapters.Lifecycle.ModeChanged -= Crossed;
         ShellAdapters.Services.Edits(null);
         _checks?.End();
         if (_code is { } code)

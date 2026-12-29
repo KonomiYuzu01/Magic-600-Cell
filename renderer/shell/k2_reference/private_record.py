@@ -41,7 +41,8 @@ only at the end of an open segment may the last one be missing.
 `row` is the number `n` of the row in the evidence that says the same: `seen`, `told`, `decision`, `input` or `left out`.
 
 A decision had a picture for certain if the channel says that it carried it: a paid request with it in it had its reply, or the client reports
-that the solver got it as the answer to a call. A message that is no such answer needs no word, because the reply answers it.
+that the solver got it as the answer to a call. A message that is no such answer needs no word, because the reply answers it. A script
+says it as a paid request does (`asked`), of the last picture in the answers that it holds when it decides.
 
 The program gets no name of any file. It inherits the one end of a pipe, and M600_EVIDENCE holds the number of the launch and that of the handle.
 It hands over the bodies of its rows, one canonical JSON object a line, and as its last line {"last", "rows", "works"}: what it counted itself.
@@ -78,12 +79,44 @@ WORKS = ("dispatch", "job")
 # All names and words that a row may hold beside numbers and digests: those of the two formats, and nobody's own.
 WORDS = frozenset((*WORKS, *"""at from kind launch seq driver host nonce exit code opening epoch genesis closing begin command id work action order
     state end fate running committed completed refused failed cancelled superseded unknown_outcome stop lost look frame previews row delivery
-    decision handed press pressed events outcome done undone unknown dropped actions last rows""".split()))
+    decision handed press pressed events outcome done undone unknown dropped actions last rows past copy
+    research ropen rclose rbegin rfile rend rread rrefused overlay""".split()))
 DIGEST = re.compile("[0-9a-f]{64}")
 # The copies of a solve that the program keeps in a solve's folder (`renderer/bridge/host/src/lifecycle.rs`).
 COPY = re.compile("start|previous|recovery-[0-9a-f]{64}")
-# What the unit's file says of the record: its folder, and what the judge's `replay` has to be told of the build.
-OPTION = {"folder": str, "identity": dict, "kernel": str, "jumble": dict}
+OPTION = {"folder": str}  # what the unit's file says of the record
+PINS = ("identity", "kernel", "jumble")  # what the judge's `replay` has to be told of the build (facts.py)
+LOG_IMPORT = "file.log.import"  # its import is no macro's: it takes up a whole log (task M10)
+BACK = ("session.undo", "session.redo")  # take such a log back, and put it back
+
+
+def foreign(folder: Path, blocks: tuple) -> list[str]:
+    """The solves under this folder that are of another model than those of `blocks`, by what their first frame says."""
+    found = {path: frames(path.read_bytes())[:1] for path in sorted(folder.rglob(JOURNAL)) if path.is_file()}
+    return [path.parent.relative_to(folder).as_posix() for path, first in found.items() if first and first[0][1].get("identity") not in blocks]
+
+
+def imported(reports: list[Path]) -> list[str]:
+    """Every action of these reports of `c600-k2-judge replay` that used a macro from another person's file, or took one in. A unit of a
+    formal run that has one is not passed (owner, 26 December 2026). A report that does not say it of each action is no proof."""
+    found = []
+    for path in reports:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        rows = [row for row in report.get("entries") or [] if "row" in row]  # the others are openings and recordings
+        if report.get("exit") != 0 or len(rows) != report.get("actions") or not all("import" in row and row["import"] in (None, "whole", "parts") for row in rows):
+            raise Stop("incomplete evidence", f"{path.name} does not say of each action whether it used an imported macro")
+        logs = {row["number"] for row in rows if row["row"] == LOG_IMPORT}
+        found += [f"{path.name}, action {row['number']}: {row['row']}" for row in rows
+                  if row["import"] and row["number"] not in logs and not (row["row"] in BACK and row.get("target") in logs)]
+    if not reports:
+        raise Stop("incomplete evidence", "there is no report of a replay")
+    return found
+
+
+def customised(world: Path) -> str | None:
+    """The digest of the customisation file that a program in this world finds at its next start, or None without one."""
+    file = world / "overlay" / "overlay.json"
+    return sha(file.read_bytes()) if file.is_file() else None
 
 
 def apart(folder: Path, others: list[Path]) -> Path:
@@ -107,24 +140,36 @@ def fit(fields: dict) -> dict:
     return fields
 
 
-def solve(journal: bytes) -> dict:
-    """What a solve's journal comes to, up to its last whole frame: this is what a copy of it is held against later."""
-    found, at = {"frames": 0, "genesis": "", "last": "", "length": 0, "session": "", "journal": sha(journal)}, 0
+def copy_of(launch: object, parent: int) -> bool:
+    """Whether `launch` is a practice copy's launch number made from `parent`: `(parent << 32) | copy_index`."""
+    return type(launch) is int and (launch >> 32) == parent and (launch & 0xFFFFFFFF) > 0
+
+
+def frames(journal: bytes) -> list[tuple[bytes, dict]]:
+    """The whole frames of a journal, each as its text and what stands in it."""
+    found, at = [], 0
     while len(journal) >= at + 40:
         size, complement = struct.unpack_from("<II", journal, at)
         text = journal[at + 8:at + 8 + size]
         if size ^ complement != 0xFFFFFFFF or hashlib.sha256(text).digest() != journal[at + 8 + size:at + 40 + size]:
             break
         try:
-            frame = dict(json.loads(text))
+            found.append((text, dict(json.loads(text))))
         except (ValueError, TypeError):
-            frame = {}
+            found.append((text, {}))
+        at += size + 40
+    return found
+
+
+def solve(journal: bytes) -> dict:
+    """What a solve's journal comes to, up to its last whole frame: this is what a copy of it is held against later."""
+    found = {"frames": 0, "genesis": "", "last": "", "length": 0, "session": "", "journal": sha(journal)}
+    for text, frame in frames(journal):
         if not found["frames"]:
             found |= {"genesis": sha(text), "last": frame.get("start", ""), "session": frame.get("session", "")}
         if action := frame.get("transaction"):
             found |= {"last": action["post"], "length": found["length"] + 1}
         found["frames"] += 1
-        at += size + 40
     return found
 
 
@@ -197,6 +242,8 @@ class Record:
         self.root, self.name, self.evidence, self.header, self.pins, self.world, self.ticks = root, name, evidence, header, pins, world, ticks
         self.segment, self.lock, self.lost, self.said, self.begun, self.over = 0, threading.RLock(), None, False, False, False
         self.stream = self.choices = self.line = self.word = None
+        self.copies: dict[int, dict] = {}
+        self.copy_seen: set[int] = set()
         self.launches, self.given, self.starts, self.numbers = [], {}, {}, {}
         self.looked, self.frame, self.carried, self.answering, self.received = 0, None, False, False, 0
 
@@ -262,6 +309,8 @@ class Record:
 
     def write(self) -> list[str]:
         """The ends as they are now, and the folders of the solves in their order."""
+        if other := foreign(self.world, (self.pins["identity"], self.pins["jumble"])):
+            raise Damaged(f"{len(other)} solves are of another model than the program's")
         journals = self.journals()
         replaced(self.paths["ends"], {"format": ENDS, "header": self.head(STREAM), "launches": self.launches, "solves": [
             self.pins | found | {"start": self.starts.get(name, 0)} for name, found in journals.items()]})
@@ -347,31 +396,64 @@ class Record:
         return self.safe(self.launched)
 
     def launched(self) -> Line:
-        self.given, self.word = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None
-        self.launches.append({"nonce": secrets.token_hex(32)} | self.ended(None))
+        self.given, self.word, self.copies, self.copy_seen = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None, {}, set()
+        self.launches.append({"nonce": secrets.token_hex(32), "overlay": customised(self.world)} | self.ended(None))
         self.put("stream", "launch", nonce=self.launches[-1]["nonce"])
         self.write()  # so a driver that dies has said that this launch was
         self.line = Line(len(self.launches), lambda line: self.safe(self.handed, line))
         return self.line
 
     def handed(self, line: bytes) -> None:
-        """A line of the program: a row, or last of all what it counted itself, which goes into the ends and not into the stream."""
+        """A line of the program or its practice copy: a row, or last of all what it counted itself, which goes into the ends."""
         body = json.loads(line)
-        if self.word or canonical(body) + b"\n" != line:
+        if canonical(body) + b"\n" != line:
             raise Damaged("the program handed over something else than a row")
-        if set(body) == {"last", "rows", "works"}:
+        parent = len(self.launches)
+        if set(body) in ({"last", "rows", "works"}, {"last", "launch", "rows", "works"}):
+            if type(body.get("works")) is not dict:
+                raise Damaged("the program handed over something else than a row")
             fit({name: value for name, value in body.items() if name != "works"} | body["works"])
-            self.word = body
-        elif (body.get("from"), body.get("launch")) != ("host", len(self.launches)):
+            owner = body.get("launch", parent)
+            if owner == parent:
+                if self.word:
+                    raise Damaged("the program handed over something else than a row")
+                self.word = body
+            elif copy_of(owner, parent):
+                if owner in self.copies:
+                    raise Damaged("the program handed over something else than a row")
+                self.copy_seen.add(owner)
+                self.copies[owner] = body
+            else:
+                raise Damaged("the program handed over a row that is not its own")
+            return
+        owner = body.get("launch")
+        if body.get("from") != "host":
             raise Damaged("the program handed over a row that is not its own")
+        if owner == parent:
+            if self.word:
+                raise Damaged("the program handed over something else than a row")
+            if body.get("kind") == "copy":
+                if not copy_of(body.get("id"), parent):
+                    raise Damaged("the program handed over a row that is not its own")
+                self.copy_seen.add(body["id"])
+        elif copy_of(owner, parent):
+            if owner in self.copies:
+                raise Damaged("the program handed over something else than a row")
+            self.copy_seen.add(owner)
         else:
-            self.stream.put(fit(body))
+            raise Damaged("the program handed over a row that is not its own")
+        self.stream.put(fit(body))
 
     def ended(self, code: int | None) -> dict:
         """The end of a launch, as far as anybody counted it. A program that was killed has said nothing of itself."""
-        word = self.word or {"rows": 0, "last": "", "works": dict.fromkeys(WORKS)}
-        return {"exit": code, "rows": self.stream.n, "last": self.stream.last, "works": word["works"],
-                "producers": {"driver": dict(self.given["stream"]), "host": {name: word[name] for name in ("rows", "last")}}}
+        empty = {"rows": 0, "last": "", "works": dict.fromkeys(WORKS)}
+        word = self.word or empty
+        out = {"exit": code, "rows": self.stream.n, "last": self.stream.last, "works": word["works"],
+               "producers": {"driver": dict(self.given["stream"]), "host": {name: word[name] for name in ("rows", "last")}}}
+        if self.copy_seen:
+            out["copies"] = [{"launch": cl, "rows": (w := self.copies.get(cl) or empty)["rows"], "last": w["last"], "works": w["works"]}
+                             for cl in sorted(self.copy_seen)]
+        return out
 
     def exit(self, code: int | None) -> None:
         """The program has ended with this code."""

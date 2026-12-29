@@ -8,7 +8,7 @@ pub(crate) struct Fold<'a> {
     genesis: &'a Value,
     expect: &'a Value,
     commands: Value,
-    full: Full,
+    pub full: Full,
     labels: Vec<i32>,
     exact: Option<Exact>,
     poses: Option<Poses>,
@@ -20,6 +20,7 @@ pub(crate) struct Fold<'a> {
     workspace: u64,
     protection: u64,
     locks: Vec<usize>,
+    layout: std::collections::BTreeMap<String, Value>,
     strict: bool,
     /// The policy that each action set which set one.
     policies: Vec<(u64, String)>,
@@ -73,6 +74,7 @@ impl<'a> Fold<'a> {
             workspace: 0,
             protection: 0,
             locks: orbits(genesis)?,
+            layout: Default::default(),
             strict: false,
             policies: Vec::new(),
         };
@@ -102,6 +104,18 @@ impl<'a> Fold<'a> {
             ("before", text(&self.hash)),
             ("after", text(&self.hash)),
             ("first_difference", Value::Null),
+        ])
+    }
+
+    fn layout_digest(&self) -> Value {
+        text(&sha256_hex(Value::Object(self.layout.clone()).canonical().as_bytes()))
+    }
+
+    pub fn resumed(&self, index: &Index, frame: u64) -> Value {
+        extend(self.boundary("epoch",frame), [
+            ("head",int(index.head)), ("moves",index.tops(0)), ("layout",index.tops(1)),
+            ("layout_digest",self.layout_digest()), ("protection",int(self.protection)),
+            ("orbits",Value::Array(self.locks.iter().map(|&o|int(o as u64)).collect())),
         ])
     }
 
@@ -394,9 +408,30 @@ impl<'a> Fold<'a> {
             Value::Null
         };
         let head = index.get(index.head)?;
+        for write in writes(tx) {
+            let name = string(write,"name")?;
+            if history=="layout" || self.layout.contains_key(name) {
+                match field(write,"value")? {
+                    Value::Null => { self.layout.remove(name); }
+                    value => { self.layout.insert(name.to_owned(),value.clone()); }
+                }
+            }
+        }
+        let mut home = std::collections::BTreeMap::new();
+        if let Some(watch) = self.expect.get("pieces") {
+            for p in watch.as_array().ok_or_else(|| bad("pieces"))? {
+                let id = p.as_i64().filter(|&i| (0..c600_kernel::PIECES as i64).contains(&i)).ok_or_else(|| bad("piece"))?;
+                home.insert(id.to_string(), Value::Bool(!self.on && self.full.home(&self.labels,id)));
+            }
+        }
         Ok(object([
+            ("home",Value::Object(home)),
+            ("orbits",field(tx,"orbits")?.clone()),
             ("frame", int(frame)),
             ("number", field(tx, "order")?.clone()),
+            ("off_lattice", int(u64::from(self.on && self.poses.as_ref().is_some_and(Poses::off_lattice)))),
+            ("revision", int(self.state)),
+            ("protection", int(self.protection)),
             ("epoch", int(self.epoch)),
             ("row", field(tx, "row")?.clone()),
             ("command", text(unnamed(string(tx, "command")?))),
@@ -414,6 +449,7 @@ impl<'a> Fold<'a> {
             ("applied", int(head.applied)),
             ("moves", index.tops(0)),
             ("layout", index.tops(1)),
+            ("layout_digest", self.layout_digest()),
             ("steps", Value::Array(effect.steps)),
             ("effect_size", int(effect.size as u64)),
             ("effect_unit", text(if matches!(original, "jumble_move" | "jumble_word") { "pieces" } else { "slots" })),

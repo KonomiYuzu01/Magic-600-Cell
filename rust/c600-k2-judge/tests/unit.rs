@@ -1,0 +1,1338 @@
+//! Tests for M1 open points and `c600-k2-judge unit`: all "What must never happen" guards plus end-to-end units.
+mod support;
+use c600_digest::sha256_hex;
+use c600_k2_judge::m1::{self, Outcome::*};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use support::*;
+
+fn int(n: usize) -> Value {
+    Value::Int(n as i64)
+}
+
+fn hash(s: &str) -> Value {
+    text(&sha256_hex(s.as_bytes()))
+}
+
+fn host<const N: usize>(launch: usize, kind: &str, own: [(&str, Value); N]) -> Value {
+    let Value::Object(mut fields) = object(own) else { panic!() };
+    fields.extend([("from", text("host")), ("kind", text(kind)), ("launch", int(launch))].map(|(k, v)| (k.into(), v)));
+    Value::Object(fields)
+}
+
+fn drv<const N: usize>(launch: usize, kind: &str, at: usize, own: [(&str, Value); N]) -> Value {
+    let Value::Object(mut fields) = object(own) else { panic!() };
+    fields.extend(
+        [("at", int(at)), ("from", text("driver")), ("kind", text(kind)), ("launch", int(launch))]
+            .map(|(k, v)| (k.into(), v)),
+    );
+    Value::Object(fields)
+}
+
+fn make_chain(header: &Value, bodies: &[Value]) -> Vec<u8> {
+    let mut out = header.canonical() + "\n";
+    let mut prev = sha256_hex(header.canonical().as_bytes());
+    for (i, body) in bodies.iter().enumerate() {
+        let line = object([("body", body.clone()), ("n", int(i + 1)), ("prev", text(&prev))]).canonical();
+        prev = sha256_hex(line.as_bytes());
+        out += &(line + "\n");
+    }
+    out.into_bytes()
+}
+
+/// The lines of a log from its row `first` on, after the row with the digest `before`, and the digest of the last.
+fn log_lines(rows: &[Value], first: usize, mut before: String) -> (String, String) {
+    let mut out = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        let Value::Object(mut fields) = row.clone() else { panic!() };
+        fields.insert("before".into(), text(&before));
+        fields.insert("n".into(), int(first + i));
+        fields.insert("at".into(), int(1_700_000_000 + first + i));
+        let line = Value::Object(fields).canonical() + "\n";
+        before = sha256_hex(line.as_bytes());
+        out += &line;
+    }
+    (out, before)
+}
+
+fn write_log(ev_dir: &Path, rows: &[Value]) {
+    fs::create_dir_all(ev_dir).unwrap();
+    fs::write(ev_dir.join("log-1.jsonl"), log_lines(rows, 1, String::new()).0).unwrap();
+}
+
+fn bodies(path: &Path) -> (Value, Vec<Value>) {
+    let raw = fs::read_to_string(path).unwrap();
+    let mut lines = raw.lines().map(|l| json::parse(l.as_bytes()).unwrap());
+    (lines.next().unwrap(), lines.map(|l| v(&l, "body").clone()).collect())
+}
+
+fn is(r: &Value, kind: &str) -> bool {
+    r.get("kind") == Some(&text(kind))
+}
+
+fn set(r: &mut Value, k: &str, to: Value) {
+    let Value::Object(fields) = r else { panic!() };
+    fields.insert(k.into(), to);
+}
+
+fn act(key: &str, with: &[&str]) -> Value {
+    object([("do", text("press")), ("key", text(key)), ("with", Value::Array(with.iter().map(|k| text(k)).collect()))])
+}
+
+/// Scans journal frames into `(frame_count, byte_end, prefix_sha256)` plus parsed frame values.
+fn journal_prefixes(bytes: &[u8]) -> (Vec<(u64, u64, String)>, Vec<Value>) {
+    let mut at = 0usize;
+    let mut prefixes = vec![(0u64, 0u64, sha256_hex(b""))];
+    let mut parsed = Vec::new();
+    while bytes.len() >= at + 40 {
+        let n = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let payload = &bytes[at + 8..at + 8 + n];
+        parsed.push(json::parse(payload).unwrap());
+        at += n + 40;
+        prefixes.push((parsed.len() as u64, at as u64, sha256_hex(&bytes[..at])));
+    }
+    (prefixes, parsed)
+}
+
+/// A self-contained synthetic played unit on disk, mirroring `play.py`'s output.
+struct Played {
+    root: PathBuf,
+    unit_dir: PathBuf,
+    world_dir: PathBuf,
+    record_dir: PathBuf,
+    start_file: PathBuf,
+    handoff_file: PathBuf,
+}
+
+impl Played {
+    fn new(name: &str, unit_name: &str, task: &str, mode: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("k2-unit-{name}-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        let unit_dir = root.join("unit");
+        let ev_dir = unit_dir.join("evidence");
+        let world_dir = root.join("worlds/world");
+        let solve_dir = world_dir.join("session");
+        let seg_name = format!("{}.evidence-1-{}", unit_name.replace('/', "."), "0".repeat(32));
+        let record_dir = root.join("records").join(seg_name);
+        fs::create_dir_all(&ev_dir).unwrap();
+        fs::create_dir_all(&record_dir).unwrap();
+
+        let mut solve = Solve::new(&solve_dir);
+        if mode.starts_with("m1") || mode == "m5_editor" {
+            let (cap, rot) = solve.jumble_binding(0, 2);
+            solve.send("operation.phase.append_twist", object([("cap", cap), ("rotation", rot), ("phase", text("Core"))]));
+            solve.play_draft(c600_command::solving::draft_ref());
+            solve.step("session.undo");
+            solve.step("session.redo");
+            if mode.starts_with("m1_layout") {
+                solve.layout();
+            }
+        } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
+            solve.turn(1);
+        } else if mode == "m4_unsaid" {
+            solve.record("take", |s| {
+                s.turn(1);
+                s.turn(3);
+            });
+            solve.convert("take", "draft");
+            solve.save("mine", object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", Value::Array(vec![int(1), int(3)]))])]))]));
+            solve.play_saved("mine");
+        }
+        let mut seal = solve.close();
+        let journal_bytes = fs::read(solve_dir.join("journal")).unwrap();
+        if mode == "m5_imported" {
+            let notes_path = solve_dir.join("notes");
+            let notes = fs::read_to_string(&notes_path).unwrap();
+            let mut edited = String::new();
+            for line in notes.lines() {
+                let mut v = json::parse(line.as_bytes()).unwrap();
+                if let Value::Object(ref mut m) = v {
+                    m.insert("import".into(), text("whole"));
+                }
+                edited.push_str(&v.canonical());
+                edited.push('\n');
+            }
+            fs::write(&notes_path, edited.as_bytes()).unwrap();
+        }
+        let (prefixes, frames) = journal_prefixes(&journal_bytes);
+        let initial = v(&frames[0], "start").clone();
+        let genesis = sha256_hex(frames[0].canonical().as_bytes());
+        let epoch = v(&frames[0], "epoch").clone();
+
+        // Build host stream and driver choices with exact monotonic clocks and sequence numbers.
+        let program_sha = sha256_hex(b"sealed-program");
+        let files_digest = sha256_hex(b"start-fixture-files");
+        let attempt = sha256_hex(format!("{}.evidence-1", unit_name.replace('/', ".")).as_bytes());
+        let stream_header = object([
+            ("attempt", text(&attempt)),
+            ("build", text(&program_sha)),
+            ("fixture", text(&files_digest)),
+            ("format", text("c600-k2-evidence-1")),
+            ("unit", text(unit_name)),
+        ]);
+        let choices_header = object([
+            ("attempt", text(&attempt)),
+            ("build", text(&program_sha)),
+            ("fixture", text(&files_digest)),
+            ("format", text("c600-k2-choices-1")),
+            ("unit", text(unit_name)),
+        ]);
+
+        let mut raw_stream: Vec<Value> = Vec::new();
+        let mut raw_choices: Vec<Value> = Vec::new();
+        let mut handoff_pics: Vec<Value> = Vec::new();
+        let mut seen_rows: Vec<Value> = Vec::new();
+
+        let nonce = sha256_hex(&[1u8]);
+        raw_stream.push(drv(1, "launch", 10_000, [("nonce", text(&nonce))]));
+        raw_stream.push(host(1, "opening", [("opening", int(1)), ("genesis", text(&genesis)), ("epoch", epoch.clone())]));
+        raw_stream.push(host(1, "handed", [("opening", int(1)), ("order", int(0)), ("id", int(10))]));
+        raw_stream.push(host(1, "done", [("id", int(10)), ("state", initial.clone())]));
+
+        let mut next_frame = 1usize;
+        let mut next_look = 0usize;
+        let mut next_press = 0usize;
+        let mut dispatches = 0usize;
+        let mut jobs = 0usize;
+        let mut clock = 20_000usize;
+
+        let push_frame = |raw_stream: &mut Vec<Value>, next_frame: &mut usize, clock: &mut usize, rev: usize, preview: usize, cam: &str| -> (usize, usize, usize) {
+            let fno = *next_frame;
+            *next_frame += 1;
+            *clock += 1000;
+            let submit_at = *clock;
+            raw_stream.push(host(1, "frame", [
+                ("epoch", int(7)), ("id", int(8)), ("row", int(9)), ("frame", int(fno)),
+                ("order", int(rev)), ("previews", int(preview)), ("state", hash(cam)), ("actions", int(3)),
+            ]));
+            *clock += 1000;
+            let deliv_at = *clock;
+            raw_stream.push(host(1, "delivery", [("epoch", int(7)), ("id", int(8)), ("row", int(9)), ("frame", int(fno))]));
+            (fno, submit_at, deliv_at)
+        };
+
+        let record_look = |raw_choices: &mut Vec<Value>, handoff_pics: &mut Vec<Value>, seen_rows: &mut Vec<Value>,
+                           next_look: &mut usize, next_press: &mut usize, clock: &mut usize,
+                           fno: usize, rev: usize, preview: usize, cam: &str, submit_at: usize, deliv_at: usize,
+                           prefix_frames: u64, with_decision: bool| {
+            *next_look += 1;
+            *clock += 10_000;
+            let look_at = *clock;
+            let nl = *next_look;
+            let img = sha256_hex(format!("img-{nl}").as_bytes());
+            let (_, byte_len, ref pref_sha) = prefixes[prefix_frames as usize];
+            let jpair = Value::Array(vec![Value::Int(byte_len as i64), text(pref_sha)]);
+            seen_rows.push(object([
+                ("kind", text("seen")),
+                ("active", int(nl)),
+                ("frame", text(&img)),
+                ("journal", jpair.clone()),
+                ("previews", int(0)),
+                ("capture", Value::Array(vec![int(look_at - 100), int(look_at - 50)])),
+            ]));
+            raw_choices.push(drv(1, "look", look_at, [
+                ("look", int(nl)), ("frame", text(&img)), ("previews", int(0)), ("row", int(seen_rows.len() + 2)),
+            ]));
+            handoff_pics.push(object([
+                ("launch", int(1)),
+                ("look", int(nl)),
+                ("image", text(&img)),
+                ("journal", jpair),
+                ("frame", object([
+                    ("device", int(7)), ("surface", int(8)), ("generation", int(9)), ("sequence", int(fno)),
+                    ("order", int(rev)), ("previews", int(preview)), ("state", hash(cam)), ("actions", int(3)),
+                    ("submit_at", int(submit_at)), ("delivery_at", int(deliv_at)), ("past", Value::Array(vec![])),
+                ])),
+                ("reason", Value::Null),
+            ]));
+            if with_decision {
+                *next_press += 1;
+                let np = *next_press;
+                raw_choices.push(drv(1, "delivery", look_at + 10, [
+                    ("delivery", int(np)), ("look", int(nl)), ("row", int(100 + np)),
+                ]));
+                raw_choices.push(drv(1, "decision", look_at + 20, [
+                    ("decision", int(np)), ("delivery", int(np)), ("handed", int(np)), ("row", int(200 + np)),
+                ]));
+                seen_rows.push(object([
+                    ("kind", text("input")), ("active", int(nl)), ("action", act("K", &[])),
+                ]));
+                raw_choices.push(drv(1, "press", look_at + 30, [
+                    ("press", int(np)), ("decision", int(np)), ("row", int(seen_rows.len() + 2)),
+                ]));
+            }
+        };
+
+        let (mut cur_f, mut cur_s, mut cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, 10, 0, "home");
+        let mut cur_rev = 10usize;
+        let mut cur_prev = 0usize;
+        let mut cur_cam = "home";
+
+        let txs: Vec<(u64, &Value)> = frames
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, f)| f.get("transaction").map(|tx| ((idx + 1) as u64, tx)))
+            .collect();
+
+        for (i, &(frame_no, tx)) in txs.iter().enumerate() {
+            let order = v(tx, "order").as_i64().unwrap() as usize;
+            let row_name = v(tx, "row").as_str().unwrap();
+            let cmd = v(tx, "command").as_str().unwrap();
+            let post = v(tx, "post").clone();
+            let before_frames = frame_no - 1;
+            record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, cur_prev, cur_cam, cur_s, cur_d, before_frames, true);
+
+            let is_editor = mode.ends_with("_editor") && row_name == "operation.execute";
+            let is_unpressed = mode == "m5_unpressed" && i == 0;
+            clock += 500;
+            if is_editor {
+                // The code editor takes its key before the window hears it. The window hears the two others.
+                *change(seen_rows.last_mut().unwrap(), "action") = act("Enter", &["Ctrl", "Shift"]);
+                for key in [900, 901] {
+                    raw_stream.push(host(1, "press", [("id", int(key))]));
+                }
+            }
+            let press_id = if is_editor || is_unpressed {
+                0
+            } else {
+                raw_stream.push(host(1, "press", [("id", int(next_press))]));
+                next_press
+            };
+
+            dispatches += 1;
+            let did = dispatches;
+            let is_job = v(tx, "job") != &Value::Null;
+            raw_stream.push(host(1, "begin", [
+                ("work", text("dispatch")), ("id", int(did)), ("opening", int(1)), ("command", hash(cmd)),
+            ]));
+            let preview_arg = if row_name == "operation.execute" { 41 } else { 0 };
+            let dec_arg = if row_name == "operation.phase.append_twist" { 2 } else { 0 };
+            raw_stream.push(host(1, "dispatch", [
+                ("id", int(did)), ("press", int(press_id)), ("events", int(0)), ("row", hash(row_name)),
+                ("previews", int(preview_arg)), ("look", int(0)), ("decision", int(dec_arg)),
+            ]));
+            if is_job {
+                raw_stream.push(host(1, "end", [("work", text("dispatch")), ("id", int(did)), ("fate", text("running"))]));
+                jobs += 1;
+                let jid = jobs;
+                raw_stream.push(host(1, "begin", [
+                    ("work", text("job")), ("id", int(jid)), ("opening", int(1)), ("command", hash(cmd)),
+                ]));
+                raw_stream.push(host(1, "action", [
+                    ("work", text("job")), ("id", int(jid)), ("order", int(order)), ("state", post.clone()),
+                ]));
+                raw_stream.push(host(1, "end", [("work", text("job")), ("id", int(jid)), ("fate", text("completed"))]));
+            } else {
+                raw_stream.push(host(1, "action", [
+                    ("work", text("dispatch")), ("id", int(did)), ("order", int(order)), ("state", post.clone()),
+                ]));
+                raw_stream.push(host(1, "end", [("work", text("dispatch")), ("id", int(did)), ("fate", text("committed"))]));
+            }
+            clock += 500;
+            raw_choices.push(drv(1, "pressed", clock, [
+                ("press", int(next_press)), ("events", int(1)), ("outcome", text("done")),
+            ]));
+
+            if row_name == "operation.phase.append_twist" {
+                let commit_tx = txs[i + 1].1;
+                let commit_lit = v(commit_tx, "literal").clone();
+                let tmp_expect = root.join("tmp_expect.json");
+                let tmp_out = root.join("tmp_report.json");
+                fs::write(&tmp_expect, seal.canonical()).unwrap();
+                c600_k2_judge::replay(&solve_dir, &tmp_expect, &tmp_out).unwrap();
+                let tmp_rep = json::parse(&fs::read(&tmp_out).unwrap()).unwrap();
+                fs::remove_file(&tmp_expect).unwrap();
+                fs::remove_file(&tmp_out).unwrap();
+                let eff = v(actions(&tmp_rep)[i + 1], "effect_size").clone();
+                raw_stream.push(host(1, "previews", [
+                    ("opening", int(1)), ("id", int(41)), ("order", int(order)),
+                    ("state", initial.clone()), ("command", hash("draft")), ("last", commit_lit), ("actions", eff),
+                ]));
+                cur_prev = 41;
+                (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 41, cur_cam);
+                raw_stream.push(host(1, "look", [("previews", int(41))]));
+            } else if v(tx, "pre") != v(tx, "post") {
+                cur_rev += 1;
+                cur_prev = 0;
+                raw_stream.push(host(1, "handed", [("opening", int(1)), ("order", int(order)), ("id", int(cur_rev))]));
+                raw_stream.push(host(1, "done", [("id", int(cur_rev)), ("state", post.clone())]));
+                let cam = if mode == "m1_layout_camera" && i + 1 == txs.len() { "away" } else { "home" };
+                cur_cam = cam;
+                (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, cur_cam);
+            } else if mode == "m1_layout_camera" {
+                cur_cam = "away";
+                (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, cur_cam);
+            } else {
+                (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, cur_cam);
+            }
+        }
+
+        // Camera move away and back for M1
+        let final_frames = frames.len() as u64;
+        if mode.starts_with("m1") {
+            let turned = if mode == "m1_layout_home" { "home" } else { "away" };
+            if mode != "m1_layout_camera" {
+                record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, "home", cur_s, cur_d, final_frames, false);
+                (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, turned);
+            }
+            record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, turned, cur_s, cur_d, final_frames, false);
+            (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, "home");
+            record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, "home", cur_s, cur_d, final_frames, false);
+        } else {
+            record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, "home", cur_s, cur_d, final_frames, false);
+        }
+
+        raw_stream.push(host(1, "closing", [("opening", int(1))]));
+        raw_stream.push(host(1, "stop", [("lost", int(0))]));
+        clock += 5000;
+        raw_stream.push(drv(1, "exit", clock, [("code", int(0))]));
+
+        // Assign monotonic `seq` and `at` for host and driver rows in stream.
+        let mut hseq = 0usize;
+        let mut dseq = 0usize;
+        let mut hat = 10_000usize;
+        let mut hlast = String::new();
+        let mut dlast = String::new();
+        let mut stream_bodies = Vec::new();
+        for mut body in raw_stream {
+            let Value::Object(ref mut m) = body else { panic!() };
+            if m["from"] == text("host") {
+                hseq += 1;
+                hat += 50;
+                m.insert("seq".into(), int(hseq));
+                m.insert("at".into(), int(hat));
+                let b = Value::Object(m.clone());
+                hlast = sha256_hex(b.canonical().as_bytes());
+                stream_bodies.push(b);
+            } else {
+                dseq += 1;
+                m.insert("seq".into(), int(dseq));
+                if let Some(t) = m.get("at").and_then(Value::as_i64) {
+                    hat = hat.max(t as usize);
+                }
+                let b = Value::Object(m.clone());
+                dlast = sha256_hex(b.canonical().as_bytes());
+                stream_bodies.push(b);
+            }
+        }
+        // Align choices timestamps with host press timestamps and assign choices seq.
+        let host_press_ats: Vec<usize> = stream_bodies
+            .iter()
+            .filter(|r| r.get("kind") == Some(&text("press")))
+            .map(|r| v(r, "at").as_i64().unwrap() as usize)
+            .collect();
+        let mut cseq = 0usize;
+        let mut cat = 0usize;
+        let mut choices_bodies = Vec::new();
+        // Rebuild choices timestamps directly from stream delivery/press/action timestamps so causality is exact.
+        let mut delivery_ats: Vec<usize> = stream_bodies
+            .iter()
+            .filter(|r| r.get("kind") == Some(&text("delivery")))
+            .map(|r| v(r, "at").as_i64().unwrap() as usize)
+            .collect();
+        let mut p_idx = 0usize;
+        let mut look_idx = 0usize;
+        for mut body in raw_choices {
+            cseq += 1;
+            let kind = v(&body, "kind").as_str().unwrap().to_owned();
+            let t = match kind.as_str() {
+                "look" => {
+                    let del = delivery_ats.get(look_idx).copied().unwrap_or(cat);
+                    look_idx += 1;
+                    cat.max(del + 1)
+                }
+                "delivery" | "decision" => cat,
+                "press" => {
+                    let hp = host_press_ats.get(p_idx).copied().unwrap_or(cat + 50);
+                    p_idx += 1;
+                    cat.min(hp)
+                }
+                "pressed" => {
+                    // Place pressed after action
+                    cat + 5
+                }
+                _ => cat,
+            };
+            cat = cat.max(t);
+            if let Value::Object(ref mut m) = body {
+                m.insert("seq".into(), int(cseq));
+                m.insert("at".into(), int(cat));
+            }
+            choices_bodies.push(body);
+        }
+        // Ensure every look's `at` is strictly greater than the previous action's `at` and >= its delivery's `at`!
+        let _ = &mut delivery_ats;
+        // Re-time cleanly: each look i corresponds to frame i+1 (delivery index i); space host rows inside each span!
+        // Actually, let's place `at` of every stream row and choice row on one shared monotonic counter!
+        // Re-verify: in our loop above, `hat` grew by 50 per host row, while `delivery_ats` are exact `hat` values!
+        //Wait: check `choices("look")[k].at`: if `press` was placed at `cat.min(hp)`, let's verify `lo <= press.at < hi` and `press.at <= sent_at` and `action.at <= hi`!
+        let mut look_positions = Vec::new();
+        for (idx, b) in choices_bodies.iter().enumerate() {
+            if b.get("kind") == Some(&text("look")) {
+                look_positions.push(idx);
+            }
+        }
+        // Set each look k's `at` to max(delivery_k.at + 1, last_host_row_before_next_look_or_delivery.at + 1)
+        let del_positions: Vec<usize> = stream_bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| (r.get("kind") == Some(&text("delivery"))).then_some(i))
+            .collect();
+        let mut prev_t = 10_000usize;
+        for (li, &ci) in look_positions.iter().enumerate() {
+            let del_idx = *del_positions.get(li).unwrap_or(del_positions.last().unwrap());
+            let del_at = v(&stream_bodies[del_idx], "at").as_i64().unwrap() as usize;
+            let look_at = prev_t.max(del_at + 1);
+            *change(&mut choices_bodies[ci], "at") = int(look_at);
+            prev_t = look_at;
+            let end_ci = look_positions.get(li + 1).copied().unwrap_or(choices_bodies.len());
+            for j in (ci + 1)..end_ci {
+                let k = v(&choices_bodies[j], "kind").as_str().unwrap().to_owned();
+                let t = if k == "pressed" { look_at + 1 } else { look_at };
+                *change(&mut choices_bodies[j], "at") = int(t);
+            }
+        }
+        // Also ensure exit `at` >= last host `at`.
+        if let Some(last_b) = stream_bodies.last_mut() {
+            let max_at = hat.max(prev_t) + 100;
+            *change(last_b, "at") = int(max_at);
+            dlast = sha256_hex(last_b.canonical().as_bytes());
+        }
+
+        let stream_bytes = make_chain(&stream_header, &stream_bodies);
+        let choices_bytes = make_chain(&choices_header, &choices_bodies);
+        let stream_last = sha256_hex(stream_bytes.split(|&b| b == b'\n').rev().nth(1).unwrap());
+
+        let Value::Object(ref mut seal_fields) = seal else { panic!() };
+        seal_fields.insert("start".into(), int(0));
+        let ends = object([
+            ("format", text("c600-k2-ends-1")),
+            ("header", stream_header.clone()),
+            ("launches", Value::Array(vec![object([
+                ("nonce", text(&nonce)),
+                ("exit", int(0)),
+                ("rows", int(stream_bodies.len())),
+                ("last", text(&stream_last)),
+                ("producers", object([
+                    ("driver", object([("rows", int(dseq)), ("last", text(&dlast))])),
+                    ("host", object([("rows", int(hseq)), ("last", text(&hlast))])),
+                ])),
+                ("works", object([("dispatch", int(dispatches)), ("job", int(jobs))])),
+            ])])),
+            ("solves", Value::Array(vec![seal.clone()])),
+        ]);
+        let ends_bytes = (ends.canonical() + "\n").into_bytes();
+
+        fs::write(record_dir.join("stream.jsonl"), &stream_bytes).unwrap();
+        fs::write(record_dir.join("choices.jsonl"), &choices_bytes).unwrap();
+        fs::write(ev_dir.join("ends-1.json"), &ends_bytes).unwrap();
+
+        let mut log_rows = vec![
+            object([
+                ("kind", text("began")),
+                ("active", int(0)),
+                ("pins", object([
+                    ("unit", text(unit_name)),
+                    ("channel", text(if unit_name.starts_with("rehearse/") { "script" } else { "subscription" })),
+                    ("long", Value::Bool(matches!(task, "ES" | "EJ"))),
+                    ("program", text(&program_sha)),
+                ])),
+            ]),
+            object([
+                ("kind", text("record")),
+                ("active", int(0)),
+                ("state", text("began")),
+                ("segment", int(1)),
+                ("starts", object([("session", int(0))])),
+            ]),
+        ];
+        log_rows.extend(seen_rows);
+        let j_sha = sha256_hex(&journal_bytes);
+        log_rows.push(object([
+            ("kind", text("sealed")),
+            ("active", int(10)),
+            ("files", object([("session/journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)]))])),
+            ("journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)])),
+        ]));
+        log_rows.push(object([
+            ("kind", text("record")),
+            ("active", int(10)),
+            ("state", text("kept")),
+            ("segment", int(1)),
+            ("solves", Value::Array(vec![text("session")])),
+            ("counts", object([
+                ("looks", int(next_look)), ("deliveries", int(next_press)),
+                ("decisions", int(next_press)), ("presses", int(next_press)),
+            ])),
+            ("files", object([
+                ("stream", Value::Array(vec![int(stream_bytes.len()), text(&sha256_hex(&stream_bytes))])),
+                ("choices", Value::Array(vec![int(choices_bytes.len()), text(&sha256_hex(&choices_bytes))])),
+                ("ends", Value::Array(vec![int(ends_bytes.len()), text(&sha256_hex(&ends_bytes))])),
+            ])),
+        ]));
+        let end = |kind: &str, record: &str| object([
+            ("kind", text(kind)),
+            ("active", int(11)),
+            ("unit", text(unit_name)),
+            ("class", text("finished")),
+            ("reason", text("finish")),
+            ("stops_run", Value::Bool(false)),
+            ("note", text("done")),
+            ("also", Value::Array(vec![])),
+            ("record", text(record)),
+        ]);
+        let sealed = log_rows.iter().position(|r| is(r, "sealed")).unwrap();
+        log_rows.insert(sealed, end("end", "open"));
+        log_rows.push(end("result", "kept"));
+        write_log(&ev_dir, &log_rows);
+
+        let start_file = root.join(format!("{task}.json"));
+        let start_facts = object([
+            ("format", text("m600-k2-fixture/1")),
+            ("task", text(task)),
+            ("session", text(&format!("{task}/session"))),
+            ("puzzle", text("jumble-off")),
+            ("state_digest", initial),
+            ("history", int(0)),
+            ("prepared", Value::Array(vec![])),
+            ("locks", Value::Array(vec![])),
+            ("library", Value::Array(vec![])),
+            ("documents", Value::Array(vec![])),
+            ("operands", object([])),
+            ("names", object([])),
+            ("named", object([])),
+            ("files_digest", text(&files_digest)),
+        ]);
+        fs::write(&start_file, start_facts.canonical() + "\n").unwrap();
+
+        let handoff_file = root.join("handoff.json");
+        let handoff = object([
+            ("format", text("c600-k2-handoff-1")),
+            ("unit", text(unit_name)),
+            ("pictures", Value::Array(handoff_pics)),
+            ("statement", Value::Null),
+        ]);
+        fs::write(&handoff_file, handoff.canonical() + "\n").unwrap();
+
+        Self { root, unit_dir, world_dir, record_dir, start_file, handoff_file }
+    }
+
+    /// The unit's own rows changed, and everything that was sealed over them sealed again.
+    fn edit(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>)) {
+        let (stream_path, choices_path) = (self.record_dir.join("stream.jsonl"), self.record_dir.join("choices.jsonl"));
+        let ((stream_header, mut stream), (choices_header, mut choices)) = (bodies(&stream_path), bodies(&choices_path));
+        let mut log = self.log();
+        change_rows(&mut stream, &mut choices, &mut log);
+        let mut counts = std::collections::BTreeMap::new();
+        for r in stream.iter_mut() {
+            let seq: &mut usize = counts.entry((v(r, "launch").canonical(), v(r, "from").canonical())).or_default();
+            *seq += 1;
+            set(r, "seq", int(*seq));
+        }
+        for (i, r) in choices.iter_mut().enumerate() {
+            set(r, "seq", int(i + 1));
+        }
+        let stream_bytes = make_chain(&stream_header, &stream);
+        let lines: Vec<_> = stream_bytes.split(|&b| b == b'\n').skip(1).collect();
+        let ends_path = self.unit_dir.join("evidence/ends-1.json");
+        let mut ends = json::parse(&fs::read(&ends_path).unwrap()).unwrap();
+        let launches = stream.iter().enumerate().filter(|(_, r)| is(r, "exit")).map(|(i, exit)| {
+            let mine = |from: &str| -> Vec<&Value> {
+                stream.iter().filter(|r| r.get("launch") == exit.get("launch") && r.get("from") == Some(&text(from))).collect()
+            };
+            let (driver, host) = (mine("driver"), mine("host"));
+            let own = |rows: &[&Value]| {
+                object([("rows", int(rows.len())), ("last", text(&sha256_hex(rows.last().unwrap().canonical().as_bytes())))])
+            };
+            let works = |work: &str| int(host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count());
+            object([
+                ("nonce", v(driver[0], "nonce").clone()), ("exit", v(exit, "code").clone()), ("rows", int(i + 1)),
+                ("last", text(&sha256_hex(lines[i]))),
+                ("producers", object([("driver", own(&driver)), ("host", own(&host))])),
+                ("works", object([("dispatch", works("dispatch")), ("job", works("job"))])),
+            ])
+        });
+        *change(&mut ends, "launches") = Value::Array(launches.collect());
+        let (choices_bytes, ends_bytes) = (make_chain(&choices_header, &choices), (ends.canonical() + "\n").into_bytes());
+        fs::write(&stream_path, &stream_bytes).unwrap();
+        fs::write(&choices_path, &choices_bytes).unwrap();
+        fs::write(&ends_path, &ends_bytes).unwrap();
+        for r in log.iter_mut().filter(|r| r.get("state") == Some(&text("kept")) && r.get("files").is_some()) {
+            for (name, bytes) in [("stream", &stream_bytes), ("choices", &choices_bytes), ("ends", &ends_bytes)] {
+                *change(change(r, "files"), name) = Value::Array(vec![int(bytes.len()), text(&sha256_hex(bytes))]);
+            }
+        }
+        write_log(&self.unit_dir.join("evidence"), &log);
+    }
+
+    /// The rows of the log without their chain.
+    fn log(&self) -> Vec<Value> {
+        let raw = fs::read_to_string(self.unit_dir.join("evidence/log-1.jsonl")).unwrap();
+        raw.lines().map(|l| {
+            let Value::Object(mut row) = json::parse(l.as_bytes()).unwrap() else { panic!() };
+            for k in ["before", "n", "at"] {
+                row.remove(k);
+            }
+            Value::Object(row)
+        }).collect()
+    }
+
+    fn run_unit(&self, out_name: &str) -> (i32, Value, String) {
+        self.run_with(out_name, Some(&self.handoff_file))
+    }
+
+    /// What the unit is judged as, and all that is said of it.
+    fn verdict(&self, out_name: &str) -> (i32, String) {
+        let (code, val, _) = self.run_unit(out_name);
+        let word = match code { 0 => "Passed", 2 => "Failed", 4 => "Unprovable", _ => "none" };
+        assert_eq!(v(&val, "verdict"), &text(word));
+        (code, val.canonical())
+    }
+
+    fn run_with(&self, out_name: &str, handoff: Option<&Path>) -> (i32, Value, String) {
+        let out = self.root.join(out_name);
+        let res = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge"))
+            .arg("unit")
+            .arg(&self.unit_dir)
+            .arg("--start")
+            .arg(&self.start_file)
+            .args(handoff.iter().flat_map(|file| [Path::new("--handoff"), file]))
+            .arg("--world")
+            .arg(&self.world_dir)
+            .arg("--record")
+            .arg(&self.record_dir)
+            .arg("--out")
+            .arg(&out)
+            .output()
+            .unwrap();
+        let code = res.status.code().expect("must not be killed by signal/panic");
+        let stderr = String::from_utf8_lossy(&res.stderr).into_owned();
+        let written = fs::read_to_string(&out).unwrap_or_else(|e| panic!("OUT.json missing (code {code}, stderr {stderr}): {e}"));
+        let parsed = json::parse(written.as_bytes()).expect("OUT.json must be valid JSON");
+        (code, parsed, stderr)
+    }
+}
+
+impl Drop for Played {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+// ---- M1 open points ----------------------------------------------------------------------------------------------------
+
+#[test]
+fn m1_open_point_layout_and_moves_between_camera_looks() {
+    let p = Played::new("m1-layout-cam", "run1/M1/1", "M1", "m1_layout_camera");
+    let (code, val, err) = p.run_unit("verdict.json");
+    assert_eq!(code, 0, "stderr={err} verdict={}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Passed"));
+}
+
+#[test]
+fn m1_open_point_editor_key_time_zero() {
+    let p = Played::new("m1-editor-zero", "run1/M1/1", "M1", "m1_editor");
+    let (code, val, err) = p.run_unit("verdict.json");
+    assert_eq!(code, 0, "stderr={err} verdict={}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Passed"));
+}
+
+#[test]
+fn m1_open_point_frames_before_opening_and_after_closing() {
+    // Direct m1::judge check: pre-opening frame, order==0 frame inside opening before handed,
+    // post-closing frame, AND unmatched looks before opening and after closing.
+    let p = Played::new("m1-outside-looks", "run1/M1/1", "M1", "m1");
+    let (code, val, err) = p.run_unit("verdict_base.json");
+    assert_eq!(code, 0, "base must pass: stderr={err} verdict={}", val.canonical());
+    // Also exercise direct m1::judge with an unmatched look before opening and after closing + order 0 frame.
+    let stream_txt = fs::read_to_string(p.record_dir.join("stream.jsonl")).unwrap();
+    let mut rows: Vec<Value> = stream_txt.lines().skip(1).map(|l| v(&json::parse(l.as_bytes()).unwrap(), "body").clone()).collect();
+    let choices_txt = fs::read_to_string(p.record_dir.join("choices.jsonl")).unwrap();
+    let mut choices: Vec<Value> = choices_txt.lines().skip(1).map(|l| v(&json::parse(l.as_bytes()).unwrap(), "body").clone()).collect();
+    let open_at = v(rows.iter().find(|r| r.get("kind") == Some(&text("opening"))).unwrap(), "at").as_i64().unwrap() as usize;
+    let close_at = v(rows.iter().find(|r| r.get("kind") == Some(&text("closing"))).unwrap(), "at").as_i64().unwrap() as usize;
+    // Insert an unmatched look strictly before opening and strictly after closing.
+    choices.insert(0, drv(1, "look", open_at - 10, [("look", int(900)), ("frame", hash("pre")), ("previews", int(0)), ("row", int(1)), ("seq", int(0))]));
+    choices.push(drv(1, "look", close_at + 10, [("look", int(901)), ("frame", hash("post")), ("previews", int(0)), ("row", int(999)), ("seq", int(999))]));
+    // Insert an order==0 frame inside opening before handed.
+    let open_idx = rows.iter().position(|r| r.get("kind") == Some(&text("opening"))).unwrap();
+    let mut seq = v(&rows[open_idx], "seq").as_i64().unwrap() as usize;
+    let at = v(&rows[open_idx], "at").as_i64().unwrap() as usize;
+    let pre_f = object([
+        ("actions", int(3)), ("at", int(at)), ("epoch", int(7)), ("frame", int(999)), ("from", text("host")),
+        ("id", int(8)), ("kind", text("frame")), ("launch", int(1)), ("order", int(0)), ("previews", int(0)),
+        ("row", int(9)), ("seq", int(seq + 1)), ("state", hash("boot")),
+    ]);
+    let pre_d = object([
+        ("at", int(at)), ("epoch", int(7)), ("frame", int(999)), ("from", text("host")),
+        ("id", int(8)), ("kind", text("delivery")), ("launch", int(1)), ("row", int(9)), ("seq", int(seq + 2)),
+    ]);
+    for r in &mut rows[open_idx + 1..] {
+        if r.get("from") == Some(&text("host")) {
+            let s = v(r, "seq").as_i64().unwrap() as usize;
+            *change(r, "seq") = int(s + 2);
+        }
+    }
+    rows.insert(open_idx + 1, pre_f);
+    rows.insert(open_idx + 2, pre_d);
+    let _ = &mut seq;
+
+    let ends = json::parse(&fs::read(p.unit_dir.join("evidence/ends-1.json")).unwrap()).unwrap();
+    let seal = v(&ends, "solves").as_array().unwrap()[0].clone();
+    let exp = p.root.join("exp.json");
+    let rep_path = p.root.join("rep.json");
+    fs::write(&exp, seal.canonical()).unwrap();
+    c600_k2_judge::replay(&p.world_dir.join("session"), &exp, &rep_path).unwrap();
+    let report = json::parse(&fs::read(&rep_path).unwrap()).unwrap();
+    let initial = v(v(&report, "entries").as_array().unwrap().first().unwrap(), "after").clone();
+    let handoff = json::parse(&fs::read(&p.handoff_file).unwrap()).unwrap();
+    let (prefixes, _) = journal_prefixes(&fs::read(p.world_dir.join("session/journal")).unwrap());
+    let mut pictures: Vec<m1::Picture> = Vec::new();
+    for pic in v(&handoff, "pictures").as_array().unwrap() {
+        let f = v(pic, "frame");
+        let j = v(pic, "journal").as_array().unwrap();
+        let pref = prefixes.iter().find(|p| p.1 == j[0].as_i64().unwrap() as u64 && p.2 == j[1].as_str().unwrap()).unwrap().0;
+        let key = ["device", "surface", "generation", "sequence"].map(|k| v(f, k).as_i64().unwrap() as u64);
+        pictures.push((v(pic, "look").as_i64().unwrap() as u64, v(pic, "image").clone(), key, pref));
+    }
+    assert_eq!(m1::judge(&report, &rows, &choices, &pictures, Ok(&initial), true), Passed);
+}
+
+// ---- What must never happen --------------------------------------------------------------------------------------------
+
+#[test]
+fn never_passes_damaged_record() {
+    let p = Played::new("never-damaged", "run1/M1/1", "M1", "m1");
+    let stream_path = p.record_dir.join("stream.jsonl");
+    let raw = fs::read_to_string(&stream_path).unwrap();
+    fs::write(&stream_path, raw.replacen("\"lost\":0", "\"lost\":1", 1)).unwrap();
+    let (code, val, _) = p.run_unit("verdict.json");
+    assert_eq!(code, 2, "damaged record must fail: {}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Failed"));
+}
+
+#[test]
+fn never_passes_cut_record() {
+    let p = Played::new("never-cut", "run1/M1/1", "M1", "m1");
+    let stream_path = p.record_dir.join("stream.jsonl");
+    let mut raw = fs::read(&stream_path).unwrap();
+    raw.truncate(raw.len() - 12);
+    fs::write(&stream_path, &raw).unwrap();
+    let (code, val, _) = p.run_unit("verdict.json");
+    assert_ne!(code, 0, "cut record must never pass: {}", val.canonical());
+    assert_ne!(v(&val, "verdict"), &text("Passed"));
+}
+
+#[test]
+fn never_passes_missing_record_and_never_fails_only_missing() {
+    let p = Played::new("never-missing", "run1/M1/1", "M1", "m1");
+    fs::remove_file(p.record_dir.join("stream.jsonl")).unwrap();
+    let (code, val, _) = p.run_unit("verdict.json");
+    assert_eq!(code, 4, "missing record must be Unprovable, not Failed or Passed: {}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Unprovable"));
+    assert!(!v(&val, "missing").as_array().unwrap().is_empty());
+}
+
+#[test]
+fn never_passes_null_or_unsaid_fact() {
+    // Case A: null works count in ends-1.json (kept file digest updated so record integrity passes, testing null fact guard).
+    let p = Played::new("never-null", "run1/M1/1", "M1", "m1");
+    let ends_path = p.unit_dir.join("evidence/ends-1.json");
+    let mut ends = json::parse(&fs::read(&ends_path).unwrap()).unwrap();
+    let Value::Array(launches) = change(&mut ends, "launches") else { panic!() };
+    *change(change(&mut launches[0], "works"), "dispatch") = Value::Null;
+    let ends_bytes = (ends.canonical() + "\n").into_bytes();
+    fs::write(&ends_path, &ends_bytes).unwrap();
+    // Re-seal log-1.jsonl's record.kept.files.ends so only the null works count is tested.
+    let log_path = p.unit_dir.join("evidence/log-1.jsonl");
+    let mut rows: Vec<Value> = fs::read_to_string(&log_path).unwrap().lines().map(|l| json::parse(l.as_bytes()).unwrap()).collect();
+    for r in &mut rows {
+        if r.get("kind") == Some(&text("record")) && r.get("state") == Some(&text("kept")) {
+            *change(change(r, "files"), "ends") = Value::Array(vec![int(ends_bytes.len()), text(&sha256_hex(&ends_bytes))]);
+        }
+        if let Value::Object(m) = r {
+            m.remove("before");
+            m.remove("n");
+            m.remove("at");
+        }
+    }
+    write_log(&p.unit_dir.join("evidence"), &rows);
+    let (code, val, _) = p.run_unit("verdict_null.json");
+    assert_eq!(code, 4, "null works count must be Unprovable: {}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Unprovable"));
+
+    // Case B: M4 with recording == "unsaid" must never pass.
+    let p4 = Played::new("never-unsaid", "run1/M4/1", "M4", "m4_unsaid");
+    let (code4, val4, _) = p4.run_unit("verdict_unsaid.json");
+    assert_ne!(code4, 0, "M4 unsaid recording must never pass: {}", val4.canonical());
+    assert_ne!(v(&val4, "verdict"), &text("Passed"));
+
+    // Case C: unmatched picture (frame: null) in handoff must be Unprovable, never Passed or Failed.
+    let p_unm = Played::new("never-null-pic", "run1/M1/1", "M1", "m1");
+    let mut h = json::parse(&fs::read(&p_unm.handoff_file).unwrap()).unwrap();
+    if let Value::Array(pics) = change(&mut h, "pictures") {
+        *change(&mut pics[1], "frame") = Value::Null;
+        *change(&mut pics[1], "reason") = text("no delivered frame before capture");
+    }
+    fs::write(&p_unm.handoff_file, h.canonical() + "\n").unwrap();
+    let (code_u, val_u, _) = p_unm.run_unit("verdict_unmatched.json");
+    assert_eq!(code_u, 4, "unmatched picture must be Unprovable: {}", val_u.canonical());
+    assert_eq!(v(&val_u, "verdict"), &text("Unprovable"));
+}
+
+#[test]
+fn never_passes_commit_without_solver_press() {
+    let p = Played::new("never-unpressed", "run1/M5/1", "M5", "m5_unpressed");
+    let (code, val, _) = p.run_unit("verdict.json");
+    assert_eq!(code, 2, "unpressed commit must fail: {}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Failed"));
+}
+
+#[test]
+fn never_passes_evidence_of_another_unit_start_or_run() {
+    // Another start (different files_digest in START_FACTS)
+    let p = Played::new("never-foreign", "run1/M1/1", "M1", "m1");
+    let mut start = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+    *change(&mut start, "files_digest") = text(&sha256_hex(b"other-start"));
+    fs::write(&p.start_file, start.canonical() + "\n").unwrap();
+    let (code, val, _) = p.run_unit("verdict_start.json");
+    assert_eq!(code, 4, "a wrong start file says nothing of the unit: {}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Unprovable"));
+
+    // Another unit in handoff.json
+    let p2 = Played::new("never-foreign-unit", "run1/M1/1", "M1", "m1");
+    let mut h = json::parse(&fs::read(&p2.handoff_file).unwrap()).unwrap();
+    *change(&mut h, "unit") = text("run1/M1/2");
+    fs::write(&p2.handoff_file, h.canonical() + "\n").unwrap();
+    let (code2, val2, _) = p2.run_unit("verdict_unit.json");
+    assert_eq!(code2, 4, "a wrong handoff says nothing of the unit: {}", val2.canonical());
+    assert_eq!(v(&val2, "verdict"), &text("Unprovable"));
+
+    // Another run's program seal (began.pins.program != ends.header.build)
+    let p3 = Played::new("never-foreign-run", "run1/M1/1", "M1", "m1");
+    let log_path = p3.unit_dir.join("evidence/log-1.jsonl");
+    let mut rows: Vec<Value> = fs::read_to_string(&log_path).unwrap().lines().map(|l| json::parse(l.as_bytes()).unwrap()).collect();
+    *change(change(&mut rows[0], "pins"), "program") = text(&sha256_hex(b"other-run-program"));
+    for r in &mut rows {
+        if let Value::Object(m) = r {
+            m.remove("before");
+            m.remove("n");
+            m.remove("at");
+        }
+    }
+    write_log(&p3.unit_dir.join("evidence"), &rows);
+    let (code3, val3, _) = p3.run_unit("verdict_run.json");
+    assert_eq!(code3, 2, "foreign run must fail: {}", val3.canonical());
+    assert_eq!(v(&val3, "verdict"), &text("Failed"));
+}
+
+#[test]
+fn never_passes_task_without_judge_and_catches_imported_macro() {
+    let p = Played::new("never-unjudged", "run1/M5/1", "M5", "m5_ok");
+    let (code, val, err) = p.run_unit("verdict.json");
+    assert_eq!(code, 4, "M5 has no task judge -> Unprovable: stderr={err} verdict={}", val.canonical());
+    assert_eq!(v(&val, "verdict"), &text("Unprovable"));
+    assert_eq!(v(&val, "general"), &text("Passed"));
+    assert_eq!(v(&val, "task_judge"), &text("none"));
+    assert!(v(&val, "missing").as_array().unwrap().iter().any(|m| m.as_str().is_some_and(|s| s.contains("no task"))));
+
+    // Imported macro on an unjudged task MUST Fail (general part fails!).
+    let p_imp = Played::new("never-unjudged-imp", "run1/M5/1", "M5", "m5_imported");
+    let (code_i, val_i, _) = p_imp.run_unit("verdict_imp.json");
+    assert_eq!(code_i, 2, "imported macro must fail: {}", val_i.canonical());
+    assert_eq!(v(&val_i, "verdict"), &text("Failed"));
+    assert_eq!(v(&val_i, "general"), &text("Failed"));
+}
+
+#[test]
+fn never_takes_expectation_from_judged_copy() {
+    let p = Played::new("never-self-expect", "run1/M1/1", "M1", "m1");
+    // Truncate the judged solve copy's journal by removing its last frame while leaving ends/sealed untouched!
+    let jpath = p.world_dir.join("session/journal");
+    let raw = fs::read(&jpath).unwrap();
+    let (prefixes, _) = journal_prefixes(&raw);
+    let cut = prefixes[prefixes.len() - 2].1 as usize;
+    fs::write(&jpath, &raw[..cut]).unwrap();
+    let (code, val, _) = p.run_unit("verdict.json");
+    assert_ne!(code, 0, "tampered judged copy must never pass: {}", val.canonical());
+    assert_ne!(v(&val, "verdict"), &text("Passed"));
+}
+
+#[test]
+fn never_crashes_or_panics_on_strange_input() {
+    let p = Played::new("never-panic", "run1/M1/1", "M1", "m1");
+    fs::write(p.unit_dir.join("evidence/log-1.jsonl"), [0xffu8, 0x00, 0xfe, b'\n', b'{']).unwrap();
+    let (code, val, _) = p.run_unit("verdict_garbage_log.json");
+    assert!(code == 2 || code == 4, "must exit 2 or 4 without panic, got {code}");
+    assert!(matches!(v(&val, "verdict").as_str(), Some("Failed" | "Unprovable")));
+
+    let p2 = Played::new("never-panic-start", "run1/M1/1", "M1", "m1");
+    fs::write(&p2.start_file, b"not json at all \xff\xfe").unwrap();
+    let (code2, val2, _) = p2.run_unit("verdict_garbage_start.json");
+    assert_eq!(code2, 4);
+    assert_eq!(v(&val2, "verdict"), &text("Unprovable"));
+}
+
+#[test]
+fn never_leaks_machine_path_in_answer_or_stderr() {
+    let marker = "k2_secret_machine_dir_77";
+    let p = Played::new(marker, "run1/M1/1", "M1", "m1");
+    let (_, val_ok, err_ok) = p.run_unit("v_ok.json");
+    fs::remove_file(p.record_dir.join("stream.jsonl")).unwrap();
+    let (_, val_miss, err_miss) = p.run_unit("v_miss.json");
+    fs::write(&p.start_file, b"{broken").unwrap();
+    let (_, val_bad, err_bad) = p.run_unit("v_bad.json");
+    for text_out in [val_ok.canonical(), err_ok, val_miss.canonical(), err_miss, val_bad.canonical(), err_bad] {
+        assert!(!text_out.contains(marker), "leaked marker in: {text_out}");
+        assert!(!text_out.contains("\\Users\\") && !text_out.contains("/Users/") && !text_out.contains("C:\\"), "leaked path in: {text_out}");
+    }
+}
+
+// ---- How a unit ended --------------------------------------------------------------------------------------------------
+
+/// The unit ended for `reason`, with everything else as it was, and `also` came to it.
+fn ended(p: &Played, class: &str, reason: &str, also: &[&str]) {
+    p.edit(|_, _, log| {
+        for r in log.iter_mut().filter(|r| is(r, "end") || is(r, "result")) {
+            set(r, "class", text(class));
+            set(r, "reason", text(reason));
+        }
+        let rest = also.iter().map(|one| Value::Array(vec![text(one), text("")])).collect();
+        set(log.last_mut().unwrap(), "also", Value::Array(rest));
+    });
+}
+
+#[test]
+fn an_end_by_the_solver_or_the_product_is_failed() {
+    for (at, (class, reason)) in [("solver", "actions used up"), ("solver", "closed over unsaved text"), ("product", "crash")].into_iter().enumerate() {
+        let p = Played::new(&format!("ended-{at}"), "run1/M1/1", "M1", "m1");
+        ended(&p, class, reason, &[]);
+        let (code, said) = p.verdict("verdict.json");
+        assert_eq!(code, 2, "{reason}: {said}");
+        assert!(said.contains(reason), "{said}");
+    }
+}
+
+#[test]
+fn an_end_by_anything_else_is_unprovable() {
+    let p = Played::new("ended-else", "run1/M1/1", "M1", "m1");
+    for (at, (class, reason, also)) in [
+        ("infrastructure", "lost focus", &[][..]),
+        ("infrastructure", "damaged evidence", &[]),
+        ("infrastructure", "wrong identity", &[]),
+        ("infrastructure", "private text in reach", &[]),
+        ("driver", "driver died", &[]),
+        ("fixture", "fixture", &[]),
+        ("paused", "paused", &[]),
+        ("finished", "an end of a later driver", &[]),
+        ("finished", "finish", &["keys still down"]),
+        ("solver", "decisions used up", &["wrong identity"]),
+    ].into_iter().enumerate() {
+        ended(&p, class, reason, also);
+        let (code, said) = p.verdict(&format!("verdict-{at}.json"));
+        assert_eq!(code, 4, "{reason} {also:?}: {said}");
+        assert!(said.contains(also.first().unwrap_or(&reason)), "{said}");
+    }
+}
+
+#[test]
+fn a_log_without_its_last_row_is_unprovable() {
+    let p = Played::new("ended-cut", "run1/M1/1", "M1", "m1");
+    let whole = p.log();
+    let kept = whole.len() - 1;
+    for (at, rows) in [
+        whole[..kept].to_vec(),
+        whole[..kept - 1].to_vec(),
+        whole.iter().filter(|r| !is(r, "end")).cloned().collect(),
+        [&whole[..], &whole[..1]].concat(),
+    ].iter().enumerate() {
+        write_log(&p.unit_dir.join("evidence"), rows);
+        let (code, said) = p.verdict(&format!("verdict-{at}.json"));
+        assert_eq!(code, 4, "case {at}: {said}");
+    }
+}
+
+#[test]
+fn a_record_that_was_not_kept_and_an_end_that_says_two_things() {
+    let p = Played::new("ended-two", "run1/M1/1", "M1", "m1");
+    let whole = p.log();
+    let with = |out: &str, kind: &str, key: &str, to: Value| {
+        let mut rows = whole.clone();
+        set(rows.iter_mut().find(|r| is(r, kind)).unwrap(), key, to);
+        write_log(&p.unit_dir.join("evidence"), &rows);
+        p.verdict(out)
+    };
+    for (at, state) in ["lost", "open"].iter().enumerate() {
+        let (code, said) = with(&format!("record-{at}.json"), "result", "record", text(state));
+        assert_eq!(code, 4, "{state}: {said}");
+    }
+    assert_eq!(with("null.json", "result", "reason", Value::Null).0, 4);
+    assert_eq!(with("unit.json", "end", "unit", text("run1/M1/2")).0, 2);
+    assert_eq!(with("class.json", "result", "class", text("solver")).0, 2);
+    // The driver never takes an end back: what stands in `end` is in `result` too.
+    assert_eq!(with("taken-back.json", "end", "reason", text("crash")).0, 2);
+}
+
+// ---- A key that the code editor took -----------------------------------------------------------------------------------
+
+/// The solver only waited where the key was, so no press explains the commit.
+fn unpressed(p: &Played) {
+    p.edit(|stream, _, log| {
+        stream.retain(|r| !is(r, "press") || ![int(900), int(901)].contains(v(r, "id")));
+        let row = log.iter_mut().find(|r| r.get("action").is_some_and(|a| a.get("key") == Some(&text("Enter")))).unwrap();
+        set(row, "action", object([("do", text("wait")), ("ms", int(300))]));
+    });
+}
+
+#[test]
+fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
+    let p = Played::new("editor-m5", "run1/M5/1", "M5", "m5_editor");
+    let (code, val, err) = p.run_unit("right.json");
+    assert_eq!((code, v(&val, "general")), (4, &text("Passed")), "stderr={err} {}", val.canonical());
+    // The window heard each key of that press, so the commit came from something else, and nobody knows from what.
+    p.edit(|stream, _, _| {
+        let at = stream.iter().position(|r| is(r, "press") && v(r, "id") == &int(901)).unwrap();
+        let mut third = stream[at].clone();
+        set(&mut third, "id", int(902));
+        stream.insert(at + 1, third);
+    });
+    let (code, val, _) = p.run_unit("heard.json");
+    assert_eq!((code, v(&val, "general")), (4, &text("Unprovable")), "{}", val.canonical());
+    let p = Played::new("editor-m5-none", "run1/M5/1", "M5", "m5_editor");
+    unpressed(&p);
+    let (code, said) = p.verdict("none.json");
+    assert_eq!(code, 2, "no press of the solver: {said}");
+}
+
+#[test]
+fn a_commit_without_any_press_fails_m1() {
+    let p = Played::new("editor-m1-none", "run1/M1/1", "M1", "m1_editor");
+    unpressed(&p);
+    let (code, said) = p.verdict("none.json");
+    assert_eq!(code, 2, "no press of the solver: {said}");
+}
+
+// ---- Missing or contradictory ------------------------------------------------------------------------------------------
+
+#[test]
+fn a_cut_or_torn_log_is_unprovable_and_a_broken_one_failed() {
+    let p = Played::new("log-cut", "run1/M1/1", "M1", "m1");
+    let (dir, whole) = (p.unit_dir.join("evidence"), p.log());
+    let half = whole.len() / 2;
+    let (first, before) = log_lines(&whole[..half], 1, String::new());
+    // A driver died in the middle of a row, and nobody went on.
+    fs::write(dir.join("log-1.jsonl"), first.clone() + "{\"before\"").unwrap();
+    assert_eq!(p.verdict("cut.json").0, 4);
+    // Another one went on and says so in its first row.
+    let mut rest = whole[half..].to_vec();
+    set(&mut rest[0], "torn", Value::Array(vec![Value::Array(vec![int(9), hash("{\"before\"")])]));
+    fs::write(dir.join("log-2.jsonl"), log_lines(&rest, half + 1, before.clone()).0).unwrap();
+    assert_eq!(p.verdict("torn.json").0, 4);
+    fs::write(dir.join("log-1.jsonl"), first).unwrap();
+    assert_eq!(p.verdict("torn-only.json").0, 4);
+    // A row that does not follow the one before it is no missing row.
+    fs::write(dir.join("log-2.jsonl"), log_lines(&whole[half..], half + 1, sha256_hex(b"other")).0).unwrap();
+    assert_eq!(p.verdict("broken.json").0, 2);
+}
+
+#[test]
+fn a_file_cut_after_its_seal_is_unprovable_and_an_altered_one_failed() {
+    let p = Played::new("file-cut", "run1/M1/1", "M1", "m1");
+    for (at, path) in [
+        p.record_dir.join("stream.jsonl"), p.record_dir.join("choices.jsonl"), p.unit_dir.join("evidence/ends-1.json"),
+        p.world_dir.join("session/journal"),
+    ].iter().enumerate() {
+        let whole = fs::read(path).unwrap();
+        fs::write(path, &whole[..whole.len() - 1]).unwrap();
+        assert_eq!(p.verdict(&format!("cut-{at}.json")).0, 4, "file {at} cut");
+        let mut other = whole.clone();
+        let last = other.len() - 3;
+        other[last] ^= 1;
+        fs::write(path, &other).unwrap();
+        assert_eq!(p.verdict(&format!("altered-{at}.json")).0, 2, "file {at} altered");
+        fs::write(path, &whole).unwrap();
+    }
+}
+
+#[test]
+fn a_missing_field_is_unprovable() {
+    let p = Played::new("field-gone", "run1/M1/1", "M1", "m1");
+    let start = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+    for (at, key) in ["history", "files_digest", "state_digest", "task", "format"].iter().enumerate() {
+        let Value::Object(mut less) = start.clone() else { panic!() };
+        less.remove(*key);
+        fs::write(&p.start_file, Value::Object(less).canonical()).unwrap();
+        assert_eq!(p.verdict(&format!("start-{at}.json")).0, 4, "start without {key}");
+    }
+    // The right file with a state that the replay does not have contradicts the unit.
+    let mut other = start.clone();
+    *change(&mut other, "state_digest") = hash("other");
+    fs::write(&p.start_file, other.canonical()).unwrap();
+    assert_eq!(p.verdict("start-state.json").0, 2);
+    fs::write(&p.start_file, start.canonical()).unwrap();
+    let whole = p.log();
+    for (at, (kind, key)) in [("began", "pins"), ("record", "files"), ("record", "segment"), ("sealed", "files")].iter().enumerate() {
+        let mut rows = whole.clone();
+        let Value::Object(row) = rows.iter_mut().rfind(|r| is(r, kind)).unwrap() else { panic!() };
+        row.remove(*key);
+        write_log(&p.unit_dir.join("evidence"), &rows);
+        assert_eq!(p.verdict(&format!("log-{at}.json")).0, 4, "{kind} without {key}");
+    }
+}
+
+#[test]
+fn a_row_of_a_kind_that_this_judge_does_not_know_is_unprovable() {
+    let p = Played::new("kind-new", "run1/M1/1", "M1", "m1");
+    p.edit(|stream, _, _| {
+        let at = stream.iter().position(|r| is(r, "stop")).unwrap();
+        let mut new = stream[at].clone();
+        set(&mut new, "kind", text("overlay"));
+        stream.insert(at, new);
+    });
+    let (code, said) = p.verdict("verdict.json");
+    assert_eq!(code, 4, "{said}");
+    assert!(said.contains("overlay"), "{said}");
+}
+
+#[test]
+fn a_picture_that_the_log_does_not_have_is_unprovable() {
+    let p = Played::new("picture-other", "run1/M1/1", "M1", "m1");
+    let mut handoff = json::parse(&fs::read(&p.handoff_file).unwrap()).unwrap();
+    let Value::Array(pictures) = change(&mut handoff, "pictures") else { panic!() };
+    *change(&mut pictures[1], "image") = hash("another picture");
+    fs::write(&p.handoff_file, handoff.canonical()).unwrap();
+    assert_eq!(p.verdict("verdict.json").0, 4);
+}
+
+/// The host's camera digest covers Global's 4D rotation alone (`Host::drawn`), so a step of the layout leaves it as it is.
+#[test]
+fn a_layout_there_and_back_is_no_turned_camera() {
+    let p = Played::new("layout-home", "run1/M1/1", "M1", "m1_layout_home");
+    let (code, said) = p.verdict("verdict.json");
+    assert_eq!(code, 4, "{said}");
+}
+
+/// The driver looks again after the task, or the solver opens the program once more.
+#[test]
+fn a_later_launch_without_a_step_changes_nothing() {
+    let p = Played::new("launch-later", "run1/M1/1", "M1", "m1");
+    p.edit(|stream, _, _| {
+        let nonce = hash("second");
+        let at = v(stream.last().unwrap(), "at").as_i64().unwrap() as usize;
+        let mut stop = host(2, "stop", [("lost", int(0))]);
+        set(&mut stop, "at", int(at + 20));
+        stream.extend([drv(2, "launch", at + 10, [("nonce", nonce)]), stop, drv(2, "exit", at + 30, [("code", int(0))])]);
+    });
+    let (code, said) = p.verdict("verdict.json");
+    assert_eq!(code, 0, "{said}");
+}
+
+/// Alt+F4 can close the program before all of its key events went in, and then the driver does not know what became of it.
+#[test]
+fn a_press_that_closed_the_program_is_known() {
+    let p = Played::new("closed-by-key", "run1/M1/1", "M1", "m1");
+    p.edit(|stream, choices, _| {
+        let at = stream.iter().position(|r| is(r, "closing")).unwrap();
+        let when = v(&stream[at], "at").clone();
+        let works = stream.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text("dispatch"))).count();
+        let quit = [
+            host(1, "press", [("id", int(950))]),
+            host(1, "begin", [("work", text("dispatch")), ("id", int(works + 1)), ("opening", int(1)), ("command", hash("quit"))]),
+            host(1, "dispatch", [
+                ("id", int(works + 1)), ("press", int(950)), ("events", int(0)), ("row", hash("app.exit")),
+                ("previews", int(0)), ("look", int(0)), ("decision", int(0)),
+            ]),
+            host(1, "end", [("work", text("dispatch")), ("id", int(works + 1)), ("fate", text("completed"))]),
+        ];
+        for mut r in quit.into_iter().rev() {
+            set(&mut r, "at", when.clone());
+            stream.insert(at, r);
+        }
+        let (look, when) = (v(choices.last().unwrap(), "at").as_i64().unwrap() as usize, when.as_i64().unwrap() as usize);
+        choices.push(drv(1, "press", look, [("press", int(99)), ("decision", int(1)), ("row", int(1))]));
+        choices.push(drv(1, "pressed", when, [("press", int(99)), ("events", int(3)), ("outcome", text("unknown"))]));
+    });
+    let (code, said) = p.verdict("closed.json");
+    assert_eq!(code, 0, "{said}");
+    p.edit(|stream, _, _| {
+        let row = stream.iter_mut().find(|r| r.get("row") == Some(&hash("app.exit"))).unwrap();
+        set(row, "row", hash("view.reset"));
+    });
+    let (code, said) = p.verdict("other.json");
+    assert_eq!(code, 4, "{said}");
+}
+
+/// A script plays the units of a rehearsal. Such a unit is judged as any other, and its answer says who played it. Under the name of a
+/// solver's run it never passes, whatever it did, nor does one of which nobody knows who played it.
+#[test]
+fn a_scripted_unit_is_never_a_solvers() {
+    let said = |p: &Played, out: &str| {
+        let (code, val, _) = p.run_unit(out);
+        (code, v(&val, "channel").clone(), val.canonical())
+    };
+    let channel = |p: &Played, to: Option<&str>| p.edit(|_, _, log| {
+        let Value::Object(row) = &mut log[0] else { panic!() };
+        let Some(Value::Object(pins)) = row.get_mut("pins") else { panic!() };
+        match to { Some(to) => pins.insert("channel".into(), text(to)), None => pins.remove("channel") };
+    });
+    let own = Played::new("by-script", "rehearse/M1/1", "M1", "m1");
+    let (code, by, answer) = said(&own, "own.json");
+    assert_eq!((code, by), (0, text("script")), "{answer}");
+    channel(&own, Some("paid"));
+    assert_eq!(said(&own, "paid.json").0, 4, "a rehearsal that a model played");
+    // A unit from before the log named its channel has it in unit.json alone. That is enough for a rehearsal.
+    channel(&own, None);
+    assert_eq!(said(&own, "none.json").0, 4);
+    fs::write(own.unit_dir.join("unit.json"), r#"{"channel":"script"}"#).unwrap();
+    let (code, by, answer) = said(&own, "older.json");
+    assert_eq!((code, by), (0, text("script")), "{answer}");
+    for run in ["run1", "run2", "trial"] {
+        let p = Played::new(&format!("script-as-{run}"), &format!("{run}/M1/1"), "M1", "m1");
+        let (code, by, answer) = said(&p, "solver.json");
+        assert_eq!((code, by), (0, text("subscription")), "{answer}");
+        channel(&p, Some("script"));
+        let (code, by, answer) = said(&p, "script.json");
+        assert_eq!((code, by), (4, text("script")), "{answer}");
+        assert!(answer.contains("a script played this unit"), "{answer}");
+        channel(&p, None);
+        fs::write(p.unit_dir.join("unit.json"), r#"{"channel":"subscription"}"#).unwrap();
+        assert_eq!(said(&p, "unsaid.json").0, 4, "only the log's own word counts for a solver's run");
+        channel(&p, Some("paid"));
+        assert_eq!(said(&p, "two.json").0, 4, "unit.json names another channel");
+    }
+}
+
+// ---- The call itself ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_wrong_call_has_an_exit_code_of_its_own() {
+    let p = Played::new("call", "run1/M1/1", "M1", "m1");
+    let call = |args: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_c600-k2-judge")).arg("unit").args(args).output().unwrap().status.code().unwrap()
+    };
+    let (start, out) = (Path::new("--start"), Path::new("--out"));
+    let (unit, facts) = (p.unit_dir.as_path(), p.start_file.as_path());
+    let there = p.root.join("there.json");
+    fs::write(&there, "kept").unwrap();
+    assert_eq!(call(&[]), 64);
+    assert_eq!(call(&[unit, start, facts]), 64);
+    assert_eq!(call(&[unit, start, facts, out]), 64);
+    assert_eq!(call(&[unit, start, facts, out, &p.root.join("new.json"), Path::new("--else"), facts]), 64);
+    assert_eq!(call(&[unit, start, facts, out, &there]), 64);
+    assert_eq!(fs::read_to_string(&there).unwrap(), "kept");
+    assert_eq!(call(&[unit, start, facts, out, &p.root.join("no-folder/new.json")]), 64);
+    assert_eq!(call(&[unit, start, facts, out, &unit.join("new.json")]), 64);
+    assert!(!unit.join("new.json").exists());
+}
+
+#[test]
+fn the_handoff_has_no_default() {
+    let p = Played::new("handoff-none", "run1/M1/1", "M1", "m1");
+    fs::copy(&p.handoff_file, p.unit_dir.join("handoff.json")).unwrap();
+    let (code, val, _) = p.run_with("verdict.json", None);
+    assert_eq!(code, 4, "{}", val.canonical());
+    assert!(v(&val, "missing").canonical().contains("handoff"));
+}

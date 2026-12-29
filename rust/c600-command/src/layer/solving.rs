@@ -98,6 +98,20 @@ pub struct DraftPhase {
     pub word: Result<Vec<i64>, Error>,
 }
 
+/// What a practice copy takes over of the solver's draft ([`CommandLayer::carried_draft`]). Empty for an empty draft.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CarriedDraft {
+    /// The letters of Prepare, Core and Cleanup.
+    pub words: [Vec<i64>; 3],
+    /// The arguments of [`SCRAMBLE_ROW`] when the draft is a scramble, which that row draws again.
+    pub scramble: Option<Value>,
+    /// The arguments of [`super::setups::USE`] that put the draft's way of the table around Core again. The copy refuses
+    /// them where the solver would have to name the place anew; the letters stand there all the same.
+    pub way: Option<Value>,
+    /// The lines of the copy's list of words that the solver is not known to have made ([`Store::hand_out`]).
+    pub handed: Vec<u8>,
+}
+
 impl Shell {
     /// A pick is an ID and the revision of the picture it came from. The frozen row carries only IDs.
     /// Check both pictures and send under the same mutable borrow, without queuing an unbound ID pair.
@@ -494,6 +508,20 @@ impl<S: Store> CommandLayer<S> {
         (blocks, again)
     }
 
+    /// Whether a word of more than one turn that the solver entered into a phase of the draft, or all that one phase holds of
+    /// them, is on the list of the words that were handed out, whoever its line names.
+    pub(super) fn enters_a_handed_word(&self) -> bool {
+        let listed = |letters: &[i64]| {
+            let word = || crate::macros::literal_digest(Alphabet::Full, letters);
+            letters.len() > 1 && self.ledger.proposed.get(&word()).is_some()
+        };
+        PHASES.iter().any(|(_, name)| {
+            let items = self.record(name).and_then(parts).unwrap_or_default();
+            let words: Vec<Vec<i64>> = items.iter().filter_map(entered).collect();
+            words.iter().any(|word| listed(word)) || listed(&words.concat())
+        })
+    }
+
     /// The origin and the block of the draft when the solver entered words into it that were handed out
     /// ([`Self::handed_out`]): of the one word that the whole draft is, or of a word made of all the draft's words. No
     /// record says so, and the solver may enter them whoever made them, so nothing is refused here. `None` for another
@@ -515,7 +543,7 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         let block = self.joined(&blocks).filter(|_| again)?;
-        let made = notes::Maker { block, document: None };
+        let made = notes::Maker { block, document: None, import: None };
         Some((self.maker_origin(&made), made.block))
     }
 
@@ -574,6 +602,76 @@ impl<S: Store> CommandLayer<S> {
             });
             DraftPhase { phase, record, parts: read.unwrap_or_default().to_vec(), word }
         })
+    }
+
+    /// The draft for a practice copy (K2; draft). The copy has no macro and no kept word, so it gets the letters of each
+    /// phase, and beside them who made those that are not the solver's: there they are no more typed than here. A draft
+    /// with a phase that gives no turns stays behind as a whole, since the half of a draft is another one.
+    pub fn carried_draft(&self) -> CarriedDraft {
+        let Ok(words) = self.current_draft() else { return CarriedDraft::default() };
+        let held = phases(self);
+        if let Some((phase, part)) = held.iter().find_map(|(phase, items)| Some((phase, items.first()?))) {
+            if let Some(made) = Scramble::of_part(part) {
+                let number = |n: u64| Value::Int(n as i64);
+                let args = [("length", number(made.length)), ("phase", text(phase)), ("seed", number(made.seed))];
+                let args = json::object(args);
+                // Another rule than the present one drew it, so the row would draw other letters.
+                let same = self.scramble_part(&args).as_ref() == Ok(part);
+                let drawn = CarriedDraft { words, scramble: Some(args), ..CarriedDraft::default() };
+                return if same { drawn } else { CarriedDraft::default() };
+            }
+        }
+        let way = held.iter().flat_map(|(_, items)| *items).find_map(TableWay::of);
+        let way = way.map(|way| {
+            let place = [("for", text(&way.named)), ("node", Value::Int(way.node)), ("orbit", Value::Int(way.orbit))];
+            let place = place.into_iter().chain([("position", Value::Int(way.position))]);
+            json::object([("row", Value::Object(place.map(|(key, value)| (key.to_owned(), value)).collect()))])
+        });
+        CarriedDraft { handed: self.carried_makers(&held, &words), words, scramble: None, way }
+    }
+
+    /// The lines that keep for the letters of `held`, whose turns are `words`, who made them. A copy holds the letters of a
+    /// phase in one part, or in one before and one behind the way of the table, so each of these is named.
+    fn carried_makers(&self, held: &[(&str, &[Value]); 3], words: &[Vec<i64>; 3]) -> Vec<u8> {
+        let mut lines = String::new();
+        let mut hand = |block: String, document: Option<String>, words: &[Vec<i64>]| {
+            let words = words.iter().filter(|word| !word.is_empty());
+            let words: Vec<String> = words.map(|word| crate::macros::literal_digest(Alphabet::Full, word)).collect();
+            let maker = notes::Maker { import: None, block, document };
+            lines.extend(maker.line(words.iter().map(String::as_str)));
+        };
+        // The solver's own block says nothing that the letters do not say.
+        let made = |items: &[Value]| {
+            let mut blocks = self.phase_blocks(items).0;
+            blocks.retain(|block| !library::own_block(block, &[]));
+            let joined = self.joined(&blocks).filter(|block| crate::store::block_reads(block));
+            joined.or_else(|| blocks.first().cloned())
+        };
+        let turns = |items: &[Value]| self.read_phase(items, None).unwrap_or_default();
+        for ((_, items), word) in held.iter().zip(words) {
+            let Some(block) = made(items) else { continue };
+            let around = items.split(|item| TableWay::of(item).is_some()).map(turns);
+            hand(block, None, &around.chain([word.clone()]).collect::<Vec<_>>());
+        }
+        // Without its mark a way would be the solver's typed word. On this list it is a word that nobody is said to have made:
+        // each way, the phase that it stands in, and the whole draft.
+        for ((_, items), word) in held.iter().zip(words) {
+            let ways: Vec<Vec<i64>> =
+                items.iter().filter(|item| TableWay::of(item).is_some()).map(|item| turns(std::slice::from_ref(item))).collect();
+            if !ways.is_empty() {
+                let phase = made(items).is_none().then(|| word.clone());
+                hand(self.inline_macro_block(), None, &ways.into_iter().chain(phase).collect::<Vec<_>>());
+            }
+        }
+        let all = held.map(|(_, items)| items).concat();
+        let rest: Vec<Value> = all.iter().filter(|item| TableWay::of(item).is_none()).cloned().collect();
+        if let Some(maker) = self.entered_again(&rest) {
+            hand(maker.block.clone(), maker.document.clone(), &[turns(&rest)]);
+        }
+        if !self.ways_in(&all).is_empty() {
+            hand(self.inline_macro_block(), None, &[words.concat()]);
+        }
+        lines.into_bytes()
     }
 
     pub(super) fn resolve_solving_draft(&self, draft: &Value) -> Result<(Recipe, ResolvedDraft), Error> {
