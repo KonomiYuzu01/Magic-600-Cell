@@ -638,7 +638,7 @@ internal static partial class Program
             Model.Apply(Layouts.Stored[Layout]);
             Previews = previews ? new LayoutPreviews(Model) { Rest = () => Layout + Look.Density } : null;
             Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), "" };
-            Action<IReadOnlyList<string>> put = parts => { Look.Restore(parts[0]); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); Model.Apply(parts[2]); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
+            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); Model.Apply(parts[2]); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
             Tracker.Track(state.With(Overlay), put.With(Overlay));
             Feed = host.Feed = new SessionFeed(registry, () => "12:00");
             gate = new SessionGate(registry, Feed, host);
@@ -648,6 +648,8 @@ internal static partial class Program
             Overlay.Attach(this);
         }
 
+        /// <summary>Each density that a stored layout brought, and whether it came with a solve that opened or closed.</summary>
+        public readonly List<(string Density, bool TakenUp)> Densities = new();
         public string Layout { get; private set; } = "solve";
         public WorkspaceSet Layouts { get; private set; }
         /// <summary>ChromeFrame.PresetNames.</summary>

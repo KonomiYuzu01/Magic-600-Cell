@@ -31,7 +31,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use c600_command::journal::event_order;
-use c600_command::{CancelReason, CommandLayer, CompletionKind, Error as LayerError, Position, Receipt, Shell, Status};
+use c600_command::{
+    CancelReason, CommandLayer, CompletionKind, CountedSet, Error as LayerError, FilterPreview, Position, Receipt, Shell, Status,
+    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, FILTER_PREVIEW_ROW, LOG_CHECK_ROW,
+};
 use c600_digest::{hex, sha256};
 use c600_kernel::json::{self, Value};
 use c600_session::command_store::JournalStore;
@@ -121,6 +124,13 @@ enum Row {
     RRead { opening: u64, id: u64, row: Digest, state: Digest, last: Digest, look: u64, order: u64, actions: u64 },
     RRefused { opening: u64, row: Digest, command: Digest },
     Customised { laid: Digest, file: Digest, found: u64, left: u64 },
+    Counted { id: u64, filter: Digest, state: Digest, pieces: u64, stickers: u64, places: Digest },
+    Checked { id: u64, file: Digest, passed: bool },
+    Saved { id: u64, name: Digest, file: Digest },
+    Located { piece: u64, views: u64, place: u64, state: Digest, press: u64 },
+    Help { press: u64, topic: Digest },
+    Layout { layout: Digest, research: bool },
+    Density { press: u64, was: u64, now: u64 },
     Stop { lost: u64, works: [u64; 2], research: u64 },
 }
 
@@ -226,6 +236,20 @@ impl Line {
             Row::Customised { laid, file, found, left } => ("overlay", vec![
                 ("state", digest(laid)), ("last", digest(file)), ("look", int(*found)), ("rows", int(*left)),
             ]),
+            Row::Counted { id, filter, state, pieces, stickers, places } => ("counted", vec![
+                ("id", int(*id)), ("row", digest(filter)), ("state", digest(state)),
+                ("rows", int(*pieces)), ("events", int(*stickers)), ("last", digest(places)),
+            ]),
+            Row::Checked { id, file, passed } => ("checked", vec![
+                ("id", int(*id)), ("last", digest(file)), ("actions", int(u64::from(*passed))),
+            ]),
+            Row::Saved { id, name, file } => ("saved", vec![("id", int(*id)), ("row", digest(name)), ("last", digest(file))]),
+            Row::Located { piece, views, place, state, press } => ("located", vec![
+                ("id", int(*piece)), ("look", int(*views)), ("order", int(*place)), ("state", digest(state)), ("press", int(*press)),
+            ]),
+            Row::Help { press, topic } => ("help", vec![("press", int(*press)), ("row", digest(topic))]),
+            Row::Layout { layout, research } => ("view", vec![("row", digest(layout)), ("look", int(u64::from(*research)))]),
+            Row::Density { press, was, now } => ("density", vec![("press", int(*press)), ("was", int(*was)), ("now", int(*now))]),
             Row::Stop { lost, .. } => ("stop", vec![("lost", int(*lost))]),
         };
         let place = [("at", int(self.at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(launch))];
@@ -376,6 +400,10 @@ struct State {
     research_begun: u64,
     research_jobs: BTreeMap<u64, u64>,
     press: u64,
+    /// The press that asked last for an object by its name.
+    sought: u64,
+    /// The states that pictures came to show, by their revision.
+    states: VecDeque<(u64, Digest)>,
     shown: Shown,
 }
 
@@ -525,7 +553,7 @@ impl Record {
         let state = State {
             out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open,
             research_openings: 0, research_open: Vec::new(), research_begun: 0, research_jobs: BTreeMap::new(),
-            press: 0, shown: Shown::default(),
+            press: 0, sought: 0, states: VecDeque::new(), shown: Shown::default(),
         };
         Some(Record { launch, hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
@@ -668,6 +696,10 @@ impl Work {
         self.0.is_some()
     }
 
+    pub(crate) fn id(&self) -> Option<u64> {
+        self.0.map(|(_, (_, id))| id)
+    }
+
     pub(crate) fn end(mut self, fate: Fate) {
         self.ended(fate);
     }
@@ -700,6 +732,16 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
             Row::Press(value)
         }
         8 => { state.press = value; return }
+        13 => { state.sought = state.press; return }
+        // The window showed the piece of the low 20 bits at the place of the next 20, in the views of the bits above. Of a revision
+        // whose state nobody knows here there is no row.
+        14 => match state.states.iter().rev().find(|(revision, _)| *revision == value) {
+            Some(&(_, shown)) => Row::Located {
+                piece: other & 0xF_FFFF, views: other >> 40, place: (other >> 20) & 0xF_FFFF, state: shown, press: state.sought,
+            },
+            None => return,
+        },
+        15 => Row::Density { press: state.press, was: value, now: other },
         2 => Row::Posted(other, value),
         3 => Row::Seen(value),
         9 => Row::Named(state.press, value),
@@ -707,6 +749,25 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
         11 => Row::Staged(state.press, value, other),
         12 if (record.launch >> 32) == 0 && (value >> 32) == record.launch && (value & 0xFFFF_FFFF) > 0 => Row::Copy(value),
         4..=7 => Row::Refusal { work: Kind::Dispatch, id: 0, press, reason: sha256(&kind.to_le_bytes()), changed: false },
+        _ => { state.lost += 1; return }
+    };
+    state.tell(row);
+}
+
+/// As [`m6h_evidence`], of something that has a name, which goes in as its digest: 1 a help card that opened, by its topic, and 2 the
+/// layout that is shown, with `value` 1 if it has the research pane.
+///
+/// # Safety
+/// `name` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_evidence_named(kind: u32, value: u64, name: *const u8, len: usize) {
+    let Some(record) = record().filter(|_| !name.is_null()) else { return };
+    // SAFETY: the caller's.
+    let name = sha256(unsafe { std::slice::from_raw_parts(name, len) });
+    let mut state = record.state();
+    let row = match kind {
+        1 => Row::Help { press: state.press, topic: name },
+        2 => Row::Layout { layout: name, research: value != 0 },
         _ => { state.lost += 1; return }
     };
     state.tell(row);
@@ -735,7 +796,9 @@ impl Host {
     pub(crate) fn adopted(&self, revision: u64, state: &str) {
         let Some(r) = self.0 else { return };
         let Some(hash) = digest(state) else { return r.lose() };
-        r.state().tell(Row::Adopted(revision, hash));
+        let mut state = r.state();
+        keep(&mut state.states, (revision, hash));
+        state.tell(Row::Adopted(revision, hash));
     }
 
     /// `past` is the earlier state that a pane of the frame shows.
@@ -883,6 +946,20 @@ fn digest(text: &str) -> Option<Digest> {
     Some(digest)
 }
 
+/// What a count counted: the definition as `filter.apply` stores it, on which state, and the places that it matches by itself.
+fn counted(id: u64, count: &FilterPreview) -> Option<Row> {
+    let (matched, selection) = (count.counts().matched, count.selection());
+    let places: Vec<_> = selection.members(CountedSet::Matched)?.map(|member| member.position.to_string()).collect();
+    Some(Row::Counted {
+        id,
+        filter: sha256(count.definition().to_payload().canonical().as_bytes()),
+        state: digest(selection.state().digest())?,
+        pieces: matched.pieces as u64,
+        stickers: matched.slots as u64,
+        places: sha256(format!("[{}]", places.join(",")).as_bytes()),
+    })
+}
+
 /// The digest of the first frame of the journal in `folder`, which stands behind the frame's payload.
 fn genesis(folder: &Path) -> io::Result<Digest> {
     let (mut journal, mut length, mut digest) = (File::open(folder.join("journal"))?, [0; 4], [0; 32]);
@@ -890,6 +967,11 @@ fn genesis(folder: &Path) -> io::Result<Digest> {
     journal.seek(SeekFrom::Start(8 + u64::from(u32::from_le_bytes(length))))?;
     journal.read_exact(&mut digest)?;
     Ok(digest)
+}
+
+/// [`genesis`] of the session in `folder` for a row, or "" where no record is kept or the journal does not read.
+pub(crate) fn start_of(folder: &Path) -> String {
+    active().then(|| genesis(folder).ok()).flatten().map_or(String::new(), |digest| hex(&digest))
 }
 
 /// A solve as the record sees it. Work of no solve belongs to the default one, whose opening is 0.
@@ -939,6 +1021,33 @@ impl Solve {
             (digest(&layer.revision().digest), digest(&p.deps.draft), digest(&p.literal)) else { return r.lose() };
         r.state().tell(Row::Preview { opening: self.opening, id: p.id, order: self.told, base, draft, literal,
             size: p.effect.source().len() as u64 });
+    }
+
+    /// What the job of the layer found that was `work` of the record, which its end does not say: the count of a filter, and the file
+    /// that a check of a log read, with its answer.
+    pub(crate) fn found(&self, layer: &Layer, work: &Work, job: Option<u64>, row: &str, receipt: &Receipt) {
+        let (Some(record), Some(id), Status::Completed(done)) = (self.record, work.id(), &receipt.status) else { return };
+        let row = match row {
+            FILTER_PREVIEW_ROW => job.and_then(|job| layer.filter_preview(job)).and_then(|count| counted(id, count)),
+            LOG_CHECK_ROW => done.result.as_ref().and_then(|result| layer.document_result(&result.digest)).and_then(|answer| {
+                Some(Row::Checked { id, file: digest(answer.get("sha256")?.as_str()?)?, passed: answer.get("passed")? == &Value::Bool(true) })
+            }),
+            _ => return,
+        };
+        if let Some(row) = row {
+            record.state().tell(row);
+        }
+    }
+
+    /// The document that the command `id` of the record saved, by the digests of its file's name and of the bytes.
+    pub(crate) fn saved(&self, id: Option<u64>, row: &str, answer: &Result<Receipt, LayerError>, document: Option<&Value>) {
+        let (Some(record), Some(id)) = (self.record, id) else { return };
+        let done = matches!(answer, Ok(Receipt { status: Status::Completed(_), .. }));
+        if !done || !matches!(row, DOCUMENT_SAVE_ROW | DOCUMENT_SAVE_AS_ROW) { return }
+        let of = |name: &str| document?.get(name)?.as_str();
+        if let (Some(name), Some(file)) = (of("file"), of("sha256").and_then(digest)) {
+            record.state().tell(Row::Saved { id, name: sha256(name.as_bytes()), file });
+        }
     }
 
     /// The solve in `folder` at the order `told`. The host may still give it back: what is sent to it before it is open

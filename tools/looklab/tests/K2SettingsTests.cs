@@ -23,6 +23,11 @@ internal static partial class Program
         ("SettingsRowsReadTheirArguments", SettingsRowsReadTheirArguments),
         ("SettingsComeBackAndAnUndoWritesThemAgain", SettingsComeBackAndAnUndoWritesThemAgain),
         ("SettingsAreKeptWithoutKeep", SettingsAreKeptWithoutKeep),
+        ("SettingsAThemeOfAnOpenSolveOutlivesTheProgram", SettingsAThemeOfAnOpenSolveOutlivesTheProgram),
+        ("SettingsSafeModeAndTheFirstStartHaveTheShippedLook", SettingsSafeModeAndTheFirstStartHaveTheShippedLook),
+        ("SettingsTheCustomisationsKeepTheLastWordOnTheLook", SettingsTheCustomisationsKeepTheLastWordOnTheLook),
+        ("SettingsTheWindowSaysWhatAClosingLoses", SettingsTheWindowSaysWhatAClosingLoses),
+        ("SettingsALookThatDoesNotReadStopsNothing", SettingsALookThatDoesNotReadStopsNothing),
     };
 
     private static Appearance SettingsLook() => new(Design, Themes());
@@ -219,5 +224,112 @@ internal static partial class Program
         // The sentence that they cannot be kept yet is gone; a file that cannot be written says so.
         foreach (string at in new[] { SettingsWindow, "tools/looklab/app/Chrome/" }) foreach (string file in Directory.GetFiles(Path.Combine(Root, at), "*.cs", SearchOption.AllDirectories)) Check(!File.ReadAllText(file).Contains("Cannot be kept yet", StringComparison.Ordinal), Path.GetFileName(file) + " says that they cannot be kept yet");
         using (new FileStream(SettingsFile(folder), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { window.Tune(a => a.HighContrast = true); own.Keep(window.Look); Check(window.Own.Any(line => line.StartsWith("theme.contrast | on | off | Not kept: ", StringComparison.Ordinal)), "a change that is not written reads as kept: " + string.Join("; ", window.Own)); }
+    }
+
+    // ----- the look that the person has now: no solve brings it back, so a start must (owner, 28 December 2026) -----
+
+    // RowsSettings.Follow, on the models. The window's file is written after each change; here a test calls Keep where it matters.
+    private static OwnSettings SettingsWorn(K2C1Window window, TestFolder folder)
+    {
+        string shipped = window.Look.Store(); bool plain = window.Overlay.InForce == null;
+        var own = new OwnSettings(folder.Path) { Given = () => window.Overlay.InForce == null ? shipped : window.Overlay.Look, Plain = plain };
+        window.Overlay.Settings = own; own.Lay(window.Look); window.Tracker.Record();
+        window.Overlay.Changed += () => own.Keep(window.Look);
+        return own;
+    }
+    private static string[] SettingsLines(TestFolder folder) => (SettingsJson(folder)["look"] as JsonObject ?? new JsonObject()).Select(line => line.Key + "=" + (line.Value == null ? "null" : (string?)line.Value)).OrderBy(line => line, StringComparer.Ordinal).ToArray();
+
+    // Never: a theme, a size or a tuning that was chosen in an open solve is lost when the program starts again.
+    private static void SettingsAThemeOfAnOpenSolveOutlivesTheProgram()
+    {
+        using var folder = new TestFolder(); var host = new K2C1Host(); var w = HandWindow(host, settings: folder); OwnSettings own = w.Overlay.Settings!;
+        w.Tune(a => HandWear(a, "paper", 1.75, .75)); w.Frame(); own.Keep(w.Look); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); own.Keep(w.Look); w.Arrange(.6); w.Frame(); string worn = HandWorn(w);
+        Check(SettingsLines(folder).Contains("theme=paper") && SettingsLines(folder).Contains("scale=1.75") && SettingsLines(folder).Length == 5 && !File.ReadAllText(SettingsFile(folder)).Contains("density", StringComparison.Ordinal), "the file: " + string.Join("; ", SettingsLines(folder)));
+        // The close names what it loses: the look comes back, so it is not among that. The list still says that the customisations do not have it.
+        Check(w.Overlay.Lost.Count > 0 && w.Overlay.Lost.All(loss => !loss.ToString()!.Contains("Paper", StringComparison.Ordinal) && !loss.ToString()!.Contains("1.75", StringComparison.Ordinal)), "the close: " + string.Join("; ", w.Overlay.Lost));
+        Check(w.Overlay.NotKept.Any(change => change.Place == "theme.theme" && change.Waits), "the theme can no longer be kept in the customisations");
+        // The same solve after a restart, a program without a solve, and another solve.
+        w = HandWindow(host.Reopened(), settings: folder); Equal((HandWorn(w), w.Look.Density, w.Model.PairRatio), (worn, "comfortable", .6), "the solve after a restart");
+        w.Press(K2C1Undo); w.Press(K2C1Undo); w.Press(K2C1Undo); Equal((host.At, HandWorn(w), w.Look.Density), (0, worn, "compact"), "an undo of the earlier sitting");
+        w = HandWindow(new K2C1Host(), solve: false, settings: folder); Equal((HandWorn(w), w.Look.Density), (worn, "compact"), "a start without a solve");
+        w = HandWindow(HandOldSolve(), settings: folder); own = w.Overlay.Settings!; Equal((HandWorn(w), w.Look.Density), (worn, "comfortable"), "a start with an older solve");
+        // Its own undo is written too, and what is as the program ships it has no line.
+        w.Tune(a => a.SetTheme("graphite")); w.Frame(); own.Keep(w.Look); Check(SettingsLines(folder).All(line => !line.StartsWith("theme=", StringComparison.Ordinal)), "the shipped theme"); w.Press(K2C1Undo); own.Keep(w.Look); Check(SettingsLines(folder).Contains("theme=paper"), "the undo is not written");
+        // A slider that is being dragged writes nothing of the look; a setting does not wait for it.
+        string before = File.ReadAllText(SettingsFile(folder)); w.Tune(a => a.SetDisplayScale(1.1)); own.Keep(w.Look, rests: false); Equal(File.ReadAllText(SettingsFile(folder)), before, "each step of a slider is written");
+        w.Tune(a => a.PieceButtons = false); own.Keep(w.Look, rests: false); Check(!(bool)SettingsJson(folder)["piece_buttons"]! && SettingsLines(folder).Contains("scale=1.75"), "a setting waits for the slider"); own.Keep(w.Look); Check(SettingsLines(folder).Contains("scale=1.1"), "the slider was let go");
+        string rows = Repo(SettingsWindow + "D03/RowsSettings.cs");
+        foreach (string wired in new[] { "Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null,", "own.Keep(appearance.Look, !waits)", "if (waits && !Held()) Kept?.Invoke();", "overlay.Changed += () => Kept?.Invoke();" }) Check(rows.Contains(wired, StringComparison.Ordinal), "the window does not have: " + wired);
+    }
+
+    // Never: the first start or safe mode comes up otherwise than the program ships it.
+    private static void SettingsSafeModeAndTheFirstStartHaveTheShippedLook()
+    {
+        using var folder = new TestFolder(); string standard = SettingsLook().Store();
+        var w = HandWindow(new K2C1Host(), solve: false, settings: folder); Equal((w.Look.Store(), SettingsNames(folder).Length, w.Overlay.Own().Count), (standard, 0, 0), "the first start");
+        w.Tune(a => HandWear(a, "paper", 1.75, .75)); w.Overlay.Settings!.Keep(w.Look); string worn = HandWorn(w), file = File.ReadAllText(SettingsFile(folder));
+        // Safe mode: the shipped look and layout, with the settings; the file keeps what it has for the next start.
+        var host = new K2C1Host(); w = HandWindow(host, solve: false, safe: true, settings: folder); OwnSettings own = w.Overlay.Settings!; Equal((w.Look.Store(), w.Layout, w.Model.PairRatio), (standard, "solve", .5), "safe mode");
+        w.Tune(a => a.HighContrast = true); own.Keep(w.Look); Check((bool)SettingsJson(folder)["high_contrast"]! && SettingsLines(folder).Contains("theme=paper"), "safe mode clears the look: " + File.ReadAllText(SettingsFile(folder)));
+        Equal(new K2C1Window(new K2C1Host(), safeMode: true).Look.Store(), standard); w.Tune(a => a.HighContrast = false); own.Keep(w.Look); Equal(File.ReadAllText(SettingsFile(folder)), file);
+        w = HandWindow(new K2C1Host(), solve: false, settings: folder); Equal(HandWorn(w), worn, "the start after it");
+        // An old solve that is opened in safe mode brings no theme either.
+        w = HandWindow(HandOldSolve(), safe: true, settings: folder); Equal((w.Look.Theme, w.Look.DisplayScale, w.Look.Density), ("graphite", 1.0, "comfortable"), "an old solve in safe mode");
+        // What is chosen in safe mode is a choice as well.
+        w.Tune(a => a.SetDisplayScale(1.5)); w.Frame(); w.Overlay.Settings!.Keep(w.Look); w = HandWindow(new K2C1Host(), solve: false, settings: folder); Equal((w.Look.Theme, w.Look.DisplayScale), ("paper", 1.5), "a size of safe mode");
+    }
+
+    // Two files have the theme by turns, never both: what a program or "Keep" writes to the customisations is not repeated here.
+    private static void SettingsTheCustomisationsKeepTheLastWordOnTheLook()
+    {
+        using var folder = new TestFolder(); var host = new K2C1Host(); var w = HandWindow(host, solve: false, settings: folder); OwnSettings own = w.Overlay.Settings!;
+        w.Script(K2C1Studio); w.Apply(); own.Keep(w.Look); Equal((w.Look.Theme, File.Exists(SettingsFile(folder))), ("paper", false), "a program's theme is written twice"); w.Press(K2C1Undo); own.Keep(w.Look); Equal((w.Look.Theme, File.Exists(SettingsFile(folder))), ("graphite", false));
+        w.Tune(a => { a.SetTheme("paper"); a.SetDisplayScale(1.25); }); own.Keep(w.Look); Sequence(SettingsLines(folder), new[] { "scale=1.25", "theme=paper" }, "by hand");
+        w.Keep("theme.scale"); Sequence(SettingsLines(folder), new[] { "theme=paper" }, "after Keep"); Equal(host.File.Look["scale"], "1.25");
+        // Another program changes what this window kept there: that stands at the next start, and the theme of the hand over it.
+        host.Foreign(new K2C1Custom('o') { Look = new() { ["scale"] = "1.5" } }); w = HandWindow(host.Reopened(), solve: false, settings: folder); own = w.Overlay.Settings!; Equal((w.Look.Theme, w.Look.DisplayScale), ("paper", 1.5), "the next start");
+        // The hand takes a customised value back: that is a choice too, and "Put back" leaves nothing in either file.
+        host = new K2C1Host(); w = HandWindow(host, solve: false, settings: folder); own = w.Overlay.Settings!; double high = w.Look.Family.Knobs["blackLevel"].Max; w.Tune(a => a.SetKnob("blackLevel", high)); own.Keep(w.Look); w.Keep(); Sequence(SettingsLines(folder), Array.Empty<string>(), "all kept: " + host.File.Text);
+        w.Tune(a => a.ResetKnobs()); own.Keep(w.Look); Sequence(SettingsLines(folder), new[] { "knob.paper.blackLevel=null" }, "a knob that is reset"); w = HandWindow(host.Reopened(), solve: false, settings: folder); own = w.Overlay.Settings!; Check(!w.Look.Tuned && w.Look.Theme == "paper", "a reset knob comes back: " + w.Look.Store());
+        foreach (string place in w.Overlay.Own().Select(change => change.Place).ToArray()) { w.Back(place); own.Keep(w.Look); }
+        Equal((w.Look.Store(), SettingsLines(folder).Length, host.File.Look.Count), (SettingsLook().Store(), 0, 0), "put back"); Equal(HandWindow(host.Reopened(), solve: false, settings: folder).Look.Store(), SettingsLook().Store(), "the start after Put back");
+    }
+
+    // Never: a word of the window says that a theme, a size or a tuning is lost at closing, which the next start has again; or it is
+    // silent about a change that closing does lose.
+    private static void SettingsTheWindowSaysWhatAClosingLoses()
+    {
+        using var folder = new TestFolder(); var host = new K2C1Host(); var w = HandWindow(host, settings: folder); OwnSettings own = w.Overlay.Settings!; const string here = "On this computer only";
+        string[] Says(string note) => w.Overlay.Own().Where(change => change.Note == note).Select(change => change.Place).ToArray();
+        w.Tune(a => HandWear(a, "paper", 1.75, .75)); own.Keep(w.Look); IReadOnlyList<OwnChange> look = w.Overlay.Own();
+        Check(look.Count >= 4 && look.All(change => change.Note == here && change.Waits && !change.Kept), "the look: " + string.Join("; ", w.Own));
+        Equal((OwnChanges.Chip(look), OwnChanges.Tip(look, null)), ($"{look.Count}", $"{look.Count} own changes"), "the number on the top bar");
+        Equal(OwnChanges.NotKeptLine(look, "why"), $"{here}: {look.Count} changes; why"); Equal(OwnChanges.NotKeptLine(look.Take(1).ToArray(), null), here + ": " + look[0].Name);
+        // A moved pane and another density are lost, and only they have the mark.
+        w.Arrange(.6); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); own.Keep(w.Look); IReadOnlyList<OwnChange> all = w.Overlay.Own();
+        Sequence(Says("Not kept"), new[] { "layouts.solve", "theme.density" }, "what is lost: " + string.Join("; ", w.Own)); Equal(Says(here).Length, look.Count);
+        Equal((OwnChanges.Chip(all), OwnChanges.Tip(all, null)), ($"{all.Count} \u2022", $"{all.Count} own changes, 2 not kept")); Equal(OwnChanges.NotKeptLine(all, "why"), $"Not kept: 2 changes; on this computer only: {look.Count} changes; why");
+        Equal(OwnChanges.KeepHelp, "Writes your changes to your customisations; closing the program loses what is marked \"Not kept\"");
+        // A settings file that cannot be written loses the look as well, and the window says so.
+        using (new FileStream(SettingsFile(folder), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { w.Tune(a => a.SetDisplayScale(1.5)); own.Keep(w.Look); Equal((Says(here).Length, Says("Not kept").Length, w.Overlay.Lost.Count), (0, all.Count, all.Count), "a file that is held: " + string.Join("; ", w.Own)); }
+        own.Keep(w.Look); Equal(Says(here).Length, look.Count, "the file is free again"); w.Keep(); Check(w.Overlay.Own().All(change => change.Kept && change.Note == null), "after Keep: " + string.Join("; ", w.Own));
+        // The host leaves a size out of the customisations: it is here all the same, and the window says why it is not there.
+        host = new K2C1Host(); w = HandWindow(host, solve: false, settings: folder); w.Tune(a => a.SetDisplayScale(1.25)); w.Overlay.Settings!.Keep(w.Look); host.Dropped = "[{\"place\":\"theme.scale\",\"code\":\"scale\",\"message\":\"it is not in use\"}]"; w.Keep("theme.scale");
+        Equal(w.Said[^1], (here + ": Display scale; it is not in use", true)); OwnChange size = w.Overlay.Own().Single(change => change.Place == "theme.scale"); Equal((size.Note, size.CanKeep, w.Look.DisplayScale), (here + ": it is not in use", false, 1.25), "a size that cannot be customised"); w.Keep("theme.scale"); Equal(w.Notice, here + ": it is not in use");
+        // The question of a close names a tuning that was tried only where the next start does not have it.
+        Check(Repo(SettingsWindow + "ShellAdapters.Services.cs").Contains("tuning.Model.Pending && ShellAdapters.Overlay.Session.Settings?.Brings(\"theme.knob\") != true)", StringComparison.Ordinal), "a tried tuning is named as lost");
+    }
+
+    // A value that this program does not know is neither used nor thrown away; a place of another form is put aside as any other.
+    private static void SettingsALookThatDoesNotReadStopsNothing()
+    {
+        using var folder = new TestFolder(); const string file = """{"format":"magic600-own-settings","version":1,"look":{"theme":"retired","scale":"1.25","scene":"later","density":"comfortable","contrast":"high","glow":"soft"}}""";
+        File.WriteAllText(SettingsFile(folder), file); var w = HandWindow(new K2C1Host(), solve: false, settings: folder); OwnSettings own = w.Overlay.Settings!;
+        Equal((own.Line, w.Look.Store()), (null, SettingsLook().Store().Replace("scale=1", "scale=1.25", StringComparison.Ordinal)), "what it can read"); w.Tune(a => a.SetDisplayScale(1.5)); own.Keep(w.Look);
+        Sequence(SettingsLines(folder), new[] { "contrast=high", "density=comfortable", "glow=soft", "scale=1.5", "scene=later", "theme=retired" }, "a line is lost");
+        foreach (string odd in new[] { "3", "[]", "{\"theme\":7}" })
+        {
+            File.WriteAllText(SettingsFile(folder), file[..file.IndexOf("{\"theme", StringComparison.Ordinal)] + odd + "}"); own = new OwnSettings(folder.Path); Check(own.Line?.Contains("set-aside", StringComparison.Ordinal) == true && !File.Exists(SettingsFile(folder)), odd + ": " + own.Line);
+        }
     }
 }

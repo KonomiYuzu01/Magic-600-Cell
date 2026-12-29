@@ -16,6 +16,8 @@ namespace Magic600.Shell;
 /// reduced motion, the buttons beside a piece and how the pieces outside the focus layer show. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
 /// file is read once, at the start, and written after each change of the appearance, an undo's too. The window's appearance has
 /// the values; this class only reads and writes them.
+/// The theme, the text size and the fine tuning are the customisations'. What the person has chosen of them in the window, and has
+/// not kept there, stands here until it is: no solve brings it back (owner, 28 December 2026), and a start would lose it.
 /// </summary>
 /// <remarks>
 /// What must not happen: a start that a file stops (it is put aside under another name, and the standard values stand); half a file
@@ -27,7 +29,7 @@ internal sealed class OwnSettings
     public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
     public const int Version = 1;
     private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
-        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out";
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Worn = "look/";
     private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons", Rest }).ToArray();
 
     private enum Found { None, Good, Damaged, Held }
@@ -52,6 +54,14 @@ internal sealed class OwnSettings
     public string? Line { get; }
     /// <summary>Why the last change is not in the file, or null.</summary>
     public string? Why { get; private set; }
+    /// <summary>The look without a choice in this window: the product's with the customisations on it. Null in a window that keeps none.</summary>
+    public Func<string>? Given { get; init; }
+    /// <summary>The customisations are out of use, as in safe mode: this start comes up as the program ships it, and the file keeps what it has.</summary>
+    public bool Plain { get; init; }
+    /// <summary>Whether the next start has this place of the look again, although the customisations do not have it.</summary>
+    public bool Brings(string place) => Given != null && Why == null && place.StartsWith("theme.", StringComparison.Ordinal) && IsWorn(place["theme.".Length..]);
+    // All of the look but the density, which goes with the arrangement, and what has a place of its own in this file.
+    private static bool IsWorn(string name) => name != "density" && !Holds("theme." + name);
     /// <summary>The open window's choice of sound, which its sounds read (<see cref="SoundSettings"/>).</summary>
     public static SoundChoice? Sound { get; internal set; }
 
@@ -61,15 +71,21 @@ internal sealed class OwnSettings
     /// <summary>Puts the file's values into the appearance, at the start.</summary>
     public void Lay(Appearance look)
     {
-        foreach (var (path, value) in _start) Set(look, path, value);
-        _kept = Values(look);
+        var worn = new List<(string Path, JsonNode? Value)>();
+        foreach (var (path, value) in _start)
+            if (!path.StartsWith(Worn, StringComparison.Ordinal)) Set(look, path, value);
+            else if (Given != null && !Plain && Wear(look, path[Worn.Length..], value?.GetValue<string>())) worn.Add((path, value));
+        _kept = Values(look, true);
+        // One that the customisations have by now is still in the file, and goes with the next change.
+        foreach (var (path, value) in worn) _kept.TryAdd(path, value?.ToJsonString() ?? "null");
     }
 
-    /// <summary>Writes what is another value now. What the window has to say where it could not, once, or null.</summary>
-    public string? Keep(Appearance look)
+    /// <summary>Writes what is another value now. What the window has to say where it could not, once, or null.
+    /// <paramref name="rests"/>: no slider is being dragged; until then the look waits, and the settings do not.</summary>
+    public string? Keep(Appearance look, bool rests = true)
     {
         if (_kept == null) return null;
-        Dictionary<string, string> now = Values(look);
+        Dictionary<string, string> now = Values(look, rests);
         string[] changed = now.Keys.Union(_kept.Keys).Where(path => now.GetValueOrDefault(path) != _kept.GetValueOrDefault(path)).ToArray();
         Why = changed.Length == 0 ? null : Write(now, changed);
         if (Why == null) _kept = now;
@@ -80,7 +96,7 @@ internal sealed class OwnSettings
 
     // ----- the values -----
 
-    private static Dictionary<string, string> Values(Appearance look)
+    private Dictionary<string, string> Values(Appearance look, bool rests)
     {
         static string Json(bool on) => on ? "true" : "false";
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -91,7 +107,26 @@ internal sealed class OwnSettings
         };
         foreach (var (occasion, _) in Occasions.Each) values["marks/" + occasion] = Json(look.MarkOn(occasion));
         foreach (var cue in look.Sound.Cues) values[Cues + cue.Key] = Json(cue.Value);
+        if (!rests) foreach (var (path, value) in _kept!.Where(entry => entry.Key.StartsWith(Worn, StringComparison.Ordinal))) values[path] = value;
+        else if (Given?.Invoke() is { } given)
+        {
+            // A line that the person has taken away, such as a knob that was reset, is null.
+            Dictionary<string, string> has = Lines(look.Store()), under = Lines(given);
+            foreach (string name in has.Keys.Union(under.Keys).Where(name => IsWorn(name) && has.GetValueOrDefault(name) != under.GetValueOrDefault(name))) values[Worn + name] = JsonSerializer.Serialize(has.GetValueOrDefault(name));
+        }
         return values;
+    }
+
+    private static Dictionary<string, string> Lines(string stored) => stored.Split('\n').Select(line => line.Split('=', 2)).ToDictionary(line => line[0], line => line[1], StringComparer.Ordinal);
+
+    // One line of the look. A value that this program does not know changes nothing and stays in the file.
+    private static bool Wear(Appearance look, string name, string? value)
+    {
+        if (!IsWorn(name)) return false;
+        Dictionary<string, string> lines = Lines(look.Store());
+        if (value == null) lines.Remove(name); else lines[name] = value;
+        try { look.Restore(string.Join("\n", lines.Select(line => line.Key + "=" + line.Value))); return true; }
+        catch (FormatException) { return false; }
     }
 
     private static void Set(Appearance look, string path, JsonNode? value)
@@ -110,7 +145,7 @@ internal sealed class OwnSettings
 
     // ----- the file -----
 
-    private static bool Fits(string path, JsonNode? value) => path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way) : path == "sound/level"
+    private static bool Fits(string path, JsonNode? value) => path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way) : path == "sound/level"
         ? value is null || value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && number.TryGetValue(out int level) && level is >= 0 and <= SoundChoice.Loudest
         : value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
 
@@ -118,7 +153,8 @@ internal sealed class OwnSettings
     private static IEnumerable<(string Path, JsonNode? Value, bool Fits)> Entries(JsonObject root)
     {
         IEnumerable<string> cues = root["sound"] is JsonObject sound && sound["cues"] is JsonObject set ? set.Select(cue => cue.Key).Where(SoundChoice.IsCue) : Array.Empty<string>();
-        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)))
+        IEnumerable<string> worn = root["look"] is JsonObject look ? look.Select(line => Worn + line.Key) : Array.Empty<string>();
+        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(worn))
         {
             JsonNode? at = root; bool there = true, fits = true;
             foreach (string name in path.Split('/'))
@@ -129,6 +165,7 @@ internal sealed class OwnSettings
             if (there) yield return (path, at, fits && Fits(path, at));
         }
         if (root["sound"] is JsonObject parts && parts.TryGetPropertyValue("cues", out JsonNode? all) && all is not JsonObject) yield return (Cues, all, false);
+        if (root.TryGetPropertyValue("look", out JsonNode? lines) && lines is not JsonObject) yield return (Worn, lines, false);
     }
 
     // The file as it is now. This version's own file with a value that is in another form is damaged; a later version's is not.

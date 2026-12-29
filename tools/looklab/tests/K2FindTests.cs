@@ -23,6 +23,7 @@ internal static partial class Program
         (nameof(K2FindALayerIsCountedByTheHost), K2FindALayerIsCountedByTheHost),
         (nameof(K2FindTheWindowKeepsToTheRules), K2FindTheWindowKeepsToTheRules),
         (nameof(K2FindAnotherNameOfAPieceIsSaid), K2FindAnotherNameOfAPieceIsSaid),
+        (nameof(K2FindTheRecordHearsOfEachViewOnce), K2FindTheRecordHearsOfEachViewOnce),
     };
 
     private const string K2FindOwn = "renderer/shell/project/ShellAdapters.Find.cs";
@@ -118,8 +119,8 @@ internal static partial class Program
     {
         foreach ((string text, string name, string? view) in new[] { ("O30.C3.bad", "O30.C3.bad", null), (" O30.C3.bad  Global ", "O30.C3.bad", "global"), ("@C3.bad:local", "@C3.bad", "local"), ("C3.bad:C5", "C3.bad:C5", null), ("global", "global", null), ("", "", (string?)null) })
             Equal(SolveFind.Read(text), (name, view), text);
-        string own = Repo(K2FindOwn), turn = own[own.IndexOf("private bool Turn(string? view)", StringComparison.Ordinal)..];
-        K2P4InOrder(turn, "the views", "if (view == ViewPresets.Local) D02.ShellLocal.Aim();", "if (view != ViewPresets.Global ||", "return false;", "if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return true;", "camera.Q", "camera.Dirty = true;");
+        string own = Repo(K2FindOwn), turn = own[own.IndexOf("private bool Turn(AdapterSeat seat, string? view)", StringComparison.Ordinal)..];
+        K2P4InOrder(turn, "the views", "if (view == ViewPresets.Local) D02.ShellLocal.Aim();", "if (view != ViewPresets.Global ||", "return false;", "if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return !Bring(seat, tables.Core, cell);", "camera.Q", "camera.Dirty = true;", "core.SeenCell(cell, pane.View)", "SolveFind.Into(at)", "pan.Move(HostLibrary.View,", "return at.X + by.X is >= 0 and <= 1 && at.Y + by.Y is >= 0 and <= 1;");
         Equal(Regex.Matches(own, @"Camera|Aim\(|\.Dirty").Count, 3, "a view is turned elsewhere too"); Equal(Regex.Matches(own, @"[^ ]Turn\(|!Turn\(").Count, 1, "it turns more than once");
         // Global comes to the cell the shortest way: a rotation that has the cell in front, and none when it is there.
         CorePlaces core = StripPlaces.Load(System.IO.Path.Combine(Root, "assets")).Core; double[] q = Enumerable.Range(0, 16).Select(i => i % 5 == 0 ? 1.0 : 0).ToArray();
@@ -130,6 +131,15 @@ internal static partial class Program
             double[] pole = core.CellCentre(cell); q = SolveFind.Toward(q, pole); Near(Seen(q, pole), new[] { 0.0, 0, 0, 1 }, $"cell {cell} is not in front"); Near(SolveFind.Toward(q, pole), q, "it turns on although the cell is in front");
             for (int a = 0; a < 4; a++) Near(Enumerable.Range(0, 4).Select(b => Enumerable.Range(0, 4).Sum(k => q[a * 4 + k] * q[b * 4 + k])), Enumerable.Range(0, 4).Select(b => a == b ? 1.0 : 0), "the camera is no rotation");
         }
+        // Eleven plays, M5: in a chart that does not turn, a cell outside the pane is moved into it, and one that stands well inside stays.
+        CoreView flat = CoreView.Default(1.1) with { Chart = (at, _) => (at / 50.0 - 6, 3 - at / 100.0, 0) }; int outside = 0;
+        foreach (int cell in Enumerable.Range(0, 600))
+        {
+            SeenPoint before = core.SeenCell(cell, flat); (double x, double y) = SolveFind.Into(before); SeenPoint after = core.SeenCell(cell, flat with { PanX = x, PanY = y });
+            if (before.Kind == PlaceKind.Outside) outside++;
+            Check(after is { Kind: PlaceKind.Placed, X: > .1499 and < .8501, Y: > .1499 and < .8501 }, $"cell {cell} stays outside"); Equal((x, y) == (0, 0), before is { X: >= .15 and <= .85, Y: >= .15 and <= .85 }, $"cell {cell} is moved for nothing");
+        }
+        Check(outside is > 100 and < 500, $"{outside} cells are outside");
     }
 
     // Never: with Jumble on, a piece off the lattice gets a cell.
@@ -178,6 +188,23 @@ internal static partial class Program
         host.Sent.Clear(); panel.Only(30); panel.Preset(host, "orbit"); Ready(2, 3); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal(JsonNode.Parse(host.Sent[1].Args)!["predicate"]!.ToJsonString(), K2P5Real("staged")["draft"]!["predicate"]!.ToJsonString());
         panel.Forget(); Equal((panel.Around, panel.Depth), ("", null), "the layer goes into another solve");
         string view = Repo("renderer/shell/project/D02/ShellFilter.cs"); Check(view.Contains("the pieces that are in them now", StringComparison.Ordinal) && view.Contains("home_layer(C##, L#)", StringComparison.Ordinal), "the control does not say which places it means");
+    }
+
+    // Run 2: the private record of a unit hears of a found piece when a view comes to show it, once for each revision, and of no other.
+    private static void K2FindTheRecordHearsOfEachViewOnce()
+    {
+        var sight = new FoundSight(); int both = FoundSight.Global | FoundSight.Local;
+        bool[] Steps(params (ulong Now, int Views)[] steps) => steps.Select(at => sight.Step(at.Now, at.Views)).ToArray();
+        Sequence(Steps((1, both)), new[] { false }, "a piece that nobody asked for"); sight.Follow(7);
+        Sequence(Steps((0, both), (1, 0), (1, FoundSight.Local), (1, FoundSight.Local), (1, both), (1, FoundSight.Global), (1, both), (2, both), (2, both), (3, 0)), new[] { false, false, true, false, true, false, false, true, false, false });
+        sight.Follow(7); Sequence(Steps((2, both)), new[] { true }, "a second press on its name is not told"); sight.Follow(null); Sequence(Steps((4, both)), new[] { false }, "it is told after it was let go");
+        Equal(FoundSight.Told(177119, 177118, both), 177119ul | 177118ul << 20 | 3ul << 40);
+        // A place has the number of its own piece, whichever piece stands there.
+        PiecePlace piece = new(5, 1, false, K2FindTold("find piece", "O30.C1.bad").Home, K2FindTold("find piece", "O30.C1.bad").Slots); Found place = K2FindTold("find place", "@O30.C1.bad");
+        Equal((CoreModel.PlaceOf(place.Slots!), CoreModel.PlaceOf([])), ((int?)place.Id, (int?)null)); Check(CoreModel.PlaceOf(piece.Slots!) is { } at && at != place.Id, "the piece is told where it belongs, not where it is");
+        // Only a press on its name starts it, only while a record is kept, and it ends with another selection.
+        string own = Repo(K2FindOwn); K2P4InOrder(own, "the press", "Clicked();\n        seat.Evidence?.Invoke(13, 0, 0);", "_sight.Follow(null);", "_find.Ask(argument);", "if (_sight.Piece != null) Sight(seat);", "?.Piece != (uint?)_sight.Piece) { _sight.Follow(null); return; }", "place.Revision != _adopted", "seat.Evidence?.Invoke(14, (long)_adopted, FoundSight.Told(place.Piece, at, views));", "if (seat.Evidence != null && found.Kind == \"piece\") _sight.Follow(found.Id);");
+        Check(Repo("renderer/shell/project/Shell.Results.cs").Contains("if (_evidence is { } record) seat = seat with { Evidence = record.Evidence };", StringComparison.Ordinal), "the finder has no record");
     }
 
     // The window's side, which needs Godot, by its source.

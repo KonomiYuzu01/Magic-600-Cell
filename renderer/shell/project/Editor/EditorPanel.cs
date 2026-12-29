@@ -89,6 +89,9 @@ public sealed class EditorPanel : IShellModule
     private string _puzzle = string.Empty;
     /// <summary>The active version of each module in the open session, by the digest of its text.</summary>
     private readonly Dictionary<string, string> _active = new();
+    /// <summary>The open script that the field shows, by its id, and of which script the newest run is.</summary>
+    private string? _script;
+    private readonly RunScripts _runs = new();
     /// <summary>The row of Problems that the caret goes to once the field is to be seen.</summary>
     private Problem? _goes;
     /// <summary>The ends of runs that the Console has, and how often the host could have been asked for the last result.</summary>
@@ -703,7 +706,7 @@ public sealed class EditorPanel : IShellModule
         }
         // K2 P3: the one way of a row to the session, for the session that the window shows.
         var call = ShellAdapters.Services.Invoke(row);
-        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job != null ? $"{row} is running"
+        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job != null ? EditorWords.Runs(row)
             : $"{row}: {(call.Receipt is { } receipt ? receipt.Message ?? receipt.Outcome.ToString() : SessionFeed.OutcomeUnknown)}");
     }
 
@@ -808,6 +811,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _active[candidate.Module] = candidate.Document;
+        _runs.Activated(candidate.Module, candidate.Entries, _script, candidate.Document);
         ShellAdapters.Services.Activated();
         foreach (var entry in candidate.Entries)
         {
@@ -877,7 +881,21 @@ public sealed class EditorPanel : IShellModule
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
+        var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
+        if (ran.Length > 0)
+        {
+            _runs.Follow(run.GetProperty("job").GetUInt64(), ran);
+        }
+        var (line, value, lines) = (_status.Text, _value, _status.MaxLinesVisible);
         Shown(run, result);
+        // A run of another script than the one shown is not told here: the Console has its end, and the views have its drawing.
+        if (_says != said && !_runs.Here(_script, _document))
+        {
+            Say(RunScripts.Left(line, ran));
+            Holds(value);
+            _status.MaxLinesVisible = lines;
+            return;
+        }
         // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one, also
         // where the line says what the run before it did.
         if (_says != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
@@ -960,6 +978,7 @@ public sealed class EditorPanel : IShellModule
         if (_registered.In(Open))
         {
             _active.Clear();
+            _runs.Clear();
             _shown = string.Empty;
             _goes = null;
             // Why the field takes no change may be of the solve that is open now.
@@ -1025,8 +1044,11 @@ public sealed class EditorPanel : IShellModule
         _code.FocusMode = _code.PlaceholderText.Length == 0 ? Control.FocusModeEnum.All : Control.FocusModeEnum.None;
         _offers.Visible = view.Unavailable == ScriptField.NoScript;
         _choice.Visible = view.Refused;
+        _script = ShellAdapters.Services.Shows?.Id ?? (view.Other ? null : _script);
         if (view.Other)
         {
+            // What the line said was of the script before.
+            Say(string.Empty);
             _checked = null;
             Unread(null);
             _diagnostics.Clear();

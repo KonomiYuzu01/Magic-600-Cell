@@ -648,6 +648,19 @@ class ShellProject(unittest.TestCase):
         self.assertIn("_received = posted.Qpc", shell)
         self.assertIn("finally { _evidence?.Evidence(8, _received = previous); }", shell)
 
+    def test_evidence_of_what_was_found_and_shown(self):
+        library, host = text(PROJECT / "HostLibrary.Evidence.cs"), text(ROOT / "renderer/bridge/host/src/evidence.rs")
+        for export in ("m6h_evidence", "m6h_evidence_named"):
+            self.assertIn(f'"{export}",', library)
+            self.assertIn(f'extern "C" fn {export}(', host)
+        named = host.split('extern "C" fn m6h_evidence_named(', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("1 => Row::Help {", named)
+        self.assertIn("2 => Row::Layout {", named)
+        plain = host.split('extern "C" fn m6h_evidence(', 1)[1].split("\n}\n", 1)[0]
+        for line in ("13 => { state.sought = state.press; return }", "Row::Located {", "15 => Row::Density {"):
+            self.assertIn(line, plain)
+        self.assertIn("piece: other & 0xF_FFFF, views: other >> 40, place: (other >> 20) & 0xF_FFFF", plain)
+
     def test_evidence_of_the_solvers_repair(self):
         host = text(ROOT / "tools/looklab/app/Chrome/Ui/JumbleHost.cs")
         self.assertIn("Evidence(9", host)

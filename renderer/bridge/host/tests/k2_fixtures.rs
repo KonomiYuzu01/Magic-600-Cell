@@ -272,6 +272,13 @@ fn the_turn_of_the_reference_moves_the_named_piece_within_the_layer() {
             "orbit {orbit} lets the turn pass"
         );
     }
+    // The scripted play says where the piece ends.
+    let table = json::parse(&std::fs::read(repo().join("renderer/shell/k2_reference/rehearse.json")).unwrap()).unwrap();
+    let ended = place(&end);
+    let names = c600_names::Names::new(Arc::new(kernel), exact).unwrap();
+    let name = names.typed(c600_names::Object::Position(ended)).unwrap();
+    let said = at(&table, "says/M5").as_str().unwrap();
+    assert!(said.contains(&format!("{name} ")) && said.contains("is in the second layer"), "{name}: {said}");
 }
 
 /// What a reopening must never lose, on M5's start state with all that a solver can set there: a lock, the working orbit, the

@@ -70,6 +70,9 @@ internal static class EditorWords
     /// <summary>Whether a text holds nothing but blanks and comments, as a new script does: that is no mistake yet.</summary>
     public static bool IsEmpty(string text) => Comments.IsMatch(text);
 
+    /// <summary>The answer to a press that began a run.</summary>
+    public static string Runs(string row) => $"{row} is running";
+
     /// <summary>How a run ended, in a sentence. Its job and its code are in the Console's record (<see cref="RunLines"/>).</summary>
     public static string Ended(string status, string? detail)
     {
@@ -154,6 +157,47 @@ internal sealed class ClickWait
         }
         _said = null;
         return true;
+    }
+}
+
+/// <summary>Whether what the panel's line would say of a run is about the script that the field shows (K2): a line about one script's run never
+/// stands on another. The Console and the views tell of every run. A run is of the script that its version was activated from, and of any
+/// script that has the text of that version, as one that was closed and opened again.</summary>
+internal sealed class RunScripts
+{
+    private readonly Dictionary<string, (string? Script, string Text)> _versions = new(StringComparer.Ordinal);
+    private (ulong Job, (string? Script, string Text)? Of)? _newest;
+
+    /// <summary>The rows of a version that was activated now. script: the open script that the field showed, by its id, or null where the
+    /// field is no script of a session. text: the digest of its text.</summary>
+    public void Activated(string module, IEnumerable<string> entries, string? script, string text)
+    {
+        foreach (var entry in entries)
+        {
+            _versions[$"tool.{module}.{entry}"] = (script, text);
+        }
+    }
+
+    /// <summary>The newest run, once for each answer about it. It keeps the version that it began with.</summary>
+    public void Follow(ulong job, string row)
+    {
+        if (_newest?.Job != job)
+        {
+            _newest = (job, _versions.TryGetValue(row, out var version) ? version : null);
+        }
+    }
+
+    /// <summary>Whether that run is of the script that is shown.</summary>
+    public bool Here(string? script, string text) => _newest?.Of is not { } of || of.Script == script || of.Text == text;
+
+    /// <summary>What the line says once a run of another script has ended: what it said, without that the run goes on.</summary>
+    public static string Left(string line, string row) => line == EditorWords.Runs(row) ? string.Empty : line;
+
+    /// <summary>Another session has none of these versions.</summary>
+    public void Clear()
+    {
+        _versions.Clear();
+        _newest = null;
     }
 }
 

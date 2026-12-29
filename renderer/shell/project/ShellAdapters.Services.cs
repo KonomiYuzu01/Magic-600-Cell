@@ -607,7 +607,8 @@ public partial class Shell
             lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>
                 new Loss("A running job: " + (job.Row is { } row && chrome.Registry.Commands.TryGetValue(row, out var command) ? command.Label : $"{job.Owner} job {job.Job}"))));
         }
-        if (D02.ShellJumble.TuningHost is { } tuning && IsInstanceValid(tuning) && tuning.Model.Pending)
+        // Where the settings keep the look, the next start has it again.
+        if (D02.ShellJumble.TuningHost is { } tuning && IsInstanceValid(tuning) && tuning.Model.Pending && ShellAdapters.Overlay.Session.Settings?.Brings("theme.knob") != true)
         {
             lost.Add(new Loss("A change of the appearance that was tried and not saved"));
         }

@@ -129,14 +129,14 @@ No new host row is needed. A successful `macro.select` marks the view. The solve
 
 The places come from the kernel's model, which starts at solved and must reach the state digest of every action that the judge's own replay composed. With Jumble on it does not, and nothing is proven of places. "Cell 1" is the cell that the window names C1, number 0 in the kernel, and no other.
 
-For M5.5 the table of `handoff.py --table` names its items after the facts, `place 7415` and `in the layer: yes` (or `no`), so that a table made for another fact proves nothing. The judge says both names under `missing` when it did not find them.
+For M5.5 the table of `handoff.py --table` names its items after the facts, `place 7415` and `in the layer: yes` (or `no`), so that a table made for another fact proves nothing. The judge says both names under `missing` when it did not find them. Its answer always has the place, its name as the program writes it and the layer under `facts` (`place`, `name`, `in_layer`): `judge_runs.py` makes the table from these and judges again, and so may whoever judges a solver's unit.
 
-**The host does not write these four rows yet.** Without them M5.1, M5.3, M5.5, M11.1 and M11.2 are unprovable. Their kinds enter the reader's list (`KINDS` in `src/evidence.rs`) in the same change as the host's.
+These four rows carry M5.1, M5.3, M5.5, M11.1 and M11.2. In a stream of a program from before them the sentences stay unprovable.
 
 | Kind | Fields and moment |
 | --- | --- |
-| `located` | The window showed a found object: piece `id`, place `order`, `state`, `press`, and in `look` the views that showed it, bit 0 Global and bit 1 Local. |
-| `counted` | The host completed a `filter.preview`: job `id`, digest of the canonical definition `row`, `state`, matched pieces `rows`, matched stickers `events`, and the digest of the canonical ascending list of places `last`. |
+| `located` | The window showed the object that a press on `object.locate` found: piece `id`, place `order`, `state`, the `press` that asked, and in `look` the views that show it, bit 0 Global and bit 1 Local. A row when a view comes to show it, so at most two for a state, while the piece stays selected. None for a piece off the lattice, and none for a place that was asked for by its own name. |
+| `counted` | The host completed a `filter.preview`: job `id`, digest of the canonical definition `row`, `state`, matched pieces `rows`, matched stickers `events`, and the digest of the canonical ascending list of places `last`. A count that ran without a job has its command's `id`. |
 | `help` | The window opened a help card: `press`, and the digest of its topic `row`. |
 | `density` | The window changed the density, also by an undo or a redo of the layout, but not when it takes up the stored layout of a solve that it opens (M11's start has one): `press`, and the places of the old and the new preset in the design system's list, `was` and `now`, 0 for the densest. |
 
@@ -146,7 +146,7 @@ For M5.5 the table of `handoff.py --table` names its items after the facts, `pla
 
 | Line | Failed or unprovable by the record | Rows |
 | --- | --- | --- |
-| 1 | No document was saved before the first action in the history of moves, or none of known name and digest | `dispatch` and `end` of `file.document.save` and `save_as`, the driver's `press`, the log's `input` and `sealed` |
+| 1 | No document was saved before the first action in the history of moves, or none of known name and digest | `dispatch` and `end` of `file.document.save` and `save_as`, `saved` with the name and the text that the program wrote, the driver's `press`, the log's `sealed`. In a stream without `saved`, the name that the solver typed for `save_as` in the log's `input` |
 | 2 | A commit whose last picture before the press does not show its preview on the state that it changes; a press that is missing or used twice; an imported macro, another caller, or an action on what the start had; 8 turns in a row of the scramble or of its inverse, in the commits that stand read as one word or in one that was taken back; the seed in a text that was typed (unprovable) | As for M1, asked for each commit; `import`, `origin` and `steps` of the replay |
 | 3 | Too many commits; an orbit that is not exact; a result that did not stand on the screen; too few credits for the handwork | The recipe, step by step on labels; `previews.command`, which is the digest of the word with its block; the `job` in which that preview came, and its press; `handed`, `done`, `frame`, `delivery` |
 | 4 | An orbit that is not right or not locked at the end; no document saved after the last commit; more than 10 inputs from a finished orbit to the next preview | `orbits` of the last action, the saves as in line 1, the log's `input` rows |
@@ -192,7 +192,7 @@ The first line is the header, with exactly `format` (`c600-k2-evidence-1`), `att
 
 The command's ID goes in as a digest because the ID of a played step holds the name of a recording. No row holds a path, a name, a text of the solver or a key.
 
-J4 uses the driver's existing vocabulary and header. These additional host bodies require the J4 reader. The window submits through `m6h_evidence` to the host's own sequence and queue. The driver's choices have a separate sequence.
+J4 uses the driver's existing vocabulary and header. These additional host bodies require the J4 reader. The window submits through `m6h_evidence`, and through `m6h_evidence_named` what goes in as the digest of a name, to the host's own sequence and queue. The driver's choices have a separate sequence.
 
 | Kind | Fields and transition |
 | --- | --- |
@@ -208,13 +208,16 @@ J4 uses the driver's existing vocabulary and header. These additional host bodie
 | `rows` | The host hands a repair result to the window in `m6h_job_result`. Session job `id`, command ID digest `command`, cap `look`, base digest `state`, state and protection counters `order` and `epoch`, row count `rows`, SHA-256 of the canonical row array `last`, and `actions` (0 complete, 1 stale, 2 stopped or incomplete). A cancelled job with no value has only its existing terminal fate. |
 | `events` | The window mounts the list for job `id`. The first 60 bits of the displayed tuples' SHA-256 are `row`. An initial mark sets `actions`. A bare sample has no job and cannot prove display of a session result. |
 | `actions` | The window successfully stages a pick at `press` from job `id`. One-based index `row`, x, d, y, z in `look`, `order`, `decision`, `frame`, and the positive magnitude of the drop in `events`. |
-| `checked` | A completed `file.log.check` job `id` read a file with the SHA-256 `last` and answered in `actions`, 1 for passed and 0 for not. No program writes it yet. |
+| `checked` | A completed `file.log.check` job `id` read a file with the SHA-256 `last` and answered in `actions`, 1 for passed and 0 for not. |
+| `saved` | The command `id` (`file.document.save` or `save_as`) wrote a document: the digest `row` of its name with the folder, as the driver's seals name it, and the SHA-256 `last` of the bytes. |
+| `view` | The layout that the window shows from here on, once for the first one and once for each change: the digest `row` of its ID, and in `look` 1 if it holds the research pane, 0 if not. |
+| `counted`, `located`, `help`, `density` | "M5 and M11" above says what each holds. |
 | `copy` | The parent launch starts a practice-copy process with derived launch `id` (`(parent << 32) \| k`). Copy rows share the same pipe in whole-row writes `<= 4096` bytes, keep their own `seq`, openings and works apart from the solve, and require both an `opening` and a `stop` with matching summary in `ends.launches[*].copies`. |
 | `ropen` | A research session starts with research opening `opening` (counting from 1 per launch, apart from solve openings) and `epoch` (`0` new, `1` reopen), so M9 sessions stay separate from solves. |
 | `rclose` | Research opening `opening` closed after all its research jobs ended; an unclosed research session at `stop` fails completeness. |
 | `rbegin` | A research job `id` (from 1 per launch, counted in `works.research`) starts inside `opening` for row/operation digest `row` and optional command digest `command`, before work finishes. |
 | `rfile` | A completed research job `id` in `opening` binds file `order` (`0` manifest or certificate, `1..` members or inputs) by stored SHA-256 `state` and byte length `actions` from the worker's existing grant/report digests, so a judge can tie a scored run to imported files without re-hashing on the frame thread. |
-| `rend` | Research job `id` in `opening` ends once with `fate`, research-data digest `state`, primary run/manifest/file digest `last` (zero if absent), small closed code or count `order` (verdict `1=pass 2=fail 3=not_applicable`, reproduction `1=same 2=not_run 3=refused`, or row count; `0` if none or non-completed), and `actions` (file/check/ready count or check index). |
+| `rend` | Research job `id` in `opening` ends once with `fate`, research-data digest `state`, primary run/manifest/file digest `last` (zero if absent; for `research.open` the digest of the first frame of the session's journal, which tells one session from another, and zero from an earlier program), small closed code or count `order` (verdict `1=pass 2=fail 3=not_applicable`, reproduction `1=same 2=not_run 3=refused`, or row count; `0` if none or non-completed), and `actions` (file/check/ready count or check index). |
 | `rread` | The window reads a research receipt for job `id` in `opening`: row digest `row`, current research digest `state`, primary digest `last`, D2 state `look` (`0=current 1=empty 2=loading 3=busy 4=stale 5=error`), and this receipt's own `order` and `actions` so an earlier run's verdict is never told for a later one. |
 | `overlay` | What is in force of the solver's customisations from here on: once at each start with what was found, before anything is laid, and then whenever it changes. `state` is the digest of the effective settings, zero while the program's own stand and nothing was laid over them. `last` is the SHA-256 of the file `overlay.json` that they were laid from, zero without one. `look` says how the file was found (`0` none, `1` used, `2` damaged and set aside, `3` unreadable, `4` safe mode, which reads none), and `rows` counts its entries that are not in force. A change that the solver asked for and did not confirm, and a file that cannot be read any more, change nothing in force and have no row. |
 | `rrefused` | A synchronous research call was refused in `opening` (`0` if none) for operation digest `row` and error-code digest `command`, so refusals are recorded without losing the stream or leaking paths. |
@@ -232,14 +235,14 @@ M7 uses the replay's exact off-lattice flag and checked exit projection. M8 star
 1. Imports that completed before the run in the same research session have a row for the named manifest (`order` 0) and for each claim file, by digest. The run's own object lists the files that it took. R01 is the certificate of one of its checks, and an input with the name of a claim file has the digest of that file.
 2. The report in the run's object has the verdict `pass`, and the run's row agrees. A completed `research.check.report` of that run has a `rread` of a current answer.
 3. A completed `research.run.reproduce` of that run after it has the answer `same` in its object and in its row.
-4. Each research session closed before the solver's last decision, and the solve was open then. After the prepared actions the solve holds only the window's layout and its running time, and no preview came after the first research opening. A session that stays open is unprovable, because no row says which view the solver was in.
+4. Each research session closed before the solver's last decision, and the solve was open then. After the prepared actions the solve holds only the window's layout and its running time, and no preview came after the first research opening. A session that stays open is left if the last `view` row before that decision shows a layout without the research pane. The sentence fails if that layout holds the pane, and is unprovable without such a row.
 5. The item `verdict` of the statement says `pass`, as the run's report does. The table for `handoff.py --table` has the item `{"name": "verdict", "kind": "status", "expected": "pass"}`. It names no claim, because the solver may name R01 in another sentence than the verdict.
 
 With several runs of R01 the one that comes furthest counts. Rows and objects that contradict each other fail the unit. A missing object is unprovable.
 
 `unit` checks the other actions of the solve for M9 as for a task without a judge. A commit needs a press of its own. A layout that the window stored uses no press up. If it names none, the window must have heard an input of the solver before it in the same launch, or the unit is unprovable.
 
-`evidence` follows a research session as it does a solve: `ropen` with the end of `research.open` takes the opening from the journal of the session, and the end of `research.check.run` and `research.run.reproduce` takes the action. `ropen` does not name the session, so two sessions that could be the one are unprovable. `unit` replays no research session, because it has no turns.
+`evidence` follows a research session as it does a solve: `ropen` with the end of `research.open` takes the opening from the journal of the session, and the end of `research.check.run` and `research.run.reproduce` takes the action. `ropen` does not name the session, but the end of `research.open` does, by its `last`. In a stream of an earlier program, which gave zeros there, two sessions that could be the one are unprovable. `unit` replays no research session, because it has no turns.
 
 ### M6 and M10
 
@@ -254,7 +257,7 @@ With several runs of R01 the one that comes furthest counts. Rows and objects th
 | M6 5 | One word of two steps with the literal of that preview, which the solver had on the screen and pressed for |
 | M6 6 | The main journal ends at the start digest, and after the prepared entries it has none but those of the layout history. Those do not count, as in `left()` of `beside.py`: the solver opens the editor in the original, which moves its panes, and the window stores that |
 | M10 1 | A completed `file.log.export`, and a log outside the solve's folder that is none of the start's and whose moves reach the start digest on the judge's own arrays |
-| M10 2 | A `checked` row for the damaged log with 0. The judge shows itself that the two logs differ in nothing but the saved state. **No program writes `checked` yet**, so the sentence stays unprovable. The reader knows its fields: `id` the job of `file.log.check`, `last` the SHA-256 of the checked bytes, `actions` 1 for passed and 0 for not |
+| M10 2 | A `checked` row for the damaged log with 0. The judge shows itself that the two logs differ in nothing but the saved state. In a stream without the row the sentence stays unprovable. Its fields: `id` the job of `file.log.check`, `last` the SHA-256 of the checked bytes, `actions` 1 for passed and 0 for not |
 | M10 3 | The journal's `request` of the import is made again from the file's name, its SHA-256 and the confirmation. A check was completed before it in the same launch, and a checkpoint that reaches the state before the import, without an import of its own, is in `saves` |
 | M10 4 | `preferences` of `workspace.json` equal those of the start. Each `state` row holds the digest of the start's unsaved scripts, or those scripts stand in the session log that was kept at last |
 | M10 5 | Undo and redo of the import, pressed for in a later launch, back to the start digest and forth to the log's state |

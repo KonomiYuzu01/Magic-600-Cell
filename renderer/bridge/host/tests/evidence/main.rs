@@ -157,6 +157,13 @@ fn works(told: &Told) -> Vec<Work> {
             "rread" => &["opening", "id", "row", "state", "last", "look", "order", "actions"],
             "rrefused" => &["opening", "row", "command"],
             "overlay" => &["last", "look", "rows", "state"],
+            "counted" => &["id", "row", "state", "rows", "events", "last"],
+            "checked" => &["id", "last", "actions"],
+            "saved" => &["id", "row", "last"],
+            "located" => &["id", "look", "order", "state", "press"],
+            "help" => &["press", "row"],
+            "view" => &["row", "look"],
+            "density" => &["press", "was", "now"],
             other => panic!("a row of the kind {other}"),
         };
         let mut names = [own, &["at", "from", "kind", "launch", "seq"]].concat();
@@ -477,6 +484,10 @@ fn a_research_session_is_recorded_whole_and_keeps_the_solve_apart() {
     let of = |kind: &str| rows.iter().filter(|r| word(r, "kind") == kind).collect::<Vec<_>>();
     assert_eq!((of("ropen").len(), of("rclose").len()), (1, 1), "research session must open and close");
     assert!(!of("rrefused").is_empty(), "refused research call must be told as refused");
+    // The end of the opening names the session by the first frame of its journal.
+    let opened = of("rbegin").into_iter().find(|r| word(r, "row") == sha256_hex(b"research.open")).expect("an opening");
+    let first = frames(&std::fs::read(place.0.join("research/journal")).expect("the session's journal")).remove(0).0;
+    assert!(of("rend").iter().any(|r| at(r, "id") == at(opened, "id") && word(r, "last") == first));
     let import_h = sha256_hex(b"research.archive.import");
     let check_h = sha256_hex(b"research.check.run");
     let report_h = sha256_hex(b"research.check.report");
@@ -566,6 +577,53 @@ fn a_row_holds_numbers_digests_and_the_words_of_the_format() {
     }
 }
 
+/// Never: a count, a check or a save whose row names another job, other places or another text than its answer, a found object that
+/// names the press of a later input or a state that nobody saw, and a name in place of its digest.
+#[test]
+fn what_was_found_shown_and_saved_has_a_row() {
+    let place = Place::new("found");
+    let told = told("found", &place);
+    whole(&told);
+    let rows = &told.lines[..told.lines.len() - 1];
+    let of = |kind: &str| rows.iter().filter(|row| word(row, "kind") == kind).collect::<Vec<_>>();
+    // The end of the job, or of the command that ran at once, that did this row.
+    let end = |row: &str| -> Vec<&Value> {
+        let own = of("dispatch").into_iter().filter(|r| word(r, "row") == sha256_hex(row.as_bytes()));
+        let begun = |work: &str, key: &str, value: &Value| of("begin").into_iter().find(|b| word(b, "work") == work && at(b, key) == value);
+        own.map(|route| {
+            let (id, command) = (at(route, "id"), at(begun("dispatch", "id", at(route, "id")).unwrap(), "command"));
+            let (work, id) = begun("job", "command", command).map_or(("dispatch", id), |job| ("job", at(job, "id")));
+            of("end").into_iter().find(|end| word(end, "work") == work && at(end, "id") == id).unwrap()
+        }).collect()
+    };
+    let one = |kind: &str| match of(kind)[..] { [row] => row, ref all => panic!("{} rows of the kind {kind}", all.len()) };
+
+    let kernel = c600_kernel::Kernel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets")).unwrap();
+    let layer = kernel.layer_members(0, 2).unwrap();
+    let places = Value::Array(layer.pieces.iter().map(|&place| Value::Int(place as i64)).collect());
+    let (counted, count) = (one("counted"), end("filter.preview"));
+    assert_eq!((at(counted, "id"), number(counted, "rows"), number(counted, "events")),
+        (at(count[0], "id"), layer.pieces.len() as i64, layer.slots.len() as i64));
+    assert_eq!((word(counted, "last"), word(counted, "state")), (&*sha256_hex(places.canonical().as_bytes()), kernel.solved().digest()));
+    let checked = one("checked");
+    assert_eq!((at(checked, "id"), word(checked, "last"), number(checked, "actions")), (at(end("file.log.check")[0], "id"), &*sha256_hex(b"no log"), 0));
+
+    let (saved, name) = (of("saved"), sha256_hex(b"files/plan.6cs"));
+    let text = sha256_hex(&std::fs::read(place.0.join("files/plan.6cs")).expect("the saved text"));
+    let ids: Vec<_> = saved.iter().map(|row| at(row, "id")).collect();
+    assert_eq!(ids, [at(end("file.document.save_as")[0], "id"), at(end("file.document.save")[0], "id")]);
+    assert!(saved.iter().all(|row| (word(row, "row"), word(row, "last")) == (&*name, &*text)));
+
+    let located = one("located");
+    let numbers = ["id", "order", "look", "press"].map(|name| number(located, name));
+    assert_eq!((numbers, word(located, "state")), ([177_119, 7_415, 3, 501], kernel.solved().digest()));
+    let help = one("help");
+    assert_eq!((number(help, "press"), word(help, "row")), (502, &*sha256_hex(b"protection.orbit.unlock")));
+    let views: Vec<_> = of("view").iter().map(|row| (word(row, "row").to_owned(), number(row, "look"))).collect();
+    assert_eq!(views, [(sha256_hex(b"analyse"), 1), (sha256_hex(b"solve"), 0)]);
+    assert_eq!(["press", "was", "now"].map(|name| number(one("density"), name)), [502, 1, 0]);
+}
+
 #[test]
 fn j4_refused_press_has_a_reason() {
     let told = told("commands", &Place::new("j4-refused"));
@@ -630,7 +688,7 @@ fn j4_only_the_drawn_head_has_a_frame() {
 /// is drawn at random, differs, and what comes from it.
 #[test]
 fn the_program_says_the_same_with_the_record_on() {
-    for scene in ["commands", "rollback", "playback", "openings", "panics", "research"] {
+    for scene in ["commands", "rollback", "playback", "openings", "panics", "research", "found"] {
         let (on, off) = (Place::new("same"), Place::new("same-off"));
         let with = told(scene, &on);
         let (child, none) = start(scene, &off, false);

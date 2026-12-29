@@ -71,6 +71,10 @@ public sealed class ShellChrome
     internal JumbleHost? Jumble { get; }
     /// <summary>ADR-D02.47's tuning panel (B30), with D02 on: a tab of the right dock that the palette opens.</summary>
     internal TuningPanel? Tuning { get; }
+    /// <summary>For the private record of a unit (Shell.Evidence.cs): the topic of a help card that opened, and the places in the
+    /// design system's list of the density before a change and after it. Nobody hears of them in ordinary use.</summary>
+    internal Action<string>? HelpOpened { get; set; }
+    internal Action<int, int>? DensityChanged { get; set; }
     /// <summary>Whether sample mode is on: launch.py --sample sets M600_SAMPLE=1.</summary>
     public static bool SampleOn => System.Environment.GetEnvironmentVariable("M600_SAMPLE") == "1";
     /// <summary>K2 P2: who gets a key or a press of the pointer (<see cref="InputRoutes"/>).</summary>
@@ -505,6 +509,15 @@ public sealed class ShellChrome
         ShellScene.Load(frame, palettes, () => (look.Family, look.SceneLook),
             name => appearance.Edit(a => a.SetSceneLook(name), true, true));
         appearance.Changed += (rebuild, scene) => ShellScene.Refresh();
+        int Dense() => design.Densities.ToList().IndexOf(look.Density);
+        int dense = Dense();
+        // What a solve brings along as the window opens it, or takes away again, is no change of the solver's.
+        appearance.Changed += (_, _) =>
+        {
+            int was = dense;
+            dense = Dense();
+            if (was != dense && !overlay.TakesUp) DensityChanged?.Invoke(was, dense);
+        };
         if (ShellJumble.On) ShellStatus.Load(frame, folder);
         void NextPreset()
         {
@@ -631,7 +644,11 @@ public sealed class ShellChrome
                     // ADR-D01.74: the key list's topic pins the key map, or lets it go; its List button opens the list.
                     if (topic == HelpCatalog.Keys) { if (keyMap != null) keyMap.Shown.Pin(!keyMap.Shown.Pinned); else if (sheet.IsOpen) sheet.Close(); else { sheet.Open(); if (asked?.Kind == "key") sheet.FinishOpening(); } }
                     else if (topic == null) frame.Say(HelpRoute.None, true);
-                    else if (helpCatalog.Resolve(topic) is { } resolved) helpCard.Open(helpCatalog.Card(resolved), frame.GetLocalMousePosition(), asked?.Kind == "key");
+                    else if (helpCatalog.Resolve(topic) is { } resolved)
+                    {
+                        helpCard.Open(helpCatalog.Card(resolved), frame.GetLocalMousePosition(), asked?.Kind == "key");
+                        HelpOpened?.Invoke(resolved.Id);
+                    }
                     else frame.Say("No help topic named " + topic, true);
                     break;
                 case var menu when keymap.Radials.ContainsKey(menu):

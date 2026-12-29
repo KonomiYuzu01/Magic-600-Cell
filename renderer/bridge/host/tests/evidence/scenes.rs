@@ -6,6 +6,7 @@ use super::*;
 use c600_command::digest;
 use c600_render::FakeCore;
 use c600_session::disk::{Disk, FsDisk};
+use c600_shell_host::filters::m6h_filter_prepare;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep};
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::research::{
@@ -13,7 +14,7 @@ use c600_shell_host::research::{
     m6h_research_read, m6h_research_status,
 };
 use c600_shell_host::results::*;
-use c600_shell_host::services::m6h_open_folder;
+use c600_shell_host::services::{m6h_documents, m6h_invoke_on, m6h_open_folder};
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use c600_tools::tool::named_word_block;
@@ -51,6 +52,7 @@ pub fn play(name: &str, root: &Path) {
         "silent" => silent(root),
         "turns" => turns(root),
         "customised" => customised::play(root),
+        "found" => found(root),
         other => panic!("no scene {other}"),
     }
 }
@@ -1115,6 +1117,75 @@ fn views() {
 
 /// A full M9 research flow beside a live solve: refused import, valid import, claims, R01 check + report + read +
 /// reproduce, second failed check, synchronously refused call, close, and solve untouched.
+/// The rows that say what was counted, checked and saved, and what only the window knows: an object that it showed, a help card, the
+/// layouts and a density.
+fn found(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    // Sends a row, over what stands of the document that it names, and gives its receipt.
+    let done = |row: &str, args: Value| {
+        if let Some(id) = args.get("document") {
+            // SAFETY: a live handle.
+            run.ok(unsafe { m6h_documents(run.host) });
+            let view = run.answer();
+            let mark = at(&view, "documents").as_array().unwrap().iter().find(|one| at(one, "document") == id).unwrap();
+            let mark = ["document", "number", "edit", "sha256", "file"].map(|key| (key, at(mark, key).clone()));
+            let expect = json::object([("opening", at(&view, "opening").clone()), ("document", json::object(mark))]).canonical();
+            let (args, mut job) = (args.canonical(), 0);
+            // SAFETY: a live handle, readable bytes and a writable job.
+            run.ok(unsafe {
+                m6h_invoke_on(run.host, expect.as_ptr(), expect.len(), row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job)
+            });
+        } else {
+            run.invoke(row, args);
+        }
+        let command = at(&run.answer(), "command").clone();
+        loop {
+            if let Some(receipt) = run.receipts().into_iter().find(|one| at(one, "command") == &command) {
+                return receipt;
+            }
+            run.pump();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let request = r#"{"text":"layer(C1, L2)"}"#;
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_filter_prepare(run.host, request.as_ptr(), request.len()) });
+    let asked = run.answer();
+    done("filter.preview", json::object([("predicate", at(&asked, "candidate/predicate").clone()), ("revision", at(&asked, "revision").clone())]));
+    let files = root.join("files");
+    std::fs::create_dir(&files).expect("a folder");
+    std::fs::write(files.join("bad.c600log"), "no log").expect("a file");
+    let folder = path(&files);
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_open_folder(run.host, folder.as_ptr(), folder.len()) });
+    done("file.log.check", args([("file", "files/bad.c600log")]));
+    let made = done("file.document.new", args([("kind", "script")]));
+    let id = word(at(&made, "document"), "document").to_owned();
+    done("file.document.save_as", args([("document", &id), ("destination", "files/plan.6cs")]));
+    done("file.document.save", args([("document", &id)]));
+    // The press that asked is over when the views have turned to what was found.
+    let mut frame = M6hFrame::default();
+    // SAFETY: a live handle and a writable frame.
+    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    let revision = frame.engine_revision;
+    m6h_evidence(1, 501, 0);
+    m6h_evidence(13, 0, 0);
+    m6h_evidence(1, 0, 0);
+    m6h_evidence(14, revision + 1, 0);
+    m6h_evidence(14, revision, 177_119 | 7_415 << 20 | 3 << 40);
+    m6h_evidence(1, 502, 0);
+    let named = |kind, value, name: &str| {
+        // SAFETY: readable bytes.
+        unsafe { m6h_evidence_named(kind, value, name.as_ptr(), name.len()) }
+    };
+    named(1, 0, "protection.orbit.unlock");
+    named(2, 1, "analyse");
+    named(2, 0, "solve");
+    m6h_evidence(15, 1, 0);
+    run.close();
+}
+
 fn research(root: &Path) {
     let run = Run::new();
     run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);

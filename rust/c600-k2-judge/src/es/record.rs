@@ -225,7 +225,8 @@ impl<'a> Record<'a> {
         self.pressed(act.launch, self.route(act.launch, job)?).map(drop).map_err(|_| Unprovable)
     }
 
-    /// The saves of documents in their order: each command that saves one, and whether it did. The driver's row names the document.
+    /// The saves of documents in their order: each command that saves one, and whether it did. The program's row names the document and
+    /// its text by their digests. For a program without that row the name is the one that the solver typed.
     /// A practice copy keeps its texts apart, so the seals of the unit's own files say nothing of what it saved.
     pub fn saves(&self, log: &[Value]) -> Check<Vec<Save>> {
         let rows = [b"file.document.save".as_slice(), b"file.document.save_as"].map(sha256_hex);
@@ -235,8 +236,13 @@ impl<'a> Record<'a> {
                 let end = one(host.of("end", "dispatch", n(route, "id")?))?;
                 if s(end, "fate")? != "completed" { continue }
                 let row = self.pressed(launch, route).and_then(|press| n(press.row, "row")).unwrap_or(0);
-                let name = (s(route, "row")? == rows[1]).then(|| typed(log, row)).flatten();
-                saves.push(Save { launch: parent(launch), copy: launch != parent(launch), at: n(end, "at")?, row, name });
+                let told = host.of("saved", "", n(route, "id")?).next();
+                let file = match told {
+                    Some(told) => Some(s(told, "row")?.to_owned()),
+                    None => (s(route, "row")? == rows[1]).then(|| typed(log, row)).flatten().map(|name| sha256_hex(format!("files/{name}").as_bytes())),
+                };
+                let wrote = told.map(|told| s(told, "last").map(str::to_owned)).transpose()?;
+                saves.push(Save { launch: parent(launch), copy: launch != parent(launch), at: n(end, "at")?, row, file, wrote });
             }
         }
         saves.sort_by_key(|save| (save.launch, save.at));
@@ -264,7 +270,10 @@ pub(super) struct Save {
     pub copy: bool,
     /// The driver's row of the press, or 0 where nobody knows it.
     pub row: u64,
-    pub name: Option<String>,
+    /// The digest of the document's name with its folder, as the driver's seals have the name.
+    pub file: Option<String>,
+    /// The digest of the text that the program wrote, if its row says it.
+    pub wrote: Option<String>,
 }
 
 /// How many replies of the solver, and how many inputs of a person, stand between two rows of the driver's log. A key, a chord, a

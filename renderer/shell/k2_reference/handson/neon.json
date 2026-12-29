@@ -48,7 +48,7 @@
     {"do": "release", "key": "C"},
     {"do": "wait", "ms": 1200}
    ],
-   "see": "The top bar says that the puzzle is off the lattice, and the counts under the views say how many pieces are.",
+   "see": "The top bar says that the puzzle is off the lattice. Under the Global view, N counts the seams and off lattice counts the pieces.",
    "host": [{"row": "jumble.twist.menu", "outcome": "done"}],
    "changes": true
   },
@@ -73,7 +73,7 @@
     {"do": "press", "key": "Enter", "with": []},
     {"do": "wait", "ms": 900}
    ],
-   "see": "The Local view names the cap C20 now, with other counts.",
+   "see": "The Local view names the cap C20 now, and its N_c says that no seams are at this cap yet.",
    "host": [],
    "changes": false
   },
@@ -87,7 +87,7 @@
     {"do": "release", "key": "C"},
     {"do": "wait", "ms": 1200}
    ],
-   "see": "More pieces are off the lattice than before.",
+   "see": "There are more seams than before: N under the Global view and N_c under the Local view are both higher.",
    "host": [{"row": "jumble.twist.menu", "outcome": "done"}],
    "changes": true
   },
@@ -151,7 +151,7 @@
     {"do": "press", "key": "Z", "with": ["Ctrl"]},
     {"do": "wait", "ms": 1000}
    ],
-   "see": "Fewer pieces are off the lattice, and the top bar still says off the lattice.",
+   "see": "There are fewer seams: N is as it was after the first turn, and the top bar still says off the lattice.",
    "host": [{"row": "session.undo", "outcome": "done"}],
    "changes": true
   },

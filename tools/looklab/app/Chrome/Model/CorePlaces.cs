@@ -172,6 +172,9 @@ public sealed class CorePlaces
     // The slot that stands for a position of an orbit (sample data), or null.
     public int? Slot(int orbit, int position) => position >= 0 && position < PiecesOf(orbit) ? firstSlot[orbitPieces[orbit][position]] : null;
 
+    // The place that has these slots, by its number in the kernel, which is that of the piece whose home it is, or null.
+    public int? PlaceOf(IReadOnlyList<int> slots) => slots.Count > 0 && Array.IndexOf(firstSlot, slots.Min()) is >= 0 and var place ? place : null;
+
     // A point of a cell's frame (already divided by the radius) in the world: geometry.hlsl's framePoint.
     private double[] Framed(int cell, double[] v)
     {
@@ -234,6 +237,9 @@ public sealed class CorePlaces
         var (point, pastEye) = Look(slot, view);
         return pastEye ? SeenPoint.None : point;
     }
+
+    // The centre of a cell's cap as a view sees it.
+    public SeenPoint SeenCell(int cell, CoreView view) => CellCentre(cell) is var centre ? Look(cell, centre, centre, view).Point : default;
 
     private (SeenPoint Point, bool PastEye) Look(int slot, CoreView view)
     {

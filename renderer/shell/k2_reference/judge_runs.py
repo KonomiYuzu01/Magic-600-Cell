@@ -5,7 +5,8 @@
 PLAYED is an `--out` folder of rehearse.py or a folder over some of them, and EXE is `c600-k2-judge`. Each played unit of the tasks that
 have a judge of their own (JUDGED) is judged against the start facts it was played from. Its verdict, the first line of the task that does
 not hold and the judge's reason go into `report.md`, in a line of their own under the unit's heading, in the place of an older one. Nothing
-is written into the unit's own folder. The answer is 0 if every unit passed, 1 if one did not, and 2 if there is none. Standard library only.
+is written into the unit's own folder. The finish statement of M9 is read for the verdict, and that of M5 for what the judge found at the
+end, so M5 is judged twice. The answer is 0 if every unit passed, 1 if one did not, and 2 if there is none. Standard library only.
 """
 from __future__ import annotations
 
@@ -22,21 +23,45 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import handoff  # noqa: E402
 
-JUDGED = ("M1", "M2", "M3", "M4", "M7", "M8")
+JUDGED = tuple(f"M{number}" for number in range(1, 12))
 MARK = "- judge: "
+
+
+def wanted(task: str, said: dict | None = None) -> dict | None:
+    """The table that the finish statement of a task is read with (statements.py), or None where the task asks for no answer, or none
+    that is known yet. M5's holds what the judge `said` of the end: where Q is, by the name that the program writes, and its layer."""
+    if task == "M9":
+        return {"task": task, "items": [{"name": "verdict", "kind": "status", "expected": "pass"}]}
+    end = (said or {}).get("facts") or {}
+    if task != "M5" or not end.get("name"):
+        return None
+    inside = end["in_layer"]
+    return {"task": task, "items": [
+        {"name": f"place {end['place']}", "kind": "notation", "expected": end["name"]},
+        {"name": f"in the layer: {'yes' if inside else 'no'}", "kind": "boolean", "expected": inside, "cues": ["layer"]}]}
+
+
+def judged(unit: Path, task: str, judge: str, start: Path, table: dict | None) -> tuple[int, dict | None]:
+    """How the judge ended, and its answer. The statement is read with `table`, or with the unit's own `wanted.json`."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        pictures, out, want = (Path(folder) / name for name in ("handoff.json", "out.json", "wanted.json"))
+        if table is not None:
+            want.write_text(json.dumps(table), encoding="utf-8")
+        own = ["--table", str(want)] if table is not None else []
+        given = ["--handoff", str(pictures)] if handoff.main([str(unit), "--out", str(pictures), *own]) == 0 else []
+        done = subprocess.run([judge, "unit", str(unit), "--start", str(start / f"{task}.json"), "--out", str(out), *given],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return done.returncode, json.loads(out.read_text(encoding="utf-8")) if out.is_file() else None
 
 
 def verdict(unit: Path, task: str, judge: str, start: Path | None) -> tuple[bool, str]:
     """Whether the unit passed, and the verdict in one line."""
     start = start or Path(json.loads((unit / "unit.json").read_text(encoding="utf-8"))["start"])
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        pictures, out = Path(folder) / "handoff.json", Path(folder) / "out.json"
-        given = ["--handoff", str(pictures)] if handoff.main([str(unit), "--out", str(pictures)]) == 0 else []
-        done = subprocess.run([judge, "unit", str(unit), "--start", str(start / f"{task}.json"), "--out", str(out), *given],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if not out.is_file():
-            return False, f"no verdict - the judge ended with {done.returncode}"
-        said = json.loads(out.read_text(encoding="utf-8"))
+    code, said = judged(unit, task, judge, start, first := wanted(task))
+    if first is None and (table := wanted(task, said)) is not None:
+        code, said = judged(unit, task, judge, start, table)
+    if said is None:
+        return False, f"no verdict - the judge ended with {code}"
     why, wrong = "; ".join(said["reasons"] or said["missing"]), said["verdict"]
     if wrong in said["lines"]:  # an unprovable verdict has no failed line, and names its first open one
         at = said["lines"].index(wrong)
