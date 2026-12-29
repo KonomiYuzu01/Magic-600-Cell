@@ -1778,6 +1778,40 @@ impl Model {
         match format {
             LogFormat::Log => Ok(bytes),
             LogFormat::C600 => {
+                if let Ok(log) = c600_log::read(&bytes) {
+                    if log.start != Start::Solved {
+                        return Err(Error::new(
+                            c600_log::code::PERSISTENCE_FORMAT,
+                            "payload.log.start: a 0.4 proof log starts at the solved state",
+                        ));
+                    }
+                    let (mut events, mut total) = (0usize, 0u64);
+                    for entry in log.line(log.saved.moves.as_deref()) {
+                        match &entry.action {
+                            MoveAction::Commit(c) => {
+                                events += 1;
+                                total = total.saturating_add(c.primitive_count);
+                            }
+                            MoveAction::PartialUndo(u) if u.keep > 0 => {
+                                events += 1;
+                                total = total.saturating_add(u.keep);
+                            }
+                            _ => continue,
+                        }
+                        if events > c600::MAX_TRANSACTIONS {
+                            return Err(Error::new(
+                                c600_log::code::PERSISTENCE_SIZE,
+                                "events: Interactive import is capped at 10,000 transactions; this history cannot be written as an importable C600 log. Make a session backup instead.",
+                            ));
+                        }
+                        if total > c600::MAX_PRIMITIVES {
+                            return Err(Error::new(
+                                c600_log::code::PERSISTENCE_SIZE,
+                                "events: Interactive import exceeds 2,000,000 primitive moves; this history cannot be written as an importable C600 log. Make a session backup instead.",
+                            ));
+                        }
+                    }
+                }
                 let compression = if zipped { Compression::Gzip } else { Compression::None };
                 c600::export(&self.kernel, &compile(&self.kernel, &bytes), compression).map_err(from_problem)
             }
