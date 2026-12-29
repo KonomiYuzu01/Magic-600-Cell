@@ -66,6 +66,17 @@ const KINDS: [(&str, &str, &[&str]); 32] = [
     ("stop", "host", &["lost"]),
 ];
 
+/// The first kind among the bodies of a whole stream that this reader does not know, or not with these fields. A later program wrote it.
+pub(crate) fn foreign(rows: &[Value]) -> Option<String> {
+    let strange = |row: &&Value| !row.as_object().is_some_and(|body| KINDS.iter().any(|(kind, from, own)| {
+        body.get("kind") == Some(&text(kind)) && body.get("from") == Some(&text(from))
+            && body.len() == own.len() + 5 && own.iter().all(|k| body.contains_key(*k))
+    }));
+    let kind = rows.iter().find(strange)?.get("kind").and_then(Value::as_str).unwrap_or("");
+    let plain = !kind.is_empty() && kind.len() < 32 && kind.bytes().all(|c| c.is_ascii_lowercase());
+    Some(if plain { kind.into() } else { "a row without a kind".into() })
+}
+
 fn unprovable(what: impl std::fmt::Display) -> Failure {
     missing(format!("unprovable: {what}"))
 }

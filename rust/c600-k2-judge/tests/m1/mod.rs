@@ -81,8 +81,10 @@ fn b1(twin: &str, expected: &str) {
         choices.push(driver("look", at, [("look", int(n)), ("frame", hash(&look.to_string()))]));
         pictures.push((n as u64, hash(&look.to_string()), [7, 8, 9, look as u64], n as u64));
         choices.push(driver("delivery", at, [("delivery", int(n)), ("look", int(n))]));
-        let received = if i == 1 && twin == "finish" { 1 } else { n };
-        choices.push(driver("decision", at, [("decision", int(n)), ("delivery", int(received)), ("handed", int(n))]));
+        // `delivery` is the last picture that the solver had for certain, `handed` the last one that was on its way.
+        let received = if i == 1 && matches!(twin, "finish" | "unseen") { 1 } else { n };
+        let handed = if i == 1 && twin == "unseen" { 1 } else { n };
+        choices.push(driver("decision", at, [("decision", int(n)), ("delivery", int(received)), ("handed", int(handed))]));
         choices.push(driver("press", at, [("press", int(n)), ("decision", int(n))]));
         let event = if twin == "double" && i == 2 { 2 } else { n };
         rows.push(host("press", [("id", int(n))]));
@@ -179,7 +181,8 @@ fn b1(twin: &str, expected: &str) {
 
 #[test] fn J4_old_picture() { b1("old", "Failed"); }
 #[test] fn J4_equal_word_replacement() { b1("replaced", "Failed"); }
-#[test] fn J4_finish_only() { b1("finish", "Failed"); }
+#[test] fn J4_finish_only() { b1("finish", "Unprovable"); }
+#[test] fn J4_never_handed_over() { b1("unseen", "Failed"); }
 #[test] fn J4_prefix() { b1("prefix", "Failed"); }
 #[test] fn J4_skipped_head() { b1("skipped", "Failed"); }
 #[test] fn J4_direct_turn() { b1("direct", "Failed"); }

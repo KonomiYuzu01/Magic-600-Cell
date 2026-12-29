@@ -9,6 +9,7 @@ pub mod m1;
 mod poses;
 mod replay;
 mod setups;
+pub mod unit;
 mod versions;
 
 use c600_digest::{hex, sha256_hex, Sha256};
@@ -17,6 +18,7 @@ use c600_kernel::{
     Kernel,
 };
 pub use evidence::evidence;
+pub use unit::{unit, UnitOptions, USAGE};
 use full::{labels_hash, letters, Full};
 use history::Index;
 use poses::{Exact, Poses};

@@ -29,12 +29,12 @@ const LAYOUT: &[&str] = &["layout","layout_digest"];
 
 // The open and close are identified within their launch. Host and driver sequence numbers are independent.
 fn draft<'a>(rows:&'a [Value], open:&Value, end:u64) -> Check<&'a str> {
-    let part = launch(rows,n(open,"launch")?);
+    let part:Vec<_> = rows.iter().filter(|r|r.get("launch")==open.get("launch")).collect();
     let mine = |r:&&Value| r.get("opening")==open.get("opening");
-    let close = one(part.iter().filter(|r|is(r,"closing")).filter(mine))?;
-    let stamp = one(part.iter().filter(|r|is(r,"state") && n(r,"end")==Ok(end)).filter(mine))?;
+    let close = one(part.iter().copied().filter(|r|is(r,"closing")).filter(mine))?;
+    let stamp = one(part.iter().copied().filter(|r|is(r,"state") && n(r,"end")==Ok(end)).filter(mine))?;
     if !(n(open,"seq")?..n(close,"seq")?).contains(&n(stamp,"seq")?) { return Err(Unprovable) }
-    let [..,stop,exit] = part else { return Err(Unprovable) };
+    let [..,stop,exit] = part[..] else { return Err(Unprovable) };
     if !is(stop,"stop") || n(stop,"lost")?!=0 || !is(exit,"exit") || n(exit,"code")?!=0 { return Err(Unprovable) }
     s(stamp,"state")
 }
@@ -73,6 +73,7 @@ fn redone(actions:&[&Value], cut:usize, target:&Value, proof:&Proof, layout:bool
 pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof, rows:&[Value]) -> Check<Outcome> {
     let score = |trial:&Lines| trial.iter().filter(|&&v|v==Passed).count();
     lines.fill(Failed);
+    let mut nameless = false;
     for (i,&b) in actions.iter().enumerate().skip(1).filter(|(_,e)|step(e)) {
         let parent = get(actions[i-1],"head")?;
         let Some(&a) = actions[..i].iter().find(|e|e.get("number")==Some(parent) && step(e)) else { continue };
@@ -82,7 +83,10 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
         let viewed = if proof.views.is_empty() { Unprovable } else { verdict(look.is_some()) };
         let after = look.unwrap_or(n(b,"number")?);
         for &layout in actions.iter().filter(|e|is(e,"layout_change") && s(e,"history")==Ok("layout")) {
-            if !proof.input(layout)? { continue }
+            match proof.input(layout) {
+                Err(Unprovable) => { nameless=true; continue }
+                pressed => if !pressed? { continue },
+            }
             let mut trial = [Passed,viewed,Failed,Failed,Failed];
             let undos = |prefix:&[&Value]| -> Check<bool> {
                 Ok(undone(prefix,after,"session.undo",b,proof)? && undone(prefix,after,"layout.undo",layout,proof)?)
@@ -121,5 +125,7 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
             }
         }
     }
+    // The window told no press for one of the layout steps, and it may be the solver's.
+    if nameless { lines.iter_mut().filter(|l|**l==Failed).for_each(|l|*l=Unprovable) }
     Ok(if lines.contains(&Unprovable) { Unprovable } else { Failed })
 }

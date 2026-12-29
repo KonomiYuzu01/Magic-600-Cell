@@ -24,6 +24,14 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
             *change(r,"press")=int(0);
             check(name,line,Failed,report,&stream);
         }
+        // The window stores its own layout later than the press that changed it, and its dispatch names none.
+        let (mut stored,mut stream) = (report.clone(),rows.to_vec());
+        let Value::Array(entries) = change(&mut stored,"entries") else { unreachable!() };
+        *change(entries.iter_mut().find(|e| e.get("row")==Some(&text("density.preset.set"))).unwrap(),"row") = text("work.layout.set");
+        let r = stream.iter_mut().find(|r|is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"density.preset.set"))).unwrap();
+        *change(r,"press")=int(0);
+        *change(r,"row")=text(&sha256_hex(b"work.layout.set"));
+        check("layout without a press",1,Unprovable,&stored,&stream);
         let mut stream = rows.to_vec();
         stream.retain(|r| !is(r,"past"));
         check("missing past",2,Unprovable,report,&stream);
