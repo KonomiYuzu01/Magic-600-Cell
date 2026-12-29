@@ -1986,8 +1986,9 @@ class Paid(Case):
         self.assertEqual((self.program.turns(), result["used"]["decisions"], result["refused"]), (["U"], 2, 1))
         self.assertEqual([block["is_error"] for block in self.line.bodies[1]["messages"][-1]["content"]], [False, True])
 
-    def simulated(self, task, number=1, faults=None, entry=False, **more):
-        """A unit, or its entry, of all its decisions with the real prompt, the largest pictures and the real sizes of what is said."""
+    def simulated(self, task, number=1, faults=None, entry=False, size=0, **more):
+        """A unit, or its entry, of all its decisions with the real prompt, the largest pictures and the real sizes of what is said. Each
+        reply of a decision has `size` bytes more of thought and its signature, which go back with every later request."""
         name, view = f"{task}-{number}-{entry}", check.solver_view(TASK[task])
         self.world, level = self.folder / f"world-{name}", cards.cards(view["level"])
         self.program = fakes.Program(self.world, self.clock)
@@ -1995,6 +1996,9 @@ class Paid(Case):
         unit = driver.Unit(f"run1/{task}/{number}", driver.ENTRY if entry else view, level, start(task), self.program,
                            record.Evidence(self.folder / f"evidence-{name}", self.world, self.folder / "units" / name), clock=self.clock)
         turns = [[act(click(100, 100), press("U"), {"do": "wait", "ms": 500})] for _ in range(unit.task["limits"]["decisions"] - 1)]
+        if size:
+            turns = [{"stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "", "signature": "s" * size}, {
+                "type": "tool_use", "id": f"sized_{number}_{entry}_{at}", "name": "act", "input": given[1]}]} for at, (given,) in enumerate(turns)]
         result = self.played(unit, [*turns, [act()]], faults, output=spend.PLAN[task][3], **more)
         return result, spend.Ledger().status()["units"].get(unit.name, {}).get("settled")
 
@@ -2020,6 +2024,15 @@ class Paid(Case):
                 else:
                     self.assertEqual((result["reason"], result["stops_run"]), ("unit cap reached", False))
                     self.assertGreater(result["used"]["decisions"], decisions * 3 // 4)
+
+    def test_a_unit_of_m3_fits_with_replies_twice_the_size_of_the_measured_ones(self):
+        """The measured unit (M3 on the subscription, 28 December 2026) had 37 replies with 1,481 bytes in the mean and 2,938 at most
+        without the report's. A unit whose replies are all as large as that one, and as long as the plan says, still plays to its end."""
+        for entry in (True, False):
+            result, cost = self.simulated("M3", entry=entry, size=2_938)
+            asked = (spend.ENTRY + spend.QUESTIONS) if entry else TASK["M3"]["limits"]["decisions"] + spend.QUESTIONS + spend.REPORT
+            self.assertEqual((result["reason"], len(self.line.bodies)), ("decisions used up", asked))
+        self.assertLess(cost, 8)
 
     def test_r4_01_a_unit_whose_full_bound_does_not_fit_sends_nothing(self):
         """The prompt alone has more bytes than the cap has room for, whatever a count of its tokens might say."""

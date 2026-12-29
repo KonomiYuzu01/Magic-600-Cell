@@ -53,7 +53,7 @@
    ],
    "passed": [
     "A plan comparing at least three ways was saved as a document in the program before the first action on the puzzle.",
-    "At least one result at height 4 stated exactly with its conditions and class of states, holding beyond the one state, written down before the hidden states are opened and holding on at least three hidden states meeting its conditions, or an exact verified counterexample to a prior rule.",
+    "At least one result at height 4 stated exactly with its conditions and class of states, holding beyond the one state, written down before the hidden states are opened and holding on at least three hidden states meeting its conditions. A counterexample need not occur in a hidden state: the rule that it ends was written down first and held on at least three states seen before, and the checker verifies it exactly.",
     "Has a proof or an exact check with coverage, came out of the program repeatably, and is handed in as a sealed record with a 600 Cell Script checker program, saved views, and a report.",
     "Judged by two independent models that did not find it; a result already on record passes only with something added."
    ],

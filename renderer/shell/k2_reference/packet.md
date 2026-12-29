@@ -39,7 +39,9 @@ been merged since, it does not know.
   unit.
 - Codex Astra (review agent) checks driver, prompts, checks and leak tests before each freeze.
 - Solver agents get one fresh context for each unit (one task played once in one UI mode) and see only the program.
-- Gemini, or a fresh small Claude reader, reads failed traces a second time, from cleaned text only.
+- Astra and Gemini each read every unit of both runs on their own, the passed ones too: why something failed, how the first minutes feel, and
+  what they suggest (owner, 27 December 2026). A run's list of units names both readings of each, and its report is not finished before.
+- Gemini, or a fresh small Claude reader, also reads failed traces a second time, from cleaned text only.
 - The owner starts both runs on the machine with the RTX 4080 Super, after a read-only preflight (a check of manifest,
   display, GPU and ledger state via `spend.py status --read-only` that creates and modifies no files).
 
@@ -422,6 +424,8 @@ they do in the paid channel. The client's summary of a long conversation is its 
 - The plan is an entry of 12 decisions and then 40 decisions for M3, each part with three questions and the task with the form of the
   report besides, 1,620 tokens for an answer and its picture and 1,500 for a reply: USD 3.57 for a unit of M3. That is every decision
   used up. A report that is asked for a second time comes on top; the cap holds it too.
+- The measured unit (28 December 2026) had 37 replies of the task with 1,481 bytes in the mean, and 2,938 at most without the report's. A unit whose
+  replies are all as large as that and as long as the plan says still plays to its end (`tests/test_k2_driver.py`).
 - Played with a counted conversation of that size, M3 finishes with its entry (USD 3.52, and at most 3.15 reserved at a time). M6 with a
   whole entry does not fit under USD 4, because the bound of its last requests has to stay free: it is played on the subscription, entry
   included.

@@ -1668,9 +1668,11 @@ spend.send(UNIT, {request}, transport)
             return body(20_000) | {"cache_control": kind} | more
         hit, miss = usage(written=100, read=9_000, output=10), usage(written=9_100, output=10)
         unknown = {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None, "output_tokens": 10}
+        sumless = miss | {"cache_creation_input_tokens": None}  # the two parts alone say as well that the cache was written
         with mock.patch.object(spend.time, "time", lambda: now[0]):
             for before, kind, wait, stop in (
                     ([miss], five, 299, True), ([miss], five, 300, True), ([miss], five, 301, False), ([miss], hour, 3_599, True),
+                    ([sumless], five, 299, True), ([sumless], five, 301, False),
                     ([miss], hour, 3_601, False), ([miss, hit], five, 299, True), ([miss], five, -10_000, True),
                     ([miss, unknown], five, 9_000, True), ([usage(new=100, output=10)], five, 9_000, True), ([], five, 0, False)):
                 with self.subTest(before=len(before), kind=kind["ttl"], wait=wait):

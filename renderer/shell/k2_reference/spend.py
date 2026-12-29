@@ -451,7 +451,8 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, bool, dict]:
                   + (rates["write_1h"] * hour + rates["write_5m"] * five if five is not None else 0)
                   + (rates["read"] * tokens["cache_read_input_tokens"] if tokens["cache_read_input_tokens"] is not None else 0)
                   + rates["output"] * tokens["output_tokens"])
-    saved = tokens if five is None else tokens | {"cache_creation": {WRITES[0]: five, WRITES[1]: hour}}
+    # A sum that the service leaves out is known as soon as its parts are: whoever asks later whether something was written looks at the sum.
+    saved = tokens if five is None else tokens | {"cache_creation_input_tokens": five + hour, "cache_creation": {WRITES[0]: five, WRITES[1]: hour}}
     return known_nano, complete, saved
 
 
