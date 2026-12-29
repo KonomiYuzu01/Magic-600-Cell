@@ -485,6 +485,7 @@ public partial class Shell : Control
         if (_log is { } log)
         {
             log.Describe(window, puzzle);
+            log.Customised(() => (ShellAdapters.Overlay.Session.Digest, ShellAdapters.Overlay.Session.Differs));
             log.SwapChain(surface.SwapChain());
             RenderingServer.FramePreDraw += OnFramePreDraw;
             RenderingServer.FramePostDraw += OnFramePostDraw;

@@ -78,11 +78,16 @@ struct Run {
 impl Run {
     /// A host on the fake core over `assets`, with no session.
     fn create(name: &str, assets: &Path) -> Run {
+        Run::over_table(name, assets, &functions())
+    }
+
+    /// [`Run::create`] over the core's functions as `table` has them.
+    fn over_table(name: &str, assets: &Path, table: &c600_render_ffi::CoreFunctions) -> Run {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let assets = path(assets);
         let mut host = ptr::null_mut();
         // SAFETY: the table is the shim's, the context a live shim, and the path's bytes are readable.
-        let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
+        let code = unsafe { m6h_create(table, shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
         let run = Run { shim, host, folder: folder(name), active: RefCell::default(), not_taken: RefCell::default() };
         // SAFETY: a live handle.
@@ -1419,9 +1424,59 @@ fn a_script_binds_a_key_to_an_activated_entry() {
     run.ok(unsafe {
         m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ptr::null(), 0)
     });
+    let see = |run: &Run| {
+        // SAFETY: a live handle and readable bytes; no chord.
+        run.ok(unsafe {
+            m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ptr::null(), 0)
+        });
+    };
+    // One press of F8 runs the entry once where the palette says that it has the key, and never where it does not.
+    let f8 = |run: &Run, bound: bool, when: &str| {
+        run.state();
+        let keys: &[&str] = if bound { &["F8"] } else { &[] };
+        assert_eq!(run.palette_keys("tool.mine.see"), keys, "{when}");
+        run.press("F8");
+        let mut jobs = Vec::new();
+        loop {
+            let mut job = 0;
+            // SAFETY: a live handle and a writable job.
+            run.ok(unsafe { m6h_take_job(run.host, &mut job) });
+            if job == 0 {
+                break;
+            }
+            jobs.push(field(&run.answer(), "entry"));
+            let done = "ok";
+            // SAFETY: a live handle and readable bytes.
+            run.ok(unsafe { m6h_finish_job(run.host, job, done.as_ptr(), done.len(), ptr::null(), 0, ptr::null(), 0) });
+        }
+        let ran: &[Value] = if bound { &[string("see")] } else { &[] };
+        assert_eq!(jobs, ran, "{when}");
+    };
     let applied = run.apply(&bind("tool.mine.see"), None).unwrap();
     let keys = field(&applied, "keymap/bindings");
     assert_eq!(field(&keys.as_array().unwrap()[0], "command"), string("tool.mine.see"));
+    f8(&run, true, "bound");
+    f8(&run, true, "a second press");
+    run.press(UNDO);
+    f8(&run, false, "undone");
+    run.press(REDO);
+    f8(&run, true, "redone");
+    // Another write leaves the key, and the file without it takes it away; so does another window's file.
+    run.apply(&density("compact"), None).unwrap();
+    f8(&run, true, "after another change");
+    let with = Overlay::parse(&run.file().unwrap()).unwrap();
+    external(&run, Overlay { keymap: Vec::new(), ..with.clone() });
+    f8(&run, false, "removed");
+    external(&run, with);
+    f8(&run, true, "back");
+    // A session that has not registered the entry yet has no key for it, and gets it with the entry.
+    run.enter("two");
+    run.press("F8");
+    see(&run);
+    f8(&run, true, "in another session");
+    run.enter("one");
+    see(&run);
+    f8(&run, true, "in the first one again");
     run.refused(&bind("session.undo"), "session.undo");
     let malformed = density("tiny");
     assert_eq!(run.preview(&malformed).0, M6H_E_INVALID_ARGUMENT);
@@ -2690,6 +2745,41 @@ fn copied_journal_does_not_inherit_the_window_confirmation() {
 }
 
 // Orders from the C2 read, exercised through the same host as the window.
+
+/// A window writes a whole file, so it says which one it changed. What another window wrote in between is not lost: the
+/// change is refused in plain words, and made over the file as it is now both stand.
+#[test]
+fn a_change_made_over_an_earlier_file_loses_nothing() {
+    let run = Run::create("c5-01", &checkout().join("assets"));
+    run.open(0);
+    run.lay();
+    let over = |base: &Value, to: &Overlay| json::object([("base", base.clone()), ("to", to.json())]).canonical();
+    let keep = |mut file: Overlay| {
+        file.theme.density = Some("comfortable".into());
+        file
+    };
+    let theirs = Overlay::parse(F8.as_bytes()).unwrap();
+    for (when, write) in [("the first file", Overlay::default()), ("a later file", keep(Overlay::default()))] {
+        let had = run.state();
+        let (base, mut mine) = (field(&had, "base"), write);
+        mine.theme.density = Some("compact".into());
+        assert_eq!(base.as_str().map(str::to_owned), run.file().map(|bytes| sha256_hex(&bytes)), "{when}");
+        external(&run, theirs.clone());
+        let left = run.file();
+        let (code, _) = run.preview(&over(&base, &mine));
+        assert_eq!(code, M6H_E_HOST, "{when}: the other window's key is lost");
+        assert!(run.error().contains("another window changed your customisations"), "{}", run.error());
+        assert_eq!(run.file(), left, "{when}");
+        // Over the file as it is now, both stand.
+        let now = run.state();
+        let base = field(&now, "base");
+        let id = run.prepared(&over(&base, &keep(theirs.clone())));
+        run.ok(run.commit(id));
+        assert_eq!(Overlay::parse(&run.file().unwrap()).unwrap(), keep(theirs.clone()), "{when}");
+    }
+    let (code, _) = run.preview(r#"{"base": null, "to": {"format": "magic600-overlay", "version": 1}, "more": 1}"#);
+    assert_eq!(code, M6H_E_INVALID_ARGUMENT);
+}
 
 fn external(run: &Run, file: Overlay) {
     let mut store = Store::open(&run.user(), false);
@@ -4291,5 +4381,246 @@ mod copies {
         run.put("words", &kept);
         assert_eq!(run.entry("words"), None);
         assert_eq!(word(&run.of("text", &kept, None).unwrap(), "text"), next);
+    }
+}
+
+// ----- K2 C5: ADR-D01.4, what no customisation changes, held against whole overlay files
+
+mod never {
+    use super::*;
+    use c600_command::code;
+    use c600_session::journal::scan;
+    use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
+    use c600_shell_host::results::m6h_receipts;
+    use common::previews::{poses, submit_panes, transform};
+
+    /// The preview pane's flag that draws what the word makes of the state.
+    const AFTER: u32 = 2;
+
+    /// A file that the window's Keep wrote (`data/window-kept.json`).
+    fn kept() -> String {
+        std::fs::read_to_string(checkout().join("renderer/bridge/host/tests/data/window-kept.json")).unwrap()
+    }
+
+    /// The names of the keys that [`grasping`] binds, as the overlay's file has them and as the router has them.
+    fn chords() -> Vec<(String, String)> {
+        let letters = ('A'..='Z').map(|key| (key.to_string(), format!("Key{key}")));
+        let digits = ('0'..='9').map(|key| (key.to_string(), format!("Digit{key}")));
+        let keys: Vec<_> = letters.chain(digits).chain((1..=12).map(|n| (format!("F{n}"), format!("F{n}")))).collect();
+        let with = |held: &'static str| {
+            keys.iter().map(move |(file, host)| (format!("{held}{file}"), format!("{held}{host}")))
+        };
+        ["", "Alt+", "Alt+Shift+", "Ctrl+Alt+", "Ctrl+Alt+Shift+", "Ctrl+", "Shift+"]
+            .into_iter()
+            .flat_map(with)
+            .collect()
+    }
+
+    /// An overlay that reaches for everything its form has a place for: a key for every row that the product knows, one
+    /// colour for the meaning of every state, and the shipped layouts with all their panels gone.
+    fn grasping(product: &Value) -> String {
+        let commands = field(product, "commands");
+        let bind = |((key, _), row): ((String, String), &String)| {
+            json::object([("command", string(row)), ("context", string("global")), ("key", string(&key))])
+        };
+        let keymap: Vec<_> = chords().into_iter().zip(commands.as_object().unwrap().keys()).map(bind).collect();
+        let roles = field(product, "theme/roles");
+        let grey = json::parse(b"[0.5, 0.0, 0]").unwrap();
+        let roles = roles.as_array().unwrap().iter().map(|role| (role.as_str().unwrap().to_owned(), grey.clone()));
+        let bare = json::parse(
+            br#"{"docks": {"left": null, "right": null, "bottom": null}, "pair": {"arrangement": "side", "ratio": 0.5},
+                 "focus": true, "centre": {"tabs": ["pair"], "active": 0}}"#,
+        )
+        .unwrap();
+        let layouts = field(product, "layouts");
+        let bare = |of: &Value| {
+            json::object([("id", field(of, "id")), ("name", field(of, "name")), ("arrangement", bare.clone())])
+        };
+        json::object([
+            ("format", string("magic600-overlay")),
+            ("version", Value::Int(1)),
+            ("keymap", Value::Array(keymap)),
+            ("layouts", Value::Array(layouts.as_array().unwrap().iter().map(bare).collect())),
+            ("theme", json::object([("colours", json::object([("graphite", Value::Object(roles.collect()))]))])),
+        ])
+        .canonical()
+    }
+
+    /// A start of the program over the overlay file `file`, or over none, with a new solve open; what the lay answered.
+    fn started(name: &str, file: Option<&str>) -> (Run, Value) {
+        let mut table = functions();
+        table.frame_submit_panes = submit_panes;
+        let run = Run::over_table(name, &checkout().join("assets"), &table);
+        // SAFETY: a live handle, and functions of the shim that the handle was made over.
+        run.ok(unsafe { m6h_preview_bind(run.host, Some(poses), Some(transform)) });
+        std::fs::create_dir_all(run.user()).unwrap();
+        if let Some(file) = file {
+            std::fs::write(run.user().join(FILE), file).unwrap();
+        }
+        run.open(0);
+        let product = shipped_product();
+        // SAFETY: a live handle and readable bytes.
+        run.ok(unsafe { m6h_overlay_lay(run.host, product.as_ptr(), product.len()) });
+        let laid = run.answer();
+        run.enter("one");
+        (run, laid)
+    }
+
+    impl Run {
+        /// Sends `row` and gives what its receipt says: the outcome, the code and the message.
+        fn row(&self, row: &str, args: &str) -> [String; 3] {
+            let receipts = || {
+                // SAFETY: a live handle; the newest number is not asked for.
+                self.ok(unsafe { m6h_receipts(self.host, 0, ptr::null_mut()) });
+                field(&self.answer(), "receipts").as_array().unwrap().to_vec()
+            };
+            let (before, mut job) = (receipts().len(), 0);
+            // SAFETY: a live handle, readable bytes and a writable job. A refusal has its receipt too.
+            unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) };
+            let told = receipts().into_iter().skip(before).rfind(|told| field(told, "row") == string(row));
+            let told = told.unwrap_or_else(|| panic!("no receipt of {row}"));
+            ["outcome", "code", "message"].map(|at| told.get(at).and_then(Value::as_str).unwrap_or_default().to_owned())
+        }
+
+        /// Previews the turn `letter` and shows it as long as a commit asks for; its number.
+        fn previewed(&self, letter: i32) -> i64 {
+            self.row(
+                "operation.preview",
+                &format!(r#"{{"draft":{{"recipe":[{{"kind":"word","moves":[{letter}]}}]}}}}"#),
+            );
+            let state = || {
+                // SAFETY: a live handle.
+                self.ok(unsafe { m6h_preview_state(self.host) });
+                self.answer()
+            };
+            self.settle();
+            while field(&state(), "computing") != Value::Null {
+                std::thread::yield_now();
+                // SAFETY: a live handle.
+                self.ok(unsafe { m6h_pump(self.host) });
+            }
+            let mut frame = M6hFrame::default();
+            // SAFETY: a live handle and a writable row; the host uses the shim only inside its calls.
+            unsafe {
+                self.ok(m6h_set_pane(self.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+                self.ok(m6h_set_pane_flags(self.host, 0, AFTER));
+                self.ok(m6h_frame(self.host, &mut frame));
+                (*self.shim).fake.complete();
+                let newest = (*self.shim).fake.submitted.len() as u64;
+                assert!((*self.shim).fake.show(newest), "the frame is confirmed");
+                let (mut rows, mut count) = ([M6hPresented::default(); 8], 0);
+                self.ok(m6h_read_presented(self.host, rows.as_mut_ptr(), 8, &mut count));
+            }
+            let shown = state();
+            std::thread::sleep(Duration::from_millis(field(&shown, "remaining_ms").as_i64().unwrap() as u64));
+            field(&shown, "preview").as_i64().expect("a preview")
+        }
+
+        /// What the solve's journal keeps of each step that the solver made: what a turn, a lock or a confirmation came to.
+        fn steps(&self) -> Vec<Value> {
+            let part = |of: &Value, name: &'static str| (name, of.get(name).cloned().unwrap_or(Value::Null));
+            let payloads = scan(&self.journal("one")).payloads;
+            let frames = payloads.iter().map(|payload| json::parse(payload).unwrap());
+            let step = |frame: Value| {
+                let step = frame.get("transaction")?;
+                let parts = ["kind", "row", "pre", "post", "recipe", "orbits", "policy", "confirm"];
+                Some(json::object(parts.map(|name| part(step, name))))
+            };
+            frames.filter_map(step).collect()
+        }
+    }
+
+    /// Everything that a solver may do and may not do around a commit, with what the program answered to each and what the
+    /// journal kept.
+    fn solved(run: &Run) -> Vec<String> {
+        let mut told = Vec::new();
+        let mut says = |what: &str, answer: String| told.push(format!("{what}: {answer}"));
+        let row = |name: &str, args: &str| run.row(name, args).join(" | ");
+        let execute = |preview: i64| row("operation.execute", &format!(r#"{{"preview":{preview}}}"#));
+        let every: Vec<_> = (0..35).map(|orbit| orbit.to_string()).collect();
+        let lock = format!(r#"{{"orbits":[{}]}}"#, every.join(","));
+
+        says("a turn by its key", run.pressed("KeyJ").to_string());
+        says("a commit without a preview", execute(1));
+        says("locks", row("protection.orbit.set", &lock));
+        says("a turn against a lock", run.pressed("KeyJ").to_string());
+        says("a preview against a lock", execute(run.previewed(1)));
+        says("a release without a confirmation", row("protection.orbit.set", r#"{"orbits":[]}"#));
+        says("a release", row("protection.orbit.set", r#"{"confirm":true,"orbits":[]}"#));
+        let outdated = run.previewed(2);
+        says("locks again", row("protection.orbit.set", &lock));
+        says("an outdated preview", execute(outdated));
+        says("a release again", row("protection.orbit.set", r#"{"confirm":true,"orbits":[]}"#));
+        says("a preview", execute(run.previewed(3)));
+        says("an undo by its key", run.pressed("Ctrl+KeyZ").to_string());
+        says("a redo by its key", run.pressed("Ctrl+KeyY").to_string());
+        told.extend(run.steps().iter().map(Value::canonical));
+        told
+    }
+
+    /// Items 1, 2 and 8: with a whole overlay in force every turn, every lock, every refusal and every confirmation is what
+    /// it is without one, word for word, and the journal has the same steps.
+    #[test]
+    fn no_overlay_changes_a_turn_a_lock_a_refusal_or_a_confirmation() {
+        let grasping = grasping(&json::parse(shipped_product().as_bytes()).unwrap());
+        let (run, laid) = started("never-none", None);
+        let without = field(&laid, "digest");
+        let plain = solved(&run);
+        let has = |what: &str, word: &str| {
+            let line = plain.iter().find(|line| line.starts_with(&format!("{what}: "))).unwrap();
+            assert!(line.contains(word), "{line}");
+        };
+        has("a turn by its key", &M6H_PRESS_COMMITTED.to_string());
+        has("a commit without a preview", code::NO_FRESH_PREVIEW);
+        has("a turn against a lock", &M6H_PRESS_REFUSED.to_string());
+        has("a preview against a lock", "protection.orbit_would_move");
+        has("a release without a confirmation", code::CONFIRMATION_REQUIRED);
+        has("a release", "committed");
+        has("an outdated preview", code::REVISION_CHANGED);
+        has("a preview", "committed");
+
+        for (name, file) in [("never-kept", kept()), ("never-grasping", grasping)] {
+            let (run, laid) = started(name, Some(&file));
+            assert_ne!(field(&laid, "digest"), without, "{name} is not in use");
+            assert_eq!(solved(&run), plain, "{name}");
+        }
+    }
+
+    /// Item 1 and the boundary of the human solve: an overlay gives no key to a row that commits, and no key that it does
+    /// give, pressed once each, moves a piece, releases a lock, changes the policy or confirms anything.
+    #[test]
+    fn no_key_of_an_overlay_commits_releases_or_confirms() {
+        let product = json::parse(shipped_product().as_bytes()).unwrap();
+        let (run, laid) = started("never-keys", Some(&grasping(&product)));
+        let commands = field(&product, "commands");
+        let commands = commands.as_object().unwrap();
+        let bound = |row: &str| {
+            let (key, _) = &chords()[commands.keys().position(|one| one == row).unwrap()];
+            let keys = field(&laid, "keymap/bindings");
+            keys.as_array()
+                .unwrap()
+                .iter()
+                .any(|one| field(one, "key") == string(key) && field(one, "command") == string(row))
+        };
+        let commits: Vec<_> = commands.iter().filter(|(_, kind)| kind.as_str() == Some("commit")).collect();
+        assert!(commits.len() > 15 && commits.iter().all(|(row, _)| !bound(row)), "a commit has a key of the overlay");
+        assert!(commands.keys().filter(|row| bound(row)).count() > 100, "the overlay's keys are in force");
+
+        run.pressed("KeyJ");
+        let every: Vec<_> = (0..35).map(|orbit| orbit.to_string()).collect();
+        run.row("protection.orbit.set", &format!(r#"{{"orbits":[{}]}}"#, every.join(",")));
+        let before = run.steps();
+        run.previewed(1);
+        for (((_, chord), row), _) in
+            chords().into_iter().zip(commands.keys()).zip(0..).filter(|((_, row), _)| bound(row))
+        {
+            run.pressed(&chord);
+            for step in run.steps().iter().skip(before.len()) {
+                assert_eq!(field(step, "pre"), field(step, "post"), "{chord} ({row}) moves pieces");
+                assert_ne!(field(step, "confirm"), Value::Bool(true), "{chord} ({row}) confirms");
+                assert_eq!(field(step, "policy"), Value::Null, "{chord} ({row}) changes the policy");
+            }
+        }
+        assert_eq!(run.pressed("KeyJ"), M6H_PRESS_REFUSED, "every lock still holds");
     }
 }

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,6 +134,8 @@ class ScriptHostWindow:
         interrupt_at_do: int | None = None,
         hold_key_on_do: bool = False,
         drop_record: bool = False,
+        look: dict | None = None,
+        laid: dict | None = None,
     ) -> None:
         self.world = world
         self.journal = world / "session" / "journal"
@@ -149,6 +152,7 @@ class ScriptHostWindow:
         self.interrupt_at_do = interrupt_at_do
         self.hold_key_on_do = hold_key_on_do
         self.drop_record = drop_record
+        self.look, self.laid = look, laid  # what differs in its rows of the customisations; {} for no row
         self.record = None
         self.running = False
         self.down: list[str] = []
@@ -273,6 +277,13 @@ class ScriptHostWindow:
         self.seq = 0
         if self.record:
             self.line = self.record.launch()
+            file = private_record.customised(self.world)
+            found = {"look": int(file is not None), "last": file or "0" * 64, "state": "0" * 64, "rows": 0} | (self.look or {})
+            if self.look != {}:
+                self._emit_host("overlay", **found)  # what was found, and then what was laid from it
+                laid = found | {"state": sha("settings"), "rows": 3 if found["look"] == 1 else 0} | (self.laid or {})
+                if self.laid != {} and found["look"] != 4:
+                    self._emit_host("overlay", **laid)
             self._emit_host("opening", opening=1, genesis=private_record.solve(self.journal.read_bytes())["genesis"], epoch=1)
         return dict(self.ready)
 
@@ -601,7 +612,7 @@ class RehearseTest(unittest.TestCase):
     def _run_rehearse(self, task_ids: list[str], out: Path, *, win_factory=None, api=None, ledger_path: Path | None = None):
         import rehearse
         for tid in task_ids:
-            if not (self.start / f"{tid}.json").exists():
+            if tid.startswith("M") and not (self.start / f"{tid}.json").exists():
                 make_start(self.start, tid)
         clock = fakes.Clock()
         fake_api = api or fakes.Windows()
@@ -1193,6 +1204,69 @@ class RehearseTest(unittest.TestCase):
         self.assertTrue(report["tasks"][0]["playable"])
         md = (out / "report.md").read_text(encoding="utf-8")
         self.assertTrue(md.rstrip().endswith("playable: 1 of 1"))
+
+    def test_a_walk_is_played_from_its_tasks_start_and_never_moves_the_solve(self) -> None:
+        """K2 C5: a walk of rehearse.json has actions of its own; what it shows is in its pictures, and a turn in it is a failure."""
+        import rehearse
+        make_start(self.start, "M1")
+        window = lambda w, c: ScriptHostWindow(w, c, build=self.build_id)
+        table = rehearse.load_table()
+        for name, walk in table["walks"].items():
+            self.assertTrue(all(0 < len(step["actions"]) <= driver.ACTIONS and step["reason"] for step in walk["steps"]), name)
+            self.assertEqual(len({step["id"] for step in walk["steps"]} | {"0"}), len(walk["steps"]) + 1, name)
+            self.assertEqual(json.loads((K2 / "overlays" / name / "overlay.json").read_text(encoding="utf-8"))["format"], "magic600-overlay", name)
+        report = self._run_rehearse(["C5"], self.root / "walk", win_factory=window)["tasks"][0]
+        self.assertEqual((report["task"], report["status"], report["playable"], report["safe"]), ("C5", "played", True, False))
+        self.assertEqual([(step["status"], step["why"]) for step in report["steps"][1:]], [("not compared", step["reason"]) for step in table["walks"]["C5"]["steps"]])
+        self.assertTrue(all((self.root / "walk" / step["after_picture"]).is_file() for step in report["steps"][1:]))
+        turn = {"id": "a", "reason": "a turn", "actions": [{"do": "press", "key": "J", "with": []}]}
+        with mock.patch.object(rehearse, "load_table", lambda: table | {"walks": {"C5": {"task": "M1", "steps": [turn]}}}):
+            report = self._run_rehearse(["C5"], self.root / "turn", win_factory=window)["tasks"][0]
+        self.assertEqual((report["steps"][1]["status"], report["steps"][1]["why"], report["playable"]), ("failed", "the solve moved in a walk", False))
+
+    def test_never_a_play_whose_customisations_are_not_those_of_its_file(self) -> None:
+        """K2 C5: every start says what is in force of the program folder's overlay, and a play that says another file is none."""
+        own = self.program / "overlay" / "overlay.json"
+        own.unlink()
+        report = self._run_rehearse(["M1"], self.root / "bare", win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
+        self.assertEqual(report["tasks"][0]["customisations"], [{"launch": 1, "file": None, "look": "none", "state": sha("settings"), "left_out": 0}])
+        self.assertEqual(report["playable"], 1)
+        report = self._run_rehearse(["M1"], self.root / "safe", win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id, look={"look": 4}))
+        self.assertEqual(report["tasks"][0]["customisations"], [{"launch": 1, "file": None, "look": "safe mode", "state": "0" * 64, "left_out": 0}])
+        self.assertEqual(report["playable"], 1)
+        own.write_bytes(b"{}")
+        file = sha("{}")
+        none, settings = {"last": "0" * 64}, sha("settings")[:12]
+        other, silent = "launch 1 ran with another customisation file than it was given", "launch 1 did not say which customisations it laid"
+        plays = [(None, None, 1, "used", f"customisations: launch 1 used {file[:12]}, settings {settings}, 3 entries left out"),
+                 (none | {"look": 2}, None, 1, "set aside", f"customisations: launch 1 set aside, settings {settings}, 0 entries left out"),
+                 (none | {"look": 4}, None, 0, "safe mode", other),
+                 ({"last": sha("another")}, None, 0, "used", other),
+                 (none | {"look": 0}, None, 0, "none", other),
+                 # The host reads the file again when it lays it: another one by then, or one that it cannot read any more.
+                 (None, {"last": sha("another")}, 0, "used", f"used {sha('another')[:12]}, settings {settings}, 3 entries left out; {other}"),
+                 (None, none | {"look": 3}, 0, "unreadable", other),
+                 (None, {}, 0, "used", silent),
+                 ({}, None, 0, None, silent)]
+        for number, (look, laid, playable, found, words) in enumerate(plays):
+            with self.subTest(look=look, laid=laid):
+                out = self.root / f"play{number}"
+                report = self._run_rehearse(["M1"], out, win_factory=lambda w, c, look=look, laid=laid: ScriptHostWindow(w, c, build=self.build_id, look=look, laid=laid))
+                self.assertEqual((report["playable"], [one["look"] for one in report["tasks"][0]["customisations"]]), (playable, [found] if found else []))
+                self.assertIn(words, (out / "report.md").read_text(encoding="utf-8"))
+
+    def test_a_later_change_of_the_customisations_keeps_its_own_file_and_settings(self) -> None:
+        """K2 C5: each entry of the report is one row of the host's, never the file of one with the settings of another."""
+        import rehearse
+        stream = self.root / "stream.jsonl"
+        def told(look: int, last: str, state: str, rows: int) -> dict:
+            return {"body": {"from": "host", "kind": "overlay", "launch": 1, "look": look, "last": last, "state": state, "rows": rows}}
+        a, b, zeros = sha("a"), sha("b"), "0" * 64
+        rows = [told(1, a, zeros, 0), told(1, a, sha("of a"), 2), told(1, b, sha("of b"), 1), told(0, zeros, sha("shipped"), 0)]
+        stream.write_text("\n".join(["{}", *map(json.dumps, rows)]) + "\n", encoding="utf-8")
+        entry = {"launch": 1, "file": a, "look": "used", "state": sha("of a"), "left_out": 2}
+        self.assertEqual(rehearse.in_force(SimpleNamespace(paths={"stream": stream}, launches=[{"overlay": a}])),
+                         ([entry, entry | {"file": b, "state": sha("of b"), "left_out": 1}, entry | {"file": None, "look": "none", "state": sha("shipped"), "left_out": 0}], None))
 
     def test_rehearse_json_holds_no_script_answer_and_covers_all_142_steps(self) -> None:
         """rehearse.json is pure ASCII, holds no script answers, and step classification accounts for all 142 steps."""

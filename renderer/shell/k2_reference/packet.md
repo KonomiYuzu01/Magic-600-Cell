@@ -236,7 +236,7 @@ before the action is sent, and the row of its outcome before the next one.
 |---|---|
 | `began` | the unit, its limits, whether its run is formal, what each start has to show of itself, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
 | `trial` | what the subscription's client reported in the trial before the unit |
-| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed; its exit code, and whether it had to be ended |
+| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed, with the digest of the customisation file that it found (`customised`); its exit code, and whether it had to be ended |
 | `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, how many previews had come up before the large picture was taken, and how far the session's journal went at that moment, with its digest |
 | `told` | what the solver was told, with the limits, and the row of the look (`seen`) whose picture went with it |
 | `decision`, `refused`, `note` | each reply that counted with its id and those of its calls, and `on` which picture it followed: the row that told it, its look, its digest and its previews; why a call was refused; the solver's notes |
@@ -505,6 +505,11 @@ check has to have read an imported file. In both, the solve's journal has to sta
 the step back needs the end that the copy or the session told. A row that came before the step's first press belongs to the step before.
 After each step the rehearsal waits for the work that goes on beside the window, and looks again if that ended after the last picture:
 the driver holds back what is pressed at something that no picture has shown.
+
+The report names the customisations that each start said were in force, and a play whose program names another file than the one in
+the program folder's `overlay` is not playable. A walk of `rehearse.json` (`rehearse.py C5 ...`) starts as its task does and then has
+steps of its own: its pictures show them, and a step that moves the solve fails. The program folder of the walk C5 is made with
+`program.py ... --overlay renderer/shell/k2_reference/overlays/C5`: customisations that give a key to help and ask for more than they may.
 
 ## 13. The hands-on of the two readers
 

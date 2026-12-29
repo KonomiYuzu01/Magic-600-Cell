@@ -43,6 +43,10 @@ namespace Magic600.Shell;
 ///
 /// Opening (K2 P2): opened is the puzzle of the session that the window's start opened, as the host says it, or null when
 /// it opened none. An existing solve runs its own puzzle, whatever M600_PUZZLE asked for, and puzzle is then that one.
+///
+/// Customisations (K2 C5): customised lists what the run's frames were drawn with, in order: the first frame_id and the digest
+/// of the customisations in force from there on, or null while the program stands alone (safe mode, or a file it cannot use).
+/// not_kept says that the window goes by other settings than that digest names: tuned and not kept, or an undo that failed.
 /// </remarks>
 public sealed class EventLog : IDisposable
 {
@@ -73,6 +77,8 @@ public sealed class EventLog : IDisposable
     private long? _window;
     private string _puzzle = Puzzles[0];
     private string? _opened;
+    private Func<(string? Digest, bool NotKept)>? _inForce;
+    private readonly List<(ulong Frame, (string? Digest, bool NotKept) Of)> _customised = new();
 
     private EventLog(string directory, string runId, string buildIdentity)
     {
@@ -139,6 +145,19 @@ public sealed class EventLog : IDisposable
         _puzzle = puzzle;
     }
 
+    /// <summary>Whom to ask, at every frame, for the digest of the customisations in force and whether the window has changes
+    /// that are not kept in them.</summary>
+    public void Customised(Func<(string? Digest, bool NotKept)> inForce) => _inForce = inForce;
+
+    private void Told(ulong frame)
+    {
+        var now = _inForce?.Invoke() ?? default;
+        if (_customised.Count == 0 || _customised[^1].Of != now)
+        {
+            _customised.Add((frame, now));
+        }
+    }
+
     /// <summary>The window's start opened a session of <paramref name="puzzle"/>.</summary>
     public void Opened(string puzzle) => _puzzle = _opened = puzzle;
 
@@ -189,6 +208,7 @@ public sealed class EventLog : IDisposable
             // ADR-D02 B19/B24: the core's counters on a gate run (M600_D02_GATE=1); nothing otherwise.
             CoreSurface.GateFields(json);
         });
+        Told(frame.Sequence);
         Drain(frame);
     }
 
@@ -377,6 +397,16 @@ public sealed class EventLog : IDisposable
             }
             json.WriteString("puzzle", _puzzle);
             json.WriteString("opened", _opened);
+            json.WriteStartArray("customised");
+            foreach (var (frame, of) in _customised)
+            {
+                json.WriteStartObject();
+                json.WriteNumber("frame_id", frame);
+                json.WriteString("digest", of.Digest);
+                json.WriteBoolean("not_kept", of.NotKept);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
         }));
     }
 

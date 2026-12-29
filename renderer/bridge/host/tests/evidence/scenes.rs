@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::{io, ptr};
 
 const VARIABLE: &str = "M600_EVIDENCE";
+mod customised;
 mod m2;
 
 pub fn play(name: &str, root: &Path) {
@@ -48,6 +49,7 @@ pub fn play(name: &str, root: &Path) {
         "made" => made(root),
         "silent" => silent(root),
         "turns" => turns(root),
+        "customised" => customised::play(root),
         other => panic!("no scene {other}"),
     }
 }

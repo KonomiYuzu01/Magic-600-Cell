@@ -41,6 +41,8 @@ MOVES = ("commit", "crossing", "jumble_move", "jumble_word", "exit")  # the jour
 VIEW_KEY = {"do": "press", "key": "F2", "with": []}  # chooses the Global view
 START_ACT = "start the program on the given session folder"
 RESTART_ACT = "start a new process on the same session folder"
+UNUSABLE = ("set aside", "unreadable")
+LOOKS = ("none", "used", *UNUSABLE, "safe mode")  # how the host found its customisation file, by its row `overlay`
 CRITICAL_CMDS = frozenset({
     "operation.phase.append_twist", "operation.preview", "operation.execute", "twist.apply",
     "recording.start", "recording.stop", "recording.convert", "macro.save", "macro.select",
@@ -207,6 +209,27 @@ def read_stream_rows(rec: private_record.Record | None) -> list[dict]:
         except ValueError:
             break
     return rows
+
+
+def in_force(rec: private_record.Record | None) -> tuple[list[dict], str | None]:
+    """What each start of the program said of the customisations in force, each entry one row of the host's, and why a play with them
+    proves nothing, or None: what the start found and what it laid first both have to be the file that the driver saw before it (K2 C5)."""
+    told, said, wrong = {}, [], None
+    for body in (r["body"] for r in read_stream_rows(rec)):
+        if body.get("from") == "host" and body.get("kind") == "overlay":
+            told.setdefault(body["launch"], []).append(body)
+    for number, launch in enumerate(rec.launches if rec else [], 1):
+        rows, file = told.get(number, []), launch["overlay"]
+        # The first row says what was found, without settings, and the next one what was laid of it. Safe mode lays nothing.
+        at = next((i for i, row in enumerate(rows) if row["state"].strip("0") or LOOKS[row["look"]] == "safe mode"), None)
+        if at is None:
+            wrong = wrong or f"launch {number} did not say which customisations it laid"
+        elif any(row["last"] != file and LOOKS[row["look"]] in (("used", "none", "safe mode") if file else UNUSABLE + ("used",)) for row in (rows[0], rows[at])) \
+                or LOOKS[rows[at]["look"]] in UNUSABLE and LOOKS[rows[0]["look"]] not in UNUSABLE:
+            wrong = wrong or f"launch {number} ran with another customisation file than it was given"
+        said += [{"launch": number, "file": row["last"] if row["last"].strip("0") else None, "look": LOOKS[row["look"]], "state": row["state"],
+                  "left_out": row["rows"]} for row in rows[at or 0:]]
+    return said, wrong
 
 
 def journal_state(world: Path, folder: str = beside.SOLVE) -> dict:
@@ -376,6 +399,11 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
         raise driver.Stop("fixture", "rehearse only plays channel 'script'")
     task_id = task["id"]
     script = check.load(HERE / "scripts" / f"B{task_id[1:]}.json")
+    if walk := tbl.get("walk"):  # the task's own start, and then the walk's steps in place of the script's
+        script = script | {"steps": [script["steps"][0], *({"id": step["id"]} for step in walk["steps"])]}
+        own = {f"{script['id']}.{step['id']}": step for step in walk["steps"]}
+        tbl = tbl | {"before": {}, "steps": {sid: {"kind": "actions", "actions": step["actions"]} for sid, step in own.items()},
+                     "uncompared": tbl["uncompared"] | {sid: step["reason"] for sid, step in own.items()}}
     operands = fixtures.complete(script, state.get("operands", {}))["operands"]
     operands = {name: spec | ({"name": state["names"][name]} if name in state.get("names", {}) else {}) for name, spec in operands.items()}
     parts = play.Parts(unit_path, config, task, state, api, clock)
@@ -460,6 +488,8 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             status, why = ("failed", away) if away else ("failed", "driver refused action batch") if refused_call else verify_place(
                 side, place, turn, script["id"], st, read_stream_rows(u.record), bs, since, bj,
                 (bo, sum(r["kind"] == "opened" for r in new_ev)), state_map, prev_exp, tbl, new_ev[bev:], own)
+            if walk and aj.get("last") != bj.get("last"):
+                status, why = "failed", "the solve moved in a walk"
             entry = {"id": st["id"], "status": status, "why": why, "after_picture": pic(u.frame), "pictures": list(dict.fromkeys(seen))}
             if status == "failed":
                 entry["before_picture"] = pic(before_frame)
@@ -476,6 +506,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
     rec_ok, rec_why = verify_record(unit_path.parent / "evidence", Path(config["record"]["folder"]))
     if result.get("record") != "kept":
         rec_ok, rec_why = False, f"unit ended with record={result.get('record')}"
+    customisations, wrong = in_force(u.record)
     allowed = set(tbl["uncompared"].values())
     task_status = "not started" if not started else f"stopped at step {stopped_at}" if stopped_at else (
         f"stopped at step {step_reports[-1]['id'] if step_reports else '0'}" if result.get("reason") != "finish" else "played")
@@ -483,13 +514,17 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
         s["status"] == "ok" or (s["status"] == "not compared" and s["why"] in allowed) for s in step_reports)
     return {"task": task_id, "unit": config["unit"], "safe": config["safe"], "status": task_status,
             "reason": result.get("reason", ""), "record": "kept" if rec_ok else rec_why,
-            "playable": task_status == "played" and rec_ok and all_ok, "steps": step_reports}
+            "customisations": customisations, "customised": wrong,
+            "playable": task_status == "played" and rec_ok and all_ok and wrong is None, "steps": step_reports}
 
 
 def render_md(report: dict) -> str:
     lines = ["# K2 Rehearsal Report", ""]
     for t in report["tasks"]:
         lines.append(f"## {t['task']} ({t['unit']}): {t['status']} [record: {t['record']}]")
+        said = [f"launch {c['launch']} {c['look']}" + (f" {c['file'][:12]}" if c["file"] else "") + f", settings {c['state'][:12]}, {c['left_out']} entries left out" for c in t.get("customisations", [])]
+        if said or t.get("customised"):
+            lines.append("- customisations: " + "; ".join([*said, *filter(None, [t.get("customised")])]))
         for s in t["steps"]:
             pics = f" (before: {s.get('before_picture', '')}, after: {s.get('after_picture', '')})" if s.get("before_picture") or s.get("after_picture") else ""
             lines.append(f"- step {s['id']}: {s['status']} - {s['why']}{pics}")
@@ -504,13 +539,15 @@ def rehearse(task_ids: list[str], program: Path, out: Path, *, start: Path | Non
         raise driver.Stop("fixture", "the output folder lies inside the checkout or is not empty")
     out.mkdir(parents=True, exist_ok=True)
     tbl, results = load_table(), []
-    for task_id in task_ids:
+    for name in task_ids:
+        walk = tbl.get("walks", {}).get(name)
+        task_id = walk["task"] if walk else name
         try:
             u_path = unit_mod.make(task_id, program, out / task_id, channel="script",
                                    name=f"rehearse/{task_id}/1", start=start, private=private)
-            results.append(play_unit(u_path, api=api, clock=clock, window_factory=window_factory, table=tbl))
+            results.append(play_unit(u_path, api=api, clock=clock, window_factory=window_factory, table=tbl | {"walk": walk}) | {"task": name})
         except Exception as error:
-            results.append({"task": task_id, "unit": f"rehearse/{task_id}/1", "safe": task_id in unit_mod.SAFE,
+            results.append({"task": name, "unit": f"rehearse/{task_id}/1", "safe": task_id in unit_mod.SAFE,
                             "status": "not started", "reason": driver.fault(error), "record": "missing",
                             "playable": False, "steps": []})
     playable = sum(1 for r in results if r["playable"])
@@ -525,7 +562,7 @@ def rehearse(task_ids: list[str], program: Path, out: Path, *, start: Path | Non
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Rehearse K2 reference scripts through the real driver.")
-    parser.add_argument("tasks", nargs="+", help="task ids (M1..M11) or 'all'")
+    parser.add_argument("tasks", nargs="+", help="task ids (M1..M11), 'all', or a walk of rehearse.json")
     parser.add_argument("--program", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--start", type=Path, default=None)
