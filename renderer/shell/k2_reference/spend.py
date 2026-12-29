@@ -16,9 +16,9 @@ worst case, hands the bytes to the driver's transport once, and books what the r
   that `send` itself has not handed to the transport, because it was too late, gives its reservation back. Two units never
   have the same body open, so that no exchanged reply moves a cost from one unit to another.
 - Every cap is hard: the USD 100 of all runs together, the share of each formal run in them (owner, 27 December 2026: USD 80 for
-  `run2`, and USD 20 for `run1` with every other run), and a unit's own (USD 8 for M3, USD 4 for M6, and no other task is
-  paid). What is settled, every open bound and the bound of the new request have to fit under each of them before anything
-  is sent. No argument raises a cap: `credit_left` can only make a reservation stricter.
+  `run2`, and USD 20 for `run1` with every other run), and a unit's own (USD 8 for M3, the one task that is paid; the USD 4
+  of M6 stay, and play.py gives it no paid unit). What is settled, every open bound and the bound of the new request have to
+  fit under each of them before anything is sent. No argument raises a cap: `credit_left` can only make a reservation stricter.
 - A usage with zero cache reads stops the unit, except for the first request of a conversation, and when the last reply that
   wrote or read the cache is proven to be older than the lifetime that its request asked for: such a miss books its full
   price. A null cache read count is no proof of a miss and never stops. A null cache count books the whole reservation only
@@ -882,11 +882,11 @@ def main(argv: list[str] | None = None) -> int:
     action = parsed.action
     try:
         if action == "estimate":
-            print(f"USD for one unit, prices of {PRICES_DATE}; the cap is {CAP // USD}")
-            print(f"{'case':<22}{'M3':>8}{'M6':>8}{'one pair':>10}{'3 pairs':>10}{'7 pairs':>10}")
+            print(f"USD for units of M3, the one paid task, prices of {PRICES_DATE}; the cap is {CAP // USD}")
+            print(f"{'case':<22}{'one unit':>10}{'3 units':>10}{'7 units':>10}")
             for name, times, cached in CASES:
-                m3, m6 = planned("M3", times, cached), planned("M6", times, cached)
-                print(f"{name:<22}{m3:>8.2f}{m6:>8.2f}{m3 + m6:>10.2f}{3 * (m3 + m6):>10.1f}{7 * (m3 + m6):>10.1f}")
+                m3 = planned("M3", times, cached)
+                print(f"{name:<22}{m3:>10.2f}{3 * m3:>10.1f}{7 * m3:>10.1f}")
         elif action == "create":
             Ledger().create()
             print("the ledger is ready")

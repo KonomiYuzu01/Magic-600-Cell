@@ -486,7 +486,6 @@ What is still missing. Run 1 may be played before the parts of the checker are t
 
 | Missing | For | Whose | Needed |
 |---|---|---|---|
-| Views with points, lines, labels, exact colours and links, drawn by scripts (package V1), in the window; and scripts that run on a live state | EJ | product | to play EJ |
 | How a plan saved in the program before the first action is recognized | both | checker | for a verdict |
 | Which factors came from the solver's own scripts: an ordered list of factors with every commit, tied to the script's digest and run, and rules for direct twists, corrections, undone and mixed work | ES | product, checker | for a verdict |
 | Whether one preview holds 150 and 500 factors, and whether a whole solve can be saved, resumed, exported and replayed, in the window (`docs/progress/1.0/k2-small-tests.md`) | ES | product | before run 2 |
