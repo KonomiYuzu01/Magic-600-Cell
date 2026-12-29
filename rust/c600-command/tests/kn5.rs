@@ -796,7 +796,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let playback = ["set_recorder", "set_module_versions", "step_draft", "begin_step"].map(|name| (name, false));
     // K2 P6: the end of a run with its word, inside the command that started the run (ADR-D01.58). It prepares the word's
     // preview and commits nothing.
-    let runs = [("finish_run", false)];
+    // A long word goes to the worker as the solver's do, and the run ends once its preview is there or is none.
+    let runs = ["finish_run", "take_run_preview", "end_run"].map(|name| (name, false));
     // K2 P4: the page of the history and the state of an earlier entry. A page's action answers a row with its arguments
     // and remembers a word that it hands out as proposed; the state is replayed beside the head. The clock is a test's.
     let (earlier, history) = ([("history_state", false)], [("history_action", false)]);

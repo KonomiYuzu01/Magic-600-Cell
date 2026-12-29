@@ -19,8 +19,10 @@
 //!   admits it. A word that the entry returns without proposing it goes through the same boundary. The program itself
 //!   chooses and executes nothing.
 //! - **End:** the word becomes the pending preview, with its block, inside the command that started the run (ADR-D01.58),
-//!   when the layer takes it (`CommandLayer::finish_run`). A run changes nothing of the session: no record, no draft, no
-//!   action in a history; a program's row is a query row. The solver commits the preview or ends it.
+//!   when the layer takes it (`CommandLayer::finish_run`). A long word is computed on the worker of the solver's own long
+//!   words ([`crate::computing`]), and the run goes on until its preview is there or is none, so that it ends once. A run
+//!   changes nothing of the session: no record, no draft, no action in a history; a program's row is a query row. The
+//!   solver commits the preview or ends it.
 //! - **Handed out:** the panel shows a run's output, also when its word is withheld or is one of several in a value. The
 //!   layer remembers each such word by its digest, with its block, beside the journal (`CommandLayer::run_handed_out`), so
 //!   a solver may type it, and it is the script's then too. That file decides nothing else, as the notes there.
@@ -54,8 +56,8 @@ use c600_command::receipt::Revision;
 use c600_command::values::{BaseKey, Named, Stored};
 use c600_command::{
     code, policy_name, Alphabet, Budget, CancelReason, CommandLayer, Error as LayerError, HistoryPosition, JobOutput,
-    MemoryStore, Position, PreviewState, Profile as SessionProfile, ProgramJob, RunWord, Secret, Shell, Status, Table,
-    JOURNAL_ROW, POLICY_ROW,
+    MemoryStore, Position, PreviewState, Profile as SessionProfile, ProgramJob, Receipt, RunWord, Secret, Shell, Status,
+    Table, JOURNAL_ROW, POLICY_ROW,
 };
 use c600_digest::{hex, sha256_hex};
 use c600_ir::{Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
@@ -428,6 +430,9 @@ struct Flight {
     launch: Option<overlay::Launch>,
     /// Whether the layer ended the job while the run went on: the run is stopped, and its end counts for nothing.
     over: bool,
+    /// What the ended run left, while a worker computes the preview of its word. The run goes on until the preview is there or
+    /// is none, so its end says which.
+    waiting: Option<Box<Waiting>>,
     messages: Receiver<Message>,
     /// Whether the run has published a drawing, whatever became of it.
     published: Arc<AtomicBool>,
@@ -446,6 +451,12 @@ impl Drop for Flight {
             }
         }
     }
+}
+
+/// An ended run whose word is on its way to a preview ([`Turns::hand_run`]).
+struct Waiting {
+    ran: Box<Ran>,
+    word: RunWord,
 }
 
 /// What a run's thread tells the frame thread.
@@ -1052,6 +1063,13 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
         };
         turns.programs.ended(&flight, status, error, None, Left::default());
     }
+    if let Some(waiting) = flight.waiting.take() {
+        if flight.over {
+            turns.finish_job(flight.job, Err(cancelled()));
+            return Ok(None);
+        }
+        return land(turns, flight, waiting);
+    }
     loop {
         let ran = match flight.messages.try_recv() {
             Ok(Message::Journal { arg, ty, answer }) => {
@@ -1076,23 +1094,64 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
         };
         if flight.over {
             turns.finish_job(flight.job, Err(cancelled()));
-        } else {
-            finish(turns, flight, ran)?;
+            return Ok(None);
         }
-        return Ok(None);
+        return finish(turns, flight, ran);
     }
 }
 
-/// Reports the ended run to the layer, with its word when it has one. The result counts only when the layer took it.
-fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerError>) -> Result<(), String> {
+/// Why the run `flight` is void now: what it stood on changed, or another text of an import is in use.
+fn void(turns: &mut Turns, flight: &Flight) -> Result<Option<LayerError>, String> {
     let stale = flight.basis.changed(&Basis::of(turns)?, true);
-    let stale = stale.or_else(|| flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED));
-    let ran = match stale.map_or(ran, Err) {
-        Ok(ran) => *ran,
+    Ok(stale.or_else(|| flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED)))
+}
+
+/// Ends the run `flight`, which left nothing that counts, with the reason `error`.
+fn fail(turns: &mut Turns, flight: &Flight, error: LayerError) {
+    turns.finish_job(flight.job, Err(error.clone()));
+    turns.programs.ended(flight, failure(&error), Some(error), None, Left::default());
+}
+
+/// Ends the run whose word a worker computes when it is void by now, as a run in progress is; the computation ends with it.
+/// The host asks before it takes the worker's results in, so that no preview of a void run is ever shown.
+pub(crate) fn judge_waiting(turns: &mut Turns) -> Result<(), String> {
+    let waits = |flight: &mut Flight| flight.waiting.is_some() && !flight.over;
+    let Some(flight) = turns.programs.flight.take_if(waits) else { return Ok(()) };
+    let live = turns.live_jobs().iter().any(|job| job.job == flight.job);
+    match void(turns, &flight)?.filter(|_| live) {
+        Some(error) => fail(turns, &flight, error),
+        // A job that the layer ended has its end in [`follow`].
+        None => turns.programs.flight = Some(flight),
+    }
+    Ok(())
+}
+
+/// Reports the run `flight`, whose word a worker computed, once it is known what came of the preview. The flight goes on
+/// until then.
+fn land(turns: &mut Turns, mut flight: Flight, waiting: Box<Waiting>) -> Result<Option<Flight>, String> {
+    if turns.run_preview(flight.job).is_none() {
+        flight.waiting = Some(waiting);
+        return Ok(Some(flight));
+    }
+    let Waiting { ran, word } = *waiting;
+    let end = turns.end_run(flight.job, Json::String(ran.output.clone()), &word);
+    let (receipt, preview) = end.map_or((None, None), |end| (Some(end.receipt), Some(end.preview)));
+    keep(turns, flight, *ran, Some(word.block), word.document, receipt, preview)?;
+    Ok(None)
+}
+
+/// Reports the ended run to the layer, with its word when it has one. The result counts only when the layer took it. A run
+/// with a long word goes on until its preview is there ([`land`]).
+fn finish(
+    turns: &mut Turns,
+    flight: Flight,
+    ran: Result<Box<Ran>, LayerError>,
+) -> Result<Option<Flight>, String> {
+    let ran = match void(turns, &flight)?.map_or(ran, Err) {
+        Ok(ran) => ran,
         Err(error) => {
-            turns.finish_job(flight.job, Err(error.clone()));
-            turns.programs.ended(&flight, failure(&error), Some(error), None, Left::default());
-            return Ok(());
+            fail(turns, &flight, error);
+            return Ok(None);
         }
     };
     if let Some(reader) = &turns.programs.reader {
@@ -1103,7 +1162,7 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
     let value = Json::String(ran.output.clone());
     // Only a name that the script has now: it may have been saved since the activation, or closed.
     let name = flight.program.document.as_deref().and_then(|id| turns.services().document_name(id));
-    let (receipt, preview) = match (&ran.offer, &block) {
+    let (receipt, preview) = match (&ran.offer, block.as_ref()) {
         (Some((letters, _)), Some(block)) => {
             let word = RunWord {
                 command: flight.command.clone(),
@@ -1113,11 +1172,29 @@ fn finish(turns: &mut Turns, mut flight: Flight, ran: Result<Box<Ran>, LayerErro
                 block: block.clone(),
                 document: name.clone(),
             };
+            if turns.hand_run(flight.job, &word) {
+                // Without a thread the preview is there already, and the run ends with it.
+                return land(turns, flight, Box::new(Waiting { ran, word }));
+            }
             let end = turns.finish_run(flight.job, value, word);
             end.map_or((None, None), |end| (Some(end.receipt), Some(end.preview)))
         }
         _ => (turns.report(flight.job, Ok(JobOutput::of(value))), None),
     };
+    keep(turns, flight, *ran, block, name, receipt, preview)?;
+    Ok(None)
+}
+
+/// Keeps what the reported run left: its end, with the reason when its word is no preview, and its result.
+fn keep(
+    turns: &mut Turns,
+    mut flight: Flight,
+    ran: Ran,
+    block: Option<String>,
+    name: Option<String>,
+    receipt: Option<Receipt>,
+    preview: Option<Result<u64, LayerError>>,
+) -> Result<(), String> {
     if let Some(Status::Failed(error)) = receipt.map(|receipt| receipt.status) {
         turns.programs.ended(&flight, failure(&error), Some(error), None, Left::default());
         return Ok(());
@@ -1447,6 +1524,7 @@ fn launch(
         path,
         launch,
         over,
+        waiting: None,
         messages,
         published,
         stop,
@@ -2128,7 +2206,8 @@ pub unsafe extern "C" fn m6h_program_text(
 /// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
 /// that another session's answer never has, and `run` and `result` are null before the first.
 ///
-/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running`, `completed`, `failed`, `cancelled`, `void` (the
+/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running` (also while the preview of its word is
+///   computed), `completed`, `failed`, `cancelled`, `void` (the
 ///   document, session, mode, state, protection or profile changed while it ran) or `asks` (nothing ran, since the script
 ///   waits for its inputs first: [`inputs`]), with the code and reason of a failed or void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
 ///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]).

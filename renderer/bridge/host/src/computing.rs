@@ -10,6 +10,8 @@
 //!   waits for little, and so does the end of a session, which drops the layer first and then joins the thread.
 //! - A computation that panics, or a thread that is lost, is the ordinary failure of that preview. A picture that fails
 //!   leaves the preview without one: the next poll tells it, and what was not drawn cannot commit.
+//! - The word that a run ended with goes the same way when it is as long (`CommandLayer::take_run_preview`): the run goes on
+//!   until its preview is there or is none ([`crate::programs`]).
 //! - Without a thread the job is computed where it stands.
 //! - A check of the draft (K2, gap package 15) has a thread of its own, so that no preview waits behind one. Without a
 //!   thread it fails: the frame thread computes none.
@@ -20,7 +22,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use c600_command::{
-    BuiltCheck, BuiltJumbleScramble, BuiltPreview, CheckJob, CommandLayer, JumbleScrambleJob, PreviewJob, Store,
+    BuiltCheck, BuiltJumbleScramble, BuiltPreview, CheckJob, CommandLayer, JumbleScrambleJob, PreviewJob, RunWord,
+    Store,
 };
 use c600_jumble::Context as Exact;
 
@@ -154,12 +157,31 @@ impl Computing {
             self.land(layer, done);
         }
         if let Some(job) = layer.take_preview_job(SHORT_WORD) {
-            if let Some(done) = self.submit(job, exact) {
-                self.land(layer, done);
-            }
+            self.begin(layer, job, exact);
         }
         let pending = layer.pending_preview().map(|preview| preview.id);
         self.picture.take_if(|(id, _)| pending != Some(*id));
+    }
+
+    /// Takes the preview of the word that the run of job `job` ended with, when the word is long and would be a preview now.
+    /// Whether it did: then the run waits for it (`CommandLayer::run_preview`).
+    pub(crate) fn take_run<S: Store>(
+        &mut self,
+        layer: &mut CommandLayer<S>,
+        exact: &Arc<Exact>,
+        job: u64,
+        word: &RunWord,
+    ) -> bool {
+        let Some(work) = layer.take_run_preview(job, word, SHORT_WORD) else { return false };
+        self.begin(layer, work, exact);
+        true
+    }
+
+    /// Hands `job` to the worker, or computes it here when there is none.
+    fn begin<S: Store>(&mut self, layer: &mut CommandLayer<S>, job: PreviewJob, exact: &Arc<Exact>) {
+        if let Some(done) = self.submit(job, exact) {
+            self.land(layer, done);
+        }
     }
 
     /// Gives the layer the checks that are done, then hands the one that waits to its thread.
@@ -229,6 +251,13 @@ impl Computing {
 
     pub(crate) fn watch(&mut self, watch: Watch) {
         self.watch = Some(watch);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lose_thread(&mut self) {
+        let (outbox, done) = channel();
+        std::mem::forget(outbox);
+        self.worker = Some(Worker { jobs: None, done, thread: None });
     }
 }
 
