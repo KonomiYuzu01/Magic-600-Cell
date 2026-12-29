@@ -54,7 +54,8 @@
   ],
   "renderer/shell/project/D02/ShellLocal.cs": [
    {"at": "M600_D02_DATA", "verdict": "look", "what": "Local's shape file, from the watch command's folder when it names one, else the build's own"},
-   {"at": "ShellJumble.On ? picked.CellAt(", "verdict": "live", "what": "the cell of the picked piece at the shown revision"}
+   {"at": "ShellJumble.On ? ShellPick.NowAt(", "verdict": "live", "what": "the cell of the picked piece at the shown revision"},
+   {"at": "Awaited => ShellJumble.Solving", "verdict": "live", "what": "Local keeps its frame until the host says where a turn has put the picked piece"}
   ],
   "renderer/shell/project/D02/ShellResearch.cs": [
    {"at": "M600_D02_DATA", "verdict": "sample", "what": "the research pane's sample, from the watch command's folder when it names one, else the build's own"}

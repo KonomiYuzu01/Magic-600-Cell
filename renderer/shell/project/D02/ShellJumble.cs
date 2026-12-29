@@ -117,7 +117,8 @@ public static class ShellJumble
         ShellAdapters.Repairs.Step();
         var before = Live;
         // That an answer is on its way is nothing new for a reader that has no facts.
-        if (!Reading.Follow(host) || (Live.Facts, Live.Early, Live.Why) == (before.Facts, before.Early, before.Why))
+        var news = Reading.Follow(host) && (Live.Facts, Live.Early, Live.Why) != (before.Facts, before.Early, before.Why);
+        if (!CapStraddlers.Follow(Live, _host?.Naming.Named, host) && !news)
         {
             return;
         }
@@ -579,7 +580,7 @@ public static class ShellJumble
             inspector.SelectPiece(null);
             return;
         }
-        (string Domain, int Height)? sample = null;
+        (int Domain, string Key, int Height)? sample = null;
         try
         {
             if (Style() is { } style && style.Digest == StateDigest && Poses(style.RowCount) is { } poses

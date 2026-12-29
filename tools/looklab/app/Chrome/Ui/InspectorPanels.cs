@@ -186,7 +186,7 @@ public sealed partial class InspectorStrip : PanelContainer
         Label icon = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(icon, "panel.inspector", t.Px("icon.small")); row.AddChild(icon);
         string? piece = Model.Piece?.Line;
         Selection = ChromeWidgets.Text(piece ?? (Model.SelectionCount == 0 ? "nothing selected" : $"{Model.SelectionCount} {Model.SelectionKind}"), "DimLabel", piece != null);
-        Selection.TooltipText = piece ?? "What is selected"; Selection.MouseFilter = MouseFilterEnum.Pass; row.AddChild(Selection);
+        Selection.TooltipText = Model.Piece?.Tip ?? "What is selected"; Selection.MouseFilter = MouseFilterEnum.Pass; row.AddChild(Selection);
         foreach (InspectField field in Model.Essentials)
         {
             row.AddChild(new VSeparator());

@@ -320,6 +320,9 @@ public sealed partial class JumbleHost
         Safe.Raise(RepairPicked, row);
     }
 
+    // The picked row's preview is gone: no view outlines the row's moving set any more.
+    public void LeaveRepair() => Scrub.ClearFocus(Repair);
+
     // K2: binds the live repair list model so the section, focus and preview follow the open solve.
     public void BindLiveRepairs(JumbleRepairs? live)
     {
@@ -783,6 +786,7 @@ public sealed partial class JumbleHost
             (string Words, string Pieces)? exit = Source.State.Mode ? ExitLine() : null;
             ViewLine.Set(frame.Global, "JumbleFacts", Source.State.Mode ? FactsLine() : null, null, frame.Tokens.C("text.dim"));
             ViewLine.Set(frame.Global, "JumbleExit", exit?.Words, exit?.Pieces, frame.Tokens.C("text.dim"));
+            ViewLine.Set(frame.Local, "JumbleStraddlers", Source.State.Mode && Naming.Named is int at ? CapStraddlers.Line(map, at) : null, null, frame.Tokens.C("text.dim"));
         }
         Legends();
         Border(frame.Global, Source.State.Mode && CapThreshold.OnGlobalBorder(frame.Model.Docks[DockSide.Bottom].Open));

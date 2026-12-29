@@ -1647,9 +1647,9 @@ def expect_pick(dumps: list[dict], source: dict, state: str | None, pieces: list
                 problems.append(f"the inspector did not name the selected piece with its domain and height: {line!r}")
             elif selection is not None and poses is not None:
                 row = style["rows"][poses[selection["piece"]]]
-                domain = style["domains"][row["domain"]]
+                domain = row["domain"]
                 if not line.endswith(f"sample · domain {domain} · height {row['heights'][0]}"):
-                    problems.append(f"the inspector did not show the exact domain ID {domain}: {line!r}")
+                    problems.append(f"the inspector did not show the domain {domain}: {line!r}")
     for i, shown in enumerate(dumps[1:], 1):
         if shown["do"] != "chord E":
             continue

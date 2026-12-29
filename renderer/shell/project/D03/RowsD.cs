@@ -174,7 +174,7 @@ internal static class SamplePicks
     {
         void Picked()
         {
-            PieceInspection? piece = ShellPick.Selection is { } picked && picked.Revision == (ulong)ShellJumble.Feed.State.Revision
+            PieceInspection? piece = ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision) is { } picked
                 ? new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, ShellJumble.Feed.State.Mode, null) : null;
             sample.Inspect.Picked(piece);
             sample.Scripts.Picked(piece?.Cell);

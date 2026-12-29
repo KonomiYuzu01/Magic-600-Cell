@@ -101,6 +101,8 @@ public sealed class RepairPreview
     public bool Overlay { get; private set; }
     // K2 P4-05: the shown preview, where the host built it of a word that the window did not stage.
     public HostWord? Foreign { get; private set; }
+    // The staged letters are gone with their preview.
+    public event Action? Left;
     public const string Repairs = "Repair list", WholeRepair = "a repair commits only as a whole", NoPart = "a part is at least one letter and not the whole word",
         OtherPart = "the preview stands at another letter now";
     public const string NoPreview = "no preview is staged", AtTheEnd = "the preview stands at its end", AtTheStart = "the preview stands at its start", AtThePlace = "the preview stands there already",
@@ -187,8 +189,10 @@ public sealed class RepairPreview
     // The preview's state is gone, or its pane is closed: the staged letters go with it.
     public void Leave()
     {
+        bool staged = word.Letters.Count > 0;
         word.Clear();
         Drop();
+        if (staged) Left?.Invoke();
     }
 
     // K2 P4-05: another solve opens. The preview and the word at work are the earlier one's.

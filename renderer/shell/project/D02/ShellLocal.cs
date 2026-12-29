@@ -235,22 +235,26 @@ public static class ShellLocal
     /// in the session or, before any naming, the lowest-numbered cap; the default is drawn, never named. On the base
     /// puzzle the cap is cell 0 (step C-.40).
     /// </summary>
-    public static int? Frame(int? namedCap) => Plan.Follow(namedCap, ShellJumble.Host?.LocalCap.Shown, SelectedCell);
+    public static int? Frame(int? namedCap) => Plan.Follow(namedCap, ShellJumble.Host?.LocalCap.Shown, SelectedCell, ShellPick.Selection, Awaited);
 
     /// <summary>K2 P2 (H2.4): the selected piece was dropped on Local, which frames its cell. Answers the cell, or none while
     /// the selection has none.</summary>
     public static int? Aim()
     {
         if (SelectedCell is not int cell) return null;
-        Plan.Aim(cell);
+        Plan.Aim(cell, ShellPick.Selection);
         return cell;
     }
 
     /// <summary>
-    /// D02-22: the selected sticker's cell at the adopted revision. While D02 binds each adopted revision, a selection
-    /// drawn at an earlier one gives no cell, so Local frames the current cap until a fresh pick, never the cell the
-    /// sticker left.
+    /// D02-22: the selected sticker's cell at the adopted revision, never the cell that it left: where it was picked, or where
+    /// the host says that it is since a turn (<see cref="ShellPick.NowAt"/>). A sample's start asks the host for no place, so
+    /// Local frames the current cap there until a fresh pick.
     /// </summary>
     private static int? SelectedCell => ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell
-        : ShellJumble.On ? picked.CellAt((ulong)ShellJumble.Feed.State.Revision) : picked.Cell;
+        : ShellJumble.On ? ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision)?.Cell : picked.Cell;
+
+    /// <summary>Whether the host has yet to say where the selected piece is since a turn.</summary>
+    private static bool Awaited => ShellJumble.Solving && ShellPick.Selection is { } picked
+        && ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision) is null && !ShellPick.Places.Refused((int)picked.Piece);
 }
