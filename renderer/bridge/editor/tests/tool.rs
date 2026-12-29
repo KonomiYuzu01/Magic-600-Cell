@@ -12,6 +12,7 @@ mod driver;
 use std::cell::Cell;
 use std::path::Path;
 use std::process::Command;
+use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +23,7 @@ use c600_module::{resolve, Files, Identity, Manifest};
 use c600_run::provenance;
 use c600_shell_editor::{M6E_E_REFUSED, M6E_OK};
 use c600_shell_host::computing::PreviewStep;
+use c600_shell_host::results::{m6h_job_result, m6h_jobs};
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -346,6 +348,27 @@ fn a_scripts_word_names_its_document_and_its_source() {
     assert_eq!(notes(&origin), 1);
 }
 
+/// Types and commits the word: the source that its preview names, and how many commits name an author since.
+fn typed(host: &Host, letters: &[i64]) -> (String, Option<Value>, [usize; 2]) {
+    let recipe = json::object([("kind", text("word")), ("moves", word(letters))]);
+    let draft = json::object([("recipe", Value::Array(vec![recipe]))]);
+    let (receipt, _) = host.invoke_with("operation.preview", &json::object([("draft", draft)]).canonical());
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    host.computed();
+    let shown = host.preview();
+    let origin = shown.get("origin").unwrap();
+    let authors = |author: &str| {
+        let journal = String::from_utf8_lossy(&host.journal()).into_owned();
+        journal.matches(&format!(r#""block":"{{\"author\":\"{author}\","#)).count()
+    };
+    let before = ["own", "imported"].map(authors);
+    assert_eq!(host.commit(), M6H_PRESS_OTHER, "{letters:?}");
+    let after = ["own", "imported"].map(authors);
+    host.press(UNDO_KEY);
+    let named = [after[0] - before[0], after[1] - before[1]];
+    (field(origin, "kind").to_owned(), origin.get("source").cloned(), named)
+}
+
 /// Every word that a run hands out stays the script's when the solver types it, also when no preview was made of it: the
 /// word of an imported tool, which is only shown, and the words inside a value. The preview and the journal have the run's
 /// block, and the origin names the source. That holds in the session opened again, and a word that no run gave is the
@@ -356,26 +379,6 @@ fn a_runs_word_typed_again_stays_the_scripts() {
         export command given() -> record { more: List<Word>, one: Word } effects [] {\n    \
         return record { more = list<Word>(word[7], word[9, 11]), one = word[5, 3] };\n}\n";
     let editor = Editor::new();
-    // Types and commits the word: the source that its preview names, and how many commits name an author since.
-    let typed = |host: &Host, letters: &[i64]| {
-        let recipe = json::object([("kind", text("word")), ("moves", word(letters))]);
-        let draft = json::object([("recipe", Value::Array(vec![recipe]))]);
-        let (receipt, _) = host.invoke_with("operation.preview", &json::object([("draft", draft)]).canonical());
-        assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
-        host.computed();
-        let shown = host.preview();
-        let origin = shown.get("origin").unwrap();
-        let authors = |author: &str| {
-            let journal = String::from_utf8_lossy(&host.journal()).into_owned();
-            journal.matches(&format!(r#""block":"{{\"author\":\"{author}\","#)).count()
-        };
-        let before = ["own", "imported"].map(authors);
-        assert_eq!(host.commit(), M6H_PRESS_OTHER, "{letters:?}");
-        let after = ["own", "imported"].map(authors);
-        host.press(UNDO_KEY);
-        let named = [after[0] - before[0], after[1] - before[1]];
-        (field(origin, "kind").to_owned(), origin.get("source").cloned(), named)
-    };
     let program = |source: &str, author: &str| {
         assert_eq!(editor.set_author(author), M6E_OK);
         editor.program(source)
@@ -957,6 +960,14 @@ fn the_word_of_a_run_is_computed_beside_the_frames() {
     let (run, result) = host.programs();
     assert_eq!((field(&run, "status"), &result), ("running", &Value::Null), "{run:?}");
     assert!(host.ends(session, 0).1.is_empty(), "the run has not ended");
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_jobs(host.host) }, "jobs");
+    let jobs = host.answer().get("jobs").and_then(Value::as_array).expect("the jobs").to_vec();
+    let key = |row: &str| {
+        let job = jobs.iter().find(|job| field(job, "row") == row).unwrap_or_else(|| panic!("no {row} in {jobs:?}"));
+        (field(job, "command").to_owned(), field(job, "request").to_owned())
+    };
+    let (of_run, of_word) = (key(TRY_ROW), key("operation.preview"));
     held.finish();
     let (run, result) = host.ran();
     assert_eq!((field(&run, "status"), run.get("job")), ("completed", Some(&Value::Int(job as i64))), "{run:?}");
@@ -965,6 +976,14 @@ fn the_word_of_a_run_is_computed_beside_the_frames() {
     assert!(label.canonical().contains(&document), "the script's version: {}", label.canonical());
     let ends = host.ends(session, 0).1;
     assert_eq!((ends.len(), field(&ends[0], "status")), (1, "completed"), "{ends:?}");
+    // The run's value is found by the run's names, and not by those of the computation of its word.
+    let found = |(command, request): &(String, String)| {
+        let (of, with) = ((command.as_ptr(), command.len()), (request.as_ptr(), request.len()));
+        // SAFETY: a live handle and readable bytes.
+        host.ok(unsafe { m6h_job_result(host.host, of.0, of.1, with.0, with.1, ptr::null(), 0) }, "job result");
+        host.answer().get("job").cloned()
+    };
+    assert_eq!((found(&of_run), found(&of_word)), (Some(Value::Int(job as i64)), None));
     let head = host.digest();
     assert_eq!(host.commit(), M6H_PRESS_OTHER);
     assert_ne!(host.digest(), head);
@@ -1086,6 +1105,51 @@ fn a_run_says_why_its_word_became_no_preview() {
     let how = |(id, how): (u64, &str)| format!("preview {id} was {how} while it was computed");
     let (cancelled, replaced) = (how((stopped, "cancelled")), how((id, "replaced")));
     assert_eq!(codes, [("KN7:cancelled.by_user", &*cancelled), ("KN5:stale.preview_replaced", &*replaced)]);
+}
+
+/// A word is the script's once the run published it, also when only its preview was cancelled. A run that was stopped
+/// or is void gave the solver nothing, so the word that they type afterwards is their own, there and in the session
+/// opened again.
+#[test]
+fn a_run_that_gave_nothing_claims_no_word() {
+    let (host, editor) = (Host::open("beside-claims"), Editor::new());
+    let own = ("typed".to_owned(), None, [0, 0]);
+    let mut words = Vec::new();
+    for (name, letters) in [("stopped", [13, 15]), ("voided", [17, 19]), ("given", [21, 23])] {
+        let [one, two] = letters;
+        let source = TRY.replace("mine", name).replace("1, 3", &format!("{one}, {two}"));
+        let (document, _) = install(&host, &editor, &source);
+        let held = Held::new(&host);
+        let (job, id) = held.begin(&host, &format!("tool.{name}.tryword"));
+        match name {
+            "stopped" => assert!(host.cancel(job), "{}", host.answer().canonical()),
+            "voided" => host.changed(),
+            _ => {
+                let (receipt, _) = host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{id}}}"));
+                assert_eq!(status(&receipt), "completed", "{}", receipt.canonical());
+            }
+        }
+        let status = field(&ended(&host, job).0, "status").to_owned();
+        assert_eq!(
+            status,
+            match name {
+                "stopped" => "cancelled",
+                "voided" => "void",
+                _ => "completed",
+            }
+        );
+        held.holds.store(false, Ordering::SeqCst);
+        let whose = match name {
+            "given" => ("script".to_owned(), Some(text(&document)), [1, 0]),
+            _ => own.clone(),
+        };
+        assert_eq!(typed(&host, &letters), whose, "{name}");
+        words.push((name, letters, whose));
+    }
+    host.reopen();
+    for (name, letters, whose) in words {
+        assert_eq!(typed(&host, &letters), whose, "{name}: after a restart");
+    }
 }
 
 /// The session closes while the word of a run is computed: no one waits for more than the letter that turns, and the

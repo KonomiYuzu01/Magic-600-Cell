@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use c600_command::layer::PreviewState;
 use c600_command::{
-    code, Caller, CancelReason, Clock, CommandLayer, Direction, Error, HeadlessFrames, Invocation, MemoryStore,
+    code, Caller, CancelReason, Clock, CommandLayer, Direction, Error, HeadlessFrames, Invocation, MemoryStore, Origin,
     Overlay, PreviewJob, ProgramJob, Provenance, Receipt, RunWord, Secret, Shell, Status, Table, JOB_STOP_ROW,
     JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, POLICY_ROW, RECORD_ROW, REPAIR_LIST_ROW,
     TWIST_ROW,
@@ -910,11 +910,11 @@ fn ended_run(f: &mut Fixture, moves: &[i64]) -> (Receipt, ProgramJob, RunWord) {
 }
 
 /// A run that ended with a long word, whose preview goes to the worker while the run's job goes on.
-fn long_run(f: &mut Fixture) -> (Receipt, u64, PreviewJob) {
+fn long_run(f: &mut Fixture) -> (Receipt, u64, PreviewJob, RunWord) {
     let (sent, job, word) = ended_run(f, &retained_word(LONG));
     let work = f.layer.take_run_preview(job.job, &word, SHORT).expect("a run's long word goes to the worker");
     assert_eq!(f.layer.computing(), Some((work.id(), LONG)));
-    (sent, job.job, work)
+    (sent, job.job, work, word)
 }
 
 fn value() -> Value {
@@ -932,7 +932,7 @@ fn a_runs_word_may_be_longer_than_one_word_step() {
     let work = f.layer.take_run_preview(job.job, &word, SHORT).expect("a run's long word goes to the worker");
     assert_eq!(f.layer.computing(), Some((work.id(), STEP + 1)));
     f.layer.finish_preview_job(work.run());
-    let end = f.layer.end_run(job.job, value()).expect("the job runs");
+    let end = f.layer.end_run(job.job, value(), &word).expect("the job runs");
     let id = end.preview.expect("a preview");
     assert!(completed(&end.receipt), "{:?}", end.receipt.status);
 
@@ -980,7 +980,7 @@ fn a_runs_long_word_is_previewed_as_the_layer_previews_it() {
         let work = there.layer.take_run_preview(job.job, &word, SHORT).expect("it goes to the worker");
         assert_eq!((work.id(), work.letters()), (id, moves.len()));
         // The run goes on, and says so.
-        assert_eq!((there.layer.run_preview(job.job), there.layer.end_run(job.job, value())), (None, None));
+        assert_eq!((there.layer.run_preview(job.job), there.layer.end_run(job.job, value(), &word)), (None, None));
         assert!(matches!(there.receipt(&sent).status, Status::Running(_)), "{:?}", there.receipt(&sent).status);
         let live: Vec<_> = there.layer.live_jobs().into_iter().map(|job| (job.id, job.row, job.running)).collect();
         assert_eq!(live, [(job.job, TOOL.to_owned(), true), (id, PREVIEW.to_owned(), true)]);
@@ -991,8 +991,8 @@ fn a_runs_long_word_is_previewed_as_the_layer_previews_it() {
         assert!(completed(&landed), "{:?}", landed.status);
         assert!(matches!(there.receipt(&sent).status, Status::Running(_)), "the run's own answer is still to come");
         assert_eq!(there.layer.run_preview(job.job), Some(Ok(id)));
-        assert_eq!(there.layer.end_run(job.job, value()), Some(end));
-        assert_eq!(there.layer.end_run(job.job, value()), None, "a run has one answer");
+        assert_eq!(there.layer.end_run(job.job, value(), &word), Some(end));
+        assert_eq!(there.layer.end_run(job.job, value(), &word), None, "a run has one answer");
         assert_eq!(fields(&there), fields(&here));
         assert_eq!(there.layer.preview().unwrap().block.as_deref(), Some(MANUAL));
         assert_eq!((there.log(), there.layer.live_jobs().len()), (log, 0));
@@ -1018,7 +1018,7 @@ fn whatever_happens_while_a_runs_word_is_computed_leaves_the_session_whole() {
         if event == Event::Undo {
             assert!(committed(&f.turn()));
         }
-        let (sent, run, work) = long_run(&mut f);
+        let (sent, run, work, word) = long_run(&mut f);
         let (id, log, mut f) = (work.id(), f.log(), Some(f));
         let mut happened = (moment == Moment::Start).then(|| happen(event, &mut f, id));
         let built = work.run_with(&mut |letter| {
@@ -1037,8 +1037,8 @@ fn whatever_happens_while_a_runs_word_is_computed_leaves_the_session_whole() {
         assert_eq!(f.layer.run_jobs(), newer, "{what}: only the solver's own preview is left to build");
         assert_eq!(f.layer.finish_preview_job(built).is_some(), survives, "{what}");
         let preview = f.layer.run_preview(run);
-        let end = f.layer.end_run(run, value());
-        assert_eq!(f.layer.end_run(run, value()), None, "{what}: one answer");
+        let end = f.layer.end_run(run, value(), &word);
+        assert_eq!(f.layer.end_run(run, value(), &word), None, "{what}: one answer");
         assert_eq!(end.as_ref().map(|end| end.preview.clone()), preview, "{what}");
         assert_eq!(f.log(), log + entries, "{what}");
         let status = f.receipt(&sent).status;
@@ -1084,7 +1084,7 @@ fn whatever_happens_while_a_runs_word_is_computed_leaves_the_session_whole() {
 fn a_run_that_is_over_takes_its_computation_with_it() {
     for stopped in [true, false] {
         let mut f = session(false, &[]);
-        let (sent, run, work) = long_run(&mut f);
+        let (sent, run, work, word) = long_run(&mut f);
         let id = work.id();
         let status = if stopped {
             assert!(completed(&f.call(JOB_STOP_ROW, json::object([("job", int(run))]))));
@@ -1099,20 +1099,22 @@ fn a_run_that_is_over_takes_its_computation_with_it() {
         let built = work.run();
         assert!(built.abandoned());
         assert_eq!(f.layer.finish_preview_job(built), None);
-        assert_eq!((f.layer.run_preview(run), f.layer.end_run(run, value())), (None, None));
+        assert_eq!((f.layer.run_preview(run), f.layer.end_run(run, value(), &word)), (None, None));
         assert_eq!((f.pending(), f.receipt(&sent).status), (None, status));
         assert_eq!(
             f.layer.preview_state(id),
             Some(if stopped { PreviewState::Cancelled } else { PreviewState::Discarded })
         );
         f.goes_on("a run that is over");
+        // The solver never got the word, so it is their own when they type it.
+        assert_eq!(typed_origin(&mut f), Some(Origin::Typed), "stopped: {stopped}");
     }
     // A restart ends everything of its epoch.
     let mut f = session(false, &[]);
-    let (_, run, work) = long_run(&mut f);
+    let (_, run, work, word) = long_run(&mut f);
     f.layer.restart(Secret::fixed(SECRET));
     assert_eq!(f.layer.finish_preview_job(work.run()), None);
-    assert_eq!((f.layer.run_preview(run), f.layer.end_run(run, value()), f.pending()), (None, None, None));
+    assert_eq!((f.layer.run_preview(run), f.layer.end_run(run, value(), &word), f.pending()), (None, None, None));
 }
 
 /// A preview of the solver's that a frame shows by the time the run's is computed stays, as it does when the layer builds
@@ -1122,13 +1124,13 @@ fn a_runs_word_lands_on_no_preview_that_the_solver_sees() {
     for seen in [true, false] {
         let mut f = session(false, &[]);
         let mine = f.preview(recipe(&[1]));
-        let (sent, run, work) = long_run(&mut f);
+        let (sent, run, work, word) = long_run(&mut f);
         let id = work.id();
         if seen {
             f.show(mine);
         }
         assert!(f.layer.finish_preview_job(work.run()).is_some());
-        let end = f.layer.end_run(run, value()).expect("the run's end");
+        let end = f.layer.end_run(run, value(), &word).expect("the run's end");
         assert!(completed(&end.receipt) && completed(&f.receipt(&sent)), "{:?}", end.receipt.status);
         if seen {
             let error = end.preview.expect_err("the shown preview stays");
@@ -1148,14 +1150,48 @@ fn a_runs_word_lands_on_no_preview_that_the_solver_sees() {
 #[test]
 fn a_lost_worker_leaves_a_runs_value_and_says_so() {
     let mut f = session(false, &[]);
-    let (sent, run, work) = long_run(&mut f);
+    let (sent, run, work, word) = long_run(&mut f);
     assert!(f.layer.finish_preview_job(work.lost("the worker ended")).is_some());
     assert_eq!(f.layer.finish_preview_job(work.run()), None);
-    let end = f.layer.end_run(run, value()).expect("the run's end");
+    let end = f.layer.end_run(run, value(), &word).expect("the run's end");
     assert_eq!(end.preview, Err(Error::new(code::ENGINE_LOST, "the worker ended")));
     assert_eq!((end.receipt.clone(), f.pending()), (f.receipt(&sent), None));
     assert!(completed(&end.receipt));
     f.goes_on("a lost worker");
+    // The value has the word, so it is the run's when the solver types it.
+    assert_ne!(typed_origin(&mut f), Some(Origin::Typed));
+}
+
+/// The origin of the word of [`long_run`] once the solver types it.
+fn typed_origin(f: &mut Fixture) -> Option<Origin> {
+    f.preview(recipe(&retained_word(LONG)));
+    f.layer.preview().expect("the typed word").origin.clone()
+}
+
+/// A preview that the solver asked for after the run began stays, though no frame has shown it yet, whether the worker
+/// or the layer would build the run's. The run has its value and says why its word is no preview.
+#[test]
+fn a_newer_preview_of_the_solvers_outlasts_an_older_run() {
+    for beside in [true, false] {
+        let mut f = session(false, &[]);
+        let (sent, job, word) = ended_run(&mut f, &retained_word(LONG));
+        let mine = f.preview(recipe(&[1]));
+        let end = match beside.then(|| f.layer.take_run_preview(job.job, &word, SHORT)).flatten() {
+            Some(work) => {
+                f.layer.finish_preview_job(work.run());
+                f.layer.end_run(job.job, value(), &word)
+            }
+            None => f.layer.finish_run(job.job, value(), word),
+        };
+        let end = end.expect("the run's end");
+        assert_eq!(f.pending(), Some(mine), "beside: {beside}");
+        let error = end.preview.expect_err("the solver's newer preview stays");
+        assert_eq!((error.code, error.detail), (code::PREVIEW_SHOWN, format!("preview {mine} is open")));
+        assert!(completed(&f.receipt(&sent)));
+        f.show(mine);
+        f.wait(250);
+        assert!(committed(&f.commit()));
+    }
 }
 
 /// Only a word that would be a preview goes to the worker. For any other, and for a short one, nothing changes, and
@@ -1196,7 +1232,7 @@ fn a_word_that_is_no_preview_is_left_to_the_end_of_its_run() {
         let (pending, computing, live) = (f.pending(), f.layer.computing(), f.layer.live_jobs());
         assert!(f.layer.take_run_preview(job.job, &word, SHORT).is_none(), "{what}");
         assert_eq!((f.pending(), f.layer.computing(), f.layer.live_jobs()), (pending, computing, live), "{what}");
-        assert_eq!((f.layer.run_preview(job.job), f.layer.end_run(job.job, value())), (None, None), "{what}");
+        assert_eq!((f.layer.run_preview(job.job), f.layer.end_run(job.job, value(), &word)), (None, None), "{what}");
         let end = f.layer.finish_run(job.job, value(), word.clone()).expect("the job runs");
         assert_eq!(end.preview.as_ref().err().map(|error| error.code), refused, "{what}: {end:?}");
         assert!(f.layer.take_run_preview(job.job, &word, SHORT).is_none(), "{what}: the run is over");

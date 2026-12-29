@@ -456,10 +456,7 @@ impl Drop for Flight {
 /// An ended run whose word is on its way to a preview ([`Turns::hand_run`]).
 struct Waiting {
     ran: Box<Ran>,
-    /// The word's block.
-    block: String,
-    /// The name of the program's script at the run's end, which the word's origin has.
-    name: Option<String>,
+    word: RunWord,
 }
 
 /// What a run's thread tells the frame thread.
@@ -1136,10 +1133,10 @@ fn land(turns: &mut Turns, mut flight: Flight, waiting: Box<Waiting>) -> Result<
         flight.waiting = Some(waiting);
         return Ok(Some(flight));
     }
-    let Waiting { ran, block, name } = *waiting;
-    let end = turns.end_run(flight.job, Json::String(ran.output.clone()));
+    let Waiting { ran, word } = *waiting;
+    let end = turns.end_run(flight.job, Json::String(ran.output.clone()), &word);
     let (receipt, preview) = end.map_or((None, None), |end| (Some(end.receipt), Some(end.preview)));
-    keep(turns, flight, *ran, Some(block), name, receipt, preview)?;
+    keep(turns, flight, *ran, Some(word.block), word.document, receipt, preview)?;
     Ok(None)
 }
 
@@ -1147,7 +1144,7 @@ fn land(turns: &mut Turns, mut flight: Flight, waiting: Box<Waiting>) -> Result<
 /// with a long word goes on until its preview is there ([`land`]).
 fn finish(
     turns: &mut Turns,
-    mut flight: Flight,
+    flight: Flight,
     ran: Result<Box<Ran>, LayerError>,
 ) -> Result<Option<Flight>, String> {
     let ran = match void(turns, &flight)?.map_or(ran, Err) {
@@ -1176,8 +1173,8 @@ fn finish(
                 document: name.clone(),
             };
             if turns.hand_run(flight.job, &word) {
-                flight.waiting = Some(Box::new(Waiting { ran, block: word.block, name }));
-                return Ok(Some(flight));
+                // Without a thread the preview is there already, and the run ends with it.
+                return land(turns, flight, Box::new(Waiting { ran, word }));
             }
             let end = turns.finish_run(flight.job, value, word);
             end.map_or((None, None), |end| (Some(end.receipt), Some(end.preview)))

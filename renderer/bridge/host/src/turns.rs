@@ -1908,10 +1908,10 @@ impl Turns {
     }
 
     /// Reports the run whose word [`Turns::hand_run`] handed to the worker, once what came of its preview is known.
-    pub(crate) fn end_run(&mut self, job: u64, value: Value) -> Option<RunEnd> {
+    pub(crate) fn end_run(&mut self, job: u64, value: Value, word: &RunWord) -> Option<RunEnd> {
         let layer = self.layer.as_deref_mut()?;
         self.reported = Some((job, value.clone()));
-        let end = layer.end_run(job, value);
+        let end = layer.end_run(job, value, word);
         self.reconcile(None);
         end
     }
@@ -1988,6 +1988,12 @@ impl Turns {
     /// Keeps the picture of the pending preview `id` for another try.
     pub(crate) fn keep_picture(&mut self, id: u64, whole: Whole) {
         self.computing.keep_picture(id, whole);
+    }
+
+    /// The previews' thread takes nothing more, and nobody has noticed it.
+    #[cfg(test)]
+    pub(crate) fn lose_preview_thread(&mut self) {
+        self.computing.lose_thread();
     }
 
     pub(crate) fn watch_previews(&mut self, watch: crate::computing::Watch) {

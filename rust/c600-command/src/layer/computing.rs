@@ -468,7 +468,7 @@ impl<S: Store> CommandLayer<S> {
         if current {
             let job = self.jobs.remove(at)?;
             // The solver may see a preview by now that no frame had shown when the run ended.
-            let refused = run.and_then(|run| self.run_word_shows(&run_name(run)).err());
+            let refused = run.and_then(|run| self.run_word_shows(run).err());
             let made = match (built.made, refused) {
                 (Made::Preview(..), Some(error)) => Made::Failed(error),
                 (made, _) => made,

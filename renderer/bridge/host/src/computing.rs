@@ -252,6 +252,13 @@ impl Computing {
     pub(crate) fn watch(&mut self, watch: Watch) {
         self.watch = Some(watch);
     }
+
+    #[cfg(test)]
+    pub(crate) fn lose_thread(&mut self) {
+        let (outbox, done) = channel();
+        std::mem::forget(outbox);
+        self.worker = Some(Worker { jobs: None, done, thread: None });
+    }
 }
 
 /// Jumbled scrambles of one session computed off the frame thread. Dropped after the layer, whose end stops the worker.

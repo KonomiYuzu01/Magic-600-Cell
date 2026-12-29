@@ -68,10 +68,11 @@ impl<S: Store> CommandLayer<S> {
     /// command's, when the session, the mode, the state, the protection or the profile is not what the run stood on
     /// (`KN5:stale.revision_changed`), or when the installed reader does not admit its block (KN5.26). Otherwise the job
     /// completes as a query, which changes nothing, and the word is the pending preview, unless the solver is shown
-    /// one already (`KN5:capability.preview_shown`) or the run may not prepare one ([`Self::run_may_preview`]): then
-    /// the slot stays as it was and the end says why. A word that is not refused is handed out by this, preview or not, so
-    /// it stays the script's when it comes back ([`Self::run_handed_out`]). `None` for a job that is not running: its end
-    /// is taken and counts for nothing, as [`CommandLayer::finish_program_job`] takes it.
+    /// one already or asked for one after the run began (`KN5:capability.preview_shown`), or the run may not prepare
+    /// one ([`Self::run_may_preview`]): then the slot stays as it was and the end says why. A word that is not refused
+    /// is handed out by this, preview or not, so it stays the script's when it comes back ([`Self::run_handed_out`]).
+    /// `None` for a job that is not running: its end is taken and counts for nothing, as
+    /// [`CommandLayer::finish_program_job`] takes it.
     pub fn finish_run(&mut self, job: u64, value: Value, word: RunWord) -> Option<RunEnd> {
         let Some(program) = self.running.get(&job).cloned() else {
             self.finish_program_job(job, Ok(value));
@@ -103,17 +104,18 @@ impl<S: Store> CommandLayer<S> {
         }
         let program = self.running.get(&job)?.clone();
         let recipe = self.offered(&program, word).ok()?;
-        self.run_word_shows(&program.run()).and_then(|()| self.exclusive_free_for_runs()).ok()?;
-        let (key, asked) = (word_key(&program), (program.caller.scope(), program.command.clone()));
+        self.run_word_shows(job).and_then(|()| self.exclusive_free_for_runs()).ok()?;
+        let key = word_key(&program);
         if self.receipts.contains_key(&key) {
             return None;
         }
         let preview = self.run_word_job(&program, word, recipe);
         let id = preview.id;
+        // Its request is the digest of its draft, so that nobody finds the run's value under the names of this job.
+        let JobKind::Preview { drafted, .. } = &preview.kind else { unreachable!("a run's word is a preview") };
+        let request = drafted.digest.clone();
         let work = self.hand_out(self.jobs.len(), preview, Some(job)).ok()?;
-        self.word_handed_out(word);
         // The preview's own receipt, which its end settles as it settles the one of the solver's preview.
-        let request = self.receipts.get(&asked).map(|record| record.request.clone()).unwrap_or_default();
         let (command, status) = (key.1.clone(), Status::Running(id));
         let receipt = Receipt { command, request: request.clone(), job: Some(id), status };
         self.receipts.insert(key, Record { request, receipt, durable: false });
@@ -142,8 +144,9 @@ impl<S: Store> CommandLayer<S> {
 
     /// Reports running job `job` with the value its entry returned, once [`CommandLayer::run_preview`] says what came of
     /// its word's preview. The job ends as [`CommandLayer::finish_run`] ends it, once: it fails when what the run stood on
-    /// has changed, and otherwise it completes, with a preview or with the reason why there is none.
-    pub fn end_run(&mut self, job: u64, value: Value) -> Option<RunEnd> {
+    /// has changed, and otherwise it completes, with a preview or with the reason why there is none, and `word`, which
+    /// `take_run_preview` was given, is handed out ([`Self::run_handed_out`]).
+    pub fn end_run(&mut self, job: u64, value: Value, word: &RunWord) -> Option<RunEnd> {
         let preview = self.run_preview(job)?;
         let stale = run_is_stale(&self.running.get(&job)?.revision, &self.revision);
         let (result, preview) = match stale {
@@ -151,6 +154,10 @@ impl<S: Store> CommandLayer<S> {
             None => (Ok(value), preview),
         };
         let receipt = self.finish_program_job(job, result)?;
+        // Only now does the solver get the word. A run that was stopped or is void gave none.
+        if matches!(receipt.status, Status::Completed(_)) {
+            self.word_handed_out(word);
+        }
         Some(RunEnd { receipt, preview })
     }
 
@@ -185,19 +192,24 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Whether a word that run `run` ended with may take the slot now, whoever computed its preview.
-    pub(super) fn run_word_shows(&self, run: &str) -> Result<(), Error> {
+    /// Whether the word that the run of job `job` ended with may take the slot now, whoever computed its preview.
+    pub(super) fn run_word_shows(&self, job: u64) -> Result<(), Error> {
         if self.profile != Profile::Solving {
             let detail = format!("a run prepares no preview in a `{}` session (BND.60)", self.profile.name());
             return Err(Error::new(code::NOT_GRANTED, detail));
         }
         self.retained_mode()?;
-        // A preview that the solver saw stays until they end it, also while no frame shows it.
-        let seen = |slot: &&Slot| slot.state == PreviewState::Presented || self.last_seen == Some(slot.id);
-        if let Some(open) = self.slot.as_ref().filter(seen) {
+        // A preview that the solver saw stays until they end it, also while no frame shows it. So does one that was
+        // asked for after the run began, unless the run itself asked: the newer request is what the solver wants.
+        let run = run_name(job);
+        let stays = |slot: &&Slot| {
+            let own = matches!(&slot.caller, Caller::Runtime { run: of } if *of == run);
+            slot.state == PreviewState::Presented || self.last_seen == Some(slot.id) || slot.id > job && !own
+        };
+        if let Some(open) = self.slot.as_ref().filter(stays) {
             return Err(Error::new(code::PREVIEW_SHOWN, format!("preview {} is open", open.id)));
         }
-        self.run_may_preview(run)
+        self.run_may_preview(&run)
     }
 
     fn word_handed_out(&mut self, word: &RunWord) {
@@ -207,7 +219,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Builds the preview of `program`'s word, or says why the slot stays as it is.
     fn preview_run(&mut self, program: &ProgramJob, word: &RunWord, recipe: Recipe) -> Result<u64, Error> {
-        self.run_word_shows(&program.run())?;
+        self.run_word_shows(program.job)?;
         self.exclusive_free_for_runs()?;
         let job = self.run_word_job(program, word, recipe);
         let id = job.id;

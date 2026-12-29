@@ -504,7 +504,7 @@ fn the_record_keeps_its_rows_when_the_worker_computes_a_runs_word() {
         let end = if beside {
             assert!(turns.hand_run(id, &word), "the worker has the word");
             until(&mut turns, "the worker", |turns| turns.run_preview(id).is_some());
-            turns.end_run(id, Json::Null)
+            turns.end_run(id, Json::Null, &word)
         } else {
             turns.finish_run(id, Json::Null, word)
         };
@@ -526,6 +526,49 @@ fn the_record_keeps_its_rows_when_the_worker_computes_a_runs_word() {
     let run = ["opening 1", "begin 1", "dispatch 1", "end 1running", "begin 1", "end 1completed"];
     let commit = ["begin 1", "dispatch 2", "action 2", "end 2committed", "closing 1", "stop 0", ""];
     assert_eq!(here, [&run[..], &commit[..]].concat());
+}
+
+/// With no thread for its word, a run and its preview end in one call: nothing can void the run and leave the preview.
+#[test]
+fn a_run_and_its_preview_end_together_without_a_thread() {
+    let (mut turns, _bench, folder) = open("no-thread");
+    turns.register_row("mine", "shown", "Shown", None).expect("the row");
+    let run = invoke(&mut turns).0;
+    until(&mut turns, "the run", |turns| flies(turns, run));
+    let producer = provenance::Producer {
+        contract: contract(),
+        checker: Some(checker()),
+        author: Author::Own,
+        module: sha256(SOURCE.as_bytes()),
+        entry: "shown".into(),
+        profile: Profile::Solving,
+    };
+    let mut store = RunStore::default();
+    let block = store.keep(&provenance::canonical(&provenance::program(&producer, false, &[])));
+    let ran = Ran {
+        output: "[1,3]".into(),
+        left: Left::of("[1,3]"),
+        word: Some(vec![1, 3]),
+        offer: Some((vec![1, 3], block)),
+        withheld: None,
+        staged: None,
+        handed: Vec::new(),
+        drawn: None,
+        store,
+    };
+    // The child never answers, so the end is the test's own.
+    let (end, messages) = mpsc::channel();
+    turns.programs.flight.as_mut().expect("the run").messages = messages;
+    assert!(end.send(Message::End(End { runtime: None, ran: Ok(Box::new(ran)) })).is_ok());
+    turns.lose_preview_thread();
+    turns.run_jobs().expect("the jobs run");
+    let shown = turns.layer().unwrap().preview().map(|shown| shown.id);
+    assert!(shown.is_some(), "the word is computed here");
+    assert!(turns.programs.flight.is_none(), "the run goes on beside its preview");
+    assert_eq!(turns.programs.run.as_ref().map(|run| (run.job, run.status)), Some((run, "completed")));
+    assert_eq!(turns.programs.result.as_ref().and_then(|result| result.preview), shown);
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// Neither a frame nor the end of a session waits for a run that is being stopped, however long its process takes to end.
