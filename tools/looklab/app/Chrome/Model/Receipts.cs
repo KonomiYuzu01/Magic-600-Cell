@@ -403,12 +403,15 @@ public sealed class SessionFeed
         if (RecordingCall.Of(row, args.RootElement) is { } call) return call.Line(row);
         var given = new List<string>();
         foreach (CommandArgument argument in command.Arguments)
-            if (argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef") && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null)
+            if (argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef") && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null && !Packed(value))
                 given.Add(argument.Kind.TrimEnd('?') == "CapId" && value.TryGetInt32(out int cap) && cap is >= 0 and < CapLayout.Caps ? CapNaming.Cell(cap)
                     : value.ValueKind == JsonValueKind.String ? value.GetString()! : value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(v => v.ValueKind == JsonValueKind.Number)
                     ? string.Join(",", value.EnumerateArray().Select(v => v.GetRawText())) : value.GetRawText());
         return CallLine.Echo(row, given.Count == 0 ? null : string.Join(CallLine.Join, given));
     }
+
+    // The arrangement of a step of the hand, which the window packs itself (OverlaySession.Pack): nobody gives or reads it.
+    private static bool Packed(JsonElement value) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("hand1", out _);
 
     public const string OutcomeUnknown = "its outcome is unknown";
 

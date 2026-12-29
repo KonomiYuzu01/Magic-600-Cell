@@ -95,7 +95,7 @@ public sealed record CapTurns(int Cap, int Held, IReadOnlyList<CapTurn> Turns)
                 : FormattableString.Invariant($"{turn.Name} turns {pieces:N0} pieces by {Math.Round(turn.Degrees)}°");
             string turns = string.Join(" · ", Turns.Select(Said));
             return Cap == Held ? "the held cap: " + turns
-                : turns + FormattableString.Invariant($" · the turn keys act on the held cap {Held}");
+                : turns + " · the turn keys act on the held cap " + CapNaming.Cell(Held);
         }
     }
 }
