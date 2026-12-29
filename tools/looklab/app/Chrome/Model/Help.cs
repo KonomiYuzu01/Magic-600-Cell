@@ -15,7 +15,7 @@ public sealed record HelpLevel(string Id, string Name, IReadOnlyList<HelpTopic> 
 public sealed record HelpReading(HelpTopic Topic, string Body, bool Cut, HelpFigure? Figure)
 {
     public string FigureLine => Figure?.Caption ?? (Topic.Kind == HelpTopicKind.Term
-        ? "No geometry figure for this term yet." : "No geometry figure for this command yet.");
+        ? "No figure for this term; the text tells it." : "No figure for this command; the text tells it.");
 }
 public sealed record HelpLearnLink(string Command, string Argument, string TopicId);
 public sealed record HelpCardModel(HelpReading Reading, HelpLearnLink Learn)

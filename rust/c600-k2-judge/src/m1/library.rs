@@ -1,5 +1,6 @@
 //! Full drafts. Input and presentation are local to an opening, record versions span restarts.
 use super::*;
+mod histories;
 
 type Lines = [Outcome;5];
 const PHASES: [&str;3] = ["solving/draft/prepare","solving/draft/core","solving/draft/cleanup"];
@@ -15,6 +16,8 @@ pub(super) struct Proof {
     pub checks: BTreeMap<u64,Outcome>,
     pub previews: BTreeMap<u64,Value>,
     pub automatic_selection: bool,
+    pub histories: bool,
+    pub views: Vec<(Value,u64,u64,bool)>,
 }
 
 fn get<'a>(r:&'a Value, key:&str) -> Check<&'a Value> { r.get(key).ok_or(Unprovable) }
@@ -37,11 +40,15 @@ pub(super) fn target_matches(e:&Value,route:&Value) -> Check<bool> {
     Ok(n(value,"piece")?==n(route,"look")? && n(value,"destination")?==n(route,"decision")?)
 }
 
+enum Task<'a> { Histories, Home(&'a Value), Recording }
+pub fn m2(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,Lines) {
+    judge_unit(report,rows,driver,pictures,start,Task::Histories)
+}
 pub fn m3(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>, operands:&Value) -> (Outcome,Lines) {
-    judge_unit(report,rows,driver,pictures,start,Some(operands))
+    judge_unit(report,rows,driver,pictures,start,Task::Home(operands))
 }
 pub fn m4(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,Lines) {
-    judge_unit(report,rows,driver,pictures,start,None)
+    judge_unit(report,rows,driver,pictures,start,Task::Recording)
 }
 
 fn launch(rows:&[Value],id:u64) -> &[Value] {
@@ -50,15 +57,15 @@ fn launch(rows:&[Value],id:u64) -> &[Value] {
     &rows[start..end]
 }
 
-fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>, operands:Option<&Value>) -> (Outcome,Lines) {
+fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>, task:Task) -> (Outcome,Lines) {
     let mut lines = [Unprovable;5];
     let check = || -> Check<Outcome> {
         if n(report,"exit")?==2 || matches!(&start,Err(e) if e.exit==2) { return Err(Contradiction) }
         let initial = start.map_err(|_|Unprovable)?;
         if n(report,"exit")?!=0 { return Err(Unprovable) }
         let entries = list(report,"entries")?;
-        let start_order = if operands.is_some() { 5 } else { 0 };
-        let mut proof = Proof { prepared: start_order, start_order, ..Proof::default() };
+        let start_order = if matches!(task,Task::Home(_)) { 5 } else { 0 };
+        let mut proof = Proof { prepared: start_order, start_order, histories:matches!(task,Task::Histories), ..Proof::default() };
         let mut actions = Vec::new();
         for e in entries.iter().filter(|e| e.get("number").is_some()) {
             let number = n(e,"number")?;
@@ -78,7 +85,10 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
             actions.push(e);
         }
         if actions.is_empty() { lines.fill(Failed); return Err(Failed) }
-        if let Some(named) = operands {
+        if proof.histories {
+            return histories::judge(&mut lines,entries,&actions,&proof,rows)
+        }
+        if let Task::Home(named) = task {
             if actions.iter().any(|e| n(e,"target").is_ok_and(|v| v<=5)
                 || e.get("partial").is_some_and(|p| n(p,"entry").is_ok_and(|v|v<=5))) { return Err(Failed) }
             home(&mut lines,entries,&actions,&proof,named)?;
@@ -282,6 +292,7 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
         let mut quiet = get(take,"before")?==get(take,"after")?;
         let mut converted = false;
         let mut save_state = BTreeMap::new();
+        let mut first_save = None;
         for entry in &entries[index+1..] {
             quiet &= !is(entry,"turn") && get(entry,"before")?==get(take,"before")? && get(entry,"after")?==get(take,"after")?;
             let Some(num) = entry.get("number").and_then(Value::as_i64).and_then(|v| u64::try_from(v).ok()) else { continue };
@@ -291,6 +302,7 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
             }
             if is(entry,"record") && s(entry,"row")?=="macro.save" {
                 save_state.insert(num, (quiet, converted));
+                if same { first_save.get_or_insert(num); }
             }
             let macros: Vec<&str> = get(entry,"records")?.as_object().ok_or(Unprovable)?.keys()
                 .filter(|k| k.starts_with("macro/")).map(String::as_str).collect();
@@ -306,14 +318,17 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
                 trial[3..].fill(Failed);
                 let mut uses = 0;
                 for commit in actions.iter().copied().filter(|e| is(e,"word")) {
+                    let number = n(commit,"number")?;
+                    if commit.get("recording")==take.get("recording") && first_save.is_some_and(|save| number>save) {
+                        uses+=1;
+                    }
                     if n(commit,"frame")? <= n(entry,"frame")? { continue }
                     let tied = pin_matches(commit,pin)? && commit.get("recording")==take.get("recording");
-                    if tied { uses+=1; trial[4]=Passed }
+                    if tied { trial[4]=Passed }
                     if !tied || proof.launch(commit)? <= proof.launch(save)? || commit.get("epoch")==save.get("epoch")
                         || list(commit,"steps")?!=steps { continue }
-                    let before = n(commit,"number")?;
                     for phase in PHASES {
-                        if let Some((add,read)) = added(entries,before,phase,proof)? {
+                        if let Some((add,read)) = added(entries,number,phase,proof)? {
                             let add_maker = add.maker.unwrap();
                             if read==pin && add_maker.get("epoch")==commit.get("epoch")
                                 && add.at.get("epoch")==commit.get("epoch") && !proof.automatic_selection

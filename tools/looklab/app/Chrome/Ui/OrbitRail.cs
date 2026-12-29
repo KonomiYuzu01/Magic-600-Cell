@@ -114,8 +114,8 @@ public sealed partial class OrbitRail : PanelContainer
         if (page is { } asked) { wish.Ask(asked); Refresh(); }
     }
 
-    // The question's row, built when a question opens and taken away when it closes. Confirm takes the keyboard: Enter
-    // confirms, Tab goes to Cancel, Escape declines. The control that had the keyboard before gets it back.
+    // The question's row, built when a question opens and taken away when it closes. Cancel takes the keyboard, so that a stray
+    // Enter or Space loses nothing; Shift+Tab goes to Confirm, Escape declines. The control that had the keyboard before gets it back.
     private void Ask()
     {
         if (questioned == source.Question) return;
@@ -138,7 +138,7 @@ public sealed partial class OrbitRail : PanelContainer
             question.AddChild(button);
         }
         column.AddChild(question); column.MoveChild(question, cells.GetIndex() + 1);
-        if (yes.IsVisibleInTree()) yes.GrabFocus();
+        if (no.IsVisibleInTree()) no.GrabFocus();
     }
 
     public void Expand(int? orbit) { Expanded = orbit; Refresh(); }
@@ -332,7 +332,21 @@ internal sealed partial class RailCells : Control
     public void Retip() { if (Hover is { } orbit) TooltipText = rail.Tip(orbit); }
 
     private float Step => Size.X / OrbitAtlas.Count;
-    private int? At(Vector2 at) { var all = rail.Cells(); int i = (int)(at.X / Math.Max(1, Step)); return i >= 0 && i < all.Count && at.Y >= 0 && at.Y <= Size.Y ? all[i].Orbit : null; }
+    private int? At(Vector2 at)
+    {
+        var all = rail.Cells(); (_, float name, int? working) = Names(all);
+        return at.Y >= 0 && at.Y <= Size.Y && RailTicks.At(at.X, at.Y < FontSize + 2, all.Count, working, name, Size.X) is { } i ? all[i].Orbit : null;
+    }
+
+    // Where a cell is narrower than its name the number stands alone: "O0" twice would name no orbit. Cut: the letters left out.
+    private (int Cut, float Width, int? Working) Names(IReadOnlyList<RailCell> all)
+    {
+        Font font = GetThemeFont("font", "MicroLabel"); int? working = null;
+        float Wide(int from) => all.Count > 0 ? font.GetStringSize(all[0].Id[from..], HorizontalAlignment.Left, -1, FontSize).X : 0;
+        for (int i = 0; i < all.Count; i++) if (all[i].Working) working = i;
+        int cut = Wide(0) > Step ? 1 : 0;
+        return (cut, Wide(cut), working);
+    }
 
     // Where a cell's three marks begin, below its track.
     private int FontSize => Math.Max(8, GetThemeFontSize("font_size", "MicroLabel") - 1);
@@ -354,10 +368,7 @@ internal sealed partial class RailCells : Control
         Font font = GetThemeFont("font", "MicroLabel"); int fontSize = FontSize;
         // What is of the state before a change is drawn as that until the next reading.
         Color Ink(string token) => t.C(rail.Source.Earlier ? "state.stale" : token);
-        // Where a cell is narrower than its name the number stands alone: "O0" twice would name no orbit.
-        float Wide(int from) => all.Count > 0 ? font.GetStringSize(all[0].Id[from..], HorizontalAlignment.Left, -1, fontSize).X : 0;
-        int cut = Wide(0) > step ? 1 : 0; float name = Wide(cut); int? working = null;
-        for (int i = 0; i < all.Count; i++) if (all[i].Working) working = i;
+        (int cut, float name, int? working) = Names(all);
         // Static facts of the hovered cell only: never lit from the state.
         IReadOnlyList<int> touches = Hover is { } hv ? atlas.Orbits[hv].Touches : Array.Empty<int>(), touchedBy = Hover is { } hw ? atlas.TouchedBy(hw) : Array.Empty<int>();
         for (int i = 0; i < all.Count; i++)
@@ -365,7 +376,7 @@ internal sealed partial class RailCells : Control
             RailCell cell = all[i]; float x = i * step; var box = new Rect2(x + 1, 1, step - 2, h - 2); float mid = x + step / 2;
             float line = fontSize + 2;
             if (RailTicks.Named(i, working, name, step))
-                DrawString(font, new Vector2(Math.Clamp(mid - name / 2, 0, Math.Max(0, Size.X - name)), line - 1), cell.Id[cut..], HorizontalAlignment.Left, -1, fontSize, t.C("rail.cell.id"));
+                DrawString(font, new Vector2(RailTicks.From(i, name, step, Size.X), line - 1), cell.Id[cut..], HorizontalAlignment.Left, -1, fontSize, t.C("rail.cell.id"));
             // D15: the orientation glyph, the placeholder instrument, in the box of the rail's own group glyph; a
             // pixel higher, so its ticks end above the track.
             if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))

@@ -110,6 +110,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-jumble-tool"
+version = "0.0.0"
+dependencies = [
+ "c600-check",
+ "c600-command",
+ "c600-digest",
+ "c600-ir",
+ "c600-jumble",
+ "c600-kernel",
+ "c600-library",
+ "c600-run",
+ "c600-tools",
+]
+
+[[package]]
 name = "c600-kernel"
 version = "0.0.0"
 dependencies = [
@@ -284,8 +299,10 @@ dependencies = [
  "c600-input",
  "c600-ir",
  "c600-jumble",
+ "c600-jumble-tool",
  "c600-kernel",
  "c600-module",
+ "c600-names",
  "c600-overlay",
  "c600-platform",
  "c600-render",

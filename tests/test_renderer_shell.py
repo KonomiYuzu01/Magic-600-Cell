@@ -4875,6 +4875,8 @@ class ControlRows(unittest.TestCase):
         "work.changes.restore": "it is one step of the layout history, made of the rows of what it puts back (K2 C1)",
         "work.layout.retry": "it asks again for a change of the layout that waits (K2 C1)",
         "work.modules.open": "the list of the program's modules is a surface of the window; what is pressed in it is no row, so no key, script or macro has it (K2 gap 26w)",
+        "research.folder.open": "opens or starts a research session folder; takes a typed path or opens the file dialog (K2 M9)",
+        "research.files.add": "grants files for reading in the open research session; takes a typed path or opens the file dialog (K2 M9)",
         "script.layout.orbit_plan": "it is the shipped script of an orbit's plan, and a script's row has the script's name",
     }
     # What the solver sets by a press or a gesture that has no row, or a draft row. Each has its reason.
@@ -4905,7 +4907,12 @@ class ControlRows(unittest.TestCase):
         ("ReducedMotion", "AppearancePanel.cs", 'Name = "ReducedMotion"', "motion.reduced.set", "ShellChrome.cs", 'case "motion.reduced.set":'),
         ("Rewards", "AppearancePanel.cs", "Name = SettingsList.RewardsControl", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
         ("Rewards of one moment", "AppearancePanel.cs", "Name = SettingsList.MarkControl(occasion)", "reward.set", "RowsSettings.cs", "or SettingRows.MarksRow"),
+        ("List repairs", "JumbleLists.cs", '"RepairAsk"', "jumble.repair.list", "JumbleRepairs.cs", 'ListRow = "jumble.repair.list"'),
+        ("Stop repair list", "JumbleLists.cs", '"RepairStop"', "job.stop", "JumbleRepairs.cs", "CancelRow = SessionRows.Stop"),
         (None, "AppearancePanel.cs", "Sound", "sound.set", "RowsSettings.cs", "command is SettingRows.SoundRow"),
+        ("Export macros", "SolveMacrosPanel.cs", 'exp.Name = "MacrosExport"', "file.macro.export", "SessionServices.cs", "case MacroExport:"),
+        ("Import macros", "SolveMacrosPanel.cs", 'imp.Name = "MacrosImport"', "file.macro.import", "SessionServices.cs", "case MacroImport:"),
+        ("Confirm macro import", "MacroFilesSheet.cs", "importBtn.Name = ImportName", "file.macro.import", "SessionServices.cs", "case MacroImport:"),
     )
 
     @classmethod
@@ -5325,6 +5332,18 @@ class K2UnitSignals(unittest.TestCase):
         self.assertIn("Flush(false)", model)
         self.assertNotIn("Flush(true)", model)
         self.assertNotIn("WriteThrough", model)
+
+    def test_m4_recorder_controls_and_jumble_stop_are_wired(self):
+        panel = text(FRAME / "SolveMacrosPanel.cs")
+        adapter = text(PROJECT / "ShellAdapters.Macros.cs")
+        model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "SolveRecordings.cs")
+        for control in ('Name = "RecorderToggle"', 'Name = "RecordingName"', 'Name = "RecordingConvert"',
+                        'Name = "RecordingPreview"', 'Name = "RecordingSave"', 'Name = "RecordingDiscard"'):
+            self.assertIn(control, panel)
+        self.assertIn("SolveCrossing.OnRow", adapter)
+        self.assertIn("RecordingCall.Stop", adapter)
+        self.assertIn("draft/recording/", text(ROOT / "renderer" / "bridge" / "host" / "src" / "readings.rs").replace("DRAFT_PREFIX", "draft/recording/"))
+        self.assertIn("Use as a macro", model)
 
 
 if __name__ == "__main__":

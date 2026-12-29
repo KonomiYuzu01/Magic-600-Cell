@@ -520,19 +520,30 @@ fn a_refused_check_and_a_wrong_activation_leave_the_module_set() {
 }
 
 /// FREEZE-02: a job the layer admitted on a Jumble-on session is never run under a substituted Full identity. A
-/// Full-only pure entry (its approval names 600-cell-Full with no menu), registered as an overlay row on a Jumble-on
-/// session and invoked, fails with `KN1:input.identity_mismatch` before it binds or runs, and leaves no result. The same
-/// module's job in a Jumble-off session runs.
+/// Full-only pure entry (its approval names 600-cell-Full with no menu) is refused when installed directly on a
+/// Jumble-on session, and if installed with Jumble off before crossing `jumble.on`, invoking it fails with
+/// `KN1:input.identity_mismatch` before it binds or runs and leaves no result. The same module's job in a Jumble-off
+/// session runs.
 #[test]
 fn a_job_from_a_jumble_on_session_is_refused_before_its_entry_runs() {
     let editor = Editor::new();
     let (document, program) = editor.program(&BROKEN.replace("true", FIX));
 
-    let host = Host::open_puzzle("freeze-02-on", Puzzle::JumbleOn);
+    let on = Host::open_puzzle("freeze-02-on", Puzzle::JumbleOn);
+    on.text(&document);
+    assert_eq!(on.set_program_at(&program, "no runtime"), M6H_E_HOST);
+    assert!(on.error().contains("KN1:input.identity_mismatch"), "{}", on.error());
+
+    // Installed on Jumble-off, then crossed to Jumble-on: no child is even started, and the reason is the identity's.
+    let host = Host::open("freeze-02-cross");
     host.text(&document);
-    // No child is even started: this runtime does not exist, and the reason is the identity's, not its.
     assert_eq!(host.set_program_at(&program, "no runtime"), M6H_OK, "{}", host.error());
     assert_eq!(host.register("flow", "shown", "Show the flow word", ""), M6H_OK, "{}", host.error());
+    let rev = host.receipt().get("after").expect("revision").clone();
+    let args = c600_kernel::json::object([("revision", rev)]).canonical();
+    let (crossed, _) = host.invoke_with("jumble.on", &args);
+    assert_eq!(status(&crossed), "committed", "{}", crossed.canonical());
+    host.present();
     let (receipt, _) = host.invoke(ROW);
     assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
     let (ran, result) = host.ran();

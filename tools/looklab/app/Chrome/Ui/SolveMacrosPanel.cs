@@ -14,7 +14,9 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     private readonly SolveMacros macros;
     private readonly Func<TokenSet> tokens;
     private readonly Label count = ChromeWidgets.Text("", "MicroLabel");
-    private readonly VBoxContainer said = new() { Name = "MacrosSaid" }, naming = new() { Name = "MacroNaming", Visible = false }, below = new() { Name = "MacrosDraft" }, copy = new() { Name = "MacroCopy" };
+    private readonly HBoxContainer head = new() { Name = "MacrosHead" }, fileTools = new() { Name = "MacroFileTools" }, recBar = new() { Name = "RecorderBar" }, recTools = new() { Name = "RecorderTools" };
+    private readonly VBoxContainer recorder = new() { Name = "MacroRecorder", Visible = false }, said = new() { Name = "MacrosSaid" }, naming = new() { Name = "MacroNaming", Visible = false }, below = new() { Name = "MacrosDraft" }, copy = new() { Name = "MacroCopy" };
+    private readonly HFlowContainer recLine = new() { Name = "RecordingLine", Visible = false };
     private readonly MacroBlocksView blocks;
     private readonly Label question = Line("", "AccentLabel");
     private readonly HFlowContainer answers = new();
@@ -30,6 +32,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         TooltipText = "Search the library by name. Up and Down choose; Enter adds the chosen macro to the active phase; Shift+Enter previews it alone." };
     public LineEdit NameField { get; } = new() { Name = "MacroName", PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength, SizeFlagsHorizontal = SizeFlags.ExpandFill,
         TooltipText = "The name in the library: Enter saves, Escape lets go" };
+    public LineEdit RecName { get; } = new() { Name = "RecordingName", MaxLength = LibraryModel.NameLength, SizeFlagsHorizontal = SizeFlags.ExpandFill, TooltipText = "Recording name" };
     public VBoxContainer List { get; } = new() { Name = "MacroRows", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     // The order of the orbits on the rail of this window; without a rail they stand by their numbers.
     public Func<IReadOnlyList<int>?>? RailOrder { get; set; }
@@ -43,12 +46,15 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
     public SolveMacrosPanel(SolveMacros macros, Func<TokenSet> tokens)
     {
         (this.macros, this.tokens, Name) = (macros, tokens, "SolveMacrosPanel");
-        AddChild(Filter); AddChild(count); AddChild(said);
+        head.AddChild(Filter); head.AddChild(fileTools); AddChild(head);
+        recBar.AddChild(RecName); recBar.AddChild(recTools); recorder.AddChild(recBar); recorder.AddChild(recLine); AddChild(recorder);
+        AddChild(count); AddChild(said);
         naming.AddChild(question); naming.AddChild(NameField); naming.AddChild(answers); AddChild(naming);
         scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
         AddChild(new HSeparator()); AddChild(copy); AddChild(blocks = new(macros.Blocks, argument => Send(SolveMacros.EmptyRow, argument), () => Copy(tokens()))); AddChild(below);
         Filter.TextChanged += text => { scroll.ScrollVertical = 0; macros.SetFilter(text); };
+        RecName.TextChanged += text => { macros.Recordings.SetName(text); Recorder(tokens()); };
         Filter.GuiInput += Key;
         Filter.FocusEntered += () => Callable.From(() => { if (Filter.HasFocus()) Filter.Edit(); }).CallDeferred();
         NameField.TextChanged += _ => Ask();
@@ -82,14 +88,52 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         stale = !IsVisibleInTree();
         if (stale) return;
         TokenSet t = tokens(); order = RailOrder?.Invoke() ?? Enumerable.Range(0, OrbitAtlas.Count).ToArray();
-        SessionWidgets.Clear(said); SessionWidgets.Clear(List); SessionWidgets.Clear(below);
+        SessionWidgets.Clear(fileTools); SessionWidgets.Clear(said); SessionWidgets.Clear(List); SessionWidgets.Clear(below);
         if (!ReferenceEquals(t, measured)) Measure(t);
+        Button exp = Press(t, MacroFiles.ExportRow, macros.MarkedCount > 0 ? $"Export {SolveHistory.Counted(macros.MarkedCount, "marked macro")} (.c600macros)" : "Export selected macro (.c600macros)");
+        exp.Name = "MacrosExport"; fileTools.AddChild(exp);
+        Button imp = Press(t, MacroFiles.ImportRow, "Check and import macros from a file (.c600macros)");
+        imp.Name = "MacrosImport"; fileTools.AddChild(imp);
+        Recorder(t);
         if (macros.Refused is { } refused) said.AddChild(Line(refused, "AccentLabel"));
         Naming();
         Rows(t);
         Copy(t);
         Choice(t);
         Draft(t);
+    }
+
+    private void Recorder(TokenSet t)
+    {
+        SessionWidgets.Clear(recTools); SessionWidgets.Clear(recLine);
+        SolveRecordings rec = macros.Recordings;
+        recorder.Visible = macros.Present != null;
+        if (!recorder.Visible) return;
+        bool running = rec.Capturing != null;
+        RecName.PlaceholderText = rec.NextName; RecName.Editable = !running;
+        string shownName = running ? rec.Capturing! : rec.TypedName;
+        if (RecName.Text != shownName) RecName.Text = shownName;
+        string row = running ? RecordingCall.Stop : RecordingCall.Start, label = running ? SolveRecordings.StopLabel : SolveRecordings.RecordLabel;
+        Button toggle = Press(t, row, running ? "Stop recording" : "Start recording", running ? SolveRecordings.RecPrefix + rec.Capturing : SolveRecordings.StartNamed, text: label);
+        toggle.Name = "RecorderToggle"; recTools.AddChild(toggle);
+        if (running) { recTools.AddChild(ChromeWidgets.Text(SolveHistory.Counted(rec.CapturedSteps, "step"), "MicroLabel")); recLine.Visible = false; return; }
+        recLine.Visible = rec.Shown != null;
+        if (rec.Shown is not { } item) return;
+        recLine.AddChild(ChromeWidgets.Text($"{item.Name}: {(item.Draft is { } d ? SolveRecordings.Summary(d) : SolveHistory.Counted(item.Steps ?? 0, "step"))}", "MicroLabel"));
+        if (item.Draft == null)
+        {
+            Button use = Press(t, RecordingCall.Convert, "Convert recording to a draft", SolveRecordings.RecPrefix + item.Name, text: SolveRecordings.ConvertLabel);
+            use.Name = "RecordingConvert"; recLine.AddChild(use);
+        }
+        else
+        {
+            Button prev = Press(t, PreviewWords.BuildRow, "Preview this recording; nothing is committed", SolveRecordings.RecPrefix + item.Name, place: "draft", textSize: true);
+            prev.Name = "RecordingPreview"; recLine.AddChild(prev);
+            Button save = Press(t, LibraryModel.SaveRow, "Save this recording as a macro", SolveRecordings.SaveArg(item.Name), text: SolveRecordings.SaveLabel);
+            save.Name = "RecordingSave"; recLine.AddChild(save);
+        }
+        Button drop = ChromeWidgets.Tool(SolveRecordings.DiscardLabel, "Hide this recording from the bar");
+        drop.Name = "RecordingDiscard"; string dropName = item.Name; drop.Pressed += () => macros.DiscardRecording(dropName); recLine.AddChild(drop);
     }
 
     // The question for a copy, or the open one: what it is, its blocks, and what can be done with the chosen one.
@@ -230,6 +274,12 @@ public sealed partial class SolveMacrosPanel : VBoxContainer
         string name = macro?.Name ?? "0", detail = macro == null ? "0" : SolveMacroWords.Detail(macro, macros.Draft.Shown);
         var holder = new PanelContainer { ThemeTypeVariation = chosen ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, tall), MouseFilter = MouseFilterEnum.Stop, TooltipText = name + "\n" + detail };
         var line = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; holder.AddChild(line);
+        bool isMarked = macro != null && macros.IsMarked(macro.Record);
+        Button mark = ChromeWidgets.Tool("", isMarked ? "Unmark for export" : "Mark for export", true, "TabButton");
+        ChromeIcons.Apply(mark, isMarked ? "task.ok" : "mark.committed", t.Px("icon.small"));
+        mark.SetPressedNoSignal(isMarked);
+        if (macro != null) { string rec = macro.Record; mark.Pressed += () => macros.ToggleMark(rec); }
+        line.AddChild(mark);
         line.AddChild(new MacroTile(macro?.Tile, t, name));
         var words = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore }; words.AddThemeConstantOverride("separation", 0);
         foreach ((string text, string style) in new[] { (name, ""), (detail, "MicroLabel") })

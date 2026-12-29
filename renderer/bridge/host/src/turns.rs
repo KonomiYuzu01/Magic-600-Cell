@@ -707,17 +707,56 @@ fn protected_pieces(exact: &Exact, orbits: &[usize]) -> Vec<u32> {
         .collect()
 }
 
+/// `args` with each revision that they name brought up to the count of workspace records, where nothing else of it changed.
+/// A pane that the solver moves is such a record (K2), and a word that the window read or showed before it is still the
+/// word of this state: the layer compares every other field, and a commit's poses, orbits and shown preview besides.
+fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> Value {
+    let now = layer.revision().to_json();
+    let named = layer.table().row(row).map(|row| &row.arguments);
+    if let (Some(named), Value::Object(fields)) = (named, &mut args) {
+        for (name, value) in
+            fields.iter_mut().filter(|(name, _)| named.get(*name).is_some_and(|ty| ty == "RevisionRef"))
+        {
+            let mut then = value.clone();
+            if let (Value::Object(then), Some(count)) = (&mut then, now.get("workspace")) {
+                then.insert("workspace".to_owned(), count.clone());
+            }
+            if then == now {
+                *value = then;
+            }
+        }
+    }
+    args
+}
+
 /// The absolute menu arguments of item `item` at cap `cap` at `revision`: the one builder the fixture's letters, a
 /// read-only preview, its explicit commit and the twist rows (read on the frame thread or ahead) all use.
-fn menu_args(pin: &MenuPin, cap: u32, item: u64, revision: Value) -> Value {
+fn menu_letter(pin: &MenuPin, item: u64) -> Value {
     let text = |s: &str| Value::String(s.to_owned());
     let request = String::from_utf8_lossy(&menu_request(&pin.set, &pin.order, item)).into_owned();
-    let letter = json::object([
+    json::object([
         ("request", Value::String(request)),
         ("operation", json::object([("kind", text("menu_direct"))])),
         ("menu", json::object([("set", text(&pin.set)), ("order", text(&pin.order))])),
-    ]);
-    json::object([("cap", Value::Int(i64::from(cap))), ("letter", letter), ("revision", revision)])
+    ])
+}
+
+fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) {
+    if row == JUMBLE_TWIST_ROW {
+        if let Value::Object(ref mut fields) = args {
+            if let Some(Value::Int(n)) = fields.get("letter") {
+                if let Ok(item) = u64::try_from(*n) {
+                    fields.insert("letter".to_owned(), menu_letter(pin, item));
+                    return (args, true);
+                }
+            }
+        }
+    }
+    (args, false)
+}
+
+fn menu_args(pin: &MenuPin, cap: u32, item: u64, revision: Value) -> Value {
+    json::object([("cap", Value::Int(i64::from(cap))), ("letter", menu_letter(pin, item)), ("revision", revision)])
 }
 
 /// The certified transform row of item `item` of `menu` at cap `cap` on `state`, a copy of the head's poses at
@@ -1282,6 +1321,7 @@ impl Turns {
             services::accept(&mut self.services, layer);
         }
         self.solve.open(self.at.revision.epoch);
+        self.solve.drafts(&self.services, false);
         self.steps.get_or_insert_default();
     }
 
@@ -1319,6 +1359,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_deref_mut() {
             layer.end_document_jobs();
         }
+        self.solve.drafts(&self.services, true);
         self.services.end();
         self.reconcile(None);
         for mut step in self.take_steps() {
@@ -1786,12 +1827,23 @@ impl Turns {
     /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
     pub(crate) fn send(&mut self, row: &str, args: Value) -> Result<Result<Receipt, LayerError>, String> {
         let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
-        let prepared = self.shell.prepare(layer, row, args.clone());
-        let work = self.solve.dispatch(prepared.as_ref().ok().map(|invocation| &*invocation.command));
-        let answer = prepared.map(|invocation| self.shell.send(layer, invocation));
+        let previous = layer.revision().clone();
+        let (args, shorthand) = expand_menu_turn(&self.pin, row, args);
+        let args = standing(layer, row, args);
+        let (work, answer) = if shorthand && self.puzzle != Puzzle::JumbleOn {
+            (self.solve.dispatch(None), Err(LayerError::new("KN5:input.menu_word_needs_jumble_on", "Jumble is off")))
+        } else {
+            let prepared = self.shell.prepare(layer, row, args.clone());
+            let work = self.solve.dispatch(prepared.as_ref().ok().map(|invocation| &*invocation.command));
+            (work, prepared.map(|invocation| self.shell.send(layer, invocation)))
+        };
+        let is_menu = row == JUMBLE_TWIST_ROW;
         let row = row.to_owned();
-        self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone(), work }));
+        let moved = self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone(), work }));
         self.sync_mode()?;
+        if is_menu && moved {
+            self.read_ahead(&previous);
+        }
         Ok(answer)
     }
 

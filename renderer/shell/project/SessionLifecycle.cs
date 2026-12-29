@@ -324,6 +324,9 @@ internal sealed class SessionLifecycle
         plain = !measured && folder == null && menu != null && !CopyWindow;
     }
 
+    /// <summary>What a level says whose own start this build has not.</summary>
+    public const string NoStart = ": its start is not in this build yet; practise on a copy of your solve with \"Open full-model practice copy\"";
+
     /// <summary>The fixture file that a practice copy of a level of Learn is made from, or why there is none, which names it.
     /// It stands in the ladder's folder as practice/ID/fixture.json with its session/ beside it, the form that the host reads
     /// (renderer/bridge/host/src/fixture.rs).</summary>
@@ -331,7 +334,7 @@ internal sealed class SessionLifecycle
     {
         if (level.Fixture is not { } name) return (null, level.Id + ": " + NeedsFixture);
         string file = Path.Combine(learn ?? "", "practice", name, "fixture.json");
-        return learn != null && File.Exists(file) ? (file, null) : (null, level.Id + ": " + RowWords.NotBuilt + " (practice fixture " + name + ")");
+        return learn != null && File.Exists(file) ? (file, null) : (null, level.Id + NoStart);
     }
 
     /// <summary>The host's reason in plain words: without its code and the system's error number. A code that says the outcome

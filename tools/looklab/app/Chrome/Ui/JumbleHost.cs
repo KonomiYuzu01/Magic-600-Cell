@@ -97,8 +97,9 @@ public sealed partial class JumbleHost
     private string? domainShown;
     private int? heightShown;
     // B12: the named cap's repair list at the shown revision, its steps and the step focus; the variant names which of
-    // the sample's results stands in for the job (completed, cut_off or cancelled).
+    // the sample's results stands in for the job (completed, cut_off or cancelled). In a live solve LiveRepairs owns it.
     public RepairListModel? Repair { get; private set; }
+    public JumbleRepairs? LiveRepairs { get; private set; }
     public RepairSteps RepairSteps { get; private set; } = new();
     public RepairScrub Scrub { get; } = new();
     public string RepairVariant { get; set; } = "completed";
@@ -305,18 +306,44 @@ public sealed partial class JumbleHost
             }
     }
 
-    // The solver picked a repair row (a digit or Enter in the list's context), with the key that did it. Only a pick
-    // reaches here, and only here is a row staged (ADR-D02.33).
+    // The solver picked a repair row (a digit, Enter, or its preview button), with the event that did it. Only a pick
+    // reaches here, and only here is a row staged (ADR-D02.33). An old live list never stages a row.
     public void Pick(RepairRow row, UserEvent asked)
     {
         if (Repair == null) return;
+        if (!Samples && LiveRepairs is { } live && live.WhyStage() is { } why) { frame.Say(why, true); return; }
         picks.Add(row);
         // The solver picked the row from the repair list: the solver's own word (the 17 October exception).
         var staged = Stage.Stage(Repair, row, RepairSteps, asked, Origin.Solver);
         if (staged != null && Evidence != null)
-            Evidence(row.DeltaN is < 0 and > -1048576 ? 11u : 0u, Repair.Job,
-                ((ulong)-row.DeltaN << 44) | ((ulong)row.Number << 28) | ((ulong)row.X << 22) | ((ulong)row.D << 12) | ((ulong)row.Y << 6) | (uint)row.Z);
+            Evidence(row.DeltaN is < 0 and > -1048576 ? 11u : 0u, Repair.Job, JumbleRepairs.EvidencePick(row).Payload);
         Safe.Raise(RepairPicked, row);
+    }
+
+    // K2: binds the live repair list model so the section, focus and preview follow the open solve.
+    public void BindLiveRepairs(JumbleRepairs? live)
+    {
+        if (LiveRepairs != null) LiveRepairs.Changed -= SyncLiveRepairs;
+        LiveRepairs = live;
+        if (LiveRepairs != null) LiveRepairs.Changed += SyncLiveRepairs;
+        SyncLiveRepairs();
+    }
+
+    private void SyncLiveRepairs()
+    {
+        if (Samples) return;
+        var (count, status) = LiveRepairs?.SectionHeader(Source.State.Mode, Naming.Named) ?? (0, null);
+        if (LiveRepairs is { Phase: RepairPhase.Running, Progress: not null } running && Repair == null && Local.Count("repair_list") == count && status != null)
+        {
+            Local.SetCount("repair_list", count, status, quiet: true);
+            if (Surface.ShowsProgress(running)) return;
+        }
+        Scrub.ClearFocus(Repair);
+        Repair = LiveRepairs?.List;
+        if (Repair != null) { Repair.Ledger = Ledger; Repair.Evidence = Evidence; }
+        RepairSteps = new RepairSteps();
+        Local.SetCount("repair_list", count, status);
+        Surface.SetRepair(Repair, RepairSteps, Scrub, LiveRepairs);
     }
 
     // Where no sample gives the views their focus layers, the host keeps one set per view and dresses each view with
@@ -343,7 +370,7 @@ public sealed partial class JumbleHost
         }
         Dress();
         frame.Rebuilt += Dress;
-        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => { if (Layered) own[frame.Local.Focused ? "local" : "global"].Cycle(); };
+        if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => { if (Layered) own[frame.Local.Focused ? "local" : "global"].Cycle(); else Safe.Raise(Rest); };
         foreach ((string id, FocusLayers layers) in own)
             layers.Changed += () =>
             {
@@ -394,6 +421,8 @@ public sealed partial class JumbleHost
 
     // K2 P7: in a live solve only the jumbled puzzle has layers to focus, so the base puzzle's views show no key for them.
     public bool Layered => Samples || Source.State.Mode;
+    // What the same key does there: the pieces outside the solve's own filter show, fade or go (FilterRest).
+    public Action? Rest { get; set; }
     private void ShowLayerKeys()
     {
         if (!GodotObject.IsInstanceValid(frame)) return;
@@ -481,17 +510,23 @@ public sealed partial class JumbleHost
         Surface.SetCovers(Covers, Inspect, () => map);
         // The straddlers layer stays focused across named caps and counts at the new one (ADR-D02.30).
         Recount();
-        // The repair list: the record's result for the named cap at this revision; no row is focused when it opens.
+        // The repair list: in sample mode from the cap record; in a live solve LiveRepairs owns it.
         string? record = cap is int c4 && RecordSource != null ? RecordSource(c4) : null;
-        // The old control is still mounted and follows its list's focus while the scrub changes.
-        Scrub.ClearFocus(Repair);
-        // D02-08: the result answers the active request (cap, state, menu pin, tie rule, contract) or it is refused.
-        Repair = record != null && cap is int requested
-            ? RepairListModel.Answering(record, revision, RepairVariant, RequestSource is { } request ? request(requested) : null) : null;
-        if (Repair != null) { Repair.Ledger = Ledger; Repair.Evidence = Evidence; }
-        RepairSteps = record != null ? RepairSteps.From(record) : new RepairSteps();
-        Local.SetCount("repair_list", Repair?.Rows.Count ?? 0, unavailable ?? Repair?.SectionStatus);
-        Surface.SetRepair(Repair, RepairSteps, Scrub);
+        if (Samples)
+        {
+            Scrub.ClearFocus(Repair);
+            Repair = record != null && cap is int requested
+                ? RepairListModel.Answering(record, revision, RepairVariant, RequestSource is { } request ? request(requested) : null) : null;
+            if (Repair != null) { Repair.Ledger = Ledger; Repair.Evidence = Evidence; }
+            RepairSteps = record != null ? RepairSteps.From(record) : new RepairSteps();
+            Local.SetCount("repair_list", Repair?.Rows.Count ?? 0, unavailable ?? Repair?.SectionStatus);
+            Surface.SetRepair(Repair, RepairSteps, Scrub);
+        }
+        else
+        {
+            LiveRepairs?.FollowContext(Source.State.Mode, cap, null, (ulong)Math.Max(0, revision));
+            SyncLiveRepairs();
+        }
         SetCap(readout);
         Surface.SetFacts(readout != null && layout != null ? CapFacts.Tier2(map, layout, readout, meeting == null ? 0 : MeetingCaps.Count) : null);
         FollowLocal();
@@ -507,6 +542,7 @@ public sealed partial class JumbleHost
         Naming.Unname();
         LocalCap.Forget();
         picks.Clear();
+        LiveRepairs?.ForgetSolve();
         Stage.Forget();
         Corrections.Model?.Forget();
         FollowLocal();
@@ -567,7 +603,9 @@ public sealed partial class JumbleHost
         SplitRow or ShellRow when SliceRow == null => "this build draws no cut slice",
         ShellRow when CutSlice.ParseShell(argument) == null => "it needs the shell's outer radius in radians, 0.05 to 3.14, or default, as in > jumble.slice.shell 0.8",
         RepairFocusRow or RepairStageRow when Naming.Named == null => "name a cap first",
-        RepairFocusRow or RepairStageRow when Repair == null => "the samples hold no repair list at cap " + CapNaming.Cell(Naming.Named.Value),
+        RepairStageRow when !Samples && LiveRepairs?.WhyStage() is { } liveWhy => liveWhy,
+        RepairFocusRow when !Samples && LiveRepairs is { Phase: RepairPhase.Stale } => JumbleRepairs.StaleWords,
+        RepairFocusRow or RepairStageRow when Repair == null => Samples ? "the samples hold no repair list at cap " + CapNaming.Cell(Naming.Named.Value) : "ask for the repair list at cap " + CapNaming.Cell(Naming.Named.Value) + " first",
         RepairFocusRow or RepairStageRow when Repair!.Error != null || Repair!.End == JobEnd.Cancelled => "the repair list shows no rows to focus or stage",
         RepairFocusRow when argument != null && RepairPlace(argument) == null => "it needs a row 1 to " + Repair!.Rows.Count + " and, if you like, its step, as in > jumble.repair.focus 2 2",
         RepairStageRow when Repair!.End != JobEnd.Completed => "only a completed repair list stages a row",

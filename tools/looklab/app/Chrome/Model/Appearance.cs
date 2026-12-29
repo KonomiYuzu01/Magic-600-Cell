@@ -62,6 +62,9 @@ public sealed class Appearance
     public SoundChoice Sound { get; } = new();
     // K2: whether the four buttons show beside the selected piece (PieceButtons).
     public bool PieceButtons { get; set; } = true;
+    // K2: how the pieces outside the focus layer show (FilterRest). It is a look at the puzzle and no part of an arrangement, so
+    // neither the stored appearance nor its undo has it.
+    public InactiveMode LeftOut { get; set; } = InactiveMode.Dimmed;
     // K2 hooks: how much of each command row's face controls show; Quiet matches today's picture.
     public FaceStep FaceStep { get; set; } = FaceStep.Quiet;
     // The scale of the display the window is on, set by the host and not stored: the user's display scale

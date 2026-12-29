@@ -285,6 +285,36 @@
    ],
    "note": "Shows or hides the four buttons beside the selected piece: target, follow, pin and protect. Argument: on or off; none toggles.",
    "request": "K2"
+  },
+  {
+   "id": "program.again",
+   "label": "Run last script again",
+   "kind": "query",
+   "contexts": [
+    "any"
+   ],
+   "note": "Runs the script that ran last once more, on the present state with its last inputs. It commits nothing. Argument: none.",
+   "request": "K2"
+  },
+  {
+   "id": "orbit.unfinished.next",
+   "label": "Next unfinished piece",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Selects the unfinished piece with the next number after the selected one, and after the last the first. No advice, no Target. Argument: an orbit; none takes the working orbit.",
+   "request": "K2"
+  },
+  {
+   "id": "filter.rest.set",
+   "label": "Pieces outside the focus layer",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Sets how both views draw the pieces outside the focus layer. A faded or hidden one takes no click. Argument: shown, faded or hidden; none takes the next.",
+   "request": "K2"
   }
  ]
 }

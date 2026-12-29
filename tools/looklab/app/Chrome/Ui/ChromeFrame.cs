@@ -620,6 +620,7 @@ public sealed partial class ChromeFrame : Control
             changes = value; dirty = true;
             if (changes == null) { changeMarks?.Show(Array.Empty<(string, Control)>()); return; }
             changes.Title = id => dockPanels.FirstOrDefault(panel => panel.Id == id) is { } panel ? panel.Title : PaneTitle(id);
+            changes.Itself = () => Model.ByItself;
             changes.See(LayoutFacts());
         }
     }
@@ -635,7 +636,7 @@ public sealed partial class ChromeFrame : Control
     public LayoutChangeLayer? ChangeMarks => changeMarks;
 
     private LayoutFacts LayoutFacts() =>
-        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
+        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels, Model.Arranged());
 
     // Who changes the layout is read at the change: a button that is down counts as the pointer acting.
     private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }
@@ -1349,6 +1350,7 @@ public sealed partial class ChromeFrame : Control
             var holder = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(FrameFit.SideDockWidth(Tokens.Px("dock.width"), window.X, window.Y, DockShare, folds), 0) };
             // A panel wider or taller than the dock scrolls in it; it never pushes the frame past the window.
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
+            Upright(scroll);
             Control panelBody = PanelBody(open); panelBody.SizeFlagsHorizontal = SizeFlags.ExpandFill; scroll.AddChild(panelBody);
             // O-2: over the fold the panel may be narrower than its contents' least width; they scroll sideways then.
             if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px("dock.width"))), panelBody.CustomMinimumSize.Y);
@@ -1359,6 +1361,13 @@ public sealed partial class ChromeFrame : Control
         else { if (content != null) row.AddChild(content); row.AddChild(rail); }
         return row;
     }
+
+    // Without a vertical bar of its own a ScrollContainer turns the wheel sideways. In a narrow dock that happened as soon as
+    // the list inside had reached its end, and the panel's buttons went out of sight. Shift and the wheel, or the bar, still do it.
+    private static void Upright(ScrollContainer scroll) => scroll.GuiInput += input =>
+    {
+        if (input is InputEventMouseButton { ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown, ShiftPressed: false } && !scroll.GetVScrollBar().Visible) scroll.AcceptEvent();
+    };
 
     // The bottom dock and its natural height. Its open panel takes at most a quarter of the window's height, and less
     // when the window is too low for the pair's openings (D02-CU-05): it gives way down to two status lines.

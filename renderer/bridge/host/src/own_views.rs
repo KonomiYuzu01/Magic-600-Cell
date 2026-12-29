@@ -15,6 +15,8 @@
 //!   no mark of the new one ([`m6h_own_view_pick`]).
 //! - **Marked rows as input** ([`m6h_own_view_input`]): an entry whose one parameter is a `List<Nat>` gets the rows that the
 //!   solver marked, in the one run that the solver starts with them; an empty list in any other.
+//! - **What a script asks for** ([`m6h_own_view_give`], [`m6h_own_view_again`]): the panel says which script waits for a
+//!   piece, a place or an orbit, and hands it what the solver clicked ([`crate::programs::inputs`]).
 //!
 //! No call waits. While a key batch holds the session, [`m6h_own_view_status`] leaves the panel's number as it was, and the
 //! other calls answer [`crate::M6H_E_UNAVAILABLE`].
@@ -24,12 +26,13 @@ use std::sync::Arc;
 
 use c600_command::receipt::Revision;
 use c600_command::{Error as LayerError, HistoryPosition};
+use c600_display::jumble as display_jumble;
 use c600_display::pick::PickBinding;
 use c600_display::plan::{Mode, ObjectId, RevisionRef, SourceLink, ViewId};
 use c600_display::produce::fixture_context;
 use c600_display::validate::Context;
 use c600_kernel::json::{self, Value as Json};
-use c600_kernel::{Kernel, Snapshot};
+use c600_kernel::{IdentityBlock, Kernel, Snapshot};
 use c600_run::interp::code::HOST_EXHAUSTED;
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::step::Operation;
@@ -43,8 +46,9 @@ use crate::panels::record::{
     chart_token_table, decode_sink, resolve_columns, validate, MarkKind, RefusalKind, ResolvedLink, RowStatus,
     SubjectBounds, ViewLayout, ViewRefusal,
 };
+use crate::programs::inputs::{self, Click, Named};
 use crate::programs::Basis;
-use crate::{with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE};
+use crate::{utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE};
 
 /// The version of this module's answers.
 pub const OWN_VIEWS_VERSION: i64 = 1;
@@ -56,7 +60,7 @@ const SHEET: (u32, u32, u32) = (1200, 800, 24);
 /// The numbers of changes and drawings. One count for the process, so that no session's number comes back in another.
 static NUMBERS: AtomicU64 = AtomicU64::new(0);
 
-fn number() -> u64 {
+pub(crate) fn number() -> u64 {
     NUMBERS.fetch_add(1, Ordering::Relaxed) + 1
 }
 
@@ -142,11 +146,14 @@ impl Easel {
     }
 
     /// Checks the run's drawing and builds all that the panel shows of it. `stopped` is asked between the steps.
+    /// `jumbled_identity` is `Some` when the run read a jumbled solve, binding the publication to `Mode::JumbleOn` and
+    /// that solve's exact model/menu identity and state digest.
     pub(crate) fn draw(
         &self,
         pad: Pad,
         maker: &Maker<'_>,
         (revision, state): (&Revision, &Snapshot),
+        jumbled_identity: Option<&IdentityBlock>,
         stopped: impl Fn() -> bool,
     ) -> Result<Option<Drawn>, ViewRefusal> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
@@ -158,6 +165,12 @@ impl Easel {
         }
         let checked = validate(decode_sink(&value, &bytes)?, &SubjectBounds::default(), &self.ctx.tokens)?;
         let resolved = resolve_columns(&checked)?;
+        if jumbled_identity.is_some() && resolved.layout == ViewLayout::Puzzle {
+            return Err(ViewRefusal::new(
+                RefusalKind::UnknownLayout,
+                "puzzle-surface marks are only available with Jumble off; use xy, caps or table on a jumbled solve",
+            ));
+        }
         if stopped() {
             return Ok(None);
         }
@@ -166,19 +179,34 @@ impl Easel {
             return Ok(None);
         }
         let origin = SourceOrigin::from_run_site(maker.text, maker.module, maker.entry, site.as_ref())?;
+        let (mode, digest, ctx_owned);
+        let ctx = if let Some(identity) = jumbled_identity {
+            mode = Mode::JumbleOn;
+            digest = revision.digest.clone();
+            ctx_owned = Context {
+                identity: identity.clone(),
+                support: display_jumble::support_report(&self.ctx.limits),
+                ..(*self.ctx).clone()
+            };
+            &ctx_owned
+        } else {
+            mode = Mode::JumbleOff;
+            digest = state.digest().to_owned();
+            &*self.ctx
+        };
         let base = RevisionRef {
             session: revision.session.clone(),
             epoch: revision.epoch,
-            identity: self.ctx.identity.clone(),
-            mode: Mode::JumbleOff,
+            identity: ctx.identity.clone(),
+            mode,
             head: revision.state,
             state: revision.state,
             workspace: revision.workspace,
             protection: revision.protection,
-            digest: state.digest().to_owned(),
+            digest,
         };
         let inputs = PublicationInputs::default();
-        let view = build_publication(TARGET, &base, &self.ctx, &resolved, fitted, &origin, &inputs)?;
+        let view = build_publication(TARGET, &base, ctx, &resolved, fitted, &origin, &inputs)?;
         let places = if view.layout().layout() == ViewLayout::Puzzle {
             puzzle_places(&self.kernel, state, view.layout().marks())?
         } else {
@@ -512,13 +540,14 @@ impl OwnViews {
         // A reset is a step of the move history that ends at the solved state, also when the solve was there already. A turn
         // or an undo that ends there takes an out-of-date drawing with it.
         if self.seen.replace(now.moves()) != Some(now.moves())
-            && self.easel.as_ref().is_some_and(|easel| now.digest() == easel.solved)
+            && shown.basis.mode() == now.mode()
+            && (now.is_solved() || self.easel.as_ref().is_some_and(|easel| now.digest() == easel.solved))
         {
             self.clear();
         }
     }
 
-    fn answer(&self, run: Json) -> Json {
+    fn answer(&self, run: Json, [asks, again]: [Json; 2]) -> Json {
         let drawing = self.shown.as_ref().map_or(Json::Null, |shown| {
             json::object([
                 ("generation", Json::Int(shown.generation as i64)),
@@ -532,6 +561,8 @@ impl OwnViews {
             ("change", Json::Int(self.change as i64)),
             ("run", run),
             ("drawing", drawing),
+            ("asks", asks),
+            ("again", again),
         ])
     }
 
@@ -539,6 +570,20 @@ impl OwnViews {
     fn of(&self, generation: u64) -> Result<&Shown, Failure> {
         let shown = self.shown.as_ref().filter(|shown| shown.generation == generation);
         shown.ok_or_else(|| (M6H_E_HOST, "that drawing is no longer shown".to_owned()))
+    }
+
+    /// What the mark of `row` in the drawing `generation` names, and why the drawing is not of `now`.
+    pub(crate) fn named(&self, generation: u64, row: u32, now: &Basis) -> Result<(Named, Option<String>), Failure> {
+        let shown = self.of(generation)?;
+        let mark = shown.drawn.view.layout().marks().iter().find(|mark| mark.row == row as usize);
+        let mark = mark.ok_or_else(|| (M6H_E_HOST, format!("the drawing has no row {row}")))?;
+        let Some(ResolvedLink::Piece(id)) = mark.link else {
+            return Err((M6H_E_HOST, format!("row {row} names no piece and no place")));
+        };
+        let stale = shown.stale.clone().or_else(|| shown.basis.changed(now, true));
+        let old = stale.map(|why| format!("the drawing is out of date: {}", why.detail));
+        let place = matches!(mark.mark, Some(MarkKind::Place | MarkKind::Stop | MarkKind::End));
+        Ok((if place { Named::Place(id) } else { Named::Piece(id) }, old))
     }
 
     fn pick(&self, generation: u64, row: usize) -> Result<Json, Failure> {
@@ -667,12 +712,15 @@ pub unsafe extern "C" fn m6h_own_view_status(handle: *mut ShellHost, change: *mu
     }
 }
 
-/// What the panel says: [`crate::m6h_answer`] gives `{"version", "change", "run", "drawing"}`.
+/// What the panel says: [`crate::m6h_answer`] gives `{"version", "change", "run", "drawing", "asks", "again"}`.
 ///
 /// - `run` is the newest run of a program, as [`crate::programs::m6h_program_result`] has it; its `view` says what
 ///   the run is for the panel. Null before the first.
 /// - `drawing` is `{"generation", "row", "stale", "takes"}` or null: the number that names the drawing, the row that ran,
 ///   why the drawing is out of date or null, and the name of the parameter that takes marked rows or null.
+/// - `asks` is the script that waits for a click, `{"number", "row", "name", "kind", "given"}`, or null: the name of the
+///   parameter that the click fills, `piece`, `place` or `orbit`, and the inputs that it has, as `[name, number]`.
+/// - `again` is the script that ran last with the inputs that are kept for it, `{"row", "given"}`, or null.
 ///
 /// # Safety
 ///
@@ -684,7 +732,7 @@ pub unsafe extern "C" fn m6h_own_view_read(handle: *mut ShellHost) -> i32 {
         with_host(handle, |shell| {
             views(shell)?;
             let programs = &shell.turns()?.programs;
-            let answer = programs.views.answer(programs.run_answer()).canonical();
+            let answer = programs.views.answer(programs.run_answer(), programs.asks_answer()).canonical();
             shell.answer = answer;
             Ok(())
         })
@@ -769,6 +817,84 @@ pub unsafe extern "C" fn m6h_own_view_input(
             let turns = shell.turns()?;
             let live: Vec<_> = turns.live_jobs().into_iter().filter_map(|job| job.row).collect();
             turns.programs.views.mark(generation, &live, rows)
+        })
+    }
+}
+
+/// Gives the script that waits under `number` its next input: the piece `id` of a sticker that the solver clicked in the
+/// picture of the engine revision `revision`, or with a `drawing` what the mark of its row `id` names. A parameter for a
+/// place gets where that piece stands now, and one for an orbit its orbit. [`crate::m6h_answer`] gives `{"version", "row",
+/// "ready"}`: when `ready`, the caller invokes `row` directly after this call, and that run alone has the inputs; else the
+/// script waits for the next one under another number. [`M6H_E_HOST`] with the reason leaves the wait as it was.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_give(
+    handle: *mut ShellHost,
+    number: u64,
+    drawing: u64,
+    id: u32,
+    revision: u64,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            views(shell)?;
+            shell.turns()?;
+            let current = revision == shell.revision && revision == shell.assigned;
+            let click = match drawing {
+                0 => Click::Picture { piece: id, current },
+                generation => Click::Drawing { generation, row: id },
+            };
+            let ShellHost { turns, geometry, kernel, .. } = &mut *shell;
+            let turns = turns.as_mut().ok_or_else(|| (M6H_E_UNAVAILABLE, "no session is open".to_owned()))?;
+            let pieces = geometry.slot_piece.bytes.as_chunks::<4>().0;
+            let piece_of = |slot: usize| u32::from_le_bytes(pieces[slot]);
+            let answer = inputs::give(turns, number, click, (kernel, piece_of))?;
+            shell.answer = answer.canonical();
+            Ok(())
+        })
+    }
+}
+
+/// Makes the inputs of the last run of `row` those of its next run, which the caller asks for directly after this call; an
+/// empty `row` is the script that ran last. [`crate::m6h_answer`] gives `{"version", "row", "ready"}`. A script that asks
+/// for something else by now gets none of them, and its run asks. [`M6H_E_HOST`] with the reason when none has run in this
+/// session, while one waits for a click, and while a run of the script is on its way.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `row` is null with length 0 or points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_again(handle: *mut ShellHost, row: *const u8, row_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let row = if row_len == 0 { "" } else { utf8(row, row_len, "row")? };
+            views(shell)?;
+            let answer = inputs::again(shell.turns()?, row)?;
+            shell.answer = answer.canonical();
+            Ok(())
+        })
+    }
+}
+
+/// Ends the wait `number`, or with 0 whatever waits or has its inputs and did not start; without one it does nothing. With
+/// `last` not 0, a script whose run was refused after its last click goes on to wait for that input.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_leave(handle: *mut ShellHost, number: u64, last: u32) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            views(shell)?;
+            inputs::leave(shell.turns()?, number, last != 0);
+            Ok(())
         })
     }
 }

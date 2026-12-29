@@ -258,12 +258,16 @@ impl Past {
         self.submitted.push_back(FramePast { sequence, frame_id, drawn: active, ref_rects: references.iter().map(Pane::rect).collect() });
         while self.submitted.len() > SUBMITTED_LIMIT { self.submitted.pop_front(); }
     }
+    /// The earlier state in the newest submitted frame.
+    pub(crate) fn submitted_state(&self) -> Option<evidence::Earlier> {
+        self.submitted.back()?.drawn.as_ref().map(|(_, _, s)| (s.key.film_id, s.key.position, s.key.entry, s.raw))
+    }
     pub(crate) fn flush_drawn(&mut self, open: &mut Open, recorded: &mut evidence::Host) {
         while let Some(item) = self.pending_drawn.pop_front() {
             let Some(film) = open.film.as_mut() else { continue };
             match item.verified.filter(|s| s.key.film_id == film.id) {
                 Some(s) => if film.set_drawn(Some(Drawn { position: s.key.position, entry: s.key.entry, digest: s.digest })) {
-                    recorded.past(&item.stamp, s.key.entry, &s.raw);
+                    recorded.past(&item.stamp, (s.key.film_id, s.key.position, s.key.entry, s.raw));
                 },
                 None => { film.set_drawn(None); }
             }

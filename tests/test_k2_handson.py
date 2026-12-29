@@ -1,12 +1,11 @@
-"""Tests for K2's hands-on runner (renderer/shell/k2_reference/handson.py, handson/*.json, packet.md).
+"""Tests for K2's hands-on runner (renderer/shell/k2_reference/handson.py, handson/*.json, packet.md section 13).
 
-Uses the fake Windows API from tests/fakes.py so no window opens and no input is sent.
+The whole way of a run is played on fakes: no window opens, no input is sent and nothing is asked over the network.
 Standard library only; passes with or without PYTHONUTF8.
 """
 from __future__ import annotations
 
-import hashlib
-import importlib.util
+import http.client
 import json
 import os
 import re
@@ -20,476 +19,301 @@ from unittest import mock
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
-SHELL = ROOT / "renderer" / "shell"
-K2 = SHELL / "k2_reference"
-HANDSON_DIR = K2 / "handson"
-sys.path[:0] = [str(K2), str(SHELL), str(ROOT / "tests")]
+K2 = ROOT / "renderer" / "shell" / "k2_reference"
+SHIPPED = {"astra": "M5", "neon": "M7"}
+sys.path[:0] = [str(K2), str(ROOT / "tests")]
 
-import build_product  # noqa: E402
 import check  # noqa: E402
-import driver  # noqa: E402
+import facts  # noqa: E402
 import fakes  # noqa: E402
 import fixtures  # noqa: E402
 import handson  # noqa: E402
-import play  # noqa: E402
+import paid  # noqa: E402
+import record  # noqa: E402
+import rehearse  # noqa: E402
 import spend  # noqa: E402
+import surroundings  # noqa: E402
+import test_k2_rehearse as played  # noqa: E402
+
+SECRET = "Ada Lovelace"
 
 
-def drawn(blue: int) -> bytes:
-    return bytes([blue]) + bytes(4 * 1280 * 720 - 1)
+def press(key: str, *mods: str) -> dict:
+    return {"do": "press", "key": key, "with": list(mods)}
 
 
-def make_build(root: Path) -> Path:
-    """Create a minimal verified product build in `root / program`."""
-    build = root / "program"
-    files = {
-        "native/sa2_interop.dll": b"core",
-        "native/draw_vs.dxil": b"vs",
-        "host/c600_shell_host.dll": b"host",
-        "lx4/c600_shell_lx4.dll": b"lx4",
-        "editor/c600_shell_editor.dll": b"editor",
-        f"shell/project/{build_product.build_shell.ASSEMBLY}": b"asm",
-        "shell/project/Main.tscn": b"scene",
-        "assets/manifest.json": b"{}",
-        "menu/wj-I_a.json": b"{}",
-        "runtime/c600-runtime.exe": b"runtime",
-        "session-fixture/fixture.json": b"{}",
-        "session-fixture/session/journal": b"plain-journal",
-        "session-fixture-jumble-on/fixture.json": b"{}",
-        "session-fixture-jumble-on/session/journal": b"jumble-journal",
-    }
-    for rel, data in files.items():
-        path = build / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    godot = root / "godot" / build_product.prepare_host.GODOT_EXE
-    godot.parent.mkdir(parents=True, exist_ok=True)
-    godot.write_bytes(b"godot")
-    (build / build_product.KERNEL_LIST).write_text(
-        json.dumps(build_product.kernel_list(build)), encoding="utf-8", newline="\n"
-    )
-    rec = build_product.record(build, godot, "0" * 40, False)
-    (build / build_product.RECORD).write_text(json.dumps(rec), encoding="utf-8", newline="\n")
-    return build
+def typed(row: str) -> list[dict]:
+    return [press("Space"), {"do": "type", "text": f"> {row}"}, press("Enter")]
 
 
-def valid_script(name: str = "demo", start: str = "plain", steps: list[dict] | None = None,
-                 minutes: int | float = 2, questions: list[str] | None = None) -> dict:
-    return {
-        "format": "m600-handson/1",
-        "name": name,
-        "minutes": minutes,
-        "start": start,
-        "steps": steps if steps is not None else [
-            {
-                "say": "Wait for the opening view to settle.",
-                "actions": [{"do": "wait", "ms": 50}],
-                "see": "The main puzzle window is visible.",
-                "settle_ms": 50,
-            },
-            {
-                "say": "Press Enter with Shift to open a preview.",
-                "actions": [{"do": "press", "key": "Enter", "with": ["Shift"]}],
-                "see": "The preview bar appears with the effect.",
-                "settle_ms": 50,
-            },
-        ],
-        "questions": questions if questions is not None else [
-            "What did you see clearly in the opening view?",
-            "What felt slow, hidden, or unclear?",
-        ],
-    }
+def step(actions: list[dict], row: str | None = None, outcome: str = "done", *, changes: bool = False, **over: object) -> dict:
+    return {"say": "Press the keys.", "actions": actions, "see": "The window shows it.",
+            "host": row and {"row": row, "outcome": outcome}, "changes": changes} | over
 
 
-def make_api(clock: fakes.Clock, faults: dict | None = None) -> tuple[fakes.Windows, list]:
-    api = fakes.Windows(faults)
-    api.pixels = [drawn(1)]
-    started: list[tuple] = []
-    real_start = api.start
+LOOK = step([press("F2")])
+PREVIEW = step(typed("operation.preview"), "operation.preview")
+COMMIT = step([press("Enter", "Ctrl")], "operation.execute", changes=True)
+UNDO = step([press("Z", "Ctrl")], "session.undo", changes=True)
 
-    def fake_start(command, environment, folder):
-        events = Path(environment["M600_EVENTS_DIR"])
-        events.mkdir(parents=True, exist_ok=True)
-        (events / "ready.json").write_text(json.dumps(fakes.READY), encoding="utf-8", newline="\n")
-        (events / "previews").write_bytes(b"")
-        started.append((command, dict(environment), Path(folder)))
-        api.exit = None
-        return real_start(command, environment, folder)
 
-    api.start = fake_start
-    return api, started
+def script(*steps: dict, **over: object) -> dict:
+    return {"format": handson.FORMAT, "name": "demo", "minutes": 2, "start": "M5", "steps": list(steps) or [LOOK, PREVIEW, COMMIT, UNDO],
+            "questions": ["What was unclear?"]} | over
 
 
 class HandsonCase(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self._tmp.cleanup)
-        self.tmp = Path(self._tmp.name).resolve()
-        self.build = make_build(self.tmp)
-        self.clock = fakes.Clock()
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.program = played.make_product(self.root / "program")
+        self.start = self.root / "start"
+        self.start.mkdir()
+        played.make_start(self.start, "M5")
+        self.private = self.root / "private.txt"
+        self.private.write_text(SECRET + "\n", encoding="utf-8", newline="\n")
+        self.out, self.ledger = self.root / "for-reader", self.root / "no-ledger-here" / "ledger.jsonl"
         self.lines: list[str] = []
+        self.windows: list[played.ScriptHostWindow] = []
 
-    def write_script(self, data: dict, filename: str = "script.json") -> Path:
-        path = self.tmp / filename
-        path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8", newline="\n")
-        return path
+    def play(self, data: object, out: Path | None = None, **window: object) -> int:
+        path = self.root / "script.json"
+        path.write_text(json.dumps(data) + "\n", encoding="utf-8", newline="\n")
+        build = facts.read(self.program)["build"]
+
+        def factory(world, clock):
+            self.windows.append(played.ScriptHostWindow(world, clock, build=build, **window))
+            return self.windows[-1]
+
+        with mock.patch.object(spend, "LEDGER", self.ledger), \
+                mock.patch.object(surroundings, "private", lambda path: path.read_text(encoding="utf-8").splitlines() if path else []):
+            return handson.main([str(path), str(self.program), str(out or self.out), "--start", str(self.start), "--private", str(self.private)],
+                                api=fakes.Windows(), clock=fakes.Clock(), window_factory=factory, stream=self.lines.append)
+
+    def assertNothingForAReader(self, code: int, *words: str) -> None:
+        """The run says in a word why it ended, names no folder, and leaves no reader's folder."""
+        told = "\n".join(self.lines)
+        self.assertEqual(code, 1, told)
+        self.assertFalse(self.out.exists())
+        for word in words:
+            self.assertIn(word, self.lines[-1])
+        self.assertNotRegex(told, played.DRIVE_RE)
+        self.assertNotIn(self.root.name, told)
+        self.assertNotIn("Traceback", told)
 
 
 class MustNeverHappen(HandsonCase):
-    """The six 'Must never happen' invariants from TASK.md."""
+    def test_never_a_step_told_as_done_that_was_only_sent(self) -> None:
+        for label, steps, window, word in (
+                ("nothing was started", [step([press("F2")], "operation.preview")], {}, "step 01"),
+                ("another row", [step(typed("operation.check"), "operation.preview")], {}, "step 01"),
+                ("refused", [LOOK, PREVIEW], {"refuse_rows": {"operation.preview": "KN5:preview.refused"}}, "step 02"),
+                ("done, though a refusal was told", [step(typed("operation.preview"), "operation.preview", "refused")], {}, "step 01"),
+                ("the state changed", [PREVIEW, COMMIT | {"changes": False}], {}, "the puzzle's state changed"),
+                ("the state did not change", [PREVIEW | {"changes": True}], {}, "did not change"),
+                ("the state changed beside a look", [PREVIEW, step([press("Enter", "Ctrl")])], {}, "step 02"),
+                ("the record is lost", [LOOK, PREVIEW], {"drop_record": True}, "handson")):
+            with self.subTest(label):
+                self.assertNothingForAReader(self.play(script(*steps), self.out, **window), word)
+            self.out = self.root / label.replace(" ", "-")
+        self.assertEqual(self.play(script()), 0, self.lines)
+        text = (self.out / "sheet.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("- Sent: "), 4)
+        self.assertNotIn("Done:", text)
+        self.assertIn("- Written down: operation.execute was done; the puzzle's state changed.", text)
+        self.assertIn("- Written down: nothing of its own, so that only the picture tells; the puzzle's state stayed as it was.", text)
 
-    def test_never_1_action_never_reaches_another_program_when_focus_lost(self):
-        script = valid_script(steps=[
-            {
-                "say": "Click inside the window.",
-                "actions": [{"do": "click", "x": 100, "y": 100, "button": "left"}],
-                "see": "First step succeeded.",
-                "settle_ms": 20,
-            },
-            {
-                "say": "Press Z after focus moved elsewhere.",
-                "actions": [{"do": "press", "key": "Z", "with": ["Ctrl"]}],
-                "see": "Must never reach another window.",
-                "settle_ms": 20,
-            },
-        ])
-        script_path = self.write_script(script)
-        api, _ = make_api(self.clock)
-        real_send = api.send
-        sent_to_other: list = []
+    def test_a_refusal_that_the_script_expects_is_told_as_one(self) -> None:
+        self.assertEqual(self.play(script(step([press("Enter", "Ctrl")], "operation.execute", "refused"))), 0, self.lines)
+        self.assertIn("operation.execute was refused; the puzzle's state stayed", (self.out / "sheet.md").read_text(encoding="utf-8"))
 
-        def guarded_send(event):
-            if api.focus == api.OTHER and event[0] != "key" or (api.focus == api.OTHER and event[2]):
-                sent_to_other.append(event)
-            return real_send(event)
+    def test_never_a_picture_of_another_state_than_the_sheet_names(self) -> None:
+        self.assertEqual(self.play(script()), 0, self.lines)
+        window = self.windows[0]
+        # One picture after the last action of each step: 1, 3, 1 and 1 actions, and the state that the step left.
+        states = [window.state_stack[0], window.state_stack[0], window.redo_stack[0], window.state_stack[0]]
+        for number, (actions, state) in enumerate(zip((1, 4, 5, 6), states), 1):
+            self.assertEqual((self.out / f"step-{number:02d}.png").read_bytes(), fakes.picture(f"s{actions}-{state[:6]}"), number)
 
-        api.send = guarded_send
-        # Lose focus right before step 2 starts (after step 1 completes and draws).
-        real_draw = api.draw
-        draws = 0
+    def test_a_picture_shows_the_end_of_work_beside_the_window(self) -> None:
+        with mock.patch.object(rehearse, "at_work", side_effect=[True, True, False]):
+            self.assertEqual(self.play(script(LOOK)), 0, self.lines)
+        evidence = record.read(self.root / "for-reader-run" / "unit" / "evidence")[0]
+        self.assertEqual(sum(row["kind"] == "decision" for row in evidence), 3, "the step, one more look and the end")
+        self.out = self.root / "endless"
+        with mock.patch.object(rehearse, "at_work", return_value=True):
+            self.assertNothingForAReader(self.play(script(LOOK)), "does not end")
 
-        def lose_focus_after_step_1(handle, w, h):
-            nonlocal draws
-            draws += 1
-            if draws >= 2:
-                api.focus = api.OTHER
-            return real_draw(handle, w, h)
+    def test_never_a_private_text_a_path_or_a_name_for_a_reader(self) -> None:
+        for bad in (f"Ask {SECRET}.", "Open C:\\Users\\someone\\solve.", "Open /home/someone/solve.", "See \\\\server\\share."):
+            with self.subTest(bad):
+                self.assertNothingForAReader(self.play(script(LOOK | {"say": bad})))
+        self.assertEqual(self.windows, [], "a script with a private text was played")
+        for late in (SECRET, "C:\\Users\\someone"):  # what only the finished sheet holds
+            with self.subTest(late), mock.patch.object(handson, "sheet", return_value=f"# Hands-on\n\n{late}\n"):
+                self.assertNothingForAReader(self.play(script(LOOK), self.root / f"late-{len(late)}"), "private text in reach")
+                self.assertFalse((self.root / f"late-{len(late)}").exists())
+        self.assertEqual(self.play(script()), 0, self.lines)
+        for text in (*self.lines, (self.out / "sheet.md").read_text(encoding="utf-8")):
+            self.assertNotRegex(text, played.DRIVE_RE)
+            self.assertNotIn(self.root.name, text)
 
-        api.draw = lose_focus_after_step_1
-        out = self.tmp / "out-focus"
-        code = handson.main([str(script_path), str(self.build), str(out)], api=api, clock=self.clock, stream=self.lines.append)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(sent_to_other, [], "an input event was sent while another window was in front")
-        self.assertTrue(any("focus" in line.lower() or "front" in line.lower() for line in self.lines), self.lines)
-        self.assertFalse((out / "sheet.md").exists())
+    def test_never_a_folder_of_this_computer_in_an_error(self) -> None:
+        broken = self.root / "broken.json"
+        broken.write_text("{", encoding="utf-8")
+        gone = self.root / "gone"
+        for label, args in (("no script", [gone, self.program, self.out, "--start", self.start]),
+                            ("a broken script", [broken, self.program, self.out, "--start", self.start]),
+                            ("no start states", [K2 / "handson" / "astra.json", self.program, self.out]),
+                            ("no such start state", [K2 / "handson" / "astra.json", self.program, self.out, "--start", gone]),
+                            ("no program", [K2 / "handson" / "astra.json", gone, self.out, "--start", self.start])):
+            with self.subTest(label), mock.patch.object(surroundings, "private", lambda path: []):
+                self.assertNothingForAReader(handson.main([str(one) for one in args], stream=self.lines.append), "handson: ")
 
-    def test_never_2_program_and_held_keys_cleaned_up_on_failure_ctrl_c_and_refused_step(self):
-        # Case A: mid-step failure while Shift is held (lost focus on 2nd action of step).
-        step_hold = {
-            "say": "Hold Shift and press U then release Shift.",
-            "actions": [
-                {"do": "hold", "key": "Shift"},
-                {"do": "press", "key": "U", "with": []},
-                {"do": "release", "key": "Shift"},
-            ],
-            "see": "Turn applied.",
-            "settle_ms": 20,
-        }
-        script_path = self.write_script(valid_script(steps=[step_hold]))
-        api, _ = make_api(self.clock)
-        real_send = api.send
+    def test_never_a_session_or_a_build_in_the_readers_folder(self) -> None:
+        self.assertEqual(self.play(script()), 0, self.lines)
+        self.assertEqual(sorted(p.relative_to(self.out).as_posix() for p in self.out.rglob("*")),
+                         ["sheet.md", *(f"step-{n:02d}.png" for n in range(1, 5))])
+        self.assertTrue((self.root / "for-reader-run" / "unit" / "evidence").is_dir())
+        solve, evidence = self.root / "solve", self.root / "evidence"
+        for folder, name in ((solve, "journal"), (evidence, "log-1.jsonl")):
+            folder.mkdir()
+            (folder / name).write_bytes(b"keep")
+        for place in (self.out, self.program / "x", self.start / "x", solve / "x", evidence / "x", ROOT / "x"):
+            with self.subTest(place.parent.name):
+                count = len(self.windows)
+                self.assertEqual(self.play(script(), place), 1)
+                self.assertRegex(self.lines[-1], "reader's folder")
+                self.assertEqual(len(self.windows), count)
+                self.assertFalse(place != self.out and place.exists())
 
-        def drop_focus_after_shift_down(event):
-            ok = real_send(event)
-            if event == ("key", "Shift", True):
-                api.focus = api.OTHER
-            return ok
+    def test_never_a_hint_at_a_solution(self) -> None:
+        state = check.load(self.start / "M5.json") | {"names": {"Q": "O08.C31.b", "A": "@O09.C44.a"}}
+        (self.start / "M5.json").write_text(json.dumps(state), encoding="utf-8", newline="\n")
+        for bad in ("Look at cap 57 and letter 17.", "Choose orbit 33.", "Take O08.C31.b.", "Name @O09.C44.a."):
+            with self.subTest(bad):
+                self.assertTrue(handson.names_solution(bad, self.start))
+                self.assertNothingForAReader(self.play(script(LOOK | {"see": bad})))
+        for hidden in fixtures.EJ_HIDDEN:
+            self.assertTrue(handson.names_solution(f"Look at {hidden}."))
+        self.assertEqual(handson.names_solution("Take O08.C31.ba and look at the rail.", self.start), [])
+        self.assertEqual(self.windows, [])
 
-        api.send = drop_focus_after_shift_down
-        code = handson.main([str(script_path), str(self.build), str(self.tmp / "out-fail")],
-                            api=api, clock=self.clock, stream=self.lines.append)
-        self.assertNotEqual(code, 0)
-        self.assertIsNotNone(api.exit, "program was left running after mid-step failure")
-        self.assertEqual(api.down, set(), f"held keys stayed down after failure: {api.down}")
+    def test_never_a_call_or_a_line_in_the_ledger(self) -> None:
+        nothing = AssertionError("a hands-on asked for something")
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-test-never-used"}), \
+                mock.patch.object(paid, "channel", side_effect=nothing), mock.patch.object(spend, "send", side_effect=nothing), \
+                mock.patch.object(spend, "Ledger", side_effect=nothing), mock.patch.object(http.client, "HTTPSConnection", side_effect=nothing):
+            self.assertEqual(self.play(script()), 0, self.lines)
+        self.assertFalse(self.ledger.parent.exists())
+        self.assertEqual(check.load(self.root / "for-reader-run" / "unit" / "unit.json")["channel"], "script")
 
-        # Case B: Ctrl+C (KeyboardInterrupt) while Shift is held.
-        api2, _ = make_api(self.clock)
-        real_send2 = api2.send
+    def test_the_packet_tells_from_which_share_each_call_is_paid(self) -> None:
+        """What it names is there: units that the ledger takes, and the two pools of the solver runs."""
+        section = (K2 / "packet.md").read_text(encoding="utf-8").split("## 13. The hands-on of the two readers", 1)[1]
+        units = re.findall(r"calls\.py call (\S+)", section) + re.findall(r"`(run2/M\d+/\d+)`", section)
+        self.assertTrue(units)
+        self.assertEqual({unit.split("/")[0] for unit in units}, {"run1", "run2"})
+        for unit in units:
+            self.assertTrue(re.fullmatch(spend.UNIT, unit), unit)
+        models = (ROOT / "tools" / "agents" / "gemini_models.json").read_text(encoding="utf-8")
+        for pool in ("solver-run1", "solver-run2"):
+            self.assertIn(pool, section)
+            self.assertIn(f'"{pool}"', models)
+        for word in ("--hard-cap-gbp", "**Unscored.**", "enters a unit", "solver_prompt.md"):
+            self.assertIn(word, section)
 
-        def interrupt_after_shift_down(event):
-            ok = real_send2(event)
-            if event == ("key", "Shift", True):
-                raise KeyboardInterrupt
-            return ok
+    def test_never_a_held_key_a_running_program_or_a_touched_start_state(self) -> None:
+        before = fixtures.digest(self.start / "M5")
+        for label, given, code in (("whole", {}, 0), ("crash", {"crash_at_do": 3}, 1), ("Ctrl+C", {"interrupt_at_do": 3}, 1)):
+            with self.subTest(label):
+                self.out = self.root / f"out-{label}"
+                self.assertEqual(self.play(script(), hold_key_on_do=True, **given), code, self.lines)
+                self.assertEqual((self.windows[-1].running, self.windows[-1].down, self.out.exists()), (False, [], not code))
+                self.assertEqual(fixtures.digest(self.start / "M5"), before)
 
-        api2.send = interrupt_after_shift_down
-        code2 = handson.main([str(script_path), str(self.build), str(self.tmp / "out-ctrlc")],
-                             api=api2, clock=self.clock, stream=self.lines.append)
-        self.assertNotEqual(code2, 0)
-        self.assertIsNotNone(api2.exit, "program was left running after Ctrl+C")
-        self.assertEqual(api2.down, set(), f"held keys stayed down after Ctrl+C: {api2.down}")
-
-        # Case C: refused script (unreleased held key) never starts program or leaves keys down.
-        bad = valid_script(steps=[{
-            "say": "Hold Shift without releasing it.",
-            "actions": [{"do": "hold", "key": "Shift"}],
-            "see": "Refused.",
-            "settle_ms": 20,
-        }])
-        bad_path = self.write_script(bad, "bad.json")
-        api3, started3 = make_api(self.clock)
-        code3 = handson.main([str(bad_path), str(self.build), str(self.tmp / "out-refused")],
-                             api=api3, clock=self.clock, stream=self.lines.append)
-        self.assertNotEqual(code3, 0)
-        self.assertEqual(started3, [], "program started for a refused script")
-        self.assertEqual(api3.down, set())
-
-    def test_never_3_no_writes_to_solve_user_evidence_ledger_or_sealed_marks(self):
-        # Prepare a fake fixture start state ("M5"), fake user home, fake unit evidence, and absent ledger.
-        fixtures_dir = self.tmp / "fixtures"
-        (fixtures_dir / "M5" / "session").mkdir(parents=True)
-        (fixtures_dir / "M5" / "session" / "journal").write_bytes(b"real-solve-bytes")
-        before_digest = fixtures.digest(fixtures_dir / "M5")
-        (fixtures_dir / "M5.json").write_text(
-            json.dumps({"format": fixtures.FORMAT, "task": "M5", "files_digest": before_digest}),
-            encoding="utf-8", newline="\n",
-        )
-        fake_ledger = self.tmp / "budget" / "ledger.jsonl"
-        fake_evidence = self.tmp / "unit-dir"
-        fake_evidence.mkdir()
-        (fake_evidence / "log-1.jsonl").write_text("{}\n", encoding="utf-8", newline="\n")
-        fake_solve = self.tmp / "real-solve"
-        fake_solve.mkdir()
-        (fake_solve / "journal").write_bytes(b"keep-me")
-        script_path = self.write_script(valid_script(start="M5"))
-        api, started = make_api(self.clock)
-        out = self.tmp / "out-clean"
-        with mock.patch.object(spend, "LEDGER", fake_ledger), \
-                mock.patch.object(spend, "Ledger", side_effect=AssertionError("ledger must not be used")), \
-                mock.patch.object(play, "sealed", side_effect=AssertionError("sealed marks must not be used")):
-            sheet = handson.run(script_path, self.build, out, fixtures_dir=fixtures_dir, api=api,
-                                clock=self.clock, stream=self.lines.append)
-        self.assertEqual(sheet, out / "sheet.md")
-        self.assertEqual(fixtures.digest(fixtures_dir / "M5"), before_digest, "fixture source was modified")
-        self.assertFalse(fake_ledger.parent.exists(), "budget ledger folder was touched")
-        self.assertEqual(len(started), 1)
-        env = started[0][1]
-        # Environment points home/temp/session inside the temporary world, never into real user folders or fixtures.
-        for var in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "M600_SESSION_DIR"):
-            self.assertNotEqual(Path(env[var]).resolve(), Path.home().resolve(), var)
-            self.assertFalse(Path(env[var]).resolve().is_relative_to(fixtures_dir.resolve()), var)
-            self.assertTrue(Path(env[var]).resolve().is_relative_to(out.resolve()), var)
-        self.assertFalse((out / ".world").exists(), "temporary world should be cleaned up after exit")
-        # Refuses writing into an existing folder, a real solve, or a unit's evidence.
-        for forbidden in (out, fake_solve / "sub", fake_evidence / "sub"):
-            with self.assertRaises(handson.HandsOnError):
-                handson.run(script_path, self.build, forbidden, fixtures_dir=fixtures_dir, api=api,
-                            clock=self.clock, stream=self.lines.append)
-
-    def test_never_4_undone_step_is_never_written_as_done(self):
-        script = valid_script(steps=[
-            {
-                "say": "First step works.",
-                "actions": [{"do": "wait", "ms": 20}],
-                "see": "Window settled.",
-                "settle_ms": 20,
-            },
-            {
-                "say": "Second step fails because pointer is over another window.",
-                "actions": [{"do": "click", "x": 50, "y": 50, "button": "left"}],
-                "see": "Should not be marked done.",
-                "settle_ms": 20,
-            },
-        ])
-        script_path = self.write_script(script)
-        # under() returns OTHER on the click, so Window.do returns NOTHING without raising.
-        api, _ = make_api(self.clock, faults={"under 1": fakes.Windows.OTHER})
-        out = self.tmp / "out-undone"
-        code = handson.main([str(script_path), str(self.build), str(out)],
-                            api=api, clock=self.clock, stream=self.lines.append)
-        self.assertNotEqual(code, 0)
-        self.assertTrue((out / "step-01.png").is_file())
-        self.assertFalse((out / "step-02.png").exists(), "failed step must not produce a picture as done")
-        self.assertFalse((out / "sheet.md").exists(), "sheet.md must not be written when a step failed")
-        self.assertFalse(any("step-02.png" in line for line in self.lines), self.lines)
-
-    def test_never_5_incomplete_or_modified_script_is_not_played(self):
-        # Part A: incomplete script with open: true is refused before starting the program.
-        open_script = valid_script(steps=[
-            {
-                "say": "Click a place that is not filled in yet.",
-                "actions": [],
-                "open": True,
-                "see": "Open step.",
-                "settle_ms": 50,
-            }
-        ])
-        open_path = self.write_script(open_script, "open.json")
-        api, started = make_api(self.clock)
-        code = handson.main([str(open_path), str(self.build), str(self.tmp / "out-open")],
-                            api=api, clock=self.clock, stream=self.lines.append)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(started, [], "incomplete script must not start the program")
-
-        # Part B: script modified on disk while running stops before the next step.
-        two_steps = valid_script(steps=[
-            {
-                "say": "Step one runs.",
-                "actions": [{"do": "press", "key": "U", "with": []}],
-                "see": "First picture.",
-                "settle_ms": 20,
-            },
-            {
-                "say": "Step two must never run after tampering.",
-                "actions": [{"do": "press", "key": "R", "with": []}],
-                "see": "Never reached.",
-                "settle_ms": 20,
-            },
-        ])
-        live_path = self.write_script(two_steps, "live.json")
-        api2, _ = make_api(self.clock)
-        real_draw = api2.draw
-        mutated = False
-
-        def tamper_after_first_draw(handle, w, h):
-            nonlocal mutated
-            if not mutated:
-                mutated = True
-                live_path.write_text(live_path.read_text(encoding="utf-8") + " ", encoding="utf-8", newline="\n")
-            return real_draw(handle, w, h)
-
-        api2.draw = tamper_after_first_draw
-        out2 = self.tmp / "out-tampered"
-        lines2: list[str] = []
-        code2 = handson.main([str(live_path), str(self.build), str(out2)],
-                             api=api2, clock=self.clock, stream=lines2.append)
-        self.assertNotEqual(code2, 0)
-        self.assertFalse((out2 / "step-02.png").exists(), "step 2 ran after script file changed")
-        self.assertFalse((out2 / "sheet.md").exists())
-        self.assertTrue(any("changed" in line.lower() for line in lines2), lines2)
-
-    def test_never_6_scripts_and_sheet_name_no_solution_person_or_computer_path(self):
-        # 1. Both shipped scripts exist and pass leak/path/person checks with zero errors.
-        for name in ("astra.json", "neon.json"):
-            path = HANDSON_DIR / name
-            self.assertTrue(path.is_file(), f"missing {path}")
-            raw = path.read_bytes()
-            self.assertTrue(raw.isascii(), name)
-            self.assertNotIn(b"\r", raw, name)
-            data = json.loads(raw.decode("utf-8"))
-            errors, open_steps = handson.check_script(data, extra_private=["Ada Lovelace"])
-            self.assertEqual(errors, [], f"{name} errors: {errors}")
-            self.assertTrue(open_steps, f"{name} should have open screen steps")
-
-        # 2. Checker refuses a script naming a solution, a person, or a computer path.
-        for label, bad_say in (
-            ("solution", "Look at cap 57 and letter 17."),
-            ("benchmark target", "Choose orbit 33 in the rail."),
-            ("person", "Ask Ada Lovelace to review this step."),
-            ("windows path", "Open C:\\Users\\someone\\solve now."),
-            ("posix path", "Open /home/someone/solve now."),
-        ):
-            with self.subTest(label=label):
-                bad = valid_script(steps=[{
-                    "say": bad_say,
-                    "actions": [{"do": "wait", "ms": 20}],
-                    "see": "Something.",
-                    "settle_ms": 20,
-                }])
-                errors, _ = handson.check_script(bad, extra_private=["Ada Lovelace"])
-                self.assertTrue(errors, f"checker failed to refuse {label}")
-
-        # 3. Generated sheet.md from a clean run has no computer paths, solutions, or person names.
-        script_path = self.write_script(valid_script())
-        api, _ = make_api(self.clock)
-        out = self.tmp / "out-sheet"
-        sheet = handson.run(script_path, self.build, out, api=api, clock=self.clock,
-                            stream=self.lines.append, extra_private=["Ada Lovelace"])
-        body = sheet.read_text(encoding="utf-8")
-        self.assertTrue(body.encode("utf-8").isascii())
-        self.assertNotIn("\r", body)
-        self.assertNotIn(str(self.tmp), body)
-        self.assertNotIn(str(out), body)
-        self.assertNotIn(str(self.build), body)
-        self.assertIsNone(re.search(r"(?i)\b[a-z]:[\\/](?!/)|\\users\\|/users/|/home/", body))
+    def test_never_beside_another_driver(self) -> None:
+        self.ledger.parent.mkdir()
+        holder = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import spend; from pathlib import Path\n"
+                                   "with spend.locked(Path(sys.argv[2]), 0): print('held', flush=True); sys.stdin.read()",
+                                   str(K2), str(self.ledger.with_name("driver"))], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), b"held")
+            self.assertNothingForAReader(self.play(script()))
+            self.assertEqual(self.windows, [])
+        finally:
+            holder.communicate()
 
 
-class CheckerAndRunner(HandsonCase):
-    """Schema, bounds, shipped scripts, packet section, and full fake-API run."""
+class Scripts(HandsonCase):
+    def test_a_script_that_cannot_be_played_is_refused_before_anything_starts(self) -> None:
+        def one(**over):
+            return lambda d: d["steps"].__setitem__(0, d["steps"][0] | over)
 
-    def test_checker_refuses_all_invalid_script_forms(self):
-        cases = [
-            ("unknown top field", lambda d: d.update({"extra": 1})),
-            ("unknown step field", lambda d: d["steps"][0].update({"extra": 1})),
-            ("place x outside 1280", lambda d: d["steps"][0].update({"actions": [{"do": "click", "x": 1280, "y": 10, "button": "left"}]})),
-            ("place y outside 720", lambda d: d["steps"][0].update({"actions": [{"do": "click", "x": 10, "y": 720, "button": "left"}]})),
-            ("unreleased held key", lambda d: d["steps"][0].update({"actions": [{"do": "hold", "key": "Shift"}]})),
-            ("Alt+Tab leaves program", lambda d: d["steps"][0].update({"actions": [{"do": "press", "key": "Tab", "with": ["Alt"]}]})),
-            ("Alt+F4 leaves program", lambda d: d["steps"][0].update({"actions": [{"do": "press", "key": "F4", "with": ["Alt"]}]})),
-            ("Ctrl+Escape leaves program", lambda d: d["steps"][0].update({"actions": [{"do": "press", "key": "Escape", "with": ["Ctrl"]}]})),
-            ("step without say", lambda d: d["steps"][0].update({"say": "   "})),
-            ("step without see", lambda d: d["steps"][0].pop("see")),
-            ("more than 5 min by waits", lambda d: d.update({"minutes": 5, "steps": [
-                {"say": f"Wait {i}.", "actions": [{"do": "wait", "ms": 60000}], "see": "Still waiting.", "settle_ms": 5000}
-                for i in range(5)
-            ]})),
-            ("more than 30 steps", lambda d: d.update({"steps": [d["steps"][0]] * 31})),
-            ("more than 8 actions", lambda d: d["steps"][0].update({"actions": [{"do": "wait", "ms": 10}] * 9})),
-            ("more than 6 questions", lambda d: d.update({"questions": [f"Q{i}?" for i in range(7)]})),
-            ("unknown start state", lambda d: d.update({"start": "EJ4-h1"})),
-            ("empty actions without open", lambda d: d["steps"][0].update({"actions": []})),
-        ]
-        for label, mutate in cases:
-            with self.subTest(label=label):
-                data = valid_script()
+        def does(*actions):
+            return one(actions=list(actions))
+
+        for label, mutate in {
+            "an old format": lambda d: d.update(format="m600-handson/1"),
+            "an unknown field": lambda d: d.update(extra=1),
+            "an open place": one(open=True),
+            "no say": one(say="   "),
+            "a say of two lines": one(say="One\ntwo"),
+            "no see": lambda d: d["steps"][0].pop("see"),
+            "no actions": does(),
+            "nine actions": does(*[{"do": "wait", "ms": 10}] * 9),
+            "a place outside the window": does({"do": "click", "x": 1280, "y": 10, "button": "left"}),
+            "a key held on": does({"do": "hold", "key": "Shift"}),
+            "Alt+Tab": does(press("Tab", "Alt")),
+            "Alt+F4": does(press("F4", "Alt")),
+            "Alt held, then F4": does({"do": "hold", "key": "Alt"}, press("F4"), {"do": "release", "key": "Alt"}),
+            "Ctrl+Escape": does(press("Escape", "Ctrl")),
+            "an unknown outcome": one(host={"row": "session.undo", "outcome": "sent"}),
+            "a change without a row": one(changes=True),
+            "a change by a refusal": one(host={"row": "session.undo", "outcome": "refused"}, changes=True),
+            "waits as long as its minutes": lambda d: d.update(minutes=1, steps=[step([{"do": "wait", "ms": 10_000}])] * 6),
+            "thirty-one steps": lambda d: d.update(steps=[LOOK] * 31),
+            "no step": lambda d: d.update(steps=[]),
+            "six minutes": lambda d: d.update(minutes=6),
+            "true as minutes": lambda d: d.update(minutes=True),
+            "seven questions": lambda d: d.update(questions=["Why?"] * 7),
+            "no such start": lambda d: d.update(start="plain"),
+        }.items():
+            with self.subTest(label):
+                data = script(LOOK | {})
                 mutate(data)
-                errors, _ = handson.check_script(data)
-                self.assertTrue(errors, f"expected refusal for {label}")
+                self.assertTrue(handson.check_script(data))
+                self.assertNothingForAReader(self.play(data))
+        self.assertTrue(handson.check_script([]))
+        self.assertEqual(self.windows, [])
 
-    def test_shipped_scripts_have_required_shape_and_wording(self):
-        for name, start in (("astra.json", "M5"), ("neon.json", "M7")):
-            data = json.loads((HANDSON_DIR / name).read_text(encoding="utf-8"))
-            self.assertEqual(data["format"], "m600-handson/1")
-            self.assertEqual(data["start"], start)
-            self.assertTrue(10 <= len(data["steps"]) <= 14, (name, len(data["steps"])))
-            self.assertTrue(1 <= len(data["questions"]) <= 6, (name, len(data["questions"])))
-            self.assertLessEqual(data["minutes"], 5)
-            errors, open_steps = handson.check_script(data)
-            self.assertEqual(errors, [], (name, errors))
-            self.assertTrue(open_steps, name)
+    def test_the_shipped_scripts_are_whole(self) -> None:
+        self.assertEqual(sorted(p.name for p in (K2 / "handson").iterdir()), [f"{name}.json" for name in sorted(SHIPPED)])
+        known = {*check.Table().rows, *check.Table().drafts}
+        for name, start in SHIPPED.items():
+            raw = (K2 / "handson" / f"{name}.json").read_bytes()
+            self.assertTrue(raw.isascii(), name)
+            self.assertNotIn(b"\r", raw)
+            data = json.loads(raw)
+            self.assertEqual((data["name"], data["start"], handson.check_script(data)), (name, start, []))
+            self.assertTrue(10 <= len(data["steps"]) <= 20, len(data["steps"]))
+            self.assertTrue(any(one["changes"] for one in data["steps"]))
+            for one in data["steps"]:
+                self.assertNotRegex(one["say"], r"(?i)\bdone\b")
+                # A row that is not the program's own is one that this script itself has made.
+                row = (one["host"] or {}).get("row", "tool.")
+                self.assertTrue(row in known or row.startswith("tool."), row)
 
-    def test_full_run_writes_pictures_sheet_and_prints_lines(self):
-        script_path = self.write_script(valid_script())
-        api, _ = make_api(self.clock)
-        out = self.tmp / "out-ok"
-        code = handson.main([str(script_path), str(self.build), str(out)],
-                            api=api, clock=self.clock, stream=self.lines.append)
-        self.assertEqual(code, 0, self.lines)
-        self.assertEqual(len(self.lines), 3, self.lines)
-        self.assertTrue(self.lines[0].startswith("step 01:"))
-        self.assertTrue(self.lines[1].startswith("step 02:"))
-        self.assertEqual(Path(self.lines[2]), out / "sheet.md")
-        self.assertTrue((out / "step-01.png").read_bytes().startswith(b"\x89PNG"))
-        self.assertTrue((out / "step-02.png").read_bytes().startswith(b"\x89PNG"))
-        sheet = (out / "sheet.md").read_text(encoding="utf-8")
-        self.assertIn("step-01.png", sheet)
-        self.assertIn("step-02.png", sheet)
-        self.assertIn("Wait for the opening view to settle.", sheet)
-        self.assertIn("The preview bar appears with the effect.", sheet)
-        self.assertIn("## Questions", sheet)
-        self.assertIn("Answer:\n\n", sheet + "\n")
+    def test_the_command_line_checks_a_script_without_pythonutf8(self) -> None:
+        environment = {name: value for name, value in os.environ.items() if name.upper() not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+        for name in SHIPPED:
+            run = subprocess.run([sys.executable, "-B", str(K2 / "handson.py"), "--check", str(K2 / "handson" / f"{name}.json")],
+                                 capture_output=True, env=environment, timeout=60)
+            self.assertEqual((run.returncode, run.stdout.strip()), (0, b"ok"), run.stderr)
 
-    def test_packet_md_has_hands_on_section(self):
-        text = (K2 / "packet.md").read_text(encoding="utf-8")
-        self.assertIn("The hands-on", text)
-        section = text.split("The hands-on", 1)[1].lower()
-        self.assertIn("unscored", section)
-        self.assertIn("enters a unit", section)
-        self.assertIn("who pays", section)
-
-    def test_green_without_pythonutf8_and_line_budget(self):
-        lines = (K2 / "handson.py").read_text(encoding="utf-8").splitlines()
-        self.assertLessEqual(len(lines), 320, f"handson.py has {len(lines)} lines")
+    def test_the_runner_stays_small(self) -> None:
+        self.assertLessEqual(len((K2 / "handson.py").read_text(encoding="utf-8").splitlines()), 320)
 
 
 if __name__ == "__main__":

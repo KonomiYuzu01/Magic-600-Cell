@@ -27,6 +27,7 @@ cbuffer ViewStyle : register(b1) {
     StatusPattern patterns[8];
     StatusPattern marks[8];
     RoleEntry roles[4];
+    float4 ground; // the scene look's background, which a dimmed colour goes toward
 };
 static const uint SliceInside = 0x20000u; // the piece style word's bit 17: the slice's inside layer
 static const uint Moving = 0x10000u; // bit 16: a moving piece of the transform (B18)
@@ -206,7 +207,7 @@ float4 styledPs(StyledOut input) : SV_Target {
     if (sliceMode != 0 && ghost.a > 0 && theta != 0 && (input.style & (SliceInside | Moving)) == (SliceInside | Moving))
         colour.rgb = lerp(colour.rgb, ghost.rgb, ghost.a);
     bool dimSet = (fill & 0x80) != 0;
-    if (!reference && !statusConflict(input.style) && ((dimMode == 1 && dimSet) || (dimMode == 2 && !dimSet))) colour.rgb *= 1 - dimAmount;
+    if (!reference && !statusConflict(input.style) && ((dimMode == 1 && dimSet) || (dimMode == 2 && !dimSet))) colour.rgb = lerp(colour.rgb, ground.rgb, dimAmount);
     // ADR-D01.25: the hatch repeats about every 6 pixels across the diagonal; a regular band keeps its own colour.
     if ((tintMode & 2) != 0 && (outline & 0x10u) != 0 && palette[0].a > 0) {
         bool hatch = frac((input.position.x + input.position.y) / 8.0) < 0.5;

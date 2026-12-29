@@ -157,6 +157,7 @@ internal static partial class Program
         public string Folder = "", Product = "", Request = "";
         // The customisations at each place of the session's layout history, and the ones that the file has.
         public readonly List<K2C1Custom> Steps = new() { new K2C1Custom('0') };
+        public readonly Dictionary<int, string> Hand = new();
         public int At;
         public K2C1Custom File;
         // What the next script asks for, and what the host tells of it beside the changes that follow from it.
@@ -498,6 +499,7 @@ internal static partial class Program
         // ----- the session behind the gate -----
 
         public bool Open => true;
+        string? ISessionHost.Command => "c" + sequence;
         void ISessionHost.SettleKeys() { Action? key = KeyOnItsWay; KeyOnItsWay = null; key?.Invoke(); }
         (bool Taken, bool Ended, string? Why) ISessionHost.Cancel(SessionJob job) => (false, false, null);
         string? ISessionHost.Recover() => null;
@@ -508,6 +510,15 @@ internal static partial class Program
         }
         private (bool Taken, ulong Job, string? Why) Takes(string row, string args)
         {
+            if (row == "work.layout.set")
+            {
+                Calls.Add(row);
+                Steps.RemoveRange(At + 1, Steps.Count - At - 1);
+                Steps.Add(File);
+                Hand[++At] = JsonNode.Parse(args)!["layout"]!["hand1"]!.GetValue<string>();
+                Receipt(row, "step");
+                return (true, 0, null);
+            }
             Calls.Add(row); int by = row == OverlaySession.UndoRow ? -1 : 1;
             Equal(args, "{\"hint\":" + Hint(At + by) + "}", "a step of the session's history does not go with the session's hint");
             BeforeStep?.Invoke(); BeforeStep = null;
@@ -532,6 +543,12 @@ internal static partial class Program
         /// <summary>One step back or forth of the session's layout history, whoever asked for it.</summary>
         public void Step(int by, ulong job = 0)
         {
+            if (Hand.ContainsKey(by < 0 ? At : At + 1))
+            {
+                At += by;
+                Receipt(by < 0 ? OverlaySession.UndoRow : OverlaySession.RedoRow, by < 0 ? "undo" : "redo", job: job);
+                return;
+            }
             (start, goal) = by < 0 ? (Steps[At], before[At]) : (before[At + 1], Steps[At + 1]); At += by;
             (way, follows) = (by < 0 ? "undo" : "redo", true);
             Selects();
@@ -548,6 +565,7 @@ internal static partial class Program
         /// <paramref name="from"/> to <paramref name="to"/>, which its solver may have taken back.</summary>
         public void Another(K2C1Custom? from, K2C1Custom? to, bool undone)
         {
+            Hand.Clear();
             Openings++; Steps.Clear(); before.Clear(); Steps.Add(from ?? new K2C1Custom('0')); (At, start, goal, Owed, owedWith, StepRuns) = (0, Steps[0], Steps[0], null, null, 0);
             if (to != null) { Steps.Add(to); before[1] = Steps[0]; (At, start, goal, way) = undone ? (0, to, Steps[0], "undo") : (1, Steps[0], to, "change"); }
             // What the window was not told yet of the file, the next answer still tells.
@@ -567,7 +585,7 @@ internal static partial class Program
         {
             const string revision = "{\"session\":\"s\",\"mode\":\"full\",\"digest\":\"d\",\"epoch\":1}", none = "{\"cursor\":0,\"length\":0}";
             static string Text(string? text) => text == null ? "null" : "\"" + text + "\"";
-            receipts.Add("{\"version\":1,\"sequence\":" + ++sequence + ",\"source\":" + Text(row == null ? "session" : "invoke") + ",\"ticket\":null,\"row\":" + Text(row) + ",\"args\":null,\"letters\":null,\"outcome\":" + Text(outcome) + ",\"code\":null,\"message\":null,\"preview\":null,\"job\":" + (job == 0 ? "null" : job) + ",\"before\":" + (row == null ? "null" : revision)
+            receipts.Add("{\"version\":1,\"sequence\":" + ++sequence + ",\"command\":\"c" + sequence + "\",\"source\":" + Text(row == null ? "session" : "invoke") + ",\"ticket\":null,\"row\":" + Text(row) + ",\"args\":null,\"letters\":null,\"outcome\":" + Text(outcome) + ",\"code\":null,\"message\":null,\"preview\":null,\"job\":" + (job == 0 ? "null" : job) + ",\"before\":" + (row == null ? "null" : revision)
                 + ",\"after\":" + revision + ",\"display\":{\"state\":\"current\",\"engine_revision\":" + sequence + "},\"history\":{\"changed\":" + Text(row == null || outcome != "committed" ? "none" : "workspace") + ",\"how\":" + Text(how) + ",\"steps\":1,\"mechanical\":{\"before\":null,\"after\":" + none + ",\"undo\":null,\"redo\":null},"
                 + "\"workspace\":{\"before\":null,\"after\":{\"cursor\":" + At + ",\"length\":" + (Steps.Count - 1) + "},\"undo\":" + Hint(At - 1) + ",\"redo\":" + Hint(At + 1) + "}}}");
         }

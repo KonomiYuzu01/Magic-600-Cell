@@ -8,6 +8,9 @@ namespace Magic600.Chrome;
 // K2 P4-30: what the system's file dialog is asked for.
 public enum FileAsk { Open, OpenMany, Folder, Save }
 
+// K2 M9: a file inside an opened folder or the unit's `files`, shown by its bare name alone (no path).
+public sealed record FolderFile(string Name, string Relative);
+
 // A kind of file that the dialog offers, by the endings of its files' names. A new file gets the first one.
 public sealed record FileKind(string Words, params string[] Endings);
 
@@ -81,5 +84,160 @@ public sealed class FileChoice
         });
         if (why != null) standing = null;
         return why;
+    }
+
+    // --- K2 M9: safe typed paths and folder listing (relative to a root in a unit or when a relative name is given) ---
+
+    private static readonly StringComparison PathOrder = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>Whether a path segment names a Windows reserved device (CON, NUL, COM1, LPT1, etc., with or without ending).</summary>
+    public static bool IsDeviceName(string segment)
+    {
+        string trimmed = segment.TrimEnd(' ', '.');
+        if (trimmed.Length == 0) return false;
+        int dot = trimmed.IndexOf('.');
+        string stem = (dot < 0 ? trimmed : trimmed[..dot]).TrimEnd(' ').ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" or "CLOCK$") return true;
+        return stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal))
+            && stem[3] is >= '0' and <= '9';
+    }
+
+    /// <summary>Whether an existing path is a symbolic link or directory junction; fails closed on unreadable metadata.</summary>
+    public static bool IsLink(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+        try
+        {
+            return File.ResolveLinkTarget(path, true) != null;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+    }
+
+    /// <summary>Resolves a relative name strictly inside <paramref name="root"/>, refusing `..`, drives, rooted/UNC/device
+    /// paths, Windows device names and links. <paramref name="prefix"/> strips a single leading folder name such as `files`.</summary>
+    public static (string? Full, string? Relative, string? Why) ResolveIn(string root, string? typed, string? prefix = null, bool mustExist = false, Func<string, bool>? isLink = null)
+    {
+        string path = Unquote(typed);
+        if (path.Length == 0) return (null, null, "give a path");
+        if (path.Any(c => c < 32 || c is ':' or '*' or '?' or '"' or '<' or '>' or '|'))
+            return (null, null, path.Contains(':') ? "a drive or colon is not allowed here" : "that path is not allowed");
+        if (path[0] is '/' or '\\' || Path.IsPathRooted(path)) return (null, null, "a path outside the folder is not allowed");
+        string[] raw = path.Split(new[] { '/', '\\' }, StringSplitOptions.None);
+        if (raw.Any(s => s.Length == 0 || s is "." or "..")) return (null, null, "a parent folder is not allowed");
+        // Windows drops them, so the file would be another than the one named.
+        if (raw.Any(s => s[^1] is '.' or ' ')) return (null, null, "a name may not end in a dot or a space");
+        if (raw.Any(IsDeviceName)) return (null, null, "a device name is not allowed");
+        string[] parts = prefix != null && raw.Length > 0 && string.Equals(raw[0], prefix, PathOrder) ? raw[1..] : raw;
+        if (parts.Length == 0) return (null, null, "give a file name");
+        string baseDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (!Directory.Exists(baseDir)) return (null, null, "the folder is not there");
+        Func<string, bool> linkCheck = isLink ?? IsLink;
+        string cur = baseDir;
+        foreach (string part in parts)
+        {
+            cur = Path.Combine(cur, part);
+            if (linkCheck(cur)) return (null, null, "a link is not allowed");
+        }
+        string full = Path.GetFullPath(cur);
+        if (!full.StartsWith(baseDir + Path.DirectorySeparatorChar, PathOrder)) return (null, null, "a path outside the folder is not allowed");
+        if (mustExist)
+        {
+            if (Directory.Exists(full)) return (null, null, "choose a file, not a folder");
+            if (!File.Exists(full)) return (null, null, "not found");
+        }
+        return (full, string.Join('/', parts), null);
+    }
+
+    /// <summary>Resolves a typed path for a research row: strictly inside <paramref name="unitRoot"/> in a unit, or any full
+    /// path (and safe relative paths inside <paramref name="openRoot"/>) outside a unit.</summary>
+    public static (string? Full, string? Why) ResolveTyped(string? unitRoot, string? openRoot, string? typed, bool unitMode, bool mustExist = false, Func<string, bool>? isLink = null)
+    {
+        if (unitMode)
+        {
+            if (string.IsNullOrWhiteSpace(unitRoot)) return (null, "no `files` folder is open in this unit");
+            var (full, _, why) = ResolveIn(unitRoot, typed, Path.GetFileName(Path.TrimEndingDirectorySeparator(unitRoot)), mustExist, isLink);
+            return (full, why);
+        }
+        string path = Unquote(typed);
+        if (path.Length == 0) return (null, "give a path");
+        if (path.Any(c => c < 32)) return (null, "that path is not allowed");
+        if (path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.StartsWith("//./", StringComparison.Ordinal)) return (null, "a device name is not allowed");
+        if (Path.IsPathFullyQualified(path))
+        {
+            string? root = Path.GetPathRoot(path);
+            string tail = root != null && path.Length > root.Length ? path[root.Length..] : "";
+            if (tail.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries).Any(IsDeviceName)) return (null, "a device name is not allowed");
+            string full = Path.GetFullPath(path);
+            if (mustExist)
+            {
+                if (Directory.Exists(full)) return (null, "choose a file, not a folder");
+                if (!File.Exists(full)) return (null, "not found");
+            }
+            return (full, null);
+        }
+        if (string.IsNullOrWhiteSpace(openRoot)) return (null, "give a full path");
+        var (relFull, _, relWhy) = ResolveIn(openRoot, path, null, mustExist, isLink);
+        return (relFull, relWhy);
+    }
+
+    /// <summary>Lists regular non-link files inside <paramref name="root"/> by bare file name (never a full path), skipping
+    /// hidden and session internal folders.</summary>
+    public static IReadOnlyList<FolderFile> ListFiles(string? root, int limit = 64, Func<string, bool>? isLink = null)
+    {
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return Array.Empty<FolderFile>();
+        Func<string, bool> linkCheck = isLink ?? IsLink;
+        string baseDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var found = new List<FolderFile>();
+        var pending = new Queue<(string Dir, string Rel)>();
+        pending.Enqueue((baseDir, ""));
+        while (pending.Count > 0 && found.Count < limit)
+        {
+            var (dir, rel) = pending.Dequeue();
+            try
+            {
+                foreach (string file in Directory.GetFiles(dir).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (found.Count >= limit) break;
+                    string name = Path.GetFileName(file);
+                    if (name is "journal" or "lock" || name.StartsWith('.') || IsDeviceName(name) || linkCheck(file)) continue;
+                    found.Add(new FolderFile(name, rel.Length == 0 ? name : rel + "/" + name));
+                }
+                foreach (string sub in Directory.GetDirectories(dir).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                {
+                    string name = Path.GetFileName(sub);
+                    if (name.StartsWith('.') || name == "objects" || IsDeviceName(name) || linkCheck(sub)) continue;
+                    if (name == "research" && (File.Exists(Path.Combine(sub, "session")) || File.Exists(Path.Combine(dir, "journal")))) continue;
+                    if (File.Exists(Path.Combine(sub, "journal")) || File.Exists(Path.Combine(sub, "research", "session"))) continue;
+                    pending.Enqueue((sub, rel.Length == 0 ? name : rel + "/" + name));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        found.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name) is var c && c != 0 ? c : string.CompareOrdinal(a.Relative, b.Relative));
+        return found;
+    }
+
+    /// <summary>Redacts a full disk path to its bare file or folder name for console records; relative archive names stay as typed.</summary>
+    public static string? Redacted(string? argument)
+    {
+        if (string.IsNullOrWhiteSpace(argument)) return argument;
+        string path = Unquote(argument);
+        if (path.Length == 0) return argument;
+        if (!path.Contains(':') && path[0] is not ('/' or '\\') && !Path.IsPathRooted(path)) return argument;
+        string clean = path.TrimEnd('/', '\\');
+        int cut = clean.LastIndexOfAny(new[] { '/', '\\', ':' });
+        return cut >= 0 && cut + 1 < clean.Length ? clean[(cut + 1)..] : clean;
+    }
+
+    private static string Unquote(string? typed)
+    {
+        string text = (typed ?? "").Trim();
+        return text.Length >= 2 && text[0] == '"' && text[^1] == '"' ? text[1..^1].Trim() : text;
     }
 }

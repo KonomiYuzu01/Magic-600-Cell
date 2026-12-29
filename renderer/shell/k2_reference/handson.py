@@ -1,292 +1,250 @@
-"""Short unscored hands-on runner for K2's outside readers (packet.md, section 12).
+"""Plays one short unscored hands-on for an outside reader of K2's runs (packet.md, section 13).
 
-    python -B renderer/shell/k2_reference/handson.py SCRIPT.json PROGRAM OUT [--fixtures DIR]
-    python -B renderer/shell/k2_reference/handson.py --check SCRIPT.json
+    python -B renderer/shell/k2_reference/handson.py SCRIPT.json PROGRAM OUT --start FOLDER [--private FILE]
+    python -B renderer/shell/k2_reference/handson.py --check SCRIPT.json [--private FILE]
 
-Starts the program in a temporary world of its own, runs each step in order, saves a picture
-after each (step-01.png ...), closes the program, and writes sheet.md. Uses neither the
-spending ledger nor a sealed run's marks. Standard library only.
+PROGRAM is a folder of program.py, FOLDER the start states of fixtures.py. The script plays through the real driver, window, surroundings and
+private record on the channel `script`, as rehearse.py plays a reference: without a model, a key or the ledger. Its unit, with the
+session and all evidence, lies in OUT-run, beside OUT and never in it. OUT itself is what a reader gets, and it is there only if every step went
+through: step-01.png ... as the driver took them, and sheet.md.
+
+A step of a script says what is sent (`say`, `actions`: at most eight of tools.json), what the picture has to show (`see`), and what the
+program's own record has to hold: in `host` the row and its outcome, or null if the window keeps the step to itself, and in `changes` whether
+the puzzle's state is another one afterwards. If the record says otherwise the run ends there, and no reader's folder is made. Whether a picture
+shows what `see` says, no code can tell: a person looks at every one before a reader gets the folder. Standard library only.
 """
 from __future__ import annotations
 
-import argparse, functools, hashlib, json, os, re, shutil, sys, time
+import argparse
+import contextlib
+import json
+import re
+import shutil
+import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-for _dir in (str(HERE), str(HERE.parent)):
-    if _dir not in sys.path:
-        sys.path.insert(0, _dir)
+sys.path.insert(0, str(HERE))
 
-import build_product, check, driver, fixtures, launch, surroundings, window  # noqa: E402
+import check  # noqa: E402
+import driver  # noqa: E402
+import facts  # noqa: E402
+import fixtures  # noqa: E402
+import play  # noqa: E402
+import record  # noqa: E402
+import rehearse  # noqa: E402
+import spend  # noqa: E402
+import surroundings  # noqa: E402
+import unit as unit_mod  # noqa: E402
+from driver import Stop  # noqa: E402
 
-FORMAT, MAX_STEPS, MAX_MINUTES, MAX_QUESTIONS = "m600-handson/1", 30, 5, 6
-MAX_MS = MAX_MINUTES * 60_000
-TOP_FIELDS = {"format", "name", "minutes", "start", "steps", "questions"}
-STEP_FIELDS = {"say", "actions", "see", "settle_ms"}
-ACT_SCHEMA = driver.TOOLS["act"]["input_schema"]
-PATH_RE = re.compile(r"(?i)(?:\b[a-z]:[\\/](?!/)|[\\/](?:users|home)[\\/]|\\\\)")
-HIDDEN_EJ_RE = re.compile(r"(?i)\b(?:" + "|".join(map(re.escape, fixtures.EJ_HIDDEN)) + r")\b")
-FORBIDDEN_MARKERS = ("journal", "log-1.jsonl", "unit.json", "ledger.jsonl")
-
-
-class HandsOnError(Exception):
-    """Refused script, unsafe target folder, or stopped hands-on run."""
-
-
-@functools.cache
-def _reference() -> tuple[dict, list[dict], frozenset[str]]:
-    tasks, scripts = check.load_all()
-    return tasks, scripts, check.public_forms(scripts)
+FORMAT, MAX_STEPS, MAX_MINUTES, MAX_QUESTIONS = "m600-handson/2", 30, 5, 6
+FIELDS = {"format": str, "name": str, "minutes": int, "start": str, "steps": list, "questions": list}
+STEP = {"say", "actions", "see", "host", "changes"}
+OUTCOMES = ("done", "refused", "cancelled")
+ACT = driver.TOOLS["act"]["input_schema"]
+SPARE = 2  # looks beside the steps: one more at work that goes on beside the window, and the end
+PATH = re.compile(r"(?i)(?:\b[a-z]:[\\/](?!/)|[\\/](?:users|home)[\\/]|\\\\)")
+HIDDEN = re.compile(r"(?i)\b(?:" + "|".join(map(re.escape, fixtures.EJ_HIDDEN)) + r")\b")
 
 
-def valid_starts() -> frozenset[str]:
-    return frozenset({"plain", *_reference()[0]["order"], *fixtures.EJ_VISIBLE})
+def told(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
 
 
-def private_texts(extra: list[str] | None = None, machine: dict[str, str] | None = None) -> list[str]:
-    env = os.environ if machine is None else machine
-    raw = [v for k, v in env.items() if k.upper() in surroundings.NAMING and v] + [str(Path.home()), str(check.ROOT), *(extra or ())]
-    return list(dict.fromkeys(t for t in raw if isinstance(t, str) and len(t) >= 3))
+def names_solution(text: str, start: Path | None = None) -> list[str]:
+    """What `text` tells of the benchmark: an operand that a reference chose, one that a brief names, or a hidden task of EJ. The pieces and
+    places that only a start state knows are looked for if its folder is given."""
+    scripts, found = check.load_all()[1], []
+    for script in scripts:
+        state = check.load(start / f"{script['task']}.json") if start and (start / f"{script['task']}.json").is_file() else {}
+        found += [f"names a solution ({hit})" for hit in check.leaks(script, text)]
+        found += [f"names a piece or place of {script['task']} ({name})" for name, written in state.get("names", {}).items()
+                  if re.search(rf"(?<![\w.]){re.escape(written.lstrip('@'))}(?!\w|\.\w)", text)]
+    found += ["names a target of the benchmark"] if any(re.search(form, text) for form in check.public_forms(scripts)) else []
+    return found + (["names a hidden task of EJ"] if HIDDEN.search(text) else [])
 
 
-def find_leaks(text: str, extra_private: list[str] | None = None, machine: dict[str, str] | None = None) -> list[str]:
-    """Return reasons if text names a solution, benchmark target, hidden EJ task, person, or path."""
-    _, scripts, public = _reference()
-    found = [f"names solution ({hit})" for ref in scripts for hit in check.leaks(ref, text)]
-    found += ["names a benchmark target"] if any(re.search(form, text) for form in public) else []
-    found += ["names a hidden EJ task"] if HIDDEN_EJ_RE.search(text) else []
-    found += ["contains a computer path"] if PATH_RE.search(text) else []
-    low = text.lower()
-    for idx, secret in enumerate(private_texts(extra_private, machine), 1):
-        if secret.lower() in low or secret.replace("\\", "/").lower() in low:
-            found.append(f"contains private text {idx}")
-    return list(dict.fromkeys(found))
-
-
-def _leaves_program(actions: list[dict]) -> bool:
-    """Extra check beyond driver.refusal: Alt+F4 also leaves the program."""
-    held: list[str] = []
+def leaves(actions: list[dict]) -> bool:
+    """Whether Alt+F4 stands in the list: it closes the program, which driver.refusal allows."""
+    held: set[str] = set()
     for action in actions:
-        key = action.get("key")
-        if {"Alt", "F4"} <= {key, *held, *action.get("with", ())}:
+        if {"Alt", "F4"} <= {action.get("key"), *held, *action.get("with", ())}:
             return True
-        if action["do"] == "hold":
-            held.append(key)
-        elif action["do"] == "release" and key in held:
-            held.remove(key)
+        held = held | {action["key"]} if action["do"] == "hold" else held - {action.get("key")} if action["do"] == "release" else held
     return False
 
 
-def _nonempty(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+def check_step(number: int, step: object) -> list[str]:
+    if not isinstance(step, dict) or set(step) != STEP:
+        return [f"step {number}: it has to hold {', '.join(sorted(STEP))} and nothing else"]
+    found = [f"{name} is no line of text" for name in ("say", "see") if not told(step[name])]
+    why = driver.misfit({"actions": step["actions"]}, ACT, ACT["$defs"], "it") or driver.refusal(step["actions"], driver.ACTIONS) \
+        or ("it leaves the program" if leaves(step["actions"]) else None)
+    host = step["host"]
+    if host is not None and not (isinstance(host, dict) and set(host) == {"row", "outcome"} and told(host["row"]) and host["outcome"] in OUTCOMES):
+        found.append(f"host is null, or a row with one of {', '.join(OUTCOMES)}")
+    if type(step["changes"]) is not bool or step["changes"] and (not isinstance(host, dict) or host.get("outcome") != "done"):
+        found.append("changes is true or false, and nothing changes without a row that is done")
+    return [f"step {number}: {one}" for one in [*found, *filter(None, [why])]]
 
 
-def _check_step(idx: int, step: object, errors: list[str], open_steps: list[str]) -> int:
-    if not isinstance(step, dict):
-        errors.append(f"step {idx}: must be an object"); return 0
-    if extra := sorted(set(step) - (STEP_FIELDS | {"open"})):
-        errors.append(f"step {idx}: unknown field(s): {', '.join(extra)}")
-    if miss := sorted(STEP_FIELDS - set(step)):
-        errors.append(f"step {idx}: missing field(s): {', '.join(miss)}")
-    errors += [f"step {idx}: {f} must be a non-empty string" for f in ("say", "see") if not _nonempty(step.get(f))]
-    settle, waited = step.get("settle_ms"), 0
-    if type(settle) is not int or not 0 <= settle <= 60_000:
-        errors.append(f"step {idx}: settle_ms must be an integer in 0..60000")
-    else:
-        waited += settle
-    is_open, actions = step.get("open", False), step.get("actions")
-    if type(is_open) is not bool:
-        errors.append(f"step {idx}: open must be true or false")
-    if not isinstance(actions, list):
-        errors.append(f"step {idx}: actions must be a list"); return waited
-    if is_open:
-        errors += [f"step {idx}: open step must have empty actions"] if actions else []
-        open_steps.append(f"step {idx:02d}: {step.get('say', '')}")
-    else:
-        why = driver.misfit({"actions": actions}, ACT_SCHEMA, ACT_SCHEMA["$defs"], f"step {idx}") \
-            or driver.refusal(actions, driver.ACTIONS) or ("leaves the program" if _leaves_program(actions) else None)
-        if why:
-            errors.append(f"step {idx}: {why}")
-        else:
-            waited += sum(a["ms"] for a in actions if a["do"] == "wait")
-    return waited
+def check_script(data: object, *, private: Path | None = None, start: Path | None = None) -> list[str]:
+    """Everything for which this script is not played."""
+    if not isinstance(data, dict) or {name: type(value) for name, value in data.items()} != FIELDS:
+        return [f"a script holds {', '.join(FIELDS)} and nothing else"]
+    steps, questions = data["steps"], data["questions"]
+    found = [f"format is not {FORMAT}"] if data["format"] != FORMAT else []
+    found += ["name is no word"] if not re.fullmatch(r"[a-z]+", data["name"]) else []
+    found += [f"minutes are not 1 to {MAX_MINUTES}"] if not 1 <= data["minutes"] <= MAX_MINUTES else []
+    found += ["start is no task with a start state"] if data["start"] not in check.load(HERE / "tasks.json")["order"] else []
+    found += [f"there are not 1 to {MAX_STEPS} steps"] if not 1 <= len(steps) <= MAX_STEPS else []
+    found += [f"there are not 1 to {MAX_QUESTIONS} questions in words"] if not 1 <= len(questions) <= MAX_QUESTIONS or not all(map(told, questions)) else []
+    wrong = [one for number, step in enumerate(steps, 1) for one in check_step(number, step)]
+    if not wrong and sum(action["ms"] for step in steps for action in step["actions"] if action["do"] == "wait") >= data["minutes"] * 60_000:
+        wrong.append("the waits alone use up its minutes")
+    text = json.dumps(data, ensure_ascii=False)
+    # The folder of the shipped scripts is read along: whatever stands there goes to a reader too.
+    secrets = surroundings.Search(surroundings.private(private), HERE / "handson", {"the script": text}).first
+    return found + wrong + secrets + names_solution(text, start) + (["it names a folder of a computer"] if PATH.search(text.replace("\\\\", "\\")) else [])
 
 
-def check_script(data: object, *, extra_private: list[str] | None = None,
-                 machine: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
-    """Validate a parsed hands-on script; return (errors, open_steps)."""
-    if not isinstance(data, dict):
-        return ["script must be a JSON object"], []
-    errors, open_steps, total_ms = [], [], 0
-    errors += [f"unknown field(s): {', '.join(u)}"] if (u := sorted(set(data) - TOP_FIELDS)) else []
-    errors += [f"missing field(s): {', '.join(m)}"] if (m := sorted(TOP_FIELDS - set(data))) else []
-    errors += [f"format must be {FORMAT}"] if data.get("format") != FORMAT else []
-    errors += ["name must be a non-empty string"] if not _nonempty(data.get("name")) else []
-    minutes = data.get("minutes")
-    minutes_ok = isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and 0 < minutes <= MAX_MINUTES
-    errors += [f"minutes must be a number in (0, {MAX_MINUTES}]"] if not minutes_ok else []
-    errors += ["start must be 'plain' or a public fixtures.py start state"] if data.get("start") not in valid_starts() else []
-    steps = data.get("steps")
-    if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
-        errors.append(f"steps must be a list of 1 to {MAX_STEPS} items")
-    else:
-        total_ms = sum(_check_step(i, step, errors, open_steps) for i, step in enumerate(steps, 1))
-    if total_ms > MAX_MS or (minutes_ok and total_ms > minutes * 60_000):
-        errors.append("total waits exceed the time limit")
-    questions = data.get("questions")
-    if not isinstance(questions, list) or not 1 <= len(questions) <= MAX_QUESTIONS or not all(_nonempty(q) for q in questions):
-        errors.append(f"questions must be 1 to {MAX_QUESTIONS} non-empty strings")
-    return errors + find_leaks(json.dumps(data, ensure_ascii=False), extra_private, machine), open_steps
-
-
-def render_sheet(script: dict, pictures: list[str]) -> str:
-    """Format sheet.md from completed steps and questions; holds no paths of this computer."""
-    out = [f"# Hands-on: {script['name']}", "", f"Start: {script['start']}", ""]
-    for idx, (step, pic) in enumerate(zip(script["steps"], pictures, strict=True), 1):
-        out += [f"## Step {idx:02d}", f"- Done: {step['say']}", f"- Should see: {step['see']}", f"- Picture: {pic}", ""]
+def sheet(script: dict, whys: list[str]) -> str:
+    """The reader's sheet. It says of a step what was sent and what the record holds, and never that the picture shows it."""
+    out = [f"# Hands-on: {script['name']}", "", "A script played these steps in the program's real window; nobody's answer is scored. Each step says what was sent, what",
+           "the picture has to show, and what the program itself wrote down of it. Judge by the picture. If a row of small pictures stands under a",
+           "picture, it shows how the window got there.", ""]
+    for number, (step, why) in enumerate(zip(script["steps"], whys, strict=True), 1):
+        out += [f"## Step {number:02d}", "", f"- Sent: {step['say']}", f"- Should show: {step['see']}", f"- Written down: {why}", f"- Picture: step-{number:02d}.png", ""]
     out += ["## Questions", ""]
-    for idx, q in enumerate(script["questions"], 1):
-        out += [f"{idx}. {q}", "", "Answer:", ""]
-    return "\n".join(out) + "\n"
+    return "\n".join([*out, *(line for number, one in enumerate(script["questions"], 1) for line in (f"{number}. {one}", "", "Answer:", ""))])
 
 
-def _check_out(out: Path, program: Path, fixtures_dir: Path | None) -> Path:
-    resolved = out.resolve()
-    if resolved.exists():
-        raise HandsOnError("result folder already exists")
-    if resolved.is_relative_to(program.resolve()) or (fixtures_dir and resolved.is_relative_to(fixtures_dir.resolve())):
-        raise HandsOnError("result folder lies inside program or fixtures")
-    if any((parent / m).exists() for parent in resolved.parents for m in FORBIDDEN_MARKERS):
-        raise HandsOnError("result folder lies inside a solve, unit evidence, or ledger")
-    return resolved
+def written(step: dict, status: str, why: str, changed: bool) -> str:
+    """What the program's record holds of a step, in words for the reader; a record that does not fit the step ends the run."""
+    host = step["host"]
+    if status == "failed" or host and status != "ok":
+        raise Stop("fixture", why)
+    if changed != step["changes"]:
+        raise Stop("fixture", f"the puzzle's state {'changed' if changed else 'did not change'}")
+    state = "the puzzle's state changed" if changed else "the puzzle's state stayed as it was"
+    return f"{host['row']} was {host['outcome']}; {state}." if host else f"nothing of its own, so that only the picture tells; {state}."
 
 
-def _prepare_world(world: Path, start: str, program: Path, fixtures_dir: Path | None) -> None:
-    if start == "plain":
-        src = program / build_product.fixture_session("jumble-off")
-        shutil.copytree(src, world / "session") if src.is_dir() else (world / "session").mkdir(parents=True)
-        for name in surroundings.FOLDERS:
-            (world / name).mkdir(parents=True, exist_ok=True)
-        for path in (*world.rglob("*"), world):
-            surroundings.stamp(path)
-        return
-    root = fixtures_dir or ((program / "fixtures") if (program / "fixtures" / f"{start}.json").is_file() else None)
-    if root is None:
-        raise HandsOnError(f"start state {start} needs --fixtures DIR")
-    surroundings.prepare(world, root / start, check.load(root / f"{start}.json"))
+def steps_played(unit: driver.Unit, world: Path, script: dict, done: list[tuple[str, str]], clock, stream) -> None:
+    """Plays every step as a decision of its own, and adds to `done` its picture, by its name in the evidence, and what was written down of it.
+    It ends as every unit does, with a `finish` that raises."""
+    table, number = rehearse.load_table(), 0
 
+    def act(name: str, given: dict) -> None:
+        nonlocal number
+        number += 1
+        unit.decide({"id": f"msg_{number}", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": f"step_{number}", "name": name, "input": given}]})
+        if unit.serve(f"step_{number}")[1]:
+            raise Stop("fixture", "the driver refused it")
 
-def _sha_file(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError as error:
-        raise HandsOnError(f"cannot read script: {error}") from None
+    def seen() -> tuple[int, dict, int]:
+        return len(rehearse.read_stream_rows(unit.record)), rehearse.journal_state(world), len(record.read(unit.evidence.folder)[0])
 
-
-def run(script_path: Path, program: Path, out: Path, *, fixtures_dir: Path | None = None,
-        api=None, clock=time, stream=print, extra_private: list[str] | None = None) -> Path:
-    """Validate and play one complete hands-on script, writing step-XX.png and sheet.md into out."""
-    script_path, digest = script_path.resolve(), _sha_file(script_path.resolve())
-    try:
-        script = json.loads(script_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeError) as error:
-        raise HandsOnError(f"script unreadable: {error}") from None
-    errors, open_steps = check_script(script, extra_private=extra_private)
-    if errors or open_steps:
-        raise HandsOnError("; ".join(errors) if errors else "script is incomplete; open steps: " + "; ".join(open_steps))
-    program = program.resolve()
-    try:
-        product = build_product.verify(program)
-    except build_product.ProductError as error:
-        raise HandsOnError(f"program invalid: {error}") from None
-    out = _check_out(out, program, fixtures_dir)
-    out.mkdir(parents=True)
-    world = out / ".world"
-    _prepare_world(world, script["start"], program, fixtures_dir)
-
-    def started() -> tuple[list[str], dict[str, str], Path, Path]:
-        events = world / "events" / "1"
-        events.mkdir(parents=True, exist_ok=True)
-        cmd = launch.command(product, program, events, "1280x720")
-        added = launch.environment(product, program, events, "handson", False, base={}, frame=True, solve=world / "session", unit=True)
-        return cmd, surroundings.environment(world, added), world, events / "ready.json"
-
-    win, deadline = window.Window(started, api=api, clock=clock), clock.monotonic() + min(float(script["minutes"]), MAX_MINUTES) * 60.0
-    pictures, sheet_text, cleanup_errors = [], "", []
-
-    def guard(idx: int, extra_s: float = 0.0) -> None:
-        if _sha_file(script_path) != digest:
-            raise HandsOnError("script changed while running")
-        if clock.monotonic() + extra_s > deadline or (extra_s == 0.0 and clock.monotonic() >= deadline):
-            raise HandsOnError(f"step {idx:02d}: time limit reached")
-        if win.handle is not None and win.api.front() != win.handle:
-            raise HandsOnError(f"step {idx:02d}: lost focus (window is not in front)")
-
-    try:
-        guard(0); win.open()
-        if down := win.neutral():
-            raise HandsOnError(f"keys still down at start: {', '.join(down)}")
-        for idx, step in enumerate(script["steps"], 1):
-            guard(idx)
-            for action in step["actions"]:
-                guard(idx)
-                if action["do"] == "wait":
-                    wait_s = action["ms"] / 1000.0; guard(idx, wait_s); clock.sleep(wait_s)
-                elif (outcome := win.do(action, deadline)) != driver.DONE:
-                    raise HandsOnError(f"step {idx:02d}: action not done ({outcome})")
-            if down := win.neutral():
-                raise HandsOnError(f"step {idx:02d}: keys still down ({', '.join(down)})")
-            if step["settle_ms"]:
-                settle_s = step["settle_ms"] / 1000.0; guard(idx, settle_s); clock.sleep(settle_s)
-            pic = f"step-{idx:02d}.png"
-            (out / pic).write_bytes(win.see()[0])
-            pictures.append(pic); stream(f"step {idx:02d}: {pic} - {step['say']}")
-        guard(len(script["steps"]))
-        sheet_text = render_sheet(script, pictures)
-        if leaks := find_leaks(sheet_text, extra_private):
-            raise HandsOnError("sheet refused: " + "; ".join(leaks))
-    finally:
-        if win.process is not None or win.down:
-            for call, label in ((win.neutral, "release"), (win.close, "close")):
-                try:
-                    res = call()
-                    if label == "release" and res:
-                        cleanup_errors.append(f"keys still down: {', '.join(res)}")
-                except BaseException as error:
-                    cleanup_errors.append(f"{label} failed: {error}")
-        shutil.rmtree(world, ignore_errors=True)
-    if cleanup_errors:
-        raise HandsOnError("; ".join(cleanup_errors))
-    sheet = out / "sheet.md"
-    sheet.write_text(sheet_text, encoding="utf-8", newline="\n")
-    stream(str(sheet))
-    return sheet
-
-
-def main(argv: list[str] | None = None, *, api=None, clock=time, stream=print) -> int:
-    parser = argparse.ArgumentParser(description="Play a short K2 hands-on script.")
-    parser.add_argument("script", type=Path, help="hands-on script JSON")
-    parser.add_argument("program", type=Path, nargs="?", help="program build folder")
-    parser.add_argument("out", type=Path, nargs="?", help="new result folder")
-    parser.add_argument("--fixtures", type=Path, default=None, help="fixtures.py output folder")
-    parser.add_argument("--check", action="store_true", help="check the script and list open steps")
-    args = parser.parse_args(argv)
-    if args.check:
+    unit.begin()
+    for at, step in enumerate(script["steps"], 1):
         try:
-            errors, open_steps = check_script(json.loads(args.script.read_text(encoding="utf-8")))
-        except (OSError, ValueError, UnicodeError) as error:
-            stream(f"handson: {error}"); return 1
-        for line in [*(f"error: {e}" for e in errors), *(f"open: {o}" for o in open_steps)] or ["ok: complete"]:
-            stream(line)
-        return 1 if errors else 0
-    if args.program is None or args.out is None:
-        stream("handson: usage: handson.py <script.json> <program> <out>"); return 2
+            host, (rows, before, evidence) = step["host"], seen()
+            act("act", {"actions": step["actions"]})
+            until, waited = clock.monotonic() + rehearse.WORK, False
+            while rehearse.at_work(rehearse.read_stream_rows(unit.record)[rows:]):
+                if clock.monotonic() >= until:
+                    raise Stop("fixture", "the work beside the window does not end")
+                clock.sleep(0.2)
+                waited = True
+            if waited:  # one more look: the picture shows its end
+                act("act", {"actions": [{"do": "wait", "ms": 300}]})
+            _, after, _ = seen()
+            expected = {"id": str(at), "command": host and host["row"], "expect": {"outcome": host["outcome"] if host else "done", "moves": 1}}
+            status, why = rehearse.verify_step("handson", expected, rehearse.read_stream_rows(unit.record)[rows:], before, after, 0, 0, {}, {}, table,
+                                               record.read(unit.evidence.folder)[0][evidence:])
+            done.append((unit.frame, written(step, status, why, after["last"] != before["last"])))
+        except Stop as stop:
+            raise Stop(stop.reason, f"step {at:02d}: {stop.note}") from None
+        stream(f"step {at:02d}: {done[-1][1]}")
+    act("finish", {"statement": "the hands-on is over"})
+
+
+def apart(out: Path, program: Path, start: Path) -> tuple[Path, Path]:
+    """The reader's folder and the run's beside it: both new, and in no checkout, program, start state or solve."""
+    out = out.resolve()
+    work = out.with_name(f"{out.name}-run")
+    if out.exists() or work.exists():
+        raise Stop("fixture", "the reader's folder or that of its run is there already")
+    if any(out.is_relative_to(one.resolve()) for one in (check.ROOT, program, start)) or any(
+            (folder / name).exists() for folder in out.parents for name in ("journal", "log-1.jsonl", "unit.json", "ledger.jsonl")):
+        raise Stop("fixture", "the reader's folder lies in a checkout, a program, a start state, a solve or evidence")
+    return out, work
+
+
+def run(script_path: Path, program: Path, out: Path, start: Path, *, private: Path | None = None, api=None, clock=time, window_factory=None,
+        stream=print) -> Path:
+    """Plays a whole script, and makes the reader's folder once all of it went through."""
+    script = check.load(script_path)
+    if found := check_script(script, private=private, start=start):
+        raise Stop("fixture", "; ".join(found))
+    out, work = apart(out, program, start)
+    path = unit_mod.make(script["start"], program, work, start=start, private=private)
+    steps = script["steps"]
+    # It ends in its own time, whatever the task whose start state it has allows.
+    config = check.load(path) | {"limits": {"decisions": 2 * len(steps) + SPARE, "minutes": script["minutes"],
+                                            "actions": sum(len(step["actions"]) + 1 for step in steps) + SPARE}}
+    config["limits"] = {name: config["limits"][name] for name in ("decisions", "actions", "minutes")}
+    path.write_text(json.dumps(config, indent=1) + "\n", encoding="utf-8", newline="\n")
+    alone = spend.LEDGER.with_name("driver")  # one driver at a time plays on a machine (play.py)
+    with spend.locked(alone, 0) if alone.parent.is_dir() else contextlib.nullcontext():
+        config, task, state = play.read(path)
+        parts = play.Parts(path, config, task, state, api, clock)
+        surroundings.prepare(parts.world, parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
+        unit = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world))
+        if window_factory:
+            unit.window = window_factory(parts.world, clock)
+            unit.window.record, unit.facts = unit.record, lambda: parts.known["shows"]
+        done: list[tuple[str, str]] = []
+        result = unit.played(lambda: steps_played(unit, parts.world, script, done, clock, stream))
+    if result["reason"] != "finish":
+        raise Stop(result["reason"], result["note"])
+    if result["also"] or result.get("record") != "kept" or len(done) != len(steps):
+        raise Stop("incomplete evidence", "; ".join(": ".join(one) for one in result["also"]) or "the private record was not kept")
+    text = sheet(script, [why for _, why in done])
+    if found := parts.search.texts({"the sheet": text}) + names_solution(text, start) + (["it names a folder of a computer"] if PATH.search(text) else []):
+        raise Stop("private text in reach", "; ".join(found))
+    made = work / "reader"  # whole before it gets its place
+    made.mkdir()
+    for number, (frame, _) in enumerate(done, 1):
+        shutil.copyfile(path.parent / "evidence" / "frames" / f"{frame}.png", made / f"step-{number:02d}.png")
+    (made / "sheet.md").write_text(text, encoding="utf-8", newline="\n")
+    made.rename(out)
+    stream(f"{len(done)} pictures and sheet.md: look at each picture before a reader gets them")
+    return out
+
+
+def main(argv: list[str] | None = None, *, stream=print, **given) -> int:
+    parser = argparse.ArgumentParser(description="Play a short unscored hands-on for an outside reader.")
+    parser.add_argument("script", type=Path)
+    parser.add_argument("program", type=Path, nargs="?", help="a folder of program.py")
+    parser.add_argument("out", type=Path, nargs="?", help="the reader's folder, which is not there yet")
+    parser.add_argument("--start", type=Path, help="the folder of fixtures.py")
+    parser.add_argument("--private", type=Path, help="a list of further private texts, one a line")
+    parser.add_argument("--check", action="store_true", help="only check the script")
+    args = parser.parse_args(argv)
     try:
-        run(args.script, args.program, args.out, fixtures_dir=args.fixtures, api=api, clock=clock, stream=stream)
-    except KeyboardInterrupt:
-        stream("handson: stopped: interrupted"); return 1
-    except (HandsOnError, driver.Stop, driver.Exited) as error:
-        stream(f"handson: stopped: {error}"); return 1
+        if args.check:
+            found = check_script(check.load(args.script), private=args.private, start=args.start)
+            stream("\n".join(found) or "ok")
+            return int(bool(found))
+        if not (args.program and args.out and args.start):
+            raise Stop("fixture", "it needs a program, a folder for the reader and the start states")
+        run(args.script, args.program, args.out, args.start, private=args.private, stream=stream, **given)
+    except (Exception, KeyboardInterrupt) as error:  # in our own words: what an exception says itself may name a folder
+        stream(f"handson: {'interrupted' if isinstance(error, KeyboardInterrupt) else driver.fault(error)}")
+        return 1
     return 0
 
 

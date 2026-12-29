@@ -90,6 +90,9 @@ public sealed class FrameModel
         try { change(); } finally { itself--; Settle(); }
     }
 
+    // Whether the change that is made now is one of the window's own.
+    public bool ByItself => itself > 0;
+
     // The window shows a pane: right of the main views, or where it stands already.
     public void Bring(string pane) => Itself(() => { if (IsOpen(pane)) Activate(pane); else Drop(pane, Pair, DropZone.Right); });
 

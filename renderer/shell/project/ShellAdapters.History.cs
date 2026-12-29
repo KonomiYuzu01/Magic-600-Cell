@@ -6,7 +6,7 @@ namespace Magic600.Shell;
 
 /// <summary>K2's package P4: the history of the open solve. The host keeps it (HostLibrary.Readings.cs), and
 /// <see cref="SolveHistory"/> has the rules.</summary>
-internal interface IHistoryAdapter : IShellAdapter
+internal interface IHistoryAdapter : IShellAdapter, ISolveReader
 {
     /// <summary>The History dock of this frame. The sample window has a dock of its own and never asks.</summary>
     Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window);
@@ -56,7 +56,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         seat.Feed.Closed += CloseAll;
         seat.Frame.Rebuilt += panel.Refresh;
         seat.Frame.Recoloured += panel.Refresh;
-        ShellAdapters.Past.Attach(seat, DescribeEntry, () => _history.ShowsLayout ? null : _history.Opened, NewestEntry);
+        ShellAdapters.Past.Attach(seat, DescribeEntry, () => _history.ShowsLayout ? null : _history.Opened, PresentEntry);
         if (seat.Feed.Last is { } last)
         {
             _history.Take(last);
@@ -171,7 +171,9 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
     private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("history"));
 
     private void CloseAll() { _history.Close(); ShellAdapters.Past.Closed(); }
-    private long? NewestEntry() => _history.Moves.Shown is { Entries.Count: > 0 } page ? page.Entries[0].Entry : null;
+    // The entry where the solve stands now, or 0 at its start. The list says it while it is read; out of sight it is not, and is asked.
+    private long? PresentEntry() => _history.Moves is { Stands: true, Shown: { } page } ? page.At
+        : _history.Present is { } present && Read(SolveRequests.History(false, 1), present) is SolveTold<SolveHistoryPage> told ? told.Value.At : null;
     private (int? Step, int Total) DescribeEntry(long entry)
     {
         if (_history.Moves.Shown is not { Next: null } page) return (null, 0);

@@ -512,6 +512,110 @@ fn completed(receipt: &Receipt) -> bool {
     matches!(receipt.status, Status::Completed(Completion { kind: CompletionKind::Workspace, .. }))
 }
 
+const HAND: &str = "overlay/hand1";
+const SET: &str = "work.layout.set";
+
+fn hand(f: &mut Fixture, data: &str) -> Receipt {
+    let args = json::object([("layout", json::object([("hand1", text(data))]))]);
+    f.shell.invoke(&mut f.layer, SET, args).unwrap()
+}
+
+#[test]
+fn hand_preserves_turn_redo_and_never_enters_moves() {
+    let mut f = fixture();
+    assert!(committed(&f.commit(&word(&[1]))));
+    assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
+    let moves = f.layer.position().moves;
+    let done = hand(&mut f, "YWJj");
+    assert!(completed(&done), "{:?}", done.status);
+    assert_eq!(moves, f.layer.position().moves);
+    assert!(committed(&f.press("Ctrl+KeyY").unwrap()));
+    assert_eq!(f.layer.layout_hint(Direction::Undo).unwrap().target, 3);
+}
+
+#[test]
+fn hand_reopens_at_both_redo_targets() {
+    let mut f = fixture();
+    assert!(committed(&f.commit(&word(&[1]))));
+    hand(&mut f, "YWJj");
+    assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()), "missing hand undo");
+    f.layer = reopen(&f.layer);
+    assert_eq!(f.layer.undo_hint(Direction::Redo).unwrap().target, 1);
+    assert_eq!(f.layer.layout_hint(Direction::Redo).unwrap().target, 2);
+    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert_eq!(f.payload(HAND), Some(text("YWJj")));
+    assert!(committed(&f.press("Ctrl+KeyY").unwrap()));
+}
+
+#[test]
+fn hand_in_safe_mode_is_reversible_and_stays_apart_from_previews() {
+    let mut f = customised("a");
+    let staged = f
+        .layer
+        .stage_customisation(&[density("comfortable")], change("a", "b", theme("compact"), theme("comfortable")))
+        .unwrap();
+    assert!(completed(&f.apply(&staged)));
+    f.publish("b");
+    f.layer.set_overlay(None, false);
+    hand(&mut f, "YWJj");
+    hand(&mut f, "ZGVm");
+    assert_eq!(f.payload(HAND), Some(text("ZGVm")));
+    for expected in [Some(text("YWJj")), None] {
+        assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+        assert_eq!(f.payload(HAND), expected);
+        assert!(f.layer.take_overlay_step().is_none());
+    }
+    assert_eq!(code_of(&f.press("Ctrl+Alt+KeyZ").unwrap()), code::ROW_NOT_BUILT);
+    f.layer.set_overlay(Some(content("b")), false);
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+}
+
+#[test]
+fn hand_yields_to_a_turn_in_flight() {
+    let mut f = fixture();
+    f.layer.hold_commit_lane(true);
+    assert_eq!(code_of(&hand(&mut f, "YWJj")), code::COMMIT_IN_FLIGHT);
+    assert_eq!(f.last_order(), None);
+    f.layer.hold_commit_lane(false);
+    assert!(committed(&f.commit(&word(&[1]))));
+    assert!(completed(&hand(&mut f, "YWJj")));
+    assert_eq!(f.layer.undo_hint(Direction::Undo).unwrap().target, 1);
+    assert_eq!(f.layer.layout_hint(Direction::Undo).unwrap().target, 2);
+}
+
+#[test]
+fn hand_bounds_and_validates_the_record() {
+    let mut f = fixture();
+    assert!(completed(&hand(&mut f, &"A".repeat(8192))), "maximum rejected");
+    let before = f.durable();
+    for bad in ["", "!", &"A".repeat(8196)] {
+        assert_eq!(code_of(&hand(&mut f, bad)), code::ARGUMENT_FORM);
+        assert_eq!(f.durable(), before);
+    }
+    for bad in ["", "QQ=="] {
+        let mut store = f.layer.store().clone();
+        store.log[0].records[0].value.as_mut().unwrap().payload = text(bad);
+        assert!(reopen_forged(store).is_some());
+    }
+    assert!(!completed(&f.write(HAND, "other")));
+}
+
+#[test]
+fn hand_keeps_old_entries_byte_for_byte() {
+    let mut f = fixture();
+    f.theme("design/theme", "dawn");
+    let old = f.layer.store().log[0].to_json().canonical();
+    f.layer = reopen(&f.layer);
+    hand(&mut f, "YWJj");
+    f.layer = reopen(&f.layer);
+    assert_eq!(f.layer.store().log.len(), 2);
+    assert_eq!(f.layer.store().log[0].to_json().canonical(), old);
+    assert_eq!(f.payload("design/theme"), Some(text("dawn")));
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert_eq!(f.layer.layout_hint(Direction::Undo).unwrap().target, 1);
+}
+
 /// A change of the layout, the density and a key is one step of the layout history: one transaction with one record,
 /// the puzzle's hashes equal, and the move history as it was. One undo takes the whole change back and one redo makes
 /// it again.

@@ -15,7 +15,8 @@ public static class HistoryViews
     // The table's rows that open and close a further view, and the source this view names.
     public const string OpenRow = "view.open", CloseRow = "view.close", Source = "history";
     public const string InJumble = "history views are not available in a Jumble session";
-    public const string AlreadyOpen = "the history view is already open", NotOpen = "no history view is open";
+    public const string AlreadyOpen = "the history view is already open", NotOpen = "no history view is open",
+        NeedsEntry = "it opens an entry of History, such as history:12", NoSuchView = "no such view is open";
     public const string NoSnapshot = "Sample data: the past state is drawn here once the core opens a snapshot.";
     public const string NoSelection = "No History entry is selected. Select one in the History dock.";
     // The art hooks list's slot for the outline; until a style slot of its own, the cue is D02's for a moved set.

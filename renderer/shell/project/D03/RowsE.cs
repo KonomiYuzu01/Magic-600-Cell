@@ -42,7 +42,7 @@ public sealed class RowsE : IShellRows
         string? id = Level(ladder, argument);
         if (id == null)
         {
-            return $"{argument?.Trim() ?? LearnPane.TryLabel}: {ShellChrome.NotHere}";
+            return argument == null ? "choose a level in Learn first" : $"Learn has no {argument.Trim()}";
         }
         if (command == LearnPane.TryRow)
         {
@@ -50,9 +50,9 @@ public sealed class RowsE : IShellRows
             {
                 return ShellChrome.NotHere;
             }
-            if (ladder.Blocked(id) is { } blocked)
+            if (ladder.Blocked(id) != null)
             {
-                return $"{id}: {ShellChrome.NotHere} ({blocked.Blocked})";
+                return id + SessionLifecycle.NoStart;
             }
             // Sample mode's practice takes no fixture; a solve's is a copy of the level's own.
             var (fixture, missing) = ShellChrome.SampleOn ? default : Fixture(ladder, id);

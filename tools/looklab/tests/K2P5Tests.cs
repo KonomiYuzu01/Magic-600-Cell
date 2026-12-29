@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
+using Magic600.Shell;
 
 // K2 P5, the filter's panel on the live solve. What must never happen there, each with its test: a count, a list or a picture
 // of an earlier state passes for the present one; the picture of another opening, puzzle or filter colours the views; a frame
@@ -32,6 +33,7 @@ internal static partial class Program
         ("K2P5OnePressShowsEverything", K2P5OnePressShowsEverything),
         ("K2P5APresetAndASavedFilterAreCounted", K2P5APresetAndASavedFilterAreCounted),
         ("K2P5TheFirstFrameOfATwistIsFiltered", K2P5TheFirstFrameOfATwistIsFiltered),
+        ("K2P5TheRestShowsInThreeWays", K2P5TheRestShowsInThreeWays),
         ("K2P5AFillThatIsNoLongerWantedIsTakenBack", K2P5AFillThatIsNoLongerWantedIsTakenBack),
         ("K2P5TheWindowFollowsTheRules", K2P5TheWindowFollowsTheRules),
     };
@@ -377,6 +379,8 @@ internal static partial class Program
         Sequence(FilterPicture.Among(view, mask, marked)!, new[] { false, true, false, true }); Sequence(FilterPicture.Among(null, mask, null)!, new[] { true, true, false, false });
         Check(FilterPicture.Among(null, null, marked) == null && ReferenceEquals(FilterPicture.Among(view, null, null), view), "a view without a filter is another one");
         Check(FilterPicture.Among(new[] { true }, mask, null)!.Length == 4, "a view of another length counts");
+        // The piece that was selected a moment ago shows before the host has learned of it; the view's own layer still leaves it out.
+        Sequence(FilterPicture.Among(null, mask, null, 1)!, new[] { true, false, false, false }); Sequence(FilterPicture.Among(new[] { false, true, false, false }, mask, null, 1)!, new[] { true, true, false, false });
     }
 
     private static void K2P5OnePressShowsEverything()
@@ -413,6 +417,26 @@ internal static partial class Program
         host.State["applied"]!["filter"]!["held"] = 104; host.Number++; panel.Follow(host, 2); Check(panel.NoEdit != null && panel.Now!.Filter!.Text.EndsWith("(frozen)", StringComparison.Ordinal), "a frozen filter passes for its text");
     }
 
+    // The pieces outside the filter are shown, faded or hidden. The choice is kept, and no layout, undo or solve has it.
+    private static void K2P5TheRestShowsInThreeWays()
+    {
+        Appearance look = SettingsLook(); string stored = look.Store(); var seen = new List<string> { FilterRest.Word(look) };
+        for (int press = 0; press < 3; press++) { Check(FilterRest.Set(look, null), "a press changes nothing"); seen.Add(FilterRest.Word(look)); }
+        Sequence(seen, new[] { "faded", "hidden", "shown", "faded" }); Sequence(FilterRest.Words, new[] { "shown", "faded", "hidden" });
+        Check(FilterRest.Set(look, "hidden") && !FilterRest.Set(look, "hidden") && look.LeftOut == InactiveMode.Hidden, "a word sets another way");
+        Check(FilterRest.Why("gone") != null && !FilterRest.Set(look, "gone") && look.LeftOut == InactiveMode.Hidden && FilterRest.Words.All(way => FilterRest.Why(way) == null), "an unknown word is taken");
+        Equal(look.Store(), stored, "the choice stands in the stored appearance"); look.Restore(stored); Equal(look.LeftOut, InactiveMode.Hidden, "an undo of the layout takes the choice back");
+        // The file of the settings keeps it; a word it does not know puts the file aside.
+        using var folder = new TestFolder(); Appearance one = SettingsLook(); var own = new OwnSettings(folder.Path); own.Lay(one); FilterRest.Set(one, "hidden"); Equal(own.Keep(one), null);
+        Equal(SettingsJson(folder)["left_out"]!.GetValue<string>(), "hidden"); Appearance after = SettingsLook(); new OwnSettings(folder.Path).Lay(after); Equal(after.LeftOut, InactiveMode.Hidden, "the next start");
+        File.WriteAllText(SettingsFile(folder), File.ReadAllText(SettingsFile(folder)).Replace("hidden", "gone")); after = SettingsLook(); var odd = new OwnSettings(folder.Path); odd.Lay(after); Check(after.LeftOut == InactiveMode.Dimmed && odd.Line != null, "an unknown way is laid");
+        // A press goes on without the session, the views say the way, and shown is the picture without a filter.
+        string adapter = Repo(K2P5Project + "ShellAdapters.Filters.cs"), set = K2P4Body(adapter, "private void SetRest(string? way)"), style = Repo(K2P5Project + "D02/ShellStyle.cs");
+        K2P4InOrder(set, "a press", "FilterRest.Set(look, way)", "RowsSettings.Kept?.Invoke()", "ShellStyle.Invalidate()", "Dress()"); Check(!set.Contains("Pressed(", StringComparison.Ordinal) && !set.Contains("Prepare", StringComparison.Ordinal), "the way asks the session");
+        Check(style.Contains("LeftOutLook == InactiveMode.Normal ? null : Filtered?.Invoke(revision);", StringComparison.Ordinal) && Regex.Matches(style, @"Filtered\?\.Invoke").Count == 1, "the picture is asked beside the choice");
+        Check(Repo("tools/looklab/app/Chrome/Ui/JumbleHost.cs").Contains(".Cycle(); else Safe.Raise(Rest); };", StringComparison.Ordinal), "F10 does nothing in a solve without Jumble");
+    }
+
     // The core drops the style of each piece with every adoption, so the first frame of a twist would show every piece.
     private static void K2P5TheFirstFrameOfATwistIsFiltered()
     {
@@ -420,7 +444,7 @@ internal static partial class Program
         Sequence(StyleSends.HeldFill(outside, false)!, outside.Select(one => JumbleStyle.Encode(0, 0, false, OverlayInk.None, one, one).Fill)); Check(StyleSends.HeldFill(null, false) == null, "a view without a filter is sent a fill");
         string style = Repo(K2P5Project + "D02/ShellStyle.cs"), held = K2P4Body(style, "private static void SendHeld(HostLibrary library, IntPtr host, ulong pending)");
         Check(held.Contains("SendLeftOut(library, host, pending);", StringComparison.Ordinal), "a revision that comes is not told what the filter leaves out");
-        K2P4InOrder(K2P4Body(style, "private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)"), "the fill ahead", "Filtered?.Invoke(pending)", "_leftOut.Send(pending, StyleSends.HeldFill(", "library.SetPieceStyle(host, ahead, HostLibrary.StyleFill, fill, false)", "if (stands) _fillSent = true;");
+        K2P4InOrder(K2P4Body(style, "private static void SendLeftOut(HostLibrary library, IntPtr host, ulong pending)"), "the fill ahead", "Picture(pending)", "_leftOut.Send(pending, StyleSends.HeldFill(", "library.SetPieceStyle(host, ahead, HostLibrary.StyleFill, fill, false)", "if (stands) _fillSent = true;");
     }
 
     // Two quick undos: the turn's undo is handed out with the filter's fill, then the filter goes before that revision is adopted.
@@ -452,8 +476,8 @@ internal static partial class Program
         K2P4InOrder(K2P4Body(adapter, "private void Pressed(Action<IFilterHost> act, UserEvent? asked)"), "a press", "seat.Prepare()", "_filter.Follow(", "act(host)", "panel.Refresh()");
         Check(panel.Contains("_filter.Apply(host, count)", StringComparison.Ordinal) && Regex.IsMatch(panel, @"_drawn = _filter\.Applicable;"), "the button applies whatever is counted now");
         // The look of what is left out stands in one place, and the picture is asked for the revision that is drawn.
-        Equal(Regex.Matches(style, @"LeftOutLook = InactiveMode\.").Count, 1); Equal(new[] { adapter, panel, Repo("tools/looklab/app/Chrome/Model/SolveFilter.cs") }.Sum(text => Regex.Matches(text, "InactiveMode|DimAmount").Count), 0, "the look is chosen in two places");
-        Check(style.Contains("Filtered?.Invoke(revision)", StringComparison.Ordinal) && style.Contains("Counted?.Invoke(revision)", StringComparison.Ordinal), "the style does not ask for its revision's picture");
+        Equal(Regex.Matches(style, @"LeftOutLook => LeftOut\?\.Invoke\(\)\.LeftOut \?\? InactiveMode\.Dimmed;").Count, 1); Equal(new[] { adapter, panel, Repo("tools/looklab/app/Chrome/Model/SolveFilter.cs") }.Sum(text => Regex.Matches(text, "InactiveMode|DimAmount").Count), 0, "the look is chosen in two places");
+        Check(style.Contains("Picture(revision)", StringComparison.Ordinal) && style.Contains("Counted?.Invoke(revision)", StringComparison.Ordinal), "the style does not ask for its revision's picture");
         // Every control of the panel is one that has the keyboard and keeps its keys, and one that is off says why.
         Check(!panel.Contains("number.Visible = false", StringComparison.Ordinal), "a number that is drawn again loses the keyboard");
         Check(panel.Contains("Escapes(_rows);", StringComparison.Ordinal) && panel.Contains("Escapes(button);", StringComparison.Ordinal), "Escape does nothing at a control");

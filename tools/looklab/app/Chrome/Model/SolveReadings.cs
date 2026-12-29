@@ -114,7 +114,7 @@ public sealed record SolveWitness(string? Literal, string Before, string After);
 // One entry of a history. Entry is its stable number, by which alone something is asked of it (SolveRequests.Action); its
 // place in the list says nothing. State: applied, undone, not_undoable, or how it ended, with the entry EndedBy.
 public sealed record SolveEntry(long Entry, string Class, string? Row, string State, long? EndedBy, long Letters, string? Utc, SolveOrigin? Origin,
-    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice);
+    SolveWitness? Witness, SolvePlace? Partial, IReadOnlyDictionary<string, SolveAction> Actions, string? Notice, string? Import = null);
 
 // A rollback that the last step belongs to: Landed of Of steps to the entry Target are done, and Resume goes on with it.
 public sealed record SolveRollback(long Order, string? Gesture, string Direction, long Landed, long Of, long? Target, SolveAction? Resume);
@@ -138,7 +138,7 @@ public sealed record SolveWord(string Alphabet, long Length, string Literal);
 public sealed record SolveMacro(string Record, long Version, string Name, string Reference, SolveWord? Word, SolveRefusal? Refusal,
     SolveMacroOrigin? Origin = null, string? Saved = null, SolveMacroTile? Tile = null, string Note = "", string? Effect = null, bool Pending = false);
 // How it was saved, from which phase or entries, whether a program had a part in it, and how many ways of the program's table it has.
-public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways);
+public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null);
 public sealed record SolveMacroTile(int Lit, int Colour);
 // One turn of a macro's word: its letter, the cell that it turns, and how.
 public sealed record SolveTurn(int Letter, int Cell, string Turn);
@@ -159,7 +159,10 @@ public sealed record SolvePart(IReadOnlyList<int>? Letters, string? Record, long
 // One phase of the draft. Refusal says why it gives no word; else Turns counts it. Parts or Letters are null, and Notice says
 // so, where they are too long to list.
 public sealed record SolvePhase(string Phase, string Record, IReadOnlyList<SolvePart>? Parts, long? Turns, IReadOnlyList<int>? Letters, SolveRefusal? Refusal, string? Notice);
-public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup);
+public sealed record SolveRecordingDraft(string Record, string Digest, long Turns, IReadOnlyList<int>? Letters);
+public sealed record SolveRecording(string Name, long? Steps, SolveRecordingDraft? Draft);
+public sealed record SolveRecordingState(string? Capturing, long CapturedSteps, IReadOnlyList<SolveRecording> Items);
+public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup, SolveRecordingState? Recordings = null);
 
 public sealed record SolveTimeReading(long? Seconds, bool Running, string? Since, bool Interrupted, string? Notice = null);
 
@@ -227,9 +230,11 @@ public static class SolveRequests
 
     public static readonly SolveRequest<SolvePhases> Phases = new("{\"read\":\"draft.phases\"}", root =>
     {
-        SolvePhase[] phases = root.GetProperty("value").GetProperty("phases").EnumerateArray().Select(Phase).ToArray();
+        JsonElement value = root.GetProperty("value");
+        SolvePhase[] phases = value.GetProperty("phases").EnumerateArray().Select(Phase).ToArray();
         if (!phases.Select(phase => phase.Phase).SequenceEqual(new[] { "Prepare", "Core", "Cleanup" })) throw J.Error("phases", "the draft has three phases");
-        return new SolvePhases(phases[0], phases[1], phases[2]);
+        SolveRecordingState? recordings = value.TryGetProperty("recordings", out JsonElement rec) ? Recordings(rec) : null;
+        return new SolvePhases(phases[0], phases[1], phases[2], recordings);
     });
 
     // The marked places, the newest first, as many as a page has.
@@ -296,7 +301,7 @@ public static class SolveRequests
         return new(e.GetProperty("entry").GetInt64(), e.GetProperty("class").GetString()!, Words(e, "row"), e.GetProperty("state").GetString()!, Number(e, "ended_by"), e.GetProperty("letters").GetInt64(),
             Words(e, "utc"), Origin(e.GetProperty("origin")),
             witness.ValueKind == JsonValueKind.Null ? null : new(Words(witness, "literal"), witness.GetProperty("pre").GetString()!, witness.GetProperty("post").GetString()!),
-            Place(e.GetProperty("partial")), actions, Notice(e));
+            Place(e.GetProperty("partial")), actions, Notice(e), MacroFiles.ReadImport(e));
     }
 
     private static SolveRollback? Rollback(JsonElement of) => of.ValueKind == JsonValueKind.Null ? null
@@ -310,15 +315,15 @@ public static class SolveRequests
         if (word.ValueKind == JsonValueKind.Null && refusal == null) throw J.Error("macros", "a macro without a word says why");
         return new(reference.GetProperty("record").GetString()!, reference.GetProperty("version").GetInt64(), m.GetProperty("name").GetString()!, reference.GetRawText(),
             word.ValueKind == JsonValueKind.Null ? null : new(word.GetProperty("alphabet").GetString()!, word.GetProperty("length").GetInt64(), word.GetProperty("literal").GetString()!), refusal,
-            MacroOrigin(m.GetProperty("origin"), m.GetProperty("ways").GetArrayLength()), Words(m, "saved"), m.GetProperty("tile") is { ValueKind: JsonValueKind.Object } tile ? new(tile.GetProperty("lit").GetInt32(), tile.GetProperty("colour").GetInt32()) : null,
+            MacroOrigin(m.GetProperty("origin"), m.GetProperty("ways").GetArrayLength(), MacroFiles.ReadImport(m)), Words(m, "saved"), m.GetProperty("tile") is { ValueKind: JsonValueKind.Object } tile ? new(tile.GetProperty("lit").GetInt32(), tile.GetProperty("colour").GetInt32()) : null,
             m.GetProperty("note").GetString()!, m.GetProperty("effect") is { ValueKind: JsonValueKind.Array } effect ? effect.GetRawText() : null, m.GetProperty("pending").GetBoolean());
     }
 
-    private static SolveMacroOrigin? MacroOrigin(JsonElement of, int ways)
+    private static SolveMacroOrigin? MacroOrigin(JsonElement of, int ways, string? rowImport = null)
     {
-        if (of.ValueKind == JsonValueKind.Null) return null;
+        if (of.ValueKind == JsonValueKind.Null) return rowImport == null ? null : new("", null, null, null, false, ways, rowImport);
         JsonElement? entries = of.GetProperty("entries") is { ValueKind: JsonValueKind.Object } some ? some : null;
-        return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways);
+        return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways, rowImport ?? MacroFiles.ReadImport(of));
     }
 
     private static SolvePhase Phase(JsonElement p)
@@ -332,5 +337,18 @@ public static class SolveRequests
             Refusal(p.GetProperty("refusal")), Words(p, "notice"));
         bool whole = phase.Refusal != null || phase.Turns is { } turns && (phase.Letters?.Count ?? turns) == turns && (phase.Letters != null || phase.Notice != null);
         return whole && (listed != null || phase.Notice != null) ? phase : throw J.Error("phases", "a phase is not whole and does not say so");
+    }
+
+    private static SolveRecordingState Recordings(JsonElement r)
+    {
+        JsonElement cap = r.GetProperty("capturing");
+        (string? name, long steps) = cap.ValueKind == JsonValueKind.Null ? (null, 0L) : (cap.GetProperty("name").GetString()!, cap.GetProperty("steps").GetInt64());
+        SolveRecording[] items = r.GetProperty("items").EnumerateArray().Select(item =>
+        {
+            JsonElement d = item.GetProperty("draft");
+            SolveRecordingDraft? draft = d.ValueKind == JsonValueKind.Null ? null : new(d.GetProperty("record").GetString()!, d.GetProperty("digest").GetString()!, d.GetProperty("turns").GetInt64(), Letters(d.GetProperty("letters")));
+            return new SolveRecording(item.GetProperty("name").GetString()!, Number(item, "steps"), draft);
+        }).ToArray();
+        return new(name, steps, items);
     }
 }

@@ -27,9 +27,11 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
 {
     private const string LineName = "PracticeCopyLine", ButtonName = "PracticeCopy", CopyTip = "Macros, roles, filters and scripts stay with the solve.";
     // One for the program: a copy that runs is not forgotten when the frame or the host is another one.
-    private readonly PracticeWindow _window = new(Prepared, start => new CopyProcess(start));
+    private readonly PracticeWindow _window;
     private AdapterSeat? _seat;
     private ((string Words, bool Runs)? Line, string? Why)? _shown;
+
+    public PracticeAdapter() => _window = new(Prepared, start => new CopyProcess(start));
 
     public string? Missing => null;
     public PracticeWindow? For(bool measured) => measured || D02.ShellJumble.Watched || PracticeWindow.Own ? null : _window;
@@ -49,6 +51,7 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     public void Detach()
     {
         Leaves();
+        PracticeWindow.CloseEvidence();
         if (_seat is { } seat)
         {
             seat.Frame.Rebuilt -= Redress;
@@ -102,13 +105,16 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         return (null, why.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) ? null : why);
     }
 
-    private static CopyStart Prepared(string folder)
+    private CopyStart Prepared(string folder)
     {
         var window = ((SceneTree)Engine.GetMainLoop()).Root;
         var events = PracticeWindow.Events(System.Environment.GetEnvironmentVariable("M600_EVENTS_DIR") is { Length: > 0 } run ? run : null);
-        var at = PracticeWindow.Beside(Place(new(window.Position, window.Size)), Place(DisplayServer.ScreenGetUsableRect(window.CurrentScreen)), window.Position.Y - window.GetPositionWithDecorations().Y);
+        var at = PracticeWindow.Beside(Place(new(window.Position, window.Size)), Place(DisplayServer.ScreenGetUsableRect(window.CurrentScreen)), window.Position.Y - window.GetPositionWithDecorations().Y,
+            System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1");
+        var evidence = PracticeWindow.NextEvidence();
+        if (evidence is { } ev) _seat?.Library?.Evidence(12, (long)ev.Launch);
         return new(OS.GetExecutablePath(), PracticeWindow.Arguments(OS.HasFeature("template") ? null : ProjectSettings.GlobalizePath("res://"), events, at),
-            PracticeWindow.Variables(System.Environment.GetEnvironmentVariables().Keys.Cast<string>(), folder, events, ShellAdapters.Overlay.Session.SafeMode));
+            PracticeWindow.Variables(System.Environment.GetEnvironmentVariables().Keys.Cast<string>(), folder, events, ShellAdapters.Overlay.Session.SafeMode), evidence);
     }
 
     private static CopyPlace Place(Rect2I of) => new(of.Position.X, of.Position.Y, of.Size.X, of.Size.Y);

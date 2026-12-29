@@ -38,6 +38,7 @@ internal static partial class Program
         (nameof(K2RailStayChangesNothing), K2RailStayChangesNothing),
         (nameof(K2RailAQuestionGoesWithItsState), K2RailAQuestionGoesWithItsState),
         (nameof(K2RailFinishedIsSaidFromTheExactAnswer), K2RailFinishedIsSaidFromTheExactAnswer),
+        (nameof(K2RailAnOrbitThatTheHostToldOfIsSaid), K2RailAnOrbitThatTheHostToldOfIsSaid),
         (nameof(K2RailWithJumbleOnItIsOffAndSaysWhy), K2RailWithJumbleOnItIsOffAndSaysWhy),
         (nameof(K2RailItReadsOnceForAState), K2RailItReadsOnceForAState),
         (nameof(K2RailTheSampleIsAsItWas), K2RailTheSampleIsAsItWas),
@@ -106,7 +107,7 @@ internal static partial class Program
                 if (Locked.Except(list).Any()) refused = "releasing a protected orbit needs confirmation"; else { Locked.UnionWith(list); Protection++; }
             }
             if (refused == null) Workspace++;
-            CommandReceipt receipt = Receipt(refused == null ? CommandOutcome.Committed : CommandOutcome.Refused, refused); Rail.Take(receipt);
+            CommandReceipt receipt = Receipt(refused == null ? CommandOutcome.Committed : CommandOutcome.Refused, refused) with { Row = row }; Rail.Take(receipt);
             return new SentCall(SentState.Ended) { Receipt = receipt };
         }
     }
@@ -278,6 +279,31 @@ internal static partial class Program
         Equal(K2RailOpen(one => one.Home(33, all)).Rail.Finished, null, "an old solve is announced"); host = K2RailOpen(one => { one.Home(33, all - 1); one.Home(7, Atlas.Orbits[7].Pieces); }); host.Change(() => host.Orbit = 7); K2RailFrames(host); Equal(host.Rail.Finished, null, "a switch to a finished orbit is announced");
         host.Home(9, Atlas.Orbits[9].Pieces); host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, null, "an orbit that is not worked on is announced");
         host = K2RailOpen(one => one.Home(33, all - 1)); host.Home(33, all); host.Opening = "o2"; host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, null, "another solve's number made it finished");
+    }
+
+    // Never 5, for an orbit that is not worked on, or that was finished while nobody saw the rail. The host tells of it by the commit
+    // (SolveEvents, orbit.finished); the line stands by the exact counts, and nothing is locked without the solver.
+    private static void K2RailAnOrbitThatTheHostToldOfIsSaid()
+    {
+        int nine = Atlas.Orbits[9].Pieces, seven = Atlas.Orbits[7].Pieces, own = Atlas.Orbits[33].Pieces; K2RailHost host = null!;
+        void Turns(int orbit, int home, bool told) { host.Home(orbit, home); CommandReceipt receipt = host.Receipt(); host.Rail.Take(receipt); if (told) host.Rail.Done(receipt.Moment, orbit); }
+        void Is(int? orbit, string what) { K2RailFrames(host); Equal(host.Rail.Finished, orbit, what); Equal(host.Sent.Count(one => !one.StartsWith("orbit.switch", StringComparison.Ordinal)), 0, "it locks by itself"); }
+        host = K2RailOpen(); Turns(9, nine, true); Equal(host.Rail.Finished, null, "it is said before the answer"); Is(9, "an orbit that the host told of"); Equal(host.Rail.FinishedWords, "O09 is finished");
+        // Taken back it is not finished, and done again it is: the host tells of it once.
+        Turns(9, nine - 1, false); Is(null, "the line outlives its orbit"); Turns(9, nine, false); Is(9, "it is finished again");
+        // The orbit that is worked on comes first, and the other one after it is locked. What was locked is not said again.
+        host = K2RailOpen(one => one.Home(33, own - 1)); Turns(9, nine, true); Turns(33, own, true); Is(33, "two of them"); host.Rail.Lock(33); Equal(host.Rail.Question!.Yes, "Lock"); host.Rail.Answer(true); K2RailFrames(host); Equal(host.Rail.Finished, 9, "the other one is lost");
+        host.Rail.Lock(9); host.Rail.Answer(true); K2RailFrames(host); Equal(host.Rail.Finished, null); host.Rail.Lock(9); host.Rail.Answer(true); K2RailFrames(host); Equal((host.Rail.Finished, host.Locked.Contains(9)), ((int?)null, false), "an orbit that the solver opened is said again");
+        // Out of sight nothing is read, and what was told then is said once the rail is there. So is what a later reading told of.
+        host = K2RailOpen(); Turns(9, nine, true); Turns(7, seven, true); int reads = host.Reads; host.Rail.Step(seen: false, waits: false); Equal(host.Reads, reads); Is(7, "the newest of those out of sight");
+        host = K2RailOpen(); Turns(9, nine, false); Is(null, "nobody told of it"); int drawn = 0; host.Rail.Changed += () => drawn++; host.Rail.Done(null, 9); Equal((host.Rail.Finished, drawn), ((int?)9, 1), "told after the answers");
+        // A switch to another orbit lets it go, but not one that was told of after the switch. Another solve has none of it.
+        host = K2RailOpen(one => (one.Target, one.A, one.B) = (null, null, null)); Turns(9, nine, true); Is(9, "before the switch"); host.Rail.Press(7); Is(null, "it stands beside another orbit's work"); host.Rail.Press(33); Turns(7, seven, true); Is(7, "after the switch");
+        host = K2RailOpen(); Turns(9, nine, true); SolveMoment before = host.Moment; host.Opening = "o2"; host.Rail.Take(host.Receipt()); Is(null, "another solve's orbit"); host.Rail.Done(before, 9); Is(null, "a late one of another solve");
+        // An orbit that the counts do not know as finished is not said, whoever told of it; and none with Jumble on.
+        host = K2RailOpen(); Turns(9, nine - 1, true); Is(null, "against the counts"); host = K2RailOpen(); Turns(9, nine, true); host.Mode = "jumble_on"; host.Change(); Is(null, "with Jumble on");
+        // The window brings it from the one stream, and from nowhere else.
+        string adapter = Repo(K2P4Shell + "ShellAdapters.Rail.cs"); K2P4InOrder(adapter, "the stream", "public void Attach(", "ShellAdapters.Lifecycle.Events.Begins(", "events.Happened +=", "one is { Kind: SolveKind.OrbitFinished, Orbit: { } orbit }", "_model?.Done(one.Of, orbit)");
     }
 
     // Never 6: progress or a row with Jumble on.

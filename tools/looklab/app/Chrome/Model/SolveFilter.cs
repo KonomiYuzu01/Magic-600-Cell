@@ -131,13 +131,13 @@ public sealed class FilterPicture
     public byte[] Mask { get; }
     public bool[] Outside { get; }
 
-    /// <summary>What a view leaves out: its own layer's pieces and the filter's, without those of a pressed number, or null for
-    /// nothing. A layer of another length is none.</summary>
-    public static bool[]? Among(bool[]? view, FilterPicture? filter, bool[]? marked)
+    /// <summary>What a view leaves out: its own layer's pieces and the filter's, without those of a pressed number and without the
+    /// piece that the window has selected, which the host may not know yet; or null for nothing. A layer of another length is none.</summary>
+    public static bool[]? Among(bool[]? view, FilterPicture? filter, bool[]? marked, int? selected = null)
     {
         if (filter is not { Outside: { } outside }) return view;
         var all = new bool[outside.Length]; bool[]? own = view?.Length == all.Length ? view : null, shown = marked?.Length == all.Length ? marked : null;
-        for (int piece = 0; piece < all.Length; piece++) all[piece] = (outside[piece] || own?[piece] == true) && shown?[piece] != true;
+        for (int piece = 0; piece < all.Length; piece++) all[piece] = (outside[piece] && piece != selected || own?[piece] == true) && shown?[piece] != true;
         return all;
     }
 
@@ -625,6 +625,10 @@ public sealed class SolveFilter
         (s.Told, s.WasTold) = (piece, true);
         Tell(host, "selected_piece", piece);
     }
+
+    /// <summary>Whether the host was told that this piece, or none, is the selected one. A run that reads the solver's choices holds only
+    /// when they stay as they were at its start.</summary>
+    public bool Told(int? piece) => (s.WasTold ? s.Told : s.Now?.SelectedPiece) == piece;
 
     /// <summary>The argument of orbit.switch: an orbit as in O05. Why it is none, or null with the orbit.</summary>
     public static string? WorkingOrbit(string? argument, out int? orbit)

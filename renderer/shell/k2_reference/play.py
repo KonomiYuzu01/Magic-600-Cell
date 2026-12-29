@@ -3,10 +3,17 @@ session, and then the task. When a long unit goes on, the entry comes again.
 
     python -B renderer/shell/k2_reference/play.py seal RUN PROGRAM
     python -B renderer/shell/k2_reference/play.py UNIT.json
+    python -B renderer/shell/k2_reference/play.py imported REPORT...
 
 `seal` comes once before the first unit of a run: it writes down every file of the program's folder with its size and digest, beside
 the ledger, which holds the digest of this list from then on. The folder is compared with the list before the first start of a unit, and
-after the entry and the task have closed the program. A file that is changed, new or gone stops the run.
+after the entry and the task have closed the program. A file that is changed, new or gone stops the run. The seal also holds what the
+program is by its own files (facts.py), and the graphics card and the screen of this machine, which the person reads in the answer. Every
+start is held against all of it before its first picture. The formal runs are `run1` and `run2`, and the seal says whether it is one of them;
+no other name begins with "run". The program's folder gets the file `run.json` with the name, so that no unit plays another run's program.
+
+`imported` reads the reports of `c600-k2-judge replay` for a unit's solves and names each action that used a macro from another person's file:
+a unit of a formal run that has one is not passed. It ends with 0 only if every action says that it has none.
 
 The file lies in the unit's own folder, outside of every checkout and of the program's reach. The evidence (`entry-1` and `evidence`)
 go beside it, and the entry's world and the client's folders beside the unit's world, whose path names nobody. The ledger of spend.py has
@@ -17,17 +24,18 @@ to be there for every unit, because it holds the marks of the evidence. The file
     long          whether the unit may be paused: Ctrl+C asks for it, and a second one does not wait for the next decision
     start         the folder that fixtures.py wrote
     world         the folder in which the program runs, empty before the unit begins
-    program       the program's folder
-    command       how the program starts, with a file of its own folder first, and in `environment` what it needs besides what
-                  surroundings.py gives it
-    ready         what the program has to say of itself: build, session and services
+    program       the program's folder: one product build, the engine, and in `overlay` the run's customisations if it has any
+    command       how the program starts, with a file of its own folder first and with `{events}/godot.log` for its log, and in `environment`
+                  what it needs besides what surroundings.py and this file (`Parts.unit`) give it. No path in it leads out of the folders below
+    safe          whether the program starts in safe mode, and else with the run's customisations
+    ready         what the program has to say of itself: session and services. Its build is the seal's
     private       the list of the person's private texts (surroundings.py)
     client        the command of Claude Code, and in `login` the folder with the sign-in made for these runs (subscription). It lies
                   outside of the person's home folder, whose path names the person: the client's environment holds the path
     record        only for a unit with a private record (private_record.py): its `folder`, which is there already and lies apart from the
-                  unit's folder, from the one that holds the world, and from program, start, login and this checkout; and the build's
-                  `identity`, `kernel` and `jumble`, as c600-k2-judge wants them. The result says in `record` whether it was `kept`; a
-                  unit that loses it ends, and after an entry that lost it no task begins
+                  unit's folder, from the one that holds the world, and from program, start, login and this checkout. What c600-k2-judge
+                  has to be told of the build comes from the seal. The result says in `record` whether it was `kept`; a unit that loses it
+                  ends, and after an entry that lost it no task begins
 
 `{world}`, `{program}` and `{events}` stand in command and environment for the folders; each start of the program has a new folder
 {events}, into which the program writes `ready.json` (driver.READY) once it takes input. The program's window opens on this
@@ -41,6 +49,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import re
 import shutil
 import signal
 import sys
@@ -54,6 +63,7 @@ sys.path.insert(0, str(HERE))
 
 import cards  # noqa: E402
 import check  # noqa: E402
+import facts  # noqa: E402
 import paid  # noqa: E402
 import private_record  # noqa: E402
 import record  # noqa: E402
@@ -64,9 +74,13 @@ import window  # noqa: E402
 from driver import ENTRY, REASONS, UNPROVEN, Stop, Unit, fault, unproven  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
-SEAL = "m600-k2-program/1"  # the format of the list of a program's files
+SEAL = "m600-k2-program/2"  # the format of the list of a program's files
+NAMED = "run.json"  # in the program's folder: the run that it belongs to
 FIELDS = {"unit": str, "channel": str, "long": bool, "start": str, "world": str, "program": str, "command": list,
-          "environment": dict, "ready": dict, "private": str, "client": list, "login": str}
+          "environment": dict, "safe": bool, "ready": dict, "private": str, "client": list, "login": str}
+LOG = "{events}/godot.log"
+OURS = ("M600_UNIT", "M600_EVENTS_DIR", "M600_SESSION_DIR", "M600_OVERLAY_DIR", "M600_SAFE_MODE", "M600_BUILD_IDENTITY")  # nobody else sets these
+OUT = re.compile(r"[a-z]:|[\\/]|(.*[\\/])?\.\.([\\/]|$)", re.I)  # how a path begins that leaves the unit's folders, or steps out of them
 # What keeps the client from any tool, connector or page of its own, from asking for ours one by one, and from cutting off an answer
 # with a picture; and then from telling the solver of the machine, the date, notes and memories. The names stand in the client's file;
 # what they do is not shown yet, and none was found there for the account's address (packet.md, section 2).
@@ -80,15 +94,44 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     """The unit's file, its task and the record of its start state, if they hold what they have to."""
     config = check.load(path)
     kept = config.get("record")
-    if {name: type(value) for name, value in config.items()} != FIELDS | ({"record": dict} if "record" in config else {}) \
+    allowed = FIELDS | ({"record": dict} if "record" in config else {}) | ({"limits": dict} if "limits" in config else {})
+    if {name: type(value) for name, value in config.items()} != allowed \
             or kept is not None and {name: type(value) for name, value in kept.items()} != private_record.OPTION \
-            or config["channel"] not in ("paid", "subscription") or not (named := spend.UNIT.fullmatch(config["unit"])):
+            or config["channel"] not in ("paid", "subscription", "script") or not (named := spend.UNIT.fullmatch(config["unit"])):
         raise Stop("fixture", "the unit's file does not hold what it has to")
-    task = next((task for task in check.load(HERE / "tasks.json")["tasks"] if task["id"] == named[1]), None)
+    is_rehearse = config["unit"].startswith("rehearse/")
+    if (config["channel"] == "script") != is_rehearse or config["channel"] == "script" and config["long"]:
+        raise Stop("fixture", "channel script is only for short rehearse/<task>/<n> units")
+    run = named_run(config["unit"])
+    is_long = named[1] in check.LONG_IDS
+    if is_long and config["channel"] != "subscription":
+        raise Stop("fixture", f"{named[1]} uses the subscription channel only; paid is refused")
+    if config["long"] != is_long:
+        raise Stop("fixture", f"`long` must be {'true' if is_long else 'false'} for {named[1]}")
+    if {name: type(value) for name, value in config["ready"].items()} != {"session": str, "services": list}:
+        raise Stop("fixture", "`ready` holds the session and the services, and the build is the seal's")
+    pool = check.load_long()["tasks"] if is_long else check.load(HERE / "tasks.json")["tasks"]
+    task = next((task for task in pool if task["id"] == named[1]), None)
     if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
+    if "limits" in config:
+        if run in spend.FORMAL:
+            raise Stop("fixture", "only a trial unit may give limits of its own")
+        given_limits = config["limits"]
+        if list(given_limits) != ["decisions", "actions", "minutes"] or not all(type(n) is int and n > 0 for n in given_limits.values()):
+            raise Stop("fixture", "trial limits must give positive whole decisions, actions and minutes")
+        task = task | {"limits": given_limits}
+    open_fields = [name for name, value in task["limits"].items() if value is None]
+    if run == "run1" and "orbits" in task and task["orbits"] is None:
+        open_fields.append("orbits")
+    if open_fields:
+        raise Stop("fixture", f"{task['id']} cannot start: open {', '.join(open_fields)} must be decided by the owner")
     if not config["command"] or not str(config["command"][0]).startswith("{program}/") or ".." in Path(config["command"][0]).parts:
         raise Stop("fixture", "the command does not start a file of the program's folder")
+    given = {name.upper(): str(value) for name, value in config["environment"].items()}
+    led = [*map(str, config["command"][1:]), *(value for name, value in given.items() if name.startswith("M600_"))]
+    if LOG not in config["command"] or given.keys() & {*OURS, private_record.VARIABLE} or any(map(OUT.match, led)):
+        raise Stop("fixture", f"the command does not write {LOG}, a path leads out of the unit's folders, or the environment sets one of {', '.join(OURS)}")
     if config["channel"] == "paid" and not paid.usable(os.environ.get(KEY, "")):
         raise Stop("fixture", f"{KEY} is not set, or it is not one line of printable ASCII characters without spaces and quotation marks")
     if config["channel"] == "subscription":
@@ -96,47 +139,79 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     if kept:
         reached = [path.parent, Path(config["world"]).parent, check.ROOT, *(Path(config[name]) for name in ("program", "start", "login") if config[name])]
         kept["folder"] = str(private_record.apart(Path(kept["folder"]), reached))
-    state = check.load(Path(config["start"]) / f"{task['id']}.json")
+    start_id = task.get("start", task["id"])
+    state = check.load(Path(config["start"]) / f"{start_id}.json")
     practice = state.get("practice_fixture")  # the program opens it inside the unit's own copy, and it has to be part of that
-    if practice and not (practice.startswith(f"{task['id']}/") and ".." not in Path(practice).parts
+    if practice and not (practice.startswith(f"{start_id}/") and ".." not in Path(practice).parts
                          and (Path(config["start"]) / practice).is_file()):
         raise Stop("fixture", "the practice copy does not lie in the start state")
     return config, task, state
 
 
-def seal(run: str, program: Path) -> dict:
-    """Writes down once for a run what files its program has. Until the mark is there too, nothing is sealed, and it can be done again."""
+def named_run(name: str) -> str:
+    try:
+        return spend.run_of(name)
+    except spend.Refused:
+        raise Stop("fixture", "this is no name of a run: the formal ones are run1 and run2, and no other begins with 'run'") from None
+
+
+def seal(run: str, program: Path, api=None) -> dict:
+    """Writes down once for a run what files its program has, what it is, and on which card and screen it runs. Until the mark is there too,
+    nothing is sealed, and it can be done again."""
     if not spend.UNIT.fullmatch(f"{run}/M1/1") or not program.is_absolute():
         raise Stop("fixture", "this is no name of a run, or the folder has no whole path")
+    named_run(run)
     place, mark = (spend.LEDGER.with_name(folder) / name for folder, name in (("programs", f"{run}.json"), ("units", f"{run}.program.json")))
     with spend.locked(spend.LEDGER.with_name("driver"), 0):
         spend.Ledger().carry()
         if mark.exists():
             raise Stop("fixture", "the program of this run is sealed already")
-        listed = {"format": SEAL, "run": run, "files": surroundings.contents(program)}
+        files, name = surroundings.contents(program), program / NAMED
+        if name.exists() and check.load(name) != {"run": run}:
+            raise Stop("fixture", f"this program's folder belongs to {check.load(name).get('run')}")
+        found, screen = facts.read(program), (api or window.Api()).screen()
+        if not name.exists():
+            spend.replaced(name, {"run": run})
+            files = surroundings.contents(program)
+        listed = {"format": SEAL, "run": run, "formal": run in spend.FORMAL, "card": screen["card"],
+                  "screen": {name: value for name, value in screen.items() if name != "card"}, "facts": found, "files": files}
         for folder in (place.parent, mark.parent):
             folder.mkdir(exist_ok=True)
         spend.replaced(place, listed)
         spend.replaced(mark, {"rows": 1, "head": record.sha(place.read_bytes())})
         spend.Ledger().carry()
-    return {"class": "sealed", "run": run, "files": len(listed["files"]), "digest": record.sha(place.read_bytes()), "stops_run": False}
+    return {"class": "sealed", **{name: listed[name] for name in ("run", "formal", "card", "screen", "facts")}, "files": len(files),
+            "digest": record.sha(place.read_bytes()), "stops_run": False}
 
 
-def sealed(run: str, program: Path) -> str:
-    """The digest of the run's list, if the program's folder holds exactly the files that stand in it."""
+def listing(run: str) -> tuple[str, dict]:
+    """The digest of the run's list, and the list."""
     rows, digest = spend.Ledger().marked(f"{run}.program")
     if not rows:
         raise Stop("fixture", "nobody has sealed the program of this run")
     data = spend.LEDGER.with_name("programs").joinpath(f"{run}.json").read_bytes()
     if rows != 1 or record.sha(data) != digest:
         raise Stop("damaged evidence", "the list of the program's files is not the one that was sealed")
-    listed = json.loads(data)["files"]
+    whole = json.loads(data)
+    if (whole["format"], whole["run"], whole["formal"]) != (SEAL, run, run in spend.FORMAL):
+        raise Stop("damaged evidence", f"the list is no seal of {run}")
+    return digest, whole
+
+
+def sealed(run: str, program: Path) -> str:
+    """The digest of the run's list, if the program's folder holds exactly the files that stand in it and is by them what the list says
+    that it is."""
+    digest, whole = listing(run)
+    listed = whole["files"]
     try:
         found = surroundings.contents(program)
+        if other := sorted(name for name in {*listed, *found} if listed.get(name) != found.get(name)):
+            raise Stop("wrong identity", f"files of the program that are not as they were sealed: {len(other)}, the first is {other[0]}")
+        now = facts.read(program)
     except Stop as error:  # a link, or nothing at all: that was not so when it was sealed
         raise Stop("wrong identity", error.note) from None
-    if other := sorted(name for name in {*listed, *found} if listed.get(name) != found.get(name)):
-        raise Stop("wrong identity", f"files of the program that are not as they were sealed: {len(other)}, the first is {other[0]}")
+    if other := [name for name in whole["facts"] if now[name] != whole["facts"][name]]:
+        raise Stop("wrong identity", f"this checkout reads something else in the program than at the seal: {', '.join(other)}")
     return digest
 
 
@@ -146,22 +221,39 @@ class Parts:
     def __init__(self, path: Path, config: dict, task: dict, state: dict, api, clock) -> None:
         self.folder, self.config, self.task, self.state, self.api, self.clock = path.parent, config, task, state, api, clock
         self.start, self.world, self.program = (Path(config[name]) for name in ("start", "world", "program"))
-        self.ledger = spend.Ledger()
         texts = [*surroundings.private(Path(config["private"])), str(self.start)]  # nothing of the start state but the unit's copy
         texts += [config["record"]["folder"]] if "record" in config else []
+        self.start_id = task.get("start", task["id"])
         self.search = surroundings.Search(texts, self.program, {
-            "the start state's record": (self.start / f"{task['id']}.json").read_text(encoding="utf-8")})
+            "the start state's record": (self.start / f"{self.start_id}.json").read_text(encoding="utf-8")})
+        self.run = config["unit"].partition("/")[0]
+        if config["channel"] == "script":
+            self.ledger, self.is_ = None, facts.read(self.program)
+            digest = record.sha(json.dumps(surroundings.contents(self.program), sort_keys=True).encode())
+            screen = (self.api or window.Api()).screen()
+            listed = {"formal": False, "card": screen["card"], "screen": {k: v for k, v in screen.items() if k != "card"}}
+        else:
+            self.ledger = spend.Ledger()
+            digest, listed = listing(self.run)  # what the folder holds is compared before the first start
+            self.is_ = listed["facts"]
+        if not config["safe"] and self.is_["overlay"] is None:
+            raise Stop("fixture", "the program's folder has no overlay, and the unit is not in safe mode")
+        if other := private_record.foreign(self.start / self.start_id, (self.is_["identity"], self.is_["jumble"])):
+            raise Stop("fixture", f"the start state is of another model than the program: {other[0]}")
         self.known = {name: state.get(name) for name in ("named", "history", "practice_fixture", "state_digest", "files_digest")} | {
-            "ready": config["ready"], "program": self.ledger.marked(f"{config['unit'].split('/')[0]}.program")[1]}
+            "ready": config["ready"] | {"build": self.is_["build"]}, "program": digest, "formal": listed["formal"],
+            "shows": {"card": listed["card"], "screen": listed["screen"], "overlay": "safe mode" if config["safe"] else self.is_["overlay"]}}
 
     def named(self, part: str) -> str:
         """The name of the part's mark beside the ledger."""
         return f"{self.config['unit'].replace('/', '.')}.{part}"
 
     def begun(self, part: str) -> bool:
-        return (self.folder / part).exists() or self.ledger.marked(self.named(part))[0] > 0
+        return (self.folder / part).exists() or (self.ledger is not None and self.ledger.marked(self.named(part))[0] > 0)
 
     def evidence(self, part: str, world: Path) -> record.Evidence:
+        if self.ledger is None:
+            return record.Evidence(self.folder / part, world, self.folder / f"{part}.mark.json", (0, ""))
         name = self.named(part)
         return record.Evidence(self.folder / part, world, spend.LEDGER.with_name("units") / f"{name}.json", self.ledger.marked(name))
 
@@ -169,22 +261,35 @@ class Parts:
         def filled(events: Path) -> tuple[list[str], dict[str, str]]:
             def fill(text: str) -> str:
                 return text.replace("{world}", str(world)).replace("{program}", str(self.program)).replace("{events}", str(events))
-            # A unit's window has one size, writes ready.json and previews, and closes without a question (renderer/shell/README.md).
-            return [fill(text) for text in self.config["command"]], {name: fill(text) for name, text in self.config["environment"].items()} | {"M600_UNIT": "1"}
+            # A unit's window has one size, writes ready.json and previews, opens the folder `files` beside that of its session, and closes
+            # without a question (renderer/shell/README.md).
+            given = {"M600_UNIT": "1", "M600_EVENTS_DIR": str(events), "M600_SESSION_DIR": str(world / "session"), "M600_OVERLAY_DIR": str(world / facts.OVERLAY),
+                     "M600_BUILD_IDENTITY": self.is_["build"]} | ({"M600_SAFE_MODE": "1"} if self.config["safe"] else {})
+            return [fill(text) for text in self.config["command"]], {name: fill(text) for name, text in self.config["environment"].items()} | given
 
         def started() -> tuple[list[str], dict[str, str], Path, Path]:
             events = next(one for number in itertools.count(1) if not (one := world / "events" / str(number)).exists())
             events.mkdir(parents=True)
             command, added = filled(events)
             return command, surroundings.environment(world, added), world, events / "ready.json"
+
+        def shown() -> dict:
+            """An overlay that the program could not use it has laid aside, and it runs without one."""
+            aside = any((world / facts.OVERLAY).glob("overlay.set-aside-*"))
+            return seat.facts() | {"overlay": "laid aside" if aside else self.known["shows"]["overlay"]}
         seat = window.Window(started, self.api, self.clock)
-        unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, seat, evidence, long=long, rest=rest, clock=self.clock)
+        unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, seat, evidence, long=long, rest=rest, clock=self.clock,
+                    allow_restart=self.config["channel"] == "script")
         if kept := self.config.get("record"):
             unit.record = seat.record = private_record.Record(Path(kept["folder"]), self.named(evidence.folder.name), evidence.folder, {
                 "build": self.known["program"], "fixture": self.state["files_digest"], "unit": self.config["unit"]},
-                {name: value for name, value in kept.items() if name != "folder"}, world)
+                {name: self.is_[name] for name in private_record.PINS}, world)
         unit.back = unit.back if back is None else back
-        unit.same = lambda: sealed(self.config["unit"].split("/")[0], self.program)
+
+        def same_unsealed() -> None:
+            if record.sha(json.dumps(surroundings.contents(self.program), sort_keys=True).encode()) != self.known["program"]:
+                raise Stop("wrong identity", "files of the program changed during rehearsal")
+        unit.same, unit.facts = (same_unsealed if self.ledger is None else lambda: sealed(self.run, self.program)), shown
         unit.search = self.search.at(world, *filled(world / "events"), {"the prompt": unit.prompt, "the note": unit.back or ""})
         return unit
 
@@ -255,7 +360,7 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         shutil.copytree(parts.world, place)
     else:  # an entry that was there before had its own world, and nobody has played in the unit's
         for world in (parts.world, place)[number > 1:]:
-            surroundings.prepare(world, parts.start / task["id"], state)
+            surroundings.prepare(world, parts.start / parts.start_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
     first = plays(parts.unit(ENTRY, place, parts.evidence(part, place), whole.back))
     lost = first.get("record") == "lost"
     if first["stops_run"]:
@@ -271,6 +376,9 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
 def play(path: Path, rest=bool, api=None, clock=time) -> dict:
     """Plays a unit as far as it goes. One driver at a time plays on a machine, and the ledger holds the last row of all evidence."""
     given = read(path)
+    if given[0]["channel"] == "script":
+        import rehearse
+        return rehearse.play_unit(path, api=api, clock=clock)
     with spend.locked(spend.LEDGER.with_name("driver"), 0):
         spend.Ledger().carry()
         result = both(path, *given, rest, api, clock)
@@ -290,6 +398,10 @@ def main(argv: list[str]) -> int:
             raise KeyboardInterrupt
         asked.set()
     try:
+        if argv[0] == "imported":
+            found = private_record.imported([Path(name) for name in argv[1:]])
+            print("\n".join(found) or "no action used an imported macro")
+            return int(bool(found))
         if argv[0] == "seal":
             result = seal(argv[1], Path(argv[2]))
         else:

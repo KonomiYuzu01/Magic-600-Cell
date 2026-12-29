@@ -17,6 +17,8 @@ public readonly record struct RecordPlace(long Solve, long? Entry);
 public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Practice, bool? Complete, IReadOnlyList<RecordStep>? Finished, IReadOnlyList<RecordStep> Elsewhere,
     string? Words, string File, long? Days, long? Turns, IReadOnlyList<(string Name, long Times)>? Macros)
 {
+    // When its last step was made: the day in the name of its file.
+    public string? Last { get; init; }
     public const string Row = "session.completion", Note = "solve.record.note", Export = "file.solve.record.export";
 
     public static SolveRequest<SolveRecord> Request(long solve) => new($"{{\"read\":\"solve.record\",\"solve\":{RecordText.Plain(solve)}}}", root =>
@@ -25,7 +27,8 @@ public sealed record SolveRecord(long Solve, bool Jumble, string? Start, bool Pr
         long? number(string name) => r.GetProperty(name) is { ValueKind: not JsonValueKind.Null } given ? given.GetInt64() : null;
         return new SolveRecord(r.GetProperty("solve").GetInt64(), r.GetProperty("puzzle").GetString() == "jumble-on", r.GetProperty("start").GetString(), r.GetProperty("practice").GetBoolean(),
             r.GetProperty("complete") is { ValueKind: not JsonValueKind.Null } whole ? whole.GetBoolean() : null, Steps(r.GetProperty("finished")), Steps(r.GetProperty("elsewhere"))!, Said(r),
-            r.GetProperty("file").GetString()!, number("days"), number("turns"), All(r.GetProperty("macros"), one => (one.GetProperty("name").GetString()!, one.GetProperty("times").GetInt64())));
+            r.GetProperty("file").GetString()!, number("days"), number("turns"), All(r.GetProperty("macros"), one => (one.GetProperty("name").GetString()!, one.GetProperty("times").GetInt64())))
+            { Last = r.GetProperty("last").GetString() };
     });
 
     private static T[]? All<T>(JsonElement list, Func<JsonElement, T> one) => list.ValueKind == JsonValueKind.Null ? null : list.EnumerateArray().Select(one).ToArray();
@@ -78,8 +81,9 @@ public static class RecordText
         string line = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)); int cut = line.Length <= 40 ? line.Length : Math.Max(line.LastIndexOf(' ', 40), 20);
         return $"Words of the record: \u201c{line[..cut]}{(cut < line.Length ? "\u2026" : "")}\u201d";
     }
-    // A stretch has the day of its own step in its name, and none where that is not known.
-    public static string Name(SolveRecord r, RecordStep? step) => step == null ? r.File : "600-cell-solve" + (SolveHistoryWords.Time(step.Utc, TimeZoneInfo.Utc) is { } time ? "-" + time[..10] : "") + ".json";
+    // The day in a name is the one that the record shows, not the host's, which is that of UTC. A stretch has the day of its own step,
+    // and none where that is not known; the whole solve then has the host's name.
+    public static string Name(SolveRecord r, RecordStep? step, TimeZoneInfo zone) => SolveHistoryWords.Time(step == null ? r.Last : step.Utc, zone) is { } time ? $"600-cell-solve-{time[..10]}.json" : step == null ? r.File : "600-cell-solve.json";
 }
 
 // A file that the solver asked for, for the opening and the place that they saw then.
@@ -107,11 +111,11 @@ public sealed class RecordModel
     public const int Most = 2000;
     // Typed words. Later: they go once the present state is read. Sent: the host took them, and they stand here until it is.
     private sealed record Draft(string Text, string? Why = null, bool Sent = false, bool Later = false);
-    private readonly IRecordHost host;
+    private readonly IRecordHost host; private readonly TimeZoneInfo zone;
     private readonly Dictionary<RecordPlace, Draft> drafts = new();
     private SolveMoment? present, of; private string? session, untold; private long? solve; private bool due; private (ulong Job, string Name)? writes;
 
-    public RecordModel(IRecordHost host) => this.host = host;
+    public RecordModel(IRecordHost host, TimeZoneInfo? zone = null) => (this.host, this.zone) = (host, zone ?? TimeZoneInfo.Local);
     public event Action? Changed;
     public SolveMoment? Present => present;
     public SolveRecord? Shown { get; private set; }
@@ -220,7 +224,7 @@ public sealed class RecordModel
         bool words = WithWords; WithWords = false; Save();
         if (!Files || present is not { } at) return null;
         if (words && drafts.TryGetValue(Place, out Draft? typed) && !typed.Sent) { host.Say(RecordText.WordsFirst, true); return null; }
-        return new RecordFile(at.Opening, Place, words, RecordText.Name(Shown!, Chosen));
+        return new RecordFile(at.Opening, Place, words, RecordText.Name(Shown!, Chosen, zone));
     }
 
     public void Write(RecordFile file, string destination, bool replace = false)

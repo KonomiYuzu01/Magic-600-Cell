@@ -32,9 +32,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FOLDER = ROOT / "renderer" / "shell" / "k2_reference"
 sys.path[:0] = [str(FOLDER), str(ROOT / "tests")]
 
+import calls  # noqa: E402
 import cards  # noqa: E402
 import check  # noqa: E402
 import driver  # noqa: E402
+import facts  # noqa: E402
 import fakes  # noqa: E402
 import feel  # noqa: E402
 import fixtures  # noqa: E402
@@ -260,15 +262,18 @@ class Openings(Case):
             self.assertFalse([script["id"] for script in SCRIPTS if check.leaks(script, text, public)], name)
             self.assertEqual("What you know: No prior lessons. Use only" in text, name in ("M1", "M11"), name)
 
-    def test_r3_14_the_names_are_bare_and_as_many_as_the_task_says(self):
+    def test_r3_14_the_names_stay_in_the_folder_and_are_as_many_as_the_task_says(self):
         def names(task, **more):
             return driver.opening(check.solver_view(TASK[task]), "", start(task, named=NAMES[task] | more))
         for task, field, bad in (
                 ("M10", "the two logs", ("one.c600log", "one.c600log and one.c600log", "one and two and three", " and two", "one and  two",
-                                         "logs/one and two", "C:one and two", "", None, "one\nand two")),
+                                         "../one and two", "logs//one and two", "/one and two", "logs/./one and two",
+                                         "C:one and two", "", None, "one\nand two")),
                 ("M9", "the archive manifest", ("a.json and b.json", "folder\\a.json", " a.json", "")),
                 ("M9", "the claim files", ("one.json", "one.json and one.json"))):
             names(task)
+            for text in (["files/one.c600log and files/two.c600log"] if task == "M10" else []):  # as the start state names them
+                self.assertIn(text, names(task, **{field: text}))
             for text in bad:
                 with self.subTest(field, text=text), self.assertRaisesRegex(Stop, "fixture"):
                     names(task, **{field: text})
@@ -1117,9 +1122,11 @@ class Surroundings(Case):
                 surroundings.prepare(self.folder / "other", made, bad)
         (made / "files").mkdir()
         (made / "files" / "one.json").write_text("{}")
-        with self.assertRaisesRegex(Stop, "cannot be told yet to open"):
-            surroundings.prepare(self.folder / "other", made, {"files_digest": fixtures.digest(made)})
-        self.assertFalse((self.folder / "other").exists())
+        overlay = self.folder / "overlay"
+        overlay.mkdir()
+        (overlay / "overlay.json").write_text("{}")
+        surroundings.prepare(self.folder / "other", made, {"files_digest": fixtures.digest(made)}, overlay)
+        self.assertEqual([(self.folder / "other" / name).read_text() for name in ("files/one.json", "overlay/overlay.json")], ["{}"] * 2)
 
     def test_a_sign_in_brings_no_setting(self):
         login = self.folder / "login"
@@ -1131,6 +1138,15 @@ class Surroundings(Case):
             (login / name).write_text("{}")
             self.assertRaisesRegex(Stop, re.escape(name), surroundings.signed, login)
             (login / name).unlink()
+
+    def test_a_short_name_counts_where_it_stands_by_itself(self):
+        program = self.folder / "short"
+        program.mkdir()
+        for data, found in ((b"canvasitemmaterial", 0), (b"on TEMM: ok", 1), (b"c:/temm", 1), (b"systemmax temm_1", 1), (b"temmx xtemm", 0),
+                            ("itemmax".encode("utf-16-le"), 0), ("at temm.".encode("utf-16-le"), 1), (b"temm", 1)):
+            (program / "a.dll").write_bytes(data)
+            with self.subTest(data):
+                self.assertEqual(len(surroundings.Search(["TEMM"], program, {}).first), found)
 
     def test_the_search_finds_a_private_text_wherever_it_stands(self):
         listed, program = self.folder / "private.txt", self.folder / "program"
@@ -1231,6 +1247,63 @@ class Windows(Case):
         self.assertEqual((drag[:3], drag[-2:], len(drag)), (
             [("move", 0, 100), ("button", "left", True), ("move", 10, 90)], [("move", 100, 0), ("button", "left", False)], 13))
 
+    def test_a_keyboard_is_a_us_one_by_its_keys_and_not_by_its_language(self):
+        codes = {window.SCAN[name]: sign for name, sign in window.SIGNS.items()}
+        self.assertEqual(len(codes), 47)
+
+        class Machine:
+            GetWindowThreadProcessId = staticmethod(lambda handle, out: 1)
+
+            def __init__(self, layout, swapped=False, **other):
+                self.signs = codes | {window.SCAN[name]: sign for name, sign in other.items()}
+                self.GetKeyboardLayout, self.GetSystemMetrics = lambda thread: layout, lambda which: int(swapped)
+                self.MapVirtualKeyExW = lambda key, kind, held: (key if kind == 3 else ord(self.signs[key])) if held == layout else 0
+        for machine, wanted in ((Machine(0x04090409), window.US), (Machine(0x08040804), window.US), (Machine(0x08040804, True), 0),
+                                (Machine(0x04070407, Y="Z", Z="Y"), 0x0407), (Machine(0x08090809, Apostrophe="#"), 0x0809),
+                                (Machine(0x04090409, A="Q"), 0)):
+            self.assertEqual(window.Api.keyboard(machine, 7), wanted)
+
+    def test_the_window_comes_to_the_front_when_windows_refuses_it(self) -> None:
+        """Without a right to the front the title bar is clicked, and only where the program's own window lies."""
+        class Desk:
+            gives, over = False, False
+
+            def __init__(self) -> None:
+                self.top, self.sent, self.laid = 1, [], []
+
+            def SetForegroundWindow(self, one: int) -> None:
+                self.top = one if self.gives else self.top
+
+            def SetWindowPos(self, one: int, place: int, *rest: int) -> None:
+                self.laid.append((one, place, rest[-1]))
+
+            def front(self) -> int:
+                return self.top
+
+            def pointer(self) -> tuple[int, int]:
+                return 5, 6
+
+            def size(self, one: int) -> tuple[int, int]:
+                return 1280, 720
+
+            def on_screen(self, one: int, x: int, y: int) -> tuple[int, int]:
+                return 100 + x, 50 + y
+
+            def under(self, x: int, y: int) -> int:
+                return 1 if self.over else 7
+
+            def send(self, event: tuple) -> bool:
+                self.sent.append(event)
+                return True
+        given, refused, covered = Desk(), Desk(), Desk()
+        given.gives, covered.over = True, True
+        for desk in (given, refused, covered):
+            window.Api.bring_to_front(desk, 7)
+        self.assertEqual((given.top, given.laid, given.sent), (7, [], []))
+        self.assertEqual(refused.laid, [(7, -1, 0x13), (7, -2, 0x13)])
+        self.assertEqual(refused.sent, [("move", 740, 38), ("button", "left", True), ("button", "left", False), ("move", 5, 6)])
+        self.assertEqual(covered.sent, [])
+
     def test_an_event_as_windows_takes_it(self):
         desktop = (-1920, 0, 4480, 1440)
 
@@ -1259,7 +1332,7 @@ class Windows(Case):
 
     def test_the_program_starts_and_comes_to_the_front(self):
         self.assertEqual(self.window.open(), fakes.READY)
-        self.assertEqual(self.api.log, [("empty clipboard", None), ("start", ["game.exe"], {"A": "b"}, self.folder)])
+        self.assertEqual(self.api.log, [("empty clipboard", False), ("start", ["game.exe"], {"A": "b"}, self.folder)])
         self.assertEqual(self.api.focus, self.api.OURS)
 
     def test_what_keeps_a_window_from_opening(self):
@@ -1283,10 +1356,10 @@ class Windows(Case):
     def test_a_picture_is_the_window_at_rest(self):
         self.opened()
         self.api.pixels = [self.drawn(2), self.drawn(3), self.drawn(3)]
-        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0}))  # nothing to compare with
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0, "capture": self.window.capture}))  # nothing to compare with
         self.do(press("U"))
         self.clock.sleep(1)
-        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0}))  # nothing changed
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": [], "previews": 0, "capture": self.window.capture}))  # nothing changed
         self.api.pixels = [self.drawn(n % 200 + 1) for n in range(1000)]  # it never rests
         before = self.clock.now
         self.window.see()
@@ -1318,6 +1391,19 @@ class Windows(Case):
         lines = itertools.count(1)
         self.api.draw = lambda *_: (self.count.write_bytes(b"\n" * next(lines)), self.drawn(1))[1]  # it never rests
         self.assertEqual(self.window.see()[1]["previews"], len(self.count.read_bytes()) - 2)  # the last picture is not trusted to show the last
+
+    def test_a_picture_says_when_its_last_look_was_taken(self):
+        self.opened()
+        draw, drawn = self.api.draw, []
+
+        def timed(*given):
+            drawn.append(self.clock.perf_counter_ns())
+            return draw(*given)
+        self.api.draw = timed
+        self.api.pixels = [self.drawn(2), self.drawn(3), self.drawn(3), self.drawn(3)]
+        before, after = self.window.see()[1]["capture"]
+        self.assertGreater(len(drawn), 2)
+        self.assertTrue(drawn[-2] < before < drawn[-1] < after, "it is not the last look")
 
     def test_what_moves_after_an_input_stands_in_a_row_under_the_picture(self):
         def row(*looks):
@@ -1369,7 +1455,7 @@ class Windows(Case):
     def test_an_action_is_sent_to_the_window_alone(self):
         self.opened()
         self.assertEqual(self.do(click(3, 4)), DONE)
-        self.assertEqual(self.api.log, [("empty clipboard", 77), ("move", 103, 54), ("button", "left", True), ("button", "left", False)])
+        self.assertEqual(self.api.log, [("empty clipboard", True), ("move", 103, 54), ("button", "left", True), ("button", "left", False)])
         other = fakes.Windows.OTHER
         cases = (({"under_1": other}, NOTHING, 0), ({"under_2": other}, PART, 1), ({"send_1": True}, NOTHING, 0), ({"send_2": True}, PART, 1),
                  ({"pointer_1": (900, 900)}, PART, 1), ({"front_1": other}, "lost focus", 0), ({"front_3": other}, "lost focus", 2),
@@ -1466,6 +1552,115 @@ class Windows(Case):
         self.assertRaisesRegex(Stop, "private text in reach", self.do, press("V", "Ctrl"))
         self.assertEqual(self.api.down, set())
 
+    def copy(self, ready=True, counts=True):
+        """The window of a practice copy comes up in front, with a folder of its own in the run's."""
+        folder = self.folder / "practice-1"
+        folder.mkdir()
+        if counts:
+            (folder / "previews").write_bytes(b"")
+        if ready:
+            (folder / "ready.json").write_text("{}", encoding="utf-8")
+        self.api.found, self.api.focus = [self.api.OURS, self.api.COPY], self.api.COPY
+        return folder
+
+    def test_a_practice_copy_is_seen_and_played_in_its_own_window(self):
+        self.opened()
+        self.window.see()
+        self.copy()
+        self.assertEqual((self.do(press("U")), self.window.went()), (NOTHING, []))  # nobody has shown it to the solver yet
+        self.assertEqual((self.window.see()[1].get("copy"), self.api.drawn), (True, self.api.COPY))
+        self.assertEqual((self.do(click(3, 4)), len(self.window.went())), (DONE, 3))
+        self.api.focus = self.api.OURS  # back in the solve's window, which nobody has looked at since
+        self.assertEqual((self.do(press("U")), self.window.went()), (NOTHING, []))
+        self.assertEqual((self.window.see()[1].get("copy"), self.api.drawn), (None, self.api.OURS))
+        self.assertEqual(self.do(press("U")), DONE)
+
+    def test_a_list_that_brings_the_copy_up_breaks_off(self):
+        """Not one event of an action goes to a window that came up in the middle of it."""
+        self.opened(send_3=lambda: self.copy() and None)
+        self.window.see()
+        self.assertEqual(self.do({"do": "type", "text": "abc"}), PART)
+        self.assertEqual(len(self.window.went()), 3)
+
+    def test_the_solve_comes_back_when_the_copy_has_closed(self):
+        self.opened()
+        self.copy()
+        self.window.see()
+        self.api.found, self.api.focus = [self.api.OURS], self.api.OTHER  # Windows gives the front to whoever is next
+        self.window.see()
+        self.assertEqual((self.api.drawn, self.api.focus, self.do(press("U"))), (self.api.OURS, self.api.OURS, DONE))
+        self.api.focus = self.api.OTHER  # but another program in front stays what it is
+        self.window.see()
+        self.assertRaisesRegex(Stop, "lost focus", self.do, press("U"))
+
+    def test_a_copy_that_is_closing_is_no_fault(self):
+        """It answers no more, draws nothing or has lost its size while it still stands; then it is gone. One that stays so is a fault."""
+        unwilling = {"answers": lambda *at: False, "draw": lambda *at: None, "size": lambda *at: (0, 0)}
+        for name, broken in unwilling.items():
+            for stays in (False, True):
+                with self.subTest(name, stays=stays):
+                    self.setUp()
+                    self.opened()
+                    self.copy()
+                    self.window.see()
+                    began, real, sleep = self.clock.now, getattr(self.api, name), self.clock.sleep
+                    setattr(self.api, name, lambda handle, *at, real=real, broken=broken: broken() if handle == self.api.COPY else real(handle, *at))
+
+                    def gone(seconds):
+                        sleep(seconds)
+                        if self.clock.now > began + 4 and not stays:
+                            self.api.found, self.api.focus = [self.api.OURS], self.api.OTHER
+                    self.clock.sleep = gone
+                    if stays:
+                        self.assertRaisesRegex(Stop, "no answer from the program|wrong size", self.window.see)
+                    else:
+                        self.assertEqual((self.window.see()[1].get("copy"), self.api.drawn, self.api.focus), (None, self.api.OURS, self.api.OURS))
+                        self.assertLess(self.clock.now, began + 20)
+
+    def test_the_copys_previews_count_too(self):
+        self.opened()
+        self.count.write_bytes(b"1\n")
+        folder = self.copy()
+        self.assertEqual(self.window.see()[1]["previews"], 1)
+        (folder / "previews").write_bytes(b"1\n2\n")
+        self.assertEqual(self.window.previews(), 3)
+
+    def test_a_copy_that_does_not_get_ready_or_does_not_count_is_not_played(self):
+        for given, reason in ((dict(ready=False), "no answer from the program"), (dict(counts=False), "incomplete evidence")):
+            with self.subTest(reason):
+                self.setUp()
+                self.opened()
+                self.copy(**given)
+                self.assertRaisesRegex(Stop, reason, self.window.see)
+        self.setUp()
+        self.opened()
+        folder, began = self.copy(ready=False), self.clock.now
+
+        def sleep(seconds, real=self.clock.sleep):  # it gets ready after some seconds, and nobody sees it half made
+            real(seconds)
+            if self.clock.now > began + 6:
+                (folder / "ready.json").write_text("{}", encoding="utf-8")
+        self.clock.sleep = sleep
+        self.assertEqual((self.window.see()[1].get("copy"), self.clock.now > began + 6), (True, True))
+
+    def test_a_program_that_closes_takes_its_copy_with_it(self):
+        self.opened()
+        self.copy()
+        self.window.see()
+        asked, self.api.ask_to_close = [], lambda handle: (asked.append(handle), vars(self.api).update(found=[], exit=0))
+        self.assertEqual((self.window.close(), asked), ({"code": 0, "ended": False}, [self.api.OURS]))
+        self.setUp()
+        self.opened()
+        self.copy()
+        self.api.ask_to_close = lambda handle: vars(self.api).update(exit=0)  # the copy stays: it had to be ended
+        self.assertEqual(self.window.close(), {"code": 0, "ended": True})
+
+    def test_what_a_start_shows_of_itself(self):
+        self.opened()
+        self.assertEqual(self.window.facts(), {"card": None, "screen": fakes.SCREEN})
+        (self.folder / "godot.log").write_text(fakes.LOG.format("NVIDIA GeForce RTX 4080 SUPER"), encoding="utf-8")
+        self.assertEqual(self.window.facts()["card"], "NVIDIA GeForce RTX 4080 SUPER")
+
     def test_the_program_is_closed_or_ended(self):
         self.opened()
         self.assertEqual(self.window.close(), {"code": 0, "ended": False})
@@ -1483,8 +1678,9 @@ class Windows(Case):
     def test_the_calls_of_windows_exist(self):
         """Only their names and types, and what changes nothing: no window opens and no input is sent."""
         api = window.Api()
-        self.assertEqual(api.windows(0), [])
+        self.assertEqual((api.windows(), api.job.processes()), ([], []))
         self.assertFalse(api.exists(0))
+        self.assertEqual({name: type(value) for name, value in api.screen().items()}, {"card": str} | dict.fromkeys(fakes.SCREEN, int))
         self.assertGreater(api.GetSystemMetrics(78), 0)
 
     @unittest.skipUnless(sys.platform == "win32", "the calls of Windows")
@@ -1499,7 +1695,8 @@ class Windows(Case):
             while not (self.folder / "inner").exists() or not (pid := (self.folder / "inner").read_text()):
                 self.assertLess(time.monotonic(), until)
                 time.sleep(0.05)
-            self.assertEqual((process.poll(), api.windows(process.pid)), (None, []))
+            self.assertEqual((process.poll(), api.windows()), (None, []))
+            self.assertLessEqual({process.pid, int(pid)}, set(api.job.processes()))  # a practice copy is such a second one
             end()
             self.assertIsNotNone(process.wait(300))
             self.assertTrue(Subscription.gone(self, pid), "what the program started is still there")
@@ -1511,7 +1708,7 @@ class Paid(Case):
     """The paid channel up to the bytes of its requests, on a temporary ledger."""
 
     def setUp(self):
-        super().setUp()
+        Case.setUp(self)
         spend.Ledger().create()
 
     def played(self, unit, turns, faults=None, **more):
@@ -2265,13 +2462,13 @@ class Host:
 
 class Solve:
     """A journal with just what the reader of the stream looks at."""
-    EPOCHS = itertools.count(1)
+    EPOCHS, MODEL = itertools.count(1), fakes.FULL
 
     def __init__(self, folder):
         self.path, self.epoch = folder / "journal", next(self.EPOCHS)
         folder.mkdir(parents=True, exist_ok=True)
         if not self.path.exists():
-            self.add({"record": "command_session", "epoch": self.epoch, "start": record.sha(b"solved"), "session": folder.name})
+            self.add({"record": "command_session", "epoch": self.epoch, "identity": self.MODEL, "start": record.sha(b"solved"), "session": folder.name})
         else:
             self.add({"record": "command_epoch", "epoch": self.epoch})
         frames = self.frames()
@@ -2413,7 +2610,7 @@ class Private(Case):
         with mock.patch.object(fakes, "Program", Recorded):
             unit = self.unit(task, **more)
         self.program.record = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {
-            "build": "a" * 64, "fixture": "c" * 64, "unit": unit.name}, {"kernel": "k", "identity": {}, "jumble": {}}, self.world)
+            "build": "a" * 64, "fixture": "c" * 64, "unit": unit.name}, {"kernel": "k", "identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
         unit.record = self.program.record if kept else None
         if not kept:
             self.program.record = mock.Mock(launch=lambda: None)
@@ -2490,6 +2687,32 @@ class Private(Case):
                 self.ends(self.play(unit, finish()), "finish", "finished")
             self.assertEqual(self.states(), ["began", "lost"])
             self.assertNotIn(b"quiet", (self.folder / "evidence" / "ends-1.json").read_bytes())
+
+    def test_1_a_look_at_an_earlier_state_is_a_row_like_any_other(self):
+        """`past` of renderer/bridge/host/src/evidence.rs: the frame that showed an earlier state, that state's place and its digest (M2, M11)."""
+        unit = self.recorded()
+        past = {"epoch": 1, "id": 2, "row": 3, "frame": 4, "order": 5, "state": record.sha(b"an earlier state")}
+        self.ends(self.play(unit, lambda: self.program.host.row("past", **past) or act(press("U")), finish()), "finish", "finished")
+        self.assertEqual(self.states(), ["began", "kept"])
+        bodies = [json.loads(line).get("body", {}) for line in (self.place() / "stream.jsonl").read_bytes().splitlines()]
+        self.assertEqual([{name: body[name] for name in past} for body in bodies if body.get("kind") == "past"], [past])
+
+    def test_1_every_word_that_the_host_writes_is_a_word_of_the_record(self):
+        """Read from the host's own source and from the judge's table, so that nobody forgets the next new row: one unknown word ends a good unit."""
+        source = (ROOT / "renderer" / "bridge" / "host" / "src" / "evidence.rs").read_text(encoding="utf-8")
+        body = source[source.index("fn body(&self"):source.index("/// The record of this launch")]
+        lists = re.findall(r"const (?:KINDS|FATES): \[&str; \d+\] =\s*\[([^\]]*)\]", source)
+        words = set(re.findall(r'"([^"]*)"', body + " ".join(lists)))
+        kinds = set(re.findall(r'\("(\w+)",\s*(?:vec!|own|frame\()', body))
+        self.assertEqual((len(lists), len(kinds) >= 21, kinds >= {"past", "look", "rows", "action", "begin", "delivery", "stop"}), (2, True, True), kinds)
+        self.assertEqual(sorted(words - private_record.WORDS), [])
+        readme = (ROOT / "rust" / "c600-k2-judge" / "README.md").read_text(encoding="utf-8")
+        tables = re.findall(r"^\| `?[Kk]ind`? \|.*\n\|[ -|]+\|\n((?:\|.*\n)+)", readme, re.M)
+        rows = [line.split("|")[1:4] for table in tables if "`delivery`" in table or "`launch`" in table for line in table.splitlines()]
+        judged = {word for row in rows for word in re.findall(r"`(\w+)`", row[0])}
+        self.assertGreater(judged, {"launch", "exit", "delivery", "actions"})
+        self.assertEqual(sorted(judged - private_record.WORDS), [])
+        self.assertLessEqual(kinds - judged, {"past"})  # the judge has no word for that one yet
 
     # -- 2 --
 
@@ -2608,6 +2831,12 @@ class Private(Case):
             (self.world / name).mkdir(parents=True, exist_ok=True)
             (self.world / name / "journal").write_bytes(b"")
         self.assertEqual(set(record.journals()), real)
+
+    def test_4_a_solve_of_another_model_is_no_record(self):
+        """The judge is told the program's identity: a journal that says another one is not held against it, and the record is lost."""
+        with mock.patch.object(Solve, "MODEL", fakes.FULL | {"model_id": "other"}):
+            self.ends(self.play(self.recorded(), act(press("U")), finish()), "finish", "finished")
+        self.assertEqual(self.states()[-1], "lost")
 
     def test_4_what_is_missing_is_missed(self):
         """Work that no row tells of, rows that did not arrive, a last row and a launch that are gone, and a folder in the place of another."""
@@ -2911,7 +3140,7 @@ for row in json.loads(sys.argv[1]):
         for many in (1, 5_000):
             self.setUp()
             (self.folder / "evidence").mkdir()
-            kept = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "u"}, {}, self.world)
+            kept = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "u"}, {"identity": {}, "jumble": {}}, self.world)
             self.world.mkdir()
             self.assertEqual(kept.begin([])["state"], "began")
             line, job = kept.launch(), window.Job()
@@ -2931,6 +3160,106 @@ for row in json.loads(sys.argv[1]):
             self.assertEqual(state["state"], "kept" if many == 1 else "lost", state)
             if many == 1:
                 self.assertEqual(self.read(), 0)
+
+    def test_copy_launch_in_private_record_and_no_text(self):
+        """Part 1 never 1, 2, 3, 7: a copy launch stays apart from the solve, a crashed copy never looks whole, and no text/path enters."""
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept = private_record.Record(self.root, "run1.M6.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M6/1"},
+                                     {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        self.assertEqual(kept.begin([])["state"], "began")
+        self.straight()
+        line = kept.launch()
+        copy_launch = (1 << 32) | 1
+        main_copy = {"at": 1, "from": "host", "id": copy_launch, "kind": "copy", "launch": 1, "seq": 1}
+        copy_open = {"at": 2, "epoch": 2, "from": "host", "genesis": "a" * 64, "kind": "opening", "launch": copy_launch, "opening": 1, "seq": 1}
+        copy_close = {"at": 3, "from": "host", "kind": "closing", "launch": copy_launch, "opening": 1, "seq": 2}
+        copy_stop = {"at": 4, "from": "host", "kind": "stop", "launch": copy_launch, "lost": 0, "seq": 3}
+        copy_word = {"last": record.sha(canon(copy_stop)), "launch": copy_launch, "rows": 3, "works": {"dispatch": 0, "job": 0}}
+        main_stop = {"at": 5, "from": "host", "kind": "stop", "launch": 1, "lost": 0, "seq": 2}
+        main_word = {"last": record.sha(canon(main_stop)), "rows": 2, "works": {"dispatch": 0, "job": 0}}
+        for item in (main_copy, copy_open, copy_close, copy_stop, copy_word, main_stop, main_word):
+            line.write(canon(item) + b"\n")
+        kept.exit(0)
+        state = kept.close({"decisions": 0, "actions": 0})
+        self.assertEqual(state["state"], "kept", kept.lost)
+        ends = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
+        self.assertEqual(ends["launches"][0]["copies"], [{"launch": copy_launch, "rows": 3, "last": copy_word["last"], "works": {"dispatch": 0, "job": 0}}])
+        # Never 7: a text or path in a copy row or copy summary loses the record before writing.
+        for bad in ({"at": 2, "from": "host", "kind": "closing", "launch": copy_launch, "opening": "C:\\Users\\Ada", "seq": 1},
+                    {"last": "C:\\Users\\Ada", "launch": copy_launch, "rows": 1, "works": {"dispatch": 0, "job": 0}}):
+            self.setUp()
+            (self.folder / "evidence").mkdir()
+            kept2 = private_record.Record(self.root, "run1.M6.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M6/1"},
+                                          {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+            self.world.mkdir()
+            kept2.begin([])
+            line2 = kept2.launch()
+            line2.write(canon(bad) + b"\n")
+            self.assertTrue(kept2.lost)
+            self.assertNotIn(b"Ada", (kept2.paths["stream"]).read_bytes())
+
+    def test_pipe_held_by_stray_child_never_hangs_driver(self):
+        """Part 1 never 4: a child that holds the pipe open cannot make the driver wait forever."""
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept = private_record.Record(self.root, "run1.M6.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M6/1"},
+                                     {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        kept.begin([])
+        line = kept.launch()
+        # Simulate a stray holder that refuses to close the write end, with a short timeout so the test is fast.
+        dup = os.dup(line.end)
+        try:
+            with mock.patch.object(private_record, "WAIT", 0.1):
+                t0 = time.monotonic()
+                kept.exit(0)
+                self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertIn("its line has not", kept.lost or "")
+        finally:
+            os.close(dup)
+
+    def test_research_rows_in_private_record_and_no_text(self):
+        """Part 2: private_record accepts research rows and research work count, and rejects text/path in them."""
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept = private_record.Record(self.root, "run1.M9.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M9/1"},
+                                     {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        self.assertEqual(kept.begin([])["state"], "began")
+        self.straight()
+        line = kept.launch()
+        h = "a" * 64
+        rows = [
+            {"at": 1, "epoch": 0, "from": "host", "kind": "ropen", "launch": 1, "opening": 1, "seq": 1},
+            {"at": 2, "command": h, "from": "host", "id": 1, "kind": "rbegin", "launch": 1, "opening": 1, "row": h, "seq": 2},
+            {"at": 3, "actions": 42, "from": "host", "id": 1, "kind": "rfile", "launch": 1, "opening": 1, "order": 0, "seq": 3, "state": h},
+            {"at": 4, "actions": 1, "fate": "completed", "from": "host", "id": 1, "kind": "rend", "last": h, "launch": 1, "opening": 1, "order": 1, "seq": 4, "state": h},
+            {"at": 5, "actions": 0, "from": "host", "id": 1, "kind": "rread", "last": h, "launch": 1, "look": 0, "opening": 1, "order": 1, "row": h, "seq": 5, "state": h},
+            {"at": 6, "command": h, "from": "host", "kind": "rrefused", "launch": 1, "opening": 1, "row": h, "seq": 6},
+            {"at": 7, "from": "host", "kind": "rclose", "launch": 1, "opening": 1, "seq": 7},
+            {"at": 8, "from": "host", "kind": "stop", "launch": 1, "lost": 0, "seq": 8},
+        ]
+        word = {"last": record.sha(canon(rows[-1])), "rows": 8, "works": {"dispatch": 0, "job": 0, "research": 1}}
+        for item in (*rows, word):
+            line.write(canon(item) + b"\n")
+        kept.exit(0)
+        state = kept.close({"decisions": 0, "actions": 0})
+        self.assertEqual(state["state"], "kept", kept.lost)
+        ends = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
+        self.assertEqual(ends["launches"][0]["works"]["research"], 1)
+        # Text or path in a research row loses the record before writing.
+        self.setUp()
+        (self.folder / "evidence").mkdir()
+        kept2 = private_record.Record(self.root, "run1.M9.1.evidence", self.folder / "evidence", {"build": "b", "fixture": "f", "unit": "run1/M9/1"},
+                                      {"identity": fakes.FULL, "jumble": fakes.JUMBLE}, self.world)
+        self.world.mkdir()
+        kept2.begin([])
+        line2 = kept2.launch()
+        line2.write(canon({"at": 1, "command": "R01.json", "from": "host", "kind": "rrefused", "launch": 1, "opening": 1, "row": h, "seq": 1}) + b"\n")
+        self.assertTrue(kept2.lost)
+        self.assertNotIn(b"R01.json", kept2.paths["stream"].read_bytes())
 
     def test_a_window_with_a_record_starts_and_ends_each_launch_with_it(self):
         calls, api, ready = [], fakes.Windows(), self.folder / "ready.json"
@@ -2970,41 +3299,52 @@ class Play(Case):
     """play.py: a unit from its file, on the fake Windows. The channel is one that plays turns on the port itself."""
 
     def setUp(self):
-        super().setUp()
+        Case.setUp(self)
         spend.Ledger().create()
         self.api, self.started, self.given, self.killed, self.places = fakes.Windows(), [], [], None, []
-        self.api.pixels = [Windows.drawn(1)]
+        self.api.pixels, self.logged = [Windows.drawn(1)], fakes.LOG.format(fakes.CARD)
         real = self.api.start
 
         def start(command, environment, folder, *given):
             self.given.append(given)
             self.started.append((command, environment, folder, sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())))
-            (Path(environment["M600_EVENTS_DIR"]) / "ready.json").write_text(json.dumps(fakes.READY), encoding="utf-8")
+            said = fakes.READY | {"build": environment["M600_BUILD_IDENTITY"]}
+            (Path(environment["M600_EVENTS_DIR"]) / "ready.json").write_text(json.dumps(said), encoding="utf-8")
+            (Path(environment["M600_EVENTS_DIR"]) / "godot.log").write_text(self.logged, encoding="utf-8")
             (Path(environment["M600_EVENTS_DIR"]) / "previews").write_bytes(b"")
             (folder / "session" / "layout").write_text("what the solver did", encoding="utf-8")
             self.api.exit = None
             return real(command, environment, folder)
         self.api.start = start
 
-    def file(self, task="M1", **more):
+    def file(self, task=None, **more):
         """The file of a unit, its start state and its program."""
+        if task is None:
+            if more.get("long") is True:
+                task = "EJ"
+                more = {"unit": "trial/EJ/1", "limits": {"decisions": 15, "actions": 80, "minutes": 15}} | more
+            else:
+                task = "M1"
+        start_id = "EJ4" if task == "EJ" else task
         made, program, login = self.folder / "made", self.folder / "program", self.folder / "login"
-        for folder in (made / task / "session", program, login):
+        for folder in (made / start_id / "session", program, login):
             folder.mkdir(parents=True, exist_ok=True)
-        (made / task / "session" / "journal").write_bytes(b"")
+        (made / start_id / "session" / "journal").write_bytes(b"")
         if task == "M6":
             (made / task / "practice").mkdir(exist_ok=True)
             (made / task / "practice" / "fixture.json").write_text("{}")
-        (program / "game.exe").write_bytes(b"x")
-        (made / f"{task}.json").write_text(json.dumps(start(task) | {"files_digest": fixtures.digest(made / task), "state_digest": "d"}))
+        if not (program / "game.exe").exists():
+            fakes.product(program)
+        (made / f"{start_id}.json").write_text(json.dumps(start(task) | {"files_digest": fixtures.digest(made / start_id), "state_digest": "d"}))
         (self.folder / "private.txt").write_text(SECRET, encoding="utf-8")
         config = {"unit": f"run1/{task}/1", "channel": "subscription", "long": False, "start": str(made), "world": str(self.world),
-                  "program": str(program), "command": ["{program}/game.exe", "--session", "{world}/session"], "environment": {"M600_EVENTS_DIR": "{events}"},
-                  "ready": start()["ready"], "private": str(self.folder / "private.txt"), "client": ["claude.exe"], "login": str(login)} | more
+                  "program": str(program), "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"],
+                  "environment": {"M600_CHROME": "1"}, "safe": True, "ready": {name: start()["ready"][name] for name in ("session", "services")}, "private": str(self.folder / "private.txt"), "client": ["claude.exe"], "login": str(login)} | more
         path = self.folder / "unit.json"
         path.write_text(json.dumps(config), encoding="utf-8")
-        if spend.LEDGER.exists() and not spend.Ledger().marked("run1.program")[0]:
-            play.seal("run1", program)
+        run = config["unit"].partition("/")[0]
+        if spend.LEDGER.exists() and run in ("run1", "trial") and not spend.Ledger().marked(f"{run}.program")[0]:
+            play.seal(run, program, self.api)
         return path
 
     def plays(self, path, *turns, entry=(finish("I looked around."),), rest=bool, ask=None, prove=None):
@@ -3030,6 +3370,9 @@ class Play(Case):
                 mock.patch.object(serve, "prove", prove or (lambda *given: [])), mock.patch.object(serve, "play", played):
             return play.play(path, rest, self.api, self.clock)
 
+    def sealed(self, run="run1"):
+        return json.loads((spend.LEDGER.with_name("programs") / f"{run}.json").read_bytes())
+
     def log(self, part, *kinds):
         folder = self.folder / part
         return [row for row in record.read(folder)[0] if not kinds or row["kind"] in kinds]
@@ -3043,7 +3386,10 @@ class Play(Case):
         self.assertIn(TASK["M1"]["brief"], self.said[1][1])
         places = [self.folder / "world-entry-1", self.world]
         for (command, environment, folder, files), place in zip(self.started, places, strict=True):
-            self.assertEqual((command, folder), ([f"{self.folder / 'program'}/game.exe", "--session", f"{place}/session"], place))
+            self.assertEqual((command, folder), ([f"{self.folder / 'program'}/game.exe", "--log-file", f"{place / 'events' / '1'}/godot.log"], place))
+            self.assertEqual({name: value for name, value in environment.items() if name.startswith("M600_")}, {
+                "M600_CHROME": "1", "M600_UNIT": "1", "M600_EVENTS_DIR": str(place / "events" / "1"), "M600_SESSION_DIR": str(place / "session"),
+                "M600_OVERLAY_DIR": str(place / "overlay"), "M600_SAFE_MODE": "1", "M600_BUILD_IDENTITY": self.sealed()["facts"]["build"]})
             self.assertEqual(environment["M600_EVENTS_DIR"], str(place / "events" / "1"))
             self.assertEqual(environment["M600_UNIT"], "1", "without it the program never says that it is ready")
             self.assertNotIn("USERNAME", environment)
@@ -3144,12 +3490,12 @@ class Play(Case):
             else:
                 (self.folder / "program" / "data").symlink_to(self.folder / "outside")
 
-        def empty():
-            (self.folder / "program" / "game.exe").unlink()
-
         def lose():
-            empty()
-            (self.folder / "program").rmdir()
+            shutil.rmtree(self.folder / "program")
+
+        def empty():
+            lose()
+            (self.folder / "program").mkdir()
         for spoil, words in ((link, "data in the program's folder is a link"), (empty, "holds no file"), (lose, "holds no file")):
             with self.subTest(spoil.__name__):
                 self.setUp()
@@ -3163,31 +3509,183 @@ class Play(Case):
         path = self.file()
         listed = spend.LEDGER.with_name("programs") / "run1.json"
         digest = record.sha(listed.read_bytes())
-        self.assertEqual(json.loads(listed.read_bytes()), {"format": play.SEAL, "run": "run1", "files": {"game.exe": [1, record.sha(b"x")]}})
-        self.assertRaisesRegex(Stop, "sealed already", play.seal, "run1", self.folder / "program")
+        self.assertEqual((self.sealed()["format"], self.sealed()["run"], self.sealed()["formal"]), (play.SEAL, "run1", True))
+        self.assertEqual(self.sealed()["files"], surroundings.contents(self.folder / "program"))
+        self.assertRaisesRegex(Stop, "sealed already", play.seal, "run1", self.folder / "program", self.api)
         self.assertRaisesRegex(Stop, "nobody has sealed", self.plays, self.file(unit="run2/M1/1"), finish())
         self.assertEqual(self.plays(self.file(), finish())["reason"], "finish")
         for part in ("entry-1", "evidence"):
             self.assertEqual(self.log(part, "began")[0]["pins"]["program"], digest)
         self.assertEqual(spend.Ledger().marked("run1.program"), [1, digest])
-        for bad in ("Run 1", "run1/M1", ""):
-            self.assertRaisesRegex(Stop, "no name of a run", play.seal, bad, self.folder / "program")
-        (self.folder / "empty").mkdir()
-        self.assertRaisesRegex(Stop, "holds no file", play.seal, "run3", self.folder / "empty")
-        self.assertEqual(play.seal("run3", self.folder / "program")["files"], 1)  # what was refused can be done again
+        for bad in ("Run 1", "run1/M1", "", "run", "run3", "run-1", "run01", "run1b"):  # a formal run is run1 or run2 and nothing else
+            self.assertRaisesRegex(Stop, "no name of a run", play.seal, bad, self.folder / "program", self.api)
+        other = self.folder / "empty"
+        other.mkdir()
+        self.assertRaisesRegex(Stop, "holds no file", play.seal, "trial", other, self.api)
+        fakes.product(other)
+        self.assertEqual(play.seal("trial", other, self.api)["formal"], False)  # what was refused can be done again
         # Nobody puts another list in its place, alone or together with its mark.
         (self.folder / "program" / "game.exe").write_bytes(b"y")
-        listed.write_text(json.dumps({"format": play.SEAL, "run": "run1", "files": {"game.exe": [1, record.sha(b"y")]}}))
+        listed.write_text(json.dumps(self.sealed() | {"files": surroundings.contents(self.folder / "program")}))
         self.assertRaisesRegex(Stop, "not the one that was sealed", play.sealed, "run1", self.folder / "program")
         mark = spend.LEDGER.with_name("units") / "run1.program.json"
         for rows in (1, 2):
             mark.write_text(json.dumps({"rows": rows, "head": record.sha(listed.read_bytes())}))
             self.assertRaises((spend.Damaged, Stop), self.plays, path, finish())
         mark.unlink()
-        self.assertRaises(spend.Damaged, play.seal, "run1", self.folder / "program")
+        self.assertRaises(spend.Damaged, play.seal, "run1", self.folder / "program", self.api)
+
+    def test_the_program_of_one_run_plays_no_unit_of_another(self):
+        """Its units would draw on the other run's share."""
+        self.file()
+        program = self.folder / "program"
+        self.assertRaisesRegex(Stop, "belongs to run1", play.seal, "run2", program, self.api)
+        self.assertRaisesRegex(Stop, "belongs to run1", play.seal, "trial", program, self.api)
+        second = self.folder / "second"
+        fakes.product(second)
+        play.seal("run2", second, self.api)
+        self.assertRaisesRegex(Stop, "wrong identity", self.plays, self.file(unit="run2/M1/1"), finish())
+        for name in ("programs/run2.json", "units/run2.program.json"):  # and run1's list under run2's name is no seal of it
+            shutil.copy(spend.LEDGER.with_name(name.split("/")[0]) / name.split("/")[1].replace("run2", "run1"), spend.LEDGER.parent / name)
+        self.assertRaises((Stop, spend.Damaged), self.plays, self.file(unit="run2/M1/1"), finish())
+        for bad in ("run3/M1/1", "run-1/M1/1", "run/M1/1"):
+            self.assertRaisesRegex(Stop, "no name of a run", self.plays, self.file(unit=bad), finish())
+        self.assertEqual(self.started, [])
+
+    def test_the_seal_holds_what_the_program_is(self):
+        self.file()
+        listed, kernel = self.sealed(), facts.KERNEL / "src"
+        found = listed["facts"]
+        self.assertEqual((found["identity"], found["jumble"], found["overlay"]), (fakes.FULL, fakes.JUMBLE, None))
+        self.assertRegex(found["build"], "^c9-product-[0-9a-f]{16}$")
+        self.assertRegex(found["kernel"], "^c600-kernel [0-9.]+ sources-sha256:[0-9a-f]{64}$")
+        self.assertEqual(found["tables"], {name: record.sha((ROOT / place).read_bytes()) for name, place in facts.TABLES.items()})
+        self.assertEqual((listed["card"], listed["screen"]), (fakes.CARD, fakes.SCREEN))
+        self.assertTrue(kernel.is_dir())
+        table = (ROOT / facts.TABLES["commands"]).read_bytes()
+        for name, change in (("another kernel", b"pub fn build"), ("another table", table)):  # built from other sources than these
+            other = self.folder / name
+            fakes.product(other)
+            library = other / "build" / facts.build_product.HOST_DLL
+            self.assertIn(change, library.read_bytes())
+            library.write_bytes(library.read_bytes().replace(change, b"x"))
+            with self.assertRaisesRegex(Stop, f"wrong identity.*{name}"):
+                play.seal("trial", other, self.api)
+        shutil.copytree(self.folder / "program" / "build", self.folder / "program" / "older")
+        self.assertRaisesRegex(Stop, "one product build", facts.read, self.folder / "program")
+
+    def test_another_build_kernel_card_screen_or_overlay_stops_the_run_before_a_picture(self):
+        def card():
+            self.logged = fakes.LOG.format("Card 2")
+
+        def screen():
+            self.api.shows = fakes.SCREEN | {"card": fakes.CARD, "hertz": 120}
+
+        def silent():
+            self.logged = "Godot Engine v4\n"
+
+        def overlay():  # the program could not use the run's overlay and laid it aside
+            real = self.api.start
+
+            def start(command, environment, folder, *given):
+                (Path(environment["M600_OVERLAY_DIR"]) / "overlay.set-aside-1.json").write_text("{}")
+                return real(command, environment, folder, *given)
+            self.api.start = start
+        for change, reason, named in ((card, "wrong identity", "card"), (screen, "wrong identity", "screen"), (silent, "incomplete evidence", "card"),
+                                      (overlay, "wrong identity", "overlay")):
+            with self.subTest(change.__name__):
+                self.setUp()
+                fakes.product(self.folder / "program")
+                (self.folder / "program" / "overlay").mkdir()
+                (self.folder / "program" / "overlay" / "overlay.json").write_text("{}")
+                path = self.file(safe=False)
+                change()
+                result = self.plays(path, finish())
+                self.assertEqual((result["reason"], result["entry"]["reason"] if "entry" in result else None), (reason, None) if reason == "wrong identity" else (reason, reason))
+                self.assertIn(named, result["note"])
+                self.assertEqual((self.log("entry-1", "seen"), self.log("entry-1", "told"), self.said), ([], [], []))
+        self.setUp()
+        path = self.file()
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        self.assertEqual(self.log("evidence", "opened")[0]["facts"], {"card": fakes.CARD, "screen": fakes.SCREEN, "overlay": "safe mode"})
+        with mock.patch.dict(facts.TABLES, {"commands": facts.TABLES["policy"]}):  # the checkout has other tables or another kernel than at the seal
+            self.assertRaisesRegex(Stop, "wrong identity", play.sealed, "run1", self.folder / "program")
+
+    def test_the_program_gets_the_runs_overlay_or_none(self):
+        fakes.product(self.folder / "program")
+        (self.folder / "program" / "overlay").mkdir()
+        (self.folder / "program" / "overlay" / "overlay.json").write_text("the named one")
+        self.assertEqual(self.plays(self.file(safe=False), finish())["reason"], "finish")
+        for _, environment, folder, files in self.started:
+            self.assertNotIn("M600_SAFE_MODE", environment)
+            self.assertIn("overlay/overlay.json", files)
+        self.assertEqual(self.log("evidence", "opened")[0]["facts"]["overlay"], self.sealed()["facts"]["overlay"])
+        self.setUp()
+        self.assertRaisesRegex(Stop, "no overlay", self.plays, self.file(safe=False), finish())
+        self.assertEqual(self.started, [])
+
+    def test_a_start_state_of_another_model_is_not_played(self):
+        path = self.file()
+        journal = self.folder / "made" / "M1" / "session" / "journal"
+        journal.write_bytes(fakes.frame(record="command_session", identity=fakes.FULL | {"model_id": "other"}, session="s", start="0"))
+        (self.folder / "made" / "M1.json").write_text(json.dumps(start() | {"files_digest": fixtures.digest(journal.parents[1]), "state_digest": "d"}))
+        self.assertRaisesRegex(Stop, "another model", self.plays, path, finish())
+        self.assertEqual((self.started, self.world.exists()), ([], False))
+
+    def test_the_folder_files_reaches_the_program(self):
+        """The window opens the folder `files` that lies beside its session's (tools/looklab/tests/K2UnitTests.cs)."""
+        path = self.file("M9")
+        made = self.folder / "made" / "M9"
+        (made / "files").mkdir()
+        (made / "files" / "claim.json").write_text("{}")
+        (self.folder / "made" / "M9.json").write_text(json.dumps(start("M9") | {"files_digest": fixtures.digest(made), "state_digest": "d"}))
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        for _, environment, folder, files in self.started:
+            self.assertIn("files/claim.json", files)
+            self.assertEqual(Path(environment["M600_SESSION_DIR"]).parent / "files", folder / "files")
+
+    def test_a_formal_run_tells_that_no_imported_macro_counts(self):
+        words = check.marked(driver.MESSAGES, "formal")
+        self.assertEqual(self.plays(self.file(), finish())["reason"], "finish")
+        self.assertEqual([words in prompt for _, prompt, _ in self.said], [False, True])
+        self.setUp()
+        other = self.folder / "program"
+        fakes.product(other)
+        play.seal("trial", other, self.api)
+        with mock.patch.object(play, "seal"):
+            path = self.file(unit="trial/M1/1")
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        self.assertEqual([words in prompt for _, prompt, _ in self.said], [False, False])
+
+    def test_a_unit_with_an_imported_macro_is_not_passed(self):
+        def said(*rows, **more):
+            path = self.folder / "out.json"
+            entries = [{"kind": "epoch"}, *({"number": n, "row": row, "import": mark, "target": at[0] if at else None} for n, (row, mark, *at) in enumerate(rows, 1))]
+            path.write_text(json.dumps({"exit": 0, "actions": len(rows), "entries": entries} | more))
+            return private_record.imported([path])
+        # M10 takes up a log, which is no macro, takes it back and puts it back.
+        clean = [("twist.apply", None), ("file.log.import", "whole"), ("operation.execute", None), ("session.undo", "parts", 2), ("session.redo", "parts", 2)]
+        self.assertEqual(said(*clean), [])
+        for mark in ("whole", "parts"):
+            self.assertEqual(said(*clean, ("operation.execute", mark)), ["out.json, action 6: operation.execute"])
+        self.assertEqual(said(("file.macro.import", "whole"), ("session.undo", "parts", 1)),
+                         ["out.json, action 1: file.macro.import", "out.json, action 2: session.undo"])
+        for bad in ({"actions": 1, "entries": [{"number": 1, "row": "twist.apply"}]}, {"actions": 1}, {"actions": 1, "entries": None}, {"exit": 4},
+                    {"actions": 1, "entries": [{"number": 1, "row": "twist.apply", "import": "some"}]}):
+            self.assertRaises(Stop, said, **bad)  # what does not say it proves nothing
+        self.assertRaises(Stop, private_record.imported, [])
+        said(*clean, ("operation.execute", "whole"))
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(play.main(["imported", str(self.folder / "out.json")]), 1)
+        self.assertIn("action 6", printed.call_args[0][0])
+        said(*clean)
+        with mock.patch("builtins.print"):
+            self.assertEqual(play.main(["imported", str(self.folder / "out.json")]), 0)
 
     def test_r4_18_a_seal_that_was_cut_off_is_none(self):
         self.file(unit="run2/M1/1")
+        shutil.rmtree(self.folder / "program")
+        fakes.product(self.folder / "program")
         real = spend.replaced
         for name in ("run2.json", "run2.program.json"):  # it dies before the list is there, and before the mark is
             def dies(path, value, name=name):
@@ -3195,11 +3693,11 @@ class Play(Case):
                     raise Died
                 return real(path, value)
             with mock.patch.object(spend, "replaced", dies):
-                self.assertRaises(Died, play.seal, "run2", self.folder / "program")
+                self.assertRaises(Died, play.seal, "run2", self.folder / "program", self.api)
             self.assertRaisesRegex(Stop, "nobody has sealed", play.sealed, "run2", self.folder / "program")
         with mock.patch.object(spend.Ledger, "_append", side_effect=Died):  # and here before the ledger has it: the next one takes it up
-            self.assertRaises(Died, play.seal, "run2", self.folder / "program")
-        self.assertRaisesRegex(Stop, "sealed already", play.seal, "run2", self.folder / "program")
+            self.assertRaises(Died, play.seal, "run2", self.folder / "program", self.api)
+        self.assertRaisesRegex(Stop, "sealed already", play.seal, "run2", self.folder / "program", self.api)
         self.assertRegex(play.sealed("run2", self.folder / "program"), "^[0-9a-f]{64}$")
 
     def test_r4_18_no_link_leads_out_of_the_program(self):
@@ -3279,10 +3777,9 @@ class Play(Case):
                 self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
 
     def test_r4_06_a_private_text_in_a_unit_is_found_before_anything_is_shown(self):
-        for more in ({"command": ["{program}/game.exe", SECRET]}, {"environment": {"M600_EVENTS_DIR": "{events}", "WHO": SECRET}},
-                     {"command": ["{program}/game.exe", str(self.folder / "made" / "M1" / "session")]}):  # the start state, and not the unit's copy
+        for more in ({"command": ["{program}/game.exe", play.LOG, SECRET]}, {"environment": {"WHO": SECRET}}, None):
             self.setUp()
-            more = {"command": ["{program}/game.exe", str(self.folder / "made" / "M1")]} if "made" in str(more) else more
+            more = more or {"environment": {"WHERE": str(self.folder / "made" / "M1")}}  # the start state, and not the unit's copy
             result = self.plays(self.file(**more), finish())
             self.assertEqual((result["reason"], result["stops_run"], self.log("entry-1", "told", "seen"), self.started), ("private text in reach", True, [], []))
             self.assertNotIn(SECRET, (self.folder / "entry-1" / "log-1.jsonl").read_text())
@@ -3455,7 +3952,7 @@ class Play(Case):
             self.addCleanup(place.cleanup)
             self.root = Path(place.name).resolve() / "records"
             self.root.mkdir()
-        return {"record": {"folder": str(self.root), "identity": {}, "kernel": "k", "jumble": {}} | more}
+        return {"record": {"folder": str(self.root)} | more}
 
     def test_1_each_attempt_has_a_folder_of_its_own_and_nothing_names_it(self):
         words = "what the solver typed"
@@ -3543,7 +4040,12 @@ class Play(Case):
 
     def test_a_file_that_does_not_hold_what_it_has_to(self):
         for more in ({"channel": "api"}, {"unit": "M1"}, {"unit": "run1/M99/1"}, {"world": "relative"}, {"long": 1}, {"more": 1},
-                     {"login": str(self.folder / "nowhere")}, {"command": []}, {"command": ["C:/other.exe"]}, {"command": ["{program}/../other.exe"]}):
+                     {"login": str(self.folder / "nowhere")}, {"command": []}, {"command": ["C:/other.exe"]}, {"command": ["{program}/../other.exe"]},
+                     {"command": ["{program}/game.exe"]}, {"safe": "yes"}, {"ready": {"build": "b", "session": "s", "services": []}},
+                     {"command": ["{program}/game.exe", "--path", "C:/other", "--log-file", "{events}/godot.log"]},
+                     *({"environment": one} for one in ({"M600_HOST_DLL": "C:/other/host.dll"}, {"M600_HOST_DLL": "{program}/../host.dll"},
+                                                        {"M600_ASSETS": "\\\\there\\assets"}, {"M600_BUILD_IDENTITY": "b"}, {"M600_SESSION_DIR": "{world}/other"},
+                                                        {"m600_safe_mode": "0"}, {"M600_OVERLAY_DIR": "{program}/overlay"}, {"M600_UNIT": "0"}))):
             with self.assertRaisesRegex(Stop, "fixture"):
                 self.plays(self.file(**more))
         with mock.patch.dict(os.environ, clear=False), self.assertRaisesRegex(Stop, "ANTHROPIC_API_KEY is not set"):
@@ -3568,11 +4070,193 @@ class Play(Case):
                              ({"class": "finished", "stops_run": False, "record": "kept", "entry": {"record": "open"}}, 1)):
             with mock.patch.object(play, "play", lambda *_: result), mock.patch("builtins.print"):
                 self.assertEqual(play.main([str(path)]), code)
-        with mock.patch("builtins.print"):
-            self.assertEqual([play.main(["seal", "run2", str(self.folder / "program")]) for _ in range(2)], [0, 1])
+        fakes.product(self.folder / "second")
+        with mock.patch("builtins.print"), mock.patch.object(window, "Api", lambda: self.api):
+            self.assertEqual([play.main(["seal", "run2", str(self.folder / "second")]) for _ in range(2)], [0, 1])
         with mock.patch("builtins.print") as printed:
             self.assertEqual(play.main([str(self.folder / "none.json")]), 2)
         self.assertEqual(json.loads(printed.call_args[0][0])["class"], "not begun")
+
+
+
+class Calls(Case):
+    """calls.py: how many calls of Codex a formal run may still have. Nobody calls it here."""
+
+    def setUp(self):
+        Case.setUp(self)
+        spend.Ledger().create()
+
+    def place(self, run="run1"):
+        return spend.LEDGER.with_name("codex") / f"{run}.jsonl"
+
+    def test_a_run_has_as_many_calls_as_were_written_down_and_no_more(self):
+        self.assertRaisesRegex(Stop, "budget refused", calls.take, "run1/M1/1")  # nobody has said how many
+        calls.begin("run1", 2)
+        calls.begin("run2", 1)
+        self.assertEqual([calls.take(unit) for unit in ("run1/M1/1", "run1/M2/1")], [1, 2])
+        self.assertRaisesRegex(Stop, "budget refused.*2 of 2", calls.take, "run1/M3/1")
+        self.assertEqual(calls.take("run2/M1/1"), 1)  # each run has its own share, and none gets the other's
+        self.assertRaisesRegex(Stop, "budget refused", calls.take, "run2/M1/2")
+        self.assertRaisesRegex(Stop, "written down already", calls.begin, "run1", 9)
+        self.assertEqual(calls.taken("run1"), (2, 2))
+
+    def test_only_a_formal_run_has_calls(self):
+        for bad in ("run3", "trial", "run-1", "", "run1/M1/1"):
+            self.assertRaises(Stop, calls.begin, bad, 1)
+        for bad in (0, -1, True, 1.5, "9", 10_001):
+            self.assertRaises(Stop, calls.begin, "run1", bad)
+        calls.begin("run1", 1)
+        for bad in ("run3/M1/1", "trial/M1/1", "run1", "run1/M1", "run2/M1/1"):
+            self.assertRaises(Stop, calls.take, bad)
+        self.assertEqual(calls.taken("run1"), (0, 1))
+
+    def test_a_driver_that_dies_leaves_too_much_taken_and_never_too_little(self):
+        """It dies at each step between its decision and the call: the next one counts on from there."""
+        calls.begin("run1", 4)
+        for name, target, number in (("_append", spend.Ledger, 2), ("replaced", spend, 4)):
+            with mock.patch.object(target, name, side_effect=Died):
+                self.assertRaises(Died, calls.take, "run1/M1/1")
+                self.assertRaises(Died, calls.take, "run1/M1/1")  # and the next one too, before it has counted anything
+            self.assertEqual(calls.take("run1/M1/1"), number)
+        self.assertRaisesRegex(Stop, "budget refused", calls.take, "run1/M1/1")
+
+    def test_a_line_that_was_cut_off_or_changed_or_a_file_that_is_gone_frees_nothing(self):
+        def cut(data): return data[:-5]
+        def shorter(data): return b"".join(data.splitlines(True)[:-1])
+        def changed(data): return data.replace(b'"calls":2', b'"calls":9')
+        def older(data): return data.splitlines(True)[0]
+        for change in (cut, shorter, changed, older, None):
+            with self.subTest(change and change.__name__):
+                self.setUp()
+                calls.begin("run1", 2)
+                calls.take("run1/M1/1")
+                calls.take("run1/M1/1")
+                path = self.place()
+                if change:
+                    self.assertNotEqual(change(path.read_bytes()), path.read_bytes())
+                path.write_bytes(change(path.read_bytes())) if change else path.unlink()
+                self.assertRaisesRegex(Stop, "damaged evidence", calls.take, "run1/M1/1")
+                self.assertRaises(Stop, calls.begin, "run1", 9)
+        (spend.LEDGER.with_name("units") / "run1.codex.json").unlink()
+        self.assertRaises((Stop, spend.Damaged), calls.begin, "run1", 9)
+
+    def test_the_call_starts_only_when_it_is_counted(self):
+        calls.begin("run1", 1)
+        ran = []
+
+        def run(command, **_):
+            ran.append((command, calls.taken("run1")))
+            return subprocess.CompletedProcess(command, 3)
+        with mock.patch.object(calls.subprocess, "run", run), mock.patch("builtins.print"):
+            self.assertEqual(calls.main(["call", "run1/M1/1", "--kind", "review", "--packet", "p.md"]), 3)
+            self.assertEqual(calls.main(["call", "run1/M1/1", "--kind", "review", "--packet", "p.md"]), 2)
+        self.assertEqual(ran, [([sys.executable, str(ROOT / "tools" / "agents" / "codex_review.py"), "--kind", "review", "--packet", "p.md"], (1, 1))])
+
+
+class LongUnits(Case):
+    """Long units ES and EJ: channel, long flag, open limits/orbits refusal, trial limits, unit names, and leaks."""
+
+    TRIAL_LIMITS = {"decisions": 10, "actions": 40, "minutes": 10}
+    setUp = Play.setUp
+    file = Play.file
+    plays = Play.plays
+
+    def test_long_unit_refused_on_paid_channel_before_start(self):
+        for task in ("ES", "EJ"):
+            with self.subTest(task=task):
+                self.setUp()
+                path = self.file(task, unit=f"trial/{task}/1", channel="paid", long=True, limits=self.TRIAL_LIMITS)
+                with mock.patch.dict(os.environ, {play.KEY: FAKE}):
+                    with self.assertRaisesRegex(Stop, "subscription"):
+                        self.plays(path, finish())
+                self.assertEqual((self.started, self.world.exists(), spend.Ledger().status()["units"]), ([], False, {}))
+
+    def test_scored_long_unit_refused_with_open_limits_or_orbits(self):
+        for task, run, expected in (
+            ("ES", "run1", ("decisions", "actions", "minutes", "orbits")),
+            ("EJ", "run1", ("decisions", "actions", "minutes")),
+            ("ES", "run2", ("decisions", "actions", "minutes")),
+            ("EJ", "run2", ("decisions", "actions", "minutes")),
+        ):
+            with self.subTest(task=task, run=run):
+                self.setUp()
+                path = self.file(task, unit=f"{run}/{task}/1", long=True)
+                with self.assertRaises(Stop) as raised:
+                    self.plays(path, finish())
+                for name in expected:
+                    self.assertIn(name, raised.exception.note)
+                self.assertEqual((self.started, self.world.exists()), ([], False))
+        # Even if ES limits are decided, run1 still refuses while orbits is null.
+        self.setUp()
+        doc = check.load_long()
+        filled = copy.deepcopy(doc)
+        filled["tasks"][0]["limits"] = dict(self.TRIAL_LIMITS)
+        path = self.file("ES", unit="run1/ES/1", long=True)
+        with mock.patch.object(check, "load_long", return_value=filled), self.assertRaisesRegex(Stop, "orbits"):
+            self.plays(path, finish())
+        # A scored unit cannot supply its own limits in the unit file.
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"run1/{task}/1", long=True, limits=self.TRIAL_LIMITS)
+            with self.assertRaisesRegex(Stop, "trial"):
+                self.plays(path, finish())
+        # A trial unit without limits is refused; with limits of its own it plays cleanly.
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=True)
+            with self.assertRaisesRegex(Stop, "decisions"):
+                self.plays(path, finish())
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=True, limits=self.TRIAL_LIMITS)
+            result = self.plays(path, finish())
+            self.assertEqual(result["reason"], "finish")
+
+    def test_long_flag_required_for_long_units_and_refused_for_m_units(self):
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=False, limits=self.TRIAL_LIMITS)
+            with self.assertRaisesRegex(Stop, "long"):
+                self.plays(path, finish())
+            self.assertEqual((self.started, self.world.exists()), ([], False))
+        for task in ("M1", "M3"):
+            self.setUp()
+            path = self.file(task, long=True)
+            with self.assertRaisesRegex(Stop, "long"):
+                self.plays(path, finish())
+            self.assertEqual((self.started, self.world.exists()), ([], False))
+
+    def test_unit_names_and_calls_accept_es_ej_and_reject_es1_mes(self):
+        calls.begin("run1", 4)
+        self.assertEqual(calls.take("run1/ES/1"), 1)
+        self.assertEqual(calls.take("run1/EJ/1"), 2)
+        for bad in ("run1/ES1/1", "run1/MES/1", "run1/EJ4/1"):
+            with self.assertRaisesRegex(Stop, "budget refused"):
+                calls.take(bad)
+            with self.assertRaisesRegex(Stop, "fixture"):
+                self.plays(self.file("ES", unit=bad, long=True))
+
+    def test_long_unit_opening_never_leaks_seed_hidden_ej_or_packet(self):
+        ej_doc = json.loads((FOLDER / "ej_words.json").read_text(encoding="utf-8"))
+        hidden_names = [row["name"] for row in ej_doc["states"] if row["hidden"]]
+        all_seeds = [str(row["how"]["seed"]) for row in ej_doc["states"]]
+        packet_lines = [line.strip() for line in (FOLDER / "packet.md").read_text(encoding="utf-8").splitlines()
+                        if len(line.strip()) >= 40 and not line.startswith("|")]
+        es_seed = check.es_seed()
+        for task in ("ES", "EJ"):
+            self.setUp()
+            path = self.file(task, unit=f"trial/{task}/1", long=True, limits=self.TRIAL_LIMITS)
+            self.assertEqual(self.plays(path, finish())["reason"], "finish")
+            prompt = next(p for part, p, _ in self.said if part == "task")
+            self.assertNotIn(str(es_seed), prompt)
+            for name in hidden_names:
+                self.assertNotIn(name, prompt)
+            for seed in all_seeds:
+                self.assertIsNone(re.search(rf"(?<!\d){re.escape(seed)}(?!\d)", prompt), (task, seed))
+            for line in packet_lines:
+                self.assertNotIn(line, prompt)
+            if task == "EJ":
+                self.assertIn("height 4", prompt)
+                self.assertIn("document", prompt)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,7 @@ internal static partial class Program
         (nameof(K2PracticeTheCopyGetsOnlyWhatIsShared), K2PracticeTheCopyGetsOnlyWhatIsShared),
         (nameof(K2PracticeTheWindowsStandSideBySide), K2PracticeTheWindowsStandSideBySide),
         (nameof(K2PracticeALevelsFixtureKeepsItsWay), K2PracticeALevelsFixtureKeepsItsWay),
+        (nameof(K2PracticeEvidencePipeForCopyOnly), K2PracticeEvidencePipeForCopyOnly),
     };
 
     // The host's worker: it makes the folder that a request names, once Busy looks are over.
@@ -294,7 +295,7 @@ internal static partial class Program
         string launch = Repo("renderer/shell/launch.py"); string[] known = Regex.Matches(launch.Split("SHELL_VARIABLES = (")[1].Split(")")[0], "\"(M600_\\w+)\"").Select(m => m.Groups[1].Value).Append(OverlaySession.FolderVariable).ToArray(); Check(known.Length > 25, "launch.py names its variables another way");
         IReadOnlyDictionary<string, string?> given = PracticeWindow.Variables(known.Append("PATH").Append("m600_sample"), @"C:\solves\one-practice-1", @"C:\run\practice-1", true);
         // Not named in the answer: as it is in this process.
-        Sequence(known.Where(name => !given.ContainsKey(name)).OrderBy(name => name, StringComparer.Ordinal), new[] { "M600_ASSETS", "M600_BUILD_IDENTITY", "M600_CHROME", "M600_CORE_DLL", "M600_EDITOR_DLL", "M600_HOST_DLL", "M600_OVERLAY_DIR", "M600_RUNTIME", "M600_RUN_ID", "M600_TWIST_MENU" });
+        Sequence(known.Where(name => !given.ContainsKey(name)).OrderBy(name => name, StringComparer.Ordinal), new[] { "M600_ASSETS", "M600_BUILD_IDENTITY", "M600_CHROME", "M600_CORE_DLL", "M600_EDITOR_DLL", "M600_HOST_DLL", "M600_OVERLAY_DIR", "M600_RUNTIME", "M600_RUN_ID", "M600_TWIST_MENU", "M600_UNIT" });
         Sequence(given.Where(one => one.Value != null).Select(one => one.Key + "=" + one.Value).OrderBy(one => one, StringComparer.Ordinal), new[] { @"M600_EVENTS_DIR=C:\run\practice-1", "M600_PRACTICE=1", "M600_SAFE_MODE=1", @"M600_SESSION_DIR=C:\solves\one-practice-1" });
         Check(!given.ContainsKey("PATH") && given.ContainsKey("m600_sample"), "a variable goes by its letters' case"); foreach (string name in new[] { "M600_MEASURED", "M600_SAMPLE", "M600_D02", "M600_D02_SCRIPT", "M600_EXIT_AT_FIRST_FRAME", "M600_SESSION_FIXTURE" }) Check(given.TryGetValue(name, out string? value) && value == null, name + " goes along");
         // No log, no safe mode: what this process has of them does not stay.
@@ -328,4 +329,71 @@ internal static partial class Program
         // A level's copy is none of the solve's own, which the row would offer again.
         Directory.CreateDirectory(Path.Combine(desk.Temp.Path, "practice-1")); File.WriteAllText(Path.Combine(desk.Temp.Path, "practice-1", "journal"), ""); Equal(PracticeWindow.Last(desk.Solve), null);
     }
+
+    // Part 1 never 4, 5, 6: the copy inherits only the evidence pipe via handle list when M600_EVIDENCE is set,
+    // non-copy children never inherit it, without M600_EVIDENCE nothing is computed/allocated/sent, and outside a unit nothing changes.
+    private static void K2PracticeEvidencePipeForCopyOnly()
+    {
+        string window = Repo(K2P2Source + "PracticeWindow.cs"), adapter = Repo(K2P2Source + "ShellAdapters.Practice.cs");
+        Check(window.Contains("M600_EVIDENCE", StringComparison.Ordinal) && window.Contains("0x00020002", StringComparison.Ordinal),
+            "PracticeWindow.cs does not pass M600_EVIDENCE via PROC_THREAD_ATTRIBUTE_HANDLE_LIST");
+        Check(adapter.Contains("Evidence(12,", StringComparison.Ordinal),
+            "ShellAdapters.Practice.cs does not record the opened copy launch");
+        Equal(PracticeWindow.NextEvidence(), null, "without M600_EVIDENCE NextEvidence must be null");
+        Equal(PracticeWindow.CopyLaunch(3UL, 1u), (3UL << 32) | 1UL, "copy launch encoding");
+        // Without M600_EVIDENCE, outside a unit: CopyStart has no evidence and ordinary variables stay unchanged.
+        using var desk = new K2PracticeDesk();
+        K2PracticeProcess copy = desk.Opens();
+        Check(copy.Start.Evidence == null && !copy.Start.Variables.ContainsKey("M600_EVIDENCE"), "outside a unit M600_EVIDENCE was set");
+        // Inside a unit, the practice copy counts previews in practice-1 and resolves sibling `files`.
+        using var world = new TestFolder();
+        string solve = Directory.CreateDirectory(Path.Combine(world.Path, "session")).FullName;
+        string files = Directory.CreateDirectory(Path.Combine(world.Path, "files")).FullName;
+        string events = Directory.CreateDirectory(Path.Combine(world.Path, "events")).FullName;
+        string copyEvents = PracticeWindow.Events(events)!;
+        string copySolve = PracticeWindow.Next(solve);
+        var unitVars = PracticeWindow.Variables(new[] { UnitSignals.Variable, "M600_EVENTS_DIR", "M600_SESSION_DIR" }, copySolve, copyEvents, false);
+        var envMap = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { [UnitSignals.Variable] = "1" };
+        foreach (var (k, v) in unitVars) envMap[k] = v;
+        using (UnitSignals? sig = UnitSignals.TryOpen(name => envMap.GetValueOrDefault(name)))
+        {
+            Check(sig != null, "unit practice copy did not open UnitSignals");
+            Equal(sig!.SiblingFiles, files, "practice copy lost sibling files folder");
+            Check(sig.RecordPreview(new UnitFrame(true, false, 3, true, 1, 5)), "practice copy did not count preview");
+        }
+        Equal(File.ReadAllText(Path.Combine(copyEvents, UnitSignals.PreviewsFile)), "5\n");
+        if (!OperatingSystem.IsWindows()) return;
+        // Real OS anonymous pipe: copy child inherits ONLY the pipe handle; a non-copy child does NOT inherit it.
+        using var server = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In, HandleInheritability.None);
+        ulong rawWrite = (ulong)server.ClientSafePipeHandle.DangerousGetHandle().ToInt64();
+        var (parentLaunch, nonInheritableDup) = PracticeWindow.CaptureEvidence($"2 {rawWrite}");
+        Equal(parentLaunch, 2UL, "parsed parent launch");
+        Check(nonInheritableDup != IntPtr.Zero, "CaptureEvidence failed to duplicate pipe");
+        server.DisposeLocalCopyOfClientHandle(); // close original; only nonInheritableDup remains
+        ulong copyLaunch = PracticeWindow.CopyLaunch(parentLaunch, 1);
+        string python = Environment.GetEnvironmentVariable("LOOKLAB_PYTHON") ?? "python";
+        string script = "import msvcrt, os; l, h = map(int, os.environ['M600_EVIDENCE'].split()); fd = msvcrt.open_osfhandle(h, os.O_WRONLY); os.write(fd, f'{l}\\n'.encode()); os.close(fd)";
+        var copyProc = new CopyProcess(new CopyStart(python, new[] { "-B", "-c", script }, new Dictionary<string, string?>(), new CopyEvidence(copyLaunch, nonInheritableDup)));
+        var clock = Stopwatch.StartNew();
+        while (copyProc.Ended == null && copyProc.Refused == null && clock.Elapsed.TotalSeconds < 30) Thread.Sleep(20);
+        Equal(copyProc.Refused, null, "copy process refused");
+        Equal(copyProc.Ended, 0, "copy process failed");
+        // Spawn a non-copy child (no CopyEvidence) that stays alive for 2s; close parent's pipe handle and verify EOF arrives immediately.
+        var nonCopy = new CopyProcess(new CopyStart(python, new[] { "-B", "-c", "import time; time.sleep(2)" }, new Dictionary<string, string?>()));
+        Thread.Sleep(150);
+        K2PracticeCloseHandle(nonInheritableDup);
+        using var reader = new StreamReader(server);
+        var eofClock = Stopwatch.StartNew();
+        string? line = reader.ReadLine();
+        string? after = reader.ReadLine();
+        Check(eofClock.Elapsed.TotalSeconds < 1.5, "non-copy child held the pipe open after parent closed it");
+        Equal(line, copyLaunch.ToString(System.Globalization.CultureInfo.InvariantCulture), "copy child wrote wrong launch");
+        Equal(after, null, "pipe did not hit EOF");
+        while (nonCopy.Ended == null && nonCopy.Refused == null && clock.Elapsed.TotalSeconds < 30) Thread.Sleep(20);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+    private static void K2PracticeCloseHandle(IntPtr handle) => CloseHandle(handle);
 }

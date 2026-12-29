@@ -19,15 +19,16 @@ the solver. Never give a solver this packet or any file beside it.
 | `window.py`, `surroundings.py`, `record.py` | The program's window on Windows, the place in which the program runs, the evidence | driver |
 | `paid.py`, `spend.py` | The paid channel, and the spending guard that every request goes through | driver |
 | `serve.py`, `relay.py` | The subscription's channel: a local MCP server for Claude Code | driver |
-| `play.py` | Seals a run's program; plays one unit from its file, its entry first, or goes on with a paused one | whoever drives the runs |
+| `play.py` | Seals a run's program; plays one unit from its file, its entry first, or goes on with a paused one; finds imported macros in the judge's reports | whoever drives the runs |
+| `facts.py` | What a program is by its own files: its build, kernel, tables, overlay and models | `play.py` |
+| `calls.py` | How many calls of Codex a formal run may still make; starts each of them | whoever drives the runs |
 | `private_record.py` | The private record of an attempt, if the unit's file asks for one | driver, checker |
-| `handson.py`, `handson/` | Runs one short fixed hands-on script in a world of its own to save `step-01.png` ... and `sheet.md`; scripts for the two readers | whoever runs the hands-on, outside readers |
+| `handson.py`, `handson/` | Plays a short unscored hands-on in the program's window and makes its pictures and sheet; the scripts of the two outside readers | whoever drives the runs; a reader gets only what it makes |
 
-State of these files on 25 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
-All of it was tested without the program's window, a model or money, on stand-ins for them. Ten of the eleven tasks have a start state;
-M2's is still to be written. The three visible and nine hidden start states of EJ are made too. Nothing here was played yet, and nothing
-can be before the program does what section 2 asks of it: today it opens the solve that `M600_SESSION_DIR` names, but it writes neither
-`ready.json` nor `previews`. Missing besides: what section 2 wants shown before a scored unit, the measured unit (section 8), and what
+State of these files on 28 December 2026: the benchmark, the driver with both channels, and the generator of the start states are there.
+All of it was tested without the program's window, a model or money, on stand-ins for them, and nothing was played yet. All eleven tasks
+have a start state, and the three visible and nine hidden ones of EJ are made. Missing: what makes
+the folder that `play.py seal` wants (section 2), what section 2 wants shown before a scored unit, the measured unit (section 8), and what
 section 11 lists for the long units. The list of wiring packages that `check.py` prints for each script is the plan's: which of them have
 been merged since, it does not know.
 
@@ -64,7 +65,7 @@ No model awards a pass.
   script and every commit is an input that the solver itself sends. Only the owner can change that, and is asked only if measured
   numbers make it necessary.
 - What the program has to do for this. Each start gets a new folder; there the program writes `ready.json` once it takes input, with
-  its `build`, the `session`, the device `epoch`, whether it shows a `sample`, and its `services`. Beside it, and before it, it makes an
+  its `build` (which it only repeats from its environment), the `session`, the device `epoch`, whether it shows a `sample`, and its `services`. Beside it, and before it, it makes an
   empty file `previews`, and adds one line for every preview that can be committed, no later than it shows it, whoever asked for it and
   also when it takes the place of another one. The driver counts the lines and reads nothing in them; without the file no unit is played.
   The program opens the session that lies in its folder, in an opaque window whose inside is 1280 x 720 pixels and stays so, and it ends by itself when its window is asked
@@ -74,6 +75,25 @@ No model awards a pass.
   the ledger, which holds the digest of this list from then on. The program's folder is compared with the list before the first start
   of a unit, and after the entry and the task have closed the program, so that a change in a run's last unit is seen too. A file that
   is changed, new or gone, a link and an empty folder stop the run. The command starts a file of this folder.
+- **The seal says what the program is**, by its own files (`facts.py`): its build, the kernel and the tables that its library holds, which
+  have to be this checkout's, its two models, and the run's customisations; and it names the graphics card and the screen of the machine.
+  A person reads all of it in the answer of `seal`. Each start is held against it before the first picture, and so before the first paid
+  request: the files, the build and the models of the start state, the card that the program's own log names, the screen that its window is
+  on, and whether it laid the overlay aside. What differs is a "wrong identity" and stops the run; what a start does not show is
+  "incomplete evidence". The program does not say its kernel, tables and overlay itself yet: one export of the host that `ready.json`
+  repeats would be a better witness than its files.
+- That folder holds one product build of `build_product.py`, the engine, and, in `overlay`, the run's customisations. It holds nothing else:
+  the build's own logs and caches (`product.json`'s path of Godot, CMake's log, `.godot/mono/temp`) name the person, and the search finds them.
+  Each unit gets a copy of `overlay` in its world, or starts in safe mode, as its file says.
+- **A formal run is `run1` or `run2`**, and the seal says whether a run is one. No other name begins with "run", here and in the ledger. The
+  sealed folder has the run's name in `run.json`, so no unit plays another run's program or draws on its share.
+- **No imported macro counts in a formal run** (owner, 26 December 2026). The prompt of its tasks says so in its last line. After the unit
+  `play.py imported REPORT...` reads the judge's reports of its solves; one use, or a report that does not say, and the unit is not passed. A
+  log that is taken up as a whole (M10), taken back and put back is no macro.
+- The practice copy is a second process of the program with a window of its own. The picture is always that of the program's window in front,
+  input goes to that one, and its previews are counted with the others. When it has closed, the unit's own window comes to the front again.
+  In a unit with a private record, the copy inherits only the pipe handle under a launch number derived from its parent's (`(launch << 32) | k`),
+  writes whole rows into the same stream apart from the solve, and must record both its opening and its stop.
 - One driver at a time plays on a machine, whatever the unit.
 - A program that is not the unit's (another build or session), shows sample data or lacks a service gets no input, and nobody gets
   a picture of it.
@@ -109,7 +129,8 @@ on the sealed program and written down with the run:
 | To be shown | How it is now |
 |---|---|
 | The program opens a given session, says in `ready.json` that it takes input and in `previews` when it puts one up, keeps an opaque window of one size, and ends quietly within a minute | asked for above; the driver ends the unit if one of them fails |
-| The start state's folder `files` is opened through the program when step 0 is over | the program has no way for it yet, so a start state with something in that folder is refused |
+| The start state's folder `files` is opened through the program when step 0 is over | the program opens it by itself, because it lies beside the folder of the session; a name in it is typed as `files/<name>` |
+| The practice copy opens, is driven and closes, and the unit's window comes back | tested with the fake only |
 | The window's own picture (`PrintWindow`) holds the puzzle and the chrome, with the overlay and in safe mode | only an empty picture is noticed |
 | No list and no dialog of files leads out of the unit's world | the program's own doing |
 | A preview is on the next picture whenever `previews` has counted it, also after a long computation and with a script's preview | the picture is taken at rest, at least a tenth of a second after the count |
@@ -211,9 +232,9 @@ before the action is sent, and the row of its outcome before the next one.
 
 | Row | What it says |
 |---|---|
-| `began` | the unit, its limits, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
+| `began` | the unit, its limits, whether its run is formal, what each start has to show of itself, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
 | `trial` | what the subscription's client reported in the trial before the unit |
-| `opened`, `exit`, `closed` | what the program said of itself; its exit code, and whether it had to be ended |
+| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed; its exit code, and whether it had to be ended |
 | `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, how many previews had come up before the large picture was taken, and how far the session's journal went at that moment, with its digest |
 | `told` | what the solver was told, with the limits, and the row of the look (`seen`) whose picture went with it |
 | `decision`, `refused`, `note` | each reply that counted with its id and those of its calls, and `on` which picture it followed: the row that told it, its look, its digest and its previews; why a call was refused; the solver's notes |
@@ -319,7 +340,7 @@ units of section 11.
 
 Run 2's pass rule is the owner's to decide and still open. Take it from the owner's record, never from this packet.
 
-The machine, before the first unit: a US keyboard layout, the mouse buttons not swapped, the shortcut for sticky keys off, no program
+The machine, before the first unit: a keyboard with the keys of a US one, whatever its language, the mouse buttons not swapped, the shortcut for sticky keys off, no program
 that comes to the front by itself, a sign-in of Claude Code made for these runs in a folder of its own, the list of private texts, and
 a .NET runtime outside of the user's home folder. The folder of that sign-in lies outside of the home folder too: its path stands in the
 client's environment, and a path through the home folder names the person, so that no unit would begin. Nobody uses the machine while a
@@ -344,6 +365,10 @@ key is in the client's environment, and its sign-in folder holds no setting. Eve
 the client has reported to its end, so a reply without a call, a cut-off one, a refusal, a second call and a foreign tool all count as
 they do in the paid channel. The client's summary of a long conversation is its own work; the reports show when it happened.
 
+- **Codex**: the owner's share is 1,400 credits for run 1 and 5,600 for run 2 (27 December 2026). No record of a call says what it cost, so
+  `calls.py` counts calls. Before a run the owner reads the balance and writes down once how many calls it may make (`calls.py begin`), and
+  reads the balance again after it. Each call goes through `calls.py call UNIT ...`, which counts it on the disk before it starts, and never
+  takes it back. The last one that fits is the last one; a file that was changed allows none.
 - The paid channel for M3 and M6 waits for the owner's yes, asked once with the estimate from the measured unit.
 - The driver reaches the API only through `spend.send`, with the unit's name (`<run>/<task>/<index>`, matching `spend.UNIT`,
   for example `run1/M3/1`, `run2/M3/1`, `run2/M3/2`), the final request body and a `transport`. It refuses a body
@@ -402,9 +427,16 @@ they do in the paid channel. The client's summary of a long conversation is its 
 ## 11. Long units: ES and EJ
 
 The owner added two long units on 24 December 2026: ES solves the standard puzzle by orbit-first blocks, EJ does research on the
-jumbling puzzle. Their requirements are in `docs/progress/1.0/k2-expert-units.md`, and ES's three thresholds are the owner's. They run
-on the subscription. Neither has a task row or a check here yet, and ES has no start state, so neither can be played or scored. EJ's twelve
-start states are made with `fixtures.py --ej`; the nine hidden ones are named to nobody.
+jumbling puzzle. Their requirements are in `docs/progress/1.0/k2-expert-units.md`, and ES's three thresholds are the owner's.
+`long_units.json` holds both units (briefs, levels, `limits` with `null` where still open, `may_use`, `passed`, `start`, and
+`"orbits": null` for ES in run 1), checked by `check.py` with frozen digests in `SEEN`. `spend.UNIT`, `calls.py` and `play.py`
+accept `ES` and `EJ` beside `M<number>`. Both run on `subscription` only (`paid` is refused before anything starts), and `long`
+in the unit's file must be `true` for them and `false` for M1 to M11. `play.py` refuses any scored unit with an open (`null`)
+limit, and refuses run-1 ES while `"orbits"` is `null`; a trial unit may supply its own limits in the unit's file. ES's start
+state is made with `fixtures.py --task ES` (full standard puzzle scrambled by `session.scramble`, 1,000 turns from a fixed seed
+in the recipe, committed as the program does it, no lock, no macro, first shipped layout; the seed never stands in any text the
+solver reads). EJ's twelve start states are made with `fixtures.py --ej`; the visible one for height 4 is `EJ4`, and the nine
+hidden ones are named to nobody.
 
 What the driver has for them (`long` in the unit's file):
 
@@ -426,7 +458,7 @@ What is still missing before one of them can be scored:
 
 | Missing | For | Whose |
 |---|---|---|
-| A versioned list of the long units with briefs, levels, limits and start states | both | integrator, owner for the limits |
+| The limits of ES and EJ (`decisions`, `actions`, `minutes`), and ES's three run-1 orbits (`null` in `long_units.json`) | both | owner |
 | How a plan saved in the program before the first action is recognized | both | checker |
 | Which factors came from the solver's own scripts: an ordered list of factors with every commit, tied to the script's digest and run, and rules for direct twists, corrections, undone and mixed work | ES | product, checker |
 | Whether one preview holds 150 and 500 factors, and whether a whole solve can be saved, resumed, exported and replayed | ES | the small tests of `docs/progress/1.0/k2-small-tests.md` |
@@ -437,15 +469,49 @@ What is still missing before one of them can be scored:
 
 M1 to M11 keep their tasks, limits and meaning.
 
-## 12. The hands-on
+## 12. Script rehearsal (`script` channel)
 
-Before reading the units of a run, each of the two outside readers (Codex Astra and Gemini Neon) gets a short hands-on with the
-program (owner, 27 December 2026): one fixed script of at most 30 steps and under five minutes (`handson/astra.json`,
-`handson/neon.json`), played locally by `handson.py` in a temporary world of its own to write `step-01.png` ... and `sheet.md`.
+`unit.py` builds a unit's file and disjoint folders (`unit/`, `worlds/`, `records/`) for `play.py` from a task id, a program
+folder and an empty output folder, with safe mode for M4, M6, M8 and M10 and the named overlay for the others; each `M600_*`
+variable is set in one place only.
 
-- **Unscored.** The hands-on carries no score, no pass rule and no check against a task; its questions ask only what the reader saw
-  and what felt slow, hidden or unclear.
-- **Nothing enters a unit.** No picture, note, answer or session file from a hands-on ever enters a solver prompt, a start state, a
-  unit's evidence or a sealed run's marks, and `handson.py` never writes into a real solve or uses the spending ledger.
-- **Who pays for reading the pictures.** Reading the pictures and answering `sheet.md` runs on each reader's own separate pool or
-  subscription (Codex for Astra, Gemini for Neon), outside the paid Claude API budget and never booked in `spend.py`.
+`rehearse.py TASK... --program FOLDER --out FOLDER` plays the reference scripts through the real driver, window, surroundings
+and private record on a third channel, `script`, without a model, network, API key, ledger or `run1`/`run2` seal. Its units
+are named `rehearse/<task>/<n>` and are refused by `paid` and `subscription`, so they can never be scored or resumed as a paid
+unit. The script client drives `Unit` via command search (`Space`, `> <row> <args>`, `Enter`), the script's `key`, driver
+start/restart, or the small control table `rehearse.json` (which holds no answer outside the script). After each step it checks
+the private record and journal against `expect`, marks uncomparable steps `not compared` (never `ok`), writes sanitized
+`report.json` and `report.md` without local paths, and ends with `playable: X of 11`. A task is playable only when every step
+is `ok` or `not compared` for a reason named in `rehearse.json` and its private record is kept whole.
+
+## 13. The hands-on of the two readers
+
+Each of the two outside readers, Codex Astra and Gemini Neon, tries the program for a few minutes in both runs (owner, 27 December 2026).
+`handson.py` plays a script that was written beforehand, `handson/astra.json` or `handson/neon.json`, in the program's real window, and the
+reader gets the pictures and `sheet.md` and writes what it notices. The scripts are short: at most 30 steps and five minutes.
+
+- **How it plays.** Through the same driver, window, surroundings and private record as `rehearse.py`, on the channel `script`, with the run's own
+  program folder (`program.py`) and start states (`fixtures.py`): `handson.py SCRIPT PROGRAM OUT --start FOLDER --private FILE`. The session, the
+  evidence and the records lie in `OUT-run`, beside the reader's folder and never in it. `OUT` is made only when every step went through, and it
+  holds nothing but the pictures and the sheet.
+- **What the sheet says.** Of each step: what was sent, what the picture has to show, and what the program itself wrote down of it. A step whose
+  record says something else than the script (another outcome, or a puzzle that changed when it should not have) ends the run, and there is no
+  sheet. Whether a picture shows what the sheet says, no code can tell: **a person or the integrator looks at every picture before a reader gets
+  them**, and a picture of something else is a reason to repair the script and play it again.
+- **Unscored.** There is no score, no pass rule and no comparison with a task. The questions ask only what the reader saw, and what felt slow,
+  hidden or unclear.
+- **Who pays.** Each reader's hands-on is paid from its own share of the run (section 10), and no call goes past the counter of that share. It
+  is never booked in `spend.py`, which holds only the share of the Claude API.
+
+| Reader | Script, start state | The call | Counted |
+|---|---|---|---|
+| Astra | `astra.json`, M5 | `calls.py call run1/M5/1 --kind ... --packet ...` (`run2/M5/1` in run 2) | as one call of the run's ChatGPT share, on the disk before it starts |
+| Neon | `neon.json`, M7 | `tools/agents/gemini_call.py --task solver-run1 --hard-cap-gbp ...` (`solver-run2` in run 2) | in the run's pool of the Gemini share, whose worst case is reserved before it is sent |
+
+- **The calls.** The unit's name says only which start state the hands-on had; a reading of the scored unit is a call of its own under the same
+  name. Whoever writes down the number of a run's calls (`calls.py begin`) counts the hands-on in. Gemini takes only files inside the checkout:
+  the reader's folder is copied under `work/`, and each file is named with `--file` and `--allow-ignored`.
+- **Nothing of it enters a unit.** The start states are those of M5 and M7, and the pictures show how some of the program's moves are made. So no
+  picture, note or answer of a hands-on goes into a solver's prompt, card, start state or evidence. **Whoever changes `solver_prompt.md`, the
+  cards or a task's text does not get the readers' notes before both runs are over**; what the notes find wrong with the program goes to its
+  builders as a finding about the window, without the script. The scripts use other pieces, places, orbits and caps than the reference scripts.

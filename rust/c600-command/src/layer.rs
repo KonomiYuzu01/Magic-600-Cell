@@ -225,6 +225,18 @@ pub const POLICY_ROW: &str = "protection.policy.set";
 pub const LAYOUT_UNDO_ROW: &str = "layout.undo";
 /// ADR-D01.14's layout-history redo row (draft): it repeats the layout history's top undone step.
 pub const LAYOUT_REDO_ROW: &str = "layout.redo";
+pub(crate) const HAND: &str = "overlay/hand1";
+
+// Opaque to the engine. Only the window decodes the two arrangements. The existing
+// overlay/ reservation excludes workspace.set and program outputs, including old rows.
+fn hand_data(data: &Value) -> bool {
+    data.as_str().is_some_and(|s| {
+        (4..=8192).contains(&s.len())
+            && s.len() % 4 == 0
+            && s.len() - s.trim_end_matches('=').len() <= 2
+            && s.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+    })
+}
 /// ADR-D01.39's explore state (draft): while it is on, the commit rows of the move history are paused.
 pub const EXPLORE_ROW: &str = "explore.set";
 /// ADR-D01.15's partial undo (owner, 22 November 2026, item 4; draft): a commit that steps back inside the head's
@@ -719,8 +731,9 @@ pub struct Position {
     pub order: u64,
     pub moves: HistoryPosition,
     pub layout: HistoryPosition,
-    /// Every moment the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
-    /// are the ones the command earned.
+    /// The moments the session has earned, oldest first ([`completion`]): those after the earlier position's `order`
+    /// are the ones the command earned. Of the turns that placed a piece only the newest of each solve is here, so the
+    /// list stays short in a long solve.
     pub moments: Vec<completion::Moment>,
 }
 
@@ -954,7 +967,7 @@ fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>
 
 /// The refusal of a row that nothing here carries out.
 fn not_built(id: &str) -> Error {
-    Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not built in the headless layer"))
+    Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not in this build yet"))
 }
 
 /// The argument checks an invocation makes before its row's own: the arguments are an object, a confirmable row's
@@ -1705,6 +1718,9 @@ impl<S: Store> CommandLayer<S> {
                 {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
+                if stored.records.iter().any(|write| write.name == HAND) && !hand_record(stored) {
+                    return Err(unadmitted("invalid hand layout"));
+                }
                 if customisation::change_in(stored).is_err() {
                     return Err(unadmitted(
                         "a change of the customisations that the solver did not confirm as it stands",
@@ -2374,6 +2390,25 @@ impl<S: Store> CommandLayer<S> {
     /// `layout.redo`, read together, as [`CommandLayer::undo_hint`] reads the move history's.
     pub fn layout_hint(&self, direction: Direction) -> Option<ActionHint> {
         self.hint(History::Layout, direction)
+    }
+
+    /// The window's 100 positions around the cursor. Null entries move through
+    /// the ordinary prepared overlay route. Never return another row's records.
+    pub fn hand_layouts(&self) -> Value {
+        let redo = self.layout_redo.len().min(99 - self.layout_undo.len().min(50));
+        let at = self.layout_undo.len().min(99 - redo);
+        let undo = self.layout_undo.iter().rev().take(at).rev();
+        let steps = undo.chain(self.layout_redo.iter().rev().take(redo)).map(|order| {
+            if let Some(Change::Records { after, .. }) = self.changes.get(order) {
+                if let [RecordWrite { name, value: Some(v) }] = after.as_slice() {
+                    if name == HAND && v.provenance == HAND {
+                        return v.payload.clone();
+                    }
+                }
+            }
+            Value::Null
+        });
+        json::object([("at", Value::Int(at as i64)), ("steps", Value::Array(steps.collect()))])
     }
 
     /// The multi-step rollback's hint (ADR-D01.15; draft): the current order and `target`, read together, when
@@ -5503,6 +5538,25 @@ impl<S: Store> CommandLayer<S> {
         args: &BTreeMap<String, Value>,
         approved: Option<customisation::Reference>,
     ) -> Result<(Option<u64>, Status), Error> {
+        if let Some(data) =
+            args.get("layout").filter(|_| row.id == customisation::LAYOUT_SET_ROW).and_then(|v| v.get("hand1"))
+        {
+            self.commit_lane()?;
+            let layout = &args["layout"];
+            if args.len() != 1
+                || layout.as_object().is_none_or(|o| o.len() != 1)
+                || !hand_data(data)
+                || *caller != Caller::Shell
+            {
+                return refused(code::ARGUMENT_FORM, "invalid hand layout");
+            }
+            let value = RecordValue { payload: data.clone(), provenance: HAND.into() };
+            let record = RecordWrite { name: HAND.into(), value: Some(value) };
+            let writes = self.checked_writes(&row.id, &digest(data), Cow::Owned(vec![record]))?;
+            let job = self.next_job();
+            let adoption = self.workspace_adoption(Meta::of(caller, invocation, request), job, writes, None);
+            return self.transact(adoption);
+        }
         forms::check(row, args, &self.revision)?;
         let place = customisation::Place {
             session: &self.revision.session,
@@ -7085,6 +7139,9 @@ fn reserved_name(name: &str) -> Result<(), Error> {
 
 /// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
 fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if name == HAND {
+        return hand_record(transaction);
+    }
     if name == JUMBLE_SCRAMBLE_RECORD {
         return transaction.row == JUMBLE_SCRAMBLE_ROW;
     }
@@ -7104,6 +7161,15 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
         Some((_, row)) => transaction.row == row,
         None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
     }
+}
+
+fn hand_record(t: &Transaction) -> bool {
+    t.row == customisation::LAYOUT_SET_ROW
+        && t.kind == TransactionKind::Workspace
+        && !t.confirm
+        && matches!(t.records.as_slice(), [RecordWrite { name, value: Some(v) }]
+            if name == HAND && v.provenance == HAND && hand_data(&v.payload)
+                && t.result.as_ref() == Some(&digest(&v.payload)))
 }
 
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write

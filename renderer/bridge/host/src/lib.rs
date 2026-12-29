@@ -1510,7 +1510,7 @@ impl ShellHost {
         self.past.record_submitted(frame.sequence, 0, &[], &[]);
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
-        self._recorded.drawn(&stamp, &self.preview, &[]);
+        self._recorded.drawn(&stamp, &self.preview, &[], None);
         Ok(frame)
     }
 
@@ -1626,7 +1626,7 @@ impl ShellHost {
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, live, self.shows_preview());
         // The record of a unit counts what shows the present state: a pane of an earlier one is none of it.
-        self._recorded.drawn(&stamp, &self.preview, live);
+        self._recorded.drawn(&stamp, &self.preview, live, self.past.submitted_state());
         Ok(frame)
     }
 
@@ -1800,8 +1800,8 @@ unsafe fn with_host(handle: *mut ShellHost, body: impl FnOnce(&mut ShellHost) ->
         }
         result
     }));
-    // No row tells what a call that panicked had begun, or what a research session was sent.
-    if done.is_err() || research::revision(&shell.research).is_some() {
+    // No row tells what a call that panicked had begun.
+    if done.is_err() {
         evidence::lose();
     }
     match done {

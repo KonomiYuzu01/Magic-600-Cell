@@ -79,10 +79,7 @@ impl<S: c600_command::store::Store> JournalRows for Rows<'_, S> {
     }
 
     fn checkpoints(&self) -> Result<Vec<Checkpoint>, RowError> {
-        Err(RowError {
-            code: layer_code::ROW_NOT_BUILT,
-            detail: "`checkpoints` is not built in the headless layer".into(),
-        })
+        Err(RowError { code: layer_code::ROW_NOT_BUILT, detail: "`checkpoints` is not in this build yet".into() })
     }
 
     fn workspace_records(&self) -> Result<Vec<RecordRow>, RowError> {

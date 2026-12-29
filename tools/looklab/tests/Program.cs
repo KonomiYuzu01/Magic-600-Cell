@@ -474,6 +474,7 @@ internal static partial class Program
         tests.AddRange(K2P1Tests());
         // K2 packages C1 and C2: the customisation overlay in the shell.
         tests.AddRange(K2C1Tests());
+        tests.AddRange(HandTests());
         // K2 wiring package P2: the solve's lifecycle in the window.
         tests.AddRange(K2P2Tests());
         // K2 wiring package P3: the session's documents, recorder and views in the window.
@@ -512,6 +513,7 @@ internal static partial class Program
         tests.AddRange(K2MacroWindowTests());
         // K2: the solver's start shows the surfaces on the live solve, and nothing of a sample.
         tests.AddRange(K2StartTests());
+        tests.AddRange(K2InsteadTests());
         // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
         tests.AddRange(K2PieceTests());
         // K2: the places for the live solve's missing parts, which leave the window as it is while nothing is in them.
@@ -551,10 +553,24 @@ internal static partial class Program
         tests.AddRange(K2TimeTests());
         // K2: a solver's own tool draws on the puzzle itself.
         tests.AddRange(K2MarksTests());
+        // K2: a script gets the piece that the solver clicks, one key runs it again, and one press goes to the next unfinished piece.
+        tests.AddRange(K2ClickTests());
         // K2: into Jumble and out again, in the window.
         tests.AddRange(K2CrossingTests());
         // K2: look at an earlier state of the solve in the window.
         tests.AddRange(K2PastViewTests());
+        // K2: macros go into a file and come back, the window's half.
+        tests.AddRange(K2MacroFilesTests());
+        // K2: the live list of repairs in the window (Jumble).
+        tests.AddRange(K2RepairListTests());
+        // K2 M9 and M11: research typed paths, folder file list, and F1 button help.
+        tests.AddRange(K2M9M11Tests());
+        // K2 M4: a recording becomes a macro in the window.
+        tests.AddRange(K2RecordingTests());
+        // k2-jturn: jumbling turns by hand in the live window.
+        tests.AddRange(K2JTurnTests());
+        // K2: small faults of an ordinary solve, before the solver run.
+        tests.AddRange(K2TidyTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

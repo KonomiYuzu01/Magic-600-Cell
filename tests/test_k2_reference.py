@@ -31,7 +31,7 @@ import spend  # noqa: E402
 TASKS, SCRIPTS = check.load_all()
 TABLE = check.Table()
 BY_ID = {script["id"]: script for script in SCRIPTS}
-PUBLIC_FILES = ("tasks.json", "packet.md", "solver_prompt.md", "tools.json")
+PUBLIC_FILES = ("tasks.json", "long_units.json", "packet.md", "solver_prompt.md", "tools.json")
 
 
 def text(name):
@@ -940,6 +940,13 @@ class Spending(unittest.TestCase):
                 for cached, counts in ((True, (written, read)), (False, (written + read, 0))):
                     found = spend.estimate(prefix, decisions, observation, reply, cached)
                     self.assertEqual((found["write"], found["read"]), counts, (prefix, decisions, cached))
+
+    def test_a_name_that_only_looks_like_a_formal_run_draws_on_no_share(self):
+        """Its rows would look like that run's, and the money would come out of another one's."""
+        for run in ("run", "run3", "run-1", "run01", "run1b"):
+            with self.subTest(run):
+                self.refuses("no name of a run", f"{run}/M3/1", body(100, unit=f"{run}/M3/1"))
+        self.assertEqual([spend.run_of(name) for name in ("run1", "run2/M3/1", "trial/M3/1")], ["run1", "run2", "trial"])
 
     def test_the_caps_are_the_texts(self):
         self.assertEqual((spend.CAP, spend.UNIT_CAPS, spend.OUTPUT_LIMIT),
@@ -1880,6 +1887,83 @@ spend.send(UNIT, {request}, transport)
         self.assertTrue("edits both files by hand" in module)
         for stale in ("main checkout", "Ledger.reserve", "Ledger.settle", "worktree"):
             self.assertFalse(stale in packet + module, stale)
+
+
+    def test_long_units_file_and_checker(self):
+        long_path = FOLDER / "long_units.json"
+        self.assertTrue(long_path.is_file(), "long_units.json must exist beside tasks.json")
+        doc = check.load_long(FOLDER)
+        self.assertEqual(check.check_long(doc), [])
+        self.assertEqual(doc["order"], ["ES", "EJ"])
+        by_id = {u["id"]: u for u in doc["tasks"]}
+        for uid in ("ES", "EJ"):
+            u = by_id[uid]
+            for field in ("id", "name", "level", "brief", "limits", "may_use", "passed", "start"):
+                self.assertIn(field, u, (uid, field))
+            self.assertEqual(u["limits"], {"decisions": None, "actions": None, "minutes": None})
+            self.assertIn(uid, check.SEEN)
+            seen = check.solver_view(u)
+            self.assertLessEqual(set(seen), {"level", "brief", "named", "limits"})
+            flat = json.dumps(seen)
+            for hidden_field in ("passed", "may_use", "start", "orbits"):
+                self.assertNotIn(hidden_field, seen)
+            for line in [*u["passed"], *u["may_use"]]:
+                self.assertFalse(len(line) > 12 and line in flat, line)
+            for command in [*TABLE.rows, *TABLE.drafts]:
+                self.assertNotIn(command, flat)
+        self.assertIsNone(by_id["ES"]["orbits"])
+        self.assertEqual((by_id["ES"]["start"], by_id["EJ"]["start"]), ("ES", "EJ4"))
+        # Changing a long unit's solver view fails check_leaks until SEEN is renewed.
+        with tempfile.TemporaryDirectory() as folder:
+            for name in PUBLIC_FILES:
+                (Path(folder) / name).write_text(text(name), encoding="utf-8")
+            tampered = copy.deepcopy(doc)
+            tampered["tasks"][0]["brief"] += " Extra."
+            (Path(folder) / "long_units.json").write_text(json.dumps(tampered), encoding="utf-8")
+            found = check.check_leaks(TASKS, SCRIPTS, Path(folder))
+            self.assertTrue(any("what the solver of ES sees has changed" in e for e in found), found)
+        # Planted hints, non-learner glossary words, heights beyond 4, orbit numbers, files and seeds fail.
+        for uid, bad in (
+            ("ES", "Start with orbit 6."),
+            ("ES", "Use Free mode here."),
+            ("ES", "Read packet.md first."),
+            ("EJ", "This also works at height 6."),
+            ("EJ", "Lower height 4 to height 2."),
+            ("EJ", "Compare against EJ4-h1."),
+            ("EJ", "Seed 7301 was used."),
+        ):
+            tampered = copy.deepcopy(doc)
+            row = next(u for u in tampered["tasks"] if u["id"] == uid)
+            row["brief"] += " " + bad
+            errs = check.check_long(tampered)
+            self.assertTrue(errs, (uid, bad))
+
+    def test_spend_unit_accepts_es_ej_refuses_bad_names_and_paid_and_keeps_m_rows(self):
+        for good in ("run1/ES/1", "run2/EJ/1", "trial/ES/2", "run1/M1/1", "run2/M6/1"):
+            self.assertIsNotNone(spend.UNIT.fullmatch(good), good)
+        for bad in ("run1/ES1/1", "run1/MES/1", "run1/EJ4/1", "run1/EJ-h1/1", "run1/ES/0", "ES/1"):
+            self.assertIsNone(spend.UNIT.fullmatch(bad), bad)
+        # Paid channel refuses ES and EJ before calling transport, while M-unit caps and tasks stay unchanged.
+        self.assertEqual(spend.UNIT_CAPS, {"M3": 8 * spend.USD, "M6": 4 * spend.USD})
+        self.assertEqual(spend.LEDGER_FORMAT, "m600-k2-spend/5")
+        self.assertEqual([t["id"] for t in TASKS["tasks"]], [f"M{n}" for n in range(1, 12)])
+        self.assertEqual(sum(t["limits"]["minutes"] for t in TASKS["tasks"]), 320)
+        with tempfile.TemporaryDirectory() as folder:
+            old_ledger = spend.LEDGER
+            try:
+                spend.LEDGER = Path(folder) / "ledger.jsonl"
+                spend.Ledger().create()
+                for unit in ("run1/ES/1", "run1/EJ/1"):
+                    api = Api()
+                    with self.assertRaisesRegex(spend.Refused, "no paid unit"):
+                        spend.send(unit, body(3_000, unit=unit), api)
+                    self.assertEqual(api.sent, [])
+                # Existing M3 ledger rows still reserve, settle, and share caps as before.
+                _, booked = spend.send("run1/M3/1", body(10_000, unit="run1/M3/1"), Api(usage(written=100, output=10)))
+                self.assertIsNone(booked["stop"])
+                self.assertEqual(list(spend.Ledger().status()["units"]), ["run1/M3/1"])
+            finally:
+                spend.LEDGER = old_ledger
 
 
 class Imports(unittest.TestCase):

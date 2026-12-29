@@ -22,9 +22,13 @@ internal static class FileDialogs
     /// <summary>The window's one chooser: whoever asks, one dialog stands at a time.</summary>
     public static FileChoice Files { get; } = new(Show, Kept(Used), folder => Keep(Used, folder));
 
+    /// <summary>Whether the window runs inside a solver-agent unit, where no native file dialog may open.</summary>
+    public static bool InUnit => System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1";
+
     private static string? Show(FileQuestion question, string? folder, Action<System.Collections.Generic.IReadOnlyList<string>, int> answer)
     {
-        if (!DisplayServer.HasFeature(DisplayServer.Feature.NativeDialogFile))
+        // A unit's solver sees only the program's window, and the system's dialog would show the person's own folders.
+        if (!DisplayServer.HasFeature(DisplayServer.Feature.NativeDialogFile) || System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1")
         {
             return FileChoice.NoDialog;
         }

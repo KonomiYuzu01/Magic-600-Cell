@@ -648,10 +648,7 @@ fn the_shell_carries_out_the_rows_of_the_route_and_the_layer_none() {
             budget: None,
         };
         let Status::Refused(why) = f.layer.invoke(&Caller::Shell, past("past")).status else { panic!("{row}") };
-        assert_eq!(
-            (why.code, why.detail),
-            (code::ROW_NOT_BUILT, format!("`{row}` is not built in the headless layer"))
-        );
+        assert_eq!((why.code, why.detail), (code::ROW_NOT_BUILT, format!("`{row}` is not in this build yet")));
         let run = Caller::Runtime { run: "stray".into() };
         let Status::Refused(why) = f.layer.invoke(&run, past("run")).status else { panic!("{row} of a run") };
         assert!(!why.detail.is_empty());

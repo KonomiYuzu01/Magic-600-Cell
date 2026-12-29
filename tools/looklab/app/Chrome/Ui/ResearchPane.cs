@@ -17,8 +17,8 @@ namespace Magic600.Chrome;
 public sealed partial class ResearchPane : VBoxContainer
 {
     public const string PaneId = "research", Title = "Research";
-    // Without a research source the pane says what it waits for (six words at most, ADR-D01.6).
-    public const string Waiting = "Research rows wait for K2";
+    // Without a research source the pane says what opens it (six words at most, ADR-D01.6).
+    public const string Waiting = "Research opens with a solve";
     public ResearchModel? Model { get; private set; }
     public event Action<string, string?>? Command;
     // A control of the live session itself, by its action (ResearchDesk): the window's dialogs answer it, no row does.
@@ -27,10 +27,12 @@ public sealed partial class ResearchPane : VBoxContainer
     private readonly VBoxContainer session = new() { Name = "ResearchSession", Visible = false };
     private readonly HFlowContainer acts = new() { Name = "ResearchSessionActions" };
     private readonly Label state = Wrapped("", "MicroLabel");
+    private readonly HFlowContainer folderFiles = new() { Name = "ResearchFolderFiles", Visible = false };
     private readonly VBoxContainer content = new() { Name = "ResearchContent", Visible = false, SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
     private Control empty = ChromeWidgets.Empty("workspace.analyse", Waiting);
     private ResearchDesk? desk;
     private IReadOnlyList<DeskControl> drawn = Array.Empty<DeskControl>();
+    private IReadOnlyList<FolderFile> drawnFiles = Array.Empty<FolderFile>();
     public HBoxContainer Tabs { get; } = new() { Name = "ResearchTabs" };
     public Label Head { get; } = ChromeWidgets.Text("", "MicroLabel");
     public Label Carried { get; } = ChromeWidgets.Text("", "MicroLabel");
@@ -39,6 +41,8 @@ public sealed partial class ResearchPane : VBoxContainer
     // list grew with each rebuild of fresh, zero-width labels, and the rebuild on its resize never settled: the shell hung
     // when Analyse first showed the pane). The list hangs from its top and the window clips it.
     private readonly Control view = new() { Name = "ResearchView", ClipContents = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
+    // The line of a box that is typed in while its place is scrolled out of sight (Lay). It has no size and shows nothing.
+    private readonly Control aside = new() { Name = "ResearchAside", ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
     // The first line in view, and the lines the list holds now.
     public int First { get; private set; }
     public int Built => List.GetChildCount();
@@ -53,13 +57,13 @@ public sealed partial class ResearchPane : VBoxContainer
     {
         this.tokens = tokens; Name = "ResearchPane";
         SizeFlagsHorizontal = SizeFlags.ExpandFill; SizeFlagsVertical = SizeFlags.ExpandFill;
-        state.Name = "ResearchState"; session.AddChild(acts); session.AddChild(state); AddChild(session); AddChild(empty); AddChild(content);
+        state.Name = "ResearchState"; session.AddChild(acts); session.AddChild(state); session.AddChild(folderFiles); AddChild(session); AddChild(empty); AddChild(content);
         Head.Name = "ResearchHead"; Head.AutowrapMode = TextServer.AutowrapMode.WordSmart; Head.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         Carried.Name = "ResearchCarried"; Carried.AutowrapMode = TextServer.AutowrapMode.WordSmart; Carried.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         content.AddChild(Tabs); content.AddChild(Head); content.AddChild(Carried);
         var body = new HBoxContainer { Name = "ResearchBody", SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         List.AddThemeConstantOverride("separation", 0);
-        view.AddChild(List); List.SetAnchorsAndOffsetsPreset(LayoutPreset.TopWide);
+        view.AddChild(List); List.SetAnchorsAndOffsetsPreset(LayoutPreset.TopWide); view.AddChild(aside);
         body.AddChild(view); body.AddChild(bar); content.AddChild(body);
         bar.ValueChanged += value => { if (!laying) { First = (int)value; Lay(); } };
         view.Resized += Lay;
@@ -73,7 +77,7 @@ public sealed partial class ResearchPane : VBoxContainer
     {
         if (Model != null) Model.Changed -= Refresh;
         Model = model; lines = Array.Empty<ResearchLine>(); opened = null; First = 0;
-        SessionWidgets.Clear(Tabs); SessionWidgets.Clear(List); Head.Text = Carried.Text = "";
+        SessionWidgets.Clear(Tabs); SessionWidgets.Clear(List); SessionWidgets.Clear(aside); Head.Text = Carried.Text = "";
         content.Visible = model != null; empty.Visible = model == null;
         if (model == null) return;
         model.Changed += Refresh;
@@ -103,8 +107,24 @@ public sealed partial class ResearchPane : VBoxContainer
             {
                 Button button = ChromeWidgets.Tool(control.Label, control.Why ?? control.Tip);
                 button.Disabled = control.Why != null; button.SetMeta("research_action", control.Action);
+                if (ResearchDesk.RowOfAction(control.Action) is { } actionRow) button.SetMeta(ChromeIcons.RowMeta, actionRow);
                 button.Pressed += () => Safe.Raise(Asked, control.Action);
                 acts.AddChild(button);
+            }
+        }
+        IReadOnlyList<FolderFile> files = live.Phase == DeskPhase.Open ? live.FolderFiles : Array.Empty<FolderFile>();
+        if (!files.SequenceEqual(drawnFiles))
+        {
+            drawnFiles = files; SessionWidgets.Clear(folderFiles);
+            folderFiles.Visible = files.Count > 0;
+            if (files.Count > 0) folderFiles.AddChild(ChromeWidgets.Text("Folder:", "MicroLabel"));
+            foreach (FolderFile file in files)
+            {
+                Button pick = ChromeWidgets.Tool(file.Name, "Add " + file.Name);
+                pick.SetMeta("research_folder_file", file.Name);
+                pick.SetMeta(ChromeIcons.RowMeta, ResearchDesk.FilesRow);
+                pick.Pressed += () => Send(ResearchDesk.FilesRow, file.Relative);
+                folderFiles.AddChild(pick);
             }
         }
         if (!ReferenceEquals(Model, live.Model)) Show(live.Model);
@@ -132,7 +152,7 @@ public sealed partial class ResearchPane : VBoxContainer
         {
             Button tab = ChromeWidgets.Tool(control.Label, $"{control.Label}: the row {control.Row}", true);
             tab.Name = "ResearchTab" + control.Label; tab.ButtonPressed = model.Tab.ToString() == control.Label;
-            tab.SetMeta("research_row", control.Row);
+            tab.SetMeta("research_row", control.Row); tab.SetMeta(ChromeIcons.RowMeta, control.Row);
             tab.Pressed += () => Send(control.Row, control.Argument);
             Tabs.AddChild(tab);
         }
@@ -163,11 +183,16 @@ public sealed partial class ResearchPane : VBoxContainer
         laying = false;
         // A box that is typed in while the lines are made anew keeps the keys: they would go to the puzzle otherwise.
         var typing = GetViewport()?.GuiGetFocusOwner() as LineEdit;
-        var (at, caret) = typing != null && List.IsAncestorOf(typing) ? (typing.GetMeta("research_box", "").AsString(), typing.CaretColumn) : ("", 0);
-        SessionWidgets.Clear(List);
+        var (at, caret) = typing != null && view.IsAncestorOf(typing) ? (typing.GetMeta("research_box", "").AsString(), typing.CaretColumn) : ("", 0);
+        SessionWidgets.Clear(List); SessionWidgets.Clear(aside);
         for (int i = First; i < Math.Min(lines.Count, First + count); i++) List.AddChild(Line(t, model, lines[i]));
         if (lines.Count == 0) List.AddChild(ChromeWidgets.Text(model.Nothing, "DimLabel"));
-        if (at.Length > 0 && List.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().FirstOrDefault(b => b.GetMeta("research_box", "").AsString() == at) is { } box) { box.GrabFocus(); box.CaretColumn = caret; }
+        int? away = model.Aside(lines, at, First, count);
+        if (away is { } line) aside.AddChild(Line(t, model, lines[line]));
+        if (at.Length == 0 || view.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().FirstOrDefault(b => b.GetMeta("research_box", "").AsString() == at) is not { } box) return;
+        box.GrabFocus(); box.CaretColumn = caret;
+        // The next stroke in a box out of sight brings its line back.
+        if (away != null) box.TextChanged += _ => Callable.From(() => { if (IsInstanceValid(this) && IsInstanceValid(box) && aside.IsAncestorOf(box) && Model?.Aside(lines, at, First, 0) is { } back) ScrollTo(back); }).CallDeferred();
     }
 
     // A form's box with the button that sends it. What stands in it is the value: the model has every stroke, so the box may
@@ -175,7 +200,7 @@ public sealed partial class ResearchPane : VBoxContainer
     private LineEdit Box(TokenSet t, ResearchModel model, ResearchLine line, ResearchControl control, string name, int width, string tip, Button set, Action? changed = null)
     {
         var box = new LineEdit { Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
-        box.SetMeta("research_box", line.Ref + " " + control.Argument);
+        box.SetMeta("research_box", ResearchModel.BoxOf(line, control));
         box.TextChanged += text => { model.Type(line, control, text); changed?.Invoke(); };
         box.TextSubmitted += text => { box.ReleaseFocus(); Send(control.Row, control.Argument + text); };
         set.Pressed += () => Send(control.Row, control.Argument + box.Text);
@@ -202,7 +227,7 @@ public sealed partial class ResearchPane : VBoxContainer
     {
         Button button = ChromeWidgets.Tool(control.Label, control.Why is { } why ? $"{control.Label}: {why}" : tip);
         button.Name = "Research" + string.Concat(control.Label.Split(' ').Select(w => w.Length > 0 ? char.ToUpperInvariant(w[0]) + w[1..] : w));
-        button.SetMeta("research_row", control.Row);
+        button.SetMeta("research_row", control.Row); button.SetMeta(ChromeIcons.RowMeta, control.Row);
         button.Disabled = control.Why != null;
         if (!control.TakesText) button.Pressed += () => Send(control.Row, control.Argument);
         return button;
@@ -224,7 +249,7 @@ public sealed partial class ResearchPane : VBoxContainer
                 ResearchControl control = controls[0];
                 Button name = ChromeWidgets.Tool(control.Label, $"{control.Label.TrimStart('▸', '▾', ' ')}: {(open ? "fold it" : "open it in place")} (the row {control.Row})");
                 name.Name = "ResearchRowName"; name.Alignment = HorizontalAlignment.Left; name.ClipText = true; name.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-                name.SetMeta("research_row", control.Row);
+                name.SetMeta("research_row", control.Row); name.SetMeta(ChromeIcons.RowMeta, control.Row);
                 name.Pressed += () => Send(control.Row, control.Argument);
                 column.AddChild(name);
                 // The verdict and its scope: one line, wrapping, never cut; one weight, no colour role.
@@ -238,7 +263,7 @@ public sealed partial class ResearchPane : VBoxContainer
                 ResearchControl control = controls[0];
                 Button part = ChromeWidgets.Tool(control.Label, $"{control.Label.TrimStart('▸', '▾', '·', ' ')} (the row {control.Row})");
                 part.Name = "ResearchPart"; part.Alignment = HorizontalAlignment.Left; part.ClipText = true; part.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-                part.SetMeta("research_row", control.Row);
+                part.SetMeta("research_row", control.Row); part.SetMeta(ChromeIcons.RowMeta, control.Row);
                 part.Pressed += () => Send(control.Row, control.Argument);
                 return Indent(t, line.Depth + 1, part);
             }
@@ -250,7 +275,7 @@ public sealed partial class ResearchPane : VBoxContainer
                     if (control.TakesText)
                     {
                         Button set = ChromeWidgets.Tool(control.Label, $"Name it (the row {control.Row}, the record {ResearchRows.NamesRecord})");
-                        set.SetMeta("research_row", control.Row);
+                        set.SetMeta("research_row", control.Row); set.SetMeta(ChromeIcons.RowMeta, control.Row);
                         row.AddChild(Box(t, model, line, control, "ResearchNameBox", 8, "Your own name for this record or part: it changes no digest and no row (ADR-D02.3)", set)); row.AddChild(set);
                         continue;
                     }

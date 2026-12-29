@@ -32,20 +32,27 @@ public sealed record SolveEvent(string Id, SolveKind Kind, SolveMoment? Of, long
     public CommandReceipt? Receipt { get; init; }
     // Whether the write was uncertain, and only the solve's next opening said that it landed.
     public bool Settled { get; init; }
-    // How many pieces were left when the colours were restored or the puzzle was solved.
+    // How many pieces were left after what the host earned a moment for.
     public long? Left { get; init; }
+    // Which orbit is finished.
+    public int? Orbit { get; init; }
+    // Whether the next turn goes into the draft from now on, or to the puzzle.
+    public bool? Draft { get; init; }
     public ulong? Preview { get; init; }
     public SolveJobEnd? Job { get; init; }
 }
 
-// A moment of a finished puzzle as the host gives it: which, the action that earned it, and the pieces that were left.
-public sealed record SolveEarned(SolveKind Kind, long Entry, long Left)
+// A moment as the host gives it: which, the action that earned it, the pieces that were left, and which orbit is finished.
+public sealed record SolveEarned(SolveKind Kind, long Entry, long Left, int? Orbit)
 {
-    private static readonly IReadOnlyDictionary<string, SolveKind> Names = new Dictionary<string, SolveKind> { ["colours_restored"] = SolveKind.ColoursRestored, ["complete"] = SolveKind.Solved };
+    private static readonly IReadOnlyDictionary<string, SolveKind> Names = new Dictionary<string, SolveKind>
+    {
+        ["piece_placed"] = SolveKind.PiecePlaced, ["orbit_finished"] = SolveKind.OrbitFinished, ["colours_restored"] = SolveKind.ColoursRestored, ["complete"] = SolveKind.Solved,
+    };
 
     // A moment that this build has no kind for is left out.
     internal static SolveEarned[] Read(JsonElement moments) => moments.EnumerateArray().Where(m => Names.ContainsKey(m.GetProperty("moment").GetString()!))
-        .Select(m => new SolveEarned(Names[m.GetProperty("moment").GetString()!], m.GetProperty("entry").GetInt64(), m.GetProperty("left").GetInt64())).ToArray();
+        .Select(m => new SolveEarned(Names[m.GetProperty("moment").GetString()!], m.GetProperty("entry").GetInt64(), m.GetProperty("left").GetInt64(), m.TryGetProperty("orbit", out JsonElement orbit) && orbit.ValueKind == JsonValueKind.Number ? orbit.GetInt32() : null)).ToArray();
 }
 
 // What the host says of the solve as it stands (renderer/bridge/host/src/readings.rs, solve.completion): the action that began it,
@@ -85,11 +92,12 @@ public sealed class SolveEvents
         new(SolveKind.LockSet, "lock.set", true, "a receipt of a row that sets a lock"),
         new(SolveKind.LockReleased, "lock.released", true, "a receipt of a row that takes a lock away"),
         new(SolveKind.StripChanged, "strip.changed", true, "a receipt of orbit.switch, buffer.assign or target.current.set"),
-        new(SolveKind.NextActivated, "next.activated", true, NoneYet),
-        new(SolveKind.RouteSwitched, "route.switched", false, NoneYet),
-        new(SolveKind.PiecePlaced, "piece.placed", true, NoneYet),
+        new(SolveKind.NextActivated, "next.activated", true, "a receipt of target.next.activate"),
+        new(SolveKind.RouteSwitched, "route.switched", false, "the host's route after a receipt: the draft or the puzzle, and not as before"),
+        new(SolveKind.PiecePlaced, "piece.placed", true, "a receipt's moment piece_placed"),
+        // No row of a block has a backend, and the host says nothing of one.
         new(SolveKind.BlockJoined, "block.joined", true, NoneYet),
-        new(SolveKind.OrbitFinished, "orbit.finished", true, NoneYet),
+        new(SolveKind.OrbitFinished, "orbit.finished", true, "a receipt's moment orbit_finished"),
         new(SolveKind.ColoursRestored, "colours.restored", true, "a receipt's moment colours_restored"),
         new(SolveKind.Solved, "solve.finished", true, "a receipt's moment complete"),
         new(SolveKind.PreviewShown, "preview.shown", false, "the host's preview: a presented frame showed the whole of it"),
@@ -104,7 +112,7 @@ public sealed class SolveEvents
     {
         ["protection.position.protect"] = SolveKind.LockSet, ["protection.orbit.set"] = SolveKind.LockSet,
         ["protection.position.release"] = SolveKind.LockReleased, ["protection.orbit.unlock"] = SolveKind.LockReleased,
-        ["orbit.switch"] = SolveKind.StripChanged, ["buffer.assign"] = SolveKind.StripChanged, ["target.current.set"] = SolveKind.StripChanged,
+        ["orbit.switch"] = SolveKind.StripChanged, ["buffer.assign"] = SolveKind.StripChanged, ["target.current.set"] = SolveKind.StripChanged, ["target.next.activate"] = SolveKind.NextActivated,
     };
     // A step back or on in the history that is no turn, and a change of the mode, which moves no sticker.
     private static readonly IReadOnlyList<string> Jumps = Array.AsReadOnly(new[] { ResetRow, "session.rollback", "session.checkpoint.restore", "session.branch.select" }), Modes = Array.AsReadOnly(new[] { "jumble.on", "jumble.off" });
@@ -120,7 +128,7 @@ public sealed class SolveEvents
     private readonly HashSet<long> missing = new();
     // The moments of the receipts that are on their way, by the receipts' numbers, and those that are known.
     private readonly Dictionary<long, SolveEarned[]> told = new();
-    private readonly HashSet<(SolveKind Kind, long Entry)> earned = new();
+    private readonly HashSet<(SolveKind Kind, long Entry, int? Orbit)> earned = new();
     private long? order;
     private ulong revision;
     private string? uncertain;
@@ -139,6 +147,10 @@ public sealed class SolveEvents
     private bool stands;
     private (int? Id, PreviewStatus? Status, bool Done) window;
     private int tries;
+    // Whether the next turn goes into the draft, as the host last said, or null where it has no route. A receipt that moved nothing
+    // may have changed it, so it is asked after each: routes says that it is due. The first answer is where it stands, and no news.
+    private bool? draft;
+    private bool routes;
 
     public SolveEvents(string? session = null, string? epoch = null, SolveSeen? before = null, long reset = 0)
     {
@@ -235,8 +247,8 @@ public sealed class SolveEvents
         {
             Receipt = receipt, Settled = settled, Job = kind == SolveKind.JobDone ? new SolveJobEnd("session", receipt.Job!.Value, receipt.Row, EndOf(receipt.Outcome)) : null,
         }).ToList();
-        foreach (SolveEarned one in moments.Where(one => earned.Add((one.Kind, one.Entry))))
-            events.Add(Event(one.Kind, receipt.Moment, one.Entry, receipt.EngineRevision, "") with { Receipt = receipt, Settled = settled, Left = one.Left });
+        foreach (SolveEarned one in moments.Where(one => earned.Add((one.Kind, one.Entry, one.Orbit))))
+            events.Add(Event(one.Kind, receipt.Moment, one.Entry, receipt.EngineRevision, "", one.Orbit) with { Receipt = receipt, Settled = settled, Left = one.Left });
         // The preview that a commit used went with it.
         if (receipt.Moved && receipt.Preview == preview) stands = false;
         if (late) moved.Add(receipt.EngineRevision); else Stand(receipt, at);
@@ -253,7 +265,7 @@ public sealed class SolveEvents
         (left, of) = (of, its);
         waiting.Clear(); moved.Clear(); earned.Clear();
         (Present, Facts, order, uncertain) = (null, null, null, null);
-        (list, jobs, preview, stands) = (null, Array.Empty<SessionJob>(), 0, false);
+        (list, jobs, preview, stands, draft) = (null, Array.Empty<SessionJob>(), 0, false, null);
         (due, since) = (true, OrderOf(receipt));
         return true;
     }
@@ -269,7 +281,7 @@ public sealed class SolveEvents
     {
         if (receipt.Outcome == CommandOutcome.Unknown) uncertain = receipt.Row ?? "";
         else if (at > order) uncertain = null;
-        (Present, order, revision) = (receipt.Moment, at ?? order, receipt.EngineRevision);
+        (Present, order, revision, routes) = (receipt.Moment, at ?? order, receipt.EngineRevision, true);
         if (receipt.Moved) moved.Add(receipt.EngineRevision);
     }
 
@@ -287,7 +299,7 @@ public sealed class SolveEvents
         (due, Facts) = (false, facts);
         missing.Clear();
         // Only what is of a later action than the last one that the window knew of is news. Its receipt is lost, and its state with it.
-        SolveEvent[] news = facts.Earned.Where(one => earned.Add((one.Kind, one.Entry)) && one.Entry > since).Select(one => Event(one.Kind, null, one.Entry, revision, "") with { Left = one.Left }).ToArray();
+        SolveEvent[] news = facts.Earned.Where(one => earned.Add((one.Kind, one.Entry, one.Orbit)) && one.Entry > since).Select(one => Event(one.Kind, null, one.Entry, revision, "", one.Orbit) with { Left = one.Left }).ToArray();
         Safe.Raise(Learned);
         Tell(news);
     }
@@ -329,6 +341,23 @@ public sealed class SolveEvents
         if (over || of == null) return false;
         if ((id, status, done) != window) (window, tries) = ((id, status, done), Tries);
         return tries > 0 && tries-- > 0;
+    }
+
+    /// <summary>Whether the host is asked now where the next turn goes: once after each receipt.</summary>
+    public bool AsksRoute()
+    {
+        bool asks = !over && of != null && routes;
+        routes = false;
+        return asks;
+    }
+
+    /// <summary>Where the next turn goes, by the host: into the draft, to the puzzle, or null where there is no route.</summary>
+    public void Route(bool? into)
+    {
+        if (over || of == null || into == draft) return;
+        bool? was = draft;
+        draft = into;
+        if (was != null && into != null) Tell(new[] { Event(SolveKind.RouteSwitched, Present, order, revision, "r" + Text(last)) with { Draft = into } });
     }
 
     /// <summary>The host's preview as it is now. Its number is of the open solve alone.</summary>
@@ -378,12 +407,12 @@ public sealed class SolveEvents
     private SolveSeen? Seen() => of is { } its ? new SolveSeen(its.Session, order, uncertain) : before;
 
     // A durable event is named by its action, which has the same number in every opening of the solve; a passing one by its cause in
-    // this opening.
-    private SolveEvent Event(SolveKind kind, SolveMoment? at, long? action, ulong from, string cause)
+    // this opening. One action may finish several orbits, so the orbit is in the name.
+    private SolveEvent Event(SolveKind kind, SolveMoment? at, long? action, ulong from, string cause, int? orbit = null)
     {
         SolveSource source = Sources.First(one => one.Kind == kind);
         string name = source.Durable && action is { } number ? $"{of!.Value.Session}:{Text(number)}:{source.Name}" : $"{of!.Value.Session}:{of.Value.Epoch}:{cause}:{source.Name}";
-        return new SolveEvent(name, kind, at, action, from);
+        return new SolveEvent(orbit is { } its ? $"{name}:{Text(its)}" : name, kind, at, action, from) { Orbit = orbit };
     }
 
     private static string Text(long number) => number.ToString(CultureInfo.InvariantCulture);

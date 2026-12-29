@@ -260,3 +260,5 @@ when its whole frame is submitted, write `ready.json` atomically once the solve 
 (naming `build`, `session`, device `epoch`, `sample`, and answering `services`), keep the window opaque with an exact
 1280 x 720 client area across DPI scales, open a sibling `files` folder once when present, and exit quietly with code 0
 on an external `WM_CLOSE` while saving drafts via `app.exit` (keeping the question for the solver's own `app.exit`).
+Its practice copy is such a window too, with its files in the new folder `practice-<n>` of the first window's. No unit opens a file dialog
+of the system: the solver types the name of a file after the row's name.

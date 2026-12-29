@@ -104,7 +104,7 @@ public sealed class SolveMacroList
 // The window asks for a name before it saves a phase or entries of the history. Key, Word, What: which, for a press, the host and
 // the solver. Phase: as it is shown, or null for the history. Stands: the macro that has the name already, once the solver is told
 // of it. Drawn: a frame has shown it; a press before that agrees to nothing. At: when it was drawn, or pressed too early (Deliberate).
-public sealed record MacroNaming(string Key, string Word, string What, SolvePhase? Phase, string Name = "", SolveMacro? Stands = null, bool Drawn = false, long At = 0)
+public sealed record MacroNaming(string Key, string Word, string What, SolvePhase? Phase, string Name = "", SolveMacro? Stands = null, bool Drawn = false, long At = 0, string? DraftDigest = null)
 {
     // The question for the name that stands in the field: another name than the macro's replaces nothing.
     public MacroNaming For(string typed) => Stands == null || Stands.Name == typed.Trim() ? this : this with { Stands = null };
@@ -130,7 +130,7 @@ public sealed class SolveMacros
         WentOn = "the solve went on; choose again in the History what to save";
     private static readonly string[] Phases = { "Prepare", "Core", "Cleanup" };
     private static readonly Regex Versioned = new(@"\Amacro:([0-9]{1,18}):(.+)\z", RegexOptions.CultureInvariant | RegexOptions.Singleline),
-        Saves = new(@"\A(phase:(?:Prepare|Core|Cleanup)|entries:[0-9]{1,18}-[0-9]{1,18})(?::([0-9]{1,18}):(.*))?\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+        Saves = new(@"\A(phase:(?:Prepare|Core|Cleanup)|entries:[0-9]{1,18}-[0-9]{1,18}|rec:[^:]+)(?::([0-9]{1,18}):(.*))?\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     // The question whether to replace a macro takes the place of the button that raised it. So it takes no press until this many
     // milliseconds after it was drawn, or after the last press that came too early: longer than any double click of Windows.
@@ -145,6 +145,7 @@ public sealed class SolveMacros
     public SolveOne<SolveChoice> Chosen { get; } = new(SolveRequests.Selected);
     public SolveOne<SolvePhases> Draft { get; } = new(SolveRequests.Phases);
     public MacroBlocks Blocks { get; } = new();
+    public SolveRecordings Recordings { get; } = new();
     public SolveMoment? Present { get; private set; }
     // The phase that a macro is added to: the window's own choice.
     public string Active { get; private set; } = "Core";
@@ -159,6 +160,7 @@ public sealed class SolveMacros
     // Whether another panel shows the name of a macro: the library is then read for its tile, also with the dock out of sight.
     // asked: when a macro whose effect is still worked out was last looked for.
     private bool names; private long asked;
+    private readonly HashSet<string> marked = new(StringComparer.Ordinal);
     private (SolveLibraryPage? Page, string Filter, IReadOnlyList<SolveMacro> Rows) matched = (null, "", Array.Empty<SolveMacro>());
     public event Action? Changed;
     // The whole library is read, and another panel had asked for a macro of it.
@@ -186,6 +188,7 @@ public sealed class SolveMacros
 
     // Whether a row with this argument is the library's: a preview is of one macro alone, and an edit of a phase only empties it.
     public static bool Handles(string row, string? argument) => row is OpenRow or SelectRow or AddRow or PhaseRow or LibraryModel.SaveRow
+        || SolveRecordings.Handles(row, argument)
         || argument?.Split(':') is [var kind, _, ..] && (row, kind) is (PreviewWords.BuildRow, "macro") or (MacroTiles.Row, "tile") or (EmptyRow, "empty" or "block") or (MacroBlocks.CopyRow, "macro" or "over");
     public static bool OfBlock(string? argument) => argument?.StartsWith(MacroBlocks.Prefix, StringComparison.Ordinal) == true;
 
@@ -199,18 +202,21 @@ public sealed class SolveMacros
     {
         SolveMoment? was = Present, now = receipt.Moment;
         // The entries that a question names are of the history as it stood then.
-        bool other = now?.Opening != was?.Opening, went = !other && Asked is { Phase: null } && now?.Head != was?.Head, draws = other || went || now == null || Refused != null;
+        bool other = now?.Opening != was?.Opening, went = !other && Asked is { Phase: null, DraftDigest: null } && now?.Head != was?.Head,
+            jumble = now is { Mode: not "jumble_off" }, dropRecAsk = jumble && Asked?.DraftDigest != null,
+            draws = other || went || dropRecAsk || now == null || Refused != null;
         if (other) Forget();
-        (Present, Refused, Asked) = (now, went ? WentOn : null, went ? null : Asked);
+        (Present, Refused, Asked) = (now, went ? WentOn : null, went || dropRecAsk ? null : Asked);
         Chosen.Due();
+        bool recDue = Recordings.Take(receipt, was, now);
         if (now == null)
         {
             var why = new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable);
             Asked = null; Chosen.Fail(why); Draft.Fail(why); List.Fail(why);
         }
         else if (was == null || !Library(now).Equals(Library(was))) { List.Due(); Draft.Due(); }
-        else List.Moved();
-        if (draws) Safe.Raise(Changed);
+        else { List.Moved(); if (recDue) Draft.Due(); }
+        if (draws || recDue) Safe.Raise(Changed);
     }
 
     public void Close() { Forget(); Safe.Raise(Changed); }
@@ -218,7 +224,27 @@ public sealed class SolveMacros
     private void Forget()
     {
         (Present, Asked, Refused, Active, names) = (null, null, null, "Core", false);
-        List.Forget(); Chosen.Forget(); Draft.Forget(); Blocks.Close();
+        marked.Clear(); List.Forget(); Chosen.Forget(); Draft.Forget(); Blocks.Close(); Recordings.Forget();
+    }
+
+    public bool IsMarked(string record) => marked.Contains(record);
+    public int MarkedCount => marked.Count;
+    public void ToggleMark(string record) { if (!marked.Add(record)) marked.Remove(record); Safe.Raise(Changed); }
+    public string JumbleWhy() => Draft.Shown?.Prepare.Refusal?.Code == SolveCrossing.NeedsOffCode ? Draft.Shown.Prepare.Refusal.Why : MacroFiles.JumbleOn;
+
+    public (IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets()
+    {
+        if (Present == null) return (Array.Empty<SolveMacro>(), SessionRows.NoSession);
+        if (Present.Mode != "jumble_off") return (Array.Empty<SolveMacro>(), JumbleWhy());
+        if (marked.Count > 0)
+        {
+            if (!List.Stands) return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? NotRead());
+            SolveMacro[] found = List.Shown!.Macros.Where(m => marked.Contains(m.Record)).ToArray();
+            if (found.Length < marked.Count && !List.Whole) return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? NamesUnread);
+            if (found.Length > 0) return (found, null);
+        }
+        return !Chosen.Stands ? (Array.Empty<SolveMacro>(), Chosen.Untold?.Why ?? NotRead())
+            : Chosen.Shown?.Macro is { } chosen ? (new[] { chosen }, null) : (Array.Empty<SolveMacro>(), Chosen.Shown?.Gone?.Why ?? NeedsMacro);
     }
 
     // Once a frame, after it was drawn: at most one reading, and none while the dock is out of sight (seen), a turn moves or a
@@ -250,8 +276,15 @@ public sealed class SolveMacros
     private bool KeepNaming(string? unread = null)
     {
         Refused = unread ?? Refused;
+        if (Draft.Stands) Recordings.Follow(Draft.Shown?.Recordings, Present?.Mode != "jumble_off");
         if (Draft.Stands && Blocks.Shown && Blocks.Follow(Phase(Draft.Shown!, Blocks.Phase).Letters) is { } gone) Refused = gone;
         if (Blocks.Asked is { } copy && !(Draft.Stands && Same(Phase(Draft.Shown!, copy.Phase.Phase), copy.Phase))) Blocks.Asked = null;
+        if (Asked is { DraftDigest: { } recDigest } recAsked && !Draft.Wants)
+        {
+            string recName = SolveRecordings.DecodeName(recAsked.Key);
+            if (Present?.Mode != "jumble_off" || Recordings.FindDraft(recName)?.Digest != recDigest) (Asked, Refused) = (null, DraftMoved);
+            return true;
+        }
         if (Asked is not { Phase: { } of } asked || Draft.Wants) return true;
         if (Draft.Shown is { } draft && Phase(draft, of.Phase) is var phase && Same(phase, of)) Asked = asked with { Phase = phase };
         else (Asked, Refused) = (null, DraftMoved);
@@ -282,6 +315,7 @@ public sealed class SolveMacros
 
     public void Activate(string? phase) { Active = phase ?? Phases[(Array.IndexOf(Phases, Active) + 1) % Phases.Length]; Safe.Raise(Changed); }
     public void Stay() { (Asked, Refused, Blocks.Asked) = (null, null, null); Safe.Raise(Changed); }
+    public void DiscardRecording(string name) { Recordings.Discard(name); if (Asked?.Key == SolveRecordings.SaveArg(name)) Asked = null; Safe.Raise(Changed); }
 
     // The solver saves entries of the history: the name question for them, with the args and the number of turns that the host gave.
     public void Name(string args, long letters)
@@ -339,6 +373,7 @@ public sealed class SolveMacros
             (SolveMacro? macro, string? why) = Named(argument);
             return why ?? (row == AddRow ? macro!.Refusal?.Why : null);
         }
+        if (SolveRecordings.Handles(row, argument)) return Recordings.Why(row, argument!, Present, Draft.Stands, Draft.Untold?.Why ?? NotRead());
         if (row == MacroTiles.Row) return MacroTiles.Read(argument!) is var tile && tile.Why != null ? tile.Why : Named(tile.Macro).Why;
         // A macro without a word has nothing to preview; whether this puzzle turns it is the host's to say.
         if (row == PreviewWords.BuildRow) return Named(argument) is var alone && alone.Why != null ? alone.Why : alone.Macro!.Word == null ? alone.Macro.Refusal!.Why : null;
@@ -351,7 +386,19 @@ public sealed class SolveMacros
         if (row == EmptyRow && OfBlock(argument)) return Blocks.Why(argument!) ?? NoPhases();
         Match save = Saves.Match(argument ?? "");
         if (row == LibraryModel.SaveRow && !save.Success) return NeedsPhase;
-        string key = save.Groups[1].Value; string? phase = row == EmptyRow ? argument![EmptyPrefix.Length..] : key.StartsWith(PhasePrefix, StringComparison.Ordinal) ? key[PhasePrefix.Length..] : null;
+        string key = save.Groups[1].Value;
+        if (row == LibraryModel.SaveRow && key.StartsWith(SolveRecordings.RecPrefix, StringComparison.Ordinal))
+        {
+            if (Present.Mode != "jumble_off") return SolveRecordings.JumbleOn;
+            if (NoPhases() is { } recUnread) return recUnread;
+            SolveRecordingDraft? recDraft = Recordings.FindDraft(SolveRecordings.DecodeName(key));
+            if (recDraft == null) return SolveRecordings.NoDraft;
+            if (!save.Groups[2].Success) return null;
+            if (Asked?.Key != key) return NotAsked;
+            if (Asked.DraftDigest != recDraft.Digest) return DraftMoved;
+            return LibraryModel.NameRuleOf(save.Groups[3].Value) ?? (List.Whole ? null : List.Untold?.Why ?? NamesUnread);
+        }
+        string? phase = row == EmptyRow ? argument![EmptyPrefix.Length..] : key.StartsWith(PhasePrefix, StringComparison.Ordinal) ? key[PhasePrefix.Length..] : null;
         if (phase != null && (Phases.Contains(phase) ? NoPhases() : NoPhase) is { } unread) return unread;
         SolvePhase? of = phase == null ? null : Phase(Draft.Shown!, phase);
         if (row == EmptyRow) return of!.Parts?.Count == 0 ? Empty : null;
@@ -368,6 +415,7 @@ public sealed class SolveMacros
         if (Why(row, argument) is { } why) return No(why);
         MacroPress press = row switch
         {
+            _ when SolveRecordings.Handles(row, argument) => Recordings.Press(row, argument!),
             SelectRow => new(row, $"{{\"macro\":{Named(argument).Macro!.Reference}}}"),
             AddRow => new(row, $"{{\"macro\":{Named(argument).Macro!.Reference},\"phase\":\"{Active}\"}}"),
             EmptyRow => new(row, $"{{\"phase\":\"{argument![EmptyPrefix.Length..]}\",\"word\":{{\"recipe\":[]}}}}"),
@@ -409,7 +457,17 @@ public sealed class SolveMacros
     // The first press asks for the name; the next one, with a name, saves. A name that a macro has asks once more, and says so.
     private MacroPress Save(Match save)
     {
-        if (!save.Groups[2].Success) { SolvePhase of = Phase(Draft.Shown!, save.Groups[1].Value[PhasePrefix.Length..]); Asked = new($"{PhasePrefix}{of.Phase}", $"{{\"record\":{JsonSerializer.Serialize(of.Record)}}}", SolveMacroWords.Whole(of), of); return new(); }
+        if (!save.Groups[2].Success)
+        {
+            string key = save.Groups[1].Value;
+            if (key.StartsWith(SolveRecordings.RecPrefix, StringComparison.Ordinal))
+            {
+                string recName = SolveRecordings.DecodeName(key); SolveRecordingDraft draft = Recordings.FindDraft(recName)!;
+                Asked = new(key, $"{{\"record\":{JsonSerializer.Serialize(draft.Record)}}}", $"recording {recName}, {SolveHistory.Counted(draft.Turns, "turn")}", null, DraftDigest: draft.Digest);
+                return new();
+            }
+            SolvePhase of = Phase(Draft.Shown!, key[PhasePrefix.Length..]); Asked = new($"{PhasePrefix}{of.Phase}", $"{{\"record\":{JsonSerializer.Serialize(of.Record)}}}", SolveMacroWords.Whole(of), of); return new();
+        }
         string name = save.Groups[3].Value; MacroNaming asked = Asked!;
         SolveMacro? stands = List.Shown!.Macros.FirstOrDefault(macro => macro.Name == name);
         bool agreed = stands == null ? asked.Stands == null || asked.Stands.Name != name : asked.Drawn && asked.Stands?.Record == stands.Record && asked.Stands.Version == stands.Version && SolveMacroWords.Number(stands.Version) == save.Groups[2].Value;
@@ -426,7 +484,9 @@ public sealed class SolveMacros
         bool saves = press.Row == LibraryModel.SaveRow;
         if (saves && sent.Receipt?.Outcome == CommandOutcome.Committed) { Asked = null; Safe.Raise(Changed); return SolveMacroWords.Saved(press.Name!); }
         if (press.Copy is { } copy && sent.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect) { Blocks.Begin(copy.Macro, copy.Phase.Phase); Safe.Raise(Changed); }
-        string? why = SolveHistory.NotRun(sent) ?? (saves && sent.Receipt?.Outcome == CommandOutcome.NoEffect ? SessionFeed.OutcomeUnknown : null);
+        string? why = RecordingCall.Is(press.Row ?? "") ? SolveRecordings.PlainRefusal(sent.Receipt, SolveHistory.NotRun(sent))
+            : SolveHistory.NotRun(sent) ?? (saves && sent.Receipt?.Outcome == CommandOutcome.NoEffect ? SessionFeed.OutcomeUnknown : null);
+        if (RecordingCall.Is(press.Row ?? "") && why != null && Asked?.DraftDigest != null) Asked = null;
         if (RowWords.Plain(why) is { } words) No(words);
         return null;
     }
@@ -472,16 +532,19 @@ public static class SolveMacroWords
     public static string Effect(SolveMacro macro) => Moved(macro) is not { } moved ? macro.Pending ? "What it moves is still worked out" : "What it moves is not known"
         : $"Moves pieces of {Number(moved.Count(one => one is { Key: >= 0, Value: > 0 }))} of the {Number(OrbitAtlas.Count)} orbits{(moved[-1] > 0 ? " and " + SolveHistory.Counted(moved[-1], "centre") : "")}; no certificate";
 
-    // How it was saved, as the host tells it, and whether a program had a part in it.
-    private static string? Origin(SolveMacroOrigin? of) => of == null ? null : string.Join(" \u00b7 ", new[]
+    private static string? Origin(SolveMacroOrigin? of)
     {
-        of.Kind switch
+        if (of == null) return null;
+        string? imp = MacroFiles.ImportLabel(of.Import);
+        string? kind = of.Kind switch
         {
-            "program" => "made by a program", "phase" => "from " + of.Phase, "kept" => "from a kept word",
-            "history" => of.First == of.Last ? $"from entry {Number(of.First ?? 0)} of the history" : $"from entries {Number(of.First ?? 0)} to {Number(of.Last ?? 0)} of the history", _ => of.Kind,
-        },
-        of.Program && of.Kind != "program" ? "a program had a part in it" : null, of.Ways > 0 ? $"with {SolveHistory.Counted(of.Ways, "way")} of the program's table" : null,
-    }.Where(part => part != null));
+            "" => null, "program" => "made by a program", "phase" => "from " + of.Phase, "kept" => "from a kept word",
+            "history" => of.First == of.Last ? $"from entry {Number(of.First ?? 0)} of the history" : $"from entries {Number(of.First ?? 0)} to {Number(of.Last ?? 0)} of the history",
+            "typed" or "recorded" or "imported" => of.Kind, _ => MacroFiles.UnknownSource,
+        };
+        return string.Join(" \u00b7 ", new[] { kind, imp == null || (of.Kind == "imported" && imp == "imported") ? null : imp,
+            of.Program && of.Kind != "program" ? "a program had a part in it" : null, of.Ways > 0 ? $"with {SolveHistory.Counted(of.Ways, "way")} of the program's table" : null }.Where(part => part != null));
+    }
 
     // A macro as the host gives it: where it is from, its length, when it was saved, its version, why the draft does not take it,
     // and the phases that hold it.

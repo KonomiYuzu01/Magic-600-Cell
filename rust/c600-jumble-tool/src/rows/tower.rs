@@ -138,6 +138,18 @@ impl<'a> Rows<'a> {
         rows
     }
 
+    /// The rows on an immutable copy of a jumbled head (off the command layer), with its revision, protection policy,
+    /// and pose-protected pieces for `derive`.
+    pub fn on_copy(
+        ctx: &'a Context,
+        head: &'a levels::Derived,
+        revision: &Revision,
+        policy: ProtectionMode,
+        protect: Vec<u32>,
+    ) -> Rows<'a> {
+        Rows::layer_head(ctx, Some(head), revision, policy, protect)
+    }
+
     /// A live head's read context, shared by both head constructors (T2 draft, Astra IR-04).
     pub(super) fn layer_head(
         ctx: &'a Context,
