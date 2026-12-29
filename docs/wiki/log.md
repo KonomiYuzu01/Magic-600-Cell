@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-29] decision | The order of the work after run 1
+
+Recorded in [owner-decisions-2026-12-29-after-run-1](decisions/owner-decisions-2026-12-29-after-run-1.md): repairs, then the ADR changes, then colour and art with user shaders, then a driver and judges that cannot fail in long tasks.
+
 ## [2026-12-28] decision | The card before the first solver-agent run
 
 Recorded in [owner-decisions-2026-12-28-run-1-card](decisions/owner-decisions-2026-12-28-run-1-card.md): every recommended answer, but the units start at any hour and a person's thinking time comes before the second run.

@@ -157,6 +157,10 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    - Before it starts, the program's parts for it are finished, and each of the eleven short tasks is played from start to end by a script in the real
      window. The remaining automatic judges may follow the run and judge from its kept record (owner, 28 December 2026:
      [decision](../../wiki/decisions/owner-decisions-2026-12-28-run-1-order.md)).
+   - **Over since 29 December 2026.** All thirteen units are played and judged. The order of the work that follows is the owner's
+     ([decision](../../wiki/decisions/owner-decisions-2026-12-29-after-run-1.md)): first the repairs, then the ADR changes of the picks and
+     of the feedback, then colour and art with user shaders, and last the driver and the judges, which must be fail-safe for run 2's long
+     tasks. The first three are steps 5 and 6 below; the last comes before step 7.
 5. **Art and refinement** (the largest step).
    - First the delta wiring and its six-flow checks, then the art and refinement landing, then one full frame-rate
      gate. Each art candidate carries its measured look cost.
