@@ -69,6 +69,9 @@ public sealed class EditorPanel : IShellModule
     private readonly HFlowContainer _offers = new() { Visible = false };
     private bool _dirty = true;
     private bool _focused;
+    private readonly OfferedWords _offered = new();
+    /// <summary>How often the status line was told something, the same words again included.</summary>
+    private uint _says;
     /// <summary>The field had the focus when its place was taken out of the window (<see cref="Return"/>).</summary>
     private bool _left;
     /// <summary>The text that the field shows, as the library is asked about it, or null; whether its diagnosis is here, whether a
@@ -156,6 +159,11 @@ public sealed class EditorPanel : IShellModule
         _code.TextChanged += Changed;
         _code.TextChanged += ShellAdapters.Services.Typed;
         _code.CodeCompletionRequested += Complete;
+        // The field hears this before it acts on the key: without the list, Enter begins a line.
+        _code.GuiInput += e =>
+        {
+            if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Enter or Godot.Key.KpEnter } && Offers && !_offered.EnterTakes(Now)) _code.CancelCodeCompletion();
+        };
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () =>
         {
@@ -274,9 +282,14 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
+    /// <summary>Whether the list of words is open.</summary>
+    private bool Offers => _code.GetCodeCompletionSelectedIndex() >= 0;
+    private static double Now => Time.GetTicksMsec() / 1000.0;
+
     // What the empty field says itself is not said twice. The line shows as much as it has place for, and the whole of it on pointing.
     internal void Say(string text)
     {
+        _says++;
         _status.Text = text == _code.PlaceholderText ? string.Empty : text;
         _status.TooltipText = _status.Text;
     }
@@ -837,10 +850,11 @@ public sealed class EditorPanel : IShellModule
         }
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
-        var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _status.Text);
+        var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
         Shown(run, result);
-        // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one.
-        if (_status.Text != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
+        // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one, also
+        // where the line says what the run before it did.
+        if (_says != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
         {
             Say($"{_status.Text} · it ran the activated version, not the text that is shown");
         }
@@ -924,6 +938,7 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
+        _offered.Look(Offers, Now);
         var before = _ask;
         Sync();
         Take();

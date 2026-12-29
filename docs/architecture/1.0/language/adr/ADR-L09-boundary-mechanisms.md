@@ -181,3 +181,6 @@ A run that reads any of the seven rows prepares no preview (BND.39), directly or
 module. `repair_list` stays out, and no class beyond `own` and `forked_built_in` (`imported`, `unknown`, `built_in`)
 widens. The base-tier digest and therefore the policy identity change under ADR-L09.6; the accepted mechanisms above
 stand. No live run reads these rows yet: the shell host still refuses every program while Jumble is on.
+
+From 28 December 2026 each entry of version 2 names its definition as `<file>#<name>` in place of a line number, so code
+that moves in its file no longer changes the policy identity; no rule, class, reason or clause changed with it.

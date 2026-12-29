@@ -318,8 +318,8 @@ internal static partial class Program
         public readonly LayoutChanges Changes = new() { Title = id => char.ToUpperInvariant(id[0]) + id.Substring(1) };
         public readonly WorkspaceSet Presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
         public string Layout = "solve", Density = "compact"; public bool Labels, Held; public int Raised;
-        public ChangeDesk() { Model.Changed += () => Changes.Note(Held); Changes.Changed += () => Raised++; Changes.See(Facts()); }
-        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels);
+        public ChangeDesk() { Changes.Itself = () => Model.ByItself; Model.Changed += () => Changes.Note(Held); Changes.Changed += () => Raised++; Changes.See(Facts()); }
+        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels, Model.Arranged());
         // One step and the frame laid out again: by a key, by the pointer, or by neither (a script, a palette row).
         public bool Step(Action change, string? key = null, bool pointer = false)
         {

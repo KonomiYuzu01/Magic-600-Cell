@@ -41,6 +41,8 @@ public sealed partial class ResearchPane : VBoxContainer
     // list grew with each rebuild of fresh, zero-width labels, and the rebuild on its resize never settled: the shell hung
     // when Analyse first showed the pane). The list hangs from its top and the window clips it.
     private readonly Control view = new() { Name = "ResearchView", ClipContents = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
+    // The line of a box that is typed in while its place is scrolled out of sight (Lay). It has no size and shows nothing.
+    private readonly Control aside = new() { Name = "ResearchAside", ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
     // The first line in view, and the lines the list holds now.
     public int First { get; private set; }
     public int Built => List.GetChildCount();
@@ -61,7 +63,7 @@ public sealed partial class ResearchPane : VBoxContainer
         content.AddChild(Tabs); content.AddChild(Head); content.AddChild(Carried);
         var body = new HBoxContainer { Name = "ResearchBody", SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         List.AddThemeConstantOverride("separation", 0);
-        view.AddChild(List); List.SetAnchorsAndOffsetsPreset(LayoutPreset.TopWide);
+        view.AddChild(List); List.SetAnchorsAndOffsetsPreset(LayoutPreset.TopWide); view.AddChild(aside);
         body.AddChild(view); body.AddChild(bar); content.AddChild(body);
         bar.ValueChanged += value => { if (!laying) { First = (int)value; Lay(); } };
         view.Resized += Lay;
@@ -75,7 +77,7 @@ public sealed partial class ResearchPane : VBoxContainer
     {
         if (Model != null) Model.Changed -= Refresh;
         Model = model; lines = Array.Empty<ResearchLine>(); opened = null; First = 0;
-        SessionWidgets.Clear(Tabs); SessionWidgets.Clear(List); Head.Text = Carried.Text = "";
+        SessionWidgets.Clear(Tabs); SessionWidgets.Clear(List); SessionWidgets.Clear(aside); Head.Text = Carried.Text = "";
         content.Visible = model != null; empty.Visible = model == null;
         if (model == null) return;
         model.Changed += Refresh;
@@ -181,11 +183,16 @@ public sealed partial class ResearchPane : VBoxContainer
         laying = false;
         // A box that is typed in while the lines are made anew keeps the keys: they would go to the puzzle otherwise.
         var typing = GetViewport()?.GuiGetFocusOwner() as LineEdit;
-        var (at, caret) = typing != null && List.IsAncestorOf(typing) ? (typing.GetMeta("research_box", "").AsString(), typing.CaretColumn) : ("", 0);
-        SessionWidgets.Clear(List);
+        var (at, caret) = typing != null && view.IsAncestorOf(typing) ? (typing.GetMeta("research_box", "").AsString(), typing.CaretColumn) : ("", 0);
+        SessionWidgets.Clear(List); SessionWidgets.Clear(aside);
         for (int i = First; i < Math.Min(lines.Count, First + count); i++) List.AddChild(Line(t, model, lines[i]));
         if (lines.Count == 0) List.AddChild(ChromeWidgets.Text(model.Nothing, "DimLabel"));
-        if (at.Length > 0 && List.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().FirstOrDefault(b => b.GetMeta("research_box", "").AsString() == at) is { } box) { box.GrabFocus(); box.CaretColumn = caret; }
+        int? away = model.Aside(lines, at, First, count);
+        if (away is { } line) aside.AddChild(Line(t, model, lines[line]));
+        if (at.Length == 0 || view.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().FirstOrDefault(b => b.GetMeta("research_box", "").AsString() == at) is not { } box) return;
+        box.GrabFocus(); box.CaretColumn = caret;
+        // The next stroke in a box out of sight brings its line back.
+        if (away != null) box.TextChanged += _ => Callable.From(() => { if (IsInstanceValid(this) && IsInstanceValid(box) && aside.IsAncestorOf(box) && Model?.Aside(lines, at, First, 0) is { } back) ScrollTo(back); }).CallDeferred();
     }
 
     // A form's box with the button that sends it. What stands in it is the value: the model has every stroke, so the box may
@@ -193,7 +200,7 @@ public sealed partial class ResearchPane : VBoxContainer
     private LineEdit Box(TokenSet t, ResearchModel model, ResearchLine line, ResearchControl control, string name, int width, string tip, Button set, Action? changed = null)
     {
         var box = new LineEdit { Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
-        box.SetMeta("research_box", line.Ref + " " + control.Argument);
+        box.SetMeta("research_box", ResearchModel.BoxOf(line, control));
         box.TextChanged += text => { model.Type(line, control, text); changed?.Invoke(); };
         box.TextSubmitted += text => { box.ReleaseFocus(); Send(control.Row, control.Argument + text); };
         set.Pressed += () => Send(control.Row, control.Argument + box.Text);

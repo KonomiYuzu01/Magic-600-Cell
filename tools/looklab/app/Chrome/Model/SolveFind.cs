@@ -34,6 +34,7 @@ public sealed class SolveFind
 {
     // The steps that an answer may take: about ten seconds.
     public const int Patience = 600;
+    public const string NoAnswer = "the session gives no answer";
     private SolveMoment? present;
     private (string Name, string? View)? asked;
     private (int Orbit, int? After)? next;
@@ -104,7 +105,7 @@ public sealed class SolveFind
         return Wait();
     }
 
-    private (string, bool)? Wait() => (asked == null && next == null) || ++waited < Patience ? null : Refuse("the session gives no answer");
+    private (string, bool)? Wait() => (asked == null && next == null) || ++waited < Patience ? null : Refuse(NoAnswer);
     private (string, bool)? Refuse(string why) { (asked, next) = (null, null); return (why, true); }
 
     // The camera q turned the shortest way that brings the direction pole to the front of Global.

@@ -44,7 +44,7 @@ public sealed class PieceButtons
     // the argument that Argument gives it.
     public static readonly IReadOnlyList<(PieceButton Id, string Row, string Icon, string Words)> All = Array.AsReadOnly(new (PieceButton, string, string, string)[]
     {
-        (PieceButton.Target, "target.current.set", "ref.pick", "Set the piece's cell as Target"),
+        (PieceButton.Target, "target.current.set", "ref.pick", "Set Target: with Jumble off the piece's home, with Jumble on its cell"),
         (PieceButton.Follow, "card.track", "follow.goto", "Follow the piece on a card"),
         (PieceButton.Pin, "card.pin", "palette.pin", "Pin the card of the piece's cell"),
         (PieceButton.Protect, BlockKeys.ProtectRow, "mark.protected", "Protect the piece's position"),

@@ -125,6 +125,10 @@ until then the parts below use the present look.
 | C3 | A copy of a built-in tool replaces it only after its differences were shown |
 | P10 | A check that fails when a control can be seen and its command has no backend |
 
+**Order since 28 December 2026** ([decision](../../wiki/decisions/owner-decisions-2026-12-28-run-1-order.md)): the program's parts before run 1 come first, and packages are cut by
+task: one package owns a short task from the engine to the window and its record, and it is done when a script plays that task from start to end in the real window. The
+remaining judges may follow run 1.
+
 **What comes first now** (owner, 26 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-26-wiring-priority.md)). What a pick alone asks for waits
 until run 1 is done; what is built already stays. Before run 1 come:
 

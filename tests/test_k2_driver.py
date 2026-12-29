@@ -793,12 +793,17 @@ class Feel(Case):
         cases = (("[1]", "no JSON object"), ("{", "no JSON object"), ("{" * 100_000 + "}", "no JSON object"), ("{}", "other parts than"),
                  (good | {"suggestions": [one] * 11}, "no list of at most 10"), (good | {"suggestions": {}}, "no list"), (good | {"keep": ["x"]}, "other fields than"),
                  (good | {"keep": [keep | {"why": " "}]}, "`why` in number 1 of `keep` is not a text"), (good | {"suggestions": [one | {"gives_up": 1}]}, "yes or no"),
-                 (good | {"suggestions": [one, one | {"feels": "angry"}]}, "`feels` in number 2 of `suggestions` is not one of its words"))
+                 (good | {"suggestions": [one, one | {"feels": "angry"}]}, "`feels` in number 2 of `suggestions` is not one of its words"),
+                 (good | {"suggestions": [one | {"size": "huge"}]}, "`size` in number 1 of `suggestions` is not one of its words"),
+                 (good | {"suggestions": [one | {"rule": ""}]}, "`rule` in number 1 of `suggestions` is not a text"),
+                 (good | {"suggestions": [{name: one[name] for name in one if name != "rule"}]}, "other fields than"),
+                 (good | {"broken": good["broken"] * 21}, "`broken` is no list of at most 20"), (good | {"broken": [keep]}, "other fields than"),
+                 ({name: good[name] for name in ("suggestions", "keep")}, "other parts than suggestions, broken, keep"))
         for answer, words in cases:
             report, faults = feel.taken(answer if isinstance(answer, str) else json.dumps(answer))
             self.assertEqual((report, len(faults)), (None, 1), words)
             self.assertIn(words, faults[0])
-        self.assertEqual(feel.taken('{"suggestions": [], "keep": []}'), ({"suggestions": [], "keep": []}, []))
+        self.assertEqual(feel.taken('{"suggestions": [], "broken": [], "keep": []}'), ({"suggestions": [], "broken": [], "keep": []}, []))
 
     def test_a_report_that_never_comes_changes_nothing_else(self):
         def ask(message):

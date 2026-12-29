@@ -451,7 +451,7 @@ fn a_pinned_import_is_the_same_program_whatever_is_in_use() {
 /// The digests of what the library answered for [`TRY`] without an import (updated in K2 when `puzzle`, `identity`,
 /// and `profile` were added to check/activate answers): its diagnosis, its check and its program.
 const DIAGNOSED: &str = "a01f6135b323ec6e70f7fdec5293488c9d14f92ec1a39bda63bed4b8c19f354c";
-const CHECKED: &str = "a7c59098c358ec4fe4e2080615af1aa5a86f5f7cefea273dbc21b5ed000dec0d";
+const CHECKED: &str = "17e75fe27f4ba88feeadd571a9972b6aa0eb9b465b6ae6dae475064dd438dbd9";
 const GIVEN: &str = "a64b88f1555419762e3850458b92144c660ac74d85fbe2c3f73c804810896395";
 
 // Must never 5: a script of today without an import gets another digest, another answer or needs a new activation.

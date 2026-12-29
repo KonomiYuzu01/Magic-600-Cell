@@ -18,4 +18,17 @@ public static class RailTicks
         int every = Math.Max(1, (int)Math.Ceiling((width + 2) / Math.Max(1, step)));
         return index == working || index % every == 0 && (working is not { } w || Math.Abs(index - w) >= every);
     }
+
+    /// <summary>Where a cell's name begins: over the middle of its cell, and inside the rail.</summary>
+    public static float From(int index, float width, float step, float rail) => Math.Clamp(index * step + step / 2 - width / 2, 0, Math.Max(0, rail - width));
+
+    /// <summary>The cell under <paramref name="x"/>, or null. In the row of the names, a name that is wider than its cell is its own
+    /// cell's over the neighbours too: what is pressed is what is read there. Of two that touch, the later one is drawn on top.</summary>
+    public static int? At(float x, bool names, int count, int? working, float width, float rail)
+    {
+        float step = rail / OrbitAtlas.Count;
+        for (int i = count - 1; names && i >= 0; i--) if (Named(i, working, width, step) && From(i, width, step, rail) is var from && x >= from && x < from + width) return i;
+        int at = (int)(x / Math.Max(1, step));
+        return x >= 0 && at < count ? at : null;
+    }
 }

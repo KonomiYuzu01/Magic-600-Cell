@@ -72,6 +72,20 @@ public static class KeyMapModel
     // focus such a key runs no row, whether or not the field is editing.
     public static bool TypesText(bool ctrl, bool alt, bool meta, long unicode) => !ctrl && !alt && !meta && unicode >= 32;
 
+    // The keys of a text that is only read: a modifier alone, those that move and select, and those that copy.
+    public static bool ReadKeeps(string name) => Keymap.KeyOf(name) is "Shift" or "Ctrl" or "Alt" or "Meta" or "CapsLock" or "NumLock" || name is "Ctrl+C" or "Ctrl+A" or "Ctrl+Insert"
+        || !name.Contains("Alt+", StringComparison.Ordinal) && Keymap.KeyOf(name) is "Left" or "Right" or "Up" or "Down" or "Home" or "End" or "PageUp" or "PageDown";
+
+    // The keys that a field keeps where it only shows a text: those that type, move or edit, Enter in each form, and of the Ctrl keys
+    // the text's own, so that Ctrl+Z there undoes no turn. A function key and every other Ctrl key are the window's.
+    public static bool FieldKeeps(string name)
+    {
+        string key = Keymap.KeyOf(name);
+        if (key.Length > 1 && key[0] == 'F' && key.Skip(1).All(char.IsAsciiDigit)) return false;
+        return !name.StartsWith("Ctrl+", StringComparison.Ordinal) || key is "Enter" or "Kp Enter" or "Left" or "Right" or "Up" or "Down" or "Home" or "End" or "Delete" or "Backspace" or "Insert"
+            || key is "Z" or "Y" or "X" or "C" or "V" or "A" && !name.Contains("Alt+", StringComparison.Ordinal);
+    }
+
     // The context a cap names when it carries the selected grip's twist (ADR-D01.75).
     public const string GripContext = "grip";
 

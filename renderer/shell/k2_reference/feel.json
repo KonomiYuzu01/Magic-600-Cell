@@ -28,7 +28,9 @@
  "questions": ["What did you expect?", "What happened?", "How was it?", "What would you do now?"],
  "report": {
   "suggestions": {"most": 10, "fields": {"moment": "text", "seen": "text", "feels": ["lost", "slowed", "tired", "bored", "pleased"],
-                                         "cause": "text", "change": "text", "helped": "text", "gives_up": "yes or no"}},
+                                         "cause": "text", "change": "text", "size": ["large", "small"], "rule": "text", "helped": "text",
+                                         "gives_up": "yes or no"}},
+  "broken": {"most": 20, "fields": {"moment": "text", "seen": "text", "expected": "text"}},
   "keep": {"most": 20, "fields": {"moment": "text", "seen": "text", "why": "text"}}
  },
  "measures": [
@@ -39,16 +41,27 @@
   {"name": "wrong tries", "what": "lists that the driver refused, actions that were not done for certain, and lists after which the picture was the same",
    "from": "driver"},
   {"name": "hand changes", "what": "changes between keyboard and pointer from one action to the next", "from": "driver"},
+  {"name": "first thing done", "what": "the command of the first durable action, with the presses, the refusals and the seconds until then",
+   "from": "recorder", "needs": "a private record that was kept whole",
+   "note": "it says whether the first turn of the driver was a turn, and not whether anybody wanted it"},
+  {"name": "to a preview", "what": "presses and seconds until a preview was up, since the last thing that was done or the last preview",
+   "from": "recorder", "needs": "a private record that was kept whole"},
+  {"name": "refused by the program", "what": "commands that the program refused or that failed, inputs that its window refused, and why",
+   "from": "recorder", "needs": "a private record that was kept whole",
+   "note": "of its own refusals the window records only four: a key while commits are paused, a key while a refused text is held, a key that the host did not take, and a click on the picture"},
+  {"name": "ways back", "what": "steps that were undone, and returns to an earlier place", "from": "recorder",
+   "needs": "a private record that was kept whole", "note": "a move in the history is counted, and the record does not say whether it went back or forward"},
+  {"name": "again", "what": "presses, refusals and seconds for the first, the second and the fifth time that the same command did something, or that a preview came up",
+   "from": "recorder", "needs": "a private record that was kept whole"},
   {"name": "first wanted result", "what": "seconds to the first result that was wanted", "from": "recorder",
-   "needs": "the command that each input started, and its outcome"},
+   "needs": "what the person wanted: the record says what a command did, and only the answers to the questions say whether that was it"},
   {"name": "words on the screen", "what": "words on the screen, and words that had to be read, before the first action", "from": "recorder",
-   "needs": "the visible texts at each picture"},
-  {"name": "refused by the program", "what": "actions that the program refused", "from": "recorder", "needs": "each refusal with its input"},
-  {"name": "look-ups", "what": "helps, tips and searches that were opened", "from": "recorder", "needs": "the panel or help that each input opened"},
-  {"name": "ways back", "what": "undos, and steps out of a panel or a mode", "from": "recorder", "needs": "the command that each input started"},
+   "needs": "the visible texts at each picture: the record holds numbers and digests, and no text"},
+  {"name": "look-ups", "what": "helps, tips and searches that were opened", "from": "recorder",
+   "needs": "a row for each help, tip and search: the window opens them by itself, and the record has none"},
+  {"name": "steps out", "what": "steps out of a panel or a mode", "from": "recorder",
+   "needs": "a row for each panel and mode that is closed: the window closes them by itself, and the record has none"},
   {"name": "kept in mind", "what": "things that had to be kept in mind from one place to the next", "from": "recorder",
-   "needs": "the visible texts at each picture, and a reader"},
-  {"name": "again", "what": "the same numbers when a thing is done for the second and the fifth time", "from": "recorder",
-   "needs": "the command that each input started"}
+   "needs": "the visible texts at each picture, and a reader: the record holds no text"}
  ]
 }

@@ -32,6 +32,23 @@ solution and reaches no solver.
 - **What follows.** At 100 factors a preview the reference needs 913 commits, at 101 it needs 885, and the owner's limit is 900, before any
   correction or direct turn. If 150 fails, the largest number that passes goes to the owner with the commits that it means. Nobody else changes
   a threshold or a ceiling.
+- **Measured (2026-12-28, measured in a release build, without a window, while other builds ran).** Run via
+  `renderer/bridge/host/tests/k2_factors.rs` (`test_a_factors_in_one_preview`) over `ShellHost` with the real `c600-shell-runtime` child and
+  fake core, using certified round-11 seeds (`realign.json.gz`) conjugated by paths from `assets/execution_trees.json.gz` padded to the table's
+  lengths (reference words from `restore_schedule11.py` could not be generated here because `numpy` is not installed). Before repairing
+  `rust/c600-command/src/layer/run_preview.rs` (which packed script words with `kernel.word` instead of `word_steps`, capping script
+  previews at 100,000 turns), all three O28 cases failed with `KN2:input.recipe_shape`. After that 5-line repair (keeping the 100,000-turn
+  word-step and 3,000,000-turn recipe ceilings unchanged), all six cases passed and matched the factor-by-factor reference on all 259,800
+  stickers both before and after commit:
+
+  | Orbit | Factors | Turns | Steps | Kernel cost | Memory | Output | Script to preview | Commit to state | Peak RAM (process) | Result |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+  | O20 | 100 | 6,066 | 7,924 | 97,902 | 64,943 | 22,813 | 158.1 ms | 49.1 ms | 284.0 MiB | pass (259,800 ok) |
+  | O20 | 150 | 9,098 | 11,774 | 158,785 | 97,195 | 33,947 | 121.5 ms | 33.1 ms | 287.0 MiB | pass (259,800 ok) |
+  | O20 | 500 | 30,328 | 38,346 | 686,062 | 323,025 | 112,054 | 219.9 ms | 45.6 ms | 287.0 MiB | pass (259,800 ok) |
+  | O28 | 100 | 159,500 | 7,924 | 2,381,004 | 1,605,717 | 470,190 | 920.3 ms | 66.7 ms | 287.8 MiB | pass (259,800 ok) |
+  | O28 | 150 | 239,248 | 11,774 | 3,761,417 | 2,406,845 | 706,448 | 1,280.3 ms | 79.5 ms | 298.5 MiB | pass (259,800 ok) |
+  | O28 | 500 | 797,494 | 38,346 | 13,715,612 | 8,014,851 | 2,356,533 | 4,114.3 ms | 171.5 ms | 375.9 MiB | pass (259,800 ok) |
 
 ## B. A whole solve, kept
 
@@ -48,6 +65,26 @@ solution and reaches no solver.
   resumes to the same. The archive's replay and the judge (exit 0) end at the solved state on all 259,800 stickers. The old log form, which ends
   at 2,000,000 turns and 10,000 entries, refuses in plain words and leaves the session unchanged.
 - **Written down besides.** The size of the session, and the time of a resume: a long unit pauses and goes on often.
+- **Measured (2026-12-28, measured in a release build, without a window, while other builds ran).** Run via
+  `renderer/bridge/host/tests/k2_factors.rs` (`test_b_whole_solve_kept`) on a made schedule of the exact round-11 first-state size
+  (88,352 factors, 15,761,436 turns, 618 commits of at most 150 factors per orbit from `realign.json.gz` and `assets/execution_trees.json.gz`,
+  inverted to start state `cdbf44a1c65665bb...` and ending solved `88cc6e6609641450...` on all 259,800 stickers; `restore_schedule11.py`
+  could not run because `numpy` is not installed). Row lookup: `file.log.export` (`format: "c600log"`) exports the 1.0 log and `file.log.check`
+  replays it; `file.proof.export` is not built (`KN5:input.row_not_built`); `file.session.backup` (P9, first part) runs via
+  `c600_session::persist::backup::Backup` (not yet wired into `ShellHost`'s `services.rs`). Repairing
+  `rust/c600-session/src/documents.rs:1780` to check 0.4 limits before calling `compile()` cut the refused `c600` export from 86.31 s to
+  5.63 s.
+
+  | Step | Time | Size on disk | Peak RAM (process) | Result |
+  | --- | ---: | ---: | ---: | --- |
+  | 618 commits (88,352 factors, 15,761,436 turns) | 86.73 s | 50.27 MiB (52,717,108 B) | 768.6 MiB | pass (solved on 259,800 stickers) |
+  | Close and resume live session | 0.08 s / 83.33 s | 50.28 MiB (52,717,202 B) | 1,126.1 MiB | pass (digest, 618 entries, history match) |
+  | Backup (P9), unpack, and resume unpacked copy | 5.18 s / 3.39 s / 74.82 s | 50.29 MiB (52,732,293 B) | 1,678.8 MiB | pass (digest, 618 entries, history match) |
+  | Export 1.0 log (`file.log.export`, `c600log`) | 2.12 s | 50.26 MiB (52,700,445 B) | 1,678.8 MiB | pass (session unchanged) |
+  | Replay exported 1.0 log (`file.log.check`) | 78.57 s | 50.26 MiB | 2,158.7 MiB | pass (`passed=true`, solved on 259,800 stickers) |
+  | Old 0.4 log (`file.log.export`, `c600`) | 5.63 s | none | 2,158.7 MiB | refused in plain words, session unchanged (also verified 2,000,000-turn cap on solved start) |
+  | `file.proof.export` | < 0.01 s | none | 2,158.7 MiB | refused `KN5:input.row_not_built`, session unchanged |
+  | `c600-k2-judge replay` (closed copy, writer `--expect`) | 87.96 s | 50.28 MiB (unchanged) | 2,692.0 MiB | pass (exit 0, 618 actions, solved on 259,800 stickers) |
 
 ## C. A view that a script draws
 
