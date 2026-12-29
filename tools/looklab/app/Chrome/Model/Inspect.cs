@@ -359,20 +359,25 @@ public sealed class RunEnds
 {
     public ulong Session { get; private set; }
     public ulong Last { get; private set; }
+    // For each line of the last look, the value of the run whose result it shows, or null (FeedbackModel.Log).
+    public IReadOnlyList<RunLeft?> Left { get; private set; } = Array.Empty<RunLeft?>();
 
     public IReadOnlyList<string> Read(string answer)
     {
-        using JsonDocument json = JsonDocument.Parse(answer); ulong session = json.RootElement.GetProperty("session").GetUInt64(); var lines = new List<string>();
+        using JsonDocument json = JsonDocument.Parse(answer); ulong session = json.RootElement.GetProperty("session").GetUInt64(); var lines = new List<string>(); var values = new List<RunLeft?>();
         if (session != Session) (Session, Last) = (session, 0);
         foreach (JsonElement end in json.RootElement.GetProperty("ends").EnumerateArray())
         {
             string? Of(string name) => end.GetProperty(name).GetString();
             ulong number = end.GetProperty("number").GetUInt64(); if (number <= Last) continue;
             if (number - Last > 1) lines.Add("not shown: " + SolveHistory.Counted((long)(number - Last - 1), "earlier run"));
-            Last = number; string? code = Of("code");
+            Last = number; string? code = Of("code"); values.AddRange(new RunLeft?[lines.Count - values.Count]);
             lines.AddRange(RunLines.Of(Of("script") ?? DocumentSet.UntitledScript(Of("document")), $"tool.{Of("module")}.{Of("entry")}", end.GetProperty("job").GetUInt64(), Of("output"),
                 code == null ? Of("status")! : $"{code}: {Of("detail")}", code != null, end.GetProperty("cut").GetInt64()));
+            var left = new RunLeft(Of("output") ?? "", Of("type"), end.GetProperty("cut").GetInt64());
+            values.AddRange(lines.Skip(values.Count).Select(line => ConsoleRows.Read(line).Kind == ConsoleKind.Result ? left : null));
         }
+        Left = values;
         return lines;
     }
 }
@@ -496,13 +501,23 @@ public sealed class FeedbackModel
 
     public void Log(string line) => Log(new[] { line });
 
-    // K2 gap package 11: several lines are one change, so the panel draws once for them.
-    public void Log(IReadOnlyCollection<string> lines)
+    // K2 gap package 11: several lines are one change, so the panel draws once for them. values: for each line, the value of the run whose result it shows.
+    public void Log(IReadOnlyCollection<string> lines, IReadOnlyList<RunLeft?>? values = null)
     {
         if (lines.Count == 0) return;
-        console.AddRange(lines); Logged += lines.Count; console.RemoveRange(0, Math.Max(0, console.Count - ConsoleKept));
+        console.AddRange(lines); left.AddRange(values ?? new RunLeft?[lines.Count]); Logged += lines.Count;
+        int gone = Math.Max(0, console.Count - ConsoleKept); console.RemoveRange(0, gone); left.RemoveRange(0, gone);
+        // The newest value stays, however long it is.
+        int kept = 0; foreach (RunLeft one in left.OfType<RunLeft>().Reverse().Distinct()) { if (kept > 0 && kept + one.Length > LeftKept) one.Drop(); kept += one.Length; }
         Safe.Raise(Changed);
     }
+
+    // K2: the value of the run whose result line <paramref name="at"/> of the Console shows, or null, and whether that is the first line of it.
+    // The newest values are kept, LeftKept characters in all.
+    public const int LeftKept = 4 << 20;
+    private readonly List<RunLeft?> left = new();
+    public RunLeft? Left(int at) => left[at];
+    public bool Leads(int at) => left[at] is { } one && (at == 0 || left[at - 1] != one);
 
     public TaskItem Start(string name, string origin, bool readsState)
     {

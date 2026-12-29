@@ -1,0 +1,19 @@
+[
+  {"type": "Nat", "output": "{\"int\":\"5\"}", "literal": "5"},
+  {"type": "Int", "output": "{\"int\":\"-12\"}", "literal": "-12"},
+  {"type": "Rat", "output": "{\"rat\":[\"-1\",\"2\"]}", "literal": "-1/2"},
+  {"type": "Q5", "output": "{\"q5\":[\"-1\",\"1\",\"2\"]}", "literal": "q5(-1/2, 1/2)"},
+  {"type": "Bool", "output": "true", "literal": "true"},
+  {"type": "Unit", "output": "null", "literal": "()"},
+  {"type": "Text", "output": "\"a \\\"b\\\" \\\\ \\n\\t\\u0001 é 五\"", "literal": "\"a \\\"b\\\" \\\\ \\n\\t\\u0001 é 五\""},
+  {"type": "List<Nat>", "output": "[{\"int\":\"1200\"},{\"int\":\"3400\"},{\"int\":\"56\"}]", "literal": "list<Nat>(1200, 3400, 56)"},
+  {"type": "List<Nat>", "output": "[]", "literal": "list<Nat>()"},
+  {"type": "List<Int>", "output": "[{\"int\":\"-3\"},{\"int\":\"0\"}]", "literal": "list<Int>(-3, 0)"},
+  {"type": "List<List<Text>>", "output": "[[\"a\",\"b\"],[]]", "literal": "list<List<Text>>(list<Text>(\"a\", \"b\"), list<Text>())"},
+  {"type": "List<Word>", "output": "[[1,-3],[]]", "literal": "list<Word>(word[+1, -3], word[])"},
+  {"type": "Set<Nat>", "output": "[{\"int\":\"2\"},{\"int\":\"7\"}]", "literal": "set<Nat>(2, 7)"},
+  {"type": "Map<Text, List<Nat>>", "output": "[{\"key\":\"a\",\"value\":[{\"int\":\"1\"}]},{\"key\":\"b\",\"value\":[]}]", "literal": "map<Text, List<Nat>>(\"a\", list<Nat>(1), \"b\", list<Nat>())"},
+  {"type": "record {}", "output": "{}", "literal": "record {}"},
+  {"type": "List<record { orbit: Int, pieces: List<Nat> }>", "output": "[{\"orbit\":{\"int\":\"0\"},\"pieces\":[{\"int\":\"4\"},{\"int\":\"9\"}]}]", "literal": "list<record { orbit: Int, pieces: List<Nat> }>(record { orbit = 0, pieces = list<Nat>(4, 9) })"},
+  {"type": "record { next: Text, solved: Bool }", "output": "{\"next\":\"\",\"solved\":false}", "literal": "record { next = \"\", solved = false }"}
+]

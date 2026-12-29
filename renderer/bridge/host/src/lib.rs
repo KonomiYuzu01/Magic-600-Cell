@@ -700,6 +700,7 @@ impl ShellHost {
         ctx.support = support;
         let mut host = Host::new(backend, ctx, base.clone());
         host.open_view(VIEW).map_err(host_error)?;
+        let bench = programs::Bench::of(&assets);
         let mut shell = ShellHost {
             further: Default::default(),
             opening: services::fresh_opening(),
@@ -755,7 +756,7 @@ impl ShellHost {
             answer: String::new(),
             error: String::new(),
             poisoned: false,
-            bench: programs::Bench::default(),
+            bench,
             trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
             viewed: Vec::new(),

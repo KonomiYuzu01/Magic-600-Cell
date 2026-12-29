@@ -84,7 +84,7 @@ use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
 use c600_runtime::{BoundJob, Canceller, Config, Ended, Fault, Halter, JobOptions, Runtime};
 use c600_tools::bridge::Bridge;
-use c600_tools::kernel_rows;
+use c600_tools::kernel_rows::{self, SetupTable};
 use c600_tools::modules::{bind_job, ModuleRun};
 use c600_tools::process::{stage_name, Cause};
 use c600_tools::tool::{checker, contract};
@@ -195,6 +195,28 @@ struct Held {
     sessions: u64,
     /// The solver's copies in the place of shipped modules, as the overlay has them.
     stands: Arc<Stands>,
+    setups: Arc<Setups>,
+}
+
+/// The certified setup table of the open program, for the runs that read it.
+#[derive(Default)]
+struct Setups {
+    /// The folder of the model's files.
+    assets: PathBuf,
+    table: Mutex<Option<Arc<SetupTable>>>,
+}
+
+impl Setups {
+    /// The table, which the first run that reads it loads on its own thread. One that does not load is tried again by the
+    /// next such run.
+    fn table(&self) -> Result<Arc<SetupTable>, String> {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(table) = &*table {
+            return Ok(table.clone());
+        }
+        let loaded = Arc::new(SetupTable::load(&self.assets)?);
+        Ok(table.insert(loaded).clone())
+    }
 }
 
 /// A thread that a session's programs started. Its drop joins it, so none is ever let go.
@@ -227,6 +249,13 @@ impl Drop for Worker {
 }
 
 impl Bench {
+    /// The bench of a host whose model is in the folder `assets`.
+    pub(crate) fn of(assets: &Path) -> Bench {
+        let bench = Bench::default();
+        bench.lock().setups = Arc::new(Setups { assets: assets.to_owned(), ..Setups::default() });
+        bench
+    }
+
     fn lock(&self) -> MutexGuard<'_, Held> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -326,6 +355,9 @@ struct Installed {
     /// arranges the shell publishes too, and is none.
     draws: bool,
     reads_choices: bool,
+    reads_setups: bool,
+    /// The type of what it returns, where the language has a literal for each value of it ([`literal_type`]).
+    returns: Option<String>,
     /// The name of its one parameter when that takes the rows that the solver marked in its drawing: a `List<Nat>` of an
     /// entry that may publish.
     takes: Option<String>,
@@ -776,11 +808,14 @@ impl Programs {
         self.installed.retain(|_, program| program.module != module);
         let reference = hex(&candidate.reference.0);
         let drawing = drawing(&verified.program, module, &report);
-        let choices = Row::Read(kernel_rows::CHOICES.into());
+        let reads = |entry: &str, row: &str| {
+            report.summary(module, entry).is_some_and(|summary| summary.rows.contains(&Row::Read(row.into())))
+        };
         let functions = || verified.program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
         for entry in &entries {
             let (draws, takes) = drawing.get(entry).cloned().unwrap_or_default();
-            let params = functions().find(|f| f.name == *entry).map(|f| f.params.as_slice()).unwrap_or_default();
+            let function = functions().find(|f| f.name == *entry);
+            let params = function.map(|f| f.params.as_slice()).unwrap_or_default();
             let own = matches!(class, Author::Own | Author::ForkedBuiltIn);
             let wants = if own { inputs::wants(params) } else { Vec::new() };
             let unfilled = params.first().filter(|_| takes.is_none() && wants.is_empty()).map(|one| one.name.clone());
@@ -794,7 +829,9 @@ impl Programs {
                 reference: reference.clone(),
                 document: document.clone(),
                 draws,
-                reads_choices: report.summary(module, entry).is_some_and(|s| s.rows.contains(&choices)),
+                reads_choices: reads(entry, kernel_rows::CHOICES),
+                reads_setups: reads(entry, kernel_rows::SETUPS),
+                returns: function.and_then(|f| literal_type(&f.result)),
                 takes,
                 wants,
                 unfilled,
@@ -940,6 +977,7 @@ impl Found {
             ("block", optional(self.block.clone())),
             ("parts", Json::Array(parts.iter().map(|digest| text(hex(digest))).collect())),
             ("output", text(self.output.clone())),
+            ("type", optional(self.program.returns.clone())),
             ("state", text(self.stage.name())),
             ("preview", self.preview.map_or(Json::Null, |id| Json::Int(id as i64))),
             ("label", self.label.clone().unwrap_or(Json::Null)),
@@ -961,6 +999,33 @@ fn letters(word: &[i32]) -> Json {
 
 fn words(error: Option<&LayerError>) -> (Json, Json) {
     error.map_or((Json::Null, Json::Null), |error| (text(error.code), text(error.detail.clone())))
+}
+
+/// `ty` as a script writes it, where the language has a literal for each value of it (`list<Nat>(1, 2)`); `None` for any
+/// other, such as an identity, a digest, a verdict or a display value. With it the window copies what a run left as a text
+/// that a script takes.
+fn literal_type(ty: &QTy) -> Option<String> {
+    let plain = match &ty.ty {
+        _ if ty.display => return None,
+        Ty::Unit => "Unit",
+        Ty::Bool => "Bool",
+        Ty::Nat => "Nat",
+        Ty::Int => "Int",
+        Ty::Rat => "Rat",
+        Ty::Q5 => "Q5",
+        Ty::Text => "Text",
+        Ty::Word => "Word",
+        Ty::List(one) => return Some(format!("List<{}>", literal_type(one)?)),
+        Ty::Set(one) => return Some(format!("Set<{}>", literal_type(one)?)),
+        Ty::Map(key, value) => return Some(format!("Map<{}, {}>", literal_type(key)?, literal_type(value)?)),
+        Ty::Record(fields) if fields.is_empty() => "record {}",
+        Ty::Record(fields) => {
+            let fields = fields.iter().map(|(name, field)| Some(format!("{name}: {}", literal_type(field)?)));
+            return Some(format!("record {{ {} }}", fields.collect::<Option<Vec<_>>>()?.join(", ")));
+        }
+        _ => return None,
+    };
+    Some(plain.to_owned())
 }
 
 /// The entries that a check of `module` covers, in the module's order: its exported commands and views, or its
@@ -1368,9 +1433,11 @@ fn start(turns: &mut Turns) -> Result<(), String> {
 }
 
 /// What the session gives for a start of the runtime's child: its binary, and the session's proof of the kernel check.
+/// A run with Jumble off that reads the setup table gets it too.
 struct Given {
     program: PathBuf,
     gate: overlay::Gate,
+    setups: Option<Arc<Setups>>,
 }
 
 /// Starts the runtime's child for a run, the first one and each one after a child that ended: the only place that starts
@@ -1475,7 +1542,8 @@ fn launch(
     }
     // Nothing refuses the run from here on: a refused one leaves the idle runtime to the next.
     let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
-    let given = Given { program: path.clone(), gate: turns.gate().clone() };
+    let setups = (!jumbled_mode && program.reads_setups).then(|| turns.programs.bench.lock().setups.clone());
+    let given = Given { program: path.clone(), gate: turns.gate().clone(), setups };
     let easel = turns.programs.views.easel();
     let mut run = ModuleRun::of_job(job, args, session_identity);
     run.menu = menu;
@@ -1729,7 +1797,11 @@ impl Host for Desk<'_> {
         if matches!(sink, Sink::View) && Pad::takes(value) {
             return self.pad.keep(value, bytes, site);
         }
-        self.changes.sink(sink, bytes)
+        let kept = self.changes.sink(sink, bytes);
+        if let (Sink::View, Err(code), true) = (sink, kept, self.changes.is_empty()) {
+            self.pad.stray(value, bytes, code);
+        }
+        kept
     }
 
     fn declared(&mut self, request: &Request) -> Option<QTy> {
@@ -1804,6 +1876,9 @@ impl Host for JumbleDesk<'_> {
         if matches!(sink, Sink::View) && Pad::takes(value) {
             return self.pad.keep(value, bytes, site);
         }
+        if matches!(sink, Sink::View) {
+            self.pad.stray(value, bytes, NOT_GRANTED);
+        }
         self.refused_action = true;
         Err(NOT_GRANTED)
     }
@@ -1845,7 +1920,13 @@ fn execute(
         return execute_jumbled(binding, run, copied, jumbled, runtime, given, stop, frame, easel, pad);
     }
     let mut layer = copied.layer()?;
-    let bridge = copied.bridge(&mut layer, &run.run).with_budget(budget);
+    // Without the table the bridge refuses the read, and the run's end says why.
+    let (setups, unread) = match given.setups.as_ref().map(|setups| setups.table()) {
+        Some(Ok(table)) => (Some(table), None),
+        Some(Err(why)) => (None, Some(why)),
+        None => (None, None),
+    };
+    let bridge = copied.bridge(&mut layer, &run.run).with_setups(setups).with_budget(budget);
     let mut desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
@@ -1887,7 +1968,11 @@ fn execute(
     }
     let Some(output) = ran.output else {
         let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
-        return Err(LayerError::new(code, format!("the run ended {:?} with no output", ran.summary.outcome)));
+        let why = match unread.filter(|_| code == NOT_GRANTED) {
+            Some(why) => format!("the setup table could not be read: {why}"),
+            None => format!("the run ended {:?} with no output", ran.summary.outcome),
+        };
+        return Err(LayerError::new(code, why));
     };
     let staged = std::mem::take(&mut desk.changes).finish(binding, &output)?;
     let approval = binding.approval();
@@ -1986,11 +2071,11 @@ fn execute_jumbled(
         Halt::Executor(halted) => stopped(halted.cause),
     })?;
     let (ran, shown) = (bound.outcome.run, bound.outcome.shell);
-    if desk.refused_action || !shown.is_empty() || !store.records.is_empty() {
-        return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
-    }
     if let Some(refusal) = desk.pad.refusal() {
         return Err(refusal);
+    }
+    if desk.refused_action || !shown.is_empty() || !store.records.is_empty() {
+        return Err(LayerError::new(NOT_GRANTED, JUMBLE_OBSERVE_ONLY));
     }
     let Some(output) = ran.output else {
         let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
@@ -2036,10 +2121,16 @@ fn draw(
     let easel = easel.ok_or_else(|| LayerError::new(NOT_GRANTED, "no display is there to draw on"))?;
     let sources = binding.sources();
     let source = sources.iter().find(|(module, ..)| *module == binding.module()).map_or(&[][..], |(.., text)| text);
-    let maker = Maker { module: binding.module(), entry: binding.function(), author: author.name(), text: source };
+    let others = sources.iter().filter(|(module, ..)| *module != binding.module());
+    let maker = Maker {
+        module: binding.module(),
+        entry: binding.function(),
+        author: author.name(),
+        text: source,
+        imports: others.map(|(.., text)| *text).collect(),
+    };
     let jumbled_id = copied.jumbled.as_ref().map(|j| j.derived.identity());
-    let drawn = easel.draw(pad, &maker, (&copied.revision, &copied.state), jumbled_id, || stop.asked());
-    drawn.map_err(|refusal| LayerError::new(refusal.code, refusal.to_string()))
+    easel.draw(pad, &maker, (&copied.revision, &copied.state), jumbled_id, || stop.asked())
 }
 
 /// The literal digest by which the layer knows a word that was handed out.
@@ -2212,8 +2303,9 @@ pub unsafe extern "C" fn m6h_program_text(
 ///   waits for its inputs first: [`inputs`]), with the code and reason of a failed or void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
 ///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]).
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
-///   "parts", "output", "state", "preview", "label", "commit", "customisation", "code", "detail"}`: the program and the
+///   "parts", "output", "type", "state", "preview", "label", "commit", "customisation", "code", "detail"}`: the program and the
 ///   digests of the version that ran, the word's provenance block and its parts' digests, and how far the word came.
+///   `type` is the type of `output` as a script writes it, or null where the language has no literal for its values.
 ///   `state` is `value` (no preview), `preview` (with the preview's ID and its label, `source` of the preview's summary),
 ///   `committed` (with the commit's event), `staged` or `void`; `code` and `detail` say why a word is no preview or why
 ///   the result is void. A `staged` result is a program's changes of the shell: `customisation` is
@@ -2238,11 +2330,11 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
 
 /// The ends of the open session's last runs after the one with the number `after`, `{"version", "session", "ends"}`, the
 /// oldest first. `after` is a number of the session `session` (as [`m6h_program_result`] names it); of another open session
-/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "status", "output", "cut",
+/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "status", "output", "type", "cut",
 /// "code", "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
 /// the program and `script` its file's name at the run's start, or null; `inputs` are those that the solver gave the run, as
 /// `[name, number]`; `output` is what a completed run left, without the
-/// `cut` bytes that are gone; `code` and `detail` say why it failed or is void, or why what it left is no preview.
+/// `cut` bytes that are gone, and `type` is as in a result; `code` and `detail` say why it failed or is void, or why what it left is no preview.
 ///
 /// # Safety
 ///

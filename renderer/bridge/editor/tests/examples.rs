@@ -1,0 +1,150 @@
+//! The example scripts through the C interfaces of the editor library and the host: each passes the product's own checker as
+//! a script of the solver's own on its puzzle, and each of its entries runs on the state of a new solve.
+//!
+//! The runs are the runtime's own process and the frames a fake core's, so nothing here is Windows, input or GPU evidence.
+
+mod driver;
+
+use std::ptr;
+
+use c600_kernel::json::{self, Value};
+use c600_shell_editor::examples::EXAMPLES;
+use c600_shell_editor::*;
+use c600_shell_host::turns::Puzzle;
+use driver::*;
+
+/// Opens a new solve of `puzzle` and gives it `source` as the solver's own script, with its rows; the program's entries.
+fn install(name: &str, puzzle: Puzzle, source: &str) -> (Host, Vec<String>) {
+    let (host, editor) = (Host::open_puzzle(name, puzzle), Editor::new());
+    host.text(field(&editor.set_text(source), "digest"));
+    let identity = host.answer().get("identity").expect("the open puzzle").clone();
+    let modules = json::object([("identity", identity)]).canonical();
+    // SAFETY: a live handle and readable bytes.
+    assert_eq!(unsafe { m6e_set_modules(editor.0, modules.as_ptr(), modules.len()) }, M6E_OK, "{}", editor.error());
+    let (code, checked) = editor.check();
+    assert_eq!(code, M6E_OK, "{name}: {checked}");
+    let checked = parse(&checked);
+    let (candidate, reference) = (unhex(field(&checked, "candidate")), unhex(field(&checked, "reference")));
+    let code = editor.activate(field(&checked, "module"), None, candidate, reference);
+    let program = editor.ok(code, "activate").get("program").expect("the active program").clone();
+    host.ok(host.set_program(&program), name);
+    let entries = program.get("entries").and_then(Value::as_array).expect("the entries");
+    let entries: Vec<String> = entries.iter().map(|entry| entry.as_str().unwrap().to_owned()).collect();
+    for entry in &entries {
+        host.ok(host.register(field(&program, "module"), entry, entry, ""), entry);
+    }
+    (host, entries.iter().map(|entry| format!("tool.{}.{entry}", field(&program, "module"))).collect())
+}
+
+/// The puzzle of an example, as the host opens it.
+fn puzzle(name: &str) -> Puzzle {
+    match name {
+        "full" => Puzzle::JumbleOff,
+        "jumbling" => Puzzle::JumbleOn,
+        other => panic!("no puzzle `{other}`"),
+    }
+}
+
+#[test]
+fn every_example_runs_as_the_solvers_own_script() {
+    for (n, example) in EXAMPLES.iter().enumerate() {
+        let (host, rows) = install(&format!("example-{n}"), puzzle(example.puzzle), example.text);
+        let (head, journal) = (host.digest(), host.journal());
+        assert_eq!(rows.len(), example.text.matches("\nexport ").count(), "{}", example.name);
+        let mut wrong = Vec::new();
+        for row in &rows {
+            let (receipt, _) = host.invoke(row);
+            assert_eq!(status(&receipt), "running", "{}: {row}: {}", example.name, receipt.canonical());
+            let (run, result) = host.ran();
+            if field(&run, "status") != "completed" {
+                wrong.push(format!("{row}: {}", run.canonical()));
+                continue;
+            }
+            let drawn = run.get("view").and_then(Value::as_str) == Some("drawn");
+            assert_eq!(drawn, example.name.starts_with("Draw"), "{row}: {}", run.canonical());
+            assert_eq!((field(&result, "author"), field(&result, "state")), ("own", "value"), "{row}");
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", example.name, wrong.join("\n"));
+        assert_eq!((host.digest(), host.journal()), (head, journal), "{}: a read changes nothing", example.name);
+    }
+}
+
+/// The window tells the host the text of an example as one that is written in it, before the field shows it as any other
+/// text that is opened. So it is the solver's own there, and a text that nobody told is imported.
+#[test]
+fn an_example_that_is_opened_is_the_solvers_own() {
+    let host = Host::open_puzzle("example-class", Puzzle::JumbleOn);
+    let author = || field(&host.answer(), "author").to_owned();
+    let of = |text: &str| c600_digest::sha256_hex(text.as_bytes());
+    for example in &EXAMPLES {
+        // Whatever was open, the field shows the new empty script first.
+        host.came(&of("nobody told this one"), "opened", "");
+        assert_eq!(author(), "imported");
+        host.came(&of(""), "opened", "");
+        host.came(&of(example.text), "typed", "");
+        host.came("", "opened", "");
+        host.came(&of(example.text), "opened", "");
+        assert_eq!(author(), "own", "{}", example.name);
+    }
+}
+
+/// A check stops at no first entry: its refusal has each entry that is refused by itself, and nothing becomes a candidate.
+#[test]
+fn a_refused_check_names_every_refused_entry() {
+    let host = Host::open_puzzle("refused-entries", Puzzle::JumbleOn);
+    let editor = Editor::new();
+    let written = editor.set_text(
+        r#"edition "6cs-1";
+module mixed requires [];
+
+import quadratic "quadratic";
+
+export command r15_quadratic() -> Int effects [] {
+    return quadratic.compare_q5(q5(1/1, 0/1), q5(0/1, 1/1));
+}
+
+export command r65_nu() -> Nat effects [snapshot] {
+    return length(read_snapshot<record { reason: List<Text>, values: List<Int> }>("nu").values);
+}
+
+export command r68_straddlers() -> Nat effects [snapshot] {
+    return length(read_snapshot<record { pieces: List<Nat>, status: Text }>("straddlers", 0).pieces);
+}
+"#,
+    );
+    host.text(field(&written, "digest"));
+    let identity = host.answer().get("identity").expect("the open puzzle").clone();
+    let modules = json::object([("identity", identity)]).canonical();
+    // SAFETY: a live handle and readable bytes.
+    assert_eq!(unsafe { m6e_set_modules(editor.0, modules.as_ptr(), modules.len()) }, M6E_OK, "{}", editor.error());
+    assert_eq!(editor.set_author("imported"), M6E_OK);
+    let (code, refused) = editor.check();
+    assert_eq!(code, M6E_E_REFUSED, "{refused}");
+    let refused = parse(&refused);
+    let why = |row: &str| format!("read row `{row}` is outside the admitted base tier (OV-5, BND.64, BND.67)");
+    assert_eq!(field(&refused, "code"), "LG3:capability.not_granted");
+    assert_eq!(field(&refused, "detail"), format!("mixed.r65_nu at entry: {}", why("nu")));
+    let entries = refused.get("entries").and_then(Value::as_array).expect("the refused entries");
+    let told: Vec<_> = entries.iter().map(|one| (field(one, "entry"), field(one, "detail").to_owned())).collect();
+    assert_eq!(told, [("r65_nu", why("nu")), ("r68_straddlers", why("straddlers"))]);
+    // The same text as the solver's own passes.
+    assert_eq!(editor.set_author("own"), M6E_OK);
+    let (code, checked) = editor.check();
+    assert_eq!(code, M6E_OK, "{checked}");
+}
+
+/// The window reads the examples without a handle, so it can offer them before a script is open.
+#[test]
+fn the_library_answers_the_examples() {
+    // SAFETY: a null buffer asks for the size, and the second call has a buffer of it.
+    let answer = parse(&read(|buffer, size, out| unsafe { m6e_examples(buffer, size, out) }));
+    let told = answer
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|one| (field(one, "name").to_owned(), field(one, "puzzle").to_owned(), field(one, "text").to_owned()));
+    let own = EXAMPLES.map(|one| (one.name.to_owned(), one.puzzle.to_owned(), one.text.to_owned()));
+    assert_eq!(told.collect::<Vec<_>>(), own);
+    // SAFETY: the contract asks for a size to write.
+    assert_eq!(unsafe { m6e_examples(ptr::null_mut(), 0, ptr::null_mut()) }, M6E_E_INVALID_ARGUMENT);
+}

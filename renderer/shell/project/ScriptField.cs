@@ -40,7 +40,8 @@ internal sealed class ScriptField
         "forked_built_in" when JsonSerializer.Deserialize<string[]>(lineage) is { Length: > 0 } line => "copy of " + string.Join(", from ", line),
         "own" or "forked_built_in" => null,
         "imported" => "This script is imported: it came from a file that this program did not write, or another program changed it. "
-            + "Its runs show their results and prepare no preview. To make it yours, copy its text into a new script.",
+            + "It may use fewer reads, a run that reads the state shows no result, and its runs prepare no preview. "
+            + "To make it yours, copy its text into a new script.",
         _ => "Nobody can say now where this script came from, so it does not run. "
             + "Open it again later, or copy its text into a new script to make it yours.",
     };
@@ -159,8 +160,9 @@ internal sealed class ScriptField
     }
 
     /// <summary>Puts a text that the host gave into a new script: the session makes the script and gets the text, and only then the
-    /// field shows it, as an opened one. Null, or why there is no script with it.</summary>
-    public string? Fresh(string text, UserEvent asked)
+    /// field shows it, as an opened one. own: the field shows the empty script first, and what the host hears before the text of it,
+    /// so that the text is the solver's own there. Null, or why there is no script with it.</summary>
+    public string? Fresh(string text, UserEvent asked, Action? own = null)
     {
         if (_services.Done("file.document.new", "script", asked) is { } not)
         {
@@ -170,7 +172,15 @@ internal sealed class ScriptField
         {
             return SessionGate.Changed;
         }
+        if (own != null)
+        {
+            Bind();
+        }
         var why = _services.Edit(made, text).Why;
+        if (why == null)
+        {
+            own?.Invoke();
+        }
         Bind();
         return why;
     }

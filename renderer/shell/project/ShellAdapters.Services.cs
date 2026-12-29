@@ -60,7 +60,7 @@ internal interface IServicesAdapter : IShellAdapter
     Document? Shows { get; }
 
     /// <summary>A new script with a text that the host gave (<see cref="ScriptField.Fresh"/>): null, or why there is none.</summary>
-    string? Fresh(string text);
+    string? Fresh(string text, Action? own = null);
 
     /// <summary>Saves the field's script as the rows do, where it is not saved. <paramref name="then"/> gets null once it is, or why it
     /// is not; it is not called after a file dialog that the solver left.</summary>
@@ -193,13 +193,13 @@ internal sealed class ServicesAdapter : IServicesAdapter
         done(spoke);
     }
 
-    public string? Fresh(string text)
+    public string? Fresh(string text, Action? own = null)
     {
         if (_services is not { } services)
         {
             return SessionRows.NoSession;
         }
-        var why = services.Field.Fresh(text, UserEvent.Click("modules"));
+        var why = services.Field.Fresh(text, UserEvent.Click("modules"), own);
         Ran(services, "file.document.new");
         return why;
     }

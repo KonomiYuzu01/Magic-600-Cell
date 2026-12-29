@@ -58,9 +58,10 @@ public sealed class EditorPanel : IShellModule
     private readonly VBoxContainer _rows = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
     /// <summary>What the panel says, in a place that keeps its height, and the press that leads to the first mistake.</summary>
     private readonly HBoxContainer _line = new();
-    private readonly Label _status;
-    private readonly Button _first, _keep;
-    private const int Lines = 2;
+    private readonly RunLine _status;
+    private readonly Button _first, _keep, _copy;
+    private RunLeft? _value;
+    private const int Lines = 2, RefusalLines = 12;
     /// <summary>Whether a run of the solver's ended here: they know the key by then.</summary>
     private bool _ran;
     /// <summary>The field, the lists, the buttons and the lines, in a column that takes the size of its place.</summary>
@@ -222,7 +223,7 @@ public sealed class EditorPanel : IShellModule
         var rows = new ScrollContainer { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         rows.AddChild(_rows);
         column.AddChild(rows);
-        _status = new Label
+        _status = new RunLine(Copy)
         {
             AutowrapMode = TextServer.AutowrapMode.WordSmart, MaxLinesVisible = Lines, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.Fill, MouseFilter = Control.MouseFilterEnum.Stop,
@@ -232,6 +233,9 @@ public sealed class EditorPanel : IShellModule
         (_first.Visible, _first.SizeFlagsVertical) = (false, Control.SizeFlags.ShrinkBegin);
         _first.ThemeChanged += Hold;
         _line.AddChild(_first);
+        _copy = Press(RunLeft.Word, () => Copy(_value!), RunLeft.Help);
+        (_copy.Visible, _copy.SizeFlagsVertical) = (false, Control.SizeFlags.ShrinkBegin);
+        _line.AddChild(_copy);
         column.AddChild(_line);
         column.AddChild(new EditorRunKey { Typing = () => _focused, Run = RunAtCaret });
         if (!pane)
@@ -260,6 +264,13 @@ public sealed class EditorPanel : IShellModule
     internal bool InPane { get; }
     internal bool Closed => _editor == IntPtr.Zero;
     internal Control Body => _body;
+
+    /// <summary>The library's example scripts, as <see cref="OwnModules.Samples"/> reads them.</summary>
+    internal string Examples => Closed ? "[]" : _library.Examples();
+
+    /// <summary>The solver gave the new script that the field shows this text by a press here, so the host hears of it as of one that
+    /// is written here: it is the solver's own (BND.18).</summary>
+    internal void Own(string text) => Context.Host.ProgramText(Context.HostHandle, ServiceAnswers.Hash(text), Typed, string.Empty);
 
     /// <summary>The colours of the words, from the frame's tokens (<see cref="ScriptColours"/>).</summary>
     internal void Colour(CodeHighlighter colours) => _code.SyntaxHighlighter = colours;
@@ -292,10 +303,28 @@ public sealed class EditorPanel : IShellModule
     {
         _says++;
         _status.Text = text == _code.PlaceholderText ? string.Empty : text;
-        _status.TooltipText = _status.Text;
+        (_status.TooltipText, _status.MaxLinesVisible) = (_status.Text, Lines);
+        Holds(null);
     }
 
-    // The line's place is as high as its lines and its button, whatever it says, so that nothing moves with an answer.
+    // The value whose beginning the line shows, or null: Copy beside it, or the key that copies on the line, takes the whole of it.
+    private void Holds(RunLeft? left)
+    {
+        _value = left;
+        _status.Holds(left);
+        _copy.Visible = left != null;
+    }
+
+    private void Copy(RunLeft left)
+    {
+        var said = left.Copy(DisplayServer.ClipboardSet);
+        Tells?.Invoke(said, said == RunLeft.Gone);
+    }
+
+    /// <summary>What the frame says of a press here that leaves the line as it is, and whether it warns.</summary>
+    internal Action<string, bool>? Tells { get; set; }
+
+    // The line's place is as high as its lines and its button, whatever it says, so that nothing moves with an answer but a refused Check.
     private void Hold()
     {
         var lines = Lines * (_status.GetLineHeight() + _status.GetThemeConstant("line_spacing"));
@@ -312,20 +341,6 @@ public sealed class EditorPanel : IShellModule
     }
 
     private static void Tell(Label words, string? text) => (words.Text, words.Visible) = (text ?? string.Empty, text != null);
-
-    /// <summary>The refusal's code and account, from the library's {"code", "detail"} or a plain reason.</summary>
-    private string Refusal(string error)
-    {
-        try
-        {
-            using var json = JsonDocument.Parse(error);
-            return $"{json.RootElement.GetProperty("code").GetString()}: {json.RootElement.GetProperty("detail").GetString()}";
-        }
-        catch (Exception)
-        {
-            return error;
-        }
-    }
 
     // K2 P2: the opening that the window is in: of no solve in a run of the environment's session, which has one.
     private static SolveOpening Open => ShellAdapters.Lifecycle.Open.Opening;
@@ -498,7 +513,7 @@ public sealed class EditorPanel : IShellModule
         if (ask.Candidate)
         {
             found = _library.Check(_editor) == EditorLibrary.Ok ? found with { Checked = _library.Answer(_editor) }
-                : found with { Refused = Refusal(_library.LastError(_editor)) };
+                : found with { Refused = EditorWords.Refused(_library.LastError(_editor), ask.Author) };
         }
         return found;
     }
@@ -729,6 +744,8 @@ public sealed class EditorPanel : IShellModule
         if (found.Checked is not { } made)
         {
             Say(_entries.Length == 0 ? "the macro exports no function or command to check" : $"not checked: {found.Refused}");
+            // It can name several commands, and the solver goes on from it, so the line gets the place for it until the next answer.
+            _status.MaxLinesVisible = RefusalLines;
             return;
         }
         using var answer = JsonDocument.Parse(made);
@@ -770,7 +787,7 @@ public sealed class EditorPanel : IShellModule
         if (_library.Activate(_editor, candidate.Module, expected, Convert.FromHexString(candidate.Candidate),
                 Convert.FromHexString(candidate.Reference)) != EditorLibrary.Ok)
         {
-            Say($"not activated: {Refusal(_library.LastError(_editor))}");
+            Say($"not activated: {EditorWords.Refused(_library.LastError(_editor))}");
             return;
         }
         _checked = candidate with { Active = candidate.Candidate };
@@ -842,7 +859,7 @@ public sealed class EditorPanel : IShellModule
         // Each end is kept until the window has it, so a run that ended while nobody looked is told too.
         if (host.ProgramEnds(Context.HostHandle, _ends.Session, _ends.Last) == HostLibrary.Ok)
         {
-            D03.DocumentProblems.Ran(_ends.Read(host.Answer(Context.HostHandle)));
+            D03.DocumentProblems.Ran(_ends.Read(host.Answer(Context.HostHandle)), _ends.Left);
         }
         // The host writes its whole answer anew for each question. A long one is asked for less often, so that what one run
         // left holds no later frame back.
@@ -864,7 +881,9 @@ public sealed class EditorPanel : IShellModule
         // where the line says what the run before it did.
         if (_says != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
         {
+            var left = _value;
             Say($"{_status.Text} · it ran the activated version, not the text that is shown");
+            Holds(left);
         }
     }
 
@@ -909,6 +928,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         var word = result.GetProperty("word");
+        var left = new RunLeft(result.GetProperty("output").GetString() ?? string.Empty, result.GetProperty("type").GetString());
         if (run.GetProperty("view").GetString() == "drawn")
         {
             Say("the program drew its view: Script panel 1 shows it");
@@ -917,6 +937,7 @@ public sealed class EditorPanel : IShellModule
         if (word.ValueKind != JsonValueKind.Array)
         {
             Say($"the macro returned {RunLines.Shown((result.GetProperty("output").GetString() ?? "").Trim(), Said)}");
+            Holds(left);
             return;
         }
         if (result.GetProperty("state").GetString() != "preview")
@@ -927,6 +948,7 @@ public sealed class EditorPanel : IShellModule
             word.EnumerateArray().Select(l => l.GetInt32().ToString("+0;-0", CultureInfo.InvariantCulture)));
         Say($"the macro returned word[{RunLines.Shown(text, Said)}] (process); it is the open preview: "
             + "commit it with Ctrl+Enter, in the code field with Ctrl+Shift+Enter");
+        Holds(left);
     }
 
     /// <summary>K2 P2: the host went on in another session, or it reset the open one. The rows, the active versions and what the

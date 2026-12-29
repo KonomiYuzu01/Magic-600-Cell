@@ -73,6 +73,53 @@ internal static class EditorWords
         return "the run ended: " + RunLines.Shown(words.Length == 0 ? status : words);
     }
 
+    private const string Outside = "is outside the admitted base tier";
+    private static readonly Regex Rules = new(@"\s*\((?:[A-Z]+[-.]?\d[\w.]*(?:, )?)+\)$", RegexOptions.CultureInvariant),
+        Quoted = new("`[^`]+`", RegexOptions.CultureInvariant);
+
+    /// <summary>Why the library refused (m6e_last_error): the reason in words, each command that it holds for, and last the codes.
+    /// Commands whose reasons differ only in what they name are told together. author: the class that the text was checked in.</summary>
+    public static string Refused(string error, string? author = null)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(error);
+            var codes = new List<string>();
+            string Reason(JsonElement one)
+            {
+                var detail = one.GetProperty("detail").GetString()!;
+                var rules = Rules.Match(detail).Value;
+                codes.Add(one.GetProperty("code").GetString() + rules);
+                return detail[..^rules.Length].Replace(Outside, author switch
+                {
+                    "imported" => "may not be used by an imported script",
+                    "own" or "forked_built_in" => "may not be used by a script",
+                    _ => Outside,
+                }, StringComparison.Ordinal);
+            }
+            var entries = json.RootElement.TryGetProperty("entries", out var told) ? told.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
+            var said = entries.Length == 0 ? Reason(json.RootElement) : string.Join("; ", entries
+                .Select(one => (Entry: one.GetProperty("entry").GetString()!, Why: Reason(one)))
+                .GroupBy(one => Quoted.Replace(one.Why, "`", 1))
+                .Select(alike => Together(alike.ToArray())));
+            return $"{said}. {string.Join(", ", codes.Distinct())}";
+        }
+        catch (Exception why) when (why is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return error;
+        }
+    }
+
+    // One reason, with the commands behind what it names in each of them, or behind the whole of it where it names nothing.
+    private static string Together((string Entry, string Why)[] alike)
+    {
+        static string Names(IEnumerable<(string Entry, string Why)> of) => $"({string.Join(", ", of.Select(one => one.Entry))})";
+        var named = Quoted.Match(alike[0].Why);
+        return !named.Success ? $"{alike[0].Why} {Names(alike)}" : alike[0].Why[..named.Index]
+            + string.Join(", ", alike.GroupBy(one => Quoted.Match(one.Why).Value).Select(of => $"{of.Key} {Names(of)}"))
+            + alike[0].Why[(named.Index + named.Length)..];
+    }
+
     public static string Of(string verdict, int mistakes, string names, bool ran) =>
         verdict != "checked" ? mistakes switch { 0 => verdict, 1 => "1 mistake", _ => $"{mistakes} mistakes" }
         : $"no mistakes; Check makes {names} a candidate" + (ran ? string.Empty : $". Once it is active, {RunKey}");

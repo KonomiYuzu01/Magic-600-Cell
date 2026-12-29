@@ -81,6 +81,7 @@ impl End {
             ("inputs", filled_json(&self.filled)),
             ("status", text(self.status)),
             ("output", text(if left.text { text(left.kept.clone()).canonical() } else { left.kept.clone() })),
+            ("type", named(&self.program.returns)),
             ("cut", Json::Int(left.cut as i64)),
             ("code", code),
             ("detail", detail),

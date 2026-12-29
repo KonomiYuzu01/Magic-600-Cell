@@ -112,8 +112,13 @@ impl Host {
 
     /// The host as the program starts it: no session is open yet.
     pub fn start() -> Host {
+        Host::start_with(checkout().join("assets"))
+    }
+
+    /// [`Host::start`] with the model's files in the folder `assets`.
+    pub fn start_with(assets: PathBuf) -> Host {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
-        let assets = path_text(checkout().join("assets"));
+        let assets = path_text(assets);
         let mut host = ptr::null_mut();
         let mut table = functions();
         table.frame_submit_panes = previews::submit_panes;

@@ -45,6 +45,10 @@ impl Collector {
         self.staged.push(change(bytes).ok_or(ARGUMENT_FORM)?);
         Ok(())
     }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.staged.is_empty()
+    }
 }
 
 /// The change record of a published value's canonical bytes, its whole numbers as plain ones.

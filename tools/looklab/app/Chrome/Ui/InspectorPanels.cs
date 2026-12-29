@@ -302,6 +302,9 @@ public sealed partial class FeedbackPanel : VBoxContainer
     public event Action<string>? Entered;
     // Tab completes the typed word from what the host offers.
     public Func<string, IReadOnlyList<string>>? Completer { get; set; }
+    // K2: copies what a run left, whole: by Copy on the first line of it, or by the key that copies on any. Null: a console without a host.
+    public Action<RunLeft>? Copies { get => copies; set { copies = value; Refresh(); } }
+    private Action<RunLeft>? copies;
     private static readonly IReadOnlyDictionary<ConsoleKind, (string Icon, string Colour)> RowShapes = new Dictionary<ConsoleKind, (string, string)>
     {
         [ConsoleKind.Echo] = ("console.echo", "text.dim"), [ConsoleKind.Typed] = ("console.typed", "accent.strong"), [ConsoleKind.Result] = ("console.result", "severity.ok"),
@@ -356,7 +359,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
         long fresh = Model.Logged - drawn;
         if (!IsInstanceValid(this) || Shows != Kind.Console || fresh >= Model.Console.Count) { Refresh(); return; }
         if (fresh == 0) return;
-        foreach (string text in Model.Console.TakeLast((int)fresh)) List.AddChild(ConsoleRow(text));
+        foreach (int at in Enumerable.Range(0, Model.Console.Count).TakeLast((int)fresh)) List.AddChild(ConsoleRow(at));
         while (List.GetChildCount() > Model.Console.Count + 1) { Node old = List.GetChild(1); List.RemoveChild(old); old.QueueFree(); }
         Newest();
     }
@@ -368,8 +371,9 @@ public sealed partial class FeedbackPanel : VBoxContainer
         Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = (int)scroll.GetVScrollBar().MaxValue; }).CallDeferred();
     }
 
-    private HBoxContainer ConsoleRow(string text)
+    private HBoxContainer ConsoleRow(int at)
     {
+        string text = Model.Console[at]; RunLeft? left = copies == null ? null : Model.Left(at); bool leads = Model.Leads(at);
         TokenSet t = tokens();
         // What was typed, what the frame echoed, a result, an error and a refusal each have a shape.
         (ConsoleKind kind, string body) = ConsoleRows.Read(text); (string icon, string colour) = RowShapes[kind];
@@ -377,7 +381,10 @@ public sealed partial class FeedbackPanel : VBoxContainer
         Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour));
         shape.TooltipText = kind switch { ConsoleKind.Typed => "typed", ConsoleKind.Result => "result", ConsoleKind.Error => "error", ConsoleKind.Lock => "refused", _ => "done in the window" };
         shape.MouseFilter = MouseFilterEnum.Pass; line.AddChild(shape);
-        Label words = ChromeWidgets.Text(body, "CodeLabel", true); if (kind is ConsoleKind.Echo) words.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(words);
+        Label words = left == null ? ChromeWidgets.Text(body, "CodeLabel", true) : ChromeWidgets.Clipped(new RunLine(copies!), body, "CodeLabel"); if (kind is ConsoleKind.Echo) words.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(words);
+        if (left == null) return line;
+        ((RunLine)words).Holds(left, leads);
+        if (leads) { Button copy = ChromeWidgets.Tool(RunLeft.Word, RunLeft.Help); copy.Name = "CopyResult"; copy.Pressed += () => copies!(left); line.AddChild(copy); }
         return line;
     }
 
@@ -450,7 +457,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
         else if (Shows == Kind.Console)
         {
             List.AddChild(gone = ChromeWidgets.Text("", "MicroLabel"));
-            foreach (string text in Model.Console) List.AddChild(ConsoleRow(text));
+            for (int at = 0; at < Model.Console.Count; at++) List.AddChild(ConsoleRow(at));
             if (Model.Console.Count == 0) List.AddChild(ChromeWidgets.Text("  The console is empty.", "MicroLabel"));
             Newest();
         }

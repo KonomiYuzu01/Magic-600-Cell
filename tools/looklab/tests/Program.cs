@@ -536,6 +536,7 @@ internal static partial class Program
         tests.AddRange(K2EditorTests());
         // K2 gap package 11: mistakes in a script and what it printed have their places.
         tests.AddRange(K2ProblemsTests());
+        tests.AddRange(K2RunLeftTests());
         // K2 gap package 17: a checked log comes into the solve.
         tests.AddRange(K2LogImportTests());
         tests.AddRange(K2PracticeTests());

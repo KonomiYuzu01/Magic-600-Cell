@@ -154,6 +154,11 @@ internal sealed class EditorAdapter
     /// <summary>Whether the frame's pane has the live editor: a script is shown there and nowhere else.</summary>
     public bool Here => _panel is { InPane: true, Closed: false };
 
+    /// <summary>The library's example scripts, or none without the live editor, and the text of one that the solver chose
+    /// (<see cref="EditorPanel.Own"/>).</summary>
+    public string Examples => Here ? _panel!.Examples : "[]";
+    public void Own(string text) => _panel?.Own(text);
+
     /// <summary>The caret goes to the line of a row of Problems, once the pane shows its script, in the window where the editor is.</summary>
     public void GoTo(Problem row)
     {
@@ -220,6 +225,7 @@ internal sealed class EditorAdapter
         panel.Offer(() => Press(NewRow, () => ShellDocuments.Run?.Invoke(NewRow, "script", UserEvent.Click("editor"))),
             () => Press(OpenRow, () => ShellDocuments.Run?.Invoke(OpenRow, null, UserEvent.Click("editor"))),
             () => Press(ModulesRow, () => ShellDocuments.Run?.Invoke(ModulesRow, null, UserEvent.Click("editor"))));
+        panel.Tells = frame.Say;
         panel.Body.AddChild(new EditorCommitKey
         {
             Typing = () => panel.Typing,
