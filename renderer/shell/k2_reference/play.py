@@ -444,6 +444,8 @@ def main(argv: list[str]) -> int:
             path = Path(argv[0]).resolve()
             if check.load(path).get("long"):
                 signal.signal(signal.SIGINT, rest)
+                if hasattr(signal, "SIGBREAK"):  # Windows sends only this one to a process that another one started in a group of its own
+                    signal.signal(signal.SIGBREAK, rest)
             result = play(path, asked.is_set)
     except Exception as error:
         result = {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True)}
