@@ -14,12 +14,12 @@ pub enum Outcome { Passed, Failed, Unprovable, Contradiction }
 /// Look number, image digest, independently matched full picture's (device, surface, generation, sequence),
 /// and frame count of the checked journal prefix at that look. Never choose a frame by proximity.
 pub type Picture = (u64, Value, [u64; 4], u64);
-type Check<T> = std::result::Result<T, Outcome>;
+pub(crate) type Check<T> = std::result::Result<T, Outcome>;
 
-fn n(r: &Value, k: &str) -> Check<u64> { nat(r, k).map_err(|_| Unprovable) }
-fn s<'a>(r: &'a Value, k: &str) -> Check<&'a str> { string(r, k).map_err(|_| Unprovable) }
-fn is(r: &Value, kind: &str) -> bool { s(r, "kind") == Ok(kind) }
-fn one<'a>(mut it: impl Iterator<Item = &'a Value>) -> Check<&'a Value> {
+pub(crate) fn n(r: &Value, k: &str) -> Check<u64> { nat(r, k).map_err(|_| Unprovable) }
+pub(crate) fn s<'a>(r: &'a Value, k: &str) -> Check<&'a str> { string(r, k).map_err(|_| Unprovable) }
+pub(crate) fn is(r: &Value, kind: &str) -> bool { s(r, "kind") == Ok(kind) }
+pub(crate) fn one<'a>(mut it: impl Iterator<Item = &'a Value>) -> Check<&'a Value> {
     let r = it.next().ok_or(Unprovable)?;
     if it.next().is_some() { return Err(Contradiction) }
     Ok(r)

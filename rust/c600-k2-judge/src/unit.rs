@@ -31,6 +31,8 @@ struct Verdict {
     reasons: Vec<String>,
     missing: Vec<String>,
     statement: Value,
+    /// What the judge of a long unit hands out beside its lines.
+    facts: Value,
 }
 
 impl Verdict {
@@ -38,7 +40,7 @@ impl Verdict {
         match self.verdict { "Passed" => 0, "Failed" => 2, _ => 4 }
     }
     fn to_json(&self) -> Value {
-        object([
+        let mut said = object([
             ("format", text("c600-k2-unit-1")),
             ("unit", self.unit.as_deref().map_or(Value::Null, text)),
             ("task", self.task.as_deref().map_or(Value::Null, text)),
@@ -51,7 +53,9 @@ impl Verdict {
             ("reasons", Value::Array(self.reasons.iter().map(|s| text(s)).collect())),
             ("missing", Value::Array(self.missing.iter().map(|s| text(s)).collect())),
             ("statement", self.statement.clone()),
-        ])
+        ]);
+        if let (Value::Object(said), true) = (&mut said, self.facts != Value::Null) { said.insert("facts".into(), self.facts.clone()); }
+        said
     }
 }
 
@@ -325,7 +329,7 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
 fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scratch: &Path) -> Verdict {
     let mut v = Verdict {
         unit: None, task: None, channel: None, end: None, verdict: "Unprovable", general: "Unprovable", task_judge: "none",
-        lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null,
+        lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null, facts: Value::Null,
     };
     let mut short = false;
     let mut run = |v: &mut Verdict| -> Result<()> {
@@ -412,7 +416,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             folders.push(folder);
             rels.push(rel);
         }
-        let ev_out = crate::evidence(&stream_p, &ends_p, &folders)?;
+        let (ev_out, lost) = if task == "ES" { evidence::evidence_to_exit(&stream_p, &ends_p, &folders)? } else { (crate::evidence(&stream_p, &ends_p, &folders)?, vec![]) };
         if field(&ev_out, "works")?.get("dispatch") == Some(&Value::Null) || field(&ev_out, "works")?.get("job") == Some(&Value::Null) {
             return Err(missing("unconfirmed work counts in evidence"));
         }
@@ -448,7 +452,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
         }
 
-        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M7" | "M8");
+        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M7" | "M8" | "ES");
         let (mut pictures, mut unm) = (Vec::new(), Vec::new());
         if let Some(hp) = opts.handoff {
             let ho = read_json(hp, 32 << 20, "handoff file")?;
@@ -488,6 +492,15 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             "M4" => { v.task_judge = "M4"; let (o, l) = m1::m4(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M7" => { v.task_judge = "M7"; let (o, l) = m1::m7(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M8" => { v.task_judge = "M8"; let (o, l) = m1::m8(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
+            "ES" => {
+                v.task_judge = "ES";
+                let lost: Vec<_> = lost.iter().map(|l| (l.launch, l.rows, l.commands)).collect();
+                let made = es::made(&folders[main_idx])?;
+                let unit = es::Unit { run: parts[0], report: &main_rep, rows: &sbodies, choices: &cbodies, pictures: &pictures, log: &log, prepared, made: &made, lost: &lost };
+                let said = es::judge(&unit, &es::Model::load()?);
+                (v.facts, v.reasons, v.missing) = (said.facts, said.failed, said.open);
+                (said.outcome, said.lines.to_vec())
+            }
             _ => unreachable!(),
         };
         v.lines = lines.iter().map(|&o| text(label(o))).collect();

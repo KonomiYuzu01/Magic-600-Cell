@@ -87,7 +87,10 @@ def read_chain(path: Path, expected_fmt: str) -> tuple[dict, list[dict]]:
     return header, bodies
 
 
-def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list[dict]]]]:
+def parse_stream(path: Path, ends: dict[int, int] | None = None) -> tuple[dict, dict[int, dict[tuple[int, int], list[dict]]]]:
+    """Read the host's frames by launch. Lost rows refuse the stream. Only with `ends` may the last ones of a launch be missing: the
+    host hands over no row after the first that it lost, so what stands before is whole. `ends` then gets the time of the last row
+    that arrived, and whether the loss is one that a unit can bear is the judge's to say."""
     header, bodies = read_chain(path, STREAM_FMT)
     if not bodies:
         raise StreamError("stream has no launches")
@@ -105,6 +108,9 @@ def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list
             heads, by_key, last_sub, last_del, launches[lno] = {"driver": (1, at), "host": (0, 0)}, {}, {}, {}, {}
             continue
         p_seq, p_at = heads[sender]
+        lost = _nat(body, "lost") if (sender, kind) == ("host", "stop") else 0
+        if ends is not None and lost and seq == p_seq + 1 + lost:
+            ends[lno], p_seq = p_at, seq - 1
         if launch != lno or (stopped and (sender, kind) != ("driver", "exit")) or seq != p_seq + 1 or at < p_at:
             raise StreamError("stream sequence, launch, or clock order error")
         heads[sender] = (seq, at)
@@ -130,7 +136,7 @@ def parse_stream(path: Path) -> tuple[dict, dict[int, dict[tuple[int, int], list
             else:
                 raise StreamError("past row without prior frame")
         elif sender == "host" and kind == "stop":
-            if _nat(body, "lost") != 0:
+            if lost and (ends is None or lno not in ends):
                 raise StreamError("host lost rows in launch")
             stopped = True
         elif sender == "driver" and kind == "exit":
@@ -168,9 +174,11 @@ def _match_one(surfaces: dict[tuple[int, int], list[dict]], capture: object, unc
     scoped = {ds: fl for ds, fl in surfaces.items() if (want_device is None or ds[0] == want_device) and (want_surface is None or ds[1] == want_surface)}
     if not scoped:
         return None, "no frame on capture device or surface"
-    possible = [(ds, rec) for ds, fl in scoped.items() for i, rec in enumerate(fl)
-                if rec["submit_at"] <= after + uncertainty_ns
-                and not any(lat["delivery_at"] is not None and lat["delivery_at"] + uncertainty_ns < before for lat in fl[i + 1:])]
+    possible = []
+    for ds, fl in scoped.items():
+        # A frame is gone once a later one was delivered before the capture.
+        first = max((i for i, rec in enumerate(fl) if rec["delivery_at"] is not None and rec["delivery_at"] + uncertainty_ns < before), default=0)
+        possible += [(ds, rec) for rec in fl[first:] if rec["submit_at"] <= after + uncertainty_ns]
     if not possible:
         return None, "no delivered frame before capture"
     if len(possible) > 1:
@@ -201,7 +209,8 @@ def match_unit(unit_folder: Path, *, stream: Path | None = None, choices: Path |
         record.pictures(ev_dir, rows)
     except record.Damaged:
         raise StreamError("evidence log or picture digest is damaged") from None
-    stream_header, launches = parse_stream(stream_path)
+    ends: dict[int, int] = {}
+    stream_header, launches = parse_stream(stream_path, ends)
     looks = parse_choices(choices_path, stream_header, launches) if choices_path else {}
     out, opened = [], 0
     for row in rows:
@@ -217,6 +226,8 @@ def match_unit(unit_folder: Path, *, stream: Path | None = None, choices: Path |
         if look_row is not None and isinstance(cap, list) and len(cap) == 2 and all(type(t) is int for t in cap) and look_row["at"] < cap[1]:
             raise StreamError("choices look time precedes capture end")
         matched, reason = _match_one(launches[launch], cap, uncertainty_ns, row.get("device"), row.get("surface")) if launch in launches else (None, "no stream data for launch")
+        if matched is not None and launch in ends and cap[1] + uncertainty_ns >= ends[launch]:
+            matched, reason = None, "the host lost its rows from here on"
         out.append({"capture": cap if isinstance(cap, list) else None, "frame": matched, "image": row["frame"],
                     "launch": launch, "look": look_no, "reason": reason})
     return out

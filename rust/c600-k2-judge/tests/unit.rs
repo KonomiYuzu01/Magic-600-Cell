@@ -140,6 +140,13 @@ impl Played {
             solve.convert("take", "draft");
             solve.save("mine", object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", Value::Array(vec![int(1), int(3)]))])]))]));
             solve.play_saved("mine");
+        } else if mode.starts_with("es") {
+            solve.send("session.timer.start", object([]));
+            solve.turn(1);
+            if mode == "es_exit" {
+                solve.layer.enable_journal_exit();
+                solve.send("app.exit", object([]));
+            }
         }
         let mut seal = solve.close();
         let journal_bytes = fs::read(solve_dir.join("journal")).unwrap();
@@ -281,6 +288,8 @@ impl Played {
             let order = v(tx, "order").as_i64().unwrap() as usize;
             let row_name = v(tx, "row").as_str().unwrap();
             let cmd = v(tx, "command").as_str().unwrap();
+            // The pause of the exit has no row. `lose` cuts the stream before it.
+            if cmd.starts_with("pause/") { continue }
             let post = v(tx, "post").clone();
             let before_frames = frame_no - 1;
             record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, cur_prev, cur_cam, cur_s, cur_d, before_frames, true);
@@ -371,7 +380,7 @@ impl Played {
         }
 
         // Camera move away and back for M1
-        let final_frames = frames.len() as u64;
+        let final_frames = frames.len() as u64 - u64::from(mode == "es_exit");
         if mode.starts_with("m1") {
             let turned = if mode == "m1_layout_home" { "home" } else { "away" };
             if mode != "m1_layout_camera" {
@@ -622,6 +631,11 @@ impl Played {
 
     /// The unit's own rows changed, and everything that was sealed over them sealed again.
     fn edit(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>)) {
+        self.edit_with(change_rows, 0);
+    }
+
+    /// [`Self::edit`] of a program that lost its last rows, as many as its last one says, and `commands` commands among them.
+    fn edit_with(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>), commands: usize) {
         let (stream_path, choices_path) = (self.record_dir.join("stream.jsonl"), self.record_dir.join("choices.jsonl"));
         let ((stream_header, mut stream), (choices_header, mut choices)) = (bodies(&stream_path), bodies(&choices_path));
         let mut log = self.log();
@@ -629,7 +643,7 @@ impl Played {
         let mut counts = std::collections::BTreeMap::new();
         for r in stream.iter_mut() {
             let seq: &mut usize = counts.entry((v(r, "launch").canonical(), v(r, "from").canonical())).or_default();
-            *seq += 1;
+            *seq += 1 + r.get("lost").and_then(Value::as_i64).unwrap_or(0) as usize;
             set(r, "seq", int(*seq));
         }
         for (i, r) in choices.iter_mut().enumerate() {
@@ -645,14 +659,14 @@ impl Played {
             };
             let (driver, host) = (mine("driver"), mine("host"));
             let own = |rows: &[&Value]| {
-                object([("rows", int(rows.len())), ("last", text(&sha256_hex(rows.last().unwrap().canonical().as_bytes())))])
+                object([("rows", rows.last().unwrap().get("seq").unwrap().clone()), ("last", text(&sha256_hex(rows.last().unwrap().canonical().as_bytes())))])
             };
-            let works = |work: &str| int(host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count());
+            let works = |work: &str| host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count();
             object([
                 ("nonce", v(driver[0], "nonce").clone()), ("exit", v(exit, "code").clone()), ("rows", int(i + 1)),
                 ("last", text(&sha256_hex(lines[i]))),
                 ("producers", object([("driver", own(&driver)), ("host", own(&host))])),
-                ("works", object([("dispatch", works("dispatch")), ("job", works("job"))])),
+                ("works", object([("dispatch", int(works("dispatch") + commands)), ("job", int(works("job")))])),
             ])
         });
         *change(&mut ends, "launches") = Value::Array(launches.collect());
@@ -720,6 +734,28 @@ impl Drop for Played {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// Ends the program's rows of a unit behind a completed `app.exit`, with `rows` of them lost and `commands` begun among those.
+fn lose(p: &Played, rows: usize, commands: usize, fate: &str) {
+    p.edit_with(|stream, _, _| {
+        let closing = stream.iter().position(|r| is(r, "closing")).unwrap();
+        let at = v(&stream[closing], "at").clone();
+        let id = int(stream.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text("dispatch"))).count() + 1);
+        let left = [
+            host(1, "begin", [("work", text("dispatch")), ("id", id.clone()), ("opening", int(1)), ("command", hash("quit"))]),
+            host(1, "dispatch", [
+                ("id", id.clone()), ("press", int(0)), ("events", int(0)), ("row", hash("app.exit")),
+                ("previews", int(0)), ("look", int(0)), ("decision", int(0)),
+            ]),
+            host(1, "end", [("work", text("dispatch")), ("id", id), ("fate", text(fate))]),
+            host(1, "stop", [("lost", int(rows))]),
+        ];
+        stream.splice(closing..=closing + 1, left.into_iter().map(|mut r| {
+            set(&mut r, "at", at.clone());
+            r
+        }));
+    }, commands);
 }
 
 // ---- M1 open points ----------------------------------------------------------------------------------------------------
@@ -1335,4 +1371,35 @@ fn the_handoff_has_no_default() {
     let (code, val, _) = p.run_with("verdict.json", None);
     assert_eq!(code, 4, "{}", val.canonical());
     assert!(v(&val, "missing").canonical().contains("handoff"));
+}
+
+// ---- ES ----------------------------------------------------------------------------------------------------------------
+
+/// The program can lose the rows behind its exit, where the running time is paused. A long unit bears that where the journal has the
+/// pause and nothing else, and its verdict names the gap.
+#[test]
+fn a_long_unit_bears_the_rows_that_were_lost_behind_the_exit() {
+    let p = Played::new("es-exit", "run1/ES/1", "ES", "es_exit");
+    lose(&p, 9, 2, "completed");
+    let (_, val, err) = p.run_unit("verdict.json");
+    assert_eq!((v(&val, "general"), v(&val, "task_judge")), (&text("Passed"), &text("ES")), "{err} {}", val.canonical());
+    let gaps = v(v(&val, "facts"), "gaps").as_array().unwrap();
+    let gap: Vec<_> = ["launch", "rows", "commands", "name"].iter().map(|key| v(&gaps[0], key).clone()).collect();
+    assert_eq!((gaps.len(), gap), (1, vec![int(1), int(9), int(2), text("rows.1")]));
+}
+
+#[test]
+fn every_other_loss_leaves_a_long_unit_unprovable() {
+    let refused = |name: &str, task: &str, mode: &str, rows: usize, commands: usize, fate: &str, why: &str| {
+        let p = Played::new(name, &format!("run1/{task}/1"), task, mode);
+        lose(&p, rows, commands, fate);
+        let (code, val, err) = p.run_unit("verdict.json");
+        assert_eq!((code, v(&val, "general")), (4, &text("Unprovable")), "{name} {err} {}", val.canonical());
+        assert!(val.canonical().contains(why), "{name} {}", val.canonical());
+    };
+    let (lost, count) = ("rows of launch 1 did not arrive", "launch 1 began 6 of the kind dispatch");
+    refused("es-no-pause", "ES", "es", 9, 2, "completed", lost);
+    refused("es-no-exit", "ES", "es_exit", 9, 2, "failed", lost);
+    refused("es-commands", "ES", "es_exit", 5, 3, "completed", count);
+    refused("m5-exit", "M5", "es_exit", 9, 2, "completed", lost);
 }

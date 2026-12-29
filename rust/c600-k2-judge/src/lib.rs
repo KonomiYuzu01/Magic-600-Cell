@@ -1,6 +1,7 @@
 //! K2 proof A. See the crate README for the boundary and the two witnesses.
 #![forbid(unsafe_code)]
 
+pub mod es;
 mod evidence;
 mod full;
 mod history;
