@@ -4,6 +4,7 @@ use super::*;
 use m1::{is, n, one, s, taken, Check, Outcome::{self, *}, Picture};
 use record::{effort, Act, Press, Record, Save, Sight};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use unit::{rested, UNSAVED_EXIT};
 
 mod mechanics;
 mod reader;
@@ -230,25 +231,6 @@ struct History<'a> {
     stands: BTreeSet<u64>,
     /// Those that were taken back, by the number of the entry on which each was played, or 0 for the solved puzzle.
     undone: BTreeMap<u64, Vec<&'a Value>>,
-}
-
-/// The program closed over unsaved text, as `driver.py` names it.
-const UNSAVED_EXIT: u64 = 4;
-
-/// The launches that ended over unsaved text because the driver closed the program for a rest of the unit.
-/// For the merge: a copy of `unit::rested`, which comes with M9. Only that one stays.
-fn rested(log: &[Value], rows: &[Value]) -> BTreeSet<u64> {
-    let opened: Vec<usize> = (0..log.len()).filter(|&at| is(&log[at], "opened")).collect();
-    let launches = rows.iter().filter(|r| is(r, "launch")).count();
-    if opened.len() != launches { return BTreeSet::new() }
-    let ends = opened.iter().skip(1).copied().chain([log.len()]);
-    let over = opened.iter().zip(ends).map(|(&from, to)| &log[from..to]);
-    let rest = |part: &[Value]| {
-        let mut ends = part.iter().filter(|r| matches!(s(r, "kind"), Ok("exit" | "end" | "closed")));
-        ends.next().is_some_and(|r| is(r, "end") && s(r, "class") == Ok("paused"))
-            && ends.next().is_some_and(|r| is(r, "closed") && n(r, "code") == Ok(UNSAVED_EXIT) && r.get("ended") == Some(&Value::Bool(false)))
-    };
-    over.zip(1..).filter(|(part, _)| rest(part)).map(|(_, launch)| launch).collect()
 }
 
 /// Line 2 beside the previews: nothing came from outside, the start stands, and the scramble is in no word of the solver's.

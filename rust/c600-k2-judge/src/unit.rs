@@ -3,6 +3,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+/// The program closed over unsaved text, as `driver.py` names it.
+pub(crate) const UNSAVED_EXIT: u64 = 4;
+
 /// The call was wrong and nothing was judged. 0, 2 and 4 are verdicts, and the README reserves 1 and 3.
 pub const USAGE: u8 = 64;
 
@@ -65,16 +68,16 @@ fn label(o: m1::Outcome) -> &'static str {
 
 // The program and the driver write every field that is read here. One that is absent, null or of another shape is missing
 // evidence, and only two sources that say different things make a unit `Failed`.
-fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
+pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
     v.get(k).filter(|x| **x != Value::Null).ok_or_else(|| missing(format!("missing {k}")))
 }
-fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+pub(crate) fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     field(v, k)?.as_str().ok_or_else(|| missing(format!("unreadable {k}")))
 }
-fn nat(v: &Value, k: &str) -> Result<u64> {
+pub(crate) fn nat(v: &Value, k: &str) -> Result<u64> {
     field(v, k)?.as_i64().and_then(|n| n.try_into().ok()).ok_or_else(|| missing(format!("unreadable {k}")))
 }
-fn list<'a>(v: &'a Value, k: &str) -> Result<&'a [Value]> {
+pub(crate) fn list<'a>(v: &'a Value, k: &str) -> Result<&'a [Value]> {
     field(v, k)?.as_array().ok_or_else(|| missing(format!("unreadable {k}")))
 }
 /// `[size, sha256]`, as the driver and `handoff.py` write it.
@@ -82,7 +85,7 @@ fn pair(v: &Value) -> Option<(u64, &str)> {
     let [size, sha] = v.as_array()? else { return None };
     Some((u64::try_from(size.as_i64()?).ok()?, sha.as_str().filter(|s| digest(s))?))
 }
-fn known(ok: bool, detail: &str) -> Result<()> {
+pub(crate) fn known(ok: bool, detail: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(missing(detail)) }
 }
 
@@ -261,14 +264,44 @@ fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
     Ok(map)
 }
 
-/// G4 and G5: a refusal changed nothing, and every commit has one press of the solver of its own. What contradicts that is found
-/// first, also behind a commit of which something is missing.
-fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64) -> Result<()> {
-    fn is(r: &Value, kind: &str) -> bool { r.get("kind") == Some(&text(kind)) }
-    known(!rows.iter().any(|r| is(r, "end") && string(r, "fate").ok() == Some("unknown_outcome")
-        || is(r, "exit") && nat(r, "code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
+pub(crate) fn is(r: &Value, kind: &str) -> bool { r.get("kind") == Some(&text(kind)) }
+
+/// The launches that ended over unsaved text because the driver closed the program for a rest of the unit (`UNSAVED_EXIT`,
+/// `driver.py`). Each launch of the stream has its `opened` in the log. Where one has none, nothing says which is which.
+pub(crate) fn rested(log: &[Value], rows: &[Value]) -> BTreeSet<u64> {
+    let opened: Vec<usize> = (0..log.len()).filter(|&at| is(&log[at], "opened")).collect();
+    let launches = rows.iter().filter(|r| is(r, "launch")).count();
+    if opened.len() != launches { return BTreeSet::new() }
+    let ends = opened.iter().skip(1).copied().chain([log.len()]);
+    let over = opened.iter().zip(ends).map(|(&from, to)| &log[from..to]);
+    let rest = |part: &[Value]| {
+        let mut ends = part.iter().filter(|r| matches!(r.get("kind").and_then(Value::as_str), Some("exit" | "end" | "closed")));
+        ends.next().is_some_and(|r| is(r, "end") && r.get("class") == Some(&text("paused")))
+            && ends.next().is_some_and(|r| is(r, "closed") && r.get("code") == Some(&int(UNSAVED_EXIT)) && r.get("ended") == Some(&Value::Bool(false)))
+    };
+    over.zip(1..).filter(|(part, _)| rest(part)).map(|(_, launch)| launch).collect()
+}
+
+/// G4: everything ended in a known way, and a refusal changed nothing.
+fn general_ends(rows: &[Value], choices: &[Value], rested: &BTreeSet<u64>) -> Result<()> {
+    let ended = |r: &Value| nat(r, "code").is_ok_and(|code| code == 0
+        || code == UNSAVED_EXIT && nat(r, "launch").is_ok_and(|launch| rested.contains(&launch)));
+    known(!rows.iter().any(|r| (is(r, "end") || is(r, "rend")) && string(r, "fate").ok() == Some("unknown_outcome")
+        || is(r, "exit") && !ended(r) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
     known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")?;
-    ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")?;
+    ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")
+}
+
+/// Whether what the window heard at `at` came from an input of the solver: the driver's last press before it put something in.
+/// `choices` are those of one launch.
+fn sent(choices: &[&Value], at: u64) -> bool {
+    let last = choices.iter().rfind(|r| is(r, "press") && nat(r, "at").is_ok_and(|t| t <= at));
+    last.is_some_and(|press| choices.iter().any(|r| is(r, "pressed") && r.get("press") == press.get("press") && nat(r, "events").is_ok_and(|n| n > 0)))
+}
+
+/// G5: every commit has one press of the solver of its own. What contradicts that is found first, also behind a commit of which
+/// something is missing.
+fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64) -> Result<()> {
     let (mut used, mut rollback, mut open) = (BTreeSet::new(), None::<(String, u64)>, None);
     let mut commit = |e: &Value| -> Result<()> {
         let (order, name) = (nat(e, "number")?, string(e, "row")?);
@@ -296,19 +329,23 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
         let press = if ticket == 0 { nat(route, "press")? } else {
             nat(find(&|r| is(r, "pressed") && nat(r, "id").ok() == Some(ticket)).ok_or_else(|| gone("posted key"))?, "press")?
         };
+        // The window stores its layout beside the input that changed it, or some time after it and names none then. It uses no press up.
+        let stored = name == "work.layout.set" && e.get("before") == e.get("after");
         if press != 0 {
-            ensure(used.insert((launch, 0, press)), "a press that another commit has")?;
+            ensure(stored || used.insert((launch, 0, press)), "a press that another commit has")?;
             return known(find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).is_some(), "no row of its press");
         }
-        ensure(ticket == 0 && matches!(name, "operation.execute" | "work.layout.set"), "no press of the solver")?;
-        // The code editor's own key, or the window's store of its layout, which can wait for some time and names no press then.
         let mine: Vec<&Value> = choices.iter().filter(|r| nat(r, "launch").ok() == Some(launch)).collect();
         let at = nat(route, "at")?;
-        let looks = mine.iter().filter(|r| is(r, "look")).filter_map(|r| nat(r, "at").ok()).filter(|&t| t <= at);
-        let lo = if name == "operation.execute" { looks.max().unwrap_or(0) } else { 0 };
         let heard: Vec<u64> = own.iter().filter(|r| is(r, "press")).filter_map(|r| nat(r, "at").ok()).collect();
+        if ticket == 0 && stored {
+            return known(heard.iter().any(|&t| t <= at && sent(&mine, t)), "a layout that was stored before any input of the solver");
+        }
+        ensure(ticket == 0 && name == "operation.execute", "no press of the solver")?;
+        // The code editor's own key.
+        let lo = mine.iter().filter(|r| is(r, "look")).filter_map(|r| nat(r, "at").ok()).filter(|&t| t <= at).max().unwrap_or(0);
         match m1::taken(mine.into_iter().filter(|r| is(r, "press")), &heard, lo, at) {
-            Ok(press) if name == "operation.execute" => ensure(used.insert((launch, 1, nat(press, "press")?)), "a press that another commit has"),
+            Ok(press) => ensure(used.insert((launch, 1, nat(press, "press")?)), "a press that another commit has"),
             Err(m1::Outcome::Failed) => Err(bad("no press of the solver")),
             _ => Err(missing("the window named no press")),
         }
@@ -432,9 +469,15 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         }
 
         let main_idx = rels.iter().position(|&r| r == "session").or_else(|| rels.iter().position(|r| r.ends_with("/session"))).unwrap_or(0);
-        let (mut main_rep, pid) = (Value::Null, std::process::id());
+        let (mut main_rep, pid, mut research) = (Value::Null, std::process::id(), Vec::new());
         for (i, (folder, seal)) in folders.iter().zip(end_solves.iter()).enumerate() {
             if task == "M6" && m6::is_practice(folder)? { continue }
+            let first = input::frame(&mut BufReader::new(File::open(folder.join("journal"))?))?;
+            if first.is_some_and(|frame| evidence::is_research(&frame.value)) {
+                // It has no turns to replay. `evidence` has followed its journal.
+                research.push(folder.as_path());
+                continue;
+            }
             let mut expect = seal.clone();
             if task == "M3" && i == main_idx {
                 let ops = field(&start, "operands")?;
@@ -460,7 +503,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
         check_targets(entries, prepared)?;
 
-        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M6" | "M7" | "M8" | "M10" | "ES");
+        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M6" | "M7" | "M8" | "M9" | "M10" | "ES");
         let (mut pictures, mut unm) = (Vec::new(), Vec::new());
         if let Some(hp) = opts.handoff {
             let ho = read_json(hp, 32 << 20, "handoff file")?;
@@ -487,6 +530,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
 
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
+            general_ends(&sbodies, &cbodies, &rested(&log, &sbodies))?;
             general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
             v.general = "Passed";
             return Ok(());
@@ -516,6 +560,17 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 let said = es::judge(&unit, &es::Model::load()?);
                 (v.facts, v.reasons, v.missing) = (said.facts, said.failed, said.open);
                 (said.outcome, said.lines.to_vec())
+            }
+            "M9" => {
+                v.task_judge = "M9";
+                general_ends(&sbodies, &cbodies, &rested(&log, &sbodies))?;
+                general_commits(&main_rep, &sbodies, &cbodies, prepared)?;
+                let played = m9::Played { report: &main_rep, rows: &sbodies, choices: &cbodies, start: &start, prepared, genesis: string(&end_solves[main_idx], "genesis")?, statement: &v.statement, research: &research };
+                let lines = m9::judge(&played)?;
+                for (i, f) in lines.iter().enumerate().filter_map(|(i, line)| Some((i + 1, line.as_ref().err()?))) {
+                    if f.exit == 2 { &mut v.reasons } else { &mut v.missing }.push(format!("line {i}: {}", f.detail));
+                }
+                m9::outcome(&lines)
             }
             _ => unreachable!(),
         };

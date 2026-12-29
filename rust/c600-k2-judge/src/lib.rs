@@ -8,6 +8,7 @@ mod history;
 mod input;
 pub mod m1;
 pub mod m6;
+mod m9;
 mod poses;
 mod replay;
 mod setups;

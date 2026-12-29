@@ -47,6 +47,7 @@ pub fn play(name: &str, root: &Path) {
         "views" => views(),
         "research" => research(root),
         "made" => made(root),
+        "left" => left(root),
         "silent" => silent(root),
         "turns" => turns(root),
         "customised" => customised::play(root),
@@ -1304,6 +1305,40 @@ fn made(root: &Path) {
     run.settle();
     run.key("KeyJ");
     run.say_receipts();
+}
+
+/// Leaves a solve with its time running, and opens it again in each way that there is: by the check of a close, directly,
+/// and by the row.
+fn left(root: &Path) {
+    let a = root.join("a");
+    let starts = |run: &Run| run.invoke("session.timer.start", json::object([]));
+    let run = Run::new();
+    run.open(&a, M6H_PUZZLE_JUMBLE_OFF);
+    starts(&run);
+    run.close();
+    run.resume(&a);
+    starts(&run);
+    let run = Run::after(run);
+    let (menu, assets) = (menu(), checkout().join("assets"));
+    // SAFETY: a live handle, used on this thread only and between calls.
+    let host = unsafe { &mut *run.host };
+    let gate = host.gate().expect("the kernel check");
+    let opening = Opening {
+        kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
+        exact: Box::new(|| load_exact(&assets)),
+        folder: &a,
+        menu_file: Path::new(&menu),
+        overlay: None,
+        gate: &gate,
+        disk: None,
+    };
+    let turns = Turns::resume(opening).expect("the reopened session");
+    host.start_session(turns, &a).expect("it opens");
+    run.settle();
+    run.key("KeyJ");
+    starts(&run);
+    let run = Run::after(run);
+    run.resume(&a);
 }
 
 fn silent(root: &Path) {

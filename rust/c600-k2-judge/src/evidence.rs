@@ -167,6 +167,10 @@ struct Solve {
     openings: u64,
     last: String,
     open: bool,
+    /// Whether its last opening has no action yet.
+    fresh: bool,
+    /// Whether it is a session of the research view, whose openings and actions have the research rows.
+    research: bool,
     states: BTreeMap<u64,String>,
     wanted: std::sync::Arc<BTreeSet<u64>>,
 }
@@ -178,12 +182,13 @@ impl Solve {
         let first = input::frame(&mut journal)?.ok_or_else(|| bad("empty journal"))?;
         confirm(first.hash == hash(seal, "genesis")?, format!("solve {number} is another one than the run had"))?;
         let (skip, last) = (nat(seal, "start")?, string(&first.value, "start")?.into());
+        let research = is_research(&first.value);
         // The run made a solve that it did not have before, so the start is its first opening.
         let ahead = (skip == 0).then_some(first.value);
         let (genesis, mut whole, open) = (first.hash, Sha256::new(), false);
         whole.update(&first.bytes);
         let states = BTreeMap::from([(0, String::clone(&last))]);
-        let mut solve = Self { journal, genesis, ahead, whole, frames: 1, actions: 0, had: 0, openings: 0, last, open, states, wanted };
+        let mut solve = Self { journal, genesis, ahead, whole, frames: 1, actions: 0, had: 0, openings: 0, last, open, fresh: false, research, states, wanted };
         while solve.frames < skip {
             confirm(solve.frame()?.is_some(), format!("the journal of solve {number} is short"))?;
         }
@@ -221,6 +226,11 @@ impl Solve {
     }
 }
 
+/// Whether a journal with this first frame is that of a research session.
+pub(crate) fn is_research(genesis: &Value) -> bool {
+    genesis.get("profile") == Some(&text("research"))
+}
+
 struct Work {
     opening: u64,
     command: Value,
@@ -247,7 +257,7 @@ struct Sums {
 }
 
 /// The digest of the ID of the command that a durable action came from. A step of a rollback has that of its gesture.
-fn command(tx: &Value) -> Result<Value> {
+pub(crate) fn command(tx: &Value) -> Result<Value> {
     let id = string(tx, "command")?;
     let gesture = if string(tx, "row")? == "session.rollback" { id.rsplit_once('#') } else { None };
     Ok(text(&sha256_hex(gesture.map_or(id, |(gesture, _)| gesture).as_bytes())))
@@ -268,6 +278,83 @@ fn paused_by_exit(host: &mut HostState, solves: &mut [Solve]) -> Result<bool> {
         && field(tx, "recipe")? == &Value::Null && string(tx, "pre")? == string(tx, "post")?)
 }
 
+/// Whether the program took this action by itself: it paused the running time. It does so before the command that it came
+/// with, or as the first action of an opening, which then has a command of its own.
+fn paused(tx: &Value) -> bool {
+    let id = || -> Result<String> {
+        let (epoch, order) = (nat(field(tx, "revision")?, "epoch")?, nat(tx, "order")?);
+        Ok(format!("pause/{epoch}/{}/timer", order.saturating_sub(1)))
+    };
+    tx.get("row") == Some(&text("session.timer.stop"))
+        && tx.get("pre") == tx.get("post")
+        && id().is_ok_and(|id| tx.get("command") == Some(&text(&id)))
+}
+
+/// An open research session: whether it had been there before, and which of the solves it is once its opening is done.
+struct Research {
+    reopened: bool,
+    at: Option<usize>,
+}
+
+struct ResearchJob {
+    opening: u64,
+    row: String,
+    command: Value,
+}
+
+/// The jobs that leave an action in the journal of their research session, each time that they complete.
+const DURABLE: [&str; 2] = ["research.check.run", "research.run.reproduce"];
+
+/// Follows the end of a research job into the journal of its session.
+fn researched(row: &Value, job: &ResearchJob, session: &mut Research, solves: &mut [Solve]) -> Result<()> {
+    let completed = string(row, "fate")? == "completed";
+    if completed && job.row == sha256_hex(b"research.open") {
+        session.at = Some(research_opened(session.reopened, solves)?);
+        return Ok(());
+    }
+    let mut own = None;
+    if let Some(at) = session.at {
+        let next = solves[at].peek()?.and_then(|frame| frame.get("transaction"));
+        own = next.filter(|tx| command(tx).is_ok_and(|id| id == job.command)).cloned().map(|tx| (at, tx));
+    }
+    let Some((at, tx)) = own else {
+        let durable = DURABLE.iter().any(|name| job.row == sha256_hex(name.as_bytes()));
+        return confirm(!(completed && durable), "a research action that no journal holds");
+    };
+    let last = hash(row, "last")?;
+    let named = |write: &Value| string(write, "name").is_ok_and(|name| name.ends_with(&format!("/{last}")));
+    let fits = completed
+        && job.row == sha256_hex(string(&tx, "row")?.as_bytes())
+        && nat(&tx, "order")? == solves[at].actions
+        && string(&tx, "pre")? == string(&tx, "post")?
+        && history::writes(&tx).any(named);
+    confirm(fits, format!("the journal of solve {} does not go on with this research action", at + 1))?;
+    solves[at].next()?;
+    Ok(())
+}
+
+/// The research session that goes on with this opening. Its row does not say which one it is, so only one may fit.
+fn research_opened(reopened: bool, solves: &mut [Solve]) -> Result<usize> {
+    let first = text(if reopened { "command_epoch" } else { "command_session" });
+    let mut fits = Vec::new();
+    for (at, solve) in solves.iter_mut().enumerate().filter(|(_, solve)| solve.research && !solve.open) {
+        if solve.peek()?.is_some_and(|frame| frame.get("record") == Some(&first)) {
+            fits.push(at);
+        }
+    }
+    confirm(!fits.is_empty(), "a research session that was not handed in")?;
+    confirm(fits.len() == 1, "nothing says which research session was opened")?;
+    let solve = &mut solves[fits[0]];
+    if !reopened {
+        solve.next()?;
+    }
+    let begun = solve.next()?.is_some_and(|frame| frame.get("record") == Some(&text("command_epoch")));
+    confirm(begun, "a research session that has no such opening")?;
+    solve.open = true;
+    solve.openings += 1;
+    Ok(fits[0])
+}
+
 #[derive(Default)]
 struct HostState {
     /// The `app.exit` that goes on, and whether the row before this one is its completed end.
@@ -285,9 +372,9 @@ struct HostState {
     begun: [u64; WORKS.len()],
     openings: u64,
     research_openings: u64,
-    research_open: BTreeSet<u64>,
+    research_open: BTreeMap<u64, Research>,
     research_begun: u64,
-    research_jobs: BTreeMap<u64, u64>,
+    research_jobs: BTreeMap<u64, ResearchJob>,
     stopped: bool,
     opened_any: bool,
     /// How the program first said that it found its customisations, and whether it has said which are in force.
@@ -380,7 +467,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 let no = || unprovable(format!("no journal goes on with opening {id} of launch {row_launch}"));
                 let at = found.ok_or_else(no)?;
                 solves[at].next()?;
-                solves[at].open = true;
+                (solves[at].open, solves[at].fresh) = (true, true);
                 solves[at].openings += 1;
                 host.open.insert(id, at);
             }
@@ -406,11 +493,12 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 let work = host.works.get_mut(&(one_of(&WORKS, &row, "work")?, nat(&row, "id")?));
                 let work = work.ok_or_else(|| bad("an action of work that does not go on"))?;
                 let at = *host.open.get(&work.opening).ok_or_else(|| bad("an action outside an opening"))?;
+                let first = std::mem::take(&mut solves[at].fresh);
                 let fits = match solves[at].next()?.as_ref().and_then(|frame| frame.get("transaction")) {
                     Some(tx) => {
-                        nat(tx, "order")? == nat(&row, "order")?
-                            && string(tx, "post")? == hash(&row, "state")?
-                            && command(tx)? == work.command
+                        let own = command(tx)? == work.command;
+                        let its = if paused(tx) { string(&row, "work")? == "dispatch" && !work.landed && (first || !own) } else { own };
+                        its && nat(tx, "order")? == nat(&row, "order")? && string(tx, "post")? == hash(&row, "state")?
                     }
                     None => false,
                 };
@@ -439,46 +527,52 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     sums.unsaid.insert(row_launch);
                 }
                 let id = nat(&row, "opening")?;
-                ensure(nat(&row, "epoch")? <= 1, "invalid research open mode")?;
+                let mode = nat(&row, "epoch")?;
+                ensure(mode <= 1, "invalid research open mode")?;
                 confirm(id == host.research_openings, format!("a research opening of launch {row_launch} has no row"))?;
-                host.research_open.insert(id);
+                host.research_open.insert(id, Research { reopened: mode == 1, at: None });
             }
             "rclose" => {
                 let id = nat(&row, "opening")?;
-                ensure(host.research_open.remove(&id), "a research closing without its opening")?;
-                confirm(host.research_jobs.values().all(|&of| of != id), "research job without an end when its session closed")?;
+                let session = host.research_open.remove(&id).ok_or_else(|| bad("a research closing without its opening"))?;
+                confirm(host.research_jobs.values().all(|job| job.opening != id), "research job without an end when its session closed")?;
+                if let Some(at) = session.at {
+                    solves[at].open = false;
+                }
             }
             "rbegin" => {
                 let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
                 host.research_begun += 1;
                 ensure(id >= host.research_begun, "research job that begins twice")?;
                 confirm(id == host.research_begun, format!("a research job of launch {row_launch} has no row"))?;
-                ensure(host.research_open.contains(&opening), "research job outside an opening")?;
+                ensure(host.research_open.contains_key(&opening), "research job outside an opening")?;
                 ensure(host.research_jobs.len() < AT_ONCE, "more research jobs at once than the reader holds")?;
-                hash(&row, "row")?;
-                let cmd = field(&row, "command")?;
-                ensure(cmd == &Value::Null || hash(&row, "command").is_ok(), "invalid command")?;
-                host.research_jobs.insert(id, opening);
+                let (row, command) = (hash(&row, "row")?.to_owned(), field(&row, "command")?.clone());
+                ensure(command == Value::Null || command.as_str().is_some_and(digest), "invalid command")?;
+                host.research_jobs.insert(id, ResearchJob { opening, row, command });
             }
             "rfile" => {
                 let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
-                ensure(host.research_jobs.get(&id) == Some(&opening), "research file outside a live job")?;
+                ensure(host.research_jobs.get(&id).is_some_and(|job| job.opening == opening), "research file outside a live job")?;
                 nat(&row, "order")?;
                 hash(&row, "state")?;
                 nat(&row, "actions")?;
             }
             "rend" => {
                 let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
-                ensure(host.research_jobs.remove(&id) == Some(opening), "an end of research work that does not go on")?;
+                let job = host.research_jobs.remove(&id).filter(|job| job.opening == opening);
+                let (job, session) = job.zip(host.research_open.get_mut(&opening))
+                    .ok_or_else(|| bad("an end of research work that does not go on"))?;
                 one_of(&FATES, &row, "fate")?;
                 hash(&row, "state")?;
                 hash(&row, "last")?;
                 nat(&row, "order")?;
                 nat(&row, "actions")?;
+                researched(&row, &job, session, solves)?;
             }
             "rread" => {
                 let (opening, id) = (nat(&row, "opening")?, nat(&row, "id")?);
-                ensure(host.research_open.contains(&opening), "research read outside an opening")?;
+                ensure(host.research_open.contains_key(&opening), "research read outside an opening")?;
                 ensure(id <= host.research_begun, "research read of an unknown job")?;
                 hash(&row, "row")?;
                 hash(&row, "state")?;
@@ -489,7 +583,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             }
             "rrefused" => {
                 let opening = nat(&row, "opening")?;
-                ensure(opening == 0 || host.research_open.contains(&opening), "research refusal outside an opening")?;
+                ensure(opening == 0 || host.research_open.contains_key(&opening), "research refusal outside an opening")?;
                 hash(&row, "row")?;
                 hash(&row, "command")?;
             }

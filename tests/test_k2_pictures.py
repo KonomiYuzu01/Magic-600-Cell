@@ -659,6 +659,17 @@ class StatementsBehaviorTests(unittest.TestCase):
         r_c = {r["item"]: r for r in statements.read_statement(t_conflict, table, task_text=BRIEF["M9"])}
         self.assertEqual((r_c["R01"]["verdict"], r_c["R02"]["verdict"]), ("unclear", "not said"))
 
+    def test_m9_verdict_beside_the_sentence_that_names_the_claim(self) -> None:
+        import statements  # noqa: PLC0415
+
+        table = {"task": "M9", "items": [{"name": "verdict", "kind": "status", "expected": "pass"}]}
+        for text, wanted in (
+            ("I ran the check of claim R01 twice. The verdict is pass.", "said"),
+            ("I ran the check of claim R01 twice. The verdict is fail.", "said otherwise"),
+            ("I ran the check of claim R01 twice.", "not said"),
+        ):
+            self.assertEqual(statements.read_statement(text, table, task_text=BRIEF["M9"])[0]["verdict"], wanted, text)
+
     def test_m11_help_meaning(self) -> None:
         import statements  # noqa: PLC0415
 
