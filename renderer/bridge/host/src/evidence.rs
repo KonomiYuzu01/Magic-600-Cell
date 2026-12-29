@@ -31,7 +31,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use c600_command::journal::event_order;
-use c600_command::{CancelReason, CommandLayer, CompletionKind, Error as LayerError, Receipt, Shell, Status};
+use c600_command::{CancelReason, CommandLayer, CompletionKind, Error as LayerError, Position, Receipt, Shell, Status};
 use c600_digest::{hex, sha256};
 use c600_kernel::json::{self, Value};
 use c600_session::command_store::JournalStore;
@@ -803,7 +803,21 @@ impl Work {
         state.tell(Row::Route { id, press, ticket, row, preview, cap, item });
     }
 
-    pub(crate) fn refusal(&self, answer: Result<&Receipt, &LayerError>, before: &c600_command::Position, after: &c600_command::Position) {
+    /// Where the solve stood once this command had paused the running time, or `None` when it did not. The command layer
+    /// pauses before anything else that such a command does, in an exit also when the exit is refused then, as an action
+    /// of its own ID (`pause_timer`), which changes neither the state nor a history.
+    pub(crate) fn paused(&self, layer: &Layer, before: &Position, after: &Position) -> Option<Position> {
+        if self.0.is_none() || after.order <= before.order {
+            return None;
+        }
+        pause(layer, before.revision.epoch, before.order)?;
+        let mut at = before.clone();
+        at.order += 1;
+        at.revision.workspace += 1;
+        Some(at)
+    }
+
+    pub(crate) fn refusal(&self, answer: Result<&Receipt, &LayerError>, before: &Position, after: &Position) {
         let Some((r, (work, id))) = self.0 else { return };
         let error = match answer {
             Err(error) | Ok(Receipt { status: Status::Refused(error) | Status::Failed(error), .. }) => error,
@@ -824,10 +838,27 @@ pub(crate) fn goes_on(receipt: &Receipt) -> bool {
     }
 }
 
+/// The ID of the pause that the command layer took by itself at the order `before` in this epoch, if it did (`pause_timer`).
+fn pause(layer: &Layer, epoch: u64, before: u64) -> Option<String> {
+    let id = format!("pause/{epoch}/{before}/timer");
+    layer.outcome(&id, "").map(|_| id)
+}
+
 /// The durable actions after `told` that `receipt`, or the `steps` of its rollback, tell of, when the solve stands at
-/// the order `after`; `None` when they do not follow on `told`. A receipt that is given again tells nothing new.
-fn landed(steps: &[Receipt], receipt: &Receipt, after: u64, told: &mut u64) -> Option<Vec<(u64, Digest)>> {
+/// the order `after`; `None` when they do not follow on `told`. A receipt that is given again tells nothing new. The
+/// pause that the command took first ([`Work::paused`]) has no receipt that the host sees.
+fn landed(
+    paused: Option<&Position>,
+    steps: &[Receipt],
+    receipt: &Receipt,
+    after: u64,
+    told: &mut u64,
+) -> Option<Vec<(u64, Digest)>> {
     let mut actions = Vec::new();
+    if let Some(at) = paused {
+        *told = Some(at.order).filter(|order| *order == *told + 1)?;
+        actions.push((at.order, digest(&at.revision.digest)?));
+    }
     for step in if steps.is_empty() { std::slice::from_ref(receipt) } else { steps } {
         let (order, state) = match &step.status {
             Status::Committed(commit) => (event_order(&commit.event)?, &commit.post),
@@ -928,6 +959,22 @@ impl Solve {
         state.tell(Row::Opening { opening: self.opening, genesis, epoch });
     }
 
+    /// [`Solve::open`] as the command layer has just opened the solve. If it was left with its time running, the layer paused
+    /// that at once (`interrupt_timer`). No command came with it, so it is told as one of its own, before every other.
+    pub(crate) fn opened(&mut self, layer: &Layer) {
+        let at = layer.position();
+        self.open(at.revision.epoch);
+        let Some(id) = at.order.checked_sub(1).and_then(|before| pause(layer, at.revision.epoch, before)) else { return };
+        let work = self.dispatch(Some(&id));
+        match (work.0, digest(&at.revision.digest)) {
+            (Some((record, (work, id))), Some(state)) => {
+                record.state().tell(Row::Action { work, id, order: at.order, state });
+            }
+            _ => self.lose(),
+        }
+        work.end(Fate::Completed);
+    }
+
     /// Begins the command that is sent with this ID, or that was refused before it got one.
     pub(crate) fn dispatch(&self, command: Option<&str>) -> Work {
         self.begin(Kind::Dispatch, command)
@@ -953,13 +1000,21 @@ impl Solve {
     }
 
     /// Ends `work` as its receipt says, after its actions; without a receipt it was refused. The solve stands at the
-    /// order `after`. The answer is the job of a command that goes on.
-    pub(crate) fn answer(&mut self, layer: &Layer, work: Work, receipt: Option<&Receipt>, after: u64) -> Work {
+    /// order `after`, and stood at `paused` between them if the command paused the time first. The answer is the job of
+    /// a command that goes on.
+    pub(crate) fn answer(
+        &mut self,
+        layer: &Layer,
+        work: Work,
+        receipt: Option<&Receipt>,
+        paused: Option<&Position>,
+        after: u64,
+    ) -> Work {
         if self.record.is_none() {
             return Work::default();
         }
         let steps = receipt.map(|receipt| layer.rollback_steps(&receipt.command)).unwrap_or_default();
-        self.ends(&steps, work, receipt, after)
+        self.ends(paused, &steps, work, receipt, after)
     }
 
     fn lose(&self) {
@@ -968,12 +1023,19 @@ impl Solve {
         }
     }
 
-    fn ends(&mut self, steps: &[Receipt], work: Work, receipt: Option<&Receipt>, after: u64) -> Work {
+    fn ends(
+        &mut self,
+        paused: Option<&Position>,
+        steps: &[Receipt],
+        work: Work,
+        receipt: Option<&Receipt>,
+        after: u64,
+    ) -> Work {
         let Some(receipt) = receipt else {
             work.end(Fate::Refused);
             return Work::default();
         };
-        let Some(actions) = landed(steps, receipt, after, &mut self.told) else {
+        let Some(actions) = landed(paused, steps, receipt, after, &mut self.told) else {
             self.lose();
             return Work::default();
         };
@@ -1041,7 +1103,7 @@ impl Held {
         solve.open(1);
         for (receipt, after) in self.0.take() {
             let work = solve.dispatch(receipt.as_ref().map(|receipt| &*receipt.command));
-            solve.ends(&[], work, receipt.as_ref(), after).end(Fate::Completed);
+            solve.ends(None, &[], work, receipt.as_ref(), after).end(Fate::Completed);
         }
     }
 }

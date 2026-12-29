@@ -396,6 +396,21 @@ fn a_solve_that_a_row_makes_has_every_command_of_its_first_epoch() {
     ["a", "b", "c", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
 }
 
+/// Never: a pause that no row tells, or one that is told twice, when a solve that was left with its time running is opened
+/// again. The program writes it before any command of that opening, and an opening that paused nothing tells nothing.
+#[test]
+fn an_opening_that_pauses_the_time_that_ran_tells_it_once() {
+    let place = Place::new("left");
+    let told = told("left", &place);
+    let works = whole(&told);
+    journal(&told, &place.0.join("a"));
+    let (one, turn) = ("dispatch completed 1", "dispatch committed 1");
+    // The making, the session and the check of its close. By the row, where nothing ran any more. Directly, then a turn
+    // and a start. By the row, where the host stops the time.
+    let wanted = [&[][..], &[one], &[one], &[one], &[one, turn, one], &[one]];
+    assert_eq!(std::array::from_fn(|opening| fates(&works, opening as i64 + 1)), wanted);
+}
+
 /// A run record never names another customisation than the one that ran: each start says what it found, each change of what
 /// is in force has one row, with the digest that the host answers and that of the file which it was laid from, and what
 /// changes nothing in force has none.
@@ -655,7 +670,7 @@ fn a_reader_that_never_reads_delays_the_end_by_two_seconds_at_most() {
 fn the_judge_confirms_the_record() {
     let judge = std::env::var_os("C600_K2_JUDGE").expect("C600_K2_JUDGE names the judge's program");
     for (scene, folders) in
-        [("commands", &["a", "b"][..]), ("openings", &["a", "b"]), ("playback", &["a"]), ("rollback", &["a"])]
+        [("commands", &["a", "b"][..]), ("openings", &["a", "b"]), ("playback", &["a"]), ("rollback", &["a"]), ("left", &["a"])]
     {
         let place = Place::new(&format!("judge-{scene}"));
         let told = told(scene, &place);

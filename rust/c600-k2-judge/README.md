@@ -135,11 +135,11 @@ The first line is the header, with exactly `format` (`c600-k2-evidence-1`), `att
 | `launch` | `driver` | `nonce` | First row of a launch |
 | `opening` | `host` | `opening`, `genesis`, `epoch` | After a solve opened and its frame is in the journal, also when nothing follows. `opening` counts from 1 in the launch, `genesis` is the digest of the first frame, `epoch` that of the opening |
 | `begin` | `host` | `work`, `id`, `opening`, `command` | `work` is `dispatch` for a command, also one that a playback sends, or `job`. `id` is taken at the admission, before anything can fail, from 1 for each kind in the launch. `opening` is 0 for work that belongs to no solve. `command` is the SHA-256 of the command's ID, or null for a job that no command caused |
-| `action` | `host` | `work`, `id`, `order`, `state` | For each durable action, in the order of the journal, while its work goes on. `state` is the action's last state digest. A rollback is one command with an action for each step |
+| `action` | `host` | `work`, `id`, `order`, `state` | For each durable action, in the order of the journal, while its work goes on. `state` is the action's last state digest. A rollback is one command with an action for each step. Before some commands the program pauses a running time by itself. That action comes first among those of the command, also under a command that is refused then. An opening does the same when the solve was left with its time running. That pause has a command of its own and is the first action of the opening |
 | `end` | `host` | `work`, `id`, `fate` | One for each `begin`: `running` (a command whose job goes on), `committed`, `completed`, `refused`, `failed`, `cancelled`, `superseded` or `unknown_outcome` |
 | `closing` | `host` | `opening` | When the solve closed and all its work ended |
 | `stop` | `host` | `lost` | Last row of the program, with the number of rows that it could not hand over |
-| `exit` | `driver` | `code` | Last row of the launch |
+| `exit` | `driver` | `code` | Last row of the launch. `unit` knows a launch that ended with 0, and with 4 (unsaved text) if the driver's log says that it closed the program for a rest |
 
 The command's ID goes in as a digest because the ID of a played step holds the name of a recording. No row holds a path, a name, a text of the solver or a key.
 
@@ -174,6 +174,20 @@ For a repair request the host's `dispatch` holds the cap and its presence bit in
 `m1::m7` and `m1::m8` take the same checked inputs as `m1::judge` through the start digest. They return the overall outcome and the sentences in task order. The same stream, input, adoption and whole-preview checks apply. Frames submitted outside the opening do not belong to it, even when confirmation crosses an opening boundary. A history change between camera looks leaves the gesture unprovable unless the camera row itself wrote it.
 
 M7 uses the replay's exact off-lattice flag and checked exit projection. M8 starts after three prepared actions. It rebuilds the pinned state from checked matrices, verifies the state digest and re-enumerates the requested list once in kernel order, without a budget or ranking. The kernel takes the state, menu and cap. Protection is bound by its revision and checked on the word by replay. The comparison uses the length and full ordered digest. Two independent all-cap rim summaries give grip N before and after the word. This work runs in the judge only. A mounted list and a matched delivery still require an independent picture match. A host-only test cannot prove window wiring or pixel content.
+
+`m9::judge` takes the replay output, the checked stream and choice bodies, the start facts with the files that the brief names, the folders of the research sessions and the statement that `handoff.py` read. No picture decides a sentence of it. In task order:
+
+1. Imports that completed before the run in the same research session have a row for the named manifest (`order` 0) and for each claim file, by digest. The run's own object lists the files that it took. R01 is the certificate of one of its checks, and an input with the name of a claim file has the digest of that file.
+2. The report in the run's object has the verdict `pass`, and the run's row agrees. A completed `research.check.report` of that run has a `rread` of a current answer.
+3. A completed `research.run.reproduce` of that run after it has the answer `same` in its object and in its row.
+4. Each research session closed before the solver's last decision, and the solve was open then. After the prepared actions the solve holds only the window's layout and its running time, and no preview came after the first research opening. A session that stays open is unprovable, because no row says which view the solver was in.
+5. The item `verdict` of the statement says `pass`, as the run's report does. The table for `handoff.py --table` has the item `{"name": "verdict", "kind": "status", "expected": "pass"}`. It names no claim, because the solver may name R01 in another sentence than the verdict.
+
+With several runs of R01 the one that comes furthest counts. Rows and objects that contradict each other fail the unit. A missing object is unprovable.
+
+`unit` checks the other actions of the solve for M9 as for a task without a judge. A commit needs a press of its own. A layout that the window stored uses no press up. If it names none, the window must have heard an input of the solver before it in the same launch, or the unit is unprovable.
+
+`evidence` follows a research session as it does a solve: `ropen` with the end of `research.open` takes the opening from the journal of the session, and the end of `research.check.run` and `research.run.reproduce` takes the action. `ropen` does not name the session, so two sessions that could be the one are unprovable. `unit` replays no research session, because it has no turns.
 
 `m1::judge` takes the replay output, validated stream and choice bodies, and independently matched pictures with journal prefix lengths counted in frames. Supply the checked start digest only after the external checks in its contract. An absent or ambiguous picture match leaves the unit unprovable. The last flag requires coverage even for a head superseded before adoption.
 

@@ -6,6 +6,7 @@ mod full;
 mod history;
 mod input;
 pub mod m1;
+mod m9;
 mod poses;
 mod replay;
 mod setups;

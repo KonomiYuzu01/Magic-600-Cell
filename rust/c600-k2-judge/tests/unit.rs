@@ -1,5 +1,6 @@
 //! Tests for M1 open points and `c600-k2-judge unit`: all "What must never happen" guards plus end-to-end units.
 mod support;
+mod m9;
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{self, Outcome::*};
 use std::fs;
@@ -132,6 +133,9 @@ impl Played {
             }
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
             solve.turn(1);
+        } else if mode.ends_with("_stored") {
+            if mode == "m5_beside_stored" { solve.turn(1); }
+            solve.send("work.layout.set", object([("layout", object([("hand1", text("YWJj"))]))]));
         } else if mode == "m4_unsaid" {
             solve.record("take", |s| {
                 s.turn(1);
@@ -647,12 +651,13 @@ impl Played {
             let own = |rows: &[&Value]| {
                 object([("rows", int(rows.len())), ("last", text(&sha256_hex(rows.last().unwrap().canonical().as_bytes())))])
             };
+            let researched = int(host.iter().filter(|r| is(r, "rbegin")).count());
             let works = |work: &str| int(host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count());
             object([
                 ("nonce", v(driver[0], "nonce").clone()), ("exit", v(exit, "code").clone()), ("rows", int(i + 1)),
                 ("last", text(&sha256_hex(lines[i]))),
                 ("producers", object([("driver", own(&driver)), ("host", own(&host))])),
-                ("works", object([("dispatch", works("dispatch")), ("job", works("job"))])),
+                ("works", object([("dispatch", works("dispatch")), ("job", works("job")), ("research", researched)])),
             ])
         });
         *change(&mut ends, "launches") = Value::Array(launches.collect());
@@ -1038,6 +1043,49 @@ fn an_end_by_anything_else_is_unprovable() {
     }
 }
 
+/// A unit of two parts, whose first launch ended with `code` as the driver's log tells of it.
+fn rested(name: &str, code: usize, told: &[Value]) -> (Value, String) {
+    let p = Played::new(name, "run1/EJ/1", "EJ", "m5_ok");
+    p.edit(|stream, _, log| {
+        let last = stream.last_mut().unwrap();
+        set(last, "code", int(code));
+        let at = v(last, "at").as_i64().unwrap() as usize;
+        let mut stop = host(2, "stop", [("lost", int(0))]);
+        set(&mut stop, "at", int(at + 20));
+        stream.extend([drv(2, "launch", at + 10, [("nonce", hash("second"))]), stop, drv(2, "exit", at + 30, [("code", int(0))])]);
+        let opened = object([("kind", text("opened"))]);
+        let part = [std::slice::from_ref(&opened), told, &[log[0].clone(), opened.clone()]].concat();
+        let at = log.iter().position(|r| is(r, "end")).unwrap();
+        log.splice(at..at, part);
+    });
+    let (_, val, _) = p.run_unit("verdict.json");
+    (v(&val, "general").clone(), val.canonical())
+}
+
+/// The driver closes the program for a rest, and the program says that the solver left unsaved text. Nothing else that ends with an
+/// error is known by it.
+#[test]
+fn a_rest_over_unsaved_text_is_a_known_end() {
+    let end = |class: &str| object([("kind", text("end")), ("class", text(class))]);
+    let closed = |code: usize, ended: bool| object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]);
+    let left = object([("kind", text("exit")), ("code", int(4))]);
+    let (general, said) = rested("rest-unsaved", 4, &[end("paused"), closed(4, false)]);
+    assert_eq!(general, text("Passed"), "{said}");
+    for (tag, code, told) in [
+        ("finished", 4, vec![end("finished"), closed(4, false)]),
+        ("solver", 4, vec![end("solver"), closed(4, false)]),
+        ("other-code", 1, vec![end("paused"), closed(1, false)]),
+        ("other-codes", 1, vec![end("paused"), closed(4, false)]),
+        ("killed", 4, vec![end("paused"), closed(4, true)]),
+        ("untold", 4, vec![end("paused")]),
+        ("left-before", 4, vec![left, end("paused"), closed(4, false)]),
+    ] {
+        let (general, said) = rested(&format!("rest-{tag}"), code, &told);
+        assert_eq!(general, text("Unprovable"), "{tag}: {said}");
+        assert!(said.contains("without a known end"), "{tag}: {said}");
+    }
+}
+
 #[test]
 fn a_log_without_its_last_row_is_unprovable() {
     let p = Played::new("ended-cut", "run1/M1/1", "M1", "m1");
@@ -1105,6 +1153,49 @@ fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
     unpressed(&p);
     let (code, said) = p.verdict("none.json");
     assert_eq!(code, 2, "no press of the solver: {said}");
+}
+
+#[test]
+fn a_layout_that_the_window_stored_needs_an_input_before_it() {
+    let twice = |rows: &mut Vec<Value>, kind: &str, name: &str| {
+        let at = rows.iter().position(|r| is(r, kind)).unwrap();
+        let mut second = rows[at].clone();
+        set(&mut second, name, int(77));
+        rows.insert(at + 1, second);
+    };
+    type Change<'a> = &'a dyn Fn(&mut Vec<Value>, &mut Vec<Value>);
+    let cases: [(&str, Change, &str); 5] = [
+        ("one", &|_, _| (), "Passed"),
+        ("several", &|stream, choices| {
+            twice(stream, "press", "id");
+            for kind in ["press", "pressed"] { twice(choices, kind, "press"); }
+        }, "Passed"),
+        ("none", &|stream, _| stream.retain(|r| !is(r, "press")), "Unprovable"),
+        // The window heard something before the driver put anything in.
+        ("other", &|stream, choices| {
+            let heard = v(stream.iter().find(|r| is(r, "press")).unwrap(), "at").as_i64().unwrap() as usize;
+            set(choices.iter_mut().find(|r| is(r, "press")).unwrap(), "at", int(heard + 1));
+        }, "Unprovable"),
+        // The driver only waited then.
+        ("wait", &|_, choices| set(choices.iter_mut().find(|r| is(r, "pressed")).unwrap(), "events", int(0)), "Unprovable"),
+    ];
+    for (name, change_rows, wanted) in cases {
+        let p = Played::new(&format!("stored-{name}"), "run1/M5/1", "M5", "m5_stored");
+        p.edit(|stream, choices, _| {
+            set(stream.iter_mut().find(|r| is(r, "dispatch")).unwrap(), "press", int(0));
+            change_rows(stream, choices);
+        });
+        let (_, val, err) = p.run_unit("verdict.json");
+        assert_eq!(v(&val, "general"), &text(wanted), "{name}: {err} {}", val.canonical());
+    }
+    // It was stored beside a turn and names the press of that turn.
+    let p = Played::new("stored-beside", "run1/M5/1", "M5", "m5_beside_stored");
+    p.edit(|stream, _, _| {
+        let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
+        set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+    });
+    let (_, val, err) = p.run_unit("verdict.json");
+    assert_eq!(v(&val, "general"), &text("Passed"), "beside: {err} {}", val.canonical());
 }
 
 #[test]
