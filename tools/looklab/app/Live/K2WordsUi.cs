@@ -245,7 +245,7 @@ internal static class K2WordsUi
         // What one scrolled away to the left has no sign.
         if (shorter && !drawn.Contains('…') && !Flat(whole).EndsWith(Flat(drawn), StringComparison.Ordinal)) yield return "a part is left out without a sign";
         // The first word of a line keeps its letters.
-        foreach (Match end in Regex.Matches(drawn, @"[\w'’]+(?=…)")) if (!Words.Matches(whole).Any(word => word.Value == end.Value) && Words.Matches(drawn.Split('\n').First(line => line.Contains(end.Value + "…", StringComparison.Ordinal))).Count > 1) yield return $"\"{end.Value}…\" ends within a word";
+        foreach (Match end in Words.Matches(drawn).Where(word => word.Index + word.Length < drawn.Length && drawn[word.Index + word.Length] == '…')) if (!Words.Matches(whole).Any(word => word.Value == end.Value) && Words.Matches(drawn.Split('\n').First(line => line.Contains(end.Value + "…", StringComparison.Ordinal))).Count > 1) yield return $"\"{end.Value}…\" ends within a word";
         foreach (string what in Numbers(whole, drawn)) yield return what;
         if ((shorter || less) && !Flat(Tip(control)).Contains(Flat(whole), StringComparison.Ordinal)) yield return "its tooltip has not the whole";
     }
@@ -264,7 +264,8 @@ internal static class K2WordsUi
         }
     }
 
-    private static readonly Regex Words = new(@"[\w'’]+");
+    // As FullText reads them: "_" stands between two words of a command's name, and the name may end there.
+    private static readonly Regex Words = new(@"[\w'’-[_]]+");
     private static string Flat(string text) => Regex.Replace(text, @"[\s\u00a0]+", " ").Trim();
     private static string Bare(string text) => Regex.Replace(text, @"[\s\u00a0]+", "");
 
