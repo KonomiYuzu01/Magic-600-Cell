@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-29] decision | The film after the release, the freeze after run 2, three styles for each theme
+
+Recorded in [owner-decisions-2026-12-29-film-and-styles](decisions/owner-decisions-2026-12-29-film-and-styles.md): the film's complete script is set after stage 4's release, stage 2 freezes as soon as run 2 has passed, and Paper and Graphite each get three styles whose directions the owner picks on the second page.
+
 ## [2026-12-29] decision | Two more changes of the render core
 
 Recorded in [owner-decisions-2026-12-29-core-changes](decisions/owner-decisions-2026-12-29-core-changes.md): user shader stages in the product's frames and the real-time imitation of crystal are accepted under PHS.52; the full gate decides whether they stay.

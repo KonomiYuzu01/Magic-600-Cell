@@ -56,6 +56,7 @@ The notes:
 
 ## 3. The look, for the art round
 
+- **Styles** (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-film-and-styles.md)). What this section describes is the conservative style of each family; an expanded and a bold one join it, in directions that the owner still picks.
 - **Themes.** Graphite: a grey body, what is read lies in black wells, what is pressed on the grey. Paper: cut and folded lines, in the colours of the watercolour option, warm panels and a blue-grey ground for the puzzle. Type, corners, icon strokes,
   opening and sound change with the theme (C1, C2, F4, C6, C7).
 - **Accent.** It takes the colour of the thing in hand; without one it is grey (C1.2). **Charts** have six colours of their own (C7.3).
