@@ -126,6 +126,11 @@ internal static class K2WordsUi
             foreach (Control control in narrow.GetChildren().OfType<Control>()) foreach (string what in Numbers(Text(control), Drawn(control))) wrong($"a {control.GetClass()} of {wide} px: {Text(control)}", $"{what}, drawn \"{Drawn(control)}\"");
         }
         narrow.Free();
+        // A label that was made to be clipped and then wraps stands in the height of its lines.
+        var lines = new VBoxContainer { ZIndex = 100, Theme = frame.Theme, Position = new Vector2(300, 60) }; frame.AddChild(lines); lines.Size = new Vector2(140, 0);
+        Label both = ChromeWidgets.Text("Jumble on · the solve is not finished, and its record is read", "", true); both.AutowrapMode = TextServer.AutowrapMode.WordSmart; lines.AddChild(both); await frames(4);
+        if (both.GetLineCount() < 2 || both.Size.Y < both.GetLineCount() * both.GetLineHeight()) wrong("a label that clips and wraps", $"it is {both.Size.Y} px high for {both.GetLineCount()} lines");
+        lines.Free();
         // A run without a blank that is wider than its lines goes on in the next one, with every sign of it.
         foreach (string run in new[] { "二十四胞体の長い名前と覚え書き二十四胞体の長い名前と覚え書き", "sessions/solve-of-the-week/checkpoints/before_the_last_orbit.6cs", "3fa95c0be17724d1a8e6b2f40c9d5e7718a3b6c4d2e1f09587a6b5c4d3e2f1a0", "log 172,440 of sessions_without_any_blank_in_their_names_172,440_and_so_on" })
             foreach (int wide in new[] { 81, 184 })

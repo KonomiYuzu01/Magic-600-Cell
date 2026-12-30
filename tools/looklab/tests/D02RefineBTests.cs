@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Magic600.Chrome;
 
 internal static partial class Program
@@ -26,7 +27,7 @@ internal static partial class Program
         }
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         string host = Read("app/Chrome/Ui/JumbleHost.cs");
-        Check(frame.Contains("Model.RevealDock(side, id, Folds(side))") && frame.Contains("Flush();\n            if (IsInstanceValid(target) && target.IsVisibleInTree()) target.GrabFocus();"),
+        Check(frame.Contains("Model.RevealDock(side, id, Folds(side))") && Regex.IsMatch(frame, @"Flush\(\);\n            if \(!IsInstanceValid\(target\) \|\| !target\.IsVisibleInTree\(\)\) return;\n( +//[^\n]*\n)*            target\.GrabFocus\(\); InSight\.Bring\(target, target\);"),
             "the panel needs to be built and visible when it takes keys");
         Check(host.Contains("RevealAndFocus(DockSide.Right, FocusLayerEditor.PanelId, FilterEditor.Expression)")
             && host.Contains("RevealAndFocus(DockSide.Left, NuCorrectionsPanel.PanelId, Corrections)")

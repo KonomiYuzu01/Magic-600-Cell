@@ -1127,7 +1127,9 @@ public sealed partial class ChromeFrame : Control
         {
             if (!IsInstanceValid(this) || Model.Docks[side].Open != id) return;
             Flush();
-            if (IsInstanceValid(target) && target.IsVisibleInTree()) target.GrabFocus();
+            if (!IsInstanceValid(target) || !target.IsVisibleInTree()) return;
+            // The panel finds its height only in the next frames, and what is typed at once is typed in sight.
+            target.GrabFocus(); InSight.Bring(target, target);
         }).CallDeferred();
     }
 
