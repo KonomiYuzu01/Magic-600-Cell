@@ -935,20 +935,23 @@ mod tests {
         ] {
             assert_eq!(Maker::read(bad.as_bytes()), None, "{bad}");
         }
-        // The whole list is written in the order of its words, a line for each run of one maker, and the newest stay.
+        // The whole list is written in the order of its words, a line for each run of one maker, and the newest stay. A word
+        // of somebody else's macro is kept as a program's is; the solver's own word and one of an unknown maker are not.
         let mut proposed = Proposed::default();
         let other = Arc::new(Maker { document: None, ..maker.clone() });
         for (n, maker) in [(1, &Arc::new(maker)), (2, &other), (3, &other)] {
             proposed.add(word(n), Some(maker.clone()));
         }
-        proposed.add(word(4), Some(Arc::new(Maker { import: None, block: "{}\n".into(), document: None })));
-        proposed.add(word(5), None);
+        for (n, block) in [(4, "{}\n"), (5, crate::macros::MACRO_PROVENANCE)] {
+            proposed.add(word(n), Some(Arc::new(Maker { import: None, block: block.into(), document: None })));
+        }
+        proposed.add(word(6), None);
         let read = |lines: String| -> Vec<Vec<String>> {
             lines.split('\n').filter_map(|line| Maker::read(line.as_bytes())).map(|(_, words)| words).collect()
         };
         let all = proposed.lines(HANDED_BYTES);
-        assert_eq!(read(all.clone()), [vec![word(1)], vec![word(2), word(3)]]);
-        assert_eq!(read(proposed.lines(all.len() - 1)), [vec![word(2), word(3)]]);
+        assert_eq!(read(all.clone()), [vec![word(1)], vec![word(2), word(3)], vec![word(4)]]);
+        assert_eq!(read(proposed.lines(all.len() - 1)), [vec![word(2), word(3)], vec![word(4)]]);
     }
 
     #[test]
