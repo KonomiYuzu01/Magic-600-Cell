@@ -762,7 +762,7 @@ impl ShellHost {
             trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
             viewed: Vec::new(),
-            _recorded: evidence::Host::new(),
+            _recorded: evidence::Host::new()?,
         };
         shell.publish()?;
         Ok(shell)

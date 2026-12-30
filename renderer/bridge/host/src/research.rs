@@ -343,7 +343,7 @@ fn evidence_summary<'a>(row: &str, answer: Option<&'a Fp5>) -> (&'a str, u64, u6
     match row {
         "research.archive.import" => (
             inner.get("manifest").and_then(|m| m.get("sha256")).and_then(Fp5::as_text).unwrap_or(""),
-            0,
+            nat(inner.get("totals").and_then(|t| t.get("missing"))),
             nat(inner.get("totals").and_then(|t| t.get("records"))),
         ),
         "research.claims" => {
@@ -704,16 +704,10 @@ impl Drop for Session {
             job.ticket.cancel();
         }
         drop(self.to.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        let died = self.thread.take().is_some_and(|thread| thread.join().is_err());
         let _ = self.pump();
+        self.leave(if died { crate::evidence::Fate::Unknown } else { crate::evidence::Fate::Cancelled });
         if self.ev_opening != 0 {
-            for (_, ev_id) in std::mem::take(&mut self.ev_jobs) {
-                crate::evidence::research_end(
-                    self.ev_opening, ev_id, crate::evidence::Fate::Cancelled, &self.research_digest, "", 0, 0,
-                );
-            }
             crate::evidence::research_close(self.ev_opening);
         }
     }
@@ -727,6 +721,13 @@ fn unavailable() -> Failure {
 }
 
 impl Session {
+    /// Tells of all work that has no end yet that it ended by `fate`.
+    fn leave(&mut self, fate: crate::evidence::Fate) {
+        for ev_id in std::mem::take(&mut self.ev_jobs).into_values() {
+            crate::evidence::research_end(self.ev_opening, ev_id, fate, &self.research_digest, "", 0, 0);
+        }
+    }
+
     /// Starts to open a session. Its worker first waits for the end of `previous`, an opening that came to nothing.
     fn start(
         gate: overlay::Gate,
@@ -990,7 +991,8 @@ impl Session {
                     break
                 }
                 Err(TryRecvError::Disconnected) => {
-                    crate::evidence::lose();
+                    // It died, and nobody knows what its work came to.
+                    self.leave(crate::evidence::Fate::Unknown);
                     return Err(stopped());
                 }
             }
@@ -1703,6 +1705,86 @@ mod tests {
             assert!(ticket.start());
             self.with(folder, reopen, &ticket)
         }
+    }
+
+    /// A session whose worker, once it has a job, does what `ends` says: it dies, or it goes when it is told to.
+    #[cfg(windows)]
+    fn worked(dies: bool) -> Session {
+        let base = NEXT_OPEN.fetch_add(1, Ordering::Relaxed) << 32;
+        let (to, inbox) = channel::<(Ticket, Work)>();
+        let (out, from) = channel();
+        let thread = std::thread::spawn(move || {
+            let job = inbox.recv();
+            assert!(!dies || job.is_err(), "on purpose");
+            let _ = inbox.recv();
+            drop(out);
+        });
+        let ev_opening = crate::evidence::research_open(false);
+        let opening = Ticket::new(base);
+        assert!(opening.start() && opening.publish(true));
+        Session {
+            base,
+            next: base + 1,
+            to: Some(to),
+            from,
+            thread: Some(thread),
+            opening,
+            failure: None,
+            opened: None,
+            live: BTreeMap::new(),
+            published: BTreeSet::new(),
+            grants: BTreeMap::new(),
+            receipts: BTreeMap::new(),
+            answers: BTreeMap::new(),
+            results: VecDeque::new(),
+            last_valid: BTreeMap::new(),
+            research_digest: String::new(),
+            ev_opening,
+            ev_jobs: BTreeMap::new(),
+            ev_by_cmd: BTreeMap::new(),
+            ev_loading_read: BTreeSet::new(),
+        }
+    }
+
+    /// The program of the next test, with a record of its own.
+    #[cfg(windows)]
+    #[test]
+    fn recorded_workers() {
+        crate::evidence::tests::own_program("recorded_workers", || {
+            let read = |name: &str| Work::Read(name.to_owned(), PathBuf::from("nowhere"));
+            // The window asks what became of the work after the worker died, and closes the session then.
+            let mut session = worked(true);
+            session.enqueue(read("a"), "a".into(), String::new(), None).unwrap();
+            while session.pump().is_ok() {
+                std::thread::yield_now();
+            }
+            assert!((0..3).all(|_| session.pump().is_err()));
+            drop(session);
+            // The session is closed before anybody asks.
+            let mut session = worked(true);
+            session.enqueue(read("b"), "b".into(), String::new(), None).unwrap();
+            while !session.thread.as_ref().unwrap().is_finished() {
+                std::thread::yield_now();
+            }
+            drop(session);
+            // Nothing died: the session is closed while it works.
+            let mut session = worked(false);
+            session.enqueue(read("c"), "c".into(), String::new(), None).unwrap();
+            drop(session);
+        });
+    }
+
+    /// Never: the work of a worker that died is told as cancelled, or a record that says how it ended counts as lost.
+    #[cfg(windows)]
+    #[test]
+    fn a_worker_that_died_did_not_cancel_its_work() {
+        let rows = crate::evidence::tests::own_rows("research::tests::recorded_workers", None);
+        let of = |kind: &str, name: &str| {
+            let mine = rows.iter().filter(|row| row.get("kind").and_then(Value::as_str) == Some(kind));
+            mine.map(|row| row.get(name).unwrap().canonical()).collect::<Vec<_>>()
+        };
+        assert_eq!(of("rend", "fate"), [r#""unknown_outcome""#, r#""unknown_outcome""#, r#""cancelled""#]);
+        assert_eq!((of("rclose", "opening").len(), of("stop", "lost")), (3, vec!["0".to_owned()]));
     }
 
     type OnSync = Box<dyn FnMut(&str) -> io::Result<()> + Send>;

@@ -225,8 +225,9 @@ fn two_hosts_share_the_numbers_of_their_launch() {
 /// are made in [`Record::over`] alone, and the clock is read by a [`State`] and at its end alone.
 #[test]
 fn without_the_variable_nothing_is_built() {
-    assert!(Host::new().0.is_none() && matches!(RECORD.get(), Some(None)));
-    assert!(Host::new().1.is_none());
+    let host = || Host::new().expect("no record is wanted");
+    assert!(host().0.is_none() && matches!(RECORD.get(), Some(Ok(None))));
+    assert!(host().1.is_none());
     eprintln!("J4 enabled: {} bytes per queue slot, {} slots", std::mem::size_of::<Line>(), WAITING);
     let mut solve = Solve::of(Path::new("nowhere"), 0);
     solve.open(1);
@@ -243,6 +244,113 @@ fn a_digest_is_read_as_it_is_written() {
     assert_eq!([digest("ab"), digest(&"g".repeat(64)), digest(&"é".repeat(32))], [None; 3]);
     let (first, second) = (os::now(), os::now());
     assert!(0 < first && first <= second);
+}
+
+/// What a test of its own program is told: that it is the one that plays.
+#[cfg(windows)]
+const PLAYS: &str = "M600_EVIDENCE_TEST";
+
+/// Plays `play` in the program that [`own_rows`] started for it, with a host over it. In this one the test does nothing.
+#[cfg(windows)]
+pub(crate) fn own_program(name: &str, play: impl FnOnce()) {
+    use std::os::windows::io::AsRawHandle;
+    if std::env::var(PLAYS).is_ok_and(|plays| plays.ends_with(name)) {
+        if std::env::var_os(VARIABLE).is_none() {
+            std::env::set_var(VARIABLE, format!("7 {}", io::stdin().as_raw_handle() as usize));
+        }
+        let host = Host::new().expect("a record");
+        play();
+        drop(host);
+    }
+}
+
+/// The rows of the test `name`, which this program plays again in one of its own. It gets the pipe as its input, or by the
+/// `variable` that the handle of the pipe makes.
+#[cfg(windows)]
+pub(crate) fn own_rows(name: &str, variable: Option<fn(usize) -> String>) -> Vec<Value> {
+    use std::os::windows::io::AsRawHandle;
+    let (reader, writer) = pipe().unwrap();
+    let mut program = std::process::Command::new(std::env::current_exe().unwrap());
+    program.args(["--exact", name, "--nocapture", "--test-threads=1"]).env(PLAYS, name).stdout(std::process::Stdio::null());
+    let writer = match variable {
+        Some(of) => {
+            program.env(VARIABLE, of(writer.as_raw_handle() as usize)).stdin(std::process::Stdio::null());
+            Some(writer)
+        }
+        None => {
+            program.stdin(writer);
+            None
+        }
+    };
+    let child = program.stderr(std::process::Stdio::piped()).spawn().unwrap();
+    // The command has a copy of the pipe.
+    drop(program);
+    let ended = child.wait_with_output().unwrap();
+    drop(writer);
+    let rows = rows(reader);
+    assert!(ended.status.success(), "{name}: {}: {}: {rows:?}", ended.status, String::from_utf8_lossy(&ended.stderr));
+    rows
+}
+
+#[cfg(windows)]
+#[test]
+fn fetched_pipe() {
+    own_program("fetched_pipe", || Solve::job(None).end(Fate::Completed));
+}
+
+/// Never: a copy has the pipe by a handle that another child of its parent could inherit too. It takes it from its parent by itself.
+#[cfg(windows)]
+#[test]
+fn a_copy_fetches_the_pipe_from_its_parent() {
+    let rows = own_rows("evidence::tests::fetched_pipe", Some(|pipe| format!("30064771073 {pipe} {}", std::process::id())));
+    let last = rows.last().unwrap();
+    assert_eq!((number(last, "launch"), number(last, "rows")), (7 << 32 | 1, 3));
+}
+
+#[cfg(windows)]
+#[test]
+fn ended_copies() {
+    own_program("ended_copies", || {
+        for (copy, fate, code) in [(1, Fate::Completed, 0), (2, Fate::Cancelled, 0), (3, Fate::Failed, 0xC000_0005), (4, Fate::Refused, 0)] {
+            m6h_evidence(12, 7 << 32 | copy, 0);
+            m6h_evidence(16, 7 << 32 | copy, fate as u64 | code << 8);
+        }
+    });
+}
+
+/// Never: a copy that died, was asked to close with the program or never started stands in the record as one that the solver closed.
+#[cfg(windows)]
+#[test]
+fn the_record_tells_how_each_copy_ended() {
+    let rows = own_rows("evidence::tests::ended_copies", None);
+    let ends: Vec<_> = rows.iter().filter(|row| row.get("kind") == Some(&text("outcome"))).map(|row| {
+        (number(row, "id") & 0xFFFF_FFFF, row.get("fate").and_then(Value::as_str).unwrap(), number(row, "code"))
+    }).collect();
+    assert_eq!(ends, [(1, "completed", 0), (2, "cancelled", 0), (3, "failed", 0xC000_0005), (4, "refused", 0)]);
+    assert_eq!(rows.iter().find_map(|row| row.get("lost")), Some(&Value::Int(0)));
+}
+
+/// Never: a program that was told to keep a record goes on without one, or a later host of a program whose record is closed.
+#[test]
+fn no_host_stands_without_the_record_that_it_was_told_to_keep() {
+    for given in ["", "7", "7 x", "x 7", "7 0", "7 5 x", "7 5 0", "7 5 4 4"] {
+        assert!(matches!(begin(given), None), "{given:?}");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        // A number that means another thing by now: the rows would go into that file.
+        let file = File::open(std::env::current_exe().unwrap()).unwrap();
+        let given = format!("7 {} {}", file.as_raw_handle() as usize, std::process::id());
+        assert!(begin(&given).is_none(), "a file is taken for the pipe");
+    }
+    let (record, reader) = recorded();
+    let first = Host::over(Some(record)).expect("the first host");
+    drop(Host::over(Some(record)).expect("one beside it"));
+    drop(first);
+    assert!(Host::over(Some(record)).is_err(), "a host after the last row");
+    assert_eq!(told(record, reader), ["stop 0", ""]);
+    assert!(Host::over(None).is_ok_and(|host| host.0.is_none()));
 }
 
 /// Part 1: two writers sharing one pipe never tear a row, every write fits in one pipe buffer, and a copy's launch

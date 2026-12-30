@@ -1484,6 +1484,7 @@ pub(super) fn after_key(shell: &mut ShellHost, switch: Option<Switch>) -> Result
     let turns = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?;
     turns.layer().map_err(fail)?.disarm_opening_undo();
     let result = outcome.lock().unwrap().take();
+    let mut written = false;
     if let Some(earlier) = &ready {
         let accepted = earlier.pending.epoch_frame().is_none();
         let uncertain =
@@ -1493,26 +1494,32 @@ pub(super) fn after_key(shell: &mut ShellHost, switch: Option<Switch>) -> Result
             if let Some(origin) = shell.lifecycle.origins.get_mut(&active.folder) {
                 // A failed sync may still have put this exact epoch on disk.
                 // Compare the whole prefix again under lock on every retry.
-                if accepted || fs::read(origin.folder.join("journal")).map_err(fail)?.ends_with(&epoch) {
+                written = accepted || fs::read(origin.folder.join("journal")).map_err(fail)?.ends_with(&epoch);
+                if written {
                     origin.epochs.extend(epoch);
                 }
             }
         }
     }
-    match result {
+    let crossed = match result {
         None => Ok(false),
         Some(Fate::RolledBack(error)) => Err(store_error(error)),
         Some(Fate::Unknown) => Err(fail("the opening undo has unknown_outcome and needs recovery")),
-        Some(Fate::Durable) => {
-            if let Some(error) = turns.layer().map_err(fail)?.recovery() {
-                return Err(store_error(error.clone()));
-            }
-            if let Some(earlier) = ready {
-                install(shell, "session.resume", earlier);
-            }
-            Ok(true)
+        Some(Fate::Durable) => turns.layer().map_err(fail).and_then(|layer| match layer.recovery() {
+            Some(error) => Err(store_error(error.clone())),
+            None => Ok(true),
+        }),
+    };
+    match ready {
+        Some(earlier) if matches!(crossed, Ok(true)) => drop(install(shell, "session.resume", earlier)),
+        // The opening stands in the journal of the earlier solve, which stays closed: the record tells of both.
+        Some(mut earlier) if written => {
+            let epoch = earlier.turns.position().revision.epoch;
+            earlier.turns.solve.open(epoch);
         }
+        _ => {}
     }
+    crossed
 }
 
 fn notice(mut answer: Value, folder: &Path) -> String {
