@@ -66,7 +66,7 @@ import surroundings  # noqa: E402
 import window  # noqa: E402
 
 REAL = SimpleNamespace(open=io.open, replace=os.replace, put=record.Evidence.put, at=surroundings.Search.at, png=window.png,
-                       copy=getattr(getattr(shutil, "_winapi", None), "CopyFile2", None), monotonic=time.monotonic)
+                       copy=getattr(getattr(shutil, "_winapi", None), "CopyFile2", None), monotonic=time.monotonic, sleep=time.sleep)
 SEED, PAIRS = 20261229, 300
 KEY, USER, SECRET = "sk-drill-secret-key-9f4a2b", "drilluser99", "Ada Lovelace"  # none of them may stand in any file of the unit
 HOME = f"C:\\Users\\{USER}"
@@ -434,6 +434,19 @@ class Torn:
         return getattr(self.file, name)
 
 
+def really(step: Callable, *given, **more):
+    """A call to the disk that is there. Another program may hold a new file for a moment, as a virus scanner does. The driver waits for that by
+    the drill's clock, on which its five seconds are over at once, so here they are waited for in truth."""
+    until = REAL.monotonic() + spend.BUSY_SECONDS
+    while True:
+        try:
+            return step(*given, **more)
+        except PermissionError:
+            if REAL.monotonic() >= until:
+                raise
+            REAL.sleep(0.01)
+
+
 def disk(probe: Probe, roots: list[Path]) -> list:
     """The patches under which every file below these folders is a place. Locks are none: the system frees them itself."""
     starts = [os.path.normcase(os.path.abspath(root)) + os.sep for root in roots]
@@ -454,17 +467,17 @@ def disk(probe: Probe, roots: list[Path]) -> list:
         probe.alive()
         name = None if probe.quiet or isinstance(file, int) else named(os.fspath(file))
         if name is None:
-            return REAL.open(file, mode, *more, **given)
+            return really(REAL.open, file, mode, *more, **given)
         writes = set(mode) & set("wax+")
         probe.opened = name if writes else probe.opened
         fault = probe.at("file_write" if writes else "file_read", f"open {mode}" if "+" in mode else "write" if writes else "read", name, os.fspath(file))
-        real = REAL.open(file, mode, *more, **given)
+        real = really(REAL.open, file, mode, *more, **given)
         return Torn(real, fault, probe) if fault else real
 
     def replaced(of, to):
         name = named(os.fspath(to))
         fault = name and probe.at("file_rename", "put in place", name, os.fspath(to))
-        REAL.replace(of, to)
+        really(REAL.replace, of, to)
         if fault:
             probe.die()
 
@@ -478,7 +491,7 @@ def disk(probe: Probe, roots: list[Path]) -> list:
             with REAL.open(of, "rb") as file, REAL.open(to, "wb") as half:
                 half.write(file.read()[:3])
             probe.die()
-        REAL.copy(of, to, *more)
+        really(REAL.copy, of, to, *more)
         if fault:
             probe.die()
     return [mock.patch("builtins.open", opened), mock.patch.object(io, "open", opened), mock.patch.object(os, "replace", replaced),

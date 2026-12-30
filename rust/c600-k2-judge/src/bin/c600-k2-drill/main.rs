@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-#[path = "drill/cases.rs"]
 mod cases;
 
 type Result<T> = io::Result<T>;
@@ -124,11 +123,7 @@ fn collect(src: &Path, dest: &Path, skip: &[PathBuf], files: &mut Files) -> Resu
     }
     let meta = src.symlink_metadata()?;
     if meta.is_symlink() {
-        return Err(invalid());
-    }
-    #[cfg(windows)]
-    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
-        return Err(invalid());
+        return Err(invalid()); // a junction of Windows is one too
     }
     if meta.is_file() {
         files.insert(dest.to_owned(), fs::read(src)?);

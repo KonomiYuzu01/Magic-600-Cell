@@ -166,6 +166,21 @@ class Short(Case):
         self.assertEqual([reason for reason in drill.QUIET if driver.REASONS[reason][1]], ["interrupted"])
         self.assertEqual(drill.MOST_IDLE, driver.STARTS)
 
+    def test_a_file_that_another_program_really_holds_is_waited_for(self) -> None:
+        """A virus scanner that opens a new file is no fault of the case, and the drill's clock does not pass for it."""
+        real, held = drill.REAL.replace, []
+
+        def replaced(of, to) -> None:
+            if not held:
+                held.append(drill.REAL.monotonic() + 0.3)
+            if drill.REAL.monotonic() < held[0]:
+                raise PermissionError(errno.EACCES, "another program holds it", str(to))
+            real(of, to)
+        with mock.patch.object(drill.REAL, "replace", replaced):
+            run = self.drill.run()
+        self.assertTrue(held)
+        self.assertEqual((run.found, len(run.state.sittings)), ([], len(self.drill.base.state.sittings)))
+
     def test_the_named_cases(self) -> None:
         for name in NAMED:
             with self.subTest(name):
