@@ -166,6 +166,9 @@ class Short(Case):
         self.assertEqual([reason for reason in drill.QUIET if driver.REASONS[reason][1]], ["interrupted"])
         self.assertEqual(drill.MOST_IDLE, driver.STARTS)
 
+    def test_the_files_of_the_private_record_are_places_too(self) -> None:
+        self.assertLessEqual({"stream", "choices", "ends", "log", "ledger", "head"}, {place.target for place in self.drill.places})
+
     def test_a_file_that_another_program_really_holds_is_waited_for(self) -> None:
         """A virus scanner that opens a new file is no fault of the case, and the drill's clock does not pass for it."""
         real, held = drill.REAL.replace, []

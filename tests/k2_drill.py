@@ -953,7 +953,7 @@ class Job:
 @functools.lru_cache(maxsize=1)
 def made() -> Path:
     """What each unit starts from: the start state, the program, the sign-in and the list of private texts. No run may change it."""
-    folder = Path(tempfile.mkdtemp(prefix="k2-drill-"))
+    folder = fresh()
     (folder / "made" / "EJ4" / "session").mkdir(parents=True)
     (folder / "made" / "EJ4" / "session" / "journal").write_bytes(b"")
     (folder / "login").mkdir()
@@ -963,6 +963,12 @@ def made() -> Path:
                                                           "files_digest": fixtures.digest(folder / "made" / "EJ4")}), encoding="utf-8")
     (folder / "private.txt").write_text(SECRET + "\n", encoding="utf-8")
     return folder
+
+
+def fresh() -> Path:
+    """A new folder by its whole name. The system may give a short one (`RUNNER~1`), and the private record asks for the whole one: a file that is
+    written by another name than that of its folder here would be no place."""
+    return Path(tempfile.mkdtemp(prefix="k2-drill-")).resolve()
 
 
 def away(*folders: Path) -> None:
@@ -1010,7 +1016,7 @@ class Run:
         self.state, self.save, self.between = copy.deepcopy(since.state) if since else State(), save, between
         self.rests, self.boxes, self.error, self.bare, self.may = False, [], None, [], may
         self.damaged: list[str] = []
-        self.folder = Path(tempfile.mkdtemp(prefix="k2-drill-"))
+        self.folder = fresh()
         self.unit, self.world = self.folder / "unit", self.folder / "worlds" / "world"
         self.clock = Clock()
         self.probe = self.clock.probe = Probe(self.faults, self.clock)
@@ -1121,7 +1127,7 @@ class Run:
                 self.clock.pass_(QUOTA_WAIT if sitting.answer and "quota" in sitting.answer.get("note", "") else 60)
                 self.state.now, self.state.number, self.state.tag, self.state.starts = self.clock.now, self.probe.number, self.api.tag, self.api.starts
                 if self.save is not None:
-                    folder = Path(tempfile.mkdtemp(prefix="k2-drill-"))
+                    folder = fresh()
                     shutil.copytree(surroundings.far(self.folder), surroundings.far(folder), dirs_exist_ok=True)
                     self.save[len(self.state.sittings)] = Saved(folder, copy.deepcopy(self.state))
                 if self.between:
