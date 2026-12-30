@@ -568,11 +568,18 @@ public partial class Shell
     {
         var library = _hostLibrary!;
         _command = _answer = null;
-        if (library.InvokeOn(_host, expect, row, args, out var job) != HostLibrary.Ok)
+        _runs = false;
+        if (library.Act(_host, expect, row, args, out var job, out var ticket) != HostLibrary.Ok)
         {
             var why = library.LastError(_host);
             FollowSolve();
-            return (false, 0, why);
+            return (false, 0, Told(why));
+        }
+        if (_runs = ticket != 0)
+        {
+            Runs(row, ticket);
+            FollowSolve();
+            return (true, 0, null);
         }
         _answer = library.Answer(_host);
         // K2 P2: the host ends the keys on their way before it takes the row, and the row itself may open another solve.

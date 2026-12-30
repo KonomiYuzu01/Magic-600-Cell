@@ -554,7 +554,8 @@ public sealed class ShellChrome
                 frame.Say($"{registry.Commands[command].Label}: {SessionRows.OtherSession}", true);
                 return;
             }
-            if (presses.Old(press) is { } old)
+            // K2: while a long act runs the session cannot say what stands, and takes no other act.
+            if ((turns?.Held(command) ?? presses.Old(press)) is { } old)
             {
                 frame.Say($"{registry.Commands[command].Label}: {old}", true);
                 preview?.Refused(command, old);

@@ -43,6 +43,11 @@ internal static partial class Program
         public readonly List<string> Args = new();
         public readonly List<string> Said = new();
         public readonly Dictionary<string, string> Refuses = new();
+        // The commit takes long: it runs on beside the frame, and the host answers nothing until `Ends`.
+        public bool Long;
+        public bool Runs { get; private set; }
+        private JsonObject? running;
+        public void Ends(bool receipt = true) { string was = receipts; Shows(K2JCommit, running!); Runs = false; if (receipt) ((ISessionHost)this).Read(); else receipts = was; }
         public Func<string?, JsonObject, JsonObject>? Bends;
         public Func<string?, string?>? BendJobResult;
         public Func<string?, string?>? BendPreviewResult;
@@ -91,7 +96,7 @@ internal static partial class Program
 
         public bool Frame()
         {
-            if (at + 1 >= steps.Length || steps[at + 1].ContainsKey("row")) return false;
+            if (Runs || at + 1 >= steps.Length || steps[at + 1].ContainsKey("row")) return false;
             Shows(null, steps[++at]);
             ((ISessionHost)this).Read();
             return true;
@@ -117,6 +122,7 @@ internal static partial class Program
             if (row != K2JScramble)
                 Check(JsonNode.DeepEquals(JsonNode.Parse(args), step["args"]), $"{row} goes with {args}, and the host was sent {step["args"]!.ToJsonString()}");
             if (row == K2JScramble) at = Array.FindIndex(steps, one => (string?)one["row"] == row);
+            if (Long && row == K2JCommit) { (running, state, Runs) = (step, "null", true); return (true, 0, null); }
             Shows(row, step);
             return (true, step["job"]!.GetValue<ulong>(), null);
         }

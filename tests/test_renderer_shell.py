@@ -186,7 +186,7 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
                                      "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
@@ -506,7 +506,7 @@ class ShellProject(unittest.TestCase):
         turn = shell[shell.index("private void Turn("):shell.index("private void CreateEcho()")]
         self.assertLess(turn.index("if (library.KeyPoll(_host, out var answer) != HostLibrary.Ok)"),
                         turn.index("var handled = EventLog.Now();"))
-        self.assertLess(turn.index("var handled = EventLog.Now();"), turn.index('GD.PushWarning($"m6h_key_down {chord}: {answer.Code}'))
+        self.assertLess(turn.index("var handled = EventLog.Now();"), turn.index('Refused($"m6h_key_down {chord}: {answer.Code}'))
         self.assertEqual(turn.count("_log?.Press(qpc, handled, "), 2)
         process = shell[shell.index("public override void _Process"):shell.index("private void OnFramePreDraw")]
         self.assertLess(process.index("library.Frame(_host, out var frame);"),
