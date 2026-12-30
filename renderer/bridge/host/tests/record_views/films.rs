@@ -407,7 +407,8 @@ fn sources_and_limits() {
     assert_eq!(number(&run.play(), &["calculated"]), 1);
 }
 
-// Even a nested run, with a forged shell command id, gets no opening or closing authority.
+// Even a nested run, with a forged shell command id, gets no opening or closing authority. Where nothing is open, there is
+// nothing to close (`further_views.rs` has the test of a record that is).
 #[test]
 fn inside_a_solver_command_a_program_still_has_no_hand() {
     use c600_command::{Caller, CommandLayer, Invocation, Kind, Overlay, Secret, Shell, Table};
@@ -440,10 +441,13 @@ fn inside_a_solver_command_a_program_still_has_no_hand() {
     layer.register_overlay("tool.probe", Kind::Query, &[], job).unwrap();
     Shell::new(secret, "shell").invoke(&mut layer, "tool.probe", json::object([])).unwrap();
     let run = layer.take_program_job().unwrap().run();
-    for (i, (row, args)) in
-        [("view.open", open(ID, "record/0")), ("view.open", open("map", "orbits/0")), ("view.close", close(ID))]
-            .into_iter()
-            .enumerate()
+    for (i, (row, args, told)) in [
+        ("view.open", open(ID, "record/0"), code::NOT_GRANTED),
+        ("view.open", open("map", "orbits/0"), code::NOT_GRANTED),
+        ("view.close", close(ID), "EV3:input.view_not_closable"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let invocation = Invocation {
             command: format!("shell/{}", i + 2),
@@ -453,10 +457,7 @@ fn inside_a_solver_command_a_program_still_has_no_hand() {
             epoch: layer.revision().epoch,
             budget: None,
         };
-        assert_eq!(
-            layer.invoke(&Caller::Runtime { run: run.clone() }, invocation).status.code(),
-            Some(code::NOT_GRANTED)
-        );
+        assert_eq!(layer.invoke(&Caller::Runtime { run: run.clone() }, invocation).status.code(), Some(told));
     }
 }
 

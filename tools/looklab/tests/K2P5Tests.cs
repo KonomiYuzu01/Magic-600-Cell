@@ -60,6 +60,7 @@ internal static partial class Program
         public readonly List<(string Row, string Args, string Expect)> Sent = new();
         public readonly List<string> Told = new(), Prepared = new(), Masked = new(), Listed = new();
         public int Serials, Reads;
+        public long Now { get; set; }
 
         public K2P5Host() => Lists = request => (Listing(request), null);
 

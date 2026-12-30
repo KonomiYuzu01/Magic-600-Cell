@@ -263,7 +263,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         if (_services is { } services && _seat is { } seat && services.TakeQuestion() is { } file)
         {
             Sheet(seat).Ask(QuestionSheet.Replace, new[] { file.Words }, Array.Empty<QuestionSheet.Row>(),
-                new(QuestionSheet.ReplaceWord, () => services.Replace(file, UserEvent.Click("replace file"))));
+                new(QuestionSheet.ReplaceWord, () => services.Replace(file, UserEvent.Click("replace file"))), () => services.Left(file));
         }
     }
 

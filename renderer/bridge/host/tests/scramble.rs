@@ -1,5 +1,6 @@
 //! K2, the scramble of a new solve over the C interface (draft): an empty folder, a new solve, the row, its preview, the
 //! solver's commit, and the same solve opened again.
+mod clock;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
@@ -9,6 +10,7 @@ use std::{fs, ptr};
 
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
+use c600_shell_host::filters::m6h_filters;
 use c600_shell_host::lifecycle::m6h_lifecycle;
 use c600_shell_host::preview::{
     m6h_preview_bind, m6h_preview_prefix_moved, m6h_preview_result, m6h_preview_scrub, m6h_preview_state,
@@ -434,6 +436,120 @@ fn a_jumble_scramble_runs_off_frame_thread_stays_hidden_and_reopens() {
     let run = Run::new();
     run.open("session.resume", &solve);
     assert_eq!(run.completion(), mixed);
+    run.close();
+}
+
+impl Run {
+    /// A new solve in `folder` with Jumble on.
+    fn jumble_solve(&self, folder: &Path) {
+        let menu = repo().join("research/jumbling/fixtures/wj-I_a.json");
+        let args = json::object([
+            ("session", text(folder.to_str().unwrap())),
+            ("menu", text(menu.to_str().unwrap())),
+            ("puzzle", text("jumble-on")),
+            ("confirm", Value::Bool(true)),
+        ]);
+        self.go("session.new", args);
+    }
+
+    /// Draws a jumbled scramble, previews it and commits it.
+    fn jumbled(&self, seed: i64, length: i64) {
+        let drawn =
+            self.invoke("jumble.scramble", json::object([("seed", Value::Int(seed)), ("length", Value::Int(length))]));
+        assert_eq!(at(&drawn, "status/name"), &text("running"), "{drawn:?}");
+        // It may take as long as it goes on.
+        let mut jobs = Value::Null;
+        while jobs != Value::Array(vec![]) {
+            jobs = clock::wait_until("the scramble goes on", || {
+                self.frame();
+                // SAFETY: a live handle.
+                self.ok(unsafe { m6h_jobs(self.0) });
+                let now = at(&self.answer(), "jobs").clone();
+                (now != jobs).then(|| now.clone()).ok_or_else(|| now.canonical())
+            });
+        }
+        let (preview, ..) = self.previewed_of(json::object([("record", text("jumble/scramble"))]));
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_preview_result(self.0, preview) });
+        let args = at(&self.answer(), "value/commit_args").clone();
+        std::thread::sleep(Duration::from_millis(260));
+        let committed = self.invoke("jumble.word.commit", args);
+        self.after(false);
+        assert_eq!(at(&committed, "status/name"), &text("committed"), "{committed:?}");
+    }
+
+    fn undo(&self) -> Value {
+        let hint = at(&self.status(), "mechanical/undo").clone();
+        self.invoke("session.undo", json::object([("hint", hint)]))
+    }
+
+    /// The whole move history, as the program tells it.
+    fn moves(&self) -> String {
+        self.read(r#"{"at":null,"before":null,"history":"moves","limit":50,"read":"history.page"}"#).canonical()
+    }
+}
+
+/// A jumbled scramble whose one twist is a turn of the lattice (seed 0: item 1, of the items 0 to 11 that are A4)
+/// leaves every piece in a place of 600-cell-Full, so the solver may turn Jumble off and practise on a copy. Never: the
+/// solve is less mixed for it, the copy starts from another state or earns something, or a letter of the scramble is
+/// told.
+#[test]
+fn a_jumbled_scramble_on_the_lattice_is_left_and_copied() {
+    let folder = Temp::new("lattice");
+    let (solve, copy) = (folder.0.join("solve"), folder.0.join("copy"));
+    let run = Run::new();
+    run.jumble_solve(&solve);
+    run.jumbled(0, 1);
+    let mixed = run.completion();
+    assert_eq!(mixed[..2], [text("mixed"), Value::Bool(false)]);
+
+    // SAFETY: a live handle.
+    run.ok(unsafe { m6h_filters(run.0) });
+    let revision = at(&run.answer(), "revision").clone();
+    assert_eq!(at(&revision, "mode"), &text("jumble_on"));
+    let left = run.invoke("jumble.off", json::object([("revision", revision)]));
+    assert_eq!(at(&left, "status/name"), &text("committed"), "{left:?}");
+    assert_eq!(run.completion(), mixed, "Jumble off is a part of the same solve");
+    assert!(!run.moves().contains("c600-rot-1|"), "a letter in the history");
+
+    let args = json::object([("session", text(copy.to_str().unwrap())), ("confirm", Value::Bool(true))]);
+    let copied = run.go("session.practice", args);
+    let Value::Object(mut away) = at(&copied, "practice").clone() else { panic!("no copy") };
+    assert_eq!(run.completion()[1..3], mixed[1..3], "the copy is as mixed as the solve");
+    let earned = run.read(r#"{"after":null,"at":null,"limit":50,"read":"solve.completion"}"#);
+    assert_eq!((at(&earned, "solve/practice"), at(&earned, "moments")), (&Value::Bool(true), &Value::Array(vec![])));
+
+    away.insert("confirm".to_owned(), Value::Bool(true));
+    run.go("session.practice", Value::Object(away));
+    assert_eq!(run.completion(), mixed, "the solve has nothing of the copy");
+    run.close();
+}
+
+/// The longest jumbled scramble: 10,000 turns of the lattice and 10,000 twists, one commit of about 14 MB in the
+/// journal, whose frames hold 16 MiB. Never: it is drawn and cannot be committed, or committed and not opened again. By
+/// hand: `cargo test --release -p c600-shell-host --test scramble the_longest_jumbled -- --ignored --nocapture`
+#[test]
+#[ignore = "takes minutes"]
+fn the_longest_jumbled_scramble_is_committed_and_opens_again() {
+    let folder = Temp::new("longest");
+    let solve = folder.0.join("solve");
+    let run = Run::new();
+    run.jumble_solve(&solve);
+    let start = Instant::now();
+    run.jumbled(77, 10_000);
+    println!("drawn, previewed and committed in {:.1} s", start.elapsed().as_secs_f64());
+    let mixed = run.completion();
+    assert_eq!(mixed[..2], [text("mixed"), Value::Bool(false)]);
+    run.close();
+    let written: u64 = fs::read_dir(&solve).unwrap().map(|file| file.unwrap().metadata().unwrap().len()).sum();
+    println!("the solve's files have {written} bytes");
+    let start = Instant::now();
+    run.open("session.resume", &solve);
+    println!("opened again in {:.1} s", start.elapsed().as_secs_f64());
+    assert_eq!(run.completion(), mixed);
+    let back = run.undo();
+    assert_eq!(at(&back, "status/name"), &text("committed"), "{back:?}");
+    assert_eq!(run.completion()[1], Value::Bool(true), "undone whole");
     run.close();
 }
 

@@ -126,7 +126,7 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
             Notes = new[]
             {
                 size.Length == 0 ? null : "size, from small to large: " + string.Join("; ", Steps(size, Texts("radii"))),
-                !tableLike && marks.Any(mark => mark.Hollow) ? "outline: not established, or no value" : null,
+                marks.Any(mark => mark.Hollow) ? (tableLike ? "left bar, dimmed: not established" : "outline: not established, or no value") : null,
                 marks.Any(mark => mark.Anchor >= 0) ? "wider square: an incomplete row ends here" : null,
             }.OfType<string>().ToArray(),
         };

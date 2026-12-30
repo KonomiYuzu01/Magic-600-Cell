@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod es;
+mod ej;
 mod evidence;
 mod full;
 mod history;

@@ -514,6 +514,7 @@ FOCUS_ALLOWLIST = {
     "DraftLine.cs": 4,
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
+    "ResearchPane.cs": 1,  # the line of the box that is typed in, kept while it is scrolled out of sight: Tab goes past what nobody sees
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,

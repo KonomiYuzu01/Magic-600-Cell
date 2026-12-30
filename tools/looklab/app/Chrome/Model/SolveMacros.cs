@@ -235,6 +235,22 @@ public sealed class SolveMacros
         marked.Clear(); List.Forget(); Chosen.Forget(); Draft.Forget(); Blocks.Close(); Recordings.Forget();
     }
 
+    /// <summary>The recording that a close, a new solve or another one would lose, since the engine keeps one only once it has stopped.
+    /// The session is asked for it at that moment: nothing reads it while the Library is folded, and only the engine knows what a
+    /// recording takes. What was on its way ends inside the first reading, so there may be a second. Where the session does not
+    /// answer, the receipts still say that one runs.</summary>
+    public (string Name, string Of)? Unstopped(ISolveReader reader)
+    {
+        for (int tries = 0; tries < 2 && Present is { } present; tries++)
+        {
+            if (reader.Read(SolveRequests.Phases, present) is SolveTold<SolvePhases> { Value.Recordings: { } now })
+            {
+                return now.Capturing is { } name ? Recordings.Unstopped(name, now.CapturedSteps) : null;
+            }
+        }
+        return Recordings.Capturing is { } running ? Recordings.Unstopped(running, null) : null;
+    }
+
     public bool IsMarked(string record) => marked.Contains(record);
     public int MarkedCount => marked.Count;
     public void ToggleMark(string record) { if (!marked.Add(record)) marked.Remove(record); Safe.Raise(Changed); }
@@ -296,7 +312,7 @@ public sealed class SolveMacros
     private bool KeepNaming(string? unread = null)
     {
         Refused = unread ?? Refused;
-        if (Draft.Stands) Recordings.Follow(Draft.Shown?.Recordings, Present?.Mode != "jumble_off");
+        if (Draft.Stands) Recordings.Follow(Draft.Shown?.Recordings);
         if (Draft.Stands && Blocks.Shown && Blocks.Follow(Phase(Draft.Shown!, Blocks.Phase).Letters) is { } gone) Refused = gone;
         if (Blocks.Asked is { } copy && !(Draft.Stands && Same(Phase(Draft.Shown!, copy.Phase.Phase), copy.Phase))) Blocks.Asked = null;
         if (Asked is { DraftDigest: { } recDigest } recAsked && !Draft.Wants)
@@ -472,6 +488,7 @@ public sealed class SolveMacros
     private MacroPress Copy(string argument)
     {
         CopyQuestion? agreed = Blocks.Asked?.Argument == argument ? Blocks.Asked : null; CopyQuestion copy = agreed ?? new(Phase(Draft.Shown!, Active), Named(argument).Macro!, Blocks.Muted, clock());
+        if (agreed == null && Blocks.JustOpened(copy.Macro, copy.Phase.Phase, clock(), Deliberate)) return new();
         if (agreed != null && clock() - agreed.At < Deliberate) return new(Why: Refused = NotAsked);
         Blocks.Asked = agreed != null || copy is { Empty: true, Muted: 0 } ? null : copy;
         return Blocks.Asked != null ? new() : new(MacroBlocks.CopyRow, $"{{\"macro\":{copy.Macro.Reference},\"phase\":\"{copy.Phase.Phase}\"}}", Copy: copy);
@@ -518,7 +535,7 @@ public sealed class SolveMacros
     {
         bool saves = press.Row == LibraryModel.SaveRow;
         if (saves && sent.Receipt?.Outcome == CommandOutcome.Committed) { Asked = null; Safe.Raise(Changed); return SolveMacroWords.Saved(press.Name!); }
-        if (press.Copy is { } copy && sent.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect) { Blocks.Begin(copy.Macro, copy.Phase.Phase); Safe.Raise(Changed); }
+        if (press.Copy is { } copy && sent.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect) { Blocks.Begin(copy.Macro, copy.Phase.Phase, clock()); Safe.Raise(Changed); }
         string? why = RecordingCall.Is(press.Row ?? "") ? SolveRecordings.PlainRefusal(sent.Receipt, SolveHistory.NotRun(sent))
             : SolveHistory.NotRun(sent) ?? (saves && sent.Receipt?.Outcome == CommandOutcome.NoEffect ? SessionFeed.OutcomeUnknown : null);
         if (RecordingCall.Is(press.Row ?? "") && why != null && Asked?.DraftDigest != null) Asked = null;

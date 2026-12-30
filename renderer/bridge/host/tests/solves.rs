@@ -3,7 +3,6 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
-mod clock;
 mod last;
 
 use std::collections::BTreeMap;
@@ -21,6 +20,7 @@ use c600_shell_host::lifecycle::m6h_lifecycle;
 use c600_shell_host::solves::m6h_solve_list;
 use c600_shell_host::*;
 use common::{functions, support::SIZE, Shim};
+use last::clock;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")

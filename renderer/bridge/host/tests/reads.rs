@@ -441,8 +441,9 @@ thread_local! {
     static LEAVES: RefCell<Option<Leaves>> = const { RefCell::new(None) };
 }
 
-/// The test's hold on the worker of a session's Jumble reads: once armed, the worker stops at the next step that `holds`
-/// names, until the test lets it go on. It keeps every step with its thread's name.
+/// The test's hold on the worker of a session's Jumble reads: once armed, the worker stops at the next step that
+/// `holds` names, until the test lets it go on, or the session's end waits for it and has told it to stop. It keeps
+/// every step of the worker's with its thread's name.
 struct Hand {
     armed: Arc<AtomicBool>,
     reached: Receiver<()>,
@@ -469,8 +470,12 @@ impl Hand {
         let (armed, wait, steps) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait), Arc::default());
         let (arms, seen): (_, Arc<Mutex<Vec<_>>>) = (Arc::clone(&armed), Arc::clone(&steps));
         let ran_out = Arc::new(AtomicBool::new(false));
-        let late = Arc::clone(&ran_out);
+        let (late, lets) = (Arc::clone(&ran_out), go.clone());
         let watch = move |step: ReadStep| {
+            if step == ReadStep::Ends {
+                let _ = lets.send(());
+                return;
+            }
             LEAVES.with_borrow_mut(|leaves| _ = leaves.get_or_insert_with(|| Leaves(leave.clone())));
             seen.lock().unwrap().push((step, std::thread::current().name().unwrap_or_default().to_owned()));
             if holds(step) && arms.swap(false, Ordering::SeqCst) {
@@ -798,14 +803,7 @@ fn a_build_of_the_tables_that_ends_early_is_made_again() {
         run.cross("jumble.on");
         hand.held();
         if !panics {
-            // The end waits for the thread, so another one lets it go on once the end has begun.
-            let go = hand.go.clone();
-            let later = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
-                go.send(()).expect("the worker waits");
-            });
             run.close();
-            later.join().expect("the other thread");
             assert_eq!((hand.left(), table_builds(&model)), (1, 0), "the build was stopped");
             continue;
         }
@@ -927,19 +925,12 @@ fn a_session_that_ends_stops_the_release_check() {
             let (hand, at) = (Hand::on(&run, holds), run.at());
             hand.hold_check(&run, at, SLICES[0]);
             let looks = hand.count(check_looks);
-            // The end joins the thread, so another one lets it go on once the end has begun.
-            let go = hand.go.clone();
-            let later = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
-                go.send(()).expect("the worker waits");
-            });
             if closes {
                 run.close();
             } else {
                 // SAFETY: a live handle between two calls.
                 unsafe { &mut *run.host }.retire_session().expect("the session ends");
             }
-            later.join().expect("the other thread");
             assert_eq!((hand.count(check_looks), hand.count(check_ends)), (looks, 0), "the end waited for the check");
             assert_eq!(hand.left(), 1, "the end leaves no thread");
             assert!(run.poll(at, SLICES[0]).is_err(), "a check without a solve");

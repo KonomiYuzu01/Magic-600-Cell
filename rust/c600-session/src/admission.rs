@@ -21,14 +21,27 @@ pub const MARKER: &str = "research/session";
 /// What a solve asks of its place where the host has no check of its own for the names of a file.
 pub const SOLVE: Rules = Rules { admit: solve, single: one_name };
 
+fn ancestor_or<T: Default>(r: io::Result<T>) -> io::Result<T> {
+    r.or_else(|e| if e.kind() == ErrorKind::PermissionDenied { Ok(T::default()) } else { Err(e) })
+}
+
 /// Refuses `folder` for a solve.
 pub fn solve(folder: &Path) -> Result<(), Error> {
+    check_solve(folder, false)
+}
+pub(crate) fn backup_solve(folder: &Path) -> Result<(), Error> {
+    check_solve(folder, true)
+}
+
+fn check_solve(folder: &Path, inner: bool) -> Result<(), Error> {
     decide(folder, |folder| {
         for dir in folder.ancestors().skip(1) {
-            let inside = match kind(dir)? {
+            let inside = match ancestor_or(kind(dir))? {
                 Some(Profile::Research) => "a research session's folder",
                 // Without a lock and objects, a file that is only called journal is no session.
-                None if session_storage(dir)? && (there(&dir.join(LOCK))? || there(&dir.join("objects"))?) => {
+                None if ancestor_or(session_storage(dir))?
+                    && (ancestor_or(there(&dir.join(LOCK)))? || ancestor_or(there(&dir.join("objects")))?) =>
+                {
                     "a session's folder whose journal does not say which kind it is"
                 }
                 _ => continue,
@@ -47,11 +60,13 @@ pub fn solve(folder: &Path) -> Result<(), Error> {
             };
             for entry in entries {
                 let entry = entry.map_err(|e| unread(&dir, e))?;
-                let (at, ty) = (entry.path(), entry.file_type().map_err(|e| unread(&dir, e))?);
-                let name = entry.file_name();
-                let own = ["objects", "start", "previous"].iter().any(|own| name == *own)
+                let (at, ty, name) = (entry.path(), entry.file_type().map_err(|e| unread(&dir, e))?, entry.file_name());
+                let own = ["objects", "start", "previous"].iter().any(|o| name == *o)
+                    || (inner && name == "saves")
                     || name.as_encoded_bytes().starts_with(b"recovery-");
-                if dir == folder && own && ty.is_symlink() {
+                if ty.is_symlink()
+                    && ((dir == folder && own) || (inner && !resolved(&at).is_ok_and(|to| to.starts_with(folder))))
+                {
                     return Ok(redirected(&at));
                 }
                 if ty.is_dir() {
@@ -70,7 +85,7 @@ pub fn solve(folder: &Path) -> Result<(), Error> {
 pub fn research(folder: &Path) -> Result<(), Error> {
     decide(folder, |folder| {
         for dir in folder.ancestors().skip(1) {
-            if session_storage(dir)? {
+            if ancestor_or(session_storage(dir))? {
                 return Ok(mismatch("the folder lies inside another session's folder"));
             }
         }
@@ -90,7 +105,7 @@ pub fn research(folder: &Path) -> Result<(), Error> {
     })
 }
 
-fn decide(folder: &Path, refusal: fn(&Path) -> io::Result<Option<Error>>) -> Result<(), Error> {
+fn decide(folder: &Path, refusal: impl FnOnce(&Path) -> io::Result<Option<Error>>) -> Result<(), Error> {
     let folder = resolved(folder).map_err(crate::command_store::io)?;
     refuse_unfinished(&folder).map_err(|e| Error::new(crate::code::PERSISTENCE_FORMAT, e.to_string()))?;
     refusal(&folder).map_err(crate::command_store::io)?.map_or(Ok(()), Err)

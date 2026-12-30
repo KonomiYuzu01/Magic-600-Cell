@@ -1,4 +1,7 @@
 //! Product lifecycle over the C shim and fake core, with real isolated session folders.
+//!
+//! What must never happen to a solve's time (K2): a refused reset stops it, although the solve stays; an exit leaves it running, also
+//! that of a session without a document service, so that the next opening tells of an interruption that was none.
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
@@ -522,6 +525,56 @@ fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
         assert!(time.get("notice").is_none(), "round {round}");
         assert_eq!(run.documents().len(), usize::from(draft), "round {round}");
     }
+}
+
+/// Never: a reset that is refused stops the time of the solve that stays.
+#[test]
+fn a_refused_reset_leaves_the_time() {
+    let tmp = Temp::new("timer-reset");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    (0..3).for_each(|_| run.key());
+    run.invoke("session.timer.start", json::object([]));
+    let lock = |orbits: Vec<Value>| {
+        run.invoke(
+            "protection.orbit.set",
+            json::object([("orbits", Value::Array(orbits)), ("confirm", Value::Bool(true))]),
+        )
+    };
+    lock(vec![Value::Int(0)]);
+    let before = run.status();
+    let reset = || request("session.reset", reset_args(&before));
+    assert_eq!(run.send(reset()), M6H_E_SESSION);
+    assert!(run.error().contains("KN2:protection.orbit_would_move"), "{}", run.error());
+    same(&before, &run.status());
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    // Unlocked, it goes through and stops the time.
+    lock(vec![]);
+    run.ok(run.send(reset()));
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    run.close();
+}
+
+/// Never: the exit of a session that has no document service leaves the time running, and the next opening
+/// tells of an interruption.
+#[test]
+fn the_exit_by_the_journal_alone_pauses_the_time() {
+    let tmp = Temp::new("timer-journal");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    let Value::Object(mut args) = new_args(&folder) else { panic!() };
+    args.insert("puzzle".into(), text("jumble-on"));
+    run.row("session.new", Value::Object(args));
+    run.invoke("session.timer.start", json::object([]));
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    run.invoke("app.exit", json::object([]));
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    drop(run);
+    let run = Run::new();
+    run.resume(&folder);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(false));
+    run.close();
 }
 
 #[test]
@@ -2509,6 +2562,7 @@ fn a_caller_gets_what_it_got_before() {
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
             ("/drafts/unread", "null"),
+            ("/drafts/good", "[]"),
             ("/opening", "<varies>"),
             ("/document", "null"),
             ("/moments", "[]"),
@@ -2621,6 +2675,7 @@ fn a_failed_exit_keeps_the_session_and_its_unsaved_documents() {
                 run.drafted(&id);
                 let back = json::object([
                     ("back", Value::Array(vec![text(&id)])),
+                    ("good", Value::Array(vec![])),
                     ("kept", Value::Array(vec![])),
                     ("unread", Value::Null),
                 ]);

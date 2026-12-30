@@ -28,6 +28,7 @@
 //!   (draft). An unknown outcome stops the playback and is never retried.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use c600_kernel::json::{self, Value};
 
@@ -57,9 +58,12 @@ pub(super) struct Capture {
     steps: Vec<(RecordedStep, Key)>,
 }
 
-/// A live `recording.play` job: the recording it plays and its own receipt's key.
+/// A live `recording.play` job: the recording it plays, as it was when the job began, and its own receipt's key.
 pub(super) struct Play {
     pub(super) name: String,
+    recording: Arc<Recording>,
+    /// Its digest ([`PlaybackState::recording`]).
+    digest: String,
     pub(super) key: Key,
 }
 
@@ -400,7 +404,8 @@ impl<S: Store> CommandLayer<S> {
     /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row. A macro's
     /// selection is no step of the work either: it changes no record, and the step that adds the macro names it. Nor is a
     /// scramble ([`CommandLayer::scrambles`]), nor the making of a practice copy, which stands beside the work, nor the
-    /// solver's words on a record, which no recording keeps, nor a check, which changes nothing.
+    /// solver's words on a record, which no recording keeps, nor a check, which changes nothing, nor the window's close,
+    /// whose question tells how long the recording is and may be answered with no.
     pub(super) fn capture_begin(
         &self,
         caller: &Caller,
@@ -418,6 +423,7 @@ impl<S: Store> CommandLayer<S> {
                     | super::marks::RESTORE_ROW
                     | super::timer::START
                     | super::timer::STOP
+                    | crate::documents::EXIT_ROW
                     | "session.practice"
             );
         if !matches!(caller, Caller::Shell) || unrecorded || self.scrambles(invocation) {
@@ -575,6 +581,30 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
+    /// Ends every live playback whose recording is no more the one under its name, as an import of a log ends each: its state
+    /// is stopped with `KN7:cancelled.revision_replaced` and its job is `cancelled(replaced_revision)`. The child that runs goes
+    /// on by itself. The new recording has a cursor of its own from its first play on. A state that is not written stays
+    /// another recording's, which no play goes on with.
+    fn end_replaced(&mut self) {
+        let recordings = &self.rec.recordings;
+        let stands = |play: &Play| recordings.get(&play.name).is_some_and(|now| now.digest() == play.digest);
+        let gone: Vec<u64> = self.rec.plays.iter().filter(|(_, play)| !stands(play)).map(|(&job, _)| job).collect();
+        for job in gone {
+            let Play { name, digest, .. } = &self.rec.plays[&job];
+            let state = self.rec.playbacks.get(name).filter(|state| state.recording == *digest).cloned();
+            if let Some(mut state) = state {
+                let name = name.clone();
+                if let Some(pending) = state.pending.take() {
+                    let key = (Caller::Shell.scope(), pending.command);
+                    self.rec.children.remove(&key);
+                    self.rec.awaiting.remove(&key);
+                }
+                self.stop(&name, &state, Stop::Code(code::REVISION_REPLACED.to_owned()));
+            }
+            self.end_play(job, Status::Cancelled(CancelReason::ReplacedRevision));
+        }
+    }
+
     /// A restart ends the playback jobs (their jobs end with the epoch) and recovers every state as an open does, after
     /// the recorder is read again if a write's fate was unknown.
     pub(super) fn end_plays(&mut self) {
@@ -618,7 +648,7 @@ impl<S: Store> CommandLayer<S> {
     /// terminal receipt or none and the action it took (EV4.11). A stop with no capture of that name is refused with
     /// `EV4:input.recording_state`. Its answer is a transient `completed(workspace)` whose result digest is the
     /// recording's; a write that rolls back answers `failed` and one whose fate is unknown `unknown_outcome`, and both
-    /// keep the capture.
+    /// keep the capture. A playback of an earlier recording of that name ends ([`CommandLayer::end_replaced`]).
     pub(super) fn recording_stop(
         &mut self,
         row: &Row,
@@ -652,6 +682,7 @@ impl<S: Store> CommandLayer<S> {
             Fate::Durable => {
                 let result = ResultRef { job: None, digest: recording.digest() };
                 self.rec.recordings.insert(recording.name.clone(), recording);
+                self.end_replaced();
                 self.generation += 1;
                 Ok((None, self.workspace_completion(Some(result))))
             }
@@ -703,7 +734,7 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::RECORDING_STATE, "`from` must name a step of the recording (0 <= from < steps)");
         }
         let name = text(args, "recording").to_owned();
-        let recording = self.recorded(&name)?.clone();
+        let recording = Arc::new(self.recorded(&name)?.clone());
         self.same_identity(&recording)?;
         // EV4.22: the state is read after its pending child is reconciled. This write comes before the table can
         // refuse (see above).
@@ -729,7 +760,8 @@ impl<S: Store> CommandLayer<S> {
             Fate::Unknown => return Ok((None, Status::UnknownOutcome)),
         }
         let id = self.next_job();
-        self.rec.plays.insert(id, Play { name, key: (caller.scope(), invocation.command.clone()) });
+        let key = (caller.scope(), invocation.command.clone());
+        self.rec.plays.insert(id, Play { name, recording, digest, key });
         self.generation += 1;
         Ok((Some(id), Status::Running(id)))
     }
@@ -878,10 +910,9 @@ impl<S: Store> CommandLayer<S> {
     fn play_on(&mut self, job: u64, last: u64) -> bool {
         let mut moved = false;
         loop {
-            let Some(name) = self.rec.plays.get(&job).map(|play| play.name.clone()) else { return moved };
-            let (Some(state), Some(recording)) =
-                (self.rec.playbacks.get(&name).cloned(), self.rec.recordings.get(&name).cloned())
-            else {
+            let Some(play) = self.rec.plays.get(&job) else { return moved };
+            let (name, recording) = (play.name.clone(), play.recording.clone());
+            let Some(state) = self.rec.playbacks.get(&name).cloned() else {
                 self.end_play(job, Status::Failed(Error::new(code::NAMED_OBJECT_INVALID, "the recording is gone")));
                 return true;
             };
@@ -1290,6 +1321,7 @@ impl<S: Store> CommandLayer<S> {
         self.rec.recordings = held.recordings;
         self.rec.playbacks = held.playbacks;
         self.rec.unsettled = false;
+        self.end_replaced();
         self.generation += 1;
         Ok(())
     }

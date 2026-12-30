@@ -184,7 +184,16 @@ class Fixture:
         target = self.tmp.resolve()
         if target.parent != Path(tempfile.gettempdir()).resolve() or not target.name.startswith("workbench runs "):
             raise RuntimeError("unexpected fixture cleanup target")
-        shutil.rmtree(target)
+
+        # Windows holds the files of a process that ended for a moment longer, on a busy machine for seconds.
+        def removed():
+            try:
+                shutil.rmtree(target)
+            except PermissionError:
+                return False
+            return True
+
+        wait_for(removed, 30, "a file of the fixture stays in use")
 
 
 class RunTests(unittest.TestCase):

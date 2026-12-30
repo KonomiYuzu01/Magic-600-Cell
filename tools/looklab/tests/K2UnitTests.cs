@@ -9,6 +9,10 @@ using Magic600.Shell;
 
 // K2 unit signals: the eight "must never happen" rules, the ready/previews contract, the sibling `files` folder,
 // and the external close of a unit start. Program.cs registers this list once.
+// What the end of a unit adds to them (UnitEnd.cs). It never happens that:
+//   9. a text is lost and the exit code says that nothing was left, or that the text was kept;
+//  10. a full disk or a folder that takes no file keeps the window open, takes long, or leaves a part of a text as the text;
+//  11. a file that was still being written, or a solve that did not close whole, ends the program with 0.
 internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2UnitTests() => new (string, Action)[]
@@ -27,6 +31,8 @@ internal static partial class Program
         (nameof(K2UnitRepair4OutsideCloseWaitsForWriteJobsAndCancelsCompute), K2UnitRepair4OutsideCloseWaitsForWriteJobsAndCancelsCompute),
         (nameof(K2UnitRepair5SiblingFilesNeverOverwritesOrdinaryDialogFile), K2UnitRepair5SiblingFilesNeverOverwritesOrdinaryDialogFile),
         (nameof(K2UnitRepair6MinimizedWindowStaysMinimized), K2UnitRepair6MinimizedWindowStaysMinimized),
+        (nameof(K2UnitATextThatNoFileTakesIsLost), K2UnitATextThatNoFileTakesIsLost),
+        (nameof(K2UnitTheEndSaysWhatTheCloseLost), K2UnitTheEndSaysWhatTheCloseLost),
     };
 
     private static Dictionary<string, string?> K2UnitEnv(string dir, string? unit = "1", string? practice = null) =>
@@ -203,10 +209,10 @@ internal static partial class Program
         // Outside close in unit mode keeps drafts (via app.exit) and asks nothing.
         var host2 = new K2P3Host();
         host2.Run("file.document.new", "script");
-        SessionServices.UnitClose = true;
+        UnitEnd.Begins(null);
         Parting quiet;
         try { quiet = host2.Services.Leave(UserEvent.Click("window close"), losses); }
-        finally { SessionServices.UnitClose = false; }
+        finally { UnitEnd.Clear(); }
         Check(quiet.Goes, "unit outside close asked a question");
         Check(host2.Sent.Any(call => call.StartsWith("app.exit ", StringComparison.Ordinal)), "unit outside close skipped app.exit");
         Equal(host2.Logged.Length, 1, "unit outside close did not save draft via app.exit");
@@ -214,10 +220,10 @@ internal static partial class Program
         // Even when the first app.exit hits stale unsaved marks, unit outside close retries with host's current unsaved list.
         var host3 = new K2P3Host();
         host3.Elsewhere(("file.document.new", """{"kind":"script"}"""));
-        SessionServices.UnitClose = true;
+        UnitEnd.Begins(null);
         Parting retried;
         try { retried = host3.Services.Leave(UserEvent.Click("window close"), losses); }
-        finally { SessionServices.UnitClose = false; }
+        finally { UnitEnd.Clear(); }
         Check(retried.Goes, "stale unit outside close asked a question");
         Equal(host3.Logged.Length, 1, "stale unit outside close lost an unsaved draft");
 
@@ -309,11 +315,9 @@ internal static partial class Program
         var losses = new[] { new Loss("A preview that is not committed") };
         (Parting Part, bool Unsaved) RunOutside(K2P3Host h)
         {
-            SessionServices.UnitClose = true;
-            SessionServices.UnitSaveUnsaved = signals!.SaveUnsaved;
-            SessionServices.UnitUnsaved = false;
-            try { return (h.Services.Leave(UserEvent.Click("window close"), losses), SessionServices.UnitUnsaved); }
-            finally { SessionServices.UnitClose = false; SessionServices.UnitSaveUnsaved = null; SessionServices.UnitUnsaved = false; }
+            UnitEnd.Begins(signals!.SaveUnsaved);
+            try { return (h.Services.Leave(UserEvent.Click("window close"), losses), UnitEnd.Code == SessionLifecycle.UnsavedExit); }
+            finally { UnitEnd.Clear(); }
         }
         // Clean app.exit saves drafts normally: no fallback file and exit code 0 (Unsaved == false).
         var clean = new K2P3Host();
@@ -373,17 +377,77 @@ internal static partial class Program
             "Field.Kept text not saved to unsaved-*.txt");
         Equal(File.ReadAllText(Path.Combine(folder.Path, "unsaved-1.txt"), Encoding.UTF8), "refused-draft", "earlier unsaved file was overwritten");
 
-        // 1f: host refuses to close (SessionRefused) -> CloseRefused returns true, SessionLifecycle.UnitUnsaved sets ExitCode == UnsavedExit (4).
-        Check(UnitSignals.CloseRefused(true, "KN5:input.confirmation_required: unsaved") && !UnitSignals.CloseRefused(false, ""), "CloseRefused rule");
-        var life = new SessionLifecycle(new K2P2Host(), null);
-        Equal(life.ExitCode, 0, "default exit code");
-        SessionLifecycle.UnitUnsaved = true;
-        try { Equal(life.ExitCode, SessionLifecycle.UnsavedExit, "UnitUnsaved did not set UnsavedExit"); }
-        finally { SessionLifecycle.UnitUnsaved = false; }
+        // 1f: the host refuses to close over unsaved texts: the window's own go into files, and the exit code says so.
+        UnitEnd.Begins(signals!.SaveUnsaved);
+        try { UnitEnd.Closed(false, true, new[] { "refused-by-host" }); Equal(new SessionLifecycle(new K2P2Host(), null).ExitCode, SessionLifecycle.UnsavedExit); }
+        finally { UnitEnd.Clear(); }
+        Check(Directory.GetFiles(folder.Path, "unsaved-*.txt").Any(p => File.ReadAllText(p, Encoding.UTF8) == "refused-by-host"), "a text that the host still had is lost");
         Equal(SessionLifecycle.UnsavedExit, 4, "UnsavedExit code");
-        string shell = Repo("renderer/shell/project/Shell.cs");
-        string tell = shell.Split("private bool TellClose(")[1].Split("private void QuitNow()")[0];
-        Check(tell.Contains("NoteUnitCloseResult(closed.Code == HostLibrary.SessionRefused", StringComparison.Ordinal), "TellClose does not handle SessionRefused");
+    }
+
+    // A file of a disk that takes only the first bytes.
+    private sealed class K2UnitFullDisk(string path) : FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read)
+    {
+        public override void Write(ReadOnlySpan<byte> bytes) { base.Write(bytes[..1]); throw new IOException("There is not enough space on the disk."); }
+    }
+
+    // Must never happen 9 and 10: a full disk, a folder that takes no file and one that is gone. The window goes all the same, after one
+    // try for each text, and nothing stays that looks like the text.
+    private static void K2UnitATextThatNoFileTakesIsLost()
+    {
+        using var folder = new TestFolder();
+        var env = K2UnitEnv(folder.Path);
+        int tries = 0;
+        Func<string, Stream>? disk = null;
+        using UnitSignals? signals = UnitSignals.TryOpen(name => env.GetValueOrDefault(name), null, path => { tries++; return disk!(path); });
+        int? Ends()
+        {
+            var host = new K2P3Host { Jumble = true };
+            host.Run("file.document.new", "script");
+            host.Put(host.Docs.Keys.First(), "a draft");
+            tries = 0;
+            UnitEnd.Begins(signals!.SaveUnsaved);
+            try { Check(host.Services.Leave(UserEvent.Click("window close"), Array.Empty<Loss>()).Goes, "the window stays"); return UnitEnd.Code; }
+            finally { UnitEnd.Clear(); }
+        }
+        foreach (Func<string, Stream> broken in new Func<string, Stream>[] { path => new K2UnitFullDisk(path), _ => throw new UnauthorizedAccessException(), _ => throw new DirectoryNotFoundException() })
+        {
+            disk = broken;
+            Equal((Ends(), tries), (SessionLifecycle.LostExit, 1), "a text that no file took");
+            Equal(Directory.GetFiles(folder.Path, "unsaved-*.txt").Length, 0, "a part of a text stands there as the text");
+        }
+        // One that another program made in that very moment is passed by, and never written over.
+        disk = path => { if (path.EndsWith("-1.txt", StringComparison.Ordinal)) File.WriteAllText(path, "theirs"); return new FileStream(path, FileMode.CreateNew); };
+        Equal((Ends(), tries), (SessionLifecycle.UnsavedExit, 2));
+        Equal((File.ReadAllText(Path.Combine(folder.Path, "unsaved-1.txt")), File.ReadAllText(Path.Combine(folder.Path, "unsaved-2.txt"))), ("theirs", "a draft"));
+        // The worst counts: a text that was kept before does not hide the lost one.
+        UnitEnd.Begins(text => text == "kept" ? "file" : null);
+        try { UnitEnd.Keeps("kept"); Equal(UnitEnd.Code, 4); UnitEnd.Keeps("lost"); UnitEnd.Keeps("kept"); Equal(UnitEnd.Code, 6); }
+        finally { UnitEnd.Clear(); }
+        Equal(UnitEnd.Code, null, "the next unit begins with this one's end");
+    }
+
+    // Must never happen 9 and 11: what the solver typed and never entered, a file that was not whole when the time was over, and what the
+    // host says of its close.
+    private static void K2UnitTheEndSaysWhatTheCloseLost()
+    {
+        int? After(Action close) { UnitEnd.Begins(_ => "file"); try { close(); return UnitEnd.Code; } finally { UnitEnd.Clear(); } }
+        int? Leaving(Loss loss) => After(() => Check(new K2P3Host().Services.Leave(UserEvent.Click("window close"), new[] { loss }).Goes, "a unit asks"));
+        Equal(Leaving(new Loss("a.6cs", SaveAs: "7")), 4, "an unsaved text is lost without a word");
+        // A word that only stands typed leaves the end of a unit whole: at any other code the judge can prove nothing of it.
+        foreach (var none in new[] { new Loss("A word of the draft", Of: "U R"), new Loss("A preview that is not committed"), new Loss("A running job: Check") }) Equal(Leaving(none), null, none.Words);
+        // whole; refused over unsaved texts, with and without one that the window has; any other failure.
+        Equal(After(() => UnitEnd.Closed(true, false, new[] { "x" })), null);
+        Equal(After(() => UnitEnd.Closed(false, true, new[] { "x" })), 4);
+        Equal(After(() => UnitEnd.Closed(false, true, Array.Empty<string>())), 6, "the host had a text that nobody has now");
+        Equal(After(() => { UnitEnd.Keeps("x"); UnitEnd.Closed(false, true, Array.Empty<string>()); }), 4, "the text was kept before the close");
+        Equal(After(() => { UnitEnd.Unentered(); UnitEnd.Closed(false, true, Array.Empty<string>()); }), 6, "a typed word hides a lost text");
+        int files = 0; UnitEnd.Begins(_ => $"file {++files}"); try { UnitEnd.Unentered(); UnitEnd.Closed(false, true, new[] { "x", "y" }); UnitEnd.Closed(false, true, new[] { "x" }); Equal((files, UnitEnd.Code), (2, (int?)4), "each text gets one file"); } finally { UnitEnd.Clear(); }
+        Equal(After(() => UnitEnd.Closed(false, false, new[] { "x" })), 6, "a solve that did not close whole passes for one that did");
+        // What only the window knows: which failure it was, and that the time for a file is over.
+        string tell = Repo("renderer/shell/project/Shell.cs").Split("private bool TellClose(")[1].Split("private void QuitNow()")[0], prep = Repo("renderer/shell/project/Shell.Unit.cs").Split("private bool PrepareUnitClose()")[1].Split("\n    }")[0];
+        Check(tell.Contains("UnitEnd.Closed(closed.Code == HostLibrary.Ok && closed.Pass, stays && closed.Error.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal)", StringComparison.Ordinal), "the end of the close is not told");
+        K2P4InOrder(prep, "the wait for a file", "Any(UnitSignals.MustWaitOnClose)", "CloseJobWaitSeconds", "return false;", "UnitEnd.Loses();", "UnitEnd.Begins(");
     }
 
     // Repair 2: ready.json must be written even while an overlay is open.

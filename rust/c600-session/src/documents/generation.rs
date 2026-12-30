@@ -6,8 +6,8 @@ use super::backup::{check_stop, stale};
 use super::*;
 use crate::command_store::{io as storage, object_name};
 use crate::persist::{
-    backup::{Backup, Fs, Snapshot as Tabs},
-    codes::{DIGEST, FORMAT},
+    backup::{is_cutoff_texts, Backup, Fs, Snapshot as Tabs, Tab},
+    codes::{DIGEST, FORMAT, IDENTITY, SIZE, VERSION},
 };
 use c600_kernel::IdentityBlock;
 use c600_platform::legacy::{entry_metadata, EntryMetadata};
@@ -16,30 +16,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const SELECTED: &str = "recovery.json";
 const STAGED: &str = "documents";
-// Once the first selection lasts, its absence is damage, even after a discard.
 const NUMBERED: &str = "numbered";
-
-#[derive(Default)]
+type Stop = AtomicBool;
+type Res<T> = Result<T, Error>;
+#[derive(Clone, Default)]
 pub(super) enum Opening {
     #[default]
     Pending,
-    /// It failed, with this menu. The next save or exit reads again.
-    Unread(Error, Option<IdentityBlock>),
-    /// It was stopped, or a selection is uncertain. Only an explicit restore goes on.
+    Unread(Error),
     Refused(Error),
     Ready(Head),
 }
 impl Opening {
     pub(super) fn error(&self) -> Option<&Error> {
         match self {
-            Self::Unread(e, _) | Self::Refused(e) => Some(e),
+            Self::Unread(e) | Self::Refused(e) => Some(e),
             Self::Pending | Self::Ready(_) => None,
         }
     }
-    pub(super) fn ready(&self) -> Result<&Head, Error> {
+    pub(super) fn ready(&self) -> Res<&Head> {
         match self {
             Self::Pending => Err(Error::new(FORMAT, "read the document generation before saving")),
-            Self::Unread(e, _) | Self::Refused(e) => Err(e.clone()),
+            Self::Unread(e) | Self::Refused(e) => Err(e.clone()),
             Self::Ready(head) => Ok(head),
         }
     }
@@ -48,129 +46,246 @@ impl Opening {
 fn bad() -> Error {
     Error::new(FORMAT, "unreadable document generation")
 }
-
+fn hex16(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+fn is_gen_name(s: &str) -> bool {
+    let zip = s.strip_prefix("recovery-").and_then(|x| x.strip_suffix(".zip")).is_some_and(hex16);
+    s == STAGED || s.strip_prefix("texts-").is_some_and(hex16) || zip
+}
+fn saves_root(dir: &Path, make: bool) -> io::Result<Option<Root>> {
+    FsFiles::inside(dir, "saves")?.root(make)
+}
+/// One rule for `saves/`: stop, I/O, link, newer version or missing pin refuses; only proven corruption is `Damaged`.
+enum ReadOutcome<T> {
+    Missing,
+    Whole(T),
+    Damaged(Vec<u8>),
+}
+fn read_raw(path: &Path, stop: &Stop) -> Res<Option<(EntryMetadata, Vec<u8>)>> {
+    check_stop(stop)?;
+    if let Err(e) = std::fs::symlink_metadata(path) {
+        return if e.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(storage(e)) };
+    }
+    let mut file = place::open(path, crate::fresh::one_name).map_err(storage)?;
+    let (before, mut bytes, mut buf) = (entry_metadata(path).map_err(storage)?, Vec::new(), [0u8; 64 * 1024]);
+    loop {
+        check_stop(stop)?;
+        let n = file.read(&mut buf).map_err(storage)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    (entry_metadata(path).map_err(storage)? == before).then_some(Some((before, bytes))).ok_or_else(stale)
+}
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Artifact {
-    file: String,
+    pub(super) file: String,
     digest: String,
     manifest: Option<String>,
     native: Option<String>,
 }
 impl Artifact {
     fn value(&self) -> Value {
-        let optional = |s: &Option<String>| s.as_deref().map_or(Value::Null, text);
-        json::object([
-            ("file", text(&self.file)),
-            ("sha256", text(&self.digest)),
-            ("manifest", optional(&self.manifest)),
-            ("native", optional(&self.native)),
-        ])
+        let opt = |s: &Option<String>| s.as_deref().map_or(Value::Null, text);
+        let (m, n) = (opt(&self.manifest), opt(&self.native));
+        json::object([("file", text(&self.file)), ("sha256", text(&self.digest)), ("manifest", m), ("native", n)])
     }
-
-    fn parse(v: &Value) -> Result<Self, Error> {
-        let field = |key| v.get(key).and_then(Value::as_str).map(str::to_owned);
-        let file = field("file").ok_or_else(bad)?;
-        let digest = field("sha256").ok_or_else(bad)?;
-        let manifest = field("manifest");
-        let native = field("native");
-        let serial = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
-        let valid = if let Some(hash) = &manifest {
-            object_name(hash)
-                && native.is_none()
-                && file.strip_prefix("recovery-").and_then(|s| s.strip_suffix(".zip")).is_some_and(serial)
-        } else {
-            (file == STAGED || file.strip_prefix("texts-").is_some_and(serial))
-                && native.as_deref().is_none_or(object_name)
-        };
-        if !valid || !object_name(&digest) {
-            return Err(bad());
-        }
-        Ok(Self { file, digest, manifest, native })
+    fn parse(v: &Value) -> Res<Self> {
+        let f = |k| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let (Some(file), Some(digest)) = (f("file"), f("sha256")) else { return Err(bad()) };
+        let (manifest, native) = (f("manifest"), f("native"));
+        let ser = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let zip_ok = file.strip_prefix("recovery-").and_then(|s| s.strip_suffix(".zip")).is_some_and(ser);
+        let txt = file == STAGED || file.strip_prefix("texts-").is_some_and(ser);
+        let ok = manifest
+            .as_ref()
+            .map_or(txt && native.as_deref().is_none_or(object_name), |h| object_name(h) && native.is_none() && zip_ok);
+        (ok && object_name(&digest)).then_some(Self { file, digest, manifest, native }).ok_or_else(bad)
     }
-
-    // A name, an extension or a timestamp is never evidence of ownership.
     fn retire(&self, root: &Root) {
-        let Ok(path) = root.file(&self.file) else { return };
-        let Ok(before) = entry_metadata(&path) else { return };
-        if fingerprint(&path, &AtomicBool::new(false)).is_ok_and(|d| d == self.digest)
-            && root.file(&self.file).and_then(|p| entry_metadata(&p)).is_ok_and(|now| now == before)
+        let Ok(p) = root.file(&self.file) else { return };
+        let (Ok(b), true) = (entry_metadata(&p), fingerprint(&p, &Stop::new(false)).is_ok_and(|d| d == self.digest))
+        else {
+            return;
+        };
+        if root.file(&self.file).and_then(|x| entry_metadata(&x)).is_ok_and(|n| n == b)
+            && std::fs::remove_file(&p).is_ok()
         {
-            let _ = std::fs::remove_file(path);
+            place::durable_step("retire", &p);
         }
+    }
+    pub(super) fn archive(name: &str, manifest: &str, root: &Root, stop: &Stop) -> Res<Self> {
+        let digest = fingerprint(&root.file(name).map_err(storage)?, stop)?;
+        Ok(Self { file: name.into(), digest, manifest: Some(manifest.into()), native: None })
     }
 }
-
+/// The folder, the places, who tells of a folder that confirms nothing (without one that is an error), whether to number
+/// the solve, and the menu.
+type CommitArg<'a> = (&'a Root, &'a Places, Option<&'a Notice>, bool, Option<&'a IdentityBlock>);
+type Chk<'a> = &'a mut dyn FnMut(&Path) -> Res<()>;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Head {
     serial: i64,
     current: Option<Artifact>,
     previous: Option<Artifact>,
-    /// Persist the deletion receipt through the next commit, in case the
-    /// process exits between the selection barrier and retirement.
     retiring: Option<Artifact>,
 }
 impl Head {
-    pub(super) fn matches(&self, root: &Root) -> Result<bool, Error> {
+    pub(super) fn matches(&self, root: &Root) -> Res<bool> {
         Ok(self == &Self::read(root)?)
     }
-    fn next(&self, item: Artifact) -> Result<Self, Error> {
+    fn next(&self, item: Artifact) -> Res<Self> {
         let serial = self.serial.checked_add(1).ok_or_else(bad)?;
         Ok(Self { serial, current: Some(item), previous: self.current.clone(), retiring: self.previous.clone() })
     }
-
     fn bytes(&self) -> Vec<u8> {
-        let Value::Object(mut fields) = self.current.as_ref().unwrap().value() else { unreachable!() };
-        fields.insert("previous".into(), self.previous.as_ref().map_or(Value::Null, Artifact::value));
-        fields.insert("retiring".into(), self.retiring.as_ref().map_or(Value::Null, Artifact::value));
-        fields.insert("generation".into(), Value::Int(self.serial));
-        fields.insert("version".into(), Value::Int(2));
-        Value::Object(fields).canonical().into_bytes()
+        let Value::Object(mut f) = self.current.as_ref().unwrap().value() else { unreachable!() };
+        f.insert("previous".into(), self.previous.as_ref().map_or(Value::Null, Artifact::value));
+        f.insert("retiring".into(), self.retiring.as_ref().map_or(Value::Null, Artifact::value));
+        f.insert("generation".into(), Value::Int(self.serial));
+        f.insert("version".into(), Value::Int(2));
+        Value::Object(f).canonical().into_bytes()
     }
-
-    fn read(root: &Root) -> Result<Self, Error> {
-        let path = root.file(SELECTED).map_err(storage)?;
-        if !path.try_exists().map_err(storage)? {
-            // A native-only opening predates numbered selections. New stages
-            // always install a selector before publishing the solve.
-            if root.file(STAGED).and_then(|p| p.try_exists()).map_err(storage)?
-                || root.file(NUMBERED).and_then(|p| p.try_exists()).map_err(storage)?
-            {
-                return Err(bad());
+    fn read_state(root: &Root, stop: &Stop) -> Res<ReadOutcome<Self>> {
+        let Some((_, bytes)) = read_raw(&root.file(SELECTED).map_err(storage)?, stop)? else {
+            let s = root.file(STAGED).and_then(|p| p.try_exists()).map_err(storage)?;
+            let n = root.file(NUMBERED).and_then(|p| p.try_exists()).map_err(storage)?;
+            return Ok(if s || n { ReadOutcome::Damaged(Vec::new()) } else { ReadOutcome::Missing });
+        };
+        if bytes.len() > 4 << 20 {
+            return Err(Error::new(SIZE, "recovery selection exceeds limit"));
+        }
+        let Ok(v) = json::parse(&bytes) else { return Ok(ReadOutcome::Damaged(bytes)) };
+        if v.get("version").and_then(Value::as_i64).is_some_and(|ver| ver > 2) {
+            return Err(Error::new(VERSION, "document selection version"));
+        }
+        let parsed = (|| {
+            let serial = v.get("generation")?.as_i64().filter(|&n| n > 0 && bytes.len() <= 1024)?;
+            let old = |k| v.get(k).filter(|p| **p != Value::Null).map(Artifact::parse).transpose().ok();
+            let (current, previous, retiring) = (Some(Artifact::parse(&v).ok()?), old("previous")?, old("retiring")?);
+            let (h, mut seen) = (Self { serial, current, previous, retiring }, BTreeSet::new());
+            let dup = [&h.current, &h.previous, &h.retiring].into_iter().flatten().any(|a| !seen.insert(&a.file));
+            let shape = h.previous.is_some() == (serial >= 2) && h.retiring.is_some() == (serial >= 3);
+            (h.bytes() == bytes && shape && !dup).then_some(h)
+        })();
+        Ok(parsed.map_or(ReadOutcome::Damaged(bytes), ReadOutcome::Whole))
+    }
+    fn read(root: &Root) -> Res<Self> {
+        match Self::read_state(root, &Stop::new(false))? {
+            ReadOutcome::Missing => Ok(Self::default()),
+            ReadOutcome::Whole(h) => Ok(h),
+            ReadOutcome::Damaged(_) => Err(bad()),
+        }
+    }
+    fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>) -> Res<()> {
+        let (r, pl, notice, num, menu) = c;
+        let Some(place) = pl.acquire(&FsFiles::of(r.clone()), SELECTED)? else { return Err(stale()) };
+        let mut rej = None;
+        let io_res = r.whole(&place, &self.bytes(), |temp, path| {
+            if let Err(e) = p.check().map(drop).and_then(|()| f(path)) {
+                return (rej = Some(e), Err(io::ErrorKind::Interrupted.into())).1;
             }
-            return Ok(Self::default());
+            (std::fs::rename(temp, path)?, place::durable_step("recovery_rename", path), p.retain());
+            if !r.sync_confirmed()? {
+                let whole = Self::read(r).map_err(|e| io::Error::other(e.detail))? == *self;
+                tell(notice.filter(|_| whole))?;
+            }
+            num.then(|| ensure_numbered(r, notice)).transpose()?.map_or(Ok(()), Ok).and_then(|()| r.check())
+        });
+        if let Some(e) = rej {
+            return Err(e);
         }
-        let mut bytes = Vec::new();
-        place::open(&path, crate::fresh::one_name)
-            .map_err(storage)?
-            .take(1025)
-            .read_to_end(&mut bytes)
-            .map_err(storage)?;
-        let v = json::parse(&bytes).map_err(|_| bad())?;
-        let serial = v.get("generation").and_then(Value::as_i64).filter(|n| *n > 0).ok_or_else(bad)?;
-        let current = Some(Artifact::parse(&v)?);
-        let older = |key| v.get(key).filter(|p| **p != Value::Null).map(Artifact::parse).transpose();
-        let head = Self { serial, current, previous: older("previous")?, retiring: older("retiring")? };
-        let mut names = std::collections::BTreeSet::new();
-        if head.bytes() != bytes
-            || head.previous.is_some() != (serial >= 2)
-            || head.retiring.is_some() != (serial >= 3)
-            || [&head.current, &head.previous, &head.retiring].into_iter().flatten().any(|a| !names.insert(&a.file))
-        {
-            return Err(bad());
+        let Err(e) = io_res else { return Ok(()) };
+        if !p.keep {
+            return Err(storage(e));
         }
-        Ok(head)
+        let (err, good) =
+            (Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"), find_good(h, menu));
+        h.with(|s| {
+            menu.inspect(|m| s.drafts.menu = Some((*m).clone()));
+            (s.drafts.opening, s.drafts.good) = (Opening::Refused(err.clone()), good);
+            Err(err)
+        })
     }
 }
 
-pub(crate) fn staged(digest: String) -> Vec<u8> {
-    let first = Artifact { file: STAGED.into(), digest, manifest: None, native: None };
-    Head::default().next(first).unwrap().bytes()
+type ReadCtx<'a, 'b> = (&'a HistoryReader, &'a Backup<'b>, &'a Root);
+type Exp<'a> = Option<(&'a str, Option<&'a str>)>;
+fn read_art((r, b, root): ReadCtx<'_, '_>, name: &str, exp: Exp<'_>, stop: &Stop) -> Res<ReadOutcome<Tabs>> {
+    let path = root.file(name).map_err(storage)?;
+    let Some((before, bytes)) = read_raw(&path, stop)? else { return Ok(ReadOutcome::Missing) };
+    let exp_man = exp.and_then(|(_, m)| m);
+    let res = if exp_man.is_some() || name.ends_with(".zip") {
+        if !bytes.starts_with(b"PK\x03\x04") {
+            return Ok(ReadOutcome::Damaged(bytes));
+        }
+        let tabs = b.recover(r, &path, exp_man, stop);
+        (entry_metadata(&path).map_err(storage)? == before).then_some(tabs).ok_or_else(stale)?
+    } else {
+        let n = u32::from_le_bytes(bytes.get(8..12).and_then(|s| s.try_into().ok()).unwrap_or([0; 4])) as usize;
+        if bytes.len() < 12 || bytes[..8] != [0; 8] || 12usize.saturating_add(n) > bytes.len() {
+            return Ok(ReadOutcome::Damaged(bytes));
+        }
+        if json::parse(&bytes[12..12 + n]).ok().and_then(|v| v.get("version")?.as_i64()).is_some_and(|v| v > 1) {
+            return Err(Error::new(VERSION, "document catalogue version"));
+        }
+        Tabs::read_stoppable(&mut io::Cursor::new(&bytes), stop)
+    };
+    let is_dmg = |c: &str| matches!(c, FORMAT | DIGEST) || (c == SIZE && bytes.len() <= 64 << 20);
+    match res {
+        Ok(tabs) if exp.is_none_or(|(d, _)| sha256_hex(&bytes) == d) => Ok(ReadOutcome::Whole(tabs)),
+        Ok(_) => Ok(ReadOutcome::Damaged(bytes)),
+        Err(e) if is_dmg(e.code) => Ok(ReadOutcome::Damaged(bytes)),
+        Err(e) => Err(e),
+    }
 }
-
-fn fingerprint(path: &Path, stop: &AtomicBool) -> Result<String, Error> {
+enum LogState {
+    Seen,
+    Own(String, bool),
+    Parsed(String, Vec<u8>, Tabs, bool),
+    Damaged(String, Vec<u8>),
+}
+fn inspect_log(held: &mut impl Held, stop: &Stop, make: bool) -> Res<LogState> {
+    check_stop(stop)?;
+    let Some(place) = claim(held, make)? else { return Ok(LogState::Seen) };
+    let Some(bytes) = own_log(held, &place, make)? else { return Ok(LogState::Seen) };
+    check_stop(stop)?;
+    let d = sha256_hex(&bytes);
+    let (seen, own) =
+        held.with(|s| Ok((s.drafts.seen.as_ref() == Some(&d), s.drafts.written_logs.get(&d).copied())))?;
+    if seen {
+        return Ok(LogState::Seen);
+    }
+    if let Some(dirty) = own {
+        return Ok(LogState::Own(d, dirty));
+    }
+    Ok(match read_log(&bytes)? {
+        Some(log) => {
+            let (tabs, unk) = Tabs::known(log);
+            LogState::Parsed(d, bytes, tabs, unk.is_some())
+        }
+        None => LogState::Damaged(d, bytes),
+    })
+}
+/// The log in `bytes`, or `None` when they are proven to be none. A later version's log is an error.
+pub(crate) fn read_log(bytes: &[u8]) -> Res<Option<c600_log::Log>> {
+    let p = match c600_log::read(bytes) {
+        Ok(log) => return Ok(Some(log)),
+        Err(p) => p,
+    };
+    let v = c600_log::wire::decode(bytes).ok().filter(|_| p.code == c600_log::code::PERSISTENCE_VERSION);
+    let v = v.filter(|v| v.get("format").and_then(Value::as_str) == Some(c600_log::FORMAT));
+    let newer = v.and_then(|v| v.get("version")?.as_i64()).is_some_and(|x| x > c600_log::VERSION);
+    (!newer).then_some(None).ok_or_else(|| Error::new(VERSION, p.message))
+}
+pub(crate) fn staged(digest: String) -> Vec<u8> {
+    Head::default().next(Artifact { file: STAGED.into(), digest, manifest: None, native: None }).unwrap().bytes()
+}
+fn fingerprint(path: &Path, stop: &Stop) -> Res<String> {
     let mut file = place::open(path, crate::fresh::one_name).map_err(storage)?;
-    let mut hash = c600_digest::Sha256::new();
-    let mut buf = [0; 64 * 1024];
+    let (mut hash, mut buf) = (c600_digest::Sha256::new(), [0; 64 * 1024]);
     loop {
         check_stop(stop)?;
         let n = file.read(&mut buf).map_err(storage)?;
@@ -180,256 +295,488 @@ fn fingerprint(path: &Path, stop: &AtomicBool) -> Result<String, Error> {
         hash.update(&buf[..n]);
     }
 }
-
-struct Loaded {
-    head: Head,
-    tabs: Option<Tabs>,
-}
-
-fn load(reader: &HistoryReader, b: &Backup<'_>, folder: &Path, stop: &AtomicBool) -> Result<Loaded, Error> {
-    let saves = FsFiles::inside(folder, "saves").map_err(storage)?;
-    let Some(root) = saves.root(false).map_err(storage)? else {
-        return Ok(Loaded { head: Head::default(), tabs: None });
-    };
+fn load(r: &HistoryReader, b: &Backup<'_>, folder: &Path, stop: &Stop) -> Res<(Head, Option<Tabs>)> {
+    let Some(root) = saves_root(folder, false).map_err(storage)? else { return Ok((Head::default(), None)) };
     let head = Head::read(&root)?;
-    let tabs = if let Some(item) = &head.current {
-        let path = root.file(&item.file).map_err(storage)?;
-        let before = entry_metadata(&path).map_err(storage)?;
-        let tabs = if let Some(manifest) = &item.manifest {
-            b.recover(reader, &path, manifest, stop)?
-        } else {
-            if fingerprint(&path, stop)? != item.digest {
-                return Err(Error::new(DIGEST, "document generation changed"));
-            }
-            Tabs::read_stoppable(&mut place::open(&path, crate::fresh::one_name).map_err(storage)?, stop)?
-        };
-        if before != entry_metadata(&path).map_err(storage)? || head != Head::read(&root)? {
-            return Err(stale());
+    let tabs = match &head.current {
+        Some(i) => {
+            let t = match read_art((r, b, &root), &i.file, Some((&i.digest, i.manifest.as_deref())), stop)? {
+                ReadOutcome::Whole(t) => t,
+                ReadOutcome::Missing => return Err(bad()),
+                ReadOutcome::Damaged(_) => return Err(Error::new(DIGEST, "document generation changed")),
+            };
+            (head == Head::read(&root)?).then_some(Some(t)).ok_or_else(stale)?
         }
-        Some(tabs)
-    } else {
-        None
+        None => None,
     };
-    root.check().map_err(storage)?;
-    Ok(Loaded { head, tabs })
+    root.check().map_err(storage).map(|()| (head, tabs))
 }
-
-/// A folder backup takes the same selection. Reuse native bytes only when the
-/// selection explicitly binds them and every tab fits the native draft rule.
-pub(crate) fn folder_tabs(
-    reader: &HistoryReader,
-    b: &Backup<'_>,
-    folder: &Path,
-    stop: &AtomicBool,
-) -> Result<(Option<Tabs>, Option<String>), Error> {
-    let Loaded { head, tabs } = load(reader, b, folder, stop)?;
-    let raw = head
-        .current
-        .and_then(|item| item.native)
-        .filter(|_| tabs.as_ref().is_some_and(|s| s.tabs.iter().all(|t| t.dirty && t.name.is_none())));
-    Ok((tabs, raw))
+type FolderTabs = (Option<Tabs>, Option<String>, Option<String>);
+pub(crate) fn folder_tabs(r: &HistoryReader, b: &Backup<'_>, folder: &Path, stop: &Stop) -> Res<FolderTabs> {
+    let (head, tabs) = load(r, b, folder, stop)?;
+    let sel = head.current.as_ref().map(|c| c.file.clone());
+    let ok = tabs.as_ref().is_some_and(|s| s.tabs.iter().all(|t| t.dirty && t.name.is_none()));
+    Ok((tabs, head.current.and_then(|i| i.native).filter(|_| ok), sel))
 }
-
-/// Reads the session's texts: those of the selection, and without one those of the native log. The place of that log is
-/// claimed first, so that no earlier opening still writes a generation. A read that failed is not one without texts.
-pub(super) fn restore(
-    held: &mut impl Held,
-    menu: Option<&IdentityBlock>,
-    stop: &AtomicBool,
-    make: bool,
-) -> Result<(), Error> {
-    if held.with(|s| Ok(s.drafts.opening.ready().is_ok()))? {
-        check_stop(stop)?;
-        return look(held, stop, make);
+/// A folder confirmed nothing: an error where no one tells it.
+fn tell(notice: Option<&Notice>) -> io::Result<()> {
+    notice.map(Notice::set).ok_or_else(|| io::Error::other(place::UNCONFIRMED_BARRIER))
+}
+fn sync_saves(root: &Root, notice: Option<&Notice>) -> io::Result<()> {
+    match root.sync_confirmed()? {
+        true => Ok(()),
+        false => tell(notice),
     }
+}
+fn ensure_numbered(root: &Root, notice: Option<&Notice>) -> io::Result<()> {
+    let marker = root.file(NUMBERED)?;
+    if !marker.try_exists()? {
+        (std::fs::File::create_new(&marker)?.sync_all()?, place::durable_step("numbered", &marker));
+        sync_saves(root, notice)?;
+    }
+    Ok(())
+}
+pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop, make: bool) -> Res<()> {
+    if let Some(m) = menu {
+        held.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
+    }
+    if held.with(|s| Ok(s.drafts.opening.ready().is_ok()))? {
+        return (check_stop(stop)?, sweep_if_locked(held), look(held, stop, make)).2;
+    }
+    let eff_menu = held.with(|s| Ok(s.drafts.menu.clone()))?;
     let attempt = (|| {
         check_stop(stop)?;
-        let (private, history, kernel, places) =
-            held.with(|s| Ok((s.private.clone(), s.history.clone(), s.model.kernel.clone(), s.places.clone())))?;
+        let (dir, history, kernel, places, _, _) = held.with(|s| Ok(store_ctx(s)))?;
         let place = claim(held, make)?;
-        let Some(folder) = private else { return standalone(held, place, stop, make) };
+        let Some(folder) = dir else { return standalone(held, place, stop, make) };
         let disk = Fs::new(places, crate::fresh::one_name);
-        let Loaded { head, tabs } = load(&history, &Backup::new(&kernel, menu, &disk), &folder, stop)?;
-        let Some(tabs) = tabs else {
-            look(held, stop, make)?;
-            return held.with(|s| {
-                s.drafts.opening = Opening::Ready(head);
-                Ok(())
-            });
+        let (head, tabs) = load(&history, &Backup::new(&kernel, eff_menu.as_ref(), &disk), &folder, stop)?;
+        let c = head.current.as_ref().zip(tabs.as_ref()).map(|(c, t)| (c.digest.clone(), t.tabs.clone()));
+        let set = |d: &mut Drafts, c| (d.selected_tabs, d.opening, d.good) = (c, Opening::Ready(head.clone()), vec![]);
+        if held.with(|s| Ok(s.drafts.written_heads.contains(&head)))? {
+            return held.with(|s| Ok(set(&mut s.drafts, c)));
+        }
+        let Some(t) = tabs else {
+            return look(held, stop, make).and_then(|()| held.with(|s| Ok(set(&mut s.drafts, None))));
         };
-        join(held, tabs, stop, |s| s.drafts.opening = Opening::Ready(head))?;
-        links::follow(held, &folder, stop);
+        (join(held, t, stop, |s| set(&mut s.drafts, c))?, links::follow(held, &folder, stop));
         Ok(())
     })();
-    if let Err(error) = &attempt {
-        held.with(|s| {
-            s.drafts.opening = match stop.load(Ordering::Acquire) {
-                true => Opening::Refused(error.clone()),
-                false => Opening::Unread(error.clone(), menu.cloned()),
-            };
-            Ok(())
-        })?;
-        return attempt;
+    if let Err(e) = &attempt {
+        let op = if stop.load(Ordering::Acquire) { Opening::Refused(e.clone()) } else { Opening::Unread(e.clone()) };
+        let good = find_good(held, eff_menu.as_ref());
+        return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(attempt);
     }
-    // The selected texts are back by now, whatever becomes of the log.
-    look(held, stop, make)
+    (sweep_if_locked(held), look(held, stop, make)).1
 }
+fn tabs_same(a: &Tabs, b: &Tabs) -> bool {
+    a.tabs.len() == b.tabs.len() && a.tabs.iter().all(|t| b.tabs.contains(t))
+}
+fn tabs_covered(sub: &Tabs, sup: &[Tab]) -> bool {
+    sub.tabs.iter().all(|t| sup.iter().any(|s| s.id == t.id && s.contents == t.contents))
+}
+type StoreCtx = (Option<PathBuf>, Arc<HistoryReader>, Arc<Kernel>, Places, String, Option<IdentityBlock>);
+fn store_ctx(s: &DocumentStore) -> StoreCtx {
+    let (p, h, k) = (s.private.clone(), s.history.clone(), s.model.kernel.clone());
+    (p, h, k, s.places.clone(), s.session_file.clone(), s.drafts.menu.clone())
+}
+fn record_kept(s: &mut DocumentStore, name: String) {
+    if !s.drafts.kept.contains(&name) {
+        s.drafts.kept.push(name);
+    }
+}
+fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(String, Tabs)>, Vec<String>)> {
+    let mut names = BTreeSet::new();
+    for entry in std::fs::read_dir(&c.2.path).map_err(storage)? {
+        check_stop(stop)?;
+        if let Ok(n) = entry.map_err(storage)?.file_name().into_string() {
+            if is_gen_name(&n) && Some(n.as_str()) != skip {
+                names.insert(n);
+            }
+        }
+    }
+    let (mut whole, mut unpinned) = (Vec::new(), Vec::new());
+    for name in &names {
+        match read_art(c, name, None, stop) {
+            Ok(ReadOutcome::Whole(tabs)) => whole.push((name.clone(), tabs)),
+            Ok(ReadOutcome::Missing | ReadOutcome::Damaged(_)) => {}
+            Err(e) if e.code == IDENTITY => unpinned.push(name.clone()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((whole, unpinned))
+}
+fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>) -> Vec<String> {
+    let Ok((Some(dir), r, k, p, log, m)) = held.with(|s| Ok(store_ctx(s))) else { return vec![] };
+    let Some(root) = saves_root(&dir, false).ok().flatten() else { return vec![] };
+    let disk = Fs::new(p, crate::fresh::one_name);
+    let b = Backup::new(&k, menu.or(m.as_ref()), &disk);
+    let res = scan_saves((&r, &b, &root), None, &Stop::new(false));
+    let mut g: Vec<_> = res.map(|(w, _)| w.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
+    let b_log = root.file(&log).and_then(std::fs::read).ok();
+    if b_log.and_then(|x| c600_log::read(&x).ok()).is_some_and(|l| Tabs::known(l).1.is_none()) {
+        g.push(log);
+    }
+    g
+}
+pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&IdentityBlock>, stop: &Stop) -> Res<()> {
+    // It has no answer to tell a notice in. What it writes and goes on with is read back whole all the same.
+    let notice = Some(&Notice::default());
+    check_stop(stop)?;
+    if held.with(|s| Ok(s.drafts.opening.ready().is_ok()))? {
+        return (sweep_if_locked(held), look(held, stop, false)).1;
+    }
+    let (private, history, kernel, places, log_name, stored_menu) = held.with(|s| Ok(store_ctx(s)))?;
+    let eff_menu = menu.cloned().or(stored_menu);
+    let Some(folder) = private else { return claim(held, false).and_then(|p| standalone(held, p, stop, false)) };
+    let disk = Fs::new(places.clone(), crate::fresh::one_name);
+    let b = Backup::new(&kernel, eff_menu.as_ref(), &disk);
+    let root_opt = saves_root(&folder, false).map_err(storage)?;
+    let head_out = root_opt.as_ref().map_or(Ok(ReadOutcome::Missing), |r| Head::read_state(r, stop))?;
+    if matches!(head_out, ReadOutcome::Missing) {
+        held.with(|s| Ok(s.drafts.opening = Opening::Pending))?;
+        return restore(held, eff_menu.as_ref(), stop, false);
+    }
+    let mut damaged_sel = None;
+    if let ReadOutcome::Whole(ref head) = head_out {
+        let (root, cur) = (root_opt.as_ref().unwrap(), head.current.as_ref().unwrap());
+        match read_art((&history, &b, root), &cur.file, Some((&cur.digest, cur.manifest.as_deref())), stop)? {
+            ReadOutcome::Whole(_) if pick.is_some_and(|c| c != cur.file) => {
+                return Err(Error::new(layer_code::ARGUMENT_FORM, "the selected generation is already whole"));
+            }
+            ReadOutcome::Whole(_) => {
+                // The selection and its texts were read back just now, so a folder that confirms nothing is no obstacle.
+                (inspect_log(held, stop, false)?, sync_saves(root, notice).map_err(storage)?);
+                (head.serial <= 1).then(|| ensure_numbered(root, notice)).transpose().map_err(storage)?;
+                held.with(|s| Ok(s.drafts.opening = Opening::Pending))?;
+                return restore(held, eff_menu.as_ref(), stop, false);
+            }
+            ReadOutcome::Missing => {}
+            ReadOutcome::Damaged(bytes) => damaged_sel = Some((cur.file.clone(), bytes)),
+        }
+    }
 
-/// Files adapters without a solve folder have the native log alone, and no selection.
-fn standalone(held: &mut impl Held, place: Option<Place>, stop: &AtomicBool, make: bool) -> Result<(), Error> {
+    let locked = history.recovery_folder()?;
+    let root = saves_root(&locked, true).map_err(storage)?.unwrap();
+    let (sel_path, log_out) = (root.file(SELECTED).map_err(storage)?, inspect_log(held, stop, false)?);
+    // An empty selection holds as much as a missing one.
+    let prior_rec = match &head_out {
+        ReadOutcome::Whole(h) => h.bytes(),
+        ReadOutcome::Damaged(b) => b.clone(),
+        ReadOutcome::Missing => Vec::new(),
+    };
+    let skip = if let ReadOutcome::Whole(h) = &head_out { h.current.as_ref().map(|c| c.file.as_str()) } else { None };
+    let (whole_files, unpinned) = scan_saves((&history, &b, &root), skip, stop)?;
+    let id_err = || Error::new(IDENTITY, "missing menu pin");
+    let bad_pin = !matches!(head_out, ReadOutcome::Whole(_)) || pick.is_some_and(|p| unpinned.iter().any(|u| u == p));
+    if !unpinned.is_empty() && bad_pin {
+        return Err(id_err());
+    }
+    let whole_log = if let LogState::Parsed(d, _, t, false) = &log_out { Some((d.as_str(), t)) } else { None };
+    let mut proven = None;
+    if let ReadOutcome::Whole(h) = &head_out {
+        let nat = h.current.as_ref().and_then(|c| c.native.as_deref());
+        proven = nat.and_then(|n| whole_log.filter(|(d, _)| *d == n).map(|(_, t)| (log_name.clone(), t.clone())));
+        for a in [&h.previous, &h.retiring].into_iter().flatten() {
+            if proven.is_none() && unpinned.contains(&a.file) {
+                return Err(id_err());
+            }
+            proven = proven.or_else(|| whole_files.iter().find(|(n, _)| n == &a.file).cloned());
+        }
+    }
+    let chosen = if let Some(want) = pick {
+        let bad_p = || Error::new(layer_code::ARGUMENT_FORM, format!("`{want}` is not a readable recovery candidate"));
+        let got = (want == log_name).then(|| whole_log.map(|(_, t)| (log_name.clone(), t.clone()))).flatten();
+        Some(got.or_else(|| whole_files.iter().find(|(n, _)| n == want).cloned()).ok_or_else(bad_p)?)
+    } else if proven.is_some() {
+        proven
+    } else {
+        let mut cands = whole_files.clone();
+        if let Some((_, lt)) = whole_log.filter(|(_, lt)| !lt.tabs.is_empty() || cands.is_empty()) {
+            if !cands.iter().any(|(_, t)| tabs_same(t, lt)) {
+                cands.push((log_name.clone(), lt.clone()));
+            }
+        }
+        if cands.len() <= 1 || cands.iter().all(|(_, t)| tabs_same(t, &cands[0].1)) {
+            cands.into_iter().next()
+        } else {
+            let msg = "multiple readable document generations exist; choose one to recover";
+            held.with(|s| Ok(s.drafts.good = cands.into_iter().map(|(n, _)| n).collect()))?;
+            return Err(Error::new(layer_code::CONFIRMATION_REQUIRED, msg));
+        }
+    };
+    let (chosen_name, chosen_tabs) = chosen.map_or_else(|| (None, Tabs::default()), |(n, t)| (Some(n), t));
+    let chosen_tabs = Hashed::of(chosen_tabs, stop)?;
+    // What is written is a snapshot of the open documents with the chosen texts beside them. In this one step the store is
+    // as it was again: the texts join it only once they are selected, beside whatever is open by then.
+    let (input, taken) = held.with(|s| {
+        let saved = (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone());
+        chosen_tabs.join(s);
+        let input = Input::take(s);
+        (s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved;
+        Ok((input?.unwrap(), s.inventory))
+    })?;
+    let final_tabs = input.snapshot.tabs.clone();
+    check_stop(stop)?;
+    let mut prepared = input.prepare(None)?;
+    check_stop(stop)?;
+    let cur_rec = |p: &Path| match std::fs::read(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read,
+    };
+    if cur_rec(&sel_path).map_err(storage)? != prior_rec {
+        return Err(stale());
+    }
+    let mut new_kept = Vec::new();
+    if let ReadOutcome::Damaged(ref raw_rec) = head_out {
+        if !raw_rec.is_empty() {
+            new_kept.push(keep_named(held, "recovery.unread", ".json", true, raw_rec)?);
+        }
+    }
+    if let Some((ref sel_name, ref raw_sel)) = damaged_sel {
+        let (pfx, sfx) = match sel_name.strip_suffix(".zip") {
+            Some(s) => (format!("{s}.unread"), ".zip"),
+            None => (format!("{sel_name}.unread"), ""),
+        };
+        new_kept.push(keep_named(held, &pfx, sfx, true, raw_sel)?);
+        if let Some(old_place) = places.acquire(&FsFiles::of(root.clone()), sel_name)? {
+            let p = root.file(sel_name).map_err(storage)?;
+            old_place
+                .naming(|| {
+                    if p.try_exists()? && std::fs::read(&p)? == *raw_sel {
+                        (place::remove_file(&p)?, place::durable_step("aside_remove", &p));
+                    }
+                    Ok(())
+                })
+                .map_err(storage)?;
+            sync_saves(&root, notice).map_err(storage)?;
+        }
+    }
+    let (mut new_seen, mut new_held) = (None, None);
+    match log_out {
+        LogState::Seen => {}
+        LogState::Own(d, dirty) => (new_seen, new_held) = (Some(d), Some(dirty)),
+        LogState::Damaged(d, bytes) => (new_seen = Some(d), new_kept.push(keep(held, "unread", &bytes)?)).0,
+        LogState::Parsed(d, bytes, lt, unk) => {
+            new_seen = Some(d);
+            if unk || (chosen_name.as_deref() != Some(log_name.as_str()) && !tabs_covered(&lt, &final_tabs)) {
+                new_kept.push(keep(held, "unread", &bytes)?);
+            }
+        }
+    }
+    for (wname, wtabs) in &whole_files {
+        let keep_it = !wname.starts_with("texts-") || !tabs_covered(wtabs, &final_tabs);
+        if chosen_name.as_deref() != Some(wname.as_str()) && keep_it {
+            new_kept.push(wname.clone());
+        }
+    }
+    new_kept.extend(unpinned);
+    let cp_pfx = format!("{}.checkpoint-", log_name.strip_suffix(LOG_SUFFIX).unwrap_or(&log_name));
+    for e in std::fs::read_dir(&root.path).into_iter().flatten().flatten() {
+        if let Ok(n) = e.file_name().into_string() {
+            if n.starts_with(&cp_pfx) && n.ends_with(LOG_SUFFIX) {
+                new_kept.push(n);
+            }
+        }
+    }
+    let next = Head::default().next(prepared.artifact)?;
+    let next_digest = next.current.as_ref().unwrap().digest.clone();
+    next.commit(held, (&root, &places, notice, true, eff_menu.as_ref()), &mut prepared.pending, &mut |p| {
+        (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale)
+    })?;
+    held.with(|s| {
+        s.drafts.menu = eff_menu.or_else(|| s.drafts.menu.take());
+        // What was typed, made or closed since the snapshot stays, and is still to be saved.
+        let since = s.inventory != taken;
+        chosen_tabs.join(s);
+        (s.drafts.saved_inventory, s.drafts.unseen) = (if since { taken } else { s.inventory }, None);
+        s.drafts.seen = new_seen.or_else(|| s.drafts.seen.take());
+        new_held.inspect(|&h| s.drafts.held = h);
+        new_kept.into_iter().for_each(|k| record_kept(s, k));
+        s.drafts.selected_tabs = Some((next_digest, final_tabs));
+        s.drafts.written_heads.push(next.clone());
+        Ok((s.drafts.opening, s.drafts.good) = (Opening::Ready(next), vec![]))
+    })?;
+    (links::follow(held, &locked, &Stop::new(false)), sweep_if_locked(held));
+    Ok(())
+}
+fn standalone(held: &mut impl Held, place: Option<Place>, stop: &Stop, make: bool) -> Res<()> {
+    if let Some(bytes) = place.as_ref().map(|p| own_log(held, p, make)).transpose()?.flatten() {
+        let d = sha256_hex(&bytes);
+        if let Some(dirty) = held.with(|s| Ok(s.drafts.written_logs.get(&d).copied()))? {
+            return held.with(|s| {
+                check_stop(stop)?;
+                Ok((s.drafts.held, s.drafts.seen, s.drafts.opening) = (dirty, Some(d), Opening::Ready(Head::default())))
+            });
+        }
+    }
     let (drafts, kept) = place.map_or(Ok((vec![], None)), |place| drafts(held, &place, make))?;
     held.with(|s| {
         check_stop(stop)?;
         s.drafts.held = !drafts.is_empty();
-        for (name, kind, contents) in drafts {
-            let id = s.insert(&name, kind, None, contents, None);
+        for (n, k, c) in drafts {
+            let id = s.insert(&n, k, None, c, None);
             s.drafts.back.push(id);
         }
-        s.drafts.kept.extend(kept);
-        s.drafts.opening = Opening::Ready(Head::default());
+        (s.drafts.kept.extend(kept), s.drafts.opening = Opening::Ready(Head::default()));
         Ok(())
     })
 }
-
-/// Looks at the native log of a solve folder. A save writes over it and the first selection hides it, so each of them
-/// comes after a look that found the bytes which this opening read, kept or wrote itself. Until there is a selection the
-/// log's texts are the session's, and they join the open ones. A log that does not read whole is kept in a file beside it.
-/// An error says nothing about the log: it stays, and the next look reads it.
-fn look(held: &mut impl Held, stop: &AtomicBool, make: bool) -> Result<(), Error> {
-    if held.with(|s| Ok(s.private.is_none()))? {
-        return Ok(());
-    }
+fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
+    let Some(folder) = held.with(|s| Ok(s.private.clone()))? else { return Ok(()) };
     let looked = (|| {
-        let Some(place) = claim(held, make)? else { return Ok(()) };
-        let Some(bytes) = own_log(held, &place, make)? else { return Ok(()) };
-        let (seen, selected) = held.with(|s| {
-            let selected = s.drafts.opening.ready().ok().and_then(|head| head.current.clone());
-            Ok((s.drafts.seen.clone(), selected))
-        })?;
-        let digest = sha256_hex(&bytes);
-        if seen.as_ref() == Some(&digest) {
-            return Ok(());
+        let selected = held.with(|s| Ok(s.drafts.opening.ready().ok().and_then(|head| head.current.clone())))?;
+        match inspect_log(held, stop, make)? {
+            LogState::Seen => Ok(()),
+            LogState::Own(d, dirty) => held.with(|s| Ok((s.drafts.held, s.drafts.seen) = (dirty, Some(d)))),
+            LogState::Damaged(d, bytes) => {
+                let k = keep(held, "unread", &bytes)?;
+                held.with(|s| Ok((s.drafts.seen = Some(d), record_kept(s, k)).0))
+            }
+            LogState::Parsed(d, bytes, tabs, unk) => {
+                let same = selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&d));
+                // The selection names the log that was written just before it. Another one is newer, from a save that
+                // did not come to its selection, or not this program's: its texts are kept before a save writes over it.
+                let other = !same && selected.as_ref().is_some_and(|item| item.native.is_some());
+                let covered = |s: &DocumentStore| {
+                    s.drafts.selected_tabs.as_ref().is_some_and(|(_, texts)| tabs_covered(&tabs, texts))
+                };
+                let lost = !same && unk || other && !held.with(|s| Ok(covered(s)))?;
+                let kept = lost.then(|| keep(held, "unread", &bytes)).transpose()?;
+                let rec = |s: &mut DocumentStore| {
+                    (s.drafts.seen = Some(d), kept.into_iter().for_each(|k| record_kept(s, k))).0
+                };
+                if selected.is_none() && !same && !tabs.tabs.is_empty() {
+                    join(held, tabs, stop, rec)?;
+                    Ok(links::follow(held, &folder, stop))
+                } else {
+                    held.with(|s| Ok(rec(s)))
+                }
+            }
         }
-        let (tabs, whole) = if selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&digest)) {
-            // The save that made the selection wrote these bytes.
-            (Tabs::default(), true)
-        } else if let Ok(log) = c600_log::read(&bytes) {
-            let (tabs, unknown) = Tabs::known(log);
-            (tabs, unknown.is_none())
-        } else {
-            (Tabs::default(), false)
-        };
-        let kept = if whole { None } else { Some(keep(held, "unread", &bytes)?) };
-        let record = |s: &mut DocumentStore| {
-            s.drafts.seen = Some(digest);
-            s.drafts.kept.extend(kept);
-        };
-        if selected.is_none() && !tabs.tabs.is_empty() {
-            return join(held, tabs, stop, record);
-        }
-        held.with(|s| {
-            record(s);
-            Ok(())
-        })
     })();
-    held.with(|s| {
-        s.drafts.unseen = looked.as_ref().err().cloned();
-        Ok(())
-    })?;
+    held.with(|s| Ok(s.drafts.unseen = looked.as_ref().err().cloned()))?;
     looked
 }
-
-/// Puts texts that were read beside the documents that are open by then, all or none, with `record`. An open document
-/// keeps its id and its text. One that came back under the same id gets another, unless it is the same text.
-fn join(
-    held: &mut impl Held,
-    snapshot: Tabs,
-    stop: &AtomicBool,
-    record: impl FnOnce(&mut DocumentStore),
-) -> Result<(), Error> {
-    let mut prepared = Vec::new();
-    for tab in snapshot.tabs {
-        let mut hash = c600_digest::Sha256::new();
-        for piece in tab.contents.chunks(4 << 20) {
-            check_stop(stop)?;
-            hash.update(piece);
-        }
-        prepared.push((tab, c600_digest::hex(&hash.finish())));
-    }
+fn join(held: &mut impl Held, snap: Tabs, stop: &Stop, record: impl FnOnce(&mut DocumentStore)) -> Res<()> {
+    let texts = Hashed::of(snap, stop)?;
     held.with(|s| {
         check_stop(stop)?;
-        let alone = s.documents.is_empty();
-        let mut active = snapshot.active.clone();
-        for (tab, digest) in prepared {
-            if s.documents.get(&tab.id).is_some_and(|doc| doc.digest == digest) {
+        texts.join(s);
+        Ok(record(s))
+    })
+}
+/// Texts that were read, with their digests, so that they join the open documents in one step under the store's lock.
+struct Hashed(Option<String>, Vec<(Tab, String)>);
+impl Hashed {
+    fn of(snap: Tabs, stop: &Stop) -> Res<Self> {
+        let mut texts = Vec::new();
+        for tab in snap.tabs {
+            let mut hash = c600_digest::Sha256::new();
+            for piece in tab.contents.chunks(4 << 20) {
+                (check_stop(stop)?, hash.update(piece));
+            }
+            texts.push((tab, c600_digest::hex(&hash.finish())));
+        }
+        Ok(Self(snap.active, texts))
+    }
+    fn join(&self, s: &mut DocumentStore) {
+        let (alone, mut active) = (s.documents.is_empty(), self.0.clone());
+        for (tab, digest) in self.1.iter().cloned() {
+            let dup = s.documents.get(&tab.id).is_some_and(|d| {
+                d.digest == digest && d.kind == tab.kind && d.detached == tab.name && (!tab.dirty || d.dirty())
+            });
+            if dup {
                 continue;
             }
             let id = s.unused_id(&tab.id);
-            if snapshot.active.as_ref() == Some(&tab.id) {
+            if self.0.as_ref() == Some(&tab.id) {
                 active = Some(id.clone());
             }
-            let number = s.number();
-            let sure = !tab.dirty || tab.saved.as_ref() != Some(&digest);
-            s.drafts.back.push(id.clone());
-            s.documents.insert(
-                id,
-                Doc {
-                    number,
-                    edit: number,
-                    kind: tab.kind,
-                    file: None,
-                    detached: tab.name,
-                    link: None,
-                    note: None,
-                    contents: tab.contents,
-                    saved: tab.saved,
-                    digest,
-                    sure,
-                },
-            );
+            let (number, sure) = (s.number(), !tab.dirty || tab.saved.as_ref() != Some(&digest));
+            let (kind, detached, contents, saved) = (tab.kind, tab.name, tab.contents, tab.saved);
+            let (edit, file, link, note) = (number, None, None, None);
+            let d = Doc { number, edit, kind, file, detached, link, note, contents, saved, digest, sure };
+            (s.drafts.back.push(id.clone()), s.documents.insert(id, d));
         }
         s.inventory += 1;
         if alone {
-            s.active = active;
-            s.drafts.saved_inventory = s.inventory;
+            (s.active, s.drafts.saved_inventory) = (active, s.inventory);
         } else if s.active.is_none() {
             s.active = active;
         }
-        record(s);
-        Ok(())
-    })
+    }
 }
 
-/// Before anything is saved: the texts of the session are read, and so is its log when the save writes over it (`own`) or
-/// when no selection has its texts yet. What failed is tried again here. A stopped read, one that nobody tried and an
-/// uncertain selection wait for [`restore`].
-pub(super) fn require(held: &mut impl Held, own: bool) -> Result<(), Error> {
-    let go = AtomicBool::new(false);
-    let (private, failed) = held.with(|s| {
-        let failed = match &s.drafts.opening {
-            Opening::Unread(_, menu) => Some(menu.clone()),
-            _ => None,
-        };
-        Ok((s.private.clone(), failed))
+pub(super) fn require(held: &mut impl Held, own: bool) -> Res<()> {
+    let go = Stop::new(false);
+    let (private, retry) = held.with(|s| {
+        Ok((s.private.clone(), matches!(s.drafts.opening, Opening::Unread(_)).then(|| s.drafts.menu.clone())))
     })?;
     let Some(folder) = private else { return restore(held, None, &go, true) };
-    if let Some(menu) = failed {
-        // Its error is in the opening, or in the look when only the log does not read.
+    if let Some(menu) = retry {
         let _ = restore(held, menu.as_ref(), &go, own);
     }
     let head = held.with(|s| s.drafts.opening.ready().cloned())?;
-    let root = FsFiles::inside(&folder, "saves").map_err(storage)?.root(false).map_err(storage)?;
-    if root.as_ref().map(Head::read).transpose()?.unwrap_or_default() != head {
+    if saves_root(&folder, false).map_err(storage)?.as_ref().map(Head::read).transpose()?.unwrap_or_default() != head {
         return Err(stale());
     }
     if own || head.current.is_none() {
         look(held, &go, own)?;
     }
-    Ok(())
+    Ok(sweep_if_locked(held))
 }
-
-/// Proof of the create_new operation, held through verification and naming.
-/// A replacement at this name is never a temporary file of ours.
+fn sweep_if_locked(held: &mut impl Held) {
+    let Ok(Some((folder, head, places, cached))) = held.with(|s| {
+        if s.drafts.swept || s.history.recovery_folder().is_err() || s.drafts.opening.ready().is_err() {
+            return Ok(None);
+        }
+        s.drafts.swept = true;
+        let (dir, h) = (s.history.recovery_folder()?, s.drafts.opening.ready()?.clone());
+        Ok(Some((dir, h, s.places.clone(), s.drafts.selected_tabs.clone())))
+    }) else {
+        return;
+    };
+    let Some(root) = saves_root(&folder, false).ok().flatten() else { return };
+    if Head::read(&root).ok().as_ref() != Some(&head) {
+        return;
+    }
+    head.retiring.as_ref().inspect(|r| r.retire(&root));
+    let sel_tabs = match &head.current {
+        None => Some(Vec::new()),
+        Some(c) => match cached {
+            Some((d, tabs)) if d == c.digest => Some(tabs),
+            _ if c.manifest.is_none() => {
+                let f = root.file(&c.file).ok().and_then(|p| place::open(&p, crate::fresh::one_name).ok());
+                f.and_then(|mut f| Tabs::read(&mut f).ok()).map(|t| t.tabs)
+            }
+            _ => None,
+        },
+    };
+    let keep = [head.current.as_ref().map(|a| a.file.as_str()), head.previous.as_ref().map(|a| a.file.as_str())];
+    let Ok(entries) = std::fs::read_dir(&root.path) else { return };
+    let (files, mut removed, go) = (FsFiles::of(root.clone()), false, Stop::new(false));
+    for name in entries.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+        if !name.strip_prefix("texts-").is_some_and(hex16) || keep.contains(&Some(name.as_str())) {
+            continue;
+        }
+        let (Ok(Some(place)), Ok(path)) = (places.acquire(&files, &name), root.file(&name)) else { continue };
+        let Ok(Some((before, bytes))) = read_raw(&path, &go) else { continue };
+        let parsed = Tabs::read(&mut io::Cursor::new(&bytes)).ok();
+        if is_cutoff_texts(&bytes) || sel_tabs.as_ref().zip(parsed).is_some_and(|(s, c)| tabs_covered(&c, s)) {
+            let _ = place.naming(|| {
+                let same = root.file(&name).and_then(|p| entry_metadata(&p)).is_ok_and(|now| now == before);
+                if same && place::remove_file(&path).is_ok() {
+                    (removed = true, place::durable_step("sweep_remove", &path));
+                }
+                Ok(())
+            });
+        }
+    }
+    if removed {
+        let _ = root.sync_confirmed();
+    }
+}
 pub(super) struct Pending {
     path: PathBuf,
     created: EntryMetadata,
@@ -437,25 +784,16 @@ pub(super) struct Pending {
     keep: bool,
 }
 impl Pending {
-    pub(super) fn new(path: PathBuf) -> Result<Self, Error> {
-        let created = entry_metadata(&path).map_err(storage)?;
-        Ok(Self { path, created, verified: None, keep: false })
+    pub(super) fn new(path: PathBuf) -> Res<Self> {
+        Ok(Self { created: entry_metadata(&path).map_err(storage)?, path, verified: None, keep: false })
     }
-    pub(super) fn seal(&mut self) -> Result<(), Error> {
-        self.verified = Some(self.check()?);
-        Ok(())
+    pub(super) fn seal(&mut self) -> Res<()> {
+        Ok(self.verified = Some(self.check()?))
     }
-    fn check(&self) -> Result<EntryMetadata, Error> {
+    fn check(&self) -> Res<EntryMetadata> {
         let now = entry_metadata(&self.path).map_err(storage)?;
-        if !now.regular
-            || now.link
-            || now.id != self.created.id
-            || now.created != self.created.created
-            || self.verified.as_ref().is_some_and(|v| *v != now)
-        {
-            return Err(Error::new(DIGEST, "document generation changed"));
-        }
-        Ok(now)
+        let ok = place::same_temp(&self.created, self.verified.as_ref(), &now);
+        ok.then_some(now).ok_or_else(|| Error::new(DIGEST, "document generation changed"))
     }
     pub(super) fn retain(&mut self) {
         self.keep = true;
@@ -464,74 +802,34 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         if !self.keep && self.check().is_ok() {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = place::remove_file(&self.path);
         }
     }
 }
-
-pub(super) fn publish(
-    held: &mut impl Held,
-    root: &Root,
-    artifact: Artifact,
-    inventory: u64,
-    mut validate: impl FnMut() -> Result<(), Error>,
-    pending: &mut Pending,
-) -> Result<(), Error> {
-    let (places, old) = held.with(|s| Ok((s.places.clone(), s.drafts.opening.ready()?.clone())))?;
+type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
+type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
+pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending) -> Res<()> {
+    let ((artifact, tabs), (inventory, notice), menu) = a;
+    if let Some(m) = menu {
+        h.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
+    }
+    let (places, old) = h.with(|s| Ok((s.places.clone(), s.drafts.opening.ready()?.clone())))?;
     if old.current.is_none() {
-        look(held, &AtomicBool::new(false), false)?;
+        look(h, &Stop::new(false), false)?;
     }
-    // Where a text has its file is only a hint: a place that cannot be written holds no text back.
-    let _ = links::keep(held, root);
-    let files = FsFiles::of(root.clone());
-    let place = places.acquire(&files, SELECTED)?.ok_or_else(stale)?;
-    let next = old.next(artifact)?;
-    let mut rejected = None;
-    let done = root.whole(&place, &next.bytes(), |temp, path| {
-        let check = (|| {
-            if old != Head::read(root)? {
-                return Err(stale());
-            }
-            pending.check()?;
-            validate()
-        })();
-        if let Err(e) = check {
-            rejected = Some(e);
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        std::fs::rename(temp, path)?;
-        pending.retain();
-        root.sync()?;
-        if old.serial <= 1 {
-            let marker = root.file(NUMBERED)?;
-            if !marker.try_exists()? {
-                std::fs::File::create_new(marker)?.sync_all()?;
-                crate::sync_directory(&root.path)?;
-            }
-        }
-        root.check()
-    });
-    if let Some(e) = rejected {
-        return Err(e);
-    }
-    if let Err(e) = done {
-        if !pending.keep {
-            return Err(storage(e));
-        }
-        let error = Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain");
-        return held.with(|s| {
-            s.drafts.opening = Opening::Refused(error.clone());
-            Err(error)
-        });
-    }
-    held.with(|s| {
-        s.drafts.opening = Opening::Ready(next);
-        s.drafts.saved_inventory = inventory;
-        Ok(())
+    let _ = links::keep(h, r);
+    let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
+    h.with(|s| Ok(s.drafts.written_heads.push(next.clone())))?;
+    next.commit(h, (r, &places, notice, old.serial <= 1, menu), p, &mut |_| {
+        (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f())
     })?;
-    for obsolete in [old.previous, old.retiring].into_iter().flatten() {
-        obsolete.retire(root);
-    }
+    h.with(|s| {
+        if let Some(tabs) = tabs {
+            s.drafts.selected_tabs = Some((next_digest, tabs));
+        }
+        Ok((s.drafts.opening, s.drafts.good, s.drafts.saved_inventory) = (Opening::Ready(next), vec![], inventory))
+    })?;
+    [old.previous, old.retiring].into_iter().flatten().for_each(|o| o.retire(r));
     Ok(())
 }
 
@@ -540,31 +838,30 @@ pub(super) struct Input {
     folder: PathBuf,
     snapshot: Tabs,
 }
-
 pub(super) struct Prepared {
     inventory: u64,
     root: Root,
     artifact: Artifact,
+    tabs: Vec<Tab>,
     pending: Pending,
 }
 impl Prepared {
-    pub(super) fn commit(mut self, held: &mut impl Held) -> Result<(), Error> {
-        publish(held, &self.root, self.artifact, self.inventory, || Ok(()), &mut self.pending)
+    pub(super) fn commit(self, held: &mut impl Held, notice: Option<&Notice>) -> Res<()> {
+        let Self { inventory, root, artifact, tabs, mut pending } = self;
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending)
     }
 }
 impl Input {
-    pub(super) fn take(s: &DocumentStore) -> Result<Option<Self>, Error> {
+    pub(super) fn take(s: &DocumentStore) -> Res<Option<Self>> {
         let Some(folder) = &s.private else { return Ok(None) };
         let mut snapshot = s.snapshot()?;
-        // The native log already records the opening's reference preferences.
         snapshot.preferences = None;
         Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot }))
     }
-
-    pub(super) fn prepare(self, native: Option<&[u8]>) -> Result<Prepared, Error> {
+    pub(super) fn prepare(self, native: Option<&[u8]>) -> Res<Prepared> {
         let Self { inventory, folder, snapshot } = self;
-        let root = FsFiles::inside(&folder, "saves").and_then(|s| s.root(true)).map_err(storage)?.unwrap();
-        crate::sync_directory(&folder).map_err(storage)?;
+        let root = saves_root(&folder, true).map_err(storage)?.unwrap();
+        place::sync_dir(&folder, true).map_err(storage)?;
         let (file, path, mut out) = loop {
             let file = format!("texts-{:016x}", RandomState::new().hash_one(()));
             let path = root.file(&file).map_err(storage)?;
@@ -576,21 +873,14 @@ impl Input {
         };
         let mut pending = Pending::new(path.clone())?;
         let digest = snapshot.write_framed(&mut out)?;
-        out.sync_all().map_err(storage)?;
+        place::durable_step("texts_write", &path);
+        (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
         drop(out);
-        root.sync().map_err(storage)?;
-        pending.seal()?;
-        if fingerprint(&path, &AtomicBool::new(false))? != digest {
+        (root.sync().map_err(storage)?, pending.seal()?);
+        if fingerprint(&path, &Stop::new(false))? != digest {
             return Err(Error::new(DIGEST, "document generation readback"));
         }
-        let item = Artifact { file, digest, manifest: None, native: native.map(sha256_hex) };
-        Ok(Prepared { inventory, root, artifact: item, pending })
-    }
-}
-
-impl Artifact {
-    pub(super) fn archive(name: &str, manifest: &str, root: &Root, stop: &AtomicBool) -> Result<Self, Error> {
-        let digest = fingerprint(&root.file(name).map_err(storage)?, stop)?;
-        Ok(Self { file: name.into(), digest, manifest: Some(manifest.into()), native: None })
+        let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex) };
+        Ok(Prepared { inventory, root, artifact, tabs: snapshot.tabs, pending })
     }
 }

@@ -25,7 +25,7 @@ internal static partial class Program
         K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3AChoiceIsForTheListedTexts,
         K2P3TheWindowLeavesOnTheSolversWord, K2P3TheWayBackEndsWithItsScript, K2P3ACopiedTextStopsTheRowsOfItsScript, K2P3AFileIsReplacedOnTheSolversYes,
         K2P3ARefusedExitAsksAnew, K2P3TheQuestionsAnswersStayInView, K2P3TheWindowsOwnPartKeepsTheOrder, K2P3TheRowsScriptSaysWhatTheSessionSays, K2P3TheHostIsCalledInOnePlace,
-        K2P3NoSampleOutsideSampleMode,
+        K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold,
     }.Select(run => (run.Method.Name, run));
 
     private const string K2P3Unknown = "refused: its outcome is unknown", K2P3Moved = "refused: " + SessionGate.Changed;
@@ -532,6 +532,31 @@ internal static partial class Program
         last = new K2P3Host(); last.Beside(K2P3NewScript); last.Run("file.document.new", "script"); Equal(last.Set.Active.Id, "untitled-2", "the earlier one was");
         // The document comes into view once the list has it.
         last = new K2P3Host(); last.Fail("documents"); last.Run("file.document.open", last.File("a.6cs", "one")); for (int step = 0; step < 4; step++) last.Services.Settle(); Equal((last.Set.Active.Id, last.Said[^1], last.Rows("file.document.open")), ("solves/a.6cs", "opened a.6cs", 1), "an open whose list came later");
+    }
+
+    // D1. Never: "saved" alone where the folder could not confirm the file (a network folder), nor these words of a save that was
+    // confirmed, of another call's, or of one that failed.
+    private static void K2P3ASaveThatNothingConfirmsSaysSo()
+    {
+        const string place = "written and read back, but this place can not confirm that it is durable", says = ", but the disk did not confirm that it outlasts a power cut";
+        var (host, _) = K2P3Script();
+        foreach (var (row, argument, name) in new[] { ("file.document.save", (string?)null, "a.6cs"), ("file.document.save_as", K2P3Path("b.6cs"), "b.6cs"), ("file.document.save", "session", "Session") })
+        {
+            host.Change("receipt " + row, receipt => receipt["document"]!["unconfirmed"] = place); int lines = host.Said.Count;
+            Equal((host.Run(row, argument), host.Said[^1], host.Said.Count), (null, "saved " + name + says, lines + 1), row); Equal((host.Run(row, argument), host.Said[^1]), (null, "saved " + name), row + ", confirmed");
+        }
+        host.Change("receipt file.document.save", receipt => (receipt["document"]!["left_out"], receipt["document"]!["unconfirmed"]) = (3, place));
+        host.Run("file.document.save", "session"); Equal(host.Said[^1], "saved Session, without your words on solves and macros (3)" + says, "both");
+        host.Change("receipt file.document.save", receipt => receipt["document"]!["unconfirmed"] = null); host.Run("file.document.save", "session"); Equal(host.Said[^1], "saved Session", "a field with nothing in it");
+        var quick = new K2P3Host { Quick = true }; quick.Run("file.log.check", quick.File("m.c600log", "a good log")); quick.Change("result 2", one => one["value"]!["unconfirmed"] = place); quick.Run("file.log.export", "solves/x.c600log"); Equal(quick.Said[^1], "saved x.c600log" + says, "an export");
+    }
+
+    // D1. Never: an opening whose last texts did not read, and nobody hears of it.
+    private static void K2P3TextsThatWereNotReadAreTold()
+    {
+        static string List(string unread) => $$$"""{"version":1,"opening":"o1","session_file":null,"active":null,"documents":[],"recordings":null,"drafts":{"back":[],"kept":[],"unread":{{{unread}}}}}""";
+        Equal(ServiceAnswers.Inventory(List("""{"code":"KN4:resource_limit.disk_full","message":"KN4:resource_limit.disk_full: the drive is not there"}"""))!.Unread, "the drive is not there", "the reason");
+        Equal(ServiceAnswers.Inventory(List("null"))!.Unread, null, "texts that were read");
     }
 
     // P3-26: the window keeps what it has until a whole list comes whose texts are those of their digests. One that is none is read again.

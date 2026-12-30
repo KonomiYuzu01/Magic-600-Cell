@@ -16,7 +16,7 @@ use std::time::Duration;
 use c600_command::{Origin, Scramble, TableWay};
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
-use c600_shell_host::preview::{m6h_preview_moved, m6h_preview_result, m6h_preview_scrub};
+use c600_shell_host::preview::{m6h_preview_build, m6h_preview_moved, m6h_preview_result, m6h_preview_scrub};
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -283,11 +283,31 @@ fn the_windows_tests_have_the_hosts_own_answers() {
     kept.case(&host, "program, shown");
     host.invoke_with("operation.execute", &named(made));
     kept.told(&host, "program, committed");
+    // The word stays when its script gets another text, and says so.
+    host.present();
+    let (made, _) = host.invoke_with("file.document.new", r#"{"kind":"script"}"#);
+    let script = field(made.get("document").expect("the document"), "document").to_owned();
+    host.edit_script(&script, PROGRAM);
+    host.came(&document, "opened", &Value::Array(vec![Value::String(script.clone())]).canonical());
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    host.invoke("tool.flow.shown");
+    assert_eq!(field(&host.ran().1, "state"), "preview");
+    host.edit_script(&script, "// another text\n");
+    kept.case(&host, "program, older text");
 
     // A word of the menu, which has a commit call of its own.
     let jumble = Host::open_puzzle("answers-jumble", Puzzle::JumbleOn);
     preview(&jumble, &draft("letters", Value::Array(vec![menu_letter(0, 1), menu_letter(3, 2)])));
     kept.case(&jumble, "menu word");
+
+    // The same word as a repair, which the window has built by a call of its own and reads from that call's answer.
+    let letters = [[0u32, 1], [3, 2]];
+    // SAFETY: a live handle and readable letters of the count that is given.
+    let code = unsafe { m6h_preview_build(jumble.host, letters.as_ptr(), letters.len() as u32) };
+    jumble.ok(code, "the repair");
+    let built = jumble.answer();
+    kept.case(&jumble, "repair");
+    kept.also("built", steady(built));
 
     kept.0.push(("origins".to_owned(), origins()));
     let lines: Vec<String> = kept

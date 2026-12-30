@@ -570,6 +570,9 @@ fn mnh5_frame_never_waits_and_slow_read_cancels_promptly() {
     if let Some(silent) = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("sort.exe"))
     {
         let blocked_host = Host::open_puzzle("mnh5-blocked", Puzzle::JumbleOn);
+        // Nothing but the cancel stops the child in the time that the test waits.
+        // SAFETY: a live handle, used on this thread only and between calls.
+        unsafe { &mut *blocked_host.host }.watch_run_deadline(2 * clock::GUARD);
         for key in ["KeyJ", "KeyK", "KeyL"] {
             assert_eq!(blocked_host.press(key).press, M6H_PRESS_COMMITTED);
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text.Json;
 using Godot;
@@ -36,11 +37,11 @@ internal static class ShellMotion
 
     /// <summary>K2 P2: the host runs another session. The keys that waited for an answer or a sweep of the earlier one were
     /// pressed in that solve: they are not sent to this one.</summary>
-    internal static void Forget()
+    internal static IReadOnlyList<MotionKey> Forget()
     {
         Posted = 0;
-        Keys.Forget();
         _send = null;
+        return Keys.Forget();
     }
 
     internal static void KeyPosted(bool staticMotion)
@@ -58,6 +59,8 @@ internal static class ShellMotion
 
     private static void Drain()
     {
+        // A row that takes the picked piece waits for the click whose answer is still on its way.
+        Keys.Clicking = ShellPick.Picking;
         if (_send is { } send) Keys.Drain(key => send(key, false));
         if (Keys.Count == 0) _send = null;
     }

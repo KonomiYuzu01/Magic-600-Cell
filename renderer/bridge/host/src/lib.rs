@@ -1176,6 +1176,8 @@ impl ShellHost {
                 // The next opening tells of what the worker still did, as it does after an end of the program.
                 self.retired = self.keys.away.take().map(|away| away.position);
                 self.opening = services::fresh_opening();
+                // The solve went with the worker. Its folder is let go, or nobody could open it again here.
+                let _ = lifecycle::closing(&mut self.lifecycle);
                 return Err((M6H_E_SESSION, error));
             }
         };
@@ -1473,7 +1475,8 @@ impl ShellHost {
         self.solves.watch = watch;
     }
 
-    /// [`ShellHost::watch_pose_trees`] for the worker of the open research session, before each of its jobs.
+    /// [`ShellHost::watch_pose_trees`] for the worker of a research session, before it opens and before each of its
+    /// jobs.
     #[doc(hidden)]
     pub fn watch_research(&mut self, watch: Option<WorkerWatch>) {
         self.research.watch(watch);
@@ -3619,7 +3622,8 @@ pub unsafe extern "C" fn m6h_answer(handle: *mut ShellHost, buffer: *mut u8, cap
 /// revision of the newest frame the shell saw presented (0 for none). `*out_pass` gets 1 when the control passed and
 /// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`]. So does this call when unsaved
 /// documents would go with the session, which then stays open (K2 P3). A solve that is being opened beside it is stopped
-/// first and waited for to its next transaction ([`lifecycle::m6h_lifecycle_start`]), unless those documents refuse.
+/// once the session goes, and waited for to its next transaction ([`lifecycle::m6h_lifecycle_start`]): a close that fails
+/// leaves it.
 ///
 /// # Safety
 ///
@@ -3641,7 +3645,6 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.end_keys(Wait::End)?;
             if shell.opens() {
                 lifecycle::nothing_unsaved(shell)?;
-                shell.finish_opening();
             }
             if shell.lifecycle.durable() {
                 let record = lifecycle::close(shell)?;
@@ -3651,6 +3654,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
                 return Ok(());
             }
             lifecycle::nothing_unsaved(shell)?;
+            shell.finish_opening();
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             shell.trees.close();
             shell.past.on_session_end(&mut shell.host.backend);

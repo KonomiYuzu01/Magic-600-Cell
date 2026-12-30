@@ -787,8 +787,9 @@ impl ShellHost {
         let sequence = self.results.latest;
         let adopted = (engine_revision <= self.revision).then_some(self.revision);
         let after_frame = self.last_frame.sequence;
-        // A session's opening is no command, so the checker gets no line for it.
-        if self.results.record && step.row.is_some() {
+        // A session's opening is no command, so the checker gets no line for it, nor for one that ended without its solve.
+        let ended = step.source == Source::Job && step.command.is_none();
+        if self.results.record && step.row.is_some() && !ended {
             self.results.waiting.push_back(sequence);
         }
         self.results.entries.push_back(Entry {

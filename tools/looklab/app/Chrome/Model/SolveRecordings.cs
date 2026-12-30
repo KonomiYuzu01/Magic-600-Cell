@@ -19,7 +19,7 @@ public sealed class SolveRecordings
 
     private readonly HashSet<(string Name, long? Steps, string? Digest)> discarded = new();
 
-    // How many recordings have started: two of one name are not the same.
+    // How many recordings have started, since two of one name are not the same.
     private long starts;
     public string? Capturing { get; private set; }
     public long CapturedSteps { get; private set; }
@@ -46,9 +46,10 @@ public sealed class SolveRecordings
     public const string StartNamed = RecPrefix;
     private string Starts(string name) => name.Length == 0 ? EffectiveName : name.Trim();
 
-    /// <summary>What a close, a new solve or another one would lose, and how far it is: the engine keeps a recording only once it has
-    /// stopped.</summary>
-    public (string Name, string Of)? Running => Capturing is { } name ? ($"The recording {name} that still runs, {SolveHistory.Counted(CapturedSteps, "step")}", FormattableString.Invariant($"{starts}: {CapturedSteps}")) : null;
+    /// <summary>A recording that runs, as what would be lost (<see cref="SolveMacros.Unstopped"/>): steps is its length where the
+    /// session says it, and since a recording only grows, it says which one a yes was for.</summary>
+    internal (string Name, string Of) Unstopped(string name, long? steps) =>
+        ($"The recording {name} that still runs{(steps is { } count ? ", " + SolveHistory.Counted(count, "step") : "")}", FormattableString.Invariant($"{starts}: {steps}"));
 
     public SolveRecording? Shown
     {
@@ -94,9 +95,7 @@ public sealed class SolveRecordings
     public bool Take(CommandReceipt receipt, SolveMoment? was, SolveMoment? now)
     {
         if (now == null || now.Opening != was?.Opening) { Forget(); return false; }
-        if (now.Mode != "jumble_off") { (Capturing, CapturedSteps) = (null, 0); return false; }
         bool ran = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
-        if (ran && receipt.Row == "session.reset") { (Capturing, CapturedSteps) = (null, 0); return true; }
         if (ran && receipt.Row == RecordingCall.Start) { starts++; (Capturing, CapturedSteps) = (Arg(receipt.Args, "name") ?? Capturing, 0); return true; }
         if (ran && receipt.Row == RecordingCall.Stop)
         {
@@ -110,13 +109,15 @@ public sealed class SolveRecordings
             if (Arg(receipt.Args, "recording") is { } conv) { Focus = conv; discarded.RemoveWhere(d => d.Name == conv); }
             return true;
         }
-        return Capturing != null && !RecordingCall.Is(receipt.Row ?? "");
+        if (Capturing == null) return ran && receipt.Row == "session.reset";
+        return !RecordingCall.Is(receipt.Row ?? "");
     }
 
-    public void Follow(SolveRecordingState? state, bool jumbleOn)
+    // A recording runs on over a crossing that an undo or a redo makes, and it is shown so, though nothing can stop it in Jumble.
+    public void Follow(SolveRecordingState? state)
     {
         if (state == null) return;
-        (Capturing, CapturedSteps, Items) = (jumbleOn ? null : state.Capturing, jumbleOn ? 0 : state.CapturedSteps, state.Items);
+        (Capturing, CapturedSteps, Items) = (state.Capturing, state.CapturedSteps, state.Items);
         if (Focus != null && Items.All(item => item.Name != Focus)) Focus = null;
     }
 

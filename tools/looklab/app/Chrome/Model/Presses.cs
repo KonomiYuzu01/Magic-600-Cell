@@ -10,6 +10,10 @@ public readonly record struct Sight(ulong Opening, ulong Revision, ulong Preview
 {
     /// <summary>K2 P4-05: the word that the window said is being worked out (0 for none).</summary>
     public ulong Working { get; init; }
+    /// <summary>A click on the picture had no answer yet, and the count that goes on where another click is made or this one picks
+    /// nothing.</summary>
+    public bool Clicking { get; init; }
+    public int Clicks { get; init; }
 }
 
 /// <summary>One press of a row, with what the solver saw at it.</summary>
@@ -49,7 +53,9 @@ public sealed class Presses
     public static bool OfPreview(string row) => Commits(row) || row == "operation.preview.cancel";
     /// <summary>The rows that are about what the views draw: a commit, and a row that takes the picked cap. A turn, an undo and
     /// a redo are about the state that they meet: they act in the order of the presses.</summary>
-    public static bool OfPicture(string row, string? argument) => Commits(row) || argument == null && row is "target.current.set" or "grip.select";
+    public static bool OfPicture(string row, string? argument) => Commits(row) || Picks(row, argument);
+    /// <summary>The rows that take the picked piece. Until a click on its way is answered that is not the piece the solver means.</summary>
+    public static bool Picks(string row, string? argument) => argument == null && row is "target.current.set" or "grip.select";
 
     public Sight Look() => seen();
     public string? Why(string row, string? argument) => why(row, argument);
@@ -64,6 +70,7 @@ public sealed class Presses
         Sight now = stands();
         if (now.Opening != press.Seen.Opening) return SessionRows.OtherSession;
         if (picture && now.Revision != press.Seen.Revision) return Moved;
+        if (press.Seen.Clicking && Picks(press.Row, press.Argument) && (now.Clicking || now.Clicks != press.Seen.Clicks)) return ClickMoved;
         if (!preview) return null;
         // K2 P4-05: while a word is worked out a cancel ends that work and nothing else, so it is for the work that was seen, whatever
         // the older preview beside it is and whether a frame showed that one. A commit is refused in that time (the preview says why),

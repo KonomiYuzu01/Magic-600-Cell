@@ -18,6 +18,7 @@ internal static partial class Program
         (nameof(K2StripAnOvertakenListDoesNothing), K2StripAnOvertakenListDoesNothing),
         (nameof(K2StripOnlyAPressSearches), K2StripOnlyAPressSearches),
         (nameof(K2StripTheListIsTheHosts), K2StripTheListIsTheHosts),
+        (nameof(K2StripAListThatWentDoesNotComeBack), K2StripAListThatWentDoesNotComeBack),
         (nameof(K2StripNotKnownIsNoNumber), K2StripNotKnownIsNoNumber),
         (nameof(K2StripAWrongRoleIsNamed), K2StripAWrongRoleIsNamed),
         (nameof(K2StripAPressMovesNoView), K2StripAPressMovesNoView),
@@ -273,14 +274,32 @@ internal static partial class Program
         Check(Repo(K2P4Shell + "SolvingSteps.cs").Contains("model.Drop(Preview, Pane, DropZone.Left)", StringComparison.Ordinal), "the preview stands in the steps");
     }
 
+    // D-096: a list goes with its place or its buffers. When these come back, by an undo for one, the list does not: a press asks for it.
+    private static void K2StripAListThatWentDoesNotComeBack()
+    {
+        foreach (Action<K2StripHost, bool> moves in new Action<K2StripHost, bool>[] { (one, back) => one.Target = back ? 431 : 600, (one, back) => one.A = back ? 115 : 5, (one, back) => one.B = back ? 237 : null })
+        {
+            K2StripHost host = K2StripListed(); int asked = host.Asked.Count(one => one == "setup.rows");
+            host.Change(() => moves(host, false)); host.Frames(); Equal(host.Strip.Ways, null); Check(host.Strip.Reason is { Length: > 0 }, "nothing says why the list went");
+            host.Change(() => moves(host, true)); host.Frames(50); Equal((host.Strip.Ways, host.Strip.Reason), ((StripWays?)null, SolveStrip.PressAgain), "the list comes back unasked"); Equal(host.Asked.Count(one => one == "setup.rows"), asked + 1, "the ways are asked for without a press");
+            host.Strip.Search("target"); host.Frames(); Equal(host.Strip.Ways!.Position, 431, "the press brings no list");
+        }
+        // What leaves the place and the buffers alone leaves the list.
+        K2StripHost kept = K2StripListed(); kept.Change(() => { }); kept.Frames(); Check(kept.Strip.Ways != null, "a change elsewhere takes the list away");
+    }
+
     // After a commit the strip says from when the Target is, shows what is true now, and names nothing by itself.
     private static void K2StripAfterACommitTheTargetIsNamedAgainByAPress()
     {
         K2StripHost host = K2StripOpen(); Equal((host.Strip.Note, host.Strip.Again), ((string?)null, false)); (host.WantedAt, host.Holds) = (431, 364); host.Turn(); host.Frames(); Equal((host.Strip.Note, host.Strip.Again), (SolveStrip.Before, true));
         Equal(K2StripSays(host, "wanted"), "Wanted 364 in the Target"); Equal(K2StripSays(host, "target"), "Target 431 holds 364"); host.Frames(200); Equal(host.Sent.Count, 0, "the Target is named again by itself");
-        host.Strip.NameAgain(); Equal(host.Sent.Single(), """target.current.set {"piece":364,"destination":431}"""); host.Frames(); Equal((host.Strip.Note, host.Strip.Again), ((string?)null, false)); host.Strip.NameAgain(); Equal(host.Sent.Count, 1, "a Target that is as of now is named again");
+        host.Strip.NameAgain(); Equal(host.Sent.Single(), """target.current.set {"piece":364,"destination":431}"""); host.Frames(); Equal((host.Strip.Note, host.Strip.Again), ((string?)null, false)); int said = host.Said.Count; host.Strip.NameAgain(); Equal(host.Sent.Count, 1, "a Target that is as of now is named again");
+        // D-100: the second press of a double click changes nothing, so it does not say that the solve changed.
+        Equal(host.Said.Count, said, "the second press says: " + host.Said.LastOrDefault());
         // Another surface named another Target meanwhile: the press is for the one that stands there now, and that is as of now.
-        host.Turn(); host.Frames(); host.OnPrepare = () => host.Change(() => (host.Target, host.NamedAt) = (600, host.State)); host.Strip.NameAgain(); Equal((host.Sent.Count, host.Target), (1, (int?)600)); Equal(host.Said[^1], "target.current.set: " + SolveRail.Moved);
+        host.Turn(); host.Frames(); host.OnPrepare = () => host.Change(() => (host.Target, host.NamedAt) = (600, host.State)); host.Strip.NameAgain(); Equal((host.Sent.Count, host.Target), (1, (int?)600)); Equal(host.Said.Count, said, "the Target that stands is as of now, and something is said");
+        // Without a Target there is nothing to name again.
+        host.Turn(); host.Frames(); host.OnPrepare = () => host.Change(() => host.Target = null); host.Strip.NameAgain(); Equal((host.Sent.Count, host.Said[^1]), (1, "target.current.set: " + SolveRail.Moved));
     }
 
     // Each reason is the host's sentence, where the list would stand.

@@ -76,7 +76,9 @@ public sealed class FileChoice
     public const int Patience = 20;
 
     // Whether the window can go now. The engine does not end well over a dialog or its thread, so a dialog that stands is asked to
-    // close first, once (`close` says whether it was up), and `again` runs once, a step after its answer or when its time is over.
+    // close first (`close` says whether it was up), and `again` runs once, a step after its answer or when its time is over. A
+    // question of the dialog's own may take the first request, so one that still stands in the middle of its time is asked once more.
+    // Each later close asks it anew.
     public bool Leaves(Action again, Func<bool> close, Action<Action> later)
     {
         void Wait(int left, bool asked)
@@ -87,10 +89,10 @@ public sealed class FileChoice
                 again();
                 return;
             }
-            asked = asked || standing != null && close();
+            if (standing != null && (!asked || left == Patience / 2)) asked = close();
             later(() => Wait(Math.Min(left - 1, standing != null ? left : 1), asked));
         }
-        if (!leaving && (standing == null || waited)) return true;
+        if (!leaving && (standing == null || waited)) { waited = false; return true; }
         if (!leaving) { leaving = true; Wait(Patience, false); }
         return false;
     }
@@ -254,16 +256,22 @@ public sealed class FileChoice
     }
 
     /// <summary>The digest (64 hexadecimal digits) that a small JSON file has under this name, or nothing.</summary>
-    public static string Digest(string path, string field, int most = 1 << 20)
+    public static string Digest(string path, string field, int most = 1 << 20) => TryDigest(path, field, out string digest, most) ? digest : "";
+
+    /// <summary>Reads <see cref="Digest"/>, returning false only when the file could not be read due to an I/O or access fault.</summary>
+    public static bool TryDigest(string path, string field, out string digest, int most = 1 << 20)
     {
+        digest = "";
         try
         {
-            if (new FileInfo(path) is not { Exists: true } file || file.Length > most) return "";
+            if (new FileInfo(path) is not { Exists: true } file || file.Length > most) return true;
             using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(path));
-            return document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String
-                && value.GetString() is { Length: 64 } text && text.All(Uri.IsHexDigit) ? text : "";
+            if (document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String
+                && value.GetString() is { Length: 64 } text && text.All(Uri.IsHexDigit)) digest = text;
+            return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return ""; }
+        catch (JsonException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Redacts a full disk path to its bare file or folder name for console records; relative archive names stay as typed.</summary>

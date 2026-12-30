@@ -695,7 +695,7 @@ fn a_stop_that_comes_after_a_document_job_began_to_write_does_not_cancel_it() {
     let Status::Running(job) = export.status else { panic!("{:?}", export.status) };
     f.layer.run_jobs();
     word.send(()).unwrap();
-    begun.recv().unwrap();
+    begun.recv_timeout(GUARD).unwrap();
     for _ in 0..2 {
         let stop = f.press("job.stop", json::object([("job", Value::Int(job as i64))]));
         word.send(()).unwrap();
@@ -763,13 +763,13 @@ fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
             };
             if writing > 0 {
                 word.send(()).unwrap();
-                begun.recv().unwrap();
+                begun.recv_timeout(GUARD).unwrap();
             }
             if writing % 2 == 1 {
                 word.send(()).unwrap();
                 until(&f, &["export"]);
                 if writing == 3 {
-                    begun.recv().unwrap();
+                    begun.recv_timeout(GUARD).unwrap();
                 }
                 // A run's thread holds the end until its answer is told.
                 let limit = Instant::now() + GUARD;
@@ -830,7 +830,7 @@ fn a_document_job_that_breaks_frees_its_destination_before_it_is_told() {
         let export = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
         f.layer.run_jobs();
         word.send(()).unwrap();
-        begun.recv().unwrap();
+        begun.recv_timeout(GUARD).unwrap();
         if ended {
             f.layer.restart(Secret::fixed([7; 32]));
             f.layer.restart(Secret::fixed([7; 32]));
@@ -864,7 +864,7 @@ fn a_layer_goes_without_waiting_for_its_document_job() {
         f.layer.run_jobs();
         if writing {
             word.send(()).unwrap();
-            begun.recv().unwrap();
+            begun.recv_timeout(GUARD).unwrap();
         }
         beside_the_worker(&word, &format!("the layer waited for the thread (writing: {writing})"), || drop(f));
         let _ = (word.send(()), word.send(()));

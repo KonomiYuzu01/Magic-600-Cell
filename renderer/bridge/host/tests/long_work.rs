@@ -12,6 +12,8 @@
 //! 6. A stop leaves half of something: of the act, which goes on, or of the job that was to stop.
 //! 7. An act that is short today takes another way than it had.
 //! 8. The worker dies with the act, and the window says for ever that it runs, or cannot be closed; or the act is done again.
+//!    Or the solve that the solver is told to open again does not open, since the lost act holds it; or another solve that
+//!    stands beside it is gone, or has no receipt.
 //! 9. What the window asks or reads meanwhile takes something from it: a receipt that names no solve or another one, a
 //!    drawing that goes although its call is refused, a script that the editor has open and the host no longer knows, or a
 //!    text that is judged for another puzzle than the open one.
@@ -808,6 +810,64 @@ fn a_worker_that_dies_leaves_nothing_that_runs() {
         drop(run);
         let after = reopened(&folder.at("a"));
         assert_eq!((after.1, after.2), if name == "first" { (before.1, 0) } else { (LEFT, STEPS) });
+    }
+}
+
+/// 8. The worker dies with or without another solve that stands beside the open one. The solve opens again in the same
+/// window, the other one is taken over or stopped with one receipt, and the close ends.
+#[test]
+fn a_worker_that_dies_leaves_every_solve_to_be_opened() {
+    for way in ["again", "stop", "take", "close"] {
+        let (folder, run) = (Temp::new(&format!("lost-{way}")), Run::new());
+        run.turned(&folder.at("b"));
+        run.turned(&folder.at("a"));
+        let before = run.stands();
+        let job = (way != "again").then(|| run.begins(&folder.at("b")));
+        // SAFETY: a live handle.
+        unsafe { (*run.host).watch_acts(Arc::new(|now| assert!(now != ActStep::Turned(0), "a test ends the worker"))) };
+        let ticket = run.acts("session.rollback", &run.back_to(3));
+        let (until, mut answer) = (Instant::now() + Duration::from_secs(60), M6hKeyAnswer::default());
+        while answer.ticket == 0 {
+            assert!(Instant::now() < until, "the act runs for ever");
+            // SAFETY: a live handle and a writable answer.
+            unsafe { m6h_key_poll(run.host, &mut answer) };
+        }
+        assert_eq!((answer.ticket, answer.code), (ticket, M6H_E_SESSION));
+        assert!(run.error().contains("Open the solve again"), "{}", run.error());
+        // SAFETY: a live handle.
+        unsafe { (*run.host).watch_acts(Arc::new(|_| ())) };
+        let (_, latest) = run.told(0);
+        let ends = |job: Option<u64>, outcome: &str| {
+            let (told, _) = run.told(latest);
+            let mine: Vec<_> = told.iter().filter(|one| at(one, "job") == &Value::Int(job.unwrap() as i64)).collect();
+            assert_eq!(mine.len(), 1, "{way}: {told:?}");
+            assert_eq!(at(mine[0], "outcome"), &text(outcome), "{way}");
+        };
+        match way {
+            "take" => {
+                // SAFETY: a live handle.
+                run.ok(unsafe { m6h_lifecycle_take(run.host, job.unwrap()) });
+                ends(job, "committed");
+                assert_eq!(run.stands().1, before.1);
+                run.close();
+            }
+            "stop" => {
+                // SAFETY: a live handle and a writable answer.
+                run.ok(unsafe { m6h_job_cancel(run.host, M6H_JOB_OPENING, job.unwrap(), &mut 0) });
+                ends(job, "cancelled");
+            }
+            // SAFETY: a live handle and a writable answer.
+            "close" => _ = unsafe { m6h_close_session(run.host, 0, &mut 0) },
+            _ => {}
+        }
+        if way == "again" || way == "stop" {
+            run.open("session.resume", &folder.at("a"));
+            assert_eq!(run.stands().1, before.1, "{way}");
+            run.close();
+        }
+        drop(run);
+        assert_eq!(reopened(&folder.at("a")), before, "{way}");
+        assert_eq!(reopened(&folder.at("b")).1, before.1, "{way}");
     }
 }
 

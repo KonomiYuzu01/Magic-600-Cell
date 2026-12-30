@@ -535,6 +535,23 @@ public sealed class PaletteModel
     public string Label(string command) => registry.Commands.TryGetValue(command, out ChromeCommand? row) ? row.Label : command;
     // Argument entry: typed mode with the row's id and the words of the argument it has, waiting for the rest.
     public static string Entry(string command, string? given = null) => "> " + command + " " + (given == null ? "" : given.Replace(CallLine.Join, ' ') + " ");
+    // Whether the palette's query is taking the solver's own words (an alias, a path, or a command's name argument such as a macro's)
+    // rather than plain command words: plain command search keeps the input method off.
+    public static bool TakesOwnWords(string? text, bool aliasFor, bool waits)
+    {
+        if (aliasFor || waits) return true;
+        string trimmed = (text ?? "").TrimStart();
+        if (trimmed.StartsWith('=')) return true;
+        if (trimmed.StartsWith('>')) trimmed = trimmed[1..].TrimStart();
+        int split = trimmed.IndexOfAny(new[] { ' ', '(' });
+        if (split <= 0) return false;
+        string head = trimmed[..split], rest = trimmed[(split + 1)..];
+        if (head.StartsWith("macro.", StringComparison.Ordinal) || head.StartsWith("recording.", StringComparison.Ordinal)) return true;
+        if (head == "operation.preview") return rest.Contains(LibraryModel.PreviewArgument, StringComparison.OrdinalIgnoreCase);
+        if (head is ResearchDesk.OpenRow or ResearchDesk.FilesRow or ResearchDesk.Import or "filter.save" or "filter.load" or "file.document.open" or "file.document.save_as" or "file.solve.record.export"
+            || head.StartsWith("file.log.", StringComparison.Ordinal) || head.StartsWith("file.macro.", StringComparison.Ordinal)) return true;
+        return head == "workspace.set" && rest.Contains("save:", StringComparison.OrdinalIgnoreCase);
+    }
     // K2 P0 (R5): the first words of the row's argument that the text in the palette's field gives, or null: the row's own
     // ("B" of the B key's row), a typed call's, or the last words of a search that finds the row by its other words. A
     // text that is the row's whole label gives none.

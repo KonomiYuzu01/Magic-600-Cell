@@ -149,9 +149,9 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             Redraw();
         }
         // The selection is told only while no key is on its way: the call would wait for it.
-        if (!seat.Waits())
+        if (!seat.Waits() && _filter.Select(host, Selected))
         {
-            _filter.Select(host, Selected);
+            _panel?.Refresh();
         }
     }
 
@@ -183,7 +183,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             return;
         }
         host.By = asked;
-        _filter.Follow(host, _adopted);
+        _filter.Follow(host, _adopted, true);
         act(host);
         panel.Refresh();
         Redraw();
@@ -384,6 +384,8 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         public UserEvent? By { get; set; }
 
         public string Opening => _seat.Feed.Last?.Opening ?? "";
+
+        public long Now => (long)Time.GetTicksMsec();
 
         public bool Serial(out ulong serial) => _library.FilterSerial(_seat.Host, out serial) == HostLibrary.Ok;
 

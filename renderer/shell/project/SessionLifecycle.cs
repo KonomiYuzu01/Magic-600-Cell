@@ -102,8 +102,8 @@ internal interface ISolveHost
 /// solve, or a practice copy in a window of its own.</summary>
 internal enum SolveAsks { Row, Ended, Mix, Copy }
 
-/// <summary>A question to the solver: its title, its lines and its answers. The last answer is the one that changes nothing
-/// more: leaving the question gives it.</summary>
+/// <summary>A question to the solver: its title, its lines and its answers. The first one has the keyboard. The last answer is the one
+/// that changes nothing more, unless <see cref="Stays"/> names it: leaving the question gives it.</summary>
 internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, IReadOnlyList<string> Lines, IReadOnlyList<string> Answers)
 {
     /// <summary>The unsaved documents that a yes gives up, each at the text that the solver was shown. With any of them it is the
@@ -112,6 +112,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
 
     /// <summary>What else a yes gives up, as it was when the question named it (<see cref="SessionLifecycle.Drops"/>).</summary>
     public IReadOnlyList<Loss> Drops { get; init; } = Array.Empty<Loss>();
+
+    /// <summary>The answer that leaving the question gives.</summary>
+    public string Stays { get => _stays ?? Answers[^1]; init => _stays = value; }
+    private readonly string? _stays;
 
     /// <summary>The puzzle that a yes makes, by the host's name of it, where the question of a new solve asks for it
     /// (<see cref="SessionLifecycle.Choose"/>), or null.</summary>
@@ -211,6 +215,8 @@ internal sealed class SessionLifecycle
     public const int UnsavedExit = 4;
     /// <summary>The exit code of a unit's practice copy that did not open (<see cref="PracticeWindow.MustOpen"/>).</summary>
     public const int UnopenedExit = 5;
+    /// <summary>The exit code of a unit that lost something with its close, or whose solve did not close whole (<see cref="UnitEnd"/>).</summary>
+    public const int LostExit = 6;
     private const string UnknownOutcome = "unknown_outcome", CopyWords = ", recovery folder ";
     private static readonly Regex Code = new(@"\A(?:KN\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
     private static readonly Regex SystemNumber = new(@"\s*\(os error \d+\)", RegexOptions.CultureInvariant);
@@ -221,6 +227,8 @@ internal sealed class SessionLifecycle
     private string? questioned, practised, copy;
     // The solver's yes gives texts up right now: no other row begins.
     private bool choosing;
+    // When the history of this opening is asked next for a mix that another window left in the middle (StepMix), or null.
+    private double? looks;
     // The frame of the last try to read what the host went over to.
     private ulong tried;
     // Whether the start names no session and has not asked for the last solve yet, and the steps of its opening.
@@ -241,9 +249,8 @@ internal sealed class SessionLifecycle
     public string? Runs { get; set; }
     public bool Measured => Runs != null;
     private int _exitCode;
-    internal static bool UnitUnsaved { get; set; }
-    /// <summary>What the window exits with: 0, or <see cref="UnsavedExit"/>.</summary>
-    public int ExitCode => UnitUnsaved ? UnsavedExit : _exitCode;
+    /// <summary>What the window exits with: 0, <see cref="UnsavedExit"/> or <see cref="LostExit"/>.</summary>
+    public int ExitCode => UnitEnd.Code ?? _exitCode;
     /// <summary>Why the window has no solve although the host went over to one: that one could not be read. Null at any other
     /// time. <see cref="Follows"/> asks for it again.</summary>
     public string? Unread { get; private set; }
@@ -256,6 +263,9 @@ internal sealed class SessionLifecycle
     /// <summary>The mix of the solve that was made last, while it runs or the solver has not answered how it ended, or null. It goes
     /// with the opening that it is for (<see cref="Adopt"/>).</summary>
     public SolveMix? Mix { get; private set; }
+    /// <summary>Whether the host left the last solve by itself (<see cref="Follows"/>): nobody was asked then about what the window
+    /// held of it.</summary>
+    public bool ByHost { get; private set; }
     /// <summary>The practice copy's window beside this one, or null where none may start.</summary>
     public PracticeWindow? Beside { get; set; }
     /// <summary>Whether this window was started for a practice copy. It opens that copy and nothing else.</summary>
@@ -308,7 +318,7 @@ internal sealed class SessionLifecycle
         host = null;
         Open = OpenSolve.None;
         ModeChanged = null;
-        (practised, copy, Named, Unread, Mix, plain) = (null, null, null, null, null, false);
+        (practised, copy, Named, Unread, Mix, plain, looks) = (null, null, null, null, null, false, null);
         Opens(null);
         Decline();
     }
@@ -324,7 +334,7 @@ internal sealed class SessionLifecycle
             if (now.Puzzle != wasMode) ModeChanged?.Invoke(wasMode, now.Puzzle);
             return;
         }
-        Mix = null;
+        (Mix, ByHost, looks) = (null, !anew, Open.IsOpen && !Measured && !InCopy ? 0 : null);
         Decline();
         Changed();
     }
@@ -565,7 +575,7 @@ internal sealed class SessionLifecycle
         if (mix == null) return call;
         // Asked about texts or once more, the solver still wants the solve mixed. Only the solve that this very press made is.
         if (call.End == SolveEnd.Asked) Question = Question! with { Mix = mix, Lines = Tells(command, questioned, Question.Drops, mix) };
-        else if (call.End == SolveEnd.Switched && Mixer is { } window) Mix = new SolveMix(window, Mixers[puzzle!], mix, asked);
+        else if (call.End == SolveEnd.Switched && Mixer is { } window) (Mix, looks) = (new SolveMix(window, Mixers[puzzle!], mix, asked), null);
         return call;
     }
 
@@ -586,7 +596,7 @@ internal sealed class SessionLifecycle
     private IReadOnlyList<string> Tells(string command, string? given, IReadOnlyList<Loss> drops, MixWish? mix = null) => (command switch
     {
         New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + (WayOf(PuzzleOf(given) ?? Standard) ?? MixWay.Standard).Words(mix.Turns ?? MixWish.Usual, mix.Seed),
-            Open.IsOpen ? $"The open solve stays as it is. {Label(Resume)} opens it again from {Open.Folder}." : "" }.Where(line => line.Length > 0).ToArray(),
+            Open.IsOpen ? "The open solve stays as it is. " + Reopens : "" }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),
@@ -632,7 +642,8 @@ internal sealed class SessionLifecycle
         get
         {
             if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
-            string? why = mix.Why is { } said ? Plain(said) : null, left = mix.Left is { } still ? (mix.UsesDraft ? "The scramble still stands in the draft: " : "The staged scramble could not be cleared: ") + Plain(still) : null;
+            string? why = mix.Why is { } said ? Plain(said) : null, still = mix.UsesDraft ? "The scramble still stands in the draft" : "The staged scramble could not be cleared",
+                left = mix.Left is not { } kept ? mix.Staged ? "A scramble is staged." : null : kept.Length == 0 ? still + "." : still + ": " + Plain(kept);
             var (title, lines, answers) = mix.At switch
             {
                 MixAt.Mixed => ("The solve is mixed", new[] { left }, new[] { ClearWord, CloseWord }),
@@ -640,8 +651,27 @@ internal sealed class SessionLifecycle
                 MixAt.Failed or MixAt.Stopped => ("The solve is there and still solved", new[] { why, left }, new[] { MixWord, CloseWord }),
                 _ => ("Mixing", new[] { mix.Words, mix.Status, mix.Held }, new[] { StopWord }),
             };
-            return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers);
+            // The host only reads this solve until it is opened again, which its own window cannot do. The next start opens it.
+            // Enter on the question as it opens closes no window: the first answer is never Exit.
+            if (!mix.Live && mix.Shut) (lines, answers) = (lines.Append(Reopens).ToArray(), answers.Length == 1 ? new[] { CloseWord, Label(Exit) } : new[] { answers[0], Label(Exit), CloseWord });
+            return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers) { Stays = mix.Live ? StopWord : CloseWord };
         }
+    }
+
+    // How the open solve is opened again.
+    private string Reopens => $"{Label(Resume)} opens it again from {Open.Folder}.";
+
+    /// <summary>One frame of the window. A solve whose mix another window left in the middle is asked about once after each opening
+    /// (<see cref="SolveMix.Found"/>), but not in a measured run or a practice copy.</summary>
+    public void StepMix()
+    {
+        if (Mix == null && looks is { } due && Mixer is { } window && window.Now >= due)
+        {
+            looks = window.Now + SolveMix.Patience;
+            // While the host takes no step for now, it is looked at again.
+            if (window.Head() is { } head && !SolveMix.Paused(head)) (looks, Mix) = (null, SolveMix.Found(window, head));
+        }
+        Mix?.Step();
     }
 
     /// <summary>The solver has the answer about the mix, and nothing of it is asked any more.</summary>
@@ -734,8 +764,9 @@ internal sealed class SessionLifecycle
             reason = OpenSolve.Text(record.RootElement, "reason") ?? "";
         }
         bool unknown = !answered && (!stays || error.Contains(UnknownOutcome, StringComparison.Ordinal));
-        string title = unknown ? "It is not known whether the solve closed whole" : answered ? "The solve did not close whole" : "The solve did not close";
-        string where = Recovery is { } made ? "Recovery copy: " + made : Open.IsOpen ? "Solve folder: " + Open.Folder : "";
+        string what = InCopy ? "practice copy" : "solve";
+        string title = unknown ? $"It is not known whether the {what} closed whole" : answered ? $"The {what} did not close whole" : $"The {what} did not close";
+        string where = Recovery is { } made ? "Recovery copy: " + made : Open.IsOpen ? (InCopy ? "Copy folder: " : "Solve folder: ") + Open.Folder : "";
         if (!stays) Adopt(OpenSolve.None);
         return new SolveQuestion(SolveAsks.Ended, Exit, title, new[] { reason.Length == 0 ? "" : Plain(reason), where }.Where(line => line.Length > 0).ToArray(),
             stays ? new[] { CloseWord, CancelWord } : new[] { CloseWord });

@@ -34,6 +34,7 @@ public sealed class MacroBlocks
     private readonly List<MacroBlock> read = new(); private SolveMacro? copied;
     // A press names the blocks that it was drawn for.
     private long drawn;
+    private (string Record, long Version, string Phase, long At)? opened;
 
     public string? Name { get; private set; }
     public string Phase { get; private set; } = "";
@@ -51,13 +52,15 @@ public sealed class MacroBlocks
 
     public void Close()
     {
-        (now, copied, Name, Phase, At, Asked) = (null, null, null, "", null, null);
+        (now, copied, Name, Phase, At, Asked, opened) = (null, null, null, "", null, null, null);
         states.Clear(); read.Clear(); drawn++;
     }
 
     public void Select(int at) { if (at >= 0 && at < Blocks.Count) At = at; }
     // The host made the copy: its turns are read, a page a frame.
-    internal void Begin(SolveMacro macro, string phase) { Close(); (copied, Name, Phase) = (macro, macro.Name, phase); }
+    internal void Begin(SolveMacro macro, string phase, long at = 0) { Close(); (copied, Name, Phase, opened) = (macro, macro.Name, phase, (macro.Record, macro.Version, phase, at)); }
+    internal bool JustOpened(SolveMacro macro, string phase, long at, long window) =>
+        opened is { } o && o.Record == macro.Record && o.Version == macro.Version && o.Phase == phase && Muted == 0 && states.Count <= 1 && at - o.At < window;
 
     // One page. Why the turns cannot be read, or null.
     internal string? Step(ISolveReader reader, SolveMoment present)
@@ -70,7 +73,7 @@ public sealed class MacroBlocks
         return null;
     }
 
-    private void Keep(MacroBlock[] next, int? at) { (now, At, Asked) = (next, at, null); drawn++; states.Add(next); }
+    private void Keep(MacroBlock[] next, int? at) { if (states.Count > 0) opened = null; (now, At, Asked) = (next, at, null); drawn++; states.Add(next); }
 
     // The phase as the host has it now. After an undo the blocks of then come back; with a word that no block made, they go.
     internal string? Follow(IReadOnlyList<int>? letters)

@@ -22,6 +22,7 @@
 
 mod ej;
 mod heights;
+mod hidden;
 mod host;
 mod mt19937;
 mod start;
@@ -49,13 +50,15 @@ const USAGE: &str = "\
 usage: c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--words FILE] [--task NAME]...
        c600-k2-fixtures words --assets DIR --menu FILE --out FILE [--log FILE]
        c600-k2-fixtures replay --assets DIR --menu FILE [--words FILE]
-       c600-k2-fixtures heights --assets DIR --menu FILE --session DIR";
+       c600-k2-fixtures heights --assets DIR --menu FILE --session DIR
+       c600-k2-fixtures hidden --assets DIR --menu FILE --session DIR --checker FILE --seal SHA256 --closed SHA256 --out FILE";
 
 enum Command {
     Fixtures { assets: PathBuf, menu: PathBuf, out: PathBuf, words: Option<PathBuf>, tasks: Vec<&'static str> },
     Words { assets: PathBuf, menu: PathBuf, out: PathBuf, log: Option<PathBuf> },
     Replay { assets: PathBuf, menu: PathBuf, words: Option<PathBuf> },
     Heights { assets: PathBuf, menu: PathBuf, session: PathBuf },
+    Hidden { assets: PathBuf, menu: PathBuf, session: PathBuf, checker: PathBuf, seal: String, closed: String, out: PathBuf },
 }
 
 fn parse() -> Option<Command> {
@@ -63,22 +66,32 @@ fn parse() -> Option<Command> {
     let sub = args
         .peek()
         .and_then(|arg| arg.to_str())
-        .filter(|s| matches!(*s, "words" | "replay" | "heights"))
+        .filter(|s| matches!(*s, "words" | "replay" | "heights" | "hidden"))
         .map(str::to_owned);
     if sub.is_some() {
         args.next();
     }
     let (mut assets, mut menu, mut out, mut words, mut session, mut log, mut tasks) =
         (None, None, None, None, None, None, Vec::new());
+    let (mut checker, mut seal, mut closed) = (None, None, None);
     while let Some(flag) = args.next() {
         let value = args.next()?;
         let slot = match (sub.as_deref(), flag.to_str()?) {
             (_, "--assets") => &mut assets,
             (_, "--menu") => &mut menu,
-            (None | Some("words"), "--out") => &mut out,
+            (None | Some("words" | "hidden"), "--out") => &mut out,
             (None | Some("replay"), "--words") => &mut words,
             (Some("words"), "--log") => &mut log,
-            (Some("heights"), "--session") => &mut session,
+            (Some("heights" | "hidden"), "--session") => &mut session,
+            (Some("hidden"), "--checker") => &mut checker,
+            (Some("hidden"), "--closed") if closed.is_none() => {
+                closed = Some(value.into_string().ok()?);
+                continue;
+            }
+            (Some("hidden"), "--seal") if seal.is_none() => {
+                seal = Some(value.into_string().ok()?);
+                continue;
+            }
             (None, "--task") => {
                 let task = TASKS.into_iter().chain(EJ_TASKS).chain([ES_TASK]).find(|task| value == *task)?;
                 if tasks.contains(&task) {
@@ -94,6 +107,8 @@ fn parse() -> Option<Command> {
         }
     }
     match sub.as_deref() {
+        Some("hidden") => Some(Command::Hidden { assets: assets?, menu: menu?, session: session?, checker: checker?,
+            seal: seal?, closed: closed?, out: out? }),
         Some("words") => Some(Command::Words { assets: assets?, menu: menu?, out: out?, log }),
         Some("replay") => Some(Command::Replay { assets: assets?, menu: menu?, words }),
         Some("heights") => Some(Command::Heights { assets: assets?, menu: menu?, session: session? }),
@@ -286,7 +301,7 @@ fn run_replay(assets: &Path, menu: &Path, words: Option<PathBuf>) -> Result<(), 
     Ok(())
 }
 
-fn run_heights(assets: &Path, menu: &Path, session: &Path) -> Result<(), String> {
+fn copied_session(assets: &Path, menu: &Path, session: &Path) -> Result<(TempDir, String), String> {
     if !session.is_dir() {
         return Err("the session folder does not exist".to_owned());
     }
@@ -304,8 +319,11 @@ fn run_heights(assets: &Path, menu: &Path, session: &Path) -> Result<(), String>
         .and_then(Value::as_str)
         .ok_or("the resumed session has no digest")?
         .to_owned();
-    drop(host);
+    Ok((scratch, resumed_digest))
+}
 
+fn run_heights(assets: &Path, menu: &Path, session: &Path) -> Result<(), String> {
+    let (scratch, resumed_digest) = copied_session(assets, menu, session)?;
     let kernel = Arc::new(Kernel::load(assets).map_err(|error| format!("the model: {}", error.0))?);
     let exact = load_exact(assets)?;
     let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
@@ -334,8 +352,6 @@ fn run_heights(assets: &Path, menu: &Path, session: &Path) -> Result<(), String>
             ("heights", json::object([("0", Value::Int(NP as i64))])),
         ]),
     };
-    drop(turns);
-    drop(scratch);
     println!("{}", summary.canonical());
     Ok(())
 }
@@ -346,6 +362,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let result = match command {
+        Command::Hidden { assets, menu, session, checker, seal, closed, out } =>
+            hidden::run(&assets, &menu, &session, &checker, &seal, &closed, &out),
         Command::Fixtures { assets, menu, out, words, tasks } => run_fixtures(&assets, &menu, &out, words, &tasks),
         Command::Words { assets, menu, out, log } => run_words(&assets, &menu, &out, log.as_deref()),
         Command::Replay { assets, menu, words } => run_replay(&assets, &menu, words),

@@ -11,6 +11,30 @@ impl Input for fs::File {}
 impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
+pub(crate) const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
+type SyncHook = Box<dyn Fn(&Path) -> Option<io::Result<()>>>;
+type StepHook = Box<dyn Fn(&str, &Path)>;
+thread_local! { static HOOKS: std::cell::RefCell<(Option<SyncHook>, Option<StepHook>)> = const { std::cell::RefCell::new((None, None)) }; }
+#[doc(hidden)]
+pub fn on_sync_directory(h: Option<SyncHook>) {
+    HOOKS.with_borrow_mut(|s| s.0 = h);
+}
+#[doc(hidden)]
+pub fn on_durable_step(h: Option<StepHook>) {
+    HOOKS.with_borrow_mut(|s| s.1 = h);
+}
+pub(crate) fn durable_step(tag: &str, at: &Path) {
+    if let Some(h) = HOOKS.with_borrow_mut(|s| s.1.take()) {
+        (h(tag, at), HOOKS.with_borrow_mut(|s| s.1 = Some(h)));
+    }
+}
+pub(crate) fn sync_dir(path: &Path, allow_share: bool) -> io::Result<bool> {
+    let res = HOOKS
+        .with_borrow(|s| s.0.as_ref().and_then(|f| f(path)))
+        .unwrap_or_else(|| c600_platform::sync_directory(path));
+    durable_step("sync_dir", path);
+    res.map(|()| true).or_else(|e| (allow_share && c600_platform::no_directory_barrier(&e)).then_some(false).ok_or(e))
+}
 
 fn plain(entry: &EntryMetadata) -> io::Result<()> {
     if entry.link {
@@ -56,8 +80,10 @@ pub(crate) fn outside(path: &Path, session: Option<&Path>) -> io::Result<()> {
     if session.is_some_and(|s| path.starts_with(s)) {
         return Err(refused());
     }
-    for dir in path.ancestors().filter(|p| p.has_root()) {
-        if crate::admission::holds_session(dir)? {
+    for (i, dir) in path.ancestors().filter(|p| p.has_root()).enumerate() {
+        let holds = crate::admission::holds_session(dir)
+            .or_else(|e| (i > 0 && e.kind() == io::ErrorKind::PermissionDenied).then_some(false).ok_or(e))?;
+        if holds {
             return Err(refused());
         }
     }
@@ -108,6 +134,40 @@ pub(crate) fn temporary<T>(parent: &Path, mut create: impl FnMut(&Path) -> io::R
             result => return Ok((path, result?)),
         }
     }
+}
+
+/// Writes `bytes` to a new file in `folder`, syncs it, and lets `publish` give it its name. So what had that name stands
+/// until the new content is whole. The new file goes again when it gets no name; a stop leaves it ([`temporary_name`]).
+pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    struct Guard(PathBuf, EntryMetadata);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if entry_metadata(&self.0).is_ok_and(|now| same_temp(&self.1, None, &now)) {
+                let _ = remove_file(&self.0);
+            }
+        }
+    }
+    let (new, mut out) = temporary(folder, |path| fs::OpenOptions::new().write(true).create_new(true).open(path))?;
+    let _guard = Guard(new.clone(), entry_metadata(&new)?);
+    let written = io::Write::write_all(&mut out, bytes).and_then(|()| out.sync_all());
+    drop(out);
+    written?;
+    durable_step("temp_sync", &new);
+    publish(&new)
+}
+
+pub(crate) fn same_temp(c: &EntryMetadata, v: Option<&EntryMetadata>, n: &EntryMetadata) -> bool {
+    let base = n.regular && !n.link && (n.id, n.created) == (c.id, c.created);
+    base && v.is_none_or(|v| (n.size, n.written, n.links) == (v.size, v.written, v.links))
+}
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    fs::remove_file(path).or_else(|e| {
+        let m = (e.kind() == io::ErrorKind::PermissionDenied).then(|| fs::symlink_metadata(path).ok()).flatten();
+        let Some(m) = m.filter(|m| !m.file_type().is_symlink() && m.permissions().readonly()) else { return Err(e) };
+        let mut p = m.permissions();
+        (p.set_readonly(false), _ = fs::set_permissions(path, p));
+        fs::remove_file(path)
+    })
 }
 
 #[cfg(test)]

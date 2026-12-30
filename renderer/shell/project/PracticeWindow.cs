@@ -47,7 +47,7 @@ internal interface ICopyProcess
 
 /// <summary>How a copy ended, in the host's numbers (evidence.rs, Fate): closed, not started, died or did not open its solve, closed once
 /// the program had asked it to, or still there when the program went. The code of a close is 0, or <see cref="SessionLifecycle.UnsavedExit"/>
-/// where its unsaved text was kept aside.</summary>
+/// where it left unsaved text; one that could not keep it, or did not close whole, failed.</summary>
 internal enum CopyFate { Completed = 2, Refused = 3, Failed = 4, Cancelled = 5, Unknown = 7 }
 
 /// <summary>The private-record pipe and launch ID for a practice copy started inside a unit.</summary>
@@ -68,9 +68,9 @@ internal sealed class PracticeWindow
         OpenWords = "The practice copy is open: show its window", CopyWords = "This is a practice copy.", OwnWords = CopyWords + " Close this window to return to your solve.",
         NoWindowYet = "the practice copy's window is just opening or closing", Gone = "that practice copy is not there any more", Unlike = "the host made another folder than the one it was asked for",
         LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ",
-        KeptWords = "The practice copy closed. Its unsaved text was kept in a file of its own.";
+        UnsavedWords = "The practice copy closed over unsaved text.", Held = "another window has it open";
     private const string TitleHead = "Practice copy - ", FolderTail = "-practice-", Journal = "journal";
-    private const int Width = 1000, Height = 700, Every = 10;
+    private const int Width = 1000, Height = 700, Every = 10, LockViolation = 33;
     internal const string NoRecord = "its record cannot be kept";
     /// <summary>How long the end of a unit's program waits for its copy. The driver gives the whole program 60 seconds.</summary>
     internal static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(30);
@@ -85,6 +85,8 @@ internal sealed class PracticeWindow
     private readonly Func<CopyStart, ICopyProcess> starts;
     private ICopyProcess? process;
     private (ulong Job, string Folder) making;
+    // The solve that the copy is of, by its folder.
+    private string of = "";
     private int steps;
     private bool asked, leaving;
     // The launch of the copy whose end the record does not have yet, or 0.
@@ -172,10 +174,11 @@ internal sealed class PracticeWindow
     public string? Begin(string folder, string? request)
     {
         if (Stands) return At == CopyAt.Making ? MakingWords : OpenWords;
-        if (request == null) return File.Exists(Path.Combine(folder, Journal)) ? Starts(folder) : Gone;
+        // One that was opened before this program started may run still. Its window would only say that this one does not open.
+        if (request == null) return !File.Exists(Path.Combine(folder, Journal)) ? Gone : InUse(folder) ? Held : Starts(folder);
         if (Host is not { } host) return SessionRows.NoSession;
         var (job, why) = host.Begin(request);
-        if (why == null) (making, steps, At) = ((job, folder), 0, CopyAt.Making);
+        if (why == null) (making, of, steps, At) = ((job, folder), SolveOf(folder), 0, CopyAt.Making);
         return why;
     }
 
@@ -203,10 +206,10 @@ internal sealed class PracticeWindow
         }
         else if (process?.Ended is { } code)
         {
-            // A close that kept unsaved text aside is a close too.
-            bool kept = code == SessionLifecycle.UnsavedExit, closed = code == 0 || kept;
+            // A close over unsaved text is a close too. One that lost what it should have kept is a fault in the record.
+            bool over = code is SessionLifecycle.UnsavedExit or SessionLifecycle.LostExit, closed = code is 0 or SessionLifecycle.UnsavedExit;
             Tell(!closed ? CopyFate.Failed : leaving ? CopyFate.Cancelled : CopyFate.Completed, unchecked((uint)code));
-            Ends(closed ? CopyAt.Closed : CopyAt.Lost, kept ? KeptWords : closed ? null : LostWords);
+            Ends(closed || over ? CopyAt.Closed : CopyAt.Lost, over ? UnsavedWords : closed ? null : LostWords);
         }
     }
 
@@ -226,13 +229,14 @@ internal sealed class PracticeWindow
     }
 
     /// <summary>In a unit, whether the copy that was asked to close still stands. The program's end looks here at each frame, for
-    /// <see cref="CloseLimit"/> at most, so that the record gets the copy's own end. Outside a unit it goes at once.</summary>
+    /// <see cref="CloseLimit"/> at most, so that the record gets the copy's own end. Outside a unit it goes once the copy was asked,
+    /// which a copy that is only starting has no window for yet.</summary>
     public bool Holds()
     {
-        if (launch == 0) return false;
+        if (launch == 0 && (leaving || process == null)) return false;
         Leaves();
         Look();
-        return launch != 0;
+        return launch != 0 || !leaving && process != null;
     }
 
     /// <summary>The program goes: a copy that still stands has an end that nobody here will know.</summary>
@@ -255,9 +259,29 @@ internal sealed class PracticeWindow
             Tell(CopyFate.Refused);
             return error.Message;
         }
-        At = CopyAt.Open;
+        (At, of) = (CopyAt.Open, SolveOf(folder));
         return null;
     }
+
+    // A solve that a program has open is told by its lock, as in the list of solves (renderer/bridge/host/src/solves.rs, held): the
+    // system then refuses the reading. Nothing is locked here.
+    private static bool InUse(string folder)
+    {
+        try
+        {
+            using var file = new FileStream(Path.Combine(folder, "lock"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+            file.ReadByte();
+        }
+        catch (IOException error) { return (error.HResult & 0xFFFF) == LockViolation; }
+        catch (UnauthorizedAccessException) { }
+        return false;
+    }
+
+    private static string SolveOf(string copy) => copy.LastIndexOf(FolderTail, StringComparison.Ordinal) is > 0 and int end ? copy.Substring(0, end) : copy;
+
+    // The words of a copy beside another solve than its own say whose it is.
+    private string Whose(string words, OpenSolve open) => open.Folder is not { } here || Path.GetFullPath(of) == Path.GetFullPath(Path.TrimEndingDirectorySeparator(here)) ? words
+        : words.Replace("The practice copy", "The practice copy of " + SolveFolders.Short(SolveFolders.NameOf(of)), StringComparison.Ordinal);
 
     private void Ends(CopyAt at, string? words)
     {
@@ -268,7 +292,7 @@ internal sealed class PracticeWindow
     /// <summary>What stands under Local, and whether a press of it runs the row, or null for no line. <paramref name="own"/>: this
     /// is the copy's window.</summary>
     public (string Words, bool Runs)? Line(OpenSolve open, bool own) =>
-        own ? (OwnWords, false) : open.Practice ? (LeaveWords, true) : At == CopyAt.Making ? (MakingWords, true) : At == CopyAt.Open ? (OpenWords, true)
+        own ? (OwnWords, false) : open.Practice ? (LeaveWords, true) : At == CopyAt.Making ? (Whose(MakingWords, open), true) : At == CopyAt.Open ? (Whose(OpenWords, open), true)
         : open.Copy ? (CopyWords, false) : open.IsOpen ? (TryWords, true) : null;
 
     /// <summary>The newest copy of the solve in <paramref name="solve"/>, or null: NAME-practice-N beside its folder NAME.</summary>
