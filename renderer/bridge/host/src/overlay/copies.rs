@@ -35,7 +35,7 @@ use c600_tools::tool::{checker, contract};
 
 use super::{held, layer, live_tools, refresh, refuse, text, File, Overlay, OVERLAY_VERSION};
 use crate::computing::Worker;
-use crate::{Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
+use crate::{Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGUMENT};
 
 /// How long the class of a script that was just saved may take to be written down, which another thread does.
 const WRITTEN: Duration = Duration::from_secs(2);
@@ -112,6 +112,10 @@ impl Judged {
 }
 
 impl Overlay {
+    pub(crate) fn watch_copies(&mut self, watch: Option<WorkerWatch>) {
+        self.jobs.watch = watch;
+    }
+
     /// What the program finds of every copy that `file` names, for [`c600_overlay::lay()`]. The files of a copy are read each
     /// time. The judgement is kept: the digest stands for the whole line, and the shipped modules are compiled in.
     pub(super) fn copies(&self, file: &File) -> Copies {
@@ -160,6 +164,7 @@ pub(super) struct Jobs {
     runs: Option<Asked>,
     waits: VecDeque<(Asked, Work)>,
     done: VecDeque<(Asked, Told)>,
+    watch: Option<WorkerWatch>,
 }
 
 impl Drop for Jobs {
@@ -300,6 +305,7 @@ struct Ground {
     /// The digest of each open script that is saved.
     saved: Vec<String>,
     stop: Arc<AtomicBool>,
+    watch: Option<WorkerWatch>,
 }
 
 impl Ground {
@@ -320,6 +326,7 @@ impl Ground {
             texts,
             saved: scripts.into_iter().filter(|script| !script.unsaved).map(|script| script.digest).collect(),
             stop,
+            watch: overlay.jobs.watch.clone(),
         })
     }
 
@@ -365,6 +372,7 @@ fn list(on: Ground) -> Told {
         ])
     };
     let one = |archive: &Archive, name: &str, held: &Held| {
+        on.watch.iter().for_each(|watch| watch());
         let (module, read) = match held {
             Held::Whole(own) => {
                 let line = archive.line(&own.module, name);

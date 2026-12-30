@@ -4,6 +4,28 @@ use std::{fs, path::PathBuf, process::Command};
 use support::*;
 
 #[test]
+#[ignore = "measure an optimized replay separately from generation"]
+fn six_thousand_actions() {
+    let copy = Copy::new("six-thousand");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&(0..2000).map(|i| 1 + (i * 179) % 1200).collect::<Vec<_>>());
+    for kept in (1..2000).rev() {
+        s.send("session.undo.partial", object([("entry", Value::Int(1)), ("move", Value::Int(kept))]));
+    }
+    for _ in 0..2000 {
+        s.cross("jumble.on");
+        s.step("session.undo");
+    }
+    let expect = s.close();
+    assert_eq!(v(&expect, "length"), &Value::Int(6000));
+    let file = copy.root.join("expected");
+    fs::write(&file, expect.canonical()).unwrap();
+    let started = std::time::Instant::now();
+    c600_k2_judge::replay(&copy.folder, &file, &copy.root.join("report")).unwrap();
+    eprintln!("6000 actions took {:?}", started.elapsed());
+}
+
+#[test]
 fn timer_entries_are_records_without_a_step_or_a_move() {
     let copy = Copy::new("timer");
     let mut s = Solve::new(&copy.folder);
@@ -843,4 +865,61 @@ fn a_practice_copy_of_the_present_state_is_replayed() {
     let report = copy.judge(&expect, 0);
     let rows: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").as_str().unwrap().to_owned()).collect();
     println!("{rows:?}");
+}
+
+#[test]
+fn attack_practice_notes() {
+    let copy = Copy::new("bare-practice");
+    let mut s = Solve::new(&copy.folder).starting();
+    s.send("session.practice", object([("session", text("proof-a")), ("fixture", text("digest")), ("confirm", Value::Bool(true))]));
+    s.word(&[7]);
+    drop(s);
+    fs::remove_file(copy.folder.join("notes")).unwrap();
+    let mut s = Solve::open(&copy.folder);
+    s.word(&[6]);
+    let report = copy.judge(&s.close(), 0);
+    assert_eq!(v(actions(&report)[0],"origin"), &Value::Null);
+}
+
+#[test]
+fn attack_utc() {
+    let copy = Copy::new("calendar");
+    let mut s = Solve::new(&copy.folder);
+    s.turn(1);
+    let expect = s.close();
+    let notes = copy.folder.join("notes");
+    let mut note = json::parse(&fs::read(&notes).unwrap()).unwrap();
+    for bad in ["2026-02-29T09:06:22Z", "2024-01-01T24:10:05Z", "xxxx-12-30T01:03:50Z"] {
+        *change(&mut note,"utc") = text(bad);
+        fs::write(&notes, note.canonical()+"\n").unwrap();
+        copy.judge(&expect, 4);
+    }
+}
+
+#[test]
+fn attack_null_origin() {
+    let copy = Copy::new("unknown-origin");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[1,2]);
+    let expect = s.close();
+    let notes = copy.folder.join("notes");
+    let mut note = json::parse(&fs::read(&notes).unwrap()).unwrap();
+    *change(&mut note,"origin") = Value::Null;
+    fs::write(&notes, note.canonical()+"\n").unwrap();
+    assert_eq!(v(actions(&copy.judge(&expect, 0))[0],"origin"), &Value::Null);
+}
+
+#[test]
+fn attack_forged_word() {
+    let copy = Copy::new("forged-word");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[1, 2, 3]);
+    let mut expect = s.close();
+    forge(&copy, 1, |tx| {
+        let Value::Array(recipe) = change(tx, "recipe") else { panic!() };
+        let Value::Array(moves) = change(&mut recipe[0], "moves") else { panic!() };
+        moves[1] = Value::Int(9);
+    });
+    *change(&mut expect, "journal") = text(&c600_digest::sha256_hex(&fs::read(copy.folder.join("journal")).unwrap()));
+    copy.judge(&expect,2);
 }

@@ -4,8 +4,11 @@ The close probe (renderer/shell/close_probe.py) runs the product window and time
 verdict on recorded shapes of a close, and that the shell runs the correctness control of a window's close off its
 main thread with the window hidden first. Standard library only.
 """
+import ctypes
+from ctypes import wintypes
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.dont_write_bytecode = True
@@ -36,6 +39,25 @@ def samples(hidden_at: float | None, unanswered_until: float, end: float) -> lis
         rows.append({'t': round(t, 3), 'window': not gone, 'shown': not gone, 'answered': t >= unanswered_until})
         t += 0.1
     return rows
+
+
+class TheProbesWindow(unittest.TestCase):
+    def test_a_tooltip_or_a_dialog_of_the_process_is_not_its_window(self):
+        """Windows puts tips and dialogs of its own into the program's process, and the first window that it lists may be one of them."""
+        there = [(1, 77, True, 'tooltips_class32'), (2, 77, True, '#32770'), (3, 78, True, 'Engine'), (4, 77, False, 'Engine'), (5, 77, True, 'Engine')]
+        by = {window: rest for window, *rest in there}
+
+        def owner(window, out):
+            out._obj.value = by[window][0]
+
+        def named(window, out, size):
+            out.value = by[window][2]
+            return len(out.value)
+        probe = imported('close_probe').Windows.__new__(imported('close_probe').Windows)
+        probe.ctypes, probe.wintypes, probe.callback = ctypes, wintypes, lambda visit: visit
+        probe.user32 = SimpleNamespace(EnumWindows=lambda visit, _: all(visit(window, 0) for window in by), GetWindowThreadProcessId=owner,
+                                       IsWindowVisible=lambda window: by[window][1], GetClassNameW=named)
+        self.assertEqual(probe.windows_of(77), [5])
 
 
 class CloseProbeVerdict(unittest.TestCase):

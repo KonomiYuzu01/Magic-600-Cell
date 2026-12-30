@@ -190,7 +190,12 @@ class Fixture:
 class RunTests(unittest.TestCase):
     def setUp(self):
         # Give the fixture a native interpreter, not a WindowsApps activation
-        # alias, which Windows creates outside the parent's Job Objects.
+        # alias, which Windows creates outside the parent's Job Objects, nor the
+        # launcher of a virtual environment: the interpreter is its child, and
+        # holds its files for a moment after the launcher was ended.
+        python = mock.patch.object(sys, "executable", getattr(sys, "_base_executable", None) or sys.executable)
+        python.start()
+        self.addCleanup(python.stop)
         environment = mock.patch.dict(os.environ, {"PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")})
         environment.start()
         self.addCleanup(environment.stop)
@@ -621,6 +626,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual((record["status"], record["reason"]), ("refused", "already running"))
         proc.terminate()
         proc.wait(timeout=5)
+
+    def test_a_process_that_was_ended_holds_no_lock(self):
+        # Else the next look finds a dead run alive, and the clean-up a file in use.
+        lock, ready = self.fx.tmp / "one.lock", self.fx.tmp / "ready"
+        for _ in range(3):
+            proc = REAL_POPEN([sys.executable, "-c", f"import sys, time; sys.path.insert(0, {str(WB)!r}); import runs; from pathlib import Path; "
+                               f"held = runs._take_lock(Path({str(lock)!r})); Path({str(ready)!r}).touch(); time.sleep(60)"])
+            self.fx.children.append(proc)
+            wait_for(ready.is_file)
+            proc.terminate()
+            proc.wait(timeout=5)
+            self.assertTrue(runs._lock_free(lock))
+            ready.unlink()
 
     # 4.8.12: entry reservation is atomic, including case aliases on Windows.
     def test_atomic_entry_reservation(self):

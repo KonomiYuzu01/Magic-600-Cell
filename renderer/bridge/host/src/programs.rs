@@ -638,6 +638,8 @@ pub struct Programs {
     runtime: Option<PathBuf>,
     /// The runtime of the last run, whose process serves the next one.
     idle: Option<Runtime>,
+    /// The safety stop of a run and of the runtime's start: [`RUN_DEADLINE`], or a test's own.
+    pub(crate) deadline: Duration,
     flight: Option<Flight>,
     run: Option<Run>,
     ends: Ends,
@@ -671,6 +673,7 @@ impl Programs {
             taken: VecDeque::new(),
             runtime: None,
             idle: None,
+            deadline: RUN_DEADLINE,
             flight: None,
             run: None,
             ends: Ends::default(),
@@ -1474,6 +1477,7 @@ struct Given {
     program: PathBuf,
     gate: overlay::Gate,
     setups: Option<Arc<Setups>>,
+    deadline: Duration,
 }
 
 /// Starts the runtime's child for a run, the first one and each one after a child that ended: the only place that starts
@@ -1483,8 +1487,8 @@ fn ensure_runtime(runtime: &mut Runtime, given: &Given) -> Result<(), Fault> {
     crate::ensure_runtime(runtime, &given.program, &given.gate)
 }
 
-fn runtime_at(program: &Path) -> Runtime {
-    let mut runtime = Runtime::new(Config::new(program));
+fn runtime_at(program: &Path, deadline: Duration) -> Runtime {
+    let mut runtime = Runtime::new(Config { start_timeout: deadline, ..Config::new(program) });
     runtime.start_only_by_hand();
     runtime
 }
@@ -1579,9 +1583,9 @@ fn launch(
         basis.choices = None;
     }
     // Nothing refuses the run from here on: a refused one leaves the idle runtime to the next.
-    let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
+    let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path, turns.programs.deadline));
     let setups = (!jumbled_mode && program.reads_setups).then(|| turns.programs.bench.lock().setups.clone());
-    let given = Given { program: path.clone(), gate: turns.gate().clone(), setups };
+    let given = Given { program: path.clone(), gate: turns.gate().clone(), setups, deadline: turns.programs.deadline };
     let easel = turns.programs.views.easel();
     let mut run = ModuleRun::of_job(job, args, session_identity);
     run.menu = menu;
@@ -1986,7 +1990,7 @@ fn execute(
         pins: binding.pins(),
     };
     let ended = binding.run_with(context, &mut desk, &mut store, |host| {
-        let ran = match runtime.run_bound(&job, host, Some(RUN_DEADLINE)) {
+        let ran = match runtime.run_bound(&job, host, Some(given.deadline)) {
             Ok(Ended::Ran(run)) => run,
             Ok(Ended::Refused(refused)) => return Err(Cause::Refused(refused)),
             Err(fault) => return Err(Cause::Lost(fault)),
@@ -2100,7 +2104,7 @@ fn execute_jumbled(
         pins: binding.pins(),
     };
     let ended = binding.run_with(context, &mut desk, &mut store, |host| {
-        match runtime.run_bound(&job, host, Some(RUN_DEADLINE)) {
+        match runtime.run_bound(&job, host, Some(given.deadline)) {
             Ok(Ended::Ran(run)) => Ok(run),
             Ok(Ended::Refused(refused)) => Err(Cause::Refused(refused)),
             Err(fault) => Err(Cause::Lost(fault)),

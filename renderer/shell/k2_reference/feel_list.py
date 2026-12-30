@@ -69,6 +69,7 @@ LETTER = {"suggestions": "", "broken": "b", "keep": "k"}  # and the one of the p
 CLAUSES = re.compile(r"none|ADR-[A-Z]\d+\.\d+(?:, ADR-[A-Z]\d+\.\d+)*")
 HELD = ("no-second", "second-damaged")  # what keeps the solver's list out
 ASKED = ("finished", "solver", "product")  # after an end of these classes the driver asks for the report
+UNASKED = "nobody was asked for the report on the feel, because the private record was lost"
 LONG = ("ES", "EJ")
 LEVEL = {unit: people["level"] for people in feel.FEEL["people"] for unit in people["units"]}
 CHOICES, VERDICTS = ("taken", "later", "no"), ("passed", "failed")
@@ -180,9 +181,11 @@ def second(folder: Path, name: str, head: str) -> dict | None:
 
 
 def take(file: Path, folder: Path) -> str:
-    """Keeps a second reader's list with the unit whose evidence it was written from. The first one stays: after it a reader may have seen
-    the solver's."""
+    """Keeps a second reader's list with the unit whose evidence it was written from, which the file's name has to say: nothing in an answer
+    does. The first one stays: after it a reader may have seen the solver's."""
     name, (report, faults) = named(folder), feel.taken(file.read_text(encoding="utf-8"))
+    if not re.search(rf"(?<![0-9A-Za-z]){'[._-]'.join(map(re.escape, name.split('/')))}(?![0-9A-Za-z])", file.name):
+        raise Refused(f"the file's name does not say that it is about {name}: it has to hold {name.replace('/', '.')}")
     if faults:
         raise Refused("; ".join(faults))
     rows, head = ended(folder / "evidence")
@@ -256,7 +259,8 @@ def unit(name: str, folder: Path, verdict: str | None, released: set[tuple[str, 
             "moment": "the end of the unit", "seen": f"The unit ended as {said}." if by == "driver" else "The checker says that the task failed.",
             "by": by, "whose": by, "beside": [], "evidence": {"unit": name, "part": part, "row": rows[-1]["n"], "number": None}, "end": said, "closed": None})
     if row is None:
-        misses("no-report", "the report on the feel is not there")
+        unasked = rows[-1].get("record") == "lost" and rows[-1].get("report") is None
+        misses("no-report", UNASKED if unasked else "the report on the feel is not there")
     if lack:
         misses(*lack)
     if finished and verdict is None and name.partition("/")[0] in spend.FORMAL:
@@ -522,8 +526,8 @@ def still_open(whole: dict) -> list[str]:
         done |= {row["unit"]} if row["by"] == "driver" and row["end"].partition(":")[0] not in ASKED else set()
     for row in whole["missing"]:
         gone, kind = row.get("gathered") is False, row["id"].rpartition(".")[2]
-        if gone and here(row, whole) or kind == "no-report" and row["unit"] in done:
-            continue  # it has come, or nobody was asked for it, and the end of its unit is a row of its own
+        if gone and here(row, whole) or kind == "no-report" and (row["unit"] in done or row["why"] == UNASKED):
+            continue  # it has come, or nobody was asked for it; after an end of the run's own that end is a row
         if why := "`gather` takes it with --passed or --failed" if kind == "no-verdict" and not gone else waived(row["closed"]):
             found.append(f"{row['id']}: {row['why']}; {'it was not gathered again; ' * gone}{why}")
     for one in whole["units"]:

@@ -7,11 +7,12 @@
 //! and the session is the product's own; every key is synthetic and every frame a fake core's, so none of this is Windows,
 //! input or GPU evidence.
 
+#[path = "../../host/tests/clock/mod.rs"]
+mod clock;
 mod driver;
 
 use std::cell::Cell;
 use std::path::Path;
-use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -118,11 +119,14 @@ fn start(host: &Host, row: &str) -> u64 {
 /// Invokes `row` and presents frames until its run goes on: a run that was stopped ends before the next one starts.
 fn begin(host: &Host, row: &str) {
     let job = Value::Int(start(host, row) as i64);
-    let deadline = Instant::now() + SOON;
-    while host.programs().0.get("job") != Some(&job) {
+    clock::wait_until(&format!("{row}: run starts"), || {
+        let run = host.programs().0;
+        if run.get("job") == Some(&job) {
+            return Ok(());
+        }
         host.present();
-        assert!(Instant::now() < deadline, "{row}: no run starts");
-    }
+        Err(run.canonical())
+    });
 }
 
 /// `program` with `key` as `value`, or without it.
@@ -190,23 +194,10 @@ fn copied(program: &Path, name: &str) -> String {
     place.to_str().expect("a UTF-8 path").to_owned()
 }
 
-/// Waits until a process of the program at `path` runs, as Windows lists them; elsewhere it only waits a while.
+/// Waits until a process of the program at `path` runs.
+#[track_caller]
 fn started(path: &str) {
-    let name = Path::new(path).file_name().and_then(|name| name.to_str()).expect("the program's name");
-    let deadline = Instant::now() + SOON;
-    loop {
-        std::thread::sleep(Duration::from_millis(200));
-        if !cfg!(windows) {
-            return;
-        }
-        let filter = format!("IMAGENAME eq {name}");
-        let list =
-            Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &filter]).output().expect("the processes");
-        if String::from_utf8_lossy(&list.stdout).contains(name) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "no process of {name} runs");
-    }
+    clock::process_runs(Path::new(path));
 }
 
 /// Whether no process of the program at `path` runs within `wait`: Windows keeps a running program's file.
@@ -916,6 +907,7 @@ fn a_change_after_a_run_voids_its_result_in_words() {
 struct Held {
     holds: Arc<AtomicBool>,
     done: Arc<AtomicUsize>,
+    drawn: Arc<AtomicUsize>,
 }
 
 impl Drop for Held {
@@ -927,11 +919,14 @@ impl Drop for Held {
 
 impl Held {
     fn new(host: &Host) -> Held {
-        let held = Held { holds: Arc::new(AtomicBool::new(true)), done: Arc::default() };
-        let (holds, done) = (Arc::clone(&held.holds), Arc::clone(&held.done));
+        let held = Held { holds: Arc::new(AtomicBool::new(true)), done: Arc::default(), drawn: Arc::default() };
+        let (holds, done, drawn) = (Arc::clone(&held.holds), Arc::clone(&held.done), Arc::clone(&held.drawn));
         let watch = move |step| {
             while holds.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
+            }
+            if matches!(step, PreviewStep::Drawing(_)) {
+                drawn.fetch_add(1, Ordering::SeqCst);
             }
             if matches!(step, PreviewStep::Done(_)) {
                 done.fetch_add(1, Ordering::SeqCst);
@@ -946,27 +941,28 @@ impl Held {
     fn begin(&self, host: &Host, row: &str) -> (u64, u64) {
         self.holds.store(true, Ordering::SeqCst);
         let job = start(host, row);
-        let deadline = Instant::now() + SOON;
-        loop {
+        clock::wait_until(&format!("{row}: word reaches preview worker"), || {
             host.present();
             if let Some(id) = host.preview().get("computing").and_then(|computing| computing.get("preview")?.as_i64()) {
                 assert_eq!(field(&host.programs().0, "status"), "running");
-                return (job, id as u64);
+                return Ok((job, id as u64));
             }
-            assert!(Instant::now() < deadline, "{row}: its word goes to no worker: {:?}", host.programs());
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            Err(host.programs().0.canonical())
+        })
     }
 
     /// Lets the worker go on, and waits until its result is there, which no pump has read yet.
     fn finish(&self) {
         let before = self.done.load(Ordering::SeqCst);
         self.holds.store(false, Ordering::SeqCst);
-        let deadline = Instant::now() + SOON;
-        while self.done.load(Ordering::SeqCst) == before {
-            assert!(Instant::now() < deadline, "the worker does not end");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        clock::wait_until("the preview worker ends", || {
+            let now = self.done.load(Ordering::SeqCst);
+            if now != before {
+                Ok(())
+            } else {
+                Err(now)
+            }
+        });
         // From the last step to the channel.
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -974,16 +970,14 @@ impl Held {
 
 /// Pumps the host until the run of job `job` has ended, whatever the solver invoked since; the run and the last result.
 fn ended(host: &Host, job: u64) -> (Value, Value) {
-    let deadline = Instant::now() + SOON;
-    loop {
+    clock::wait_until(&format!("run {job} ends"), || {
         host.present();
         let (run, result) = host.programs();
         if run.get("job") == Some(&Value::Int(job as i64)) && field(&run, "status") != "running" {
-            return (run, result);
+            return Ok((run, result));
         }
-        assert!(Instant::now() < deadline, "the run {job} does not end: {run:?}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        Err(run.canonical())
+    })
 }
 
 /// The word that a run ended with is computed beside the frames when it is as long as a word of the solver's that is. The
@@ -1206,10 +1200,9 @@ fn a_session_closes_while_the_word_of_a_run_is_computed() {
         std::thread::sleep(Duration::from_millis(100));
         holds.store(false, Ordering::SeqCst);
     });
-    let since = Instant::now();
     host.switch("beside-next", Puzzle::JumbleOff);
-    assert!(since.elapsed() < SOON);
     release.join().unwrap();
+    assert_eq!(held.drawn.load(Ordering::SeqCst), 0, "the switch waited for the whole word");
     for _ in 0..20 {
         host.present();
     }
@@ -1435,6 +1428,9 @@ fn the_hosts_end_leaves_no_process_of_a_run() {
 #[test]
 fn a_cancel_and_a_session_switch_do_not_wait_for_a_run() {
     let (host, editor) = (Host::open("switching"), Editor::new());
+    // Nothing but the cancel and the end of the session stops these runs in the time that the test waits.
+    // SAFETY: a live handle, used on this thread only and between calls.
+    unsafe { &mut *host.host }.watch_run_deadline(2 * clock::GUARD);
     if let Some(program) = silent() {
         let path = copied(&program, "silent");
         let (document, program) = editor.program(TRY);
@@ -1443,15 +1439,18 @@ fn a_cancel_and_a_session_switch_do_not_wait_for_a_run() {
         assert_eq!(host.register("mine", "tryword", "Try", ""), M6H_OK, "{}", host.error());
         let job = start(&host, TRY_ROW);
         host.present();
-        std::thread::sleep(Duration::from_millis(200));
+        started(&path);
         assert!(host.cancel(job), "{}", host.answer().canonical());
-        let one = Instant::now();
         let run = host.ran().0;
         assert_eq!(field(&run, "status"), "cancelled", "{run:?}");
-        while !gone(&path, Duration::ZERO) {
-            host.present();
-            assert!(one.elapsed() < SOON, "the silent child is left");
-        }
+        clock::wait_until("the silent child is left", || {
+            if gone(&path, Duration::ZERO) {
+                Ok(())
+            } else {
+                host.present();
+                Err("child still running")
+            }
+        });
     }
     let path = copied(Path::new(RUNTIME), "switched");
     let (document, program) = editor.program(SPIN);
@@ -1461,13 +1460,14 @@ fn a_cancel_and_a_session_switch_do_not_wait_for_a_run() {
     begin(&host, SPIN_ROW);
     started(&path);
     host.retire();
-    let one = Instant::now();
-    while !gone(&path, Duration::ZERO) {
+    clock::wait_until("the run of the closed session is left", || {
+        if gone(&path, Duration::ZERO) {
+            return Ok(());
+        }
         // SAFETY: a live handle.
         assert_eq!(unsafe { m6h_pump(host.host) }, M6H_OK, "{}", host.error());
-        assert!(one.elapsed() < SOON, "the run of the closed session is left");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        Err("closed session runtime still running")
+    });
     host.switch("switched-next", Puzzle::JumbleOff);
 }
 
@@ -1484,15 +1484,18 @@ fn a_run_ends_on_the_runtime_that_it_started_on() {
     start(&host, PAGED_ROW);
     host.present();
     // The run waits for its journal page now, in the first runtime.
-    std::thread::sleep(Duration::from_millis(400));
+    started(&first);
     assert_eq!(host.set_program_at(&program, &second), M6H_OK, "{}", host.error());
     let run = host.ran().0;
     assert_eq!(field(&run, "status"), "completed", "{run:?}");
-    let ended = Instant::now();
-    while !gone(&first, Duration::ZERO) {
-        host.present();
-        assert!(ended.elapsed() < SOON, "the first runtime is kept");
-    }
+    clock::wait_until("the first runtime is kept", || {
+        if gone(&first, Duration::ZERO) {
+            Ok(())
+        } else {
+            host.present();
+            Err("first runtime still running")
+        }
+    });
     start(&host, PAGED_ROW);
     let (run, result) = host.ran();
     assert_eq!(field(&run, "status"), "completed", "{run:?}");

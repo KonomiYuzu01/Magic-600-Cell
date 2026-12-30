@@ -40,7 +40,7 @@ use c600_display::validate::Context;
 use c600_jumble::model::NP;
 use c600_jumble::q5::{matrix_compact, transpose};
 use c600_jumble::rotation;
-use c600_jumble::state::Status as JumbleStatus;
+use c600_jumble::state::{State as JumbleState, Status as JumbleStatus};
 use c600_jumble::twist::Twist;
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{IdentityBlock, Kernel, Snapshot};
@@ -68,8 +68,8 @@ use crate::results::{JobRow, M6H_JOB_VIEW};
 use crate::turns::Turns;
 use crate::view::{Record as ViewRecord, RECORDS as VIEW_RECORDS, SUPERSEDED};
 use crate::{
-    utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_VIEW_KIND_RUN,
-    M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
+    utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE,
+    M6H_VIEW_KIND_RUN, M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
 };
 
 /// The row ID of the built-in pose-tree view.
@@ -1114,8 +1114,6 @@ pub unsafe extern "C" fn m6h_own_view_leave(handle: *mut ShellHost, number: u64,
     }
 }
 
-/// Optional test hook called inside a pose-tree worker job before computing.
-pub type PoseTreeWatch = Arc<dyn Fn() + Send + Sync>;
 
 struct BuiltTree {
     opening: String,
@@ -1132,12 +1130,13 @@ pub(crate) struct PoseTrees {
     built: HashMap<u64, Arc<Mutex<Option<BuiltTree>>>>,
     records: BTreeMap<u64, ViewRecord>,
     names: Arc<OnceLock<Result<Names, String>>>,
-    pub(crate) watch: Option<PoseTreeWatch>,
+    pub(crate) watch: Option<WorkerWatch>,
 }
 
 impl PoseTrees {
     pub(crate) fn jobs(&self) -> Vec<JobRow> { self.slot.as_ref().map(|(_, j)| j.jobs()).unwrap_or_default() }
     pub(crate) fn holds_live(&self, job: u64) -> bool { self.slot.as_ref().is_some_and(|(_, j)| j.holds_live(job)) }
+    pub(crate) fn holds(&self, job: u64) -> bool { self.slot.as_ref().is_some_and(|(_, j)| j.holds(job)) }
     pub(crate) fn cancel(&mut self, job: u64) -> bool { self.slot.as_ref().is_some_and(|(_, j)| j.cancel(job)) }
     pub(crate) fn record(&self, ticket: u64) -> Option<&ViewRecord> { self.records.get(&ticket) }
 
@@ -1168,6 +1167,13 @@ impl PoseTrees {
         }
     }
 
+    /// A tree that was refused was refused, however late its answer is looked at.
+    fn record_refusal(&mut self, answer: Option<&PoseTreeAnswer>) {
+        if let Some(PoseTreeAnswer::Refused { job, refusal }) = answer {
+            self.record_refused(*job, refusal.code(), refusal.to_string());
+        }
+    }
+
     fn cancel_all(&mut self, code: &str, reason: &str) {
         let live: Vec<u64> = self.jobs().into_iter().map(|j| j.job).collect();
         for job in live {
@@ -1177,10 +1183,12 @@ impl PoseTrees {
     }
 
     pub(crate) fn close(&mut self) {
+        // An answer that nobody took yet tells its own end first.
+        let last = self.slot.take().and_then(|(_, jobs)| jobs.close());
+        self.record_refusal(last.as_ref());
         let pending: Vec<u64> = self.records.iter()
             .filter(|(_, r)| r.status == M6H_VIEW_STATUS_PENDING).map(|(t, _)| *t).collect();
         for job in pending { self.record_refused(job, CANCELLED_BY_USER, "the solve closed or switched"); }
-        if let Some((_, jobs)) = self.slot.take() { let _ = jobs.close(); }
         self.built.clear();
     }
 }
@@ -1213,6 +1221,54 @@ fn script_in_panel(turns: &Turns) -> Option<String> {
 
 fn check_stop(stop: &AtomicBool, phase: CancelPhase, done: usize) -> Result<(), PoseInputRefusal> {
     if stop.load(Ordering::Relaxed) { Err(PoseInputRefusal::Cancelled { phase, completed: done }) } else { Ok(()) }
+}
+
+/// A turn of the journal, and the digest of the state before it where the journal has that: before the first turn of an action.
+type Turned = (Json, Option<String>);
+
+/// Undoes the turns of `newest`, the last one first, from the exact state `head` and as far as the piece has at most
+/// [`MAX_DISTINCT_POSES`] poses: the state there, the turns from it in their order, and whether the poses ended it.
+fn went_back(
+    ctx: &c600_jumble::Context,
+    head: JumbleState,
+    piece: usize,
+    newest: &[Turned],
+    stop: &AtomicBool,
+) -> Result<(JumbleState, Vec<Twist>, bool), PoseInputRefusal> {
+    let mut cur_state = head;
+    let mut seen_poses: HashSet<String> = HashSet::new();
+    seen_poses.insert(matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece])));
+    let mut kept_rev: Vec<Twist> = Vec::with_capacity(newest.len());
+    let mut cut_for_poses = false;
+    for (idx, (record, _)) in newest.iter().enumerate() {
+        check_stop(stop, CancelPhase::CollectPrefixes, idx)?;
+        let tw = rotation::replay(ctx, record)
+            .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
+        let inv = Twist::new(ctx, tw.grip, transpose(&tw.matrix))
+            .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
+        let out = cur_state.apply(ctx, &inv, None, &[]).map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
+        if out.status != JumbleStatus::Admissible {
+            return Err(PoseInputRefusal::InvalidTrace(format!("backward undo refused at step {idx}")));
+        }
+        let key = matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece]));
+        if !seen_poses.contains(&key) && seen_poses.len() >= MAX_DISTINCT_POSES {
+            let back = cur_state.apply(ctx, &tw, None, &[]).map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
+            if back.status != JumbleStatus::Admissible {
+                return Err(PoseInputRefusal::InvalidTrace("failed to restore pose-cut start state".into()));
+            }
+            cut_for_poses = true;
+            break;
+        }
+        seen_poses.insert(key);
+        kept_rev.push(tw);
+    }
+    // Whichever turns these are, forth over them again ends at the head. The journal knows where they began.
+    let before = kept_rev.len().checked_sub(1).and_then(|first| newest[first].1.as_ref());
+    if before.is_some_and(|before| *before != cur_state.digest(ctx)) {
+        return Err(PoseInputRefusal::InvalidTrace("the turns do not begin at the state that the journal has before them".into()));
+    }
+    kept_rev.reverse();
+    Ok((cur_state, kept_rev, cut_for_poses))
 }
 
 fn resolve_piece_input(
@@ -1276,7 +1332,7 @@ impl ShellHost {
                     }
                 }
                 PoseTreeAnswer::Refused { job, refusal } => {
-                    self.trees.record_refused(job, refusal.code(), refusal.to_string());
+                    self.trees.record_refusal(Some(&PoseTreeAnswer::Refused { job, refusal: refusal.clone() }));
                     if !script_took {
                         self.turns.as_mut().unwrap().programs.views.pose_tree_ended(
                             job, "failed", Some(refusal.code().to_owned()), Some(refusal.to_string()),
@@ -1296,7 +1352,7 @@ impl ShellHost {
         }
         if let Some(turns) = self.turns.as_mut() {
             if let Some(running) = turns.programs.views.tree_run.as_ref().filter(|r| r.status == "running").map(|r| r.job) {
-                if !self.trees.holds_live(running) {
+                if !self.trees.holds(running) {
                     self.trees.record_refused(running, CANCELLED_BY_USER, "the pose tree job ended");
                     turns.programs.views.pose_tree_ended(running, "cancelled", None, None);
                 }
@@ -1376,7 +1432,7 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                 let max_turns = MAX_PREFIXES - 1;
                 // Copy ONLY the active jumble rotation records (at most max_turns) under the store lock.
                 let (rev_records, total_turns) = history_reader
-                    .read_transactions(|txs| -> Result<(Vec<Json>, usize), PoseInputRefusal> {
+                    .read_transactions(|txs| -> Result<(Vec<Turned>, usize), PoseInputRefusal> {
                         let (mut parent, mut idx_of, mut head) = (HashMap::new(), HashMap::new(), 0u64);
                         for (idx, tx) in txs.iter().enumerate() {
                             if tx.order > target_order { break; }
@@ -1407,12 +1463,13 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                                         PoseInputRefusal::InvalidTrace(format!("{} has no rotation record", tx.event))
                                     })?;
                                     total_turns += 1;
-                                    if rev_records.len() < max_turns { rev_records.push(rec.clone()); }
+                                    if rev_records.len() < max_turns { rev_records.push((rec.clone(), Some(tx.pre.clone()))); }
                                 }
                                 TransactionKind::JumbleWord => {
                                     total_turns += tx.rotations.len();
-                                    for rec in tx.rotations.iter().rev() {
-                                        if rev_records.len() < max_turns { rev_records.push(rec.clone()); } else { break; }
+                                    for (at, rec) in tx.rotations.iter().enumerate().rev() {
+                                        if rev_records.len() >= max_turns { break; }
+                                        rev_records.push((rec.clone(), (at == 0).then(|| tx.pre.clone())));
                                     }
                                 }
                                 _ => {}
@@ -1423,39 +1480,9 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                     })
                     .map_err(|e| PoseInputRefusal::EngineError(e.detail))??;
 
-                // Undo turns backwards from the head's exact state, stopping at the 256-distinct-pose bound.
-                let mut cur_state = head_state;
-                let mut seen_poses: HashSet<String> = HashSet::new();
-                seen_poses.insert(matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece_id])));
-                let mut kept_rev: Vec<Twist> = Vec::with_capacity(rev_records.len());
-                let mut cut_for_poses = false;
-                for (idx, record) in rev_records.iter().enumerate() {
-                    check_stop(stop, CancelPhase::CollectPrefixes, idx)?;
-                    let tw = rotation::replay(ctx, record)
-                        .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
-                    let inv = Twist::new(ctx, tw.grip, transpose(&tw.matrix))
-                        .map_err(|e| PoseInputRefusal::InvalidTwist { step_index: idx, reason: e.to_string() })?;
-                    let out = cur_state.apply(ctx, &inv, None, &[])
-                        .map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
-                    if out.status != JumbleStatus::Admissible {
-                        return Err(PoseInputRefusal::InvalidTrace(format!("backward undo refused at step {idx}")));
-                    }
-                    let key = matrix_compact(cur_state.pose_matrix(ctx, cur_state.pose_ids()[piece_id]));
-                    if !seen_poses.contains(&key) && seen_poses.len() >= MAX_DISTINCT_POSES {
-                        let back = cur_state.apply(ctx, &tw, None, &[])
-                            .map_err(|e| PoseInputRefusal::EngineError(e.to_string()))?;
-                        if back.status != JumbleStatus::Admissible {
-                            return Err(PoseInputRefusal::InvalidTrace("failed to restore pose-cut start state".into()));
-                        }
-                        cut_for_poses = true;
-                        break;
-                    }
-                    seen_poses.insert(key);
-                    kept_rev.push(tw);
-                }
-                kept_rev.reverse();
-                let omitted = total_turns.saturating_sub(kept_rev.len());
-                let req = PoseTreeRequest { piece: piece_id, word: Arc::from(kept_rev), start: cur_state, factor, eval_budget: None };
+                let (start, word, cut_for_poses) = went_back(ctx, head_state, piece_id, &rev_records, stop)?;
+                let omitted = total_turns.saturating_sub(word.len());
+                let req = PoseTreeRequest { piece: piece_id, word: Arc::from(word), start, factor, eval_budget: None };
                 let (trace, mut tree) = compute_tree(ctx, &req, stop)?;
                 if trace.end_digest() != target_revision.digest {
                     return Err(PoseInputRefusal::InvalidTrace("pose tree end state disagrees with head".into()));
@@ -1489,6 +1516,7 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
             }).map_err(|e| (M6H_E_HOST, e.to_string()))?;
             if let Some(prev) = previous {
                 shell.trees.built.remove(&prev.job());
+                shell.trees.record_refusal(Some(&prev));
                 shell.trees.record_refused(prev.job(), SUPERSEDED, "replaced by a newer pose tree request");
             }
             shell.trees.record_pending(job, revision_num);
@@ -1497,5 +1525,43 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
             if !out_job.is_null() { out_job.write(job); }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use c600_jumble::q5::{identity4, matrix_json};
+    use c600_jumble::twist::Menu;
+
+    /// Never: a pose tree of other turns than those that were made. Back over a turn and forth again ends where it began, whichever
+    /// turn that is, so the head says nothing of it. The journal says what stood before each action.
+    #[test]
+    fn a_way_back_over_another_turn_is_no_history() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let ctx = c600_jumble::Context::load(&root.join("assets")).unwrap();
+        let record = json::parse(&std::fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
+        let menu = Arc::new(Menu::from_record(&ctx, record.get("menu").unwrap()).unwrap());
+        let turns: Vec<Twist> = [0, 5, 0].iter().map(|&cap| {
+            menu.for_cap(&ctx, cap).unwrap().into_iter().find(|turn| turn.kidx.is_some() && *turn.matrix != identity4()).unwrap()
+        }).collect();
+        let written = |turn: &Twist| json::object([("cap", Json::Int(turn.grip as i64)), ("matrix", matrix_json(&turn.matrix))]);
+        let (stop, start) = (AtomicBool::new(false), JumbleState::new(Some(menu.clone())));
+        // One turn, and then two of one word.
+        let (mut head, mut newest) = (start.clone(), Vec::new());
+        for (at, turn) in turns.iter().enumerate() {
+            newest.insert(0, (written(turn), (at != 2).then(|| head.digest(&ctx))));
+            assert_eq!(head.apply(&ctx, turn, None, &[]).unwrap().status, JumbleStatus::Admissible);
+        }
+        let back = |newest: &[Turned]| went_back(&ctx, head.clone(), 0, newest, &stop);
+        let (there, word, cut) = back(&newest).unwrap();
+        assert_eq!((there.digest(&ctx), word.len(), cut), (start.digest(&ctx), 3, false));
+        // The bound on the turns can fall inside a word: then its beginning is not among them.
+        assert_eq!(back(&newest[..1]).unwrap().1.len(), 1);
+        for (wrong, of) in [(0, 1), (1, 0), (2, 1)] {
+            let mut other = newest.clone();
+            other[wrong].0 = newest[of].0.clone();
+            assert!(matches!(back(&other), Err(PoseInputRefusal::InvalidTrace(_))), "turn {wrong} back is another one");
+        }
     }
 }

@@ -2,14 +2,16 @@
 //!
 //! Self-contained headless harness over `FakeCore` (no `#[path]`, no product window, no Windows-only code).
 
+mod clock;
+
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
-use std::{ptr, slice, thread};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+use std::{ptr, slice};
 
 use c600_check::{Grant, Policy};
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
@@ -406,15 +408,10 @@ impl HostRun {
             "operation.preview status: {:?}",
             prev_rec.status
         );
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let pending = loop {
+        let pending = clock::wait_until("the word's preview", || {
             turns.run_jobs().expect("preview job");
-            if let Some(p) = turns.pending() {
-                break p;
-            }
-            assert!(Instant::now() < deadline, "preview did not finish");
-            thread::sleep(Duration::from_millis(5));
-        };
+            turns.pending().ok_or("computing")
+        });
         *seq += 1;
         let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
         let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: *seq };
@@ -486,20 +483,15 @@ impl HostRun {
     }
 
     fn wait_pose_tree(&self, job: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
+        clock::wait_until(&format!("the end of the pose tree job {job}"), || {
             let _ = self.own_view_status();
             let read = self.own_view_read();
-            if let Some(run) = read.get("run").and_then(Value::as_object) {
-                if run.get("job").and_then(Value::as_i64) == Some(job as i64)
+            let ended = read.get("run").and_then(Value::as_object).is_some_and(|run| {
+                run.get("job").and_then(Value::as_i64) == Some(job as i64)
                     && run.get("status").and_then(Value::as_str) != Some("running")
-                {
-                    return read;
-                }
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        panic!("pose tree job {job} did not finish");
+            });
+            if ended { Ok(read) } else { Err(read.canonical()) }
+        })
     }
 
     fn open_durable(name: &str) -> HostRun {
@@ -628,28 +620,24 @@ fn never_wrong_solve_piece_side_or_state() {
 #[test]
 fn never_answer_after_solve_switch_in_next() {
     let mut run = HostRun::open_durable("never2-a");
-    let (begun_tx, begun_rx) = mpsc::channel::<()>();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
-    let go_rx = Arc::new(Mutex::new(go_rx));
+    let ((gate, pass), ends) = (clock::Gate::new(), clock::ThreadEnds::new());
+    let mark = ends.mark();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = begun_tx.send(());
-            let _ = go_rx.lock().unwrap().recv();
+            mark();
+            pass.block();
         })));
     }
     let job1 = run.ask_pose_tree("0", false).expect("job1 starts");
-    begun_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered job1");
+    gate.wait_arrived("worker entered job1");
 
-    // Release the worker shortly after the solve switch begins so it finishes/cancels mid-switch,
-    // without blocking the host's clean worker join.
-    let releaser = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(80));
-        let _ = go_tx.send(());
+    // Switch to solve 2 while job1 is still running on solve 1; the switch must not wait for job1.
+    gate.did_not_wait("solve switch waited for pose tree worker", || {
+        run.switch_to_fresh_jumbled("never2-b");
     });
-
-    // Switch to solve 2 while job1 is still running on solve 1.
-    run.switch_to_fresh_jumbled("never2-b");
-    releaser.join().unwrap();
+    // Only now is there an answer of solve 1 that could come into solve 2.
+    ends.wait("job1's worker ends");
+    unsafe { run.ok(m6h_pump(run.host)) };
 
     let _ = run.own_view_status();
     let read2 = run.own_view_read();
@@ -663,9 +651,9 @@ fn never_answer_after_solve_switch_in_next() {
     );
 
     // Also verify an already-completed (unpolled) answer from solve 2 never leaks into solve 3.
-    unsafe { (*run.host).watch_pose_trees(None) };
     let _job2 = run.ask_pose_tree("0", false).expect("job2 starts");
-    thread::sleep(Duration::from_millis(120));
+    // No call of the host's comes between: each one would take the answer.
+    ends.wait("job2's worker ends");
     run.switch_to_fresh_jumbled("never2-c");
     let _ = run.own_view_status();
     let read3 = run.own_view_read();
@@ -719,23 +707,42 @@ fn never_cut_history_drawn_as_whole() {
     assert!(matches!(tree.height_record_value(), Err(PoseInputRefusal::HistoryCut { .. })));
 }
 
+/// Never: a tree that was refused is told as cancelled, because the solve closed before anybody had asked for the answer.
+#[test]
+fn never_a_refused_tree_told_as_cancelled_when_its_solve_closes() {
+    let mut run = HostRun::open_durable("refused-a");
+    let ends = clock::ThreadEnds::new();
+    let mark = ends.mark();
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            mark();
+            panic!("on purpose")
+        })));
+    }
+    let job = run.ask_pose_tree("0", false).expect("the job starts");
+    // Only the worker's own end is waited for: nothing that is asked of the host here may take the answer.
+    ends.wait("the worker that fails");
+    run.switch_to_fresh_jumbled("refused-b");
+    let (record, why) = view_result(run.host, job).expect("the end of the job");
+    assert_eq!(record.status, M6H_VIEW_STATUS_REFUSED);
+    let code = json::parse(why.as_bytes()).unwrap().get("code").and_then(Value::as_str).unwrap().to_owned();
+    assert_eq!(code, "pose_input:engine_error", "{why}");
+}
+
 /// Never 4: a request without an answer, or with two.
 #[test]
 fn never_zero_or_two_answers_per_request() {
     let run = HostRun::open("never4", M6H_PUZZLE_JUMBLE_ON);
-    let (begun_tx, begun_rx) = mpsc::channel::<()>();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
-    let go_rx = Arc::new(Mutex::new(go_rx));
+    let (gate, pass) = clock::Gate::new();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = begun_tx.send(());
-            let _ = go_rx.lock().unwrap().recv();
+            pass.block();
         })));
     }
 
     // 1. Running job listed in ShellHost::jobs under M6H_JOB_VIEW ("view") and cancelled by m6h_job_cancel.
     let j1 = run.ask_pose_tree("0", false).expect("j1");
-    begun_rx.recv_timeout(Duration::from_secs(10)).expect("j1 running");
+    gate.wait_arrived("j1 running");
     let listed = run.jobs();
     let jobs_arr = listed.get("jobs").and_then(Value::as_array).unwrap();
     assert!(
@@ -756,7 +763,7 @@ fn never_zero_or_two_answers_per_request() {
     let _ = j2; // j2 was replaced by j3
 
     // Release j1 (already replaced), then submit j4 and let it finish cleanly.
-    let _ = go_tx.send(());
+    gate.open();
     unsafe { (*run.host).watch_pose_trees(None) };
     let j4 = run.ask_pose_tree("0", false).expect("j4");
     let read4 = run.wait_pose_tree(j4);
@@ -774,48 +781,41 @@ fn never_zero_or_two_answers_per_request() {
 #[test]
 fn never_holds_frame_exit_or_press() {
     let run = HostRun::open("never5", M6H_PUZZLE_JUMBLE_ON);
-    let (begun_tx, begun_rx) = mpsc::channel::<()>();
-    let (_hold_tx, hold_rx) = mpsc::channel::<()>();
-    let hold_rx = Arc::new(Mutex::new(hold_rx));
+    let (gate, pass) = clock::Gate::new();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = begun_tx.send(());
-            let _ = hold_rx.lock().unwrap().recv();
+            pass.block();
         })));
     }
 
-    let t_submit = Instant::now();
-    let _job = run.ask_pose_tree("0", false).expect("submit");
-    assert!(t_submit.elapsed() < Duration::from_millis(500), "submit blocked: {:?}", t_submit.elapsed());
-    begun_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered");
+    let _job = gate.check_call("submit blocked", || run.ask_pose_tree("0", false).expect("submit"));
+    gate.wait_arrived("worker entered");
 
     // Frame does not wait.
-    let t_frame = Instant::now();
-    let mut frame = M6hFrame::default();
-    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
-    assert!(t_frame.elapsed() < Duration::from_millis(500), "frame held by pose tree: {:?}", t_frame.elapsed());
+    gate.check_call("frame held by pose tree", || {
+        let mut frame = M6hFrame::default();
+        run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    });
 
     // Status poll does not wait.
-    let t_status = Instant::now();
-    let _ = run.own_view_status();
-    assert!(t_status.elapsed() < Duration::from_millis(100), "status held: {:?}", t_status.elapsed());
+    gate.check_call("status held", || {
+        let _ = run.own_view_status();
+    });
 
     // Press does not wait.
-    let t_press = Instant::now();
-    let chord = "KeyJ";
-    let mut key = M6hKey::default();
-    run.ok(unsafe { m6h_key_down(run.host, chord.as_ptr(), chord.len(), 0, &mut key) });
-    assert!(t_press.elapsed() < Duration::from_millis(1000), "press held: {:?}", t_press.elapsed());
+    gate.check_call("press held", || {
+        let chord = "KeyJ";
+        let mut key = M6hKey::default();
+        run.ok(unsafe { m6h_key_down(run.host, chord.as_ptr(), chord.len(), 0, &mut key) });
+    });
 
-    // Close / exit does not wait even though worker is still blocked on `_hold_tx`.
-    let t_close = Instant::now();
-    let mut pass = 0u32;
-    run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
-    assert!(t_close.elapsed() < Duration::from_millis(1000), "close held: {:?}", t_close.elapsed());
+    // Close / exit does not wait even though worker is still held behind the gate.
+    gate.check_call("close held", || {
+        let mut pass = 0u32;
+        run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
+    });
     // Dropping `run` calls `m6h_destroy`, which must also not wait for the held worker!
-    let t_drop = Instant::now();
-    drop(run);
-    assert!(t_drop.elapsed() < Duration::from_millis(1000), "destroy held: {:?}", t_drop.elapsed());
+    gate.did_not_wait("destroy held", || drop(run));
 }
 
 /// Never 6: a journal entry, a changed draft, preview or lock by asking.
@@ -1112,13 +1112,10 @@ fn commit_retained_letters(run: &HostRun, letters: &[i32], seq: &mut u64) {
     let turns = run.turns();
     let r = turns.invoke("operation.preview", json::object([("draft", draft)])).expect("retained preview");
     assert!(matches!(r.status.name(), "accepted" | "completed" | "running"), "retained preview status: {:?}", r.status);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let pending = loop {
+    let pending = clock::wait_until("the retained preview", || {
         turns.run_jobs().unwrap();
-        if let Some(p) = turns.pending() { break p; }
-        assert!(Instant::now() < deadline, "retained preview timed out");
-        thread::sleep(Duration::from_millis(2));
-    };
+        turns.pending().ok_or("computing")
+    });
     *seq += 1;
     let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
     let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: *seq };
@@ -1143,21 +1140,18 @@ fn repair1_view_result_for_published_refused_and_cancelled() {
     assert_eq!(rec_ok.status, M6H_VIEW_STATUS_PUBLISHED, "published tree must report M6H_VIEW_STATUS_PUBLISHED");
 
     // 2. Cancelled end (user cancels running tree).
-    let (begun_tx, begun_rx) = mpsc::channel::<()>();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
-    let go_rx = Arc::new(Mutex::new(go_rx));
+    let (gate, pass) = clock::Gate::new();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = begun_tx.send(());
-            let _ = go_rx.lock().unwrap().recv();
+            pass.block();
         })));
     }
     let job_cancel = run.ask_pose_tree("0", false).expect("cancel job");
-    begun_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered");
+    gate.wait_arrived("worker entered");
     let mut ended = 0u32;
     unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_VIEW, job_cancel, &mut ended)) };
     assert_eq!(ended, 1);
-    let _ = go_tx.send(());
+    gate.open();
     let _ = run.wait_pose_tree(job_cancel);
     let (rec_c, err_c) = view_result(run.host, job_cancel).expect("m6h_view_result must hold cancelled pose-tree ticket");
     assert_eq!(rec_c.status, M6H_VIEW_STATUS_REFUSED);
@@ -1168,22 +1162,19 @@ fn repair1_view_result_for_published_refused_and_cancelled() {
     );
 
     // 3. Refused end (state moves while tree is in flight -> refused with non-cancelled code and reason).
-    let (b2_tx, b2_rx) = mpsc::channel::<()>();
-    let (g2_tx, g2_rx) = mpsc::channel::<()>();
-    let g2_rx = Arc::new(Mutex::new(g2_rx));
+    let (gate2, pass2) = clock::Gate::new();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = b2_tx.send(());
-            let _ = g2_rx.lock().unwrap().recv();
+            pass2.block();
         })));
     }
     let job_ref = run.ask_pose_tree("0", false).expect("refused job");
-    b2_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered");
+    gate2.wait_arrived("worker entered");
     let (_, exact, menu, _) = models();
     let tws0 = menu.for_cap(exact, 0).unwrap();
     let r_idx = (1..tws0.len()).find(|&i| tws0[i].kidx.is_some() && *tws0[i].matrix != identity4()).unwrap();
     run.twist(0, r_idx as u64);
-    let _ = g2_tx.send(());
+    gate2.open();
     let _ = run.wait_pose_tree(job_ref);
     let (rec_r, err_r) = view_result(run.host, job_ref).expect("m6h_view_result must hold refused pose-tree ticket");
     assert_eq!(rec_r.status, M6H_VIEW_STATUS_REFUSED);
@@ -1243,39 +1234,36 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
     // Stop the running script so the panel is free, then start a watched pose tree.
     let mut ended = 0u32;
     unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, script_job1, &mut ended)) };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    clock::wait_until("the end of the cancelled script", || {
         unsafe { run.ok(m6h_pump(run.host)) };
         let jobs = run.jobs();
         let live = jobs.get("jobs").and_then(Value::as_array).unwrap();
         let read = run.own_view_read();
-        if live.is_empty() && read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str) != Some("running") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "cancelled script did not stop");
-        thread::sleep(Duration::from_millis(20));
-    }
+        let runs = read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str) == Some("running");
+        if live.is_empty() && !runs { Ok(()) } else { Err(read.canonical()) }
+    });
 
-    let (begun_tx, begun_rx) = mpsc::channel::<()>();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
-    let go_rx = Arc::new(Mutex::new(go_rx));
+    let ((gate, pass), ends) = (clock::Gate::new(), clock::ThreadEnds::new());
+    let mark = ends.mark();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = begun_tx.send(());
-            let _ = go_rx.lock().unwrap().recv();
+            mark();
+            pass.block();
         })));
     }
     let tree_job = run.ask_pose_tree("0", false).expect("pose tree starts when panel free");
-    begun_rx.recv_timeout(Duration::from_secs(10)).expect("worker entered");
+    gate.wait_arrived("worker entered");
 
     // Script starts later -> takes the panel and ends the tree.
     let r2 = run.turns().invoke("tool.plot.draw", json::object([])).expect("script starts");
     let script_job2 = r2.job.expect("script job 2");
     run.turns().run_jobs().unwrap();
     unsafe { run.ok(m6h_pump(run.host)) };
-    let _ = go_tx.send(());
-    thread::sleep(Duration::from_millis(80));
+    gate.release("the script waited for the tree");
+    // Only now is the tree there that comes too late.
+    ends.wait("the tree's worker ends");
     unsafe { run.ok(m6h_pump(run.host)) };
+    let (rec, err_json) = view_result(run.host, tree_job).expect("an ended tree has its view result");
 
     let read = run.own_view_read();
     assert_eq!(
@@ -1285,7 +1273,6 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
         read.canonical()
     );
     assert_eq!(read.get("drawing"), Some(&Value::Null), "late pose tree must not draw over script: {}", read.canonical());
-    let (rec, err_json) = view_result(run.host, tree_job).expect("ended tree must have view result");
     assert_eq!(rec.status, M6H_VIEW_STATUS_REFUSED);
     assert!(err_json.contains(":cancelled."), "superseded tree must report cancelled: {err_json}");
 
@@ -1313,19 +1300,16 @@ fn repair7_outdated_tree_words_never_say_void_script() {
     assert_eq!(stale, "the tree is of an earlier state; ask again");
 
     // 2. Tree that finishes after state moved while in flight.
-    let (b_tx, b_rx) = mpsc::channel::<()>();
-    let (g_tx, g_rx) = mpsc::channel::<()>();
-    let g_rx = Arc::new(Mutex::new(g_rx));
+    let (gate, pass) = clock::Gate::new();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = b_tx.send(());
-            let _ = g_rx.lock().unwrap().recv();
+            pass.block();
         })));
     }
     let job2 = run.ask_pose_tree("0", false).unwrap();
-    b_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    gate.wait_arrived("worker entered");
     run.twist(0, r_idx as u64);
-    let _ = g_tx.send(());
+    gate.open();
     let void_read = run.wait_pose_tree(job2);
     let detail = void_read.get("run").unwrap().get("detail").and_then(Value::as_str).unwrap_or("");
     assert_eq!(detail, "the tree is of an earlier state; ask again");
@@ -1341,41 +1325,33 @@ fn repair9_failed_durable_close_does_not_strand_tree_running() {
     assert_eq!(r.status.name(), "completed");
     unsafe { run.ok(m6h_pump(run.host)) };
 
-    let (b_tx, b_rx) = mpsc::channel::<()>();
-    let (g_tx, g_rx) = mpsc::channel::<()>();
-    let g_rx = Arc::new(Mutex::new(g_rx));
+    let (gate, pass) = clock::Gate::new();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
-            let _ = b_tx.send(());
-            let _ = g_rx.lock().unwrap().recv();
+            pass.block();
         })));
     }
     let _job = run.ask_pose_tree("0", false).unwrap();
-    b_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    gate.wait_arrived("worker entered");
 
-    // Release the worker shortly after close is attempted so a premature close() would kill it instead of hanging.
-    let releaser = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(60));
-        let _ = g_tx.send(());
+    let mut pass_flag = 0u32;
+    let close_code = gate.did_not_wait("failed durable close waited for pose tree", || unsafe {
+        m6h_close_session(run.host, 0, &mut pass_flag)
     });
-    let mut pass = 0u32;
-    let close_code = unsafe { m6h_close_session(run.host, 0, &mut pass) };
     assert_ne!(close_code, M6H_OK, "durable close with unsaved document must fail");
-    releaser.join().unwrap();
 
-    // Wait up to 5s for the panel to leave "running".
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let read = clock::wait_until("panel to leave running after failed durable close", || {
         let _ = run.own_view_status();
         let read = run.own_view_read();
         let status = read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str);
         if status != Some("running") {
-            assert_eq!(status, Some("completed"), "tree job should finish cleanly after failed close: {}", read.canonical());
-            break;
+            Ok(read)
+        } else {
+            Err(read.canonical())
         }
-        assert!(Instant::now() < deadline, "panel stranded in running after failed durable close: {}", read.canonical());
-        thread::sleep(Duration::from_millis(5));
-    }
+    });
+    let status = read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str);
+    assert_eq!(status, Some("completed"), "tree job should finish cleanly after failed close: {}", read.canonical());
 }
 
 /// Repair 3 measurement: 11,000 letters before the first turn that counts (before vs after backward undo).

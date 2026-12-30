@@ -1,6 +1,9 @@
 //! K2 P7-03: the live observation of the open jumbled solve through the host's C interface: what it is of, when it is
 //! published and when not, and its numbers against the kernel's own reads.
 
+#[path = "../clock/mod.rs"]
+mod clock;
+
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Mutex, OnceLock};
@@ -335,20 +338,31 @@ fn early_cancelled_read_stays_gone_even_on_undo_and_joins_on_drop() {
 
 #[test]
 fn early_needs_a_question_and_frames_do_not_wait() {
-    let (run, worker) = begun("early-asked", true);
+    let run = Run::empty("early-asked");
+    let (gate, pass) = clock::Gate::new();
+    let started = Arc::new(AtomicU64::new(0));
+    let started_w = started.clone();
+    let probe: Probe = Arc::new(move |_, look, _| {
+        if look == 0 {
+            started_w.fetch_add(1, Ordering::SeqCst);
+            pass.block();
+        }
+        Ok(())
+    });
+    hook(&run, probe);
+    begin(&run, created(&run, &run.folder), Path::new(&run.folder));
     for _ in 0..5 {
         run.settle();
     }
-    assert!(worker.started().is_empty());
+    assert_eq!(started.load(Ordering::SeqCst), 0);
     let first = observation(&run, M6H_NONE);
-    worker.begins(&run, 1);
-    let start = Instant::now();
-    for _ in 0..5 {
-        run.settle();
-        assert_eq!(observation(&run, M6H_NONE), first);
-    }
-    worker.hold(false);
-    assert!(start.elapsed() < Duration::from_secs(10), "a frame waited for the 20 s hold");
+    gate.wait_arrived("the observation read began");
+    gate.did_not_wait("a frame waited for the held observation read", || {
+        for _ in 0..5 {
+            run.settle();
+            assert_eq!(observation(&run, M6H_NONE), first);
+        }
+    });
 }
 
 /// The first head's read is held while ten more heads follow: no answer shows it under another key, and it leaves one

@@ -55,6 +55,9 @@ pub fn play(name: &str, root: &Path) {
         "turns" => turns(root),
         "customised" => customised::play(root),
         "found" => found(root),
+        "back" => back(root),
+        "again" => again(root),
+        "damaged" => damaged(),
         other => panic!("no scene {other}"),
     }
 }
@@ -1267,11 +1270,12 @@ fn research(root: &Path) {
     const MENU: &str = "fixtures/wj-I_a.menu.json";
     const R01_GROUP: &str = "15/macro:research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json#";
     const R01_DIGEST: &str = "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472";
-    // Build a valid ps1.38-git-manifest/1 for the 4 real corpus members plus the menu file in root.
+    // Build a valid ps1.38-git-manifest/1 for the 4 real corpus members plus the menu file in root. It names the table too, which
+    // no import is given.
     let members = [R01, R01_CHECK, STOP, JAMS];
     let mut records = Vec::new();
     let mut entries_for_hash: Vec<(String, String)> = Vec::new();
-    for m in members {
+    for m in members.into_iter().chain([TABLE]) {
         let bytes = std::fs::read(checkout().join(m)).expect(m);
         let sha = sha256_hex(&bytes);
         let canon = json::parse(&bytes).expect("json").canonical();
@@ -1299,7 +1303,7 @@ fn research(root: &Path) {
         ("auxiliary_corpus", Value::Array(vec![])),
         ("record_manifest_sha256", text(&rec_sha)),
         ("full_corpus_manifest_sha256", text(&full_sha)),
-        ("full_corpus_entries", Value::Int(members.len() as i64)),
+        ("full_corpus_entries", Value::Int(members.len() as i64 + 1)),
     ]);
     let manifest_path = root.join("manifest.json");
     std::fs::write(&manifest_path, manifest_val.canonical()).unwrap();
@@ -1349,6 +1353,7 @@ fn research(root: &Path) {
     let (c, q, _) = r_invoke("research.archive.import", import_args);
     let imp = r_wait_read(&c, &q);
     assert_eq!(word(&imp, "state"), "current", "{}", imp.canonical());
+    let missing = at(&imp, "answer/answer/totals/missing").clone();
     // Claims read.
     let (c, q, _) = r_invoke("research.claims", args([("group", R01_GROUP)]));
     assert_eq!(word(&r_wait_read(&c, &q), "state"), "current");
@@ -1392,7 +1397,7 @@ fn research(root: &Path) {
     // Close research session cleanly.
     // SAFETY: live handle.
     run.ok(unsafe { m6h_research_close(run.host) });
-    say(&json::object([("run", text(&run_sha))]));
+    say(&json::object([("run", text(&run_sha)), ("missing", missing)]));
 }
 
 /// Two solves by the row that makes one, the second beside the first, and a practice copy after one that fails.
@@ -1453,6 +1458,51 @@ fn left(root: &Path) {
     starts(&run);
     let run = Run::after(run);
     run.resume(&a);
+}
+
+/// Makes a second solve, and takes its start back while the disk refuses its journal: the first one has its opening by then.
+fn back(root: &Path) {
+    let run = Run::new();
+    for folder in ["a", "b"] {
+        let [session, menu] = [path(&root.join(folder)), menu()].map(|file| text(&file));
+        let args = [("session", session), ("menu", menu), ("puzzle", text("jumble-off")), ("confirm", Value::Bool(true))];
+        run.row("session.new", json::object(args));
+        run.settle();
+    }
+    let journal = root.join("b/journal");
+    let writable = |may: bool| {
+        let mut access = std::fs::metadata(&journal).expect("the journal").permissions();
+        access.set_readonly(!may);
+        std::fs::set_permissions(&journal, access).expect("its access");
+    };
+    let undo = at(&run.receipts().pop().expect("a receipt"), "history/mechanical/undo").clone();
+    writable(false);
+    run.invoke("session.undo", json::object([("hint", undo)]));
+    writable(true);
+}
+
+/// The answer to one more host, which is not used.
+fn one_more() -> Value {
+    let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+    let (table, assets, mut host) = (functions(), path(&checkout().join("assets")), ptr::null_mut());
+    // SAFETY: the table is the shim's, the context a live shim, and the path's bytes are readable.
+    let code = unsafe { m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
+    assert_eq!(host.is_null(), code != M6H_OK);
+    Value::Int(i64::from(code))
+}
+
+/// A host after the last one of the program ended, and the record with it.
+fn again(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    drop(run);
+    say(&json::object([("code", one_more())]));
+}
+
+/// A program that was told to keep a record over a pipe that is not there.
+fn damaged() {
+    std::env::set_var(VARIABLE, format!("7 {}", u32::MAX - 3));
+    say(&json::object([("code", one_more())]));
 }
 
 fn silent(root: &Path) {

@@ -39,7 +39,9 @@ use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_platform::sync_directory;
 
-use crate::file::{create_temp, read, set_aside_locked, write_and_sync, FolderLock, FILE, LOCK, MAX_BYTES, VERSIONS};
+use crate::file::{
+    create_temp, over, read, set_aside_locked, write_and_sync, FolderLock, FILE, LOCK, MAX_BYTES, VERSIONS,
+};
 use crate::form::{is_sha256_hex, Overlay, Product, Tool};
 use crate::lay::{lay, Dropped};
 use crate::read::{Reason, MAX_TEXT};
@@ -205,7 +207,7 @@ impl Archive {
             match FolderLock::try_acquire(&self.folder, LOCK) {
                 Ok(guard) => return Ok(guard),
                 Err(error) if error.kind() != ErrorKind::WouldBlock => return Err(error.kind().to_string()),
-                Err(_) if self.stop.load(Ordering::Relaxed) || Instant::now() >= deadline => {
+                Err(_) if self.stop.load(Ordering::Relaxed) || over(&self.folder, deadline) => {
                     return Err(HELD.to_owned())
                 }
                 Err(_) => std::thread::sleep(STEP),

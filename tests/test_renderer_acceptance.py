@@ -921,6 +921,20 @@ class RouteBFinalizerTests(unittest.TestCase):
         self.assertEqual(finalize(directory, reference_panes=3), 5)
         self.assertFalse((directory / "references.json").exists())
 
+    def test_a_reference_trace_ends_a_second_after_the_measured_interval(self):
+        """The last second of a trace is not checked for presents that were lost, so the interval may not reach into it. The runner asks for
+        that second, and so does the finalizer when it is called alone."""
+        directory, trace = self.reference_run(1, "short")
+        for over, refused in ((0, True), (0.98, True), (1, False)):
+            with self.subTest(over=over):
+                stop = T0 + int((190 + over) * FREQ)
+                short = trace | {"markers": trace["markers"] | {"trace_stop_qpc": stop}, "frames": [row for row in trace["frames"] if row["qpc"] < stop]}
+                h = read(directory / "harness.json")
+                h["window"]["presents"] = len(short["frames"])
+                with mock.patch.object(fr, "read_json", return_value=short), \
+                        self.assertRaises(ValueError) if refused else contextlib.nullcontext():
+                    fr.reference_result(directory, h, 1, OVERLAYS, False)
+
     def test_route_b_runs_measure_the_declared_chain(self):
         self.assertEqual(fr.SURFACE_SYNC_INTERVAL, 1)
         self.assertIn("#define SA2_SURFACE_SYNC_INTERVAL 1u", text(HEADER))

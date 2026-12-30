@@ -170,6 +170,7 @@ impl Report {
         let mut index = Index::new(index_file, File::open(folder.join("journal"))?)?;
         let mut fold = replay::Fold::new(&root, &kernel, &genesis, &expect, labels)?;
         let mut versions = versions::Versions::default();
+        let mut preparing = false;
         self.emit(fold.boundary("genesis", self.frame))?;
         loop {
             let offset = reader.stream_position()?;
@@ -182,6 +183,7 @@ impl Report {
             let row = match string(&frame.value, "record")? {
                 "command_session" => return Err(bad("second genesis")),
                 "command_epoch" => {
+                    preparing = false;
                     input.inspect(&frame)?;
                     fold.reopen(nat(&frame.value, "epoch")?)?;
                     fold.resumed(&index,self.frame)
@@ -196,7 +198,8 @@ impl Report {
                         nat(tx, "order")? == self.actions && string(tx, "event")? == format!("e{}", self.actions),
                         "discontinuous action order",
                     )?;
-                    let (origin, import) = input.origin(&frame.hash, self.actions)?;
+                    if self.frame == 2 { preparing = string(tx, "row")? == "session.practice"; }
+                    let (origin, import) = input.origin(&frame.hash, self.actions, preparing)?;
                     let row = fold.action(&mut index, tx, offset, self.frame, class, origin.clone())?;
                     let from = versions.action(&input, &mut index, tx, &origin)?;
                     versions.facts(&input, &mut index, tx, &origin, import.as_deref(), extend(row, [("recording", from)]))?

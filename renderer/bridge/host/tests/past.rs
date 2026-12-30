@@ -2,6 +2,8 @@
 //! Exercises the 7 "must never happen" invariants, binding checks, labels/poses builds,
 //! evidence `past` rows, and slot/memory bounds.
 
+mod clock;
+
 use std::collections::BTreeSet;
 use std::ffi::{c_char, c_void};
 use std::io::Read;
@@ -1104,8 +1106,7 @@ fn never_5_frame_thread_never_waits_for_worker_or_holds_live() {
     run.open_record(ID, "record/0");
 
     // Hold the bundle worker on a barrier so it cannot finish while we call m6h_frame!
-    let release = Arc::new(AtomicBool::new(false));
-    let release_w = release.clone();
+    let (gate, pass) = clock::Gate::new();
     let (tx, rx) = channel();
     let entered = Arc::new(AtomicBool::new(false));
     let entered_w = entered.clone();
@@ -1114,32 +1115,26 @@ fn never_5_frame_thread_never_waits_for_worker_or_holds_live() {
         (*run.host).watch_past(Some(Arc::new(move || {
             if !entered_w.swap(true, Ordering::AcqRel) {
                 let _ = tx.send(std::thread::current().id());
-                let deadline = Instant::now() + Duration::from_secs(15);
-                while !release_w.load(Ordering::Acquire) {
-                    assert!(Instant::now() < deadline);
-                    std::thread::yield_now();
-                }
+                pass.block();
             }
         })));
     }
 
     run.bind_pane(1, ID);
-    let worker_tid = rx.recv_timeout(Duration::from_secs(10)).expect("bundle worker started");
+    let worker_tid = clock::recv_before(&rx, "bundle worker started");
+    gate.wait_arrived("bundle worker held at gate");
     assert_ne!(worker_tid, main_thread, "bundle must build on worker thread, not frame thread");
 
     // While worker is blocked, m6h_frame MUST return immediately without holding the live pane!
-    let t0 = Instant::now();
-    let f = run.frame();
-    let dt = t0.elapsed();
+    let f = gate.check_call("frame thread stalled waiting for worker", || run.frame());
     assert_eq!((f.held, f.panes), (0, 1), "live frame must draw alone while record image is not ready");
-    assert!(dt < Duration::from_millis(200), "frame thread stalled waiting for worker: {dt:?}");
 
     // Queue positions 1, 2, 3, 4, 5 while worker is blocked on pos 0; worker must coalesce and skip intermediates!
     for p in 1..=5u32 {
         run.film_at(ID, p);
     }
     let stats_before = unsafe { (*run.host).past_stats() };
-    release.store(true, Ordering::Release);
+    gate.release("frame thread stalled waiting for worker");
 
     let st = run.wait_drawn(ID, 5);
     assert_eq!(at(&st, &["drawn", "position"]), &Value::Int(5));
@@ -1462,46 +1457,33 @@ fn check_undo_during_long_replay(tag: &str) {
     assert_eq!(at(&r, &["status", "name"]), &text_val("accepted"));
 
     let (started_tx, started_rx) = channel();
-    let (saw_stop_tx, saw_stop_rx) = channel();
-    let release = Arc::new(AtomicBool::new(false));
-    let release_w = release.clone();
+    let (gate, pass) = clock::Gate::new();
     unsafe {
         (*run.host).watch_film(Some(Arc::new(move |stop| {
             let _ = started_tx.send(());
-            let limit = Instant::now() + Duration::from_secs(10);
+            let limit = Instant::now() + clock::GUARD;
             while !stop.load(Ordering::Acquire) && Instant::now() < limit {
                 std::thread::yield_now();
             }
-            let _ = saw_stop_tx.send(());
-            // Delay exit up to 1.5s unless released early (so a blocking frame thread fails fast instead of hanging).
-            let hold_until = Instant::now() + Duration::from_millis(1500);
-            while !release_w.load(Ordering::Acquire) && Instant::now() < hold_until {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            // Hold replay worker exit behind the gate until after m6h_frame and m6h_read_presented return.
+            pass.block();
         })));
     }
     run.ok(unsafe { m6h_film_open(run.host, ID.as_ptr(), ID.len()) });
-    started_rx.recv_timeout(Duration::from_secs(5)).expect("replay worker started");
+    clock::recv_before(&started_rx, "replay worker started");
     run.bind_pane(1, ID);
 
-    // Post Ctrl+KeyZ (undo reset -> leaves solve 2 -> key worker drops film -> hits watch_film delay).
+    // Post Ctrl+KeyZ (undo reset -> leaves solve 2 -> key worker drops film -> hits watch_film gate).
     let mut ticket = 0;
     run.ok(unsafe { m6h_key_post(run.host, b"Ctrl+KeyZ".as_ptr(), 9, 0, 0, 0, 0, &mut ticket) });
-    saw_stop_rx.recv_timeout(Duration::from_secs(5)).expect("key worker began dropping film");
+    gate.wait_arrived("key worker began dropping film");
 
     // While key worker is blocked joining replay worker, m6h_frame and m6h_read_presented MUST NOT wait!
-    let t0 = Instant::now();
-    let f = run.frame();
-    let dt_frame = t0.elapsed();
-    let t1 = Instant::now();
-    run.confirm();
-    let dt_pres = t1.elapsed();
-    release.store(true, Ordering::Release);
+    let f = gate.check_call("m6h_frame waited on key/replay worker", || run.frame());
+    gate.did_not_wait("m6h_read_presented waited on key/replay worker", || run.confirm());
     run.ok(unsafe { m6h_key_drain(run.host) });
 
     assert_eq!((f.held, f.panes), (0, 1), "live frame must draw alone and exclude retired film");
-    assert!(dt_frame < Duration::from_millis(250), "m6h_frame waited on key/replay worker: {dt_frame:?}");
-    assert!(dt_pres < Duration::from_millis(250), "m6h_read_presented waited on key/replay worker: {dt_pres:?}");
 }
 
 #[test]

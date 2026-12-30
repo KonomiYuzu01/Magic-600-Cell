@@ -320,6 +320,7 @@ class Windows(Faulty):
         self.faults, self.log, self.down, self.place, self.exit = faults or {}, [], set(), (0, 0), None
         self.focus, self.pixels, self.found, self.language = self.OTHER, [], [self.OURS], window.US
         self.pid, self.drawn, self.shows = 77, None, SCREEN | {"card": CARD}
+        self.clicks = []  # what coming to the front takes each time, if Windows does not give it
 
     def poll(self):
         return self.exit
@@ -354,6 +355,7 @@ class Windows(Faulty):
 
     def bring_to_front(self, handle):
         self.focus = self.focus if self.at("bring to front") else handle
+        return self.clicks.pop(0) if self.clicks else []
 
     def on_screen(self, handle, x, y):
         self.at("on screen")

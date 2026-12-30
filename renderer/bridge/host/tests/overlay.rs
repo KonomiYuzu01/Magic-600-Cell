@@ -3,6 +3,7 @@
 //! menu/runtime inputs before a session or runtime opens. Every result is a synthetic fixture outcome, not a GPU run
 //! and not input evidence.
 
+mod clock;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 #[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -3769,24 +3770,13 @@ mod copies {
         lock
     }
 
-    /// Another window's hold on the folder `user`, for `long`.
-    fn held(user: &Path, long: Duration) -> std::thread::JoinHandle<()> {
-        let lock = locked(user, LOCK);
-        std::thread::spawn(move || {
-            std::thread::sleep(long);
-            lock.unlock().unwrap();
-        })
+    /// Another window's hold on the lock `name` in `user`, kept behind a gate until the test opens it.
+    fn held_lock(user: &Path, name: &'static str) -> (clock::Gate, clock::HeldThread) {
+        let user = user.to_path_buf();
+        let (gate, pass) = clock::Gate::new();
+        let thread = gate.hold_resource(pass, "the lock is held", move || locked(&user, name));
+        (gate, thread)
     }
-
-    /// How long `call` takes, and what it gives.
-    fn timed<T>(call: impl FnOnce() -> T) -> (Duration, T) {
-        let at = Instant::now();
-        let given = call();
-        (at.elapsed(), given)
-    }
-
-    /// Longer than any call of a frame takes on a busy computer, and much shorter than the waits of these tests.
-    const FRAME: Duration = Duration::from_millis(500);
 
     // The window asks from its frames (K2 gap 26w). Must never A1: a frame waits for a file, a lock, the record or the class of
     // a text.
@@ -3797,7 +3787,7 @@ mod copies {
         run.ok(run.session());
         let copy = run.copy("words");
         let (module, digest) = (word(&copy, "module"), word(&copy, "digest"));
-        let there = held(&run.user(), Duration::from_secs(3));
+        let (gate, there) = held_lock(&run.user(), LOCK);
         let mut asked = Vec::new();
         for what in [
             request("copy", &[("module", "words")]),
@@ -3805,28 +3795,33 @@ mod copies {
             request("remove", &[("name", "none.set-aside-1.json")]),
             request("list", &[]),
         ] {
-            let (took, told) = timed(|| run.call(&what));
-            assert!(took < FRAME, "{} took {took:?}", what.canonical());
+            let told =
+                gate.check_call(&format!("{} waited for another window's lock", what.canonical()), || run.call(&what));
             asked.push(field(&told.unwrap(), "number").as_i64().unwrap());
         }
-        let (mut frames, mut answers) = (0, Vec::new());
-        while answers.len() < asked.len() {
-            let (took, taken) = timed(|| run.take());
-            assert!(took < FRAME, "a frame took {took:?}");
-            let (took, _) = timed(|| run.call(&request("stands", &[])).unwrap());
-            assert!(took < FRAME, "the question for the imports took {took:?}");
-            answers.extend(taken);
-            frames += 1;
-            std::thread::sleep(Duration::from_millis(5));
+        for _ in 0..5 {
+            let taken = gate.check_call("a frame waited for another window's lock", || run.take());
+            assert!(taken.is_none(), "answered while the folder lock was held");
+            gate.check_call("the question for the imports waited for another window's lock", || {
+                run.call(&request("stands", &[])).unwrap()
+            });
         }
-        assert!(frames > 100, "{frames} frames while the folder was held");
+        there.release("a call waited for another window's lock");
+        let mut answers = Vec::new();
+        clock::wait_until("all 4 overlay answers after lock release", || {
+            answers.extend(run.take());
+            if answers.len() == asked.len() {
+                Ok(())
+            } else {
+                Err(answers.len())
+            }
+        });
         assert_eq!(answers.iter().map(|(number, _)| *number).collect::<Vec<_>>(), asked, "in their order");
         // The write waited for the other window and was done then.
         assert_eq!(word(answers[0].1.as_ref().unwrap(), "module"), "words_3");
         assert_eq!(word(answers[1].1.as_ref().unwrap(), "digest"), digest);
         assert!(answers[2].1.is_err());
         assert_eq!(list(answers[3].1.as_ref().unwrap(), "copies").len(), 2);
-        there.join().unwrap();
     }
 
     #[test]
@@ -3843,22 +3838,22 @@ mod copies {
                 .collect();
             archive.keep(&line).unwrap();
         }
-        let (took, told) = timed(|| run.call(&request("list", &[])).unwrap());
-        let (at, mut frames, mut longest) = (Instant::now(), 0, took);
-        let number = told.get("number").and_then(Value::as_i64);
-        let number = number.unwrap_or_else(|| panic!("the list held its frame for {took:?}"));
-        let (of, shown) = loop {
-            let (took, taken) = timed(|| run.take());
-            longest = longest.max(took);
-            frames += 1;
-            match taken {
-                Some(taken) => break taken,
-                None => std::thread::sleep(Duration::from_millis(1)),
-            }
-        };
+        let (gate, pass) = clock::Gate::new();
+        // SAFETY: a live handle between two calls.
+        unsafe { &mut *run.host }.watch_copies(Some(Arc::new(move || pass.block())));
+        let told = gate.check_call("the frame that asked waited for the list", || run.call(&request("list", &[])));
+        let number = told.unwrap().get("number").and_then(Value::as_i64).expect("a job beside the frame");
+        gate.wait_arrived("the list reads its first file");
+        for _ in 0..5 {
+            let taken = gate.check_call("a frame waited for the list", || run.take());
+            assert!(taken.is_none(), "answered before the files were read");
+            gate.check_call("the question for the imports waited for the list", || {
+                run.call(&request("stands", &[])).unwrap()
+            });
+        }
+        gate.release("a frame waited for the list");
+        let (of, shown) = clock::wait_until("the list of 512 files", || run.take().ok_or("pending"));
         assert_eq!((of, list(&shown.unwrap(), "copies").len()), (number, 512));
-        let whole = at.elapsed();
-        assert!(frames > 5 && longest < FRAME, "{frames} frames, the longest {longest:?} of {whole:?}");
     }
 
     #[test]
@@ -3884,15 +3879,14 @@ mod copies {
         drop(run);
         let identity = folder.join("user").join(MODULES).join(IDENTITY);
         std::fs::remove_file(&identity).unwrap();
-        let there = held(&folder.join("user"), Duration::from_secs(3));
+        let (gate, there) = held_lock(&folder.join("user"), LOCK);
         let run = over("c3b-start-again", &folder);
-        let (took, state) = timed(|| run.open(0));
-        assert!(took < FRAME, "the start took {took:?}");
+        let state = gate.check_call("the start waited for another window's lock", || run.open(0));
         assert!(word(&state, "line").contains("another window"), "{}", state.canonical());
         run.lay();
         let told = list(&run.list(), "told");
         assert!(told.iter().any(|line| line.as_str().unwrap().contains("another window")), "{told:?}");
-        there.join().unwrap();
+        there.release("the start waited for another window's lock");
         let shown = run.list();
         assert!(list(&shown, "told")[0].as_str().unwrap().contains("made again"), "{}", shown.canonical());
         assert_eq!(word(&run.listed_copy(&word(&copy, "digest")), "state"), "whole");
@@ -3905,18 +3899,22 @@ mod copies {
     #[test]
     fn a_newer_list_takes_the_place_of_one_that_waits() {
         let run = start("c3b-newer");
-        let there = held(&run.user(), Duration::from_secs(1));
+        let (_gate, there) = held_lock(&run.user(), LOCK);
         let number = |what: &Value| field(&run.call(what).unwrap(), "number").as_i64().unwrap();
         let copy = number(&request("copy", &[("module", "words")]));
         let lists = [(); 3].map(|()| number(&request("list", &[])));
+        there.release("a newer list waited while the lock was held");
         let mut answered = Vec::new();
-        while answered.last() != Some(&lists[2]) {
+        clock::wait_until("replaced lists to settle", || {
             answered.extend(run.take().map(|(number, _)| number));
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            if answered.last() == Some(&lists[2]) {
+                Ok(())
+            } else {
+                Err(answered.clone())
+            }
+        });
         assert_eq!(answered, [copy, lists[2]], "{lists:?}");
         assert!(run.take().is_none());
-        there.join().unwrap();
     }
 
     #[test]
@@ -3929,12 +3927,7 @@ mod copies {
         for what in [request("copy", &[("module", "words")]), request("text", &of)] {
             let number = field(&run.call(&what).unwrap(), "number").as_i64().unwrap();
             run.enter(if number % 2 == 0 { "second" } else { "third" });
-            let (of, answer) = loop {
-                match run.take() {
-                    Some(taken) => break taken,
-                    None => std::thread::sleep(Duration::from_millis(2)),
-                }
-            };
+            let (of, answer) = clock::wait_until("copy answer for previous session", || run.take().ok_or("pending"));
             assert_eq!(of, number);
             let why = answer.expect_err("the text was given in another session");
             assert!(why.contains("another solve"), "{why}");
@@ -3949,7 +3942,8 @@ mod copies {
             let run = start("c3b-end");
             let copy = run.copy("words");
             let (user, had) = (run.user(), tree(&run.user()));
-            let lock = locked(&user, name);
+            // Without the end's own word the job waits as long as the lock is held.
+            let (_patient, (gate, there)) = (clock::Patient::with(&user), held_lock(&user, name));
             // The first one runs into the lock, and the other two wait for it.
             for _ in 0..2 {
                 run.call(&request("copy", &[("module", "trees")])).unwrap();
@@ -3957,10 +3951,8 @@ mod copies {
             run.call(&request("list", &[])).unwrap();
             assert!(run.take().is_none());
             std::thread::sleep(Duration::from_millis(50));
-            let (took, ()) = timed(|| drop(run));
-            assert!(took < Duration::from_secs(1), "the end waited {took:?} for {what} lock");
-            lock.unlock().unwrap();
-            drop(lock);
+            gate.check_call(&format!("the end waited for {what} lock"), || drop(run));
+            there.release(&format!("the end waited for {what} lock"));
             std::thread::sleep(Duration::from_millis(300));
             let now = tree(&user);
             let modules = |tree: &BTreeMap<PathBuf, Vec<u8>>| {

@@ -46,6 +46,15 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def research_files(operands: dict, *names: str) -> list[str]:
+    """The files that these operands of a research step name, each once."""
+    found = []
+    for name in names:
+        value = operands[name]["value"]
+        found += value.values() if isinstance(value, dict) else value if isinstance(value, list) else [value]
+    return list(dict.fromkeys(found))
+
+
 def make_product(folder: Path, *, with_overlay: bool = True) -> Path:
     fakes.product(folder)
     if with_overlay:
@@ -71,6 +80,11 @@ def make_start(root: Path, task_id: str, *, session: str = "session-5c1e") -> tu
         (folder / "files").mkdir(parents=True, exist_ok=True)
         for name in ("log-1.c600log", "log-2.c600log"):
             (folder / "files" / name).write_text('{"log":1}\n', encoding="utf-8", newline="\n")
+    if task_id == "M9":
+        for name in research_files(script["operands"], "manifest", "members", "certificate", "inputs"):
+            path = folder / "files" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"what stands in {name}\n", encoding="utf-8", newline="\n")
     operands = {}
     for name, spec in script["operands"].items():
         if spec["value"] is None:
@@ -487,10 +501,13 @@ class CopyWindow(ScriptHostWindow):
     def _preview(self) -> None:
         self._dispatch("tool.other.tryword" if self.fault == "another tool" else "tool.mine.tryword")
 
+        if self.fault != "not told":
+            self._emit_host("previews", opening=1, id=7, order=0, state=self.state_stack[-1], command=sha("draft"), last=sha("steps"), actions=6493)
+
         def drawn() -> None:
             self.preview_count += 1
             shown = {"epoch": 1, "id": 1, "row": 1, "frame": self.do_count}
-            self._emit_host("frame", **shown, order=0, previews=0 if self.fault == "not drawn" else 7, state=sha("camera"), actions=1)
+            self._emit_host("frame", **shown, order=0, previews={"not drawn": 0, "an older one": 6}.get(self.fault, 7), state=sha("camera"), actions=1)
             self._emit_host("delivery", **shown | ({"frame": 0} if self.fault == "not on the screen" else {}))
         if self.fault == "drawn late":
             self.later.append((self.clock.monotonic() + 1.5, drawn))
@@ -528,6 +545,7 @@ class ResearchWindow(ScriptHostWindow):
         super().__init__(world, clock, **more)
         import rehearse
         script = next(one for one in check.load_all()[1] if one["id"] == "B9")
+        self.named = script["operands"]
         self.plan = [(step["id"], action) for step in script["steps"][1:]
                      for batch in rehearse.plan_batches("B9", step, script["operands"], rehearse.load_table())[0] for action in batch
                      if action["do"] != "wait"]  # the driver waits by itself
@@ -541,7 +559,8 @@ class ResearchWindow(ScriptHostWindow):
 
         def ends() -> None:
             for place, file in enumerate(files):
-                self._emit_host("rfile", opening=1, id=number, order=place, state=sha(file), actions=100)
+                data = (self.world / "files" / file).read_bytes()
+                self._emit_host("rfile", opening=1, id=number, order=place, state=hashlib.sha256(data).hexdigest(), actions=len(data))
             self._emit_host("rend", **told)
             if row == "research.check.report" and self.fault != "not shown":
                 self._emit_host("rread", opening=1, id=number, row=sha(row), state=told["state"], order=1, actions=0,
@@ -558,12 +577,14 @@ class ResearchWindow(ScriptHostWindow):
             self._emit_host("ropen", opening=1, epoch=0)
             self._command("research.open", fate="failed" if fault == "not opened" else "completed")
         elif name == "2a":
-            self._command("research.archive.import", files=("manifest", "R01"), actions=0 if fault == "nothing imported" else 5)
+            files = research_files(self.named, "manifest", "members")
+            self._command("research.archive.import", files=tuple(files[:2] if fault == "one file only" else files), actions=0 if fault == "nothing imported" else 5)
         elif name == "2b":
             self._command("research.claims", order=510, actions=0 if fault == "not ready" else 1)
         elif name == "3a" and fault != "no check":
+            files = research_files(self.named, "certificate", "inputs")
             self._command("research.check.run", 999 if fault == "no end" else 0 if fault == "at once" else 1.5,
-                          ("R02" if fault == "another file" else "R01", "menu"),
+                          tuple(files[:1] if fault == "no input" else [self.named["manifest"]["value"], *files[1:]] if fault == "another file" else files),
                           **run | ({"order": 2} if fault == "it fails" else {"fate": "cancelled"} if fault == "stopped" else {}))
         elif name == "4a":
             self._command("research.check.report", **run | ({"last": sha("other")} if fault == "report of another run" else {}))
@@ -1036,9 +1057,12 @@ class RehearseTest(unittest.TestCase):
         table, still = rehearse.load_table(), {"frames": 1, "last": "a", "length": 0, "session": "s"}
         step = {"id": "2a", "command": "camera.rotate", "expect": {"state": "a"}}
 
-        def verify(outcome: str) -> str:
-            return rehearse.verify_step("B2", step, [], still, still, 1, 1, {}, {}, table, [{"kind": "became", "outcome": outcome}])[0]
-        self.assertEqual((verify(driver.DONE), verify(driver.NOTHING), verify(driver.PART)), ("not compared", "failed", "failed"))
+        def verify(*rows: dict) -> str:
+            return rehearse.verify_step("B2", step, [], still, still, 1, 1, {}, {}, table, [{"kind": "became", "outcome": driver.DONE}, *rows])[0]
+        self.assertEqual([verify({"kind": "became", "outcome": one}) for one in (driver.DONE, driver.NOTHING, driver.PART)], ["not compared", "failed", "failed"])
+        for left, status in (([click := {"do": "click", "x": 1, "y": 2, "button": "left"}], "failed"), ([{"do": "wait", "ms": 300}, click], "failed"),
+                             ([{"do": "wait", "ms": 300}], "not compared")):  # the driver left the rest of the list out at a preview
+            self.assertEqual(verify({"kind": "left out", "actions": left}), status, left)
 
     def test_work_beside_the_window_is_judged_by_its_own_end(self) -> None:
         import rehearse
@@ -1066,9 +1090,17 @@ class RehearseTest(unittest.TestCase):
     def test_a_refusal_before_the_host_is_shown_and_not_counted_as_proven(self) -> None:
         import rehearse
         table, still = rehearse.load_table(), {"last": "a", "length": 1, "session": "s"}
-        step = {"id": "1", "command": "session.undo", "expect": {"outcome": "refused", "state": "d0"}}
-        self.assertEqual(rehearse.verify_step("B1", step, [], still, still, 1, 1, {}, {"state": "d0"}, table, [])[0], "not compared")
-        self.assertEqual(rehearse.verify_step("B1", step, [], still, still | {"last": "b", "length": 2}, 1, 1, {}, {"state": "d0"}, table, [])[0], "failed")
+        pressed = [{"body": {"from": "host", "kind": "press", "id": 1}}]
+        other = [{"body": {"from": "host", "kind": "dispatch", "id": 1, "row": sha("orbit.switch")}}, {"body": {"from": "host", "kind": "end", "id": 1, "fate": "completed"}}]
+        for outcome in ("refused", "cancelled"):
+            step = {"id": "1", "command": "session.undo", "expect": {"outcome": outcome, "state": "d0"}}
+
+            def verify(rows: list[dict], after: dict = still) -> tuple[str, str]:
+                return rehearse.verify_step("B1", step, rows, still, after, 1, 1, {}, {"state": "d0"}, table, [])
+            self.assertEqual(verify(pressed), ("not compared", table["uncompared"][outcome]))
+            self.assertEqual(verify(pressed, still | {"last": "b", "length": 2})[0], "failed")
+            self.assertEqual(verify([]), ("failed", "the program heard no key or click of the step"))  # so it cannot have refused anything
+            self.assertEqual(verify([*pressed, *other]), ("failed", "the host was sent another command than session.undo"))
 
     def test_what_leads_to_a_step_is_done_first(self) -> None:
         import rehearse
@@ -1151,6 +1183,7 @@ class RehearseTest(unittest.TestCase):
         for fault, step, why in (
                 ("no copy", "1", "told of 0 new practice copies"), ("not in front", "1", "not the window in front"),
                 ("another tool", "4", "of the practice copy showed no dispatch"), ("not drawn", "4", "no frame on the screen"),
+                ("an older one", "4", "no frame on the screen"), ("not told", "4", "no frame on the screen"),
                 ("not on the screen", "4", "no frame on the screen"), ("nothing", "5", "of the practice copy showed no dispatch"),
                 ("in the solve", "5", "did not stay as it was left"), ("pressed there", "5", "the solve's own window took a part"),
                 ("not in the journal", "5", "does not hold what the copy told"), ("crash", "5", "not the window in front"),
@@ -1208,13 +1241,23 @@ class RehearseTest(unittest.TestCase):
         looks = [{"kind": "seen", "copy": True}]
         for since, status in ((80, "ok"), (100, "failed")):
             self.assertEqual(rehearse.verify_place(side, "practice", "stays", "B6", step, rows, 0, since, still, (1, 1), {}, {}, table, looks, None)[0], status)
-        side.opening, side.files = 1, {sha("R01")}  # and so does a command of the research session
-        step, about = {"id": "3a", "in": "research", "command": "research.check.run"}, {"from": "host", "launch": 1, "opening": 1, "id": 4}
+        (world / "files").mkdir()
+        (world / "files" / "R01").write_text("R01", encoding="utf-8")
+        side.opening, side.operands = 1, {"certificate": {"value": "R01"}, "inputs": {"value": {}}}  # and so does a command of the research session
+        about = {"from": "host", "launch": 1, "opening": 1, "id": 4}
+        step = {"id": "3a", "in": "research", "command": "research.check.run", "arguments": {name: {"operand": name} for name in side.operands}}
         rows = [{"body": about | {"kind": "rbegin", "at": 90, "row": sha("research.check.run")}},
                 {"body": about | {"kind": "rfile", "at": 105, "state": sha("R01")}},
                 {"body": about | {"kind": "rend", "at": 110, "fate": "completed", "order": 1, "last": sha("run")}}]
         for since, held in ((80, ("ok", "the research session completed research.check.run")), (100, ("failed", "the research session began no research.check.run"))):
             self.assertEqual(rehearse.verify_place(side, "research", "stays", "B9", step, rows, 0, since, still, (1, 1), {}, {}, table, [], None), held)
+        # What the step expects is asked of a research command too.
+        for wanted, fate, held in (("refused", "completed", ("failed", "research.check.run ended as completed")), ("done", "refused", ("failed", "research.check.run ended as refused")),
+                                   ("refused", "refused", ("ok", "the research session told research.check.run as refused")),
+                                   ("cancelled", "cancelled", ("ok", "the research session told research.check.run as cancelled"))):
+            rows[-1]["body"]["fate"] = fate
+            asked = step | {"expect": {"outcome": wanted}}
+            self.assertEqual(rehearse.verify_place(side, "research", "stays", "B9", asked, rows, 0, 80, still, (1, 1), {}, {}, table, [], None), held)
 
     def test_what_goes_on_beside_the_window_is_waited_for(self) -> None:
         copy = 1 << 32 | 1
@@ -1251,9 +1294,10 @@ class RehearseTest(unittest.TestCase):
         """What did not begin, did not end, ended otherwise, is about another run or stands on no screen: each is a failed step."""
         for fault, step, why in (
                 ("no session", "1b", "told of 0 new research sessions"), ("not opened", "1b", "research.open ended as failed"),
-                ("nothing imported", "2a", "found nothing"), ("not ready", "2b", "found nothing"), ("no check", "3a", "began no research.check.run"),
+                ("nothing imported", "2a", "found nothing"), ("one file only", "2a", "did not read the files that the step names"), ("not ready", "2b", "found nothing"), ("no check", "3a", "began no research.check.run"),
                 ("no end", "3a", "told no end"), ("stopped", "3a", "ended as cancelled"), ("it fails", "3a", "did not end in a pass"),
-                ("another file", "3a", "read none of the imported files"), ("solve moved", "3a", "did not stay as it was left"), ("at once", "3b", "no picture was taken while the check ran"),
+                ("another file", "3a", "did not read the files that the step names"), ("no input", "3a", "did not read the files that the step names"),
+                ("solve moved", "3a", "did not stay as it was left"), ("at once", "3b", "no picture was taken while the check ran"),
                 ("report of another run", "4a", "is about another run"), ("not shown", "4a", "did not show the report"),
                 ("another report shown", "4a", "did not show the report"), ("of an earlier state", "4a", "did not show the report"), ("closed early", "4a", "the research session has closed"),
                 ("another answer", "4b", "did not end in the same answer"), ("another run", "4b", "is about another run"),

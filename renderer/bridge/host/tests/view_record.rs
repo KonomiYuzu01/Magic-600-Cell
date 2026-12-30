@@ -2,6 +2,8 @@
 //! validation, blocked-measurement suppression across labels/tables/picks, all record limits at and one above
 //! boundary, exact value kinds, and real `c600-check` + child-process execution of `capmap.6cs` and `heightmap.6cs`.
 
+mod clock;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1813,21 +1815,30 @@ fn v1c_11_oversized_bigint_rejected_before_gcd_or_decimal() {
         big = c600_run::value::mul(&big, &big).expect("square");
     }
     let Value::Int(huge) = big else { unreachable!() };
-    let t0 = std::time::Instant::now();
-    let err_int = ExactNumber::from_value(&Value::Int(huge.clone()), "x", None).unwrap_err();
-    assert_eq!(err_int.kind, RefusalKind::LimitExceeded);
+    let huge_int = Value::Int(huge.clone());
     // Unreduced Rat (huge / huge): cheap bit-length check MUST fire LimitExceeded BEFORE canonical_ratio's GCD!
     let unreduced_rat = Value::Rat(Arc::new(Ratio { num: (*huge).clone(), den: (*huge).clone() }));
-    let err_rat = ExactNumber::from_value(&unreduced_rat, "x", None).unwrap_err();
-    assert_eq!(err_rat.kind, RefusalKind::LimitExceeded, "Rat must fail bit-length limit before GCD");
     // Unreduced Q5 (huge, huge, huge): cheap bit-length check MUST fire LimitExceeded BEFORE canonical_quad's GCD!
-    let unreduced_q5 = Value::Q5(Arc::new(c600_run::value::Quad { a: (*huge).clone(), b: (*huge).clone(), d: (*huge).clone() }));
-    let err_q5 = ExactNumber::from_value(&unreduced_q5, "x", None).unwrap_err();
-    assert_eq!(err_q5.kind, RefusalKind::LimitExceeded, "Q5 must fail bit-length limit before GCD");
-    assert!(
-        t0.elapsed() < Duration::from_millis(25),
-        "V1C-11: bit-length refusal took {:?} instead of <25ms",
-        t0.elapsed()
+    let unreduced_q5 =
+        Value::Q5(Arc::new(c600_run::value::Quad { a: (*huge).clone(), b: (*huge).clone(), d: (*huge).clone() }));
+    let check_refusals = || {
+        let err_int = ExactNumber::from_value(&huge_int, "x", None).unwrap_err();
+        assert_eq!(err_int.kind, RefusalKind::LimitExceeded);
+        let err_rat = ExactNumber::from_value(&unreduced_rat, "x", None).unwrap_err();
+        assert_eq!(err_rat.kind, RefusalKind::LimitExceeded, "Rat must fail bit-length limit before GCD");
+        let err_q5 = ExactNumber::from_value(&unreduced_q5, "x", None).unwrap_err();
+        assert_eq!(err_q5.kind, RefusalKind::LimitExceeded, "Q5 must fail bit-length limit before GCD");
+    };
+    clock::assert_cheaper_than(
+        "V1C-11: bit-length refusal must run before GCD or decimal formatting",
+        7,
+        100,
+        10,
+        check_refusals,
+        || {
+            let decimal = huge.to_str_radix(10);
+            assert!(decimal.len() > MAX_EXACT_DIGITS);
+        },
     );
     // Exact boundary around 10^256 (bits == 851): 10^256 - 1 (256 digits) passes; 10^256 (257 digits) fails.
     let at_256 = Value::int(parse_integer(&"9".repeat(MAX_EXACT_DIGITS)).unwrap());

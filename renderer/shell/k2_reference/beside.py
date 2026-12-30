@@ -14,6 +14,7 @@ COPY, RESEARCH = "practice", "research"  # a step's `in`
 OPENS, STAYS, BACK = "opens", "stays", "back"
 OPEN = "research.open"  # the host's row for the opening of a research session
 IMPORT, CHECK, REPORT, AGAIN = "research.archive.import", "research.check.run", "research.check.report", "research.run.reproduce"
+FILES = {IMPORT: ("manifest", "members"), CHECK: ("certificate", "inputs")}  # the arguments that name what a command reads
 GOOD = {CHECK: "a pass", REPORT: "a pass", AGAIN: "the same answer"}  # what the first number of their ends says
 SOLVE = "session"
 LAYOUT = "workspace"  # the kind of a journal's entry that moves panes and nothing of the solve
@@ -89,12 +90,11 @@ def journals(world: Path) -> dict[str, dict]:
 class Beside:
     """Follows a script through the places beside the solve."""
 
-    def __init__(self, world: Path) -> None:
-        self.world = world
+    def __init__(self, world: Path, operands: dict | None = None) -> None:
+        self.world, self.operands = world, operands or {}
         self.launch = 0  # the copy's process
         self.genesis = ""  # the first frame of its journal
         self.opening = 0  # the research session
-        self.files: set[str] = set()  # the digests of what the session imported
         self.check: dict = {}  # the run that the check made, and when it began and ended
         self.left: dict = {}  # the solve when it was left
         self.looks: list[dict] = []  # the pictures of the steps so far
@@ -128,7 +128,7 @@ class Beside:
         if any(owner(b) >> 32 for b in fresh):
             raise Wrong("a practice copy wrote rows in a step that is not its own")
         if place == RESEARCH:
-            return self.researched(turn, step.get("command"), every, fresh)
+            return self.researched(turn, step, every, fresh)
         return ""
 
     # -- the practice copy --
@@ -169,26 +169,39 @@ class Beside:
             raise Wrong("the practice copy's journal does not hold what the copy told")
 
     def drawn(self, rows: list[dict], first: int) -> int:
-        """When a whole preview first stood in a frame of the copy that went onto the screen, or 0."""
+        """When a whole preview that the copy told in the step first stood in a frame of it that went onto the screen, or 0."""
         fresh = of(hosts(rows[first:]), self.launch)
+        told = {b["id"] for b in fresh if b["kind"] == "previews"}
         went = {(b["epoch"], b["id"], b["row"], b["frame"]) for b in fresh if b["kind"] == "delivery"}
-        return min((b["at"] for b in fresh if b["kind"] == "frame" and b.get("previews") and (b["epoch"], b["id"], b["row"], b["frame"]) in went), default=0)
+        return min((b["at"] for b in fresh if b["kind"] == "frame" and b.get("previews") in told and (b["epoch"], b["id"], b["row"], b["frame"]) in went), default=0)
 
     # -- the research session --
 
-    def ended(self, fresh: list[dict], every: list[dict], row: str) -> tuple[dict, dict]:
-        """The newest command of this kind that was begun in the step, and its end."""
+    def named(self, step: dict) -> set[str]:
+        """The digests of the files that the step's operands name, as they lie in the solve's folder."""
+        paths = []
+        for name in FILES[step["command"]]:
+            value = self.operands[step["arguments"][name]["operand"]]["value"]
+            paths += value.values() if isinstance(value, dict) else value if isinstance(value, list) else [value]
+        try:
+            return {record.sha((self.world / "files" / path).read_bytes()) for path in paths}
+        except OSError:
+            raise Wrong("a file that the step names is not there") from None
+
+    def ended(self, fresh: list[dict], every: list[dict], row: str, wanted: str = "completed") -> tuple[dict, dict]:
+        """The newest command of this kind that was begun in the step, and its end, which has to be the wanted one."""
         begun = [b for b in fresh if b["kind"] == "rbegin" and b["opening"] == self.opening and b["row"] == sha(row)]
         if not begun:
             raise Wrong(f"the research session began no {row}")
         end = next((b for b in every if b["kind"] == "rend" and (b["opening"], b["id"]) == (self.opening, begun[-1]["id"])), None)
         if end is None:
             raise Wrong(f"the research session told no end of {row}")
-        if end["fate"] != "completed":
+        if end["fate"] != wanted:
             raise Wrong(f"{row} ended as {end['fate']}")
         return begun[-1], end
 
-    def researched(self, turn: str, command: str | None, every: list[dict], fresh: list[dict]) -> str:
+    def researched(self, turn: str, step: dict, every: list[dict], fresh: list[dict]) -> str:
+        command, outcome = step.get("command"), (step.get("expect") or {}).get("outcome", "done")
         if turn == OPENS:
             told = [b["opening"] for b in fresh if b["kind"] == "ropen"]
             if len(told) != 1:
@@ -209,15 +222,15 @@ class Beside:
             if not any(began <= one["capture"][0] and one["capture"][1] <= ended for one in self.looks if one.get("capture")):
                 raise Wrong("no picture was taken while the check ran")
             return ""
-        begun, end = self.ended(fresh, every, command)
+        begun, end = self.ended(fresh, every, command, "completed" if outcome == "done" else outcome)
+        if outcome != "done":
+            return f"the research session told {command} as {outcome}"
         if command in GOOD and end["order"] != 1:
             raise Wrong(f"{command} did not end in {GOOD[command]}")
         files = {b["state"] for b in every if b["kind"] == "rfile" and (b["opening"], b["id"]) == (self.opening, begun["id"])}
-        if command == IMPORT:
-            self.files = files
+        if command in FILES and files != self.named(step):
+            raise Wrong(f"{command} did not read the files that the step names")
         if command == CHECK:
-            if not files & self.files:
-                raise Wrong("the check read none of the imported files")
             self.check = {"run": end["last"], "began": begun["at"], "ended": end["at"]}
         elif command in GOOD and end["last"] != self.check.get("run"):
             raise Wrong(f"{command} is about another run")

@@ -149,6 +149,7 @@ fn works(told: &Told) -> Vec<Work> {
             "past" => &["epoch", "id", "row", "frame", "order", "state"],
             "state" => &["opening", "end", "state"],
             "copy" => &["id"],
+            "outcome" => &["id", "fate", "code"],
             "ropen" => &["opening", "epoch"],
             "rclose" => &["opening"],
             "rbegin" => &["opening", "id", "row", "command"],
@@ -522,6 +523,10 @@ fn a_research_session_is_recorded_whole_and_keeps_the_solve_apart() {
     let imported_digests: Vec<&str> = files.iter().filter(|r| number(r, "id") == imports[1]).map(|r| word(r, "state")).collect();
     assert_eq!(imported_digests.len(), 5, "manifest + 4 members");
     assert!(files.iter().filter(|r| number(r, "id") == imports[1]).all(|r| number(r, "actions") > 0));
+    // The manifest names more members than were granted, and the end of the import says how many.
+    let missing = told.said.iter().find_map(|said| said.get("missing")).and_then(Value::as_i64).expect("what the answer says");
+    assert!(missing > 0, "no member is missing");
+    assert_eq!(number(end_of(imports[1]), "order"), missing);
     // Check run: first passes (verdict=1), binds certificate in imported_digests; second fails/refused with verdict=0 (Never 3).
     let checks: Vec<i64> = begins.iter().filter(|r| word(r, "row") == check_h).map(|r| number(r, "id")).collect();
     assert_eq!(checks.len(), 2, "expected one passing check run and one refused/failed check run");
@@ -548,6 +553,37 @@ fn a_research_session_is_recorded_whole_and_keeps_the_solve_apart() {
     let raw = told.lines.iter().map(Value::canonical).collect::<Vec<_>>().join("\n");
     for forbidden in ["R01", "MANIFEST", "jams", "s15.macro", "pass", "same"] {
         assert!(!raw.contains(forbidden), "{forbidden} leaked into research stream");
+    }
+}
+
+/// Never: the journal of a solve has an opening that no row tells. The undo over the start of a later solve wrote it, and the disk
+/// stopped the rest.
+#[test]
+fn an_undo_over_a_start_that_the_disk_stops_tells_the_opening_that_it_made() {
+    let place = Place::new("back");
+    let told = told("back", &place);
+    whole(&told);
+    let failed = told.said.iter().filter_map(Value::as_str).any(|why| why.contains("the opening undo"));
+    assert!(failed, "the disk stopped nothing: {:?}", told.said);
+    let epochs = frames(&std::fs::read(place.0.join("a/journal")).expect("a journal"));
+    assert!(epochs.iter().filter(|(_, frame)| frame.get("epoch").is_some()).count() > 1, "no opening came to nothing");
+    journal(&told, &place.0.join("a"));
+}
+
+/// Never: a program that was told to keep a record goes on without one: its pipe is not there, or its record is closed.
+#[test]
+fn no_host_stands_without_the_record_that_the_program_was_told_to_keep() {
+    for (scene, recorded) in [("again", true), ("damaged", false)] {
+        let place = Place::new(scene);
+        let (said, code) = if recorded {
+            let told = told(scene, &place);
+            whole(&told);
+            (told.said, told.code)
+        } else {
+            heard(start(scene, &place, false).0)
+        };
+        assert_eq!(code, Some(0));
+        assert_ne!(number(&said[0], "code"), 0, "{scene}: a host stands without its record");
     }
 }
 

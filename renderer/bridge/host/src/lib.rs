@@ -323,6 +323,13 @@ pub struct M6hFrame {
 
 const _: () = assert!(std::mem::size_of::<M6hFrame>() == 48);
 
+#[doc(hidden)]
+pub use c600_overlay::file::watch_patience;
+
+/// What a test does on a worker's thread before the worker goes on, to hold it there.
+#[doc(hidden)]
+pub type WorkerWatch = Arc<dyn Fn() + Send + Sync>;
+
 /// [`M6hPick::state`]: the ID pass has not answered yet.
 pub const M6H_PICK_PENDING: u32 = 0;
 /// [`M6hPick::state`]: the pick is answered; [`M6hPick::hit`] says whether a sticker was under the point.
@@ -762,7 +769,7 @@ impl ShellHost {
             trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
             viewed: Vec::new(),
-            _recorded: evidence::Host::new(),
+            _recorded: evidence::Host::new()?,
         };
         shell.publish()?;
         Ok(shell)
@@ -1450,8 +1457,33 @@ impl ShellHost {
 
     /// Test hook called on the pose-tree worker before computing a job.
     #[doc(hidden)]
-    pub fn watch_pose_trees(&mut self, watch: Option<own_views::PoseTreeWatch>) {
+    pub fn watch_pose_trees(&mut self, watch: Option<WorkerWatch>) {
         self.trees.watch = watch;
+    }
+
+    /// [`ShellHost::watch_pose_trees`] for the worker of the solver's own copies, before each file of a list.
+    #[doc(hidden)]
+    pub fn watch_copies(&mut self, watch: Option<WorkerWatch>) {
+        self.overlay.as_mut().expect("the overlay").watch_copies(watch);
+    }
+
+    /// [`ShellHost::watch_pose_trees`] for the worker that lists the solves, before each page. A worker that runs has none.
+    #[doc(hidden)]
+    pub fn watch_solves(&mut self, watch: Option<WorkerWatch>) {
+        self.solves.watch = watch;
+    }
+
+    /// [`ShellHost::watch_pose_trees`] for the worker of the open research session, before each of its jobs.
+    #[doc(hidden)]
+    pub fn watch_research(&mut self, watch: Option<WorkerWatch>) {
+        self.research.watch(watch);
+    }
+
+    /// Test hook: the safety stop of the open session's next runs, and of the start of their runtime, so that a run which
+    /// nobody stopped is still there when a test looks.
+    #[doc(hidden)]
+    pub fn watch_run_deadline(&mut self, deadline: Duration) {
+        self.turns.as_mut().expect("an open session").programs.deadline = deadline;
     }
 
     #[doc(hidden)]

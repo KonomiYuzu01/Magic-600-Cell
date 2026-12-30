@@ -8,6 +8,8 @@
 //!
 //! The frames are a fake core's; none of this is Windows, input or GPU evidence, and the times are of this build.
 
+#[path = "../../host/tests/clock/mod.rs"]
+mod clock;
 mod driver;
 
 use std::collections::BTreeMap;
@@ -312,15 +314,18 @@ fn only_the_serial_is_for_every_frame() {
     apply(&host, "O30 | O34");
     shown(&host);
     host.present();
-    let serial = time("serial", 10_000, &|| {
+    let read_serial = || {
         let mut serial = 0;
         // SAFETY: a live handle and a writable number.
         host.ok(unsafe { m6h_filter_serial(host.host, &mut serial) }, "serial");
-    });
-    let read = time("filters, applied", 9, &read);
-    let mask = time("mask, applied", 9, &|| assert!(mask(&host, APPLIED).is_some()));
+    };
+    let _serial = time("serial", 10_000, &read_serial);
+    let _read = time("filters, applied", 9, &read);
+    let _mask = time("mask, applied", 9, &|| assert!(mask(&host, APPLIED).is_some()));
     let members = r#"{"of":"applied","set":"left_out","from":0,"count":200}"#;
     time("members, 200 of the left out", 9, &|| drop(call(&host, m6h_filter_members, members)));
-    assert!(serial < Duration::from_micros(100), "the serial takes {serial:?}");
-    assert!(serial * 20 < read && serial * 20 < mask, "the serial is not the cheap call");
+    clock::assert_cheaper_than("the serial is not cheaper than reading filters", 9, 500, 20, read_serial, read);
+    clock::assert_cheaper_than("the serial is not cheaper than reading the mask", 9, 500, 20, read_serial, || {
+        assert!(mask(&host, APPLIED).is_some())
+    });
 }

@@ -3,6 +3,8 @@
 //! restart is the end of one host and the start of another one, over the same solve, files and record. Every key is
 //! synthetic and every frame a fake core's, so none of this is Windows, input or GPU evidence.
 
+#[path = "../../host/tests/clock/mod.rs"]
+mod clock;
 mod driver;
 
 use std::fs::{self, File};
@@ -66,9 +68,9 @@ impl Place {
         Some(Value::Array(entry.as_array().unwrap()[1..].to_vec()).canonical())
     }
 
-    fn lock(&self) -> File {
-        fs::create_dir_all(self.0.join("account")).unwrap();
-        let lock = File::create(self.0.join("account").join(RECORD_LOCK)).unwrap();
+    fn lock_at(path: &Path) -> File {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lock = File::create(path).unwrap();
         lock.try_lock().expect("the lock is free");
         lock
     }
@@ -471,16 +473,23 @@ fn field_or_none(value: &Value, key: &str) -> Option<String> {
 #[test]
 fn a_locked_record_and_an_end_before_its_write() {
     let place = Place::new("locked");
-    let lock = place.lock();
+    let account = place.0.join("account");
+    let lock_path = account.join(RECORD_LOCK);
+    let (gate, pass) = clock::Gate::new();
+    let held_lock = gate.hold_resource(pass, "the record lock is held", move || Place::lock_at(&lock_path));
     {
         let program = place.start();
         let id = program.new_script();
         program.types(&id, TRY);
-        let start = Instant::now();
-        program.save_as(&id, "mine.6cs");
-        assert_eq!(program.class("mine.6cs"), "own");
-        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
-        // The program ends while the lock is held.
+        // No write gives up meanwhile, so who waits for one waits until the lock is free.
+        let patient = clock::Patient::with(&account);
+        gate.check_call("save_as or class waited for the locked record", || {
+            program.save_as(&id, "mine.6cs");
+            assert_eq!(program.class("mine.6cs"), "own");
+        });
+        drop(patient);
+        // The program ends while the lock is held: its end gives the write a moment, and gives it up then.
+        gate.check_call("the program's end waits until the record is free", || drop(program));
     }
     assert_eq!((place.record(), fs::read(place.script("mine.6cs")).unwrap()), (None, TRY.as_bytes().to_vec()));
     {
@@ -488,8 +497,9 @@ fn a_locked_record_and_an_end_before_its_write() {
         assert_eq!(program.class("mine.6cs"), "imported");
         let id = program.new_script();
         program.types(&id, &variant(1));
-        program.save_as(&id, "later.6cs");
-        drop(lock);
+        let _patient = clock::Patient::with(&account);
+        gate.check_call("later save_as waited for the locked record", || program.save_as(&id, "later.6cs"));
+        held_lock.release("a call waited for the locked record");
     }
     let program = place.start();
     assert_eq!((&*program.class("later.6cs"), &*program.class("mine.6cs")), ("own", "imported"));

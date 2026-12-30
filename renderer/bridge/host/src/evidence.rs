@@ -4,8 +4,11 @@
 //!
 //! A driver that keeps such a record starts the program with `M600_EVIDENCE="<launch> <handle>"`: the number of the
 //! launch and the writing end of a pipe that this process inherited. Without the variable there is no [`Record`], and
-//! with it no queue, no thread and no look at the clock; every call here returns at once.
+//! with it no queue, no thread and no look at the clock; every call here returns at once. A practice copy's variable has
+//! a third number, the process of the window that started it: the copy fetches the pipe there by itself ([`begin`]).
 //!
+//! - **With its record or not at all.** Where the variable asks for a record that cannot begin, or whose last row is
+//!   written, no host is made ([`Host::new`]).
 //! - **By construction.** [`Solve::begin`] is the one place where work begins. Its [`Work`] ends once: by its receipt,
 //!   by its drop, or with its solve. A [`Solve`] closes when it is dropped. The record itself knows what goes on, so
 //!   that nothing ends twice and its last row leaves nothing open.
@@ -15,7 +18,9 @@
 //!   the end of the last host waits, for at most the sum of [`PATIENCE`].
 //! - **A picture once.** The window draws the same picture hundreds of times a second. [`Shown`] tells its frames until
 //!   one of them is confirmed, and again after any other row or once the picture is another one.
-//! - **Whole or lost.** What has no row loses the record ([`lose`]): a call that panicked, and a research session.
+//! - **Whole or lost.** What has no row loses the record ([`lose`]): a call that panicked, and a research session whose
+//!   opening has an end that nobody knows. Work of a research worker that died ended by `unknown_outcome`.
+//! - **A copy's end.** The window tells how each practice copy that it announced ended (`outcome`), before its own last row.
 //!
 //! Headless tests show the rows and their order, and nothing of a window.
 
@@ -75,6 +80,10 @@ pub(crate) enum Fate {
 const FATES: [&str; 8] =
     ["running", "committed", "completed", "refused", "failed", "cancelled", "superseded", "unknown_outcome"];
 
+/// How a practice copy ends: closed by the solver, never started, died or did not open its solve, closed with the program that
+/// asked it to, or still there when that program went.
+const ENDS: [Fate; 5] = [Fate::Completed, Fate::Refused, Fate::Failed, Fate::Cancelled, Fate::Unknown];
+
 impl Fate {
     /// The fate that `receipt` tells of work that `landed` something in the journal or not.
     fn of(receipt: &Receipt, landed: bool) -> Fate {
@@ -116,6 +125,8 @@ enum Row {
     Action { work: Kind, id: u64, order: u64, state: Digest },
     End { work: Kind, id: u64, fate: Fate },
     Copy(u64),
+    /// How the practice copy of the first number ended, and the code that its process left with.
+    Outcome(u64, Fate, u64),
     ROpen { opening: u64, epoch: u64 },
     RClose { opening: u64 },
     RBegin { opening: u64, id: u64, row: Digest, command: Option<Digest> },
@@ -213,6 +224,9 @@ impl Line {
                 ("end", vec![("work", named(*work)), ("id", int(*id)), ("fate", text(FATES[*fate as usize]))])
             }
             Row::Copy(id) => ("copy", vec![("id", int(*id))]),
+            Row::Outcome(id, fate, code) => {
+                ("outcome", vec![("id", int(*id)), ("fate", text(FATES[*fate as usize])), ("code", int(*code))])
+            }
             Row::ROpen { opening, epoch } => ("ropen", vec![("opening", int(*opening)), ("epoch", int(*epoch))]),
             Row::RClose { opening } => ("rclose", vec![("opening", int(*opening))]),
             Row::RBegin { opening, id, row, command } => {
@@ -438,19 +452,31 @@ impl State {
     }
 }
 
-static RECORD: OnceLock<Option<Record>> = OnceLock::new();
+/// The record of this program, `None` where nobody asked for one, or an error where one was asked for that cannot be kept.
+static RECORD: OnceLock<Result<Option<Record>, ()>> = OnceLock::new();
 
 /// Reads the variable and takes it away from every child.
-fn start() -> Option<Record> {
-    let given = std::env::var_os(VARIABLE)?;
+fn start() -> Result<Option<Record>, ()> {
+    let Some(given) = std::env::var_os(VARIABLE) else { return Ok(None) };
     std::env::remove_var(VARIABLE);
-    let (launch, handle) = given.to_str()?.split_once(' ')?;
-    let launch = launch.parse().ok()?;
-    Record::over(c600_platform::inherited_pipe(handle.parse().ok()?).ok()?, launch)
+    given.to_str().and_then(begin).map(Some).ok_or(())
+}
+
+/// The record that `given` asks for: the launch and the handle of the pipe, which a practice copy fetches from the process of the
+/// third number. The program that starts a copy holds its pipe by a handle that no child of it can inherit.
+fn begin(given: &str) -> Option<Record> {
+    // All of it is read before a handle is taken over, since that closes the one that came.
+    let numbers = given.split(' ').map(|part| part.parse().ok()).collect::<Option<Vec<u64>>>()?;
+    let (launch, pipe) = match numbers[..] {
+        [launch, pipe] => (launch, usize::try_from(pipe).ok().filter(|pipe| os::is_pipe(*pipe))?),
+        [launch, pipe, parent] => (launch, os::fetched(u32::try_from(parent).ok()?, usize::try_from(pipe).ok()?)?),
+        _ => return None,
+    };
+    Record::over(c600_platform::inherited_pipe(pipe).ok()?, launch)
 }
 
 fn record() -> Option<&'static Record> {
-    RECORD.get()?.as_ref()
+    RECORD.get()?.as_ref().ok()?.as_ref()
 }
 
 /// Whether a private record is active in this process. Without `M600_EVIDENCE` this is false.
@@ -592,9 +618,12 @@ impl Record {
             std::thread::sleep(REST);
         }
         drop(rows);
-        while !writer.is_finished() && asked.elapsed() < PATIENCE[0] + PATIENCE[1] {
+        // The second patience begins with the first cancel, so that a machine that lets this thread rest skips none.
+        let mut cancelled: Option<Instant> = None;
+        while !writer.is_finished() && cancelled.is_none_or(|since| since.elapsed() < PATIENCE[1]) {
             if asked.elapsed() > PATIENCE[0] {
                 os::cancel(&writer);
+                cancelled.get_or_insert_with(Instant::now);
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -669,12 +698,20 @@ fn write(rows: &Receiver<Line>, mut pipe: File, launch: u64) -> io::Result<()> {
 pub(crate) struct Host(Option<&'static Record>, pub(crate) Option<Box<[u32; 16]>>, u64);
 
 impl Host {
-    pub(crate) fn new() -> Host {
+    /// Refuses where a record was asked for and none can be kept: nothing would tell its reader that this host was there.
+    pub(crate) fn new() -> Result<Host, crate::Failure> {
         let record = RECORD.get_or_init(start).as_ref();
+        Host::over(record.map_err(|()| (crate::M6H_E_HOST, "the record of this program cannot be kept".to_owned()))?.as_ref())
+    }
+
+    fn over(record: Option<&'static Record>) -> Result<Host, crate::Failure> {
         if let Some(record) = record {
+            if record.state().out.is_none() {
+                return Err((crate::M6H_E_HOST, "the record of this program is closed".to_owned()));
+            }
             record.hosts.fetch_add(1, Ordering::SeqCst);
         }
-        Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))), 0)
+        Ok(Host(record, record.map(|_| Box::new(crate::IDENTITY.map(f32::to_bits))), 0))
     }
 }
 
@@ -725,6 +762,7 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
     let Some(record) = record() else { return };
     let mut state = record.state();
     let press = if value == 0 { state.press } else { value };
+    let copy = (record.launch >> 32) == 0 && (value >> 32) == record.launch && (value & 0xFFFF_FFFF) > 0;
     let row = match kind {
         1 => {
             state.press = value;
@@ -747,7 +785,12 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
         9 => Row::Named(state.press, value),
         10 => Row::Displayed(value, other),
         11 => Row::Staged(state.press, value, other),
-        12 if (record.launch >> 32) == 0 && (value >> 32) == record.launch && (value & 0xFFFF_FFFF) > 0 => Row::Copy(value),
+        12 if copy => Row::Copy(value),
+        // Its fate is in the low eight bits.
+        16 if copy => match ENDS.into_iter().find(|fate| *fate as u64 == other & 0xFF) {
+            Some(fate) => Row::Outcome(value, fate, other >> 8),
+            None => { state.lost += 1; return }
+        },
         4..=7 => Row::Refusal { work: Kind::Dispatch, id: 0, press, reason: sha256(&kind.to_le_bytes()), changed: false },
         _ => { state.lost += 1; return }
     };
@@ -1244,6 +1287,42 @@ mod os {
         fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
         fn QueryPerformanceFrequency(ticks: *mut i64) -> i32;
         fn CancelSynchronousIo(thread: *mut c_void) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, process: u32) -> *mut c_void;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn DuplicateHandle(
+            from: *mut c_void, handle: *mut c_void, to: *mut c_void, made: *mut *mut c_void, access: u32, inherit: i32, how: u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetFileType(handle: *mut c_void) -> u32;
+    }
+
+    /// Whether `number` is a pipe that this process holds. Nothing else is taken over: rows never go into a file.
+    pub(super) fn is_pipe(number: usize) -> bool {
+        const FILE_TYPE_PIPE: u32 = 3;
+        // SAFETY: the call takes a number, and one that is no handle has no type.
+        unsafe { GetFileType(number as *mut c_void) == FILE_TYPE_PIPE }
+    }
+
+    /// This process's own handle, which no child of it inherits, to the pipe that the process `parent` holds as `number`.
+    pub(super) fn fetched(parent: u32, number: usize) -> Option<usize> {
+        const PROCESS_DUP_HANDLE: u32 = 0x40;
+        const DUPLICATE_SAME_ACCESS: u32 = 2;
+        let mut made = std::ptr::null_mut();
+        // SAFETY: the calls take numbers and one place to write; the opened process is closed once.
+        let done = unsafe {
+            let from = OpenProcess(PROCESS_DUP_HANDLE, 0, parent);
+            if from.is_null() {
+                return None;
+            }
+            let done = DuplicateHandle(from, number as *mut c_void, GetCurrentProcess(), &mut made, 0, 0, DUPLICATE_SAME_ACCESS);
+            CloseHandle(from);
+            if done != 0 && !is_pipe(made as usize) {
+                CloseHandle(made);
+                return None;
+            }
+            done
+        };
+        (done != 0).then_some(made as usize)
     }
 
     /// The clock that the driver reads as `perf_counter_ns`, whose zero every process shares.
@@ -1272,6 +1351,14 @@ mod os {
     }
 
     pub(super) fn cancel(_: &std::thread::JoinHandle<()>) {}
+
+    pub(super) fn fetched(_: u32, _: usize) -> Option<usize> {
+        None
+    }
+
+    pub(super) fn is_pipe(_: usize) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

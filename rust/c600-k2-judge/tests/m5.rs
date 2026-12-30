@@ -1,5 +1,6 @@
 //! M5 and M11 on synthetic rows. The states come from the kernel, and the counts beside them from the 0.4 engine (`core.py`).
 mod support;
+mod attack;
 use c600_digest::sha256_hex;
 use c600_k2_judge::{
     m1::Outcome::{self, *},
@@ -87,6 +88,25 @@ impl Unit {
         self.host("opening", [("opening", launch.clone()), ("epoch", launch.clone())]);
         self.host("handed", [("opening", launch), ("order", int(self.number)), ("id", int(10))]);
         self.host("done", [("id", int(10)), ("state", after)]);
+        // The three presses of the solver that the rows of this launch can name.
+        for press in 1..=3 { self.press(press, int(1)); }
+    }
+
+    /// The next picture of the solver.
+    fn look(&mut self) {
+        let at = int(v(self.rows.last().unwrap(), "at").as_i64().unwrap() as usize + 1);
+        self.driver.push(object([("at", at), ("kind", text("look")), ("launch", int(self.launch))]));
+    }
+
+    /// The window hears a press that the driver put in, which put down `keys` keys.
+    fn press(&mut self, id: usize, keys: Value) {
+        self.host("press", [("id", int(id))]);
+        let at = v(self.rows.last().unwrap(), "at").clone();
+        let common = |kind| [("at", at.clone()), ("kind", text(kind)), ("launch", int(self.launch)), ("press", int(id))];
+        let (Value::Object(mut press), Value::Object(mut pressed)) = (object(common("press")), object(common("pressed"))) else { panic!() };
+        press.insert("keys".into(), keys);
+        pressed.extend([("events".into(), int(2)), ("outcome".into(), text("done"))]);
+        self.driver.extend([press, pressed].map(Value::Object));
     }
 
     fn tell<const N: usize>(&mut self, from: &str, kind: &str, own: [(&str, Value); N]) {
@@ -149,11 +169,8 @@ impl Unit {
     /// The solver commits a word by a key of the code editor, which names no press. The driver put down `keys` keys, of which the window
     /// heard one.
     fn editor(&mut self, letters: &[i64], keys: Value) {
-        self.host("press", [("id", int(1))]);
-        let at = v(self.rows.last().unwrap(), "at").clone();
-        for kind in ["look", "press"] {
-            self.driver.push(object([("at", at.clone()), ("keys", keys.clone()), ("kind", text(kind)), ("launch", int(self.launch)), ("press", int(1))]));
-        }
+        self.look();
+        self.press(4, keys);
         self.act("word", "operation.execute", "moves", letters, 0);
     }
 
@@ -202,7 +219,7 @@ impl Unit {
 
     fn m11(&mut self) -> Found {
         self.close();
-        m11(&self.report(), &self.rows, &[], &[], 3, &object([("control", text(CONTROL))]))
+        m11(&self.report(), &self.rows, &self.driver, &[], 3, &object([("control", text(CONTROL))]))
     }
 }
 
@@ -252,6 +269,24 @@ fn each(unit: &mut Unit, kind: &str, key: &str, value: Value) {
 }
 
 #[test]
+fn attack_short_units() {
+    let mut good = whole(1,C1,"yes");
+    good.close();
+    let mut bad = whole(1,C1,"yes");
+    bad.close();
+    each(&mut bad,"located","look",int(0));
+    attack::pair("M5",16,&good.rows,&good.driver,&bad.rows,|s,d|
+        m5(&good.report(),s,d,&good.filters,1,&object([("Q",int(Q))]),true,&good.statement).outcome);
+    let mut good = compared();
+    good.close();
+    let mut bad = compared();
+    bad.close();
+    each(&mut bad,"help","press",int(0));
+    attack::pair("M11",16,&good.rows,&good.driver,&bad.rows,|s,d|
+        m11(&good.report(),s,d,&[],3,&object([("control",text(CONTROL))])).outcome);
+}
+
+#[test]
 fn m5_passes_whole_for_the_cell_that_the_window_names_c1() {
     only(whole(1, C1, "yes").m5(), 0, Passed);
     // The cell with the id 1 is C2. Its layer is another one, and the statement about the piece's place is still read against C1's.
@@ -288,6 +323,7 @@ fn m5_line_2_needs_a_turn_that_moves_the_piece() {
         unit.filter("filter.apply", &filter);
         unit.counted(&filter, C1);
         unit.filter("filter.save", &filter);
+        unit.look();
         unit.act("word", "operation.execute", "moves", letters, press);
         unit.load(&filter);
         unit

@@ -1,6 +1,7 @@
 //! P4-05 and P4-06: a preview that was really shown, and the commit that needs it, through the host's C interface over
 //! the fake core. The core's preview calls and its pane flags are captured here, so every result is a synthetic
 //! fixture outcome, not a GPU run and not input evidence.
+mod clock;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 mod references;
@@ -1421,6 +1422,13 @@ struct Hand {
     reached: Receiver<()>,
     go: Sender<()>,
     left: Receiver<()>,
+    ran_out: Arc<AtomicBool>,
+}
+
+impl Drop for Hand {
+    fn drop(&mut self) {
+        clock::assert_held(&self.ran_out);
+    }
 }
 
 impl Hand {
@@ -1432,19 +1440,19 @@ impl Hand {
     fn with(run: &Run, holds: fn(PreviewStep) -> bool, then: fn()) -> Hand {
         let ((arrive, reached), (go, wait), (leave, left)) = (channel(), channel(), channel());
         let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
-        let arms = Arc::clone(&armed);
+        let (arms, ran_out) = (Arc::clone(&armed), Arc::new(AtomicBool::new(false)));
+        let late = Arc::clone(&ran_out);
         let watch = move |step: PreviewStep| {
             LEAVES.with_borrow_mut(|leaves| _ = leaves.get_or_insert_with(|| Leaves(leave.clone())));
             if holds(step) && arms.swap(false, Ordering::SeqCst) {
                 let _ = arrive.send(());
-                // A test that failed let its end of the channel go.
-                let _ = wait.lock().map(|wait| wait.recv());
+                let _ = wait.lock().map(|wait| clock::hold(&wait, &late));
                 then();
             }
         };
         // SAFETY: a live handle between two calls.
         unsafe { &mut *run.host }.watch_previews(Arc::new(watch));
-        Hand { armed, reached, go, left }
+        Hand { armed, reached, go, left, ran_out }
     }
 
     /// Starts the preview of `draft`, whose word is long, and returns once the worker is held; the preview's number.
@@ -1453,11 +1461,12 @@ impl Hand {
         let receipt = run.start(draft);
         let id = number(&receipt, &["job"]) as u64;
         assert_eq!(run.computing().map(|(id, _)| id), Some(id), "the call left the word to the worker");
-        self.reached.recv().expect("the worker comes to the step");
+        clock::recv_before(&self.reached, "the worker comes to the step");
         id
     }
 
     fn go(&self) {
+        clock::assert_held(&self.ran_out);
         self.go.send(()).expect("the worker waits");
     }
 
@@ -2069,7 +2078,7 @@ fn no_frame_waits_for_a_check_of_a_long_word() {
     let hand = Hand::on(&run, at_the_last_letter);
     hand.armed.store(true, Ordering::SeqCst);
     let sent = run.checks();
-    hand.reached.recv().expect("the worker comes to the last letter");
+    clock::recv_before(&hand.reached, "the worker comes to the last letter");
     let runs = Some(("running".to_owned(), 9_000, LONGEST as i64));
     for _ in 0..3 {
         run.frame();
@@ -2103,7 +2112,7 @@ fn a_check_stops_and_ends_with_its_session() {
     let hand = Hand::on(&run, |step| matches!(step, PreviewStep::Check(MIDDLE)));
     hand.armed.store(true, Ordering::SeqCst);
     let sent = run.checks();
-    hand.reached.recv().expect("the worker comes to the letter");
+    clock::recv_before(&hand.reached, "the worker comes to the letter");
     let mut ended = 0;
     // SAFETY: a live handle and a writable flag.
     run.ok(unsafe { m6h_job_cancel(run.host, M6H_JOB_SESSION, number(&sent, &["job"]) as u64, &mut ended) });
@@ -2112,7 +2121,7 @@ fn a_check_stops_and_ends_with_its_session() {
     hand.go();
     hand.armed.store(true, Ordering::SeqCst);
     run.checks();
-    hand.reached.recv().expect("the next check takes the worker over");
+    clock::recv_before(&hand.reached, "the next check takes the worker over");
     assert_eq!(run.checking().map(|(state, ..)| state).as_deref(), Some("running"));
     // The end of a session waits for its thread, so the thread has to go on now.
     hand.go();
@@ -2132,7 +2141,7 @@ fn a_check_that_panics_fails_alone() {
     let hand = Hand::with(&run, at, || panic!("the test's own panic on the worker"));
     hand.armed.store(true, Ordering::SeqCst);
     let sent = run.checks();
-    hand.reached.recv().expect("the worker comes to the letter");
+    clock::recv_before(&hand.reached, "the worker comes to the letter");
     hand.go();
     run.checked();
     let [status, code, message] = run.ended(&sent);

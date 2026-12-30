@@ -9,6 +9,8 @@ Clocks and tie:
   after the last look that window.py took; that look shows what the kept picture shows. A row without it matches nothing.
 - The host tells of a picture that stands only until one of its frames is confirmed (evidence.rs, `Shown`), so the frame
   that is matched is the first one that showed it, and the many after it are no other candidates.
+- `past` of a frame holds what the host told of that very frame. It tells an earlier state once, at the first frame that
+  shows it, so an empty list does not say that no earlier state stands in the picture.
 - Uncertainty: host delivery.at lags present completion while the next frame may appear
   from its frame.at submission; QPC rounding and scheduling add slack. UNCERTAINTY_NS
   (5_000_000 ns = 5 ms, strictly > 0) is counted against every match: capture [before, after]

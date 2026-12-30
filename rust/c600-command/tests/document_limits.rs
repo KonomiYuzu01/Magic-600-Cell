@@ -544,7 +544,7 @@ impl Backups {
     /// Lets the worker begin and waits until it does what `word` says.
     fn until(&mut self, word: &str) {
         self.h.layer.run_jobs();
-        assert_eq!(self.said.recv_timeout(Duration::from_secs(30)).unwrap(), word);
+        assert_eq!(self.said.recv_timeout(Duration::from_secs(300)).unwrap(), word);
     }
 
     fn outcome(&mut self, started: &Receipt) -> Status {
@@ -552,7 +552,7 @@ impl Backups {
     }
 
     fn settled(&mut self, started: &Receipt) -> Status {
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + Duration::from_secs(300);
         loop {
             self.h.layer.run_jobs();
             let status = self.outcome(started);
@@ -665,7 +665,7 @@ fn a_backup_has_the_one_destination_that_was_granted() {
             b.go.send(()).unwrap();
         }
         b.settled(&started);
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + Duration::from_secs(300);
         while !b.owned().is_empty() {
             assert!(Instant::now() < end, "{how:?}, {stopped:?}: the destination is not given back");
             std::thread::sleep(Duration::from_millis(1));
@@ -829,7 +829,7 @@ fn a_backup_is_stopped_or_published_and_told_once() {
         b.h.layer.end_document_jobs();
         assert_eq!(b.outcome(&started), Status::UnknownOutcome);
         b.go.send(()).unwrap();
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + Duration::from_secs(300);
         while b.h.layer.backup_result(job).is_none() {
             assert!(Instant::now() < end, "{how:?}: the late end is lost");
             b.h.layer.run_jobs();

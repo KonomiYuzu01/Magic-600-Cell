@@ -1,5 +1,7 @@
 //! Tests for M1 open points and `c600-k2-judge unit`: all "What must never happen" guards plus end-to-end units.
 mod support;
+#[allow(dead_code)]
+mod attack;
 mod m9;
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{self, Outcome::*};
@@ -156,6 +158,7 @@ impl Played {
         } else if mode.ends_with("_stored") {
             if mode == "m5_beside_stored" { solve.turn(1); }
             solve.send("work.layout.set", object([("layout", object([("hand1", text("YWJj"))]))]));
+            if mode == "m5_first_stored" { solve.turn(1); }
         } else if mode == "m4_unsaid" {
             solve.record("take", |s| {
                 s.turn(1);
@@ -597,7 +600,13 @@ impl Played {
         log_rows.push(object([
             ("kind", text("sealed")),
             ("active", int(10)),
-            ("files", object([("session/journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)]))])),
+            ("files", {
+                let mut files = object([("session/journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)]))]);
+                if let Ok(notes) = fs::read(solve_dir.join("notes")) {
+                    set(&mut files, "session/notes", Value::Array(vec![int(notes.len()), text(&sha256_hex(&notes))]));
+                }
+                files
+            }),
             ("journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)])),
         ]));
         log_rows.push(object([
@@ -1165,7 +1174,7 @@ fn an_end_by_anything_else_is_unprovable() {
 
 /// A unit of two parts, whose first launch ended with `code` as the driver's log tells of it.
 fn rested(name: &str, task: &str, code: usize, told: &[Value]) -> (Value, String) {
-    let p = Played::new(name, &format!("run1/{task}/1"), task, "m5_ok");
+    let p = Played::new(name, &format!("run1/{task}/1"), task, if task == "M1" { "m1" } else { "m5_ok" });
     p.edit(|stream, _, log| {
         let last = stream.last_mut().unwrap();
         set(last, "code", int(code));
@@ -1189,6 +1198,8 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
     let end = |class: &str| object([("kind", text("end")), ("class", text(class))]);
     let closed = |code: usize, ended: bool| object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]);
     let left = object([("kind", text("exit")), ("code", int(4))]);
+    let (_, said) = rested("rest-m1", "M1", 4, &[end("paused"), closed(4, false)]);
+    assert!(said.contains(r#""verdict":"Passed""#), "{said}");
     let (general, said) = rested("rest-unsaved", "EJ", 4, &[end("paused"), closed(4, false)]);
     assert_eq!(general, text("Passed"), "{said}");
     for (tag, code, told) in [
@@ -1203,6 +1214,85 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
         let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);
         assert_eq!(general, text("Unprovable"), "{tag}: {said}");
         assert!(said.contains("without a known end"), "{tag}: {said}");
+    }
+}
+
+/// A start of the program that did not come to a launch, or whose launch nobody wrote down as opened, stands between the others. The
+/// rest that came before it is still a rest, and no other launch takes its place.
+#[test]
+fn a_start_without_a_window_takes_no_rest_away() {
+    let plain = |kind: &str| object([("kind", text(kind))]);
+    let end = object([("kind", text("end")), ("class", text("paused"))]);
+    let closed = object([("kind", text("closed")), ("code", int(4)), ("ended", Value::Bool(false))]);
+    let resting = [plain("opening"), plain("opened"), end.clone(), closed.clone()];
+    let left = object([("kind", text("closed")), ("code", Value::Null), ("ended", Value::Bool(false))]);
+    let failed = [plain("began"), plain("opening"), end, left];
+    for (name, code, launched, wanted) in [("never-started", 4, false, "Passed"), ("not-opened", 4, true, "Passed"), ("crashed", 1, true, "Unprovable")] {
+        let p = Played::new(&format!("start-{name}"), "run1/EJ/1", "EJ", "m5_ok");
+        p.edit(|stream, choices, log| {
+            let last = stream.last_mut().unwrap();
+            set(last, "code", int(4));
+            let at = v(last, "at").as_i64().unwrap() as usize;
+            let mut more = |launch: usize, at: usize, code: usize| {
+                let mut stop = host(launch, "stop", [("lost", int(0))]);
+                set(&mut stop, "at", int(at + 1));
+                stream.extend([drv(launch, "launch", at, [("nonce", hash(&format!("{launch}")))]), stop, drv(launch, "exit", at + 2, [("code", int(code))])]);
+            };
+            if launched { more(2, at + 10, if code == 4 { 0 } else { code }) }
+            more(if launched { 3 } else { 2 }, at + 20, 0);
+            // Each row of the driver keeps the row of the log that it belongs to, also behind the new one.
+            let cut = log.iter().position(|r| is(r, "end")).unwrap();
+            let first = log.iter().position(|r| is(r, "seen")).unwrap();
+            let again = [plain("began"), plain("opening"), plain("opened")];
+            log.splice(cut..cut, [&resting[2..], &failed[..], &again[..]].concat());
+            log.splice(first..first, resting[..2].iter().cloned());
+            for r in choices.iter_mut().filter(|r| !is(r, "pressed")) {
+                let row = v(r, "row").as_i64().unwrap() as usize;
+                if row <= cut { set(r, "row", int(row + 2)) }
+            }
+            for r in choices.iter_mut().filter(|r| is(r, "delivery") || is(r, "decision")) { set(r, "row", int(first + 3)) }
+        });
+        let (_, val, _) = p.run_unit("verdict.json");
+        assert_eq!(v(&val, "general"), &text(wanted), "{name}: {}", val.canonical());
+    }
+}
+
+/// The driver died after it had kept the record, and the next one wrote the end down again. It did not open the program, so it says that
+/// its own record is open.
+#[test]
+fn an_end_that_another_driver_wrote_down_again() {
+    let p = Played::new("again", "run1/M1/1", "M1", "m1");
+    let whole = p.log();
+    let row = |kind: &str| whole.iter().find(|r| is(r, kind)).unwrap().clone();
+    let closed = |code: Value, ended: bool| object([("kind", text("closed")), ("code", code), ("ended", Value::Bool(ended))]);
+    let open = object([("kind", text("record")), ("state", text("open")), ("segment", int(0))]);
+    let mut last = row("result");
+    set(&mut last, "record", text("open"));
+    let before: Vec<Value> = whole[..whole.len() - 1].iter()
+        .flat_map(|r| if is(r, "sealed") { vec![closed(int(0), true), r.clone()] } else { vec![r.clone()] }).collect();
+    let again = [row("end"), closed(Value::Null, false), row("sealed"), open.clone(), last.clone()];
+    let all = |rows: &[&[Value]]| rows.concat();
+    let but = |rows: &[Value], kind: &str| rows.iter().filter(|r| !is(r, kind)).cloned().collect::<Vec<_>>();
+    let kept = before.iter().position(|r| r.get("state") == Some(&text("kept"))).unwrap();
+    let mut other = again.clone();
+    set(change(&mut other[2], "files"), "session/new", Value::Array(vec![int(1), hash("new")]));
+    let mut second = before.clone();
+    set(&mut second[kept], "segment", int(2));
+    let opened = object([("kind", text("opened"))]);
+    for (name, rows, wanted) in [
+        ("whole", all(&[&before, &again]), 0),
+        ("no-seal-again", all(&[&before, &but(&again, "sealed")]), 4),
+        ("other-files", all(&[&before, &other]), 4),
+        ("not-closed-before", all(&[&but(&before, "closed"), &again]), 4),
+        ("not-kept", all(&[&before[..kept], &before[kept + 1..], &again]), 4),
+        ("second-segment", all(&[&second, &again]), 4),
+        ("opened-again", all(&[&before, &[opened], &again]), 4),
+        ("ended-by-this-one", all(&[&before, &again[..1], &[closed(int(0), true)], &again[2..]]), 4),
+        ("nobody-says-open", all(&[&before, &but(&again, "record")]), 4),
+    ] {
+        write_log(&p.unit_dir.join("evidence"), &rows);
+        let (code, said) = p.verdict(&format!("{name}.json"));
+        assert_eq!(code, wanted, "{name}: {said}");
     }
 }
 
@@ -1287,7 +1377,7 @@ fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
 }
 
 #[test]
-fn a_layout_that_the_window_stored_needs_an_input_before_it() {
+fn a_layout_that_the_window_stored_at_opening_or_beside_a_command() {
     let twice = |rows: &mut Vec<Value>, kind: &str, name: &str| {
         let at = rows.iter().position(|r| is(r, kind)).unwrap();
         let mut second = rows[at].clone();
@@ -1295,11 +1385,37 @@ fn a_layout_that_the_window_stored_needs_an_input_before_it() {
         rows.insert(at + 1, second);
     };
     type Change<'a> = &'a dyn Fn(&mut Vec<Value>, &mut Vec<Value>);
-    let cases: [(&str, Change, &str); 5] = [
+    // The driver's one input before it put nothing down.
+    let idle: Change = &|stream, choices| {
+        stream.retain(|r| !is(r, "press"));
+        set(choices.iter_mut().find(|r| is(r, "pressed")).unwrap(), "events", int(0));
+    };
+    let cases: [(&str, Change, &str); 11] = [
+        ("opening-wait", idle, "Passed"),
+        ("opening-move", idle, "Passed"),
+        ("opening-release", idle, "Passed"),
+        // Another program before it heard its own input. That says nothing of this one.
+        ("opening-again", &|stream, choices| {
+            idle(stream, choices);
+            stream.iter_mut().chain(choices.iter_mut()).for_each(|r| set(r, "launch", int(2)));
+            let row = |mut r: Value, at: usize| { set(&mut r, "at", int(at)); r };
+            let first = [drv(1, "launch", 1, [("nonce", hash("first"))]), row(host(1, "press", [("id", int(1))]), 20), row(host(1, "stop", [("lost", int(0))]), 40),
+                drv(1, "exit", 50, [("code", int(0))])];
+            stream.splice(0..0, first);
+        }, "Passed"),
+        // Nobody knows what a click could have done that the window did not hear.
+        ("opening-click", idle, "Unprovable"),
+        ("opening", &|stream, choices| {
+            stream.retain(|r| !is(r,"press"));
+            choices.retain(|r| !is(r,"press") && !is(r,"pressed"));
+        }, "Passed"),
         ("one", &|_, _| (), "Passed"),
         ("several", &|stream, choices| {
             twice(stream, "press", "id");
             for kind in ["press", "pressed"] { twice(choices, kind, "press"); }
+            // The driver puts in one after the other.
+            let first = v(choices.iter().find(|r| is(r, "press")).unwrap(), "at").clone();
+            set(choices.iter_mut().find(|r| is(r, "pressed")).unwrap(), "at", first);
         }, "Passed"),
         ("none", &|stream, _| stream.retain(|r| !is(r, "press")), "Unprovable"),
         // The window heard something before the driver put anything in.
@@ -1312,21 +1428,200 @@ fn a_layout_that_the_window_stored_needs_an_input_before_it() {
     ];
     for (name, change_rows, wanted) in cases {
         let p = Played::new(&format!("stored-{name}"), "run1/M5/1", "M5", "m5_stored");
-        p.edit(|stream, choices, _| {
+        p.edit(|stream, choices, log| {
             set(stream.iter_mut().find(|r| is(r, "dispatch")).unwrap(), "press", int(0));
             change_rows(stream, choices);
+            if name=="opening" {
+                let at = log.iter().position(|r| is(r,"input")).unwrap();
+                log[at] = object([("kind",text("decision")),("what",text("silent")),("ids",Value::Array(vec![]))]);
+                set(choices.iter_mut().find(|r|is(r,"decision")).unwrap(),"row",int(at+1));
+            }
+            if name.starts_with("opening-") {
+                let what = name.trim_start_matches("opening-").replace("again", "wait");
+                set(log.iter_mut().find(|r| is(r, "input")).unwrap(), "action", object([("do", text(&what))]));
+            }
+            if name=="several" {
+                let at = log.iter().position(|r| is(r,"end")).unwrap();
+                log.insert(at,object([("kind",text("input")),("action",act("K",&[]))]));
+                set(choices.iter_mut().find(|r| is(r,"press") && r.get("press")==Some(&int(77))).unwrap(),"row",int(at+1));
+            }
         });
         let (_, val, err) = p.run_unit("verdict.json");
         assert_eq!(v(&val, "general"), &text(wanted), "{name}: {err} {}", val.canonical());
     }
     // It was stored beside a turn and names the press of that turn.
-    let p = Played::new("stored-beside", "run1/M5/1", "M5", "m5_beside_stored");
-    p.edit(|stream, _, _| {
-        let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
-        set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+    for mode in ["m5_beside_stored", "m5_first_stored"] {
+        let p = Played::new(mode, "run1/M5/1", "M5", mode);
+        p.edit(|stream, _, _| {
+            let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
+            set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+        });
+        let (_, val, err) = p.run_unit("verdict.json");
+        assert_eq!(v(&val, "general"), &text("Passed"), "beside: {err} {}", val.canonical());
+    }
+}
+
+/// The commit names a press that the window heard. It is the solver's only if the driver put it in, and not long before.
+#[test]
+fn a_press_that_the_driver_did_not_put_in_is_nobodys() {
+    let heard = |stream: &[Value], id: &Value| stream.iter().position(|r| is(r, "press") && r.get("id") == Some(id)).unwrap();
+    let time = |r: &Value| v(r, "at").as_i64().unwrap() as usize;
+    // Everything from a row of the program on, so much later.
+    let later = |stream: &mut Vec<Value>, choices: &mut Vec<Value>, from: usize, by: usize| {
+        let over = time(&stream[from]);
+        stream[from..].iter_mut().for_each(|r| { let at = time(r) + by; set(r, "at", int(at)); });
+        choices.iter_mut().filter(|r| time(r) > over).for_each(|r| { let at = time(r) + by; set(r, "at", int(at)); });
+    };
+    for (task, mode, code, part) in [("EJ", "m5_ok", 4, "general"), ("M1", "m1", 0, "verdict")] {
+        let p = Played::new(&format!("nobodys-{task}"), &format!("run1/{task}/1"), task, mode);
+        let whole = (fs::read(p.record_dir.join("stream.jsonl")).unwrap(), fs::read(p.record_dir.join("choices.jsonl")).unwrap());
+        let check = |name: &str, wanted: &str, edit: &dyn Fn(&mut Vec<Value>, &mut Vec<Value>)| {
+            fs::write(p.record_dir.join("stream.jsonl"), &whole.0).unwrap();
+            fs::write(p.record_dir.join("choices.jsonl"), &whole.1).unwrap();
+            p.edit(|stream, choices, _| edit(stream, choices));
+            let (got, val, err) = p.run_unit(&format!("{name}.json"));
+            assert_eq!((got, v(&val, part)), (if wanted == "Passed" { code } else { 4 }, &text(wanted)), "{task} {name}: {err} {}", val.canonical());
+        };
+        check("right", "Passed", &|_, _| ());
+        // A window that draws hears it a little after the driver's receipt.
+        check("late", "Passed", &|stream, choices| later(stream, choices, heard(stream, &int(1)), 400_000_000));
+        check("much-later", "Unprovable", &|stream, choices| later(stream, choices, heard(stream, &int(1)), 3_000_000_000));
+        check("before", "Unprovable", &|stream, choices| {
+            let at = time(&stream[heard(stream, &int(1))]);
+            choices.iter_mut().filter(|r| time(r) <= at && !is(r, "look")).for_each(|r| set(r, "at", int(at + 1)));
+        });
+    }
+    // The key that the code editor took names nothing, and the commit comes no later than any other.
+    let p = Played::new("editor-late", "run1/EJ/1", "EJ", "m5_editor");
+    p.edit(|stream, choices, _| {
+        let from = stream.iter().position(|r| r.get("row") == Some(&hash("operation.execute"))).unwrap() - 1;
+        later(stream, choices, from, 3_000_000_000);
     });
-    let (_, val, err) = p.run_unit("verdict.json");
-    assert_eq!(v(&val, "general"), &text("Passed"), "beside: {err} {}", val.canonical());
+    let (_, val, _) = p.run_unit("late.json");
+    assert_eq!(v(&val, "general"), &text("Unprovable"), "{}", val.canonical());
+}
+
+/// A note that does not know where a step came from is whole, and the seal is right. It proves no work of the solver's.
+#[test]
+fn a_step_of_unknown_origin_is_not_the_solvers() {
+    for (task, mode) in [("M1", "m1"), ("EJ", "m5_ok")] {
+        let p = Played::new(&format!("no-origin-{task}"), &format!("run1/{task}/1"), task, mode);
+        let notes = p.world_dir.join("session/notes");
+        let mut rows: Vec<_> = fs::read_to_string(&notes).unwrap().lines().map(|l| json::parse(l.as_bytes()).unwrap()).collect();
+        let own = rows.iter_mut().find(|r| r.get("origin").is_some_and(|o| o != &Value::Null)).unwrap();
+        set(own, "origin", Value::Null);
+        let bytes: String = rows.iter().map(|r| r.canonical() + "\n").collect();
+        fs::write(notes, &bytes).unwrap();
+        p.edit(|_, _, log| {
+            let seal = log.iter_mut().find(|r| is(r, "sealed")).unwrap();
+            set(change(seal, "files"), "session/notes", Value::Array(vec![int(bytes.len()), hash(&bytes)]));
+        });
+        let (code, said) = p.verdict("unknown.json");
+        assert_eq!(code, 4, "{task}: {said}");
+        assert!(said.contains("where action"), "{task}: {said}");
+    }
+}
+
+#[test]
+fn attack_closed_files() {
+    use c600_session::journal::{scan,frame};
+    for (case, expected) in [("played",0),("unpressed",2)] {
+        let p = Played::new(&format!("m1-attack-{case}"),"run1/M1/1","M1","m1_editor");
+        if expected==2 { unpressed(&p); }
+        assert_eq!(p.verdict("whole.json").0,expected);
+        for file in ["journal","notes"] {
+            let path = p.world_dir.join("session").join(file);
+            let whole = fs::read(&path).unwrap();
+            let journal = file=="journal";
+            let frames:Vec<_> = if journal { scan(&whole).payloads.iter().map(|v| frame(v)).collect() } else { vec![] };
+            let rows:Vec<_> = if journal { frames.iter().map(Vec::as_slice).collect() }
+                else { whole.split_inclusive(|&b| b==b'\n').collect() };
+            let edit = |row:&[u8]| {
+                if journal {
+                    let mut r = json::parse(&scan(row).payloads[0]).unwrap();
+                    set(&mut r,"record",text("unknown"));
+                    frame(r.canonical().as_bytes())
+                } else {
+                    let mut r = json::parse(row).unwrap();
+                    set(&mut r,"origin",Value::Null);
+                    (r.canonical()+"\n").into_bytes()
+                }
+            };
+            attack::mutations(&whole,&rows,edit,|kind,i,bytes| {
+                fs::write(&path,bytes).unwrap();
+                let opts = c600_k2_judge::UnitOptions { world:Some(&p.world_dir), record:Some(&p.record_dir), handoff:Some(&p.handoff_file) };
+                let out = p.root.join("mutation.json");
+                let result = c600_k2_judge::unit(&p.unit_dir,&p.start_file,&out,opts);
+                assert!(matches!(result,Err(f) if matches!(f.exit,2|4)), "{case} {file} {kind} row {i}");
+                fs::remove_file(out).unwrap();
+            });
+            fs::write(path,whole).unwrap();
+        }
+    }
+}
+
+#[test]
+fn attack_edited_origin() {
+    let p = Played::new("edited-origin", "run1/M1/1", "M1", "m1");
+    let notes = p.world_dir.join("session/notes");
+    let before = fs::read_to_string(&notes).unwrap();
+    let mut rows: Vec<_> = before.lines().map(|s| json::parse(s.as_bytes()).unwrap()).collect();
+    set(&mut rows[1], "origin", object([("kind", text("workspace"))]));
+    let bytes: String = rows.iter().map(|r| r.canonical()+"\n").collect();
+    assert_ne!(bytes, before);
+    fs::write(notes, bytes).unwrap();
+    let (code, said) = p.verdict("changed.json");
+    assert_ne!(code, 0, "{said}");
+}
+
+#[test]
+fn attack_ignored_notes() {
+    let p = Played::new("ignored-notes", "run1/M1/1", "M1", "m1");
+    let notes = p.world_dir.join("session/notes");
+    let bytes = fs::read_to_string(&notes).unwrap() + "[]\n";
+    fs::write(notes, &bytes).unwrap();
+    p.edit(|_, _, log| {
+        let seal = log.iter_mut().find(|r| is(r, "sealed")).unwrap();
+        set(change(seal, "files"), "session/notes", Value::Array(vec![int(bytes.len()), hash(&bytes)]));
+    });
+    let (code, said) = p.verdict("ignored.json");
+    assert_eq!(code, 4, "{said}");
+}
+
+#[test]
+fn attack_kept_prefix() {
+    let p = Played::new("changed-prefix", "run1/M1/1", "M1", "m1");
+    let mut log = p.log();
+    let end = log.iter().position(|r| is(r, "sealed")).unwrap();
+    let mut kept = log.iter().find(|r| r.get("state")==Some(&text("kept"))).unwrap().clone();
+    set(change(&mut kept, "files"), "choices", Value::Array(vec![int(1), hash("z")]));
+    log.insert(end, kept);
+    write_log(&p.unit_dir.join("evidence"), &log);
+    let (code, said) = p.verdict("prefix.json");
+    assert_eq!(code, 2, "{said}");
+}
+
+#[test]
+fn attack_one_client_call_used_twice() {
+    let p = Played::new("same-call","run1/M1/1","M1","m1");
+    p.edit(|_,_,log| {
+        let at = log.iter().position(|r|is(r,"end")).unwrap();
+        let call = object([("kind",text("decision")),("what",text("call")),("ids",Value::Array(vec![text("a")]))]);
+        log.splice(at..at,[call.clone(),call]);
+    });
+    assert_eq!(p.verdict("duplicate.json").0,2);
+}
+
+#[test]
+fn attack_duplicate_client_number() {
+    let p = Played::new("client", "run1/M1/1", "M1", "m1");
+    p.edit(|_, choices, _| {
+        let mut sent = choices.iter_mut().filter(|r| is(r,"press"));
+        let row = v(sent.next().unwrap(),"row").clone();
+        set(sent.next().unwrap(),"row",row);
+    });
+    let (code, said) = p.verdict("duplicate.json");
+    assert_ne!(code, 0, "{said}");
 }
 
 #[test]
@@ -1456,7 +1751,7 @@ fn a_later_launch_without_a_step_changes_nothing() {
 #[test]
 fn a_press_that_closed_the_program_is_known() {
     let p = Played::new("closed-by-key", "run1/M1/1", "M1", "m1");
-    p.edit(|stream, choices, _| {
+    p.edit(|stream, choices, log| {
         let at = stream.iter().position(|r| is(r, "closing")).unwrap();
         let when = v(&stream[at], "at").clone();
         let works = stream.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text("dispatch"))).count();
@@ -1474,7 +1769,9 @@ fn a_press_that_closed_the_program_is_known() {
             stream.insert(at, r);
         }
         let (look, when) = (v(choices.last().unwrap(), "at").as_i64().unwrap() as usize, when.as_i64().unwrap() as usize);
-        choices.push(drv(1, "press", look, [("press", int(99)), ("decision", int(1)), ("row", int(1))]));
+        let at = log.iter().position(|r| is(r,"end")).unwrap();
+        log.insert(at,object([("kind",text("input")),("action",act("F4",&["Alt"]))]));
+        choices.push(drv(1, "press", look, [("press", int(99)), ("decision", int(1)), ("row", int(at+1))]));
         choices.push(drv(1, "pressed", when, [("press", int(99)), ("events", int(3)), ("outcome", text("unknown"))]));
     });
     let (code, said) = p.verdict("closed.json");

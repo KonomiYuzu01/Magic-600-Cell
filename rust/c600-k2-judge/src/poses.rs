@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(crate) struct Exact {
     pub(crate) ctx: Context,
@@ -33,6 +33,12 @@ impl Exact {
         let turn = self.menu.item_at(&self.ctx, cap, item).ok();
         let word = turn.and_then(|t| t.kidx).and_then(|k| self.ctx.kplus.a4_word(cap, k));
         word.is_some_and(|w| !w.is_empty() && *steps == Value::Array(w.into_iter().map(Value::Int).collect()))
+    }
+
+    /// The one of this repository, which is read once: that takes seconds, and the tests ask a judge thousands of times.
+    pub fn shared() -> Option<&'static Self> {
+        static EXACT: OnceLock<Option<Exact>> = OnceLock::new();
+        EXACT.get_or_init(|| Self::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).ok()).as_ref()
     }
 
     pub fn load(root: &Path) -> Result<Self> {
