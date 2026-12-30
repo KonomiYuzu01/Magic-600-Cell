@@ -1,9 +1,9 @@
 edition "6cs-1";
-# Stickers of one chosen cap glow in warm gold while concentric coral, sage, and indigo distance shells ring the front focus point.
-# It teaches how to track one cap's scattered stickers by exact home class (0 to 599) against stepped 3D distance zones around a working region.
-# Six Newton steps give 3D Euclidean distance within 0.004 at zero and 1e-5 past 0.05; shells measure 3D projected distance, not 4D face steps.
-# Change focus_cap (try ~24"1" or ~24"42") to highlight another cap, shell_width (~24"0.25" or ~24"0.625") to resize shells, and focus_z (~24"0").
-stage fragment cap_shell_colours ops 186 overdraw 108;
+# One chosen cap glows warm gold while six distinct seamed distance shells ring the fixed 3D focus point (0, 0, focus_z).
+# It teaches tracking one cap's stickers by home class (0..599) against stepped 3D zones (shells sit around focus_z, not the cap).
+# In binary32, 6 Newton steps give 3D Euclidean distance within 0.004 at zero and 5e-7 past 0.05 (projected distance, not 4D steps).
+# Change focus_cap (~24"0", ~24"1", or ~24"42") for the gold cap, shell_width (~24"0.375" or ~24"0.625"), and focus_z (~24"0" or ~24"1.625").
+stage fragment cap_shell_colours ops 177 overdraw 108;
 
 fn clamp_unit(value: Approx<P24>) -> Approx<P24> effects [] {
     let low = display_if(approx_less(value, ~24"0"), ~24"0", value);
@@ -30,7 +30,7 @@ fn fractional_part(positive: Approx<P24>) -> Approx<P24> effects [] {
 export fn main(class: Approx<P24>, shade: Approx<P24>, x: Approx<P24>, y: Approx<P24>, z: Approx<P24>) -> record { r: Approx<P24>, g: Approx<P24>, b: Approx<P24> } effects [] {
     let focus_cap = ~24"0";
     let shell_width = ~24"0.375";
-    let focus_z = ~24"1.875";
+    let focus_z = ~24"1.625";
     let dz = approx_sub(z, focus_z);
     let x_sq = approx_mul(x, x);
     let y_sq = approx_mul(y, y);
@@ -39,55 +39,64 @@ export fn main(class: Approx<P24>, shade: Approx<P24>, x: Approx<P24>, y: Approx
     let dist_sq = approx_add(xy_sq, z_sq);
     let half_sq = approx_mul(~24"0.5", dist_sq);
     let dist_seed = approx_add(~24"0.25", half_sq);
+    # Six Newton steps refine 3D distance to within 0.004 at zero and 5e-7 past 0.05 in binary32.
     let dist = repeat(6, dist_seed, fn(guess: Approx<P24>) -> Approx<P24> {
         let quotient = approx_div(dist_sq, guess);
         let sum = approx_add(guess, quotient);
         return approx_mul(~24"0.5", sum);
     });
     let abs_shell = approx_abs(shell_width);
-    let safe_shell = approx_add(abs_shell, ~24"0.015625");
+    let safe_shell = display_if(approx_less(abs_shell, ~24"0.015625"), ~24"0.015625", abs_shell);
     let shell_coord = approx_div(dist, safe_shell);
     let shell_frac = fractional_part(shell_coord);
     let shell_whole = approx_sub(shell_coord, shell_frac);
-    let shell_den = approx_add(~24"2", shell_whole);
-    let shell_band = approx_div(shell_whole, shell_den);
     let centered_frac = approx_sub(shell_frac, ~24"0.5");
     let from_mid = approx_abs(centered_frac);
     let seam_dist = approx_sub(~24"0.5", from_mid);
     let seam_num = approx_sub(~24"0.0625", seam_dist);
     let seam_raw = approx_div(seam_num, ~24"0.0625");
     let seam_ink = clamp_unit(seam_raw);
+    let is_s0 = approx_less(shell_whole, ~24"0.5");
+    let is_s1 = approx_less(shell_whole, ~24"1.5");
+    let is_s2 = approx_less(shell_whole, ~24"2.5");
+    let is_s3 = approx_less(shell_whole, ~24"3.5");
+    let is_s4 = approx_less(shell_whole, ~24"4.5");
+    let r_45 = display_if(is_s4, ~24"0.4375", ~24"0.625");
+    let r_35 = display_if(is_s3, ~24"0.3125", r_45);
+    let r_25 = display_if(is_s2, ~24"0.40625", r_35);
+    let r_15 = display_if(is_s1, ~24"0.8125", r_25);
+    let pal_r = display_if(is_s0, ~24"0.8125", r_15);
+    let g_45 = display_if(is_s4, ~24"0.4375", ~24"0.375");
+    let g_35 = display_if(is_s3, ~24"0.59375", g_45);
+    let g_25 = display_if(is_s2, ~24"0.6875", g_35);
+    let g_15 = display_if(is_s1, ~24"0.625", g_25);
+    let pal_g = display_if(is_s0, ~24"0.40625", g_15);
+    let b_45 = display_if(is_s4, ~24"0.71875", ~24"0.59375");
+    let b_35 = display_if(is_s3, ~24"0.71875", b_45);
+    let b_25 = display_if(is_s2, ~24"0.5", b_35);
+    let b_15 = display_if(is_s1, ~24"0.34375", b_25);
+    let pal_b = display_if(is_s0, ~24"0.34375", b_15);
     let safe_class = display_if(approx_less(class, ~24"0"), ~24"0", class);
-    let golden_step = approx_div(~24"144", ~24"233");
+    let golden_step = approx_div(~24"377", ~24"610");
     let class_turn = approx_mul(safe_class, golden_step);
     let cap_frac = fractional_part(class_turn);
     let cap_centered = approx_sub(cap_frac, ~24"0.5");
-    let cap_tint = approx_mul(~24"0.0625", cap_centered);
-    let twice_band = approx_mul(~24"2", shell_band);
-    let inner_t = clamp_unit(twice_band);
-    let outer_shift = approx_sub(twice_band, ~24"1");
-    let outer_t = clamp_unit(outer_shift);
-    let mid_r = mix_channel(~24"0.78125", ~24"0.375", inner_t);
-    let mid_g = mix_channel(~24"0.4375", ~24"0.59375", inner_t);
-    let mid_b = mix_channel(~24"0.34375", ~24"0.53125", inner_t);
-    let far_r = mix_channel(mid_r, ~24"0.28125", outer_t);
-    let far_g = mix_channel(mid_g, ~24"0.375", outer_t);
-    let far_b = mix_channel(mid_b, ~24"0.625", outer_t);
-    let shell_r = approx_add(far_r, cap_tint);
-    let shell_g = approx_add(far_g, cap_tint);
-    let shell_b = approx_sub(far_b, cap_tint);
-    let seamed_r = mix_channel(shell_r, ~24"0.1875", seam_ink);
-    let seamed_g = mix_channel(shell_g, ~24"0.21875", seam_ink);
-    let seamed_b = mix_channel(shell_b, ~24"0.28125", seam_ink);
+    let cap_tint = approx_mul(~24"0.046875", cap_centered);
+    let shell_r = approx_add(pal_r, cap_tint);
+    let shell_g = approx_add(pal_g, cap_tint);
+    let shell_b = approx_sub(pal_b, cap_tint);
+    let seamed_r = mix_channel(shell_r, ~24"0.125", seam_ink);
+    let seamed_g = mix_channel(shell_g, ~24"0.140625", seam_ink);
+    let seamed_b = mix_channel(shell_b, ~24"0.1875", seam_ink);
     let raw_diff = approx_sub(class, focus_cap);
     let cap_diff = approx_abs(raw_diff);
     let in_focus_cap = approx_less(cap_diff, ~24"0.5");
-    let base_r = display_if(in_focus_cap, ~24"0.875", seamed_r);
-    let base_g = display_if(in_focus_cap, ~24"0.71875", seamed_g);
-    let base_b = display_if(in_focus_cap, ~24"0.21875", seamed_b);
+    let base_r = display_if(in_focus_cap, ~24"0.9375", seamed_r);
+    let base_g = display_if(in_focus_cap, ~24"0.78125", seamed_g);
+    let base_b = display_if(in_focus_cap, ~24"0.25", seamed_b);
     let clean_shade = clamp_unit(shade);
-    let shade_gain = approx_mul(~24"0.4375", clean_shade);
-    let lit = approx_add(~24"0.5625", shade_gain);
+    let shade_gain = approx_mul(~24"0.5", clean_shade);
+    let lit = approx_add(~24"0.5", shade_gain);
     let lit_r = approx_mul(base_r, lit);
     let lit_g = approx_mul(base_g, lit);
     let lit_b = approx_mul(base_b, lit);

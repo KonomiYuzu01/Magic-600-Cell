@@ -1,9 +1,9 @@
 edition "6cs-1";
-# Dark topographic contour rings and a golden reference band trace radial shells across sapphire-to-terracotta facets.
-# It teaches radial latitude shells: fragment stages receive 3D x, y, z, not w, so u = (r^2 - s^2)/(r^2 + s^2) recovers stereographic w.
-# On a stereographic chart of radius s, u equals w/r exactly (set equator_radius to ~24"1"); on the built-in d4=1.18 view ~24"1.75" bands the outer shells.
-# Change equator_radius (~24"1" or ~24"1.875") to move the gold ring, band_count (~24"6" or ~24"16") for spacing, and line_width (~24"0.1875").
-stage fragment fourth_contours ops 165 overdraw 108;
+# Crisp dark topographic contour rings and a golden equator band trace the exact fourth coordinate w on 02_cap_shells.
+# Paired with 02_cap_shells (lobe_span = 6), w = x / (6 - |x|) recovers unit_w exactly from 3D x with no back-hemisphere fold.
+# On 02_cap_shells w matches the fourth coordinate to binary32 rounding (~1e-6); on other views it contours x / (span - |x|).
+# Change lobe_span (~24"6" to match 02), band_count (~24"5" for 0.2 steps or ~24"8" for 0.125), and line_width (~24"0.125").
+stage fragment fourth_contours ops 182 overdraw 108;
 
 fn clamp_unit(value: Approx<P24>) -> Approx<P24> effects [] {
     let low = display_if(approx_less(value, ~24"0"), ~24"0", value);
@@ -27,67 +27,64 @@ fn fractional_part(positive: Approx<P24>) -> Approx<P24> effects [] {
     return wrapped;
 }
 
-export fn main(class: Approx<P24>, shade: Approx<P24>, x: Approx<P24>, y: Approx<P24>, z: Approx<P24>) -> record { r: Approx<P24>, g: Approx<P24>, b: Approx<P24> } effects [] {
-    let equator_radius = ~24"1.75";
-    let band_count = ~24"12";
+export fn main(class: Approx<P24>, shade: Approx<P24>, x: Approx<P24>) -> record { r: Approx<P24>, g: Approx<P24>, b: Approx<P24> } effects [] {
+    let lobe_span = ~24"6";
+    let band_count = ~24"5";
     let line_width = ~24"0.125";
-    let x_sq = approx_mul(x, x);
-    let y_sq = approx_mul(y, y);
-    let z_sq = approx_mul(z, z);
-    let xy_sq = approx_add(x_sq, y_sq);
-    let rad_sq = approx_add(xy_sq, z_sq);
-    let eq_sq = approx_mul(equator_radius, equator_radius);
-    let num_u = approx_sub(rad_sq, eq_sq);
-    let safe_eq = approx_add(eq_sq, ~24"0.000244140625");
-    let den_u = approx_add(rad_sq, safe_eq);
-    let fourth_u = approx_div(num_u, den_u);
-    let shifted_u = approx_add(fourth_u, ~24"1");
-    let band_pos = approx_mul(shifted_u, band_count);
+    let abs_span = approx_abs(lobe_span);
+    let safe_span = display_if(approx_less(abs_span, ~24"0.25"), ~24"0.25", abs_span);
+    let abs_x = approx_abs(x);
+    let raw_den = approx_sub(safe_span, abs_x);
+    let safe_den = display_if(approx_less(raw_den, ~24"0.0625"), ~24"0.0625", raw_den);
+    let raw_w = approx_div(x, safe_den);
+    let above_neg = display_if(approx_less(raw_w, ~24"-1"), ~24"-1", raw_w);
+    let fourth_w = display_if(approx_less(~24"1", above_neg), ~24"1", above_neg);
+    let shifted_w = approx_add(fourth_w, ~24"1");
+    let band_pos = approx_mul(shifted_w, band_count);
     let pos_band = display_if(approx_less(band_pos, ~24"0"), ~24"0", band_pos);
     let band_frac = fractional_part(pos_band);
     let band_shift = approx_sub(band_frac, ~24"0.5");
     let from_mid = approx_abs(band_shift);
     let line_dist = approx_sub(~24"0.5", from_mid);
     let abs_width = approx_abs(line_width);
-    let safe_width = approx_add(abs_width, ~24"0.0009765625");
+    let safe_width = display_if(approx_less(abs_width, ~24"0.0009765625"), ~24"0.0009765625", abs_width);
     let line_num = approx_sub(safe_width, line_dist);
     let line_raw = approx_div(line_num, safe_width);
     let line_ink = clamp_unit(line_raw);
-    let abs_u = approx_abs(fourth_u);
-    let eq_num = approx_sub(~24"0.046875", abs_u);
+    let abs_w = approx_abs(fourth_w);
+    let eq_num = approx_sub(~24"0.046875", abs_w);
     let eq_raw = approx_div(eq_num, ~24"0.046875");
     let equator_ink = clamp_unit(eq_raw);
     let safe_class = display_if(approx_less(class, ~24"0"), ~24"0", class);
-    let golden_step = approx_div(~24"144", ~24"233");
+    let golden_step = approx_div(~24"377", ~24"610");
     let class_turn = approx_mul(safe_class, golden_step);
     let cap_frac = fractional_part(class_turn);
     let cap_centered = approx_sub(cap_frac, ~24"0.5");
-    let cap_tint = approx_mul(~24"0.09375", cap_centered);
-    let scaled_u = approx_mul(~24"1.5", fourth_u);
-    let mid_u = approx_add(~24"0.5", scaled_u);
-    let elev = clamp_unit(mid_u);
-    let warm_r = approx_mul(~24"0.5", elev);
-    let base_r = approx_add(~24"0.25", warm_r);
+    let cap_tint = approx_mul(~24"0.046875", cap_centered);
+    let south_t = clamp_unit(shifted_w);
+    let north_t = clamp_unit(fourth_w);
+    let low_r = mix_channel(~24"0.1875", ~24"0.375", south_t);
+    let low_g = mix_channel(~24"0.3125", ~24"0.625", south_t);
+    let low_b = mix_channel(~24"0.65625", ~24"0.65625", south_t);
+    let base_r = mix_channel(low_r, ~24"0.84375", north_t);
+    let base_g = mix_channel(low_g, ~24"0.4375", north_t);
+    let base_b = mix_channel(low_b, ~24"0.3125", north_t);
     let field_r = approx_add(base_r, cap_tint);
-    let warm_g = approx_mul(~24"0.0625", elev);
     let half_tint = approx_mul(~24"0.5", cap_tint);
-    let base_g = approx_add(~24"0.4375", warm_g);
     let field_g = approx_sub(base_g, half_tint);
-    let cool_b = approx_mul(~24"0.3125", elev);
-    let drop_b = approx_add(cool_b, cap_tint);
-    let field_b = approx_sub(~24"0.625", drop_b);
+    let field_b = approx_sub(base_b, cap_tint);
     let clean_shade = clamp_unit(shade);
-    let shade_part = approx_mul(~24"0.4375", clean_shade);
-    let lit = approx_add(~24"0.5625", shade_part);
+    let shade_part = approx_mul(~24"0.5", clean_shade);
+    let lit = approx_add(~24"0.5", shade_part);
     let lit_r = approx_mul(field_r, lit);
     let lit_g = approx_mul(field_g, lit);
     let lit_b = approx_mul(field_b, lit);
-    let lined_r = mix_channel(lit_r, ~24"0.1875", line_ink);
-    let lined_g = mix_channel(lit_g, ~24"0.21875", line_ink);
-    let lined_b = mix_channel(lit_b, ~24"0.28125", line_ink);
-    let eq_r = mix_channel(lined_r, ~24"0.875", equator_ink);
-    let eq_g = mix_channel(lined_g, ~24"0.71875", equator_ink);
-    let eq_b = mix_channel(lined_b, ~24"0.25", equator_ink);
+    let lined_r = mix_channel(lit_r, ~24"0.125", line_ink);
+    let lined_g = mix_channel(lit_g, ~24"0.140625", line_ink);
+    let lined_b = mix_channel(lit_b, ~24"0.1875", line_ink);
+    let eq_r = mix_channel(lined_r, ~24"0.9375", equator_ink);
+    let eq_g = mix_channel(lined_g, ~24"0.78125", equator_ink);
+    let eq_b = mix_channel(lined_b, ~24"0.28125", equator_ink);
     let out_r = clamp_unit(eq_r);
     let out_g = clamp_unit(eq_g);
     let out_b = clamp_unit(eq_b);
