@@ -1086,7 +1086,7 @@ class B15Promote(unittest.TestCase):
         self.assertNotIn("ShowDock(DockSide.Left", solve)
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         self.assertIn("    public bool Reveal(DockSide side, string id)\n", frame)
-        self.assertIn("        if (!Model.FocusMode && dock.Open == id && (!folded || dock.Revealed == id)) return false;\n", frame)
+        self.assertIn("        if (!Model.FocusMode && dock.Open == id && (!folded || dock.Revealed == id) && !away.Contains(side)) return false;\n", frame)
         self.assertIn('"in a narrow window the saved macro\'s row is not shown over the fold"', text(LAB / "app" / "Live" / "D03UiB.cs"))
         # Both hosts read the row's state before the press.
         self.assertIn("        LibraryModel.SaveRow => Solve.SaveReason(argument),\n", text(LAB / "app" / "Live" / "SampleMount.cs"))

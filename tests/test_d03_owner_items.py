@@ -398,14 +398,14 @@ def side_dock(token: int, w: int, h: int, below: float, revealed: bool, rule: st
     "after" FrameFit.SideDockFolds and SideDockWidth."""
     if rule == "before":
         return 0 if w < below and not revealed else int(min(token, w * DOCK_SHARE))
-    room = min(1, w / REFERENCE[0]) * min(1, h / REFERENCE[1])
-    folds = w < below or math.floor(token * room) < math.ceil(token * LEAST)
+    # Whole numbers first and one division, as FrameFit.ScaledWidth: a width on a whole pixel stays there.
+    width = token * min(REFERENCE[0], w) * min(REFERENCE[1], h) / (REFERENCE[0] * REFERENCE[1])
+    folds = w < below or width < token * LEAST
     if folds and not revealed:
         return 0
-    width = math.floor(token * room)
     if folds:  # opened by hand over the fold (O-2): it scales too, down to its hand floor
-        width = max(width, math.ceil(token * HAND_FLOOR))
-    return int(min(width, math.floor(w * DOCK_SHARE)))
+        width = max(width, token * HAND_FLOOR)
+    return math.ceil(min(width, w * DOCK_SHARE))
 
 
 def layout(w: int, h: int, scale: float = 1.0, revealed: bool = False, rule: str = "after") -> dict:
@@ -431,8 +431,8 @@ class Windowed(unittest.TestCase):
         self.assertEqual(REFERENCE, (1920, 1080))
         self.assertIn("public static bool SideDockFolds(int tokenWidth, float windowWidth, float windowHeight, float below)",
                       FIT)
-        self.assertIn("double width = Math.Floor(tokenWidth * Room(windowWidth, windowHeight));", FIT)
-        self.assertIn("return (int)Math.Min(width, Math.Floor(windowWidth * share));", FIT)
+        self.assertIn("double width = ScaledWidth(tokenWidth, windowWidth, windowHeight);", FIT)
+        self.assertIn("return (int)Math.Ceiling(Math.Min(width, windowWidth * share));", FIT)
         self.assertIn("FrameFit.SideDockFolds(Tokens.Px(\"dock.width\"), Window.X, Window.Y, side == DockSide.Right ? "
                       "RightDockBelow : LeftDockBelow);", FRAME)
         self.assertIn("FrameFit.SideDockWidth(Tokens.Px(\"dock.width\"), window.X, window.Y, DockShare, folds)", FRAME)
@@ -455,16 +455,16 @@ class Windowed(unittest.TestCase):
         before = [round(layout(*size, rule="before")["share"], 3) for size in WINDOWS]
         after = [round(layout(*size)["share"], 3) for size in WINDOWS]
         self.assertEqual(before, [0.619, 0.554, 0.661])
-        self.assertEqual(after, [0.619, 0.607, 0.661])
+        self.assertEqual(after, [0.619, 0.606, 0.661])
         docks = [(layout(*size)["left"], layout(*size)["right"]) for size in WINDOWS]
-        self.assertEqual(docks, [(184, 184), (127, 127), (0, 0)])
+        self.assertEqual(docks, [(184, 184), (128, 128), (0, 0)])
 
     def test_a_panel_opened_by_hand_over_the_fold_scales_with_the_window(self):
         """ADR-D03 A4, the owner's pick O-2 (1): a side panel the person opens by hand over the fold (B31) scales with
         the window like the automatic ones, never below its hand floor; narrower than an automatic panel's least
         width, its contents keep that width and scroll sideways in the dock's scroll."""
         self.assertIn("O-2 (1)", FIT)
-        self.assertIn("if (overFold) width = Math.Max(width, Math.Ceiling(tokenWidth * SideDockHandFloor));", FIT)
+        self.assertIn("if (overFold) width = Math.Max(width, tokenWidth * SideDockHandFloor);", FIT)
         self.assertIn("public static int SideDockContentLeast(int tokenWidth) => "
                       "(int)Math.Ceiling(tokenWidth * SideDockLeast);", FIT)
         self.assertIn("if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, "
@@ -472,7 +472,7 @@ class Windowed(unittest.TestCase):
         self.assertIn('Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto', FRAME)
         token, least = px("dock.width", 1.0), math.ceil(px("dock.width", 1.0) * LEAST)
         widths = {size: layout(*size, revealed=True)["left"] for size in ((1280, 720), (1500, 600), (1500, 1080), (640, 360))}
-        self.assertEqual(widths, {(1280, 720): 81, (1500, 600): 79, (1500, 1080): 143, (640, 360): 46})
+        self.assertEqual(widths, {(1280, 720): 82, (1500, 600): 80, (1500, 1080): 144, (640, 360): 46})
         for size, width in widths.items():
             # Narrower than before (the token width), so the views keep more of a small window.
             self.assertLess(width, layout(*size, revealed=True, rule="before")["left"], size)

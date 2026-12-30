@@ -115,7 +115,7 @@ internal static partial class Program
         int asks = model.Asks; model.PressRail(DockSide.Right, "slot.1", true, away: true); Equal(model.Asks, asks + 1, "a press that no one hears");
         K2P4InOrder(A8Frame, "a panel without room is not told", "private void TellNoRoom()", "asksHeard == Model.Asks) return;", "away.Contains(side)", "needs a wider window", "private HBoxContainer SideRail(");
         Check(K2P4Body(A8Frame, "private void Build()").Contains("TellNoRoom();"), "no one asks for it");
-        K2P4InOrder(A8Frame, "the frame does not tell the press that a panel has no room", "!away.Contains(side)) && Model.RevealDock(", "away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left)",
+        K2P4InOrder(A8Frame, "the frame does not tell the press that a panel has no room", "!away.Contains(side)) return false;", "away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left)",
             "Model.PressRail(side, panel.Id, Folds(side), away.Contains(side))");
     }
 

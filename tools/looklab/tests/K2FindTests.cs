@@ -13,6 +13,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2FindTests() => new (string, Action)[]
     {
         (nameof(K2FindReadsWhatTheHostSays), K2FindReadsWhatTheHostSays),
+        (nameof(K2FindTheNextNameEndsTheOneBefore), K2FindTheNextNameEndsTheOneBefore),
         (nameof(K2FindAPieceIsNeverPutWhereItWas), K2FindAPieceIsNeverPutWhereItWas),
         (nameof(K2FindAnotherSolveEndsIt), K2FindAnotherSolveEndsIt),
         (nameof(K2FindRefusesAndPicksNothing), K2FindRefusesAndPicksNothing),
@@ -34,6 +35,15 @@ internal static partial class Program
     private static SolveMoment K2FindMoment(int state, string opening = "o1") => SolveMoment.Of(opening, K2ReadRevision("find piece"))! with { State = state };
     private static CommandReceipt K2FindReceipt(int state, string opening = "o1") => new K2MacHost().Receipt(CommandOutcome.Committed, null) with { Moment = K2FindMoment(state, opening) };
     private static SolveFind K2FindOpen(string? asked = null) { var find = new SolveFind(); find.Take(K2FindReceipt(1)); if (asked != null) find.Ask(asked); return find; }
+
+    // Never: the answer to the name before takes the field away while the next one is typed, and its letters go to a view as keys.
+    private static void K2FindTheNextNameEndsTheOneBefore()
+    {
+        var find = new SolveFind(); find.Take(K2FindReceipt(1)); find.Ask("O30.C1.bad", "O30.C1.bad");
+        find.Typing(""); find.Typing("O30.C1.bad"); Check(find.Seeks, "the name that was asked stands in the field still"); find.Typing("O3"); Check(!find.Seeks, "another name is on its way");
+        find.Ask("O30.C1.bad", ""); find.Typing(""); Check(find.Seeks, "asked from the palette"); find.Typing("C"); Check(!find.Seeks, "and a name typed in the field after it");
+        string own = Repo(K2FindOwn); K2P4InOrder(own, "the find field while it is typed in", "public void Step(ulong adopted)", "field.HasFocus()) _find.Typing(field.Text);", "Try(seat);"); K2P4InOrder(own, "the text at the press", "_find.Ask(argument, _field?.Text);", "Try(seat);");
+    }
 
     // What the reader makes of the host's own answers: the object, its places, and the words that the window says.
     private static void K2FindReadsWhatTheHostSays()
@@ -203,7 +213,7 @@ internal static partial class Program
         PiecePlace piece = new(5, 1, false, K2FindTold("find piece", "O30.C1.bad").Home, K2FindTold("find piece", "O30.C1.bad").Slots); Found place = K2FindTold("find place", "@O30.C1.bad");
         Equal((CoreModel.PlaceOf(place.Slots!), CoreModel.PlaceOf([])), ((int?)place.Id, (int?)null)); Check(CoreModel.PlaceOf(piece.Slots!) is { } at && at != place.Id, "the piece is told where it belongs, not where it is");
         // Only a press on its name starts it, only while a record is kept, and it ends with another selection.
-        string own = Repo(K2FindOwn); K2P4InOrder(own, "the press", "Clicked();\n        seat.Evidence?.Invoke(13, 0, 0);", "_sight.Follow(null);", "_find.Ask(argument);", "if (_sight.Piece != null) Sight(seat);", "?.Piece != (uint?)_sight.Piece) { _sight.Follow(null); return; }", "place.Revision != _adopted", "seat.Evidence?.Invoke(14, (long)_adopted, FoundSight.Told(place.Piece, at, views));", "if (seat.Evidence != null && found.Kind == \"piece\") _sight.Follow(found.Id);");
+        string own = Repo(K2FindOwn); K2P4InOrder(own, "the press", "Clicked();\n        seat.Evidence?.Invoke(13, 0, 0);", "_sight.Follow(null);", "_find.Ask(argument, _field?.Text);", "if (_sight.Piece != null) Sight(seat);", "?.Piece != (uint?)_sight.Piece) { _sight.Follow(null); return; }", "place.Revision != _adopted", "seat.Evidence?.Invoke(14, (long)_adopted, FoundSight.Told(place.Piece, at, views));", "if (seat.Evidence != null && found.Kind == \"piece\") _sight.Follow(found.Id);");
         Check(Repo("renderer/shell/project/Shell.Results.cs").Contains("if (_evidence is { } record) seat = seat with { Evidence = record.Evidence };", StringComparison.Ordinal), "the finder has no record");
     }
 

@@ -103,7 +103,7 @@ internal sealed class FindAdapter : IShellAdapter
         Clicked();
         seat.Evidence?.Invoke(13, 0, 0);
         _sight.Follow(null);
-        _find.Ask(argument);
+        _find.Ask(argument, _field?.Text);
         Try(seat);
     }
 
@@ -112,6 +112,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (_seat is not { } seat) return;
         _adopted = adopted;
         Clicked();
+        if (_field is { } field && GodotObject.IsInstanceValid(field) && field.HasFocus()) _find.Typing(field.Text);
         // A reading would end the keys on their way.
         if (!D02.ShellTurn.Runs && !seat.Waits() && D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count == 0) Try(seat);
         Ring(seat);
