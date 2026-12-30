@@ -56,7 +56,7 @@ A pause **within** a unit can close one launch over unsaved text. All tasks acce
 
 A start of the program is a row `opening` in the log, or an `opened` of a driver from before that row. Its launch is the one that the rows of `choices` name for that part of the log. Where they name none, the starts and the launches are matched one after the other, if there are as many of both. So a start that never came to a window takes no proved rest away from an earlier launch.
 
-A practice copy that died, or that was still there when the program went, has no known end, so no unit passes with one. The window that started the copy says it in the row `outcome` (the judge's README has its fields). A copy that was closed, was closed with the program or never started has a known end. A stream without such rows is read as before.
+A practice copy that did not open, that died, or that was still there when the program went, has no known end, so no unit passes with one. The window that started the copy says it in the row `outcome` (the judge's README has its fields). A copy that was closed (also one that kept an unsaved text in a file of its own), was closed with the program or never started has a known end. A stream without such rows is read as before.
 
 ## Presses and pictures
 

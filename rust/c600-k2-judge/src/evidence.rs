@@ -27,7 +27,8 @@ const WORKS: [&str; 2] = ["dispatch", "job"];
 /// ends with `running` when its job goes on.
 const FATES: [&str; 8] =
     ["running", "committed", "completed", "refused", "failed", "cancelled", "superseded", "unknown_outcome"];
-/// How a practice copy ends: closed, closed with the program, never started, died, or still there when the program went.
+/// How a practice copy ends: closed, closed with the program, never started, died or did not open, or still there when the program
+/// went.
 const COPY_ENDS: [&str; 5] = ["completed", "cancelled", "refused", "failed", "unknown_outcome"];
 /// What the rows say and no other source shows, in any run: how work ended that left nothing in a journal, and which of
 /// two solves was opened first.
@@ -471,7 +472,10 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
         if kind == "outcome" {
             ensure(is_main, "a copy cannot tell how a copy ended")?;
             let (id, fate) = (nat(&row, "id")?, one_of(&COPY_ENDS, &row, "fate")?);
-            nat(&row, "code")?;
+            // A copy that closed exits with 0, or with 4 when it kept an unsaved text. One that never started has no code.
+            let codes: &[u64] = match COPY_ENDS[fate] { "completed" | "cancelled" => &[0, 4], "refused" => &[0], _ => &[] };
+            let code = nat(&row, "code")?;
+            confirm(codes.is_empty() || codes.contains(&code), format!("a practice copy with another end than its exit code {code}"))?;
             confirm(announced.contains(&id), "the end of a practice copy that was not announced")?;
             ensure(outcomes.insert(id, COPY_ENDS[fate] == "refused").is_none(), "a practice copy that ends twice")?;
             continue;

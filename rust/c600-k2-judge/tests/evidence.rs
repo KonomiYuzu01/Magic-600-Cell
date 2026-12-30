@@ -922,7 +922,8 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
     assert_eq!(v(v(v(v(&facts, "works"), "dispatch"), "said"), "committed"), &int(0));
     // How the copy ended stands before the last row of the program that started it. A second copy never started and told nothing.
     let second = copy_launch + 1;
-    let ended = |by: u64, id: u64, fate: &str| row(by as usize, "outcome", [("id", int(id as usize)), ("fate", text(fate)), ("code", int(0))]);
+    let with = |by: u64, id: u64, fate: &str, code| row(by as usize, "outcome", [("id", int(id as usize)), ("fate", text(fate)), ("code", int(code))]);
+    let ended = |by, id, fate: &str| with(by, id, fate, 0);
     let read = |own: &[Value], two: bool, early: bool| {
         let mut rows = rows.clone();
         let announced = rows.iter().position(|r| is(r, "copy")).unwrap();
@@ -935,13 +936,16 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
         fs::write(&paths[1], ends.canonical()).unwrap();
         evidence(&paths[0], &paths[1], &folders)
     };
-    for fate in ["completed", "cancelled", "failed", "unknown_outcome"] {
-        assert_eq!(read(&[ended(1, copy_launch, fate)], false, false).expect(fate), facts, "{fate}");
+    for (fate, code) in [("completed", 0), ("completed", 4), ("cancelled", 0), ("cancelled", 4), ("failed", 1), ("failed", 5), ("unknown_outcome", 0)] {
+        assert_eq!(read(&[with(1, copy_launch, fate, code)], false, false).expect(fate), facts, "{fate} {code}");
         assert_eq!(read(&[ended(1, second, "refused"), ended(1, copy_launch, fate)], true, false).expect(fate), facts, "{fate}");
     }
     let whole = || ended(1, copy_launch, "completed");
     for (name, own, two, early, exit) in [
         ("refused, with rows", vec![ended(1, copy_launch, "refused")], false, false, 4),
+        ("closed, with the code of a death", vec![with(1, copy_launch, "completed", 1)], false, false, 4),
+        ("closed with the program, with the code of a copy that did not open", vec![with(1, copy_launch, "cancelled", 5)], false, false, 4),
+        ("never started, with an exit code", vec![whole(), with(1, second, "refused", 1)], true, false, 4),
         ("a fate that no copy has", vec![ended(1, copy_launch, "running")], false, false, 2),
         ("an unknown copy", vec![whole(), ended(1, second, "completed")], false, false, 4),
         ("two ends", vec![whole(), whole()], false, false, 2),
