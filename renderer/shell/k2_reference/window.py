@@ -30,6 +30,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import spend  # noqa: E402
 from driver import DONE, NOTHING, PART, SIZE, Exited, Stop  # noqa: E402
 
 # Seconds: until the program is ready, until it has closed by itself, for one step of ending it, the longest and the shortest look
@@ -194,7 +195,7 @@ class Window:
         """How many previews the program and its practice copies have put up since this start: the whole lines of their files. Nobody looks
         at what stands in them."""
         try:
-            return sum(path.read_bytes().count(b"\n") for path in (self.counted, *self.counted.parent.glob("practice-*/previews")))
+            return sum(spend.data(path).count(b"\n") for path in (self.counted, *self.counted.parent.glob("practice-*/previews")))
         except OSError:
             raise Stop("incomplete evidence", "the program does not say when it puts up a preview") from None
 

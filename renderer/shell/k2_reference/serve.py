@@ -114,8 +114,8 @@ class Talk:
         self.proven, self.turning, self.asked, self.cancelled = False, False, [], set()
         self.foreign = {}  # the calls that the client answers itself, and why
         self.thrown = {}  # the calls that nobody serves any more, and what a request is told that still comes for one
-        self.reply, self.parts = None, ""  # the reply that is on its way, and the input of its last call as text
-        self.quota = None  # reason and absolute deadline of the first rejection
+        self.reply, self.parts, self.whole = None, "", set()  # the reply that is on its way, the input of its last call as text, and all that were whole
+        self.quota = None  # the reason of a rejection, and until when a word of the solver's may still come (`limited`, `until`)
 
     # -- what the client reports --
 
@@ -301,8 +301,8 @@ class Talk:
                 raise Stop("no reply", self.quota[0] if self.quota else "the client stands still in the middle of a turn")
             if kind == "gone":
                 raise Stop("no reply", self.quota[0] if self.quota else what)
-            # A client that is silent cannot hold up a rest. A reply on its way, a call that it still has to make, a pending result
-            # and a request that waits are finished first: the decision is spent, and nobody would tell the solver that nothing came of it.
+            # A client that is silent cannot hold up a rest. A reply on its way, a call that it still has to make, the end of a turn without
+            # one and a request that waits are finished first: the decision is spent, and the questions need the conversation at rest.
             if not kind and isinstance(port, Unit) and port.long and not (self.reply or self.asked or port.waiting or text is not None) and port.rest():
                 raise Stop("paused")
             progress = False
@@ -321,6 +321,9 @@ class Talk:
                     if self.reply is not before:
                         self.moved_on(before, port)
                 if whole:
+                    if whole["id"] in self.whole:  # it would be a second decision
+                        raise Stop("channel failure", "a reply came twice")
+                    self.whole.add(whole["id"])
                     self.keep("reply", reply=whole)
                     text = port.decide(self.own(whole))
                     if text is not None:
@@ -348,17 +351,13 @@ class Talk:
             if progress or len(port.waiting) < before_calls:
                 waiting = False
                 since = self.clock.monotonic()
-                if self.quota is not None:
-                    self.quota = self.quota[0], since + PATIENCE
+                if self.quota:  # the solver still gets its answer, however long it thinks: each word of it gives it the time anew
+                    self.quota = self.quota[0], max(self.quota[1], since + PATIENCE)
             elif kind == "report" and what.get("type") == "system" and what.get("subtype") in ("waiting", "api_retry"):
                 waiting = True
-            if self.quota is not None:
-                now = self.clock.monotonic()
-                if not (self.reply or self.asked or port.waiting or text is not None):
-                    self.quota = self.quota[0], min(self.quota[1], now + GRACE)
-                if not kind and now >= self.quota[1]:
-                    raise Stop("no reply", self.quota[0])
-            if not (self.asked or port.waiting or text is not None or self.turning and not self.proven or waiting):
+            if self.quota and self.clock.monotonic() >= self.quota[1]:
+                raise Stop("no reply", self.quota[0])
+            if not (self.asked or port.waiting or self.turning and not self.proven or waiting):
                 since = self.clock.monotonic()
             elif self.clock.monotonic() - since >= PATIENCE:
                 if self.quota or waiting:

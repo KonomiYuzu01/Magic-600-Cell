@@ -709,7 +709,7 @@ SECONDS = {
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
     "tests/test_k2_cuts.py": 15,  # an estimate: 15 s locally
-    "tests/test_k2_drill.py": 45,  # an estimate: <= 60 s CI subset of the fault drill
+    "tests/test_k2_drill.py": 55,  # an estimate: 52 s locally beside other builds; the whole drill (k2_drill.py) is no part of CI
     "tests/test_k2_driver.py": 90,  # an estimate: 83 s locally beside other builds
     "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build

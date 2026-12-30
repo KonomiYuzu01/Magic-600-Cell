@@ -1,183 +1,362 @@
-"""CI short form of the K2 long-unit fault drill (at most 60 seconds).
+"""The fault drill of K2's long units (k2_drill.py) in its short form, for each pull request: under 60 seconds.
 
-Covers:
-- baseline discovery of all 11 external place kinds on the ~12-decision long unit;
-- fixed deterministic selection covering every kind of place and every kind of fault at least once;
-- regression tests for every repaired driver fault (120s rejected stream, signal between silent reply and result,
-  death before launch file-seal comparison, Ctrl+C in seal()'s search, >260-char paths in private_record/surroundings,
-  transient disk_busy sharing violations, and OSError in serve.py's reports thread);
-- meta-guards proving that an unfired fault fails the drill and that the invariant checks catch violations.
-
-Standard library only.
+One case for each kind of place and each kind of fault, the named cases that stand for a repair of the driver, and the test of the drill itself: for
+each of its checks a fault is planted that this check has to see, and it has to be red. Most are planted in what a run without a fault has left (the
+files and what the fakes saw), and some in the driver, for a whole run. The whole drill: python -B tests/k2_drill.py. Standard library only.
 """
 from __future__ import annotations
 
-import json
-import os
-import queue
-import shutil
+import copy
+import errno
+import io
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-ROOT = Path(__file__).resolve().parents[1]
-K2 = ROOT / "renderer" / "shell" / "k2_reference"
-sys.path[:0] = [str(K2), str(ROOT / "tests")]
-
+import k2_drill as drill  # noqa: E402  (it puts the driver's folder on the path)
 import driver  # noqa: E402
-import fakes  # noqa: E402
-import k2_drill  # noqa: E402
-import private_record  # noqa: E402
+import play  # noqa: E402
 import record  # noqa: E402
 import serve  # noqa: E402
 import spend  # noqa: E402
-import surroundings  # noqa: E402
 import window  # noqa: E402
 
+NAMED = ("slow-reply-after-the-quota", "no-result-after-a-silent-reply", "a-rest-after-a-silent-reply", "a-changed-world-and-a-death-before-the-start",
+         "ctrl-c-in-the-last-look", "long-paths", "938-head-in-place", "1272+1374-death-then-an-action-without-a-row")
 
-class DrillCITests(unittest.TestCase):
-    """Short CI form: every place kind and every fault kind once, plus regression and meta-guard checks."""
 
-    all_places: list[k2_drill.Place] = []
-    distinct_places: list[k2_drill.Place] = []
-    baseline_texts: list[dict] = []
-    baseline_res: k2_drill.RunResult | None = None
+def tearDownModule() -> None:
+    drill.away(drill.made())
 
+
+class Case(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.all_places, cls.distinct_places, cls.baseline_texts, cls.baseline_res = k2_drill.discover()
+        cls.drill = drill.Drill()  # a run without a fault, which has to be whole
+        cls.addClassCleanup(cls.drill.close)
 
-    @classmethod
-    def tearDownClass(cls) -> None:
-        k2_drill.cleanup_template()
 
-    def test_baseline_discovers_all_place_kinds(self) -> None:
-        found_kinds = {p.kind for p in self.all_places}
-        self.assertEqual(found_kinds, set(k2_drill.ALL_PLACE_KINDS))
-        self.assertEqual(len(self.baseline_res.sittings), 3)
-        self.assertEqual(self.baseline_res.final["reason"], "finish")
-        self.assertEqual(self.baseline_res.failures, [])
+class Short(Case):
+    def test_every_kind_of_place_and_of_fault_once(self) -> None:
+        kinds = {place.kind for place in self.drill.places}
+        self.assertEqual(kinds, {*drill.KINDS} - ({"file_copy"} if drill.REAL.copy is None else set()))
+        left, cases = {*kinds, *drill.FAULTS}, []
+        while left:  # the later the sitting of a fault is, the shorter is the run
+            place, fault = max(self.drill.cases, key=lambda case: (len({case[0].kind, case[1]} & left), case[0].number))
+            self.assertTrue({place.kind, fault} & left, left)
+            left -= {place.kind, fault}
+            cases.append((place, fault))
+        for place, fault in cases:
+            with self.subTest(place=str(place), fault=fault):
+                self.assertEqual(self.drill.single(place, fault).found, [])
 
-    def test_ci_selection_covers_all_place_and_fault_kinds(self) -> None:
-        selection = k2_drill.ci_selection(self.all_places, self.distinct_places)
-        covered_places = {self.all_places[num - 1].kind for num, _ in selection}
-        covered_faults = {fault for _, fault in selection}
-        self.assertEqual(covered_places, set(k2_drill.ALL_PLACE_KINDS))
-        self.assertEqual(covered_faults, set(k2_drill.ALL_FAULT_KINDS))
-        for place_num, fault in selection:
-            place = self.all_places[place_num - 1]
-            with self.subTest(place=place_num, kind=place.kind, op=place.op, fault=fault):
-                res = k2_drill.run_single(place_num, fault, self.baseline_texts)
-                self.assertTrue(res.fired_primary, f"fault {place_num}:{fault} did not fire")
-                self.assertEqual(res.failures, [], f"{place_num} ({place.kind}:{place.op}) {fault}: {res.failures}")
+    def test_a_pair(self) -> None:
+        run = self.drill.pair(0)
+        self.assertEqual(run.found, [])
+        self.assertTrue(all(fault.place for fault in run.faults))
+        self.assertGreater(run.faults[1].place.sitting, run.faults[0].place.sitting)
 
-    def test_regression_rejected_120s_streaming_reply(self) -> None:
-        res = k2_drill.run_scenario("rejected_120s", self.baseline_texts)
-        self.assertEqual(res.failures, [])
+    def test_a_client_whose_line_breaks_is_gone(self) -> None:
+        """The threads of serve.client itself, which the drill's client does without: an error of the system on the client's output ends the wait."""
+        class Broken(io.BytesIO):
+            def __next__(self):
+                raise OSError(errno.EIO, "the pipe is broken")
+        process = SimpleNamespace(stdin=io.BytesIO(), stdout=Broken(), wait=lambda timeout: 0)
+        job = SimpleNamespace(start=lambda *given, **more: process, end=lambda: None)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(serve, "Job", lambda: job), \
+                serve.client(["claude.exe"], {}, Path(folder), driver.tools(True), "A prompt.", lambda *given, **more: None) as talk:
+            self.assertEqual(talk.inbox.get(timeout=10)[0], "gone")
 
-    def test_regression_signal_between_silent_reply_and_result(self) -> None:
-        res = k2_drill.run_scenario("signal_silent_result", self.baseline_texts)
-        self.assertEqual(res.failures, [])
+    def test_a_ledger_whose_last_line_was_cut_off(self) -> None:
+        """A process died in its last line. The head names the one before, so nobody has gone on from it, and the next one writes it anew."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(spend, "LEDGER", Path(folder) / "ledger.jsonl"):
+            ledger = spend.Ledger()
+            ledger.create()
+            whole = ledger.path.read_bytes()
+            ledger.path.write_bytes(whole + b'{"kind":"mar')
+            with self.assertRaisesRegex(spend.Damaged, "cut off"):
+                ledger._read(repair=False)
+            self.assertEqual(ledger._read().records, 1)
+            self.assertEqual(ledger.path.read_bytes(), whole)
+            for data, words in ((whole[:-1], "cut off"), (whole + whole + b"{", "cut off"), (whole.replace(b"open", b"opem") + b"{", "changed")):
+                ledger.path.write_bytes(data)
+                with self.subTest(data), self.assertRaisesRegex(spend.Damaged, words):
+                    ledger._read()
+                self.assertEqual(ledger.path.read_bytes(), data)  # what is damaged stays as it is
 
-    def test_regression_ctrlc_in_last_search_of_closing(self) -> None:
-        res = k2_drill.run_scenario("ctrlc_last_search", self.baseline_texts)
-        self.assertEqual(res.failures, [])
+    def test_the_named_cases(self) -> None:
+        for name in NAMED:
+            with self.subTest(name):
+                self.assertEqual(drill.NAMED[name](self.drill).found, [])
 
-    def test_regression_opening_hook_runs_after_clipboard_and_record_setup(self) -> None:
-        """Death during clipboard cleanup in Window.open() occurs BEFORE 'opening' is written."""
-        events: list[str] = []
-        d = Path(tempfile.mkdtemp(prefix="k2_drill_open_"))
-        try:
-            api = fakes.Windows()
-            api.empty_clipboard = lambda own: (_ for _ in ()).throw(k2_drill.Died("clip"))
-            w = window.Window(lambda: (["g"], {}, d, d / "ready.json"), api, fakes.Clock())
-            with self.assertRaises(k2_drill.Died):
-                w.open(lambda: events.append("opening"))
-            self.assertEqual(events, [], "'opening' must not be recorded before clipboard cleanup")
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
 
-    def test_regression_long_paths_over_260_in_private_record_and_surroundings(self) -> None:
-        d = Path(tempfile.mkdtemp(prefix="k2_drill_260_"))
-        rec_root = Path(tempfile.mkdtemp(prefix="k2_drill_260_rec_"))
-        try:
-            world = d / "world"
-            deep_dir = surroundings.far(world / "solves" / ("a" * 120) / ("b" * 120))
-            deep_dir.mkdir(parents=True, exist_ok=True)
-            self.assertGreater(len(str(world / "solves" / ("a" * 120) / ("b" * 120) / "journal")), 260)
-            (deep_dir / "journal").write_bytes(
-                fakes.frame(record="command_session", identity=fakes.FULL, session="deep260", start="0" * 64)
-            )
-            self.assertEqual(private_record.foreign(world, (fakes.FULL, fakes.JUMBLE)), [])
-            (deep_dir / "journal").write_bytes(
-                fakes.frame(record="command_session", identity=fakes.FULL | {"model_id": "other"}, session="deep260", start="0" * 64)
-            )
-            self.assertEqual(len(private_record.foreign(world, (fakes.FULL, fakes.JUMBLE))), 1)
-            (deep_dir / "journal").write_bytes(
-                fakes.frame(record="command_session", identity=fakes.FULL, session="deep260", start="0" * 64)
-            )
-            rec = private_record.Record(
-                rec_root, "trial.EJ.1.evidence", d / "ev",
-                {"build": "b", "fixture": "f", "unit": "trial/EJ/1"},
-                {"identity": fakes.FULL, "kernel": "k", "jumble": fakes.JUMBLE}, world,
-            )
-            found = rec.journals()
-            self.assertEqual(len(found), 1)
-            self.assertEqual(next(iter(found.values()))["session"], "deep260")
-        finally:
-            shutil.rmtree(surroundings.far(d), ignore_errors=True)
-            shutil.rmtree(surroundings.far(rec_root), ignore_errors=True)
+class Red(Case):
+    """Each check of the drill sees the fault that it is there for."""
 
-    def test_regression_retry_busy_recovers_from_transient_permission_error(self) -> None:
-        clock = fakes.Clock()
-        attempts = [0]
+    def red(self, run: drill.Run, check, words: str = "") -> None:
+        found = list(check(run))
+        self.assertTrue(found, f"{check.__name__} saw nothing")
+        self.assertIn(words, " | ".join(found))
 
-        def flaky():
-            attempts[0] += 1
-            if clock.monotonic() < 2.5:
-                raise PermissionError("used by another program")
-            return "ok"
+    def planted(self) -> drill.Run:
+        """The run without a fault, to be changed: its files, its rows and what the fakes saw."""
+        run = copy.copy(self.drill.base)
+        run.state, run.rows, run.damaged = copy.deepcopy(run.state), copy.deepcopy(run.rows), []
+        self.assertEqual([what for check in drill.CHECKS for what in check(run)], [])
+        return run
 
-        with mock.patch.object(spend, "time", clock):
-            self.assertEqual(spend.retry_busy(flaky), "ok")
-        self.assertGreaterEqual(clock.monotonic(), 2.5)
-        self.assertGreater(attempts[0], 10)
+    def rows(self, run: drill.Run, kind: str, part: str = "evidence") -> list[dict]:
+        return [row for row in run.rows[part] if row["kind"] == kind]
 
-    def test_regression_serve_reports_catches_os_error(self) -> None:
-        """serve.client()'s reports thread must report ('gone', ...) on OSError instead of stalling."""
-        source = (K2 / "serve.py").read_text(encoding="utf-8")
-        self.assertIn("except OSError as error:", source)
-        self.assertIn("the client's output:", source)
+    def lose(self, run: drill.Run, row: dict, part: str = "evidence") -> None:
+        """This row is not there, and nothing else shows it."""
+        at = run.rows[part].index(row)
+        del run.rows[part][at]
+        for sitting in run.state.sittings:
+            of, to = sitting.rows.get(part, (0, 0))
+            sitting.rows[part] = of - (of > at), to - (to > at)
 
-    def test_meta_guard_unfired_fault_fails_drill(self) -> None:
-        """A fault that never reaches its place MUST cause the drill to fail."""
-        # Start from Sitting-2 snapshot by picking a huge place number > Sitting-2 counter.
-        res = k2_drill.run_single(999_999, "die_before", self.baseline_texts)
-        self.assertFalse(res.fired_primary)
-        self.assertTrue(any("fault_not_fired" in f for f in res.failures), res.failures)
+    def test_an_action_done_twice_of_each_kind(self) -> None:
+        kinds = set()
+        for number, row in enumerate(self.rows(self.planted(), "input")):
+            run, action = self.planted(), row["action"]
+            events = drill.events_of(action)
+            kinds.add(action["do"] + "+" * bool(action.get("with")))
+            with self.subTest(action):
+                if events:  # the window got it twice, and the row says once
+                    went = [(sitting.seen, at, how) for sitting in run.state.sittings for at, (what, part, how) in enumerate(sitting.seen)
+                            if (what, part) == ("event", "evidence")]
+                    seen, at, _ = next(went[one] for one in range(len(went)) if [how for _, _, how in went[one:one + len(events)]] == events)
+                    seen[at:at] = [("event", "evidence", event) for event in events]
+                    self.red(run, drill.actions)
+                run, twice = self.planted(), self.rows(run, "input")[number]  # or there are two rows of it, and the solver asked once
+                rows = run.rows["evidence"]
+                at = next(at for at, one in enumerate(rows) if one["n"] == twice["n"])
+                rows[at:at] = copy.deepcopy(rows[at:at + 2])
+                for sitting in run.state.sittings:
+                    of, to = sitting.rows.get("evidence", (0, 0))
+                    sitting.rows["evidence"] = of + 2 * (of > at), to + 2 * (to > at)
+                self.red(run, drill.actions, "the solver had asked for")
+                self.red(run, drill.decisions, "it counted")
+        self.assertEqual(kinds, {"press", "press+", "hold", "drag", "release", "type", "wait", "move", "click", "scroll"})
 
-    def test_meta_guard_invariant_checks_catch_violations(self) -> None:
-        """Verify check_no_leaks, check_actions, and check_counts detect real violations."""
-        d = Path(tempfile.mkdtemp(prefix="k2_drill_meta_"))
-        rec = Path(tempfile.mkdtemp(prefix="k2_drill_meta_rec_"))
-        try:
-            ev = d / "unit" / "evidence"
-            ev.mkdir(parents=True)
-            (ev / "log-1.jsonl").write_text(f'{{"leak": "{k2_drill.FAKE_KEY}"}}\n', encoding="utf-8")
-            leak_msg = k2_drill.check_no_leaks({"run_dir": d, "record_root": rec})
-            self.assertIsNotNone(leak_msg)
-            self.assertIn("fake API key", leak_msg)
+    def test_an_action_that_nobody_did(self) -> None:
+        run = self.planted()
+        seen = run.state.sittings[0].seen
+        seen.remove(next(one for one in seen if one[0] == "event" and one[1] == "evidence"))
+        self.red(run, drill.actions, "the window got")
+        for kind, words in (("input", "nobody asked for"), ("became", "no row tells of"), ("left out", "nobody did")):
+            run = self.planted()
+            row = self.rows(run, kind)[-1]
+            self.lose(run, row)
+            with self.subTest(kind):
+                self.assertTrue(list(drill.actions(run)))
+        run = self.planted()
+        self.rows(run, "became")[0]["outcome"] = driver.NOTHING
+        self.red(run, drill.actions, "calls")
+        run = self.planted()
+        self.rows(run, "began")[1]["unknown"] = 7
+        self.red(run, drill.actions, "without a fate")
 
-            count_msg = k2_drill.check_counts({"unit_dir": d / "unit", "pause_active_checks": [(2, 10.0, 18000.0, 20.0)]})
-            self.assertIsNotNone(count_msg)
-            self.assertIn("pause", count_msg)
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-            shutil.rmtree(rec, ignore_errors=True)
+    def test_a_decision_too_many_or_too_few(self) -> None:
+        run = self.planted()
+        self.rows(run, "result")[-1]["used"]["decisions"] += 1
+        self.red(run, drill.decisions, "it counted")
+        run = self.planted()
+        self.lose(run, self.rows(run, "reply")[3])
+        self.red(run, drill.decisions, "were its decisions")
+        run = self.planted()
+        decision = self.rows(run, "decision")[4]
+        decision["reply"] = self.rows(run, "decision")[3]["reply"]
+        self.red(run, drill.decisions, "was 2 decisions")
+        run = self.planted()
+        run.limits = run.limits | {"actions": 13}
+        self.red(run, drill.decisions, "14 actions of 13")
+
+    def test_time_that_is_not_true(self) -> None:
+        for number, seconds in ((0, 60), (1, 60), (2, -1)):
+            run = self.planted()
+            of, to = run.state.sittings[number].rows["evidence"]
+            for row in run.rows["evidence"][of:to]:
+                row["active"] += seconds
+            self.red(run, drill.minutes, f"sitting {number + 1}")
+
+    def test_each_text_and_picture_that_is_another(self) -> None:
+        run = self.planted()
+        told = [number for number, row in enumerate(run.rows["evidence"]) if row["kind"] in ("told", "question")]
+        self.assertGreater(len(told), 15)
+        for number in told:
+            for change in (lambda text: text[:-1], lambda text: "x" + text, lambda text: text.replace("1", "2").replace("Left", "left")):
+                run = self.planted()
+                row = run.rows["evidence"][number]
+                before, row["text"] = row["text"], change(row["text"])
+                if before != row["text"]:
+                    if row["kind"] == "question":  # the message is held against solver_prompt.md itself
+                        for sitting in run.state.sittings:
+                            for what, _, how in sitting.seen:
+                                if what == "given" and how["text"] == before:
+                                    how["text"] = row["text"]
+                    self.red(run, drill.texts)
+        for name, value in (("text", "Another word."), ("prompt", "Do something."), ("refused", None), ("how", "by post"), ("tag", 0)):
+            run = self.planted()
+            how = next(how for what, part, how in run.state.sittings[2].seen if what == "given" and part == "evidence" and how["pictures"])
+            how[name] = value
+            with self.subTest(name):
+                self.red(run, drill.texts)
+        run = self.planted()
+        seen = run.state.sittings[2].seen
+        pictures = [how for what, part, how in seen if what == "given" and part == "evidence" and how["pictures"]]
+        pictures[2]["pictures"] = pictures[1]["pictures"]  # an old picture in the place of the new one
+        self.red(run, drill.texts)
+        run = self.planted()
+        del seen[:]
+        seen = run.state.sittings[1].seen
+        seen.remove(next(one for one in seen if one[0] == "given" and one[1] == "evidence" and "Left:" in one[2]["text"]))
+        self.red(run, drill.texts)
+
+    def test_a_question_that_is_lost_or_asked_twice(self) -> None:
+        run = self.planted()
+        self.lose(run, self.rows(run, "question")[0])
+        self.red(run, drill.questions, "asked about")
+        run = self.planted()
+        self.rows(run, "question")[2]["moment"] = self.rows(run, "question")[0]["moment"]
+        self.red(run, drill.questions, "asked again")
+        run = self.planted()
+        self.rows(run, "answer")[0]["text"] = "I looked."
+        self.red(run, drill.questions, "not the solver's")
+
+    def test_a_lost_or_changed_row_of_the_evidence(self) -> None:
+        def files(run: drill.Run, name: str, change) -> None:
+            looks, data = run.state.files[name]
+            run.state.files[name] = looks, change(data)
+        last = "unit/evidence/log-3.jsonl"
+        for name, change, words in (
+                (last, lambda data: data[:data[:-1].rindex(b"\n") + 1], "other rows"),  # the last row
+                (last, lambda data: data + b'{"before":', "not the one that play.py named"),
+                ("spend/units/trial.EJ.1.evidence.json", lambda data: data.replace(b'"rows":', b'"rows":1'), "the mark names"),
+                ("spend/ledger.jsonl", lambda data: data[:data[:-1].rindex(b"\n") + 1], "the ledger does not hold")):
+            run = self.planted()
+            files(run, name, change)
+            with self.subTest(words):
+                self.red(run, drill.evidence, words)
+        run = self.planted()
+        files(run, last, lambda data: b"\n".join(data.split(b"\n")[:4] + data.split(b"\n")[5:]))
+        with self.assertRaisesRegex(ValueError, "does not follow"):
+            list(drill.evidence(run))
+
+    def test_a_lost_or_changed_row_of_the_private_record(self) -> None:
+        for file in ("stream", "choices"):
+            for number, change in enumerate((lambda lines: lines[:-2] + lines[-1:], lambda lines: lines[:3] + lines[4:])):
+                run = self.planted()
+                name = next(name for name in run.state.files if name.startswith("rec/trial.EJ.1.evidence-1-") and name.endswith(f"{file}.jsonl"))
+                run.state.files[name] = 0, b"\n".join(change(run.state.files[name][1].split(b"\n")))
+                with self.subTest(file=file, number=number):
+                    if (file, number) != ("stream", 0):  # that is the driver's own last row, and only its seal tells of it
+                        self.red(run, drill.private)
+                    self.red(run, drill.evidence, f"sealed another {file}")
+
+    def test_a_start_without_a_row_and_an_end_that_is_not_told(self) -> None:
+        run = self.planted()
+        run.state.sittings[1].seen.append(("start", "evidence", "world"))
+        self.red(run, drill.starts, "started 2 times")
+        for name, value, words in (("reason", "crash", "was told as"), ("class", "solver", "was told as"), ("used", {}, "was told as"), ("head", None, "nobody could write")):
+            run = self.planted()
+            run.state.sittings[2].answer[name] = value
+            with self.subTest(name):
+                self.red(run, drill.answers, words)
+        run = self.planted()
+        run.state.sittings[0].left = ["Shift is down"]
+        self.red(run, drill.answers, "Shift is down")
+        run = self.planted()
+        run.state.sittings[0].answer = {"class": "not begun", "reason": "PermissionError", "stops_run": True}
+        self.red(run, drill.answers, "did not begin")
+
+    def test_an_end_that_no_row_of_the_table_allows(self) -> None:
+        run = self.planted()
+        run.state.sittings[2].answer["reason"] = "damaged evidence"
+        self.red(run, drill.ended, "the unit ended with")
+        run = self.planted()
+        run.bare, run.error = ["KeyError"], "it hangs"
+        self.red(run, drill.ended, "it hangs | an error of Python")
+
+    def test_a_private_text(self) -> None:
+        for text, name in ((drill.KEY, "unit/evidence/log-1.jsonl"), (drill.SECRET, "worlds/world/session/journal"), (drill.USER, "spend/ledger.jsonl"),
+                           (Path.home().as_posix(), "unit/evidence/log-2.jsonl")):
+            run = self.planted()
+            run.state.files[name] = 0, run.state.files[name][1] + text.encode()
+            with self.subTest(text):
+                self.red(run, drill.leaks, "holds a")
+        run = self.planted()
+        run.state.sittings[0].answer["note"] = drill.KEY
+        self.red(run, drill.leaks, "an answer or a message")
+
+    # -- faults of the driver, for a whole run --
+
+    def runs(self, plant, *faults: drill.Fault, sitting: int = 3) -> str:
+        """What the drill says of a driver with these patches, which are made when its own are in force."""
+        run = self.drill.run(*faults, sitting=sitting, plant=plant)
+        self.assertTrue(run.found)
+        return " | ".join(run.found)
+
+    def test_a_driver_that_does_an_action_twice(self) -> None:
+        def plant(run):
+            real = window.Window.do
+
+            def twice(seat, action, until):
+                said = real(seat, action, until)
+                if action["do"] == "click":
+                    sent, seat.sent = seat.sent, []
+                    real(seat, action, until)
+                    seat.sent = sent
+                return said
+            return [mock.patch.object(window.Window, "do", twice)]
+        self.assertIn("actions: evidence, sitting 3", self.runs(plant))
+
+    def test_a_driver_that_loses_a_row(self) -> None:
+        def plant(run):
+            real = record.Evidence.put
+            return [mock.patch.object(record.Evidence, "put", lambda kept, kind, **fields: kept.before if kind == "left out" else real(kept, kind, **fields))]
+        self.assertIn("actions: evidence, sitting 3: the solver goes on", self.runs(plant))
+
+    def test_a_driver_that_tells_another_text(self) -> None:
+        self.assertIn("texts: evidence, sitting 3", self.runs(lambda run: [mock.patch.object(driver, "UNSEEN", "")]))
+
+        def forgets(run):
+            real = driver.Unit.begin
+
+            def begin(unit):
+                unit.owed = False
+                return real(unit)
+            return [mock.patch.object(driver.Unit, "begin", begin)]
+        self.assertIn("tells the solver", self.runs(forgets, drill.Fault("signal", where=drill.SILENT), sitting=1))
+
+    def test_a_driver_that_changes_a_kept_file_after_the_last_sitting(self) -> None:
+        def plant(run):
+            real = play.both
+
+            def changes(path, *given):
+                result = real(path, *given)
+                log = path.parent / "evidence" / "log-1.jsonl"
+                log.write_bytes(log.read_bytes().replace(b'"told"', b'"TOLD"', 1))
+                return result
+            return [mock.patch.object(play, "both", changes)]
+        self.assertIn("log-1.jsonl was kept and is another one now", self.runs(plant))
+
+    def test_a_unit_that_cannot_go_on(self) -> None:
+        self.assertIn("the unit ended with 'incomplete evidence'", self.runs(lambda run: [mock.patch.object(driver, "bereft", lambda was, kept: "it is gone")]))
+
+    def test_a_driver_that_waits_for_ever(self) -> None:
+        self.assertIn("it hangs", self.runs(lambda run: [mock.patch.object(serve, "STILL", 1e9), mock.patch.object(driver.Unit, "in_time", lambda unit: None)],
+                                            drill.Fault("silence", where=drill.when("task", 3, "tool result"))))
+
+    def test_a_fault_that_never_falls(self) -> None:
+        self.assertIn("the fault never fell", self.runs(lambda run: [], drill.Fault("die_after", 10**6)))
 
 
 if __name__ == "__main__":

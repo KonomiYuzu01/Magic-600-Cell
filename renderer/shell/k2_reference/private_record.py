@@ -69,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from driver import DONE, NOTHING, Before, Stop, fault  # noqa: E402
 from record import JOURNAL, Damaged, sha  # noqa: E402
-from spend import replaced, retry_busy  # noqa: E402
+from spend import data as read_whole, replaced, retry_busy  # noqa: E402
 from surroundings import far  # noqa: E402
 
 STREAM, CHOICES, ENDS = "c600-k2-evidence-1", "c600-k2-choices-1", "c600-k2-ends-1"
@@ -95,7 +95,7 @@ BACK = ("session.undo", "session.redo")  # take such a log back, and put it back
 def foreign(folder: Path, blocks: tuple) -> list[str]:
     """The solves under this folder that are of another model than those of `blocks`, by what their first frame says."""
     root = far(folder)
-    found = {path: frames(path.read_bytes())[:1] for path in sorted(root.rglob(JOURNAL)) if path.is_file()}
+    found = {path: frames(read_whole(path))[:1] for path in sorted(root.rglob(JOURNAL)) if path.is_file()}
     return [path.parent.relative_to(root).as_posix() for path, first in found.items() if first and first[0][1].get("identity") not in blocks]
 
 
@@ -119,7 +119,7 @@ def imported(reports: list[Path]) -> list[str]:
 def customised(world: Path) -> str | None:
     """The digest of the customisation file that a program in this world finds at its next start, or None without one."""
     file = world / "overlay" / "overlay.json"
-    return sha(file.read_bytes()) if file.is_file() else None
+    return sha(read_whole(file)) if file.is_file() else None
 
 
 def apart(folder: Path, others: list[Path]) -> Path:
@@ -285,7 +285,7 @@ class Record:
         such a copy has no proof, because no journal goes on with that opening."""
         root = far(self.world)
         folders = [path.parent for path in sorted(root.rglob(JOURNAL)) if path.is_file()]
-        return {folder.relative_to(root).as_posix(): solve((folder / JOURNAL).read_bytes()) for folder in folders
+        return {folder.relative_to(root).as_posix(): solve(read_whole(folder / JOURNAL)) for folder in folders
                 if not (COPY.fullmatch(folder.name) and (folder.parent / JOURNAL).is_file())}
 
     def new(self) -> None:
@@ -304,7 +304,7 @@ class Record:
         left = {name: kept for name, kept in left.items() if same or name != "ends"}
         for folder in self.root.glob(f"{self.name}-{segment}-*"):
             paths = {name: path for name, path in self.files(folder, segment).items() if name in left}
-            found = {name: path.read_bytes() for name, path in paths.items() if path.is_file()}
+            found = {name: read_whole(path) for name, path in paths.items() if path.is_file()}
             then = {name: data if same else data[:left[name][0]] for name, data in found.items()}
             if {name: [len(data), sha(data)] for name, data in then.items()} == left:
                 return paths, found
@@ -393,7 +393,7 @@ class Record:
     def closed(self, used: dict) -> dict:
         if (self.numbers["decisions"], self.numbers["presses"]) != (used["decisions"], used["actions"]):
             raise Damaged("the unit counted other decisions or actions than the private record")
-        solves, ends = self.write(), self.paths["ends"].read_bytes()
+        solves, ends = self.write(), read_whole(self.paths["ends"])
         return {"state": "kept", "segment": self.segment, "counts": self.numbers, "solves": solves,
                 "files": {"stream": self.stream.seal(), "choices": self.choices.seal(), "ends": [len(ends), sha(ends)]}}
 

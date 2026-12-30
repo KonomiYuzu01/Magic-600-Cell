@@ -59,7 +59,7 @@ def read(folder: Path, head: str | None = None) -> tuple[list[dict], str, list]:
         path = folder / f"log-{number}.jsonl"
         if not path.exists():
             break
-        *lines, rest = path.read_bytes().split(b"\n")
+        *lines, rest = spend.data(path).split(b"\n")
         for line in lines:
             try:
                 row = json.loads(line)
@@ -82,7 +82,7 @@ def pictures(folder: Path, rows: list[dict]) -> None:
     """Every picture that a row names is there and unchanged."""
     for name in {row["frame"] for row in rows if row.get("frame")}:
         path = folder / "frames" / f"{name}.png"
-        if not path.exists() or sha(path.read_bytes()) != name:
+        if not path.exists() or sha(spend.data(path)) != name:
             raise Damaged(f"the picture {name} is missing or another one")
 
 
@@ -98,7 +98,7 @@ class Evidence:
         self.rows, self.before, self.torn = read(folder)
         self.count = len(self.rows)
         try:
-            last = json.loads(mark.read_bytes()) if mark.exists() else {"rows": 0, "head": ""}
+            last = json.loads(spend.data(mark)) if mark.exists() else {"rows": 0, "head": ""}
             heads = [*(row["before"] for row in self.rows), self.before]  # after so many rows
             fits = self.count - last["rows"] in (0, 1) and heads[last["rows"]] == last["head"] \
                 and held[0] <= last["rows"] and heads[held[0]] == held[1]
@@ -147,14 +147,14 @@ class Evidence:
         return name
 
     def picture(self, name: str) -> bytes:
-        return (self.folder / "frames" / f"{name}.png").read_bytes()
+        return spend.data(self.folder / "frames" / f"{name}.png")
 
     def journal(self) -> list:
         """How far the session's journal goes, to the end of its last whole record, and the digest of that. A journal only grows:
         what it held at the last look has to be its beginning still."""
         from surroundings import far
         path = far(self.world / "session" / JOURNAL)
-        data = path.read_bytes() if path.exists() else b""
+        data = spend.data(path) if path.exists() else b""
         at, digest = self.grown[0], hashlib.sha256(data[:self.grown[0]])
         if digest.hexdigest() != self.grown[1]:
             raise Damaged("the session's journal does not begin as it did")
@@ -173,6 +173,6 @@ class Evidence:
         for folder, _, names in os.walk(root, onerror=failed):
             for name in names:
                 path = Path(folder) / name
-                data = path.read_bytes()
+                data = spend.data(path)
                 found[path.relative_to(root).as_posix()] = [len(data), sha(data)]
         return dict(sorted(found.items()))

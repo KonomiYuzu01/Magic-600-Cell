@@ -19,7 +19,8 @@ conversation that gets the prompt, a picture and the solver's own last note. All
 
 `window` is window.Window, or a fake in the tests. Its methods may raise `Stop`, and `Exited` when the program has ended:
 
-    open() -> dict       starts the program on the unit's session, and answers what the program says of itself (READY)
+    open() -> dict       starts the program on the unit's session, and answers what the program says of itself (READY); a window with
+                         `_opening_hook` calls what it is given right before the start
     see() -> bytes, dict the inside of the window at rest, as an RGB PNG of SIZE, or of ROWED if a row of small pictures stands under
                          it; in seconds after the last input its first `answer` and the moments of the `row`; and in `previews` how
                          many previews the program had put up before the large picture was taken; `copy` only if it is a practice copy's
@@ -339,6 +340,7 @@ class Before(Decisions):
         self.used, self.quiet, self.ids = {"decisions": 0, "actions": sum(row["kind"] == "input" for row in rows)}, 0, set()
         self.refused = sum(row["kind"] == "refused" for row in rows)
         self.back = next((row["text"] for row in reversed(rows) if row["kind"] == "note"), "") if rows else None
+        self.owed = False  # whether the last reply had no call, and the solver was told nothing after it
         # The picture of each moment, and none once it was asked about.
         self.moments = {row["moment"]: row.get("frame") for row in rows if row["kind"] in ("moment", "answer")}
         action = next((row for row in reversed(rows) if row["kind"] == "input"), None)
@@ -389,14 +391,16 @@ class Before(Decisions):
                     try:
                         what, blocks = worth(alone, self.ids)
                         self.decision(what, [one["id"] for one in blocks])
+                        self.owed = self.quiet > 0
                     except Stop as stop:
                         found = [stop]
                 told, alone = False, None
             elif kind == "told":
-                told = True
+                told, self.owed = True, False
             elif kind == "decision":
                 alone = None  # a message id need not be unique across conversations
                 self.decision(row["what"], row["ids"])
+                self.owed = self.quiet > 0
             elif kind == "reply" and told:
                 alone = row["reply"]
         return found
@@ -462,12 +466,13 @@ class Unit(Decisions):
         was = Before(evidence.rows, start, self.reopens)
         self.used, self.refused, self.quiet = was.used, was.refused, was.quiet
         self.ids, self.waiting = was.ids, []  # of every call, and the calls not yet served
-        self.back, self.moments, self.unknown = was.back, was.moments, was.unknown
+        self.back, self.moments, self.unknown, self.owed = was.back, was.moments, was.unknown, was.owed
         self.earlier, self.began, self.until = was.active, None, 0.0
         self.sent, self.opened, self.told, self.frame, self.size = False, False, "", None, 0
         self.shown, self.given = {}, None  # the last look, and the last one that the solver was told of
         self.ends, self.dead = [], None
         self.found = []  # where a private text stood once the program had closed
+        self.halted = False  # whether somebody broke off the last search: the unit keeps its end, and the run stops
         self.report = None  # whether the report on the feel is there, once it was asked for
         self.facts = dict  # what the start that has just been shows of itself
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
@@ -635,7 +640,9 @@ class Unit(Decisions):
         self.open()
         picture, self.began = self.look(), self.clock.monotonic()
         self.until = self.began + self.rest_of_time()
-        return self.tell("" if self.back is None else check.marked(MESSAGES, "continued").replace("{note}", self.back or "None."), picture)
+        said = "" if self.back is None else check.marked(MESSAGES, "continued").replace("{note}", self.back or "None.")
+        # A reply without a call has its one reminder also over a break: the next one ends the unit.
+        return self.tell(f"{said}\n{check.marked(MESSAGES, 'reminder')}" if self.owed else said, picture)
 
     def over(self) -> None:
         """A unit that has used up one of its limits ends."""
@@ -767,8 +774,11 @@ class Unit(Decisions):
                     break
                 self.proven()
                 self.in_time()
-                self.used["actions"] += 1
-                self.note("input", action=action)
+                before_it = self.evidence.count
+                try:
+                    self.note("input", action=action)
+                finally:  # it counts as soon as its row is there, and without a row it was none
+                    self.used["actions"] += self.evidence.count > before_it
                 if action["do"] == "wait":
                     self.clock.sleep(min(action["ms"] / 1000, max(0.0, self.until - self.clock.monotonic())))
                     self.note("became", outcome=DONE, events=[])
@@ -834,7 +844,7 @@ class Unit(Decisions):
         try:
             self.found = self.search()
         except (Exception, KeyboardInterrupt) as error:
-            self.found = [f"nobody could look: {fault(error)}"]
+            self.found, self.halted = [f"nobody could look: {fault(error)}"], isinstance(error, KeyboardInterrupt)
         self.note("sealed", files=files, journal=journal, private=self.found)
 
     def put_away(self) -> None:
@@ -852,7 +862,7 @@ class Unit(Decisions):
         end = max(ends, key=lambda one: (one.stops_run, {"finished": 0, "paused": 0, "solver": 1}.get(one.kind, 2)))
         pause = self.long and len(ends) == 1 and end.reason in PAUSES
         return {"unit": self.name, "class": "paused" if pause else end.kind, "reason": end.reason,
-                "stops_run": end.stops_run and not pause, "note": end.note,
+                "stops_run": (end.stops_run or self.halted) and not pause, "note": end.note,
                 "also": [[one.reason, one.note] for one in self.ends if one is not end],
                 "report": self.report, "used": self.used, "refused": self.refused, "minutes": round(self.seconds() / 60, 3),
                 **({"record": self.record.state()} if self.record else {}), **({"private": self.found} if self.found else {})}
@@ -885,7 +895,7 @@ class Unit(Decisions):
         too, and with a lost record there are none."""
         end = self.became()
         whole = end["class"] in ("finished", "solver", "product")
-        if ask is None or not whole and end["reason"] != "paused" or self.record and self.record.lost:
+        if ask is None or self.halted or not whole and end["reason"] != "paused" or self.record and self.record.lost:
             return
 
         def answer(moment: str, text: str, frame: str | None = None) -> str | None:

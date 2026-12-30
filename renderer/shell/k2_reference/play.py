@@ -203,7 +203,7 @@ def listing(run: str) -> tuple[str, dict]:
     rows, digest = spend.Ledger().marked(f"{run}.program")
     if not rows:
         raise Stop("fixture", "nobody has sealed the program of this run")
-    data = spend.LEDGER.with_name("programs").joinpath(f"{run}.json").read_bytes()
+    data = spend.data(spend.LEDGER.with_name("programs") / f"{run}.json")
     if rows != 1 or record.sha(data) != digest:
         raise Stop("damaged evidence", "the list of the program's files is not the one that was sealed")
     whole = json.loads(data)
@@ -433,6 +433,8 @@ def play(path: Path, rest=bool, api=None, clock=time) -> dict:
         try:
             spend.Ledger().carry()
         except (spend.Refused, OSError) as error:
+            if result["class"] == "paused" and isinstance(error, OSError):  # the next start does it before anything else
+                return result | {"ledger": fault(error)}
             result |= {"class": "infrastructure", "reason": "damaged evidence", "stops_run": True, "note": fault(error),
                        "also": [*result["also"], [result["reason"], result["note"]]]}
     return result

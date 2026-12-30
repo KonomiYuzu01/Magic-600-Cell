@@ -480,6 +480,11 @@ def retry_busy(step: Callable, seconds: float = BUSY_SECONDS):
             time.sleep(0.1)
 
 
+def data(path: Path) -> bytes:
+    """What stands in a file, also if another program holds it for a moment. Whoever plays reads by this alone."""
+    return retry_busy(path.read_bytes)
+
+
 def replaced(path: Path, value: dict) -> None:
     """Puts `value` into a small JSON file. Until the new one is in place the old one stays."""
     fresh = path.with_suffix(".new")
@@ -645,7 +650,7 @@ class Ledger:
     def _marks(self, books: Books) -> dict[str, list]:
         """The marks of the units' evidence that no line of the ledger holds yet."""
         try:
-            found = {path.stem: json.loads(path.read_bytes()) for path in sorted(self.path.with_name("units").glob("*.json"))}
+            found = {path.stem: json.loads(data(path)) for path in sorted(self.path.with_name("units").glob("*.json"))}
             if gone := set(books.marks) - set(found):
                 raise ValueError(f"the evidence of {', '.join(sorted(gone))} has no mark")
             return books.news({name: [held["rows"], held["head"]] for name, held in found.items()})
@@ -684,12 +689,13 @@ class Ledger:
         if not self.head.is_file():
             raise Damaged("the ledger has no head, so nobody knows whether its end is there")
         books = Books()
-        raw = self.path.read_bytes()
+        raw = data(self.path)
         try:
-            head = json.loads(self.head.read_bytes())
-            if not raw.endswith(b"\n"):
+            head = json.loads(data(self.head))
+            kept = raw[:raw.rfind(b"\n") + 1]
+            if kept != raw and not (repair and kept and kept.count(b"\n") == head["records"]):
                 raise ValueError("the last line is cut off")
-            for number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+            for number, line in enumerate(kept.decode("utf-8").splitlines(), 1):
                 record = json.loads(line)
                 chain = record.pop("chain")
                 if chain != chained(record, books.chain):
@@ -711,6 +717,9 @@ class Ledger:
                 raise ValueError("it is shorter than its head: records are missing")
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise Damaged(f"the ledger is damaged: {error}") from None
+        if kept != raw:  # a process died in its last line, and nobody has gone on from that: the head names the one before
+            with retry_busy(lambda: open(self.path, "rb+")) as file:
+                file.truncate(len(kept))
         if repair and books.records > head["records"]:  # a process died between the last record and its head
             self._mark(books.records, books.chain)
         return books

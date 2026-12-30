@@ -1,31 +1,34 @@
-"""Fault drill for K2's long-unit driver (driver.py, play.py, serve.py, record.py, window.py, private_record.py, spend.py, surroundings.py).
+"""The fault drill for the driver of K2's long units: driver.py, play.py, serve.py, record.py, private_record.py, spend.py,
+surroundings.py and window.py, the real ones, on a real folder. Only the client, the program with its Windows, and the clock are fakes.
 
-Runs one real ~12-decision long unit on a real folder with in-process fakes for the client, program/window and clock.
-A first fault-free run discovers and numbers every external call of the driver automatically.
-Every discovered place is then drilled with every applicable fault kind, resumed via play.py until the unit ends,
-and checked by six independent invariants reading the files on disk and the fakes' ground-truth logs.
-Finally, 300 seeded fault pairs inject a second fault during the taking-up-again of the first.
+One small unit of 12 decisions and three sittings is played without a fault first. Every call of the driver to the outside gets a number
+there: that is a place. Then the same unit is played once for each place and each fault that fits it, with this one fault, and taken up again
+as a person does it with play.py, until it ends. At last PAIRS pairs, whose second fault falls into the taking up.
 
-Usage:
-    python -B tests/k2_drill.py                         run the full drill (singles + 300 pairs + scenarios)
-    python -B tests/k2_drill.py --list                  print discovered places and counts by kind
-    python -B tests/k2_drill.py --case PLACE:FAULT      run one single-fault case
-    python -B tests/k2_drill.py --pair P1:F1+P2:F2      run one fault pair (P2:F2 falls in the resume)
-    python -B tests/k2_drill.py --scenario NAME         run one targeted edge-case scenario
+After each run `Run` holds what happened, told twice: by the files that lie on the disk in the end, and by the fakes, which wrote down for
+themselves what they saw. The checks at the end of this file hold the one against the other. MAY_END is the one table of the cases after which
+a unit may end without `finish`.
 
-Standard library only.
+    python -B tests/k2_drill.py                   everything: singles, named cases, pairs; one line for each fault that is found
+    python -B tests/k2_drill.py --shard 1/2       the first of two halves, for two processes
+    python -B tests/k2_drill.py --list [WORD]     the places and how many cases they make; with a word, each case whose place has it
+    python -B tests/k2_drill.py --case 812:die_after | --pair 17 | --named reminder     one case alone; --rows shows its evidence
+
+Two places count as one for a fault if the driver does the same at both and leaves the same behind (`same`). Standard library only.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import contextlib
+import copy
 import errno
 import functools
 import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import queue
 import random
@@ -34,12 +37,13 @@ import shutil
 import struct
 import sys
 import tempfile
-import threading
 import time
-import traceback
+import zlib
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from types import SimpleNamespace
+from typing import Any, Callable, Iterator
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -48,9 +52,9 @@ ROOT = Path(__file__).resolve().parents[1]
 K2 = ROOT / "renderer" / "shell" / "k2_reference"
 sys.path[:0] = [str(K2), str(ROOT / "tests")]
 
+import cards  # noqa: E402
 import check  # noqa: E402
 import driver  # noqa: E402
-import facts  # noqa: E402
 import fakes  # noqa: E402
 import fixtures  # noqa: E402
 import play  # noqa: E402
@@ -61,2616 +65,1797 @@ import spend  # noqa: E402
 import surroundings  # noqa: E402
 import window  # noqa: E402
 
-# Real wall-clock timer kept before any clock patching.
-_REAL_MONOTONIC = time.monotonic
-_REAL_TIME = time.time
-_REAL_STRFTIME = time.strftime
-_REAL_GMTIME = time.gmtime
-_REAL_OPEN = open
-_REAL_IO_OPEN = io.open
-_REAL_REPLACE = os.replace
-_REAL_FSYNC = os.fsync
-
-# Fixed seed for the 300 fault pairs.
-PAIR_SEED = 20261229
-PAIR_COUNT = 300
-
-# Secrets checked for absence across all unit files.
-FAKE_KEY = "sk-drill-secret-key-9f4a2b"
-FAKE_USER = "drilluser99"
-FAKE_HOME = f"C:\\Users\\{FAKE_USER}"
-PRIVATE_SECRET = "Ada Lovelace"
-
-# Conversation rollover setting for the ~12-decision drill unit (original driver constants are untouched in source).
-DRILL_TALK = 6
-DRILL_NEAR = 2
-
-# Limits for the small ~12-decision long unit (all timeouts <= 600s fit strictly under 20 min = 1200s).
-DRILL_LIMITS = {"decisions": 20, "actions": 100, "minutes": 20}
-QUOTA_WAIT_SECONDS = 5 * 3600  # 5-hour quota pause; must add 0 active minutes
-MAX_SIM_SECONDS = 100_000.0  # anti-hang guard on simulated clock
-MAX_RESUMES = 12  # maximum play.py resumptions before declaring non-termination
+REAL = SimpleNamespace(open=io.open, replace=os.replace, put=record.Evidence.put, at=surroundings.Search.at, png=window.png,
+                       copy=getattr(getattr(shutil, "_winapi", None), "CopyFile2", None), monotonic=time.monotonic)
+SEED, PAIRS = 20261229, 300
+KEY, USER, SECRET = "sk-drill-secret-key-9f4a2b", "drilluser99", "Ada Lovelace"  # none of them may stand in any file of the unit
+HOME = f"C:\\Users\\{USER}"
+TALK, NEAR = 6, 2  # the decisions of a conversation here, so that the unit changes it once
+LIMITS = {"decisions": 20, "actions": 100, "minutes": 20}
+QUOTA_WAIT, MOST_TIME, MOST_STARTS = 5 * 3600, 200_000.0, 9
 
 
 class Died(BaseException):
-    """Simulated hard process death (SIGKILL / power loss): bypasses except Exception and halts all I/O."""
+    """The driver's process ends here, and nothing of it runs any more."""
 
 
-class HangError(Exception):
-    """Raised when simulated time advances past MAX_SIM_SECONDS without the driver terminating."""
+class Hangs(BaseException):
+    """The clock ran on beyond any limit, and the driver still waits."""
 
 
-# ---- planned ~12-decision unit -----------------------------------------------------------------------------------------
+# ---- the unit ----------------------------------------------------------------------------------------------------------
 
-def _press(key: str, *held: str) -> dict:
-    return {"do": "press", "key": key, "with": list(held)}
-
-
-def _click(x: int = 10, y: int = 20, button: str = "left") -> dict:
-    return {"do": "click", "x": x, "y": y, "button": button}
-
-
-def _act(*actions: dict) -> list:
+def act(*actions: dict) -> list:
     return ["act", {"actions": list(actions)}]
 
 
-def _finish(statement: str = "All 12 decisions done.") -> list:
-    return ["finish", {"statement": statement}]
+def press(key: str, *held: str) -> dict:
+    return {"do": "press", "key": key, "with": list(held)}
 
 
-# 12 decisions covering every required feature:
-#  1. normal key press + picture + journal turn ("the first turn")
-#  2. silent reply (triggers reminder)
-#  3. two calls in one reply (first executes, second refused -> "the first surprise")
-#  4. refused call (out-of-bounds click)
-#  5. typed text (also near TALK rollover warning)
-#  6. note save + conversation rollover (talked == DRILL_TALK == 6 -> paused)
-#  7. drag with held Shift key + picture
-#  8. Ctrl+S save + quota rest (rate_limit_event "rejected" + silence -> paused; 5h wait costs 0 min)
-#  9. preview (P) followed by Enter (Enter left out with UNSEEN)
-# 10. commit preview (Enter)
-# 11. wait + key press (L)
-# 12. finish
-UNIT_TURNS: list[dict[str, Any]] = [
-    {"step": 1, "calls": [_act(_press("U"))]},
-    {"step": 2, "calls": []},  # silent reply
-    {"step": 3, "calls": [_act(_press("R")), _act(_press("F"))]},  # two calls in one reply
-    {"step": 4, "calls": [_act(_click(5000, 0))]},  # refused call
-    {"step": 5, "calls": [["note", {"text": "Saved progress after 4 turns."}]]},  # save (in baseline texts!)
-    {"step": 6, "calls": [_act({"do": "type", "text": "hi"})]},  # typed text + TALK rollover
-    {"step": 7, "calls": [_act(
-        {"do": "hold", "key": "Shift"},
-        {"do": "drag", "x": 20, "y": 30, "to_x": 120, "to_y": 130},
-        {"do": "release", "key": "Shift"},
-    )]},  # drag with held key
-    {"step": 8, "calls": [_act(_press("S", "Ctrl"))], "quota_after": True},  # save + quota rest
-    {"step": 9, "calls": [_act(_press("P"), _press("Enter"))]},  # preview + left out
-    {"step": 10, "calls": [_act(_press("Enter"))]},  # commit preview
-    {"step": 11, "calls": [_act({"do": "wait", "ms": 200}, _press("L"))]},  # wait + key press
-    {"step": 12, "calls": [_finish()]},  # end by finish
+HOLD, RELEASE = {"do": "hold", "key": "Shift"}, {"do": "release", "key": "Shift"}
+DRAG, TYPE = {"do": "drag", "x": 20, "y": 30, "to_x": 120, "to_y": 130}, {"do": "type", "text": "hi"}
+MOVE, CLICK = {"do": "move", "x": 5, "y": 6}, {"do": "click", "x": 10, "y": 20, "button": "left"}
+SCROLL, WAIT = {"do": "scroll", "x": 30, "y": 40, "by": 2}, {"do": "wait", "ms": 200}
+FINISH = ["finish", {"statement": "All of it is done."}]
+
+# What the solver does at each decision. It looks up in "Left:" which one it is, so a decision that is lost or counted twice shows. `why` is the
+# reason that it has to be told for each call of which nothing is done.
+TURNS: list[dict] = [
+    {"calls": [act(press("U"))]},                                                  # a turn
+    {"calls": []},                                                                 # a reply without a call
+    {"calls": [act(press("R")), act(press("F"))], "why": {1: "a reply has one call"}},
+    {"calls": [act(CLICK | {"x": 5000})], "why": {0: "action 1 has a place outside the picture"}},
+    {"calls": [["note", {"text": "Four turns in, all is well."}]]},
+    {"calls": [act(TYPE)]},                                                        # the last of this conversation
+    {"calls": [act(HOLD, DRAG, RELEASE)]},
+    {"calls": [act(press("S", "Ctrl"))], "quota_after": True},                      # a save, and then the quota is used up
+    {"calls": [act(press("P"), press("Enter"))]},                                  # a preview, before which the second key is left out
+    {"calls": [act(press("Enter"))]},                                              # its commit
+    {"calls": [act(WAIT, MOVE, CLICK, SCROLL, press("L"))]},
+    {"calls": [FINISH]},
 ]
+ENTRY = [{"calls": [["finish", {"statement": "I looked around."}]]}]
 
-ENTRY_TURN = [_finish("I looked around.")]
+
+def at(x: int, y: int) -> tuple:
+    return ("move", x + 100, y + 50)  # where the fake window stands on its screen
 
 
-# ---- place kinds and fitting fault kinds -------------------------------------------------------------------------------
+def keys(*names: str) -> list[tuple]:
+    return [("key", name, True) for name in names] + [("key", name, False) for name in reversed(names)]
 
-ALL_PLACE_KINDS = (
-    "file_write",
-    "file_rename",
-    "file_sync",
-    "client_send",
-    "client_reply",
-    "window_send",
-    "window_draw",
-    "program_start",
-    "program_look",
-    "program_close",
-    "clock",
-)
 
-ALL_FAULT_KINDS = (
-    "os_error",
-    "die_before",
-    "die_after",
-    "silence",
-    "duplicate",
-    "truncated",
-    "disk_full",
-    "disk_busy",
-    "signal",
-)
+# The events of each action, written down by hand and not asked of window.events.
+EVENTS = {json.dumps(action, sort_keys=True): events for action, events in (
+    *((press(name), keys(name)) for name in ("U", "R", "F", "P", "Enter", "L")), (press("S", "Ctrl"), keys("Ctrl", "S")),
+    (HOLD, [("key", "Shift", True)]), (RELEASE, [("key", "Shift", False)]), (WAIT, []), (MOVE, [at(5, 6)]),
+    (TYPE, [("letter", 104, True), ("letter", 104, False), ("letter", 105, True), ("letter", 105, False)]),
+    (CLICK, [at(10, 20), ("button", "left", True), ("button", "left", False)]), (SCROLL, [at(30, 40), ("wheel", -1), ("wheel", -1)]),
+    (DRAG, [at(20, 30), ("button", "left", True), *(at(20 + 10 * step, 30 + 10 * step) for step in range(1, 11)), ("button", "left", False)]))}
 
+
+def events_of(action: dict) -> list[tuple]:
+    return EVENTS[json.dumps(action, sort_keys=True)]
+
+
+# ---- the places and the faults -----------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Place:
-    number: int          # dynamic call number in the fault-free baseline run
+    """One call to the outside: which (`kind`, `op`, `target`), and what the driver was doing: in which `sitting` and `part`, and `inside` of
+    writing which row of the evidence or after which (`phase`). `nth` counts the calls that are alike in all that."""
+    number: int
     kind: str
     op: str
-    detail: str
+    target: str
     sitting: int
-    site: str = ""       # driver filename:lineno + semantic context for deduplication
-    distinct_id: int = 0 # 1-indexed distinct place number (0 if not the representative of its site)
+    part: str
+    phase: str
+    inside: bool
+    nth: int
+    site: str
+
+    def __str__(self) -> str:
+        return f"{self.number} ({self.part}, sitting {self.sitting}, {'in' if self.inside else 'after'} {self.phase!r}: {self.op} {self.target})"
 
 
-_K2_STR = str(K2).lower()
+KINDS = ("file_write", "file_read", "file_copy", "file_rename", "file_sync", "client_start", "client_send", "client_reply", "window_send",
+         "window_draw", "program_start", "program_look", "program_close", "clock")
+FAULTS = ("die_after", "truncated", "os_error", "disk_full", "disk_busy", "silence", "duplicate", "signal", "lost", "crash", "late")
+CHANGES = ("file_write", "file_copy", "file_rename", "client_start", "client_send", "window_send", "program_start", "program_close")
 
 
-def _driver_site() -> str:
-    """Walk the stack to find the innermost call site inside renderer/shell/k2_reference/."""
-    f = sys._getframe(2)
-    frames: list[str] = []
-    while f is not None and len(frames) < 2:
-        fn = f.f_code.co_filename
-        if fn.lower().startswith(_K2_STR):
-            frames.append(f"{os.path.basename(fn)}:{f.f_lineno}")
-        f = f.f_back
-    return "<-".join(frames) if frames else "unknown"
+PLAYS = ("told", "reply", "decision", "input", "became", "left", "let", "seen", "refused", "moment", "note")  # the rows between the first picture and the end
 
 
-def _normalize_detail(kind: str, op: str, detail: str) -> str:
-    """Normalize per-instance numbers/hashes in detail so distinct semantic contexts stay distinct."""
-    if kind in ("file_write", "file_rename"):
-        d = re.sub(r"entry-\d+", "entry-N", detail)
-        d = re.sub(r"world-client-\d+", "world-client-N", d)
-        d = re.sub(r"world-entry-\d+", "world-entry-N", d)
-        d = re.sub(r"log-\d+\.jsonl", "log-N.jsonl", d)
-        d = re.sub(r"[0-9a-f]{32,64}", "<hex>", d)
-        d = re.sub(r"ends-\d+\.json", "ends-N.json", d)
-        return d
-    if kind == "file_sync":
-        return "fsync"
-    if kind == "client_reply":
-        return re.sub(r"msg_\d+", "msg_N", detail)
-    if kind == "client_send":
-        return op
-    if kind == "window_draw":
-        return "draw"
-    if kind == "window_send":
-        return op
-    if kind == "clock":
-        return detail
-    return re.sub(r"world-entry-\d+", "world-entry-N", detail)
+def same(place: Place, fault: str) -> tuple | None:
+    """The name under which places count as one for this fault, or None if it does not fit there. Each merging has its reason:
 
+    die_after   A death leaves behind what is on the disk, in the window and at the client. So only the calls that change one of these are
+                places for it, and in the task every row, event and message is one; the death just before a call is the one after the call before
+                it. A look, a picture, a read, a clock and a word of the client change nothing until a row says it. As one count: the moves of a
+                drag after its first; what comes before the first picture and after the end in the second conversation and the third; an entry's
+                calls in each entry; a fresh file that nobody has put into its place, for it is written again; the rows `client`, which no later
+                driver reads; the mark, which is one row behind or not, whatever row it is; and each kind of row of the private record, whose
+                segment nobody goes on in after a death.
+    truncated   What was written before is as after a death; of the cut-off rest only its length and digest are kept. So once for each file, part and
+                sitting. Each reply of the client is cut off in its middle, and one of each kind before its last event.
+    os_error    What follows is the driver's own doing, which depends on the kind of row that it is about, at the evidence's own log on the
+                row, and at a read on the line of code that wanted the file.
+    disk_full   As os_error, but half of the data is there, for whoever reads the file later. No code asks which error it is.
+    disk_busy   The call is made again until it goes, and answers the same. So once for each line of code that makes it and each file.
+    silence, signal   What the driver waits for is the same after the same row in the same conversation.
+    lost        Each event of the task, a drag's moves as above.
+    duplicate   It ends the unit or changes nothing: once for each kind of word after each row.
+    crash, late What the driver sees next decides: once for each kind of look, picture, event or wait after each kind of row."""
+    kind, target, task, about = place.kind, place.target, place.part == "task", place.phase.partition(" ")[0]
+    where = (place.part, 0 if not task else place.sitting if about in PLAYS else min(place.sitting, 2))
+    call, fresh = (kind, place.op, target), target.endswith("(new)")
+    each = (*where, place.phase, place.inside, *call, min(place.nth, 2) if target == "move" else place.nth)
+    if fault == "die_after":
+        if kind not in CHANGES or place.op == "open rb+":
+            return None
+        if target == "choices":
+            return (place.part, about, target)
+        if fresh or target in ("frame", "mark") or place.inside and about == "client" or place.part == "start":
+            return (*(where if not fresh else ()), *call)
+        return each
+    if fault == "truncated":
+        if kind == "file_write" and place.op != "open rb+" or kind == "file_copy":
+            return (*(where if not fresh else ()), kind, target)
+        return (each if place.op == "begin" else (place.part, *call, place.phase)) if kind == "client_reply" and place.op in ("begin", "end") else None
+    if fault == "os_error":
+        if kind == "file_read":
+            return (place.part, about if task else "", target, place.site)
+        if target == "log":
+            return (place.part, place.phase if task else about, *call)
+        if kind == "clock" or "mark" in target or "(new)" in target or kind == "file_sync":
+            return None if kind == "clock" else (place.part, *call)
+        return (place.part, about if task else "", *call[:2 if kind == "window_send" else 3])
+    if fault == "disk_full":  # only a write can leave half of it
+        return (place.part, target, place.site) if kind == "file_write" and place.op != "open rb+" else None
+    if fault == "disk_busy":
+        return (kind, target, place.site) if kind.startswith("file_") else None
+    if fault == "silence":
+        if kind == "client_reply":
+            return (*where, place.phase, *call)
+        return (place.part, about, *call[:2]) if kind in ("client_start", "window_draw", "program_start", "program_close") \
+            or place.op in ("windows", "answers", "front", "empty clipboard") else None
+    if fault == "signal":
+        return (*where, place.phase, *call) if kind == "client_reply" and place.part != "start" else None
+    if fault == "duplicate":
+        return (place.part, place.phase, *call) if kind == "client_reply" else None
+    if fault == "lost":
+        return each if kind == "window_send" else None
+    if fault == "crash":
+        return (place.part, about, *call[:2]) if kind in ("window_send", "window_draw", "program_look", "clock") else None
+    return (place.part, about, place.site) if fault == "late" and kind == "clock" else None
 
-def faults_for(place: Place) -> tuple[str, ...]:
-    """Every fault kind that fits `place`."""
-    k = place.kind
-    if k == "file_write":
-        return ("os_error", "die_before", "die_after", "truncated", "disk_full", "disk_busy")
-    if k in ("file_rename", "file_sync"):
-        return ("os_error", "die_before", "die_after", "disk_full", "disk_busy")
-    if k == "client_send":
-        return ("os_error", "die_before", "die_after", "silence")
-    if k == "client_reply":
-        base = ["os_error", "die_before", "die_after", "silence", "duplicate"]
-        if place.op in ("reply_start", "reply_end"):
-            base.append("truncated")
-        if place.op in ("reply_end", "result", "tool_call", "rate_limit"):
-            base.append("signal")
-        return tuple(base)
-    if k == "window_send":
-        return ("os_error", "die_before", "die_after")
-    if k == "window_draw":
-        return ("os_error", "die_before", "die_after", "silence")
-    if k == "program_start":
-        return ("os_error", "die_before", "die_after", "silence")
-    if k == "program_look":
-        if place.op in ("answers", "front", "empty_clipboard"):
-            return ("os_error", "die_before", "die_after", "silence")
-        if place.op == "search":
-            return ("os_error", "die_before", "die_after", "signal")
-        return ("os_error", "die_before", "die_after")
-    if k == "program_close":
-        return ("os_error", "die_before", "die_after", "silence")
-    if k == "clock":
-        return ("die_before", "die_after")
-    return ()
-
-
-# ---- probe & fault injector --------------------------------------------------------------------------------------------
 
 @dataclass
-class FaultSpec:
-    place: int
-    fault: str
-    fired: bool = False
-    busy_until: float | None = None
+class Fault:
+    """What goes wrong, and where: at the place with this `number`, at the first that `where` says yes to, or, for the second of a pair, at the
+    `nth` different place of the taking up, with the `pick`ed one of the faults that fit it."""
+    kind: str = ""
+    number: int = 0
+    where: Callable[[Place], bool] | None = None
+    nth: int = 0
+    pick: int = 0
+    place: Place | None = None  # where it fell
+
+    def __str__(self) -> str:
+        return f"{self.kind} at {self.place}" if self.place else f"{self.kind or 'the second fault'} never reached its place"
+
+
+HELPERS = ("retry_busy", "data", "write_fresh", "replaced")  # of spend.py
 
 
 class Probe:
-    """Numbers every external call of the driver during discovery, and injects configured faults during drill runs."""
+    """Sees every call to the outside, and lets the faults fall."""
 
-    def __init__(self, root: Path, primary: FaultSpec | None = None, secondary: FaultSpec | None = None) -> None:
-        self.root = root
-        self.primary = primary
-        self.secondary = secondary
-        self.places: list[Place] = []
-        self.counter = 0
-        self.recovery_mode = False
-        self.recovery_counter = 0
-        self.sitting = 0
-        self.dead = False
-        self.in_harness = False
-        self.clock: DrillClock | None = None
-        self.signal_hook: Callable[[], None] | None = None
-        self.busy_targets: dict[str, float] = {}  # path key -> busy_until monotonic time
+    def __init__(self, faults: list[Fault], clock: Clock) -> None:
+        self.faults, self.clock, self.places, self.keep = faults, clock, [], False
+        self.number, self.sitting, self.folder, self.phase, self.inside = 0, 0, "", "the start", False
+        self.dead, self.quiet, self.alike, self.met, self.busy, self.doing, self.opened = False, 0, Counter(), set(), {}, "", ""
 
-    def start_recovery_counting(self) -> None:
-        """Switch to counting places in the taking-up-again phase for fault pairs."""
-        self.recovery_mode = True
-        self.recovery_counter = 0
+    def begin(self) -> None:
+        self.sitting, self.folder, self.phase, self.inside, self.dead = self.sitting + 1, "", "the start", False, False
 
-    def _active_spec(self) -> tuple[FaultSpec | None, int]:
-        if not self.recovery_mode:
-            self.counter += 1
-            return self.primary, self.counter
-        self.recovery_counter += 1
-        return self.secondary, self.recovery_counter
+    @property
+    def part(self) -> str:
+        return "task" if self.folder == "evidence" else "entry" if self.folder else "start"
 
-    def check_dead(self) -> None:
+    def alive(self) -> None:
         if self.dead:
-            raise Died("process already dead")
+            raise Died
 
-    def enter(self, kind: str, op: str, detail: str = "", *, path_key: str | None = None) -> tuple[str | None, FaultSpec | None]:
-        """Record an external call and decide whether a fault fires BEFORE it. Returns (post_fault, spec)."""
-        self.check_dead()
-        if self.in_harness:
-            return None, None
-        # Check ongoing disk_busy lock on this path (even on retries!).
-        if path_key and path_key in self.busy_targets and self.clock is not None:
-            if self.clock.monotonic() < self.busy_targets[path_key]:
-                raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another process", path_key)
-            del self.busy_targets[path_key]
-
-        spec, number = self._active_spec()
-        if self.primary is None and not self.recovery_mode:
-            site = f"{kind}:{op}:{_driver_site()}:{_normalize_detail(kind, op, detail)}"
-            self.places.append(Place(number=number, kind=kind, op=op, detail=detail, sitting=self.sitting, site=site))
-        if spec is None or spec.fired or number != spec.place:
-            return None, None
-
-        spec.fired = True
-        f = spec.fault
-        if f == "die_before":
-            self.dead = True
-            raise Died(f"die_before at {number}:{kind}:{op}")
-        if f == "os_error":
-            if kind in ("client_send", "client_reply"):
-                return "os_error", spec
-            raise OSError(errno.EIO, f"injected system error at {number}:{kind}:{op}")
-        if f == "disk_full":
-            raise OSError(errno.ENOSPC, "No space left on device")
-        if f == "disk_busy":
-            until = (self.clock.monotonic() if self.clock else 0.0) + 2.5
-            if path_key:
-                self.busy_targets[path_key] = until
-            raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used by another process", path_key or detail)
-        if f == "die_after":
-            return "die_after", spec
-        if f in ("silence", "duplicate", "truncated", "signal"):
-            return f, spec
-        return None, None
-
-    def after(self, post: str | None) -> None:
-        if post == "die_after":
-            self.dead = True
-            raise Died("die_after")
+    def die(self) -> None:
+        self.dead = True
+        raise Died
 
     @contextlib.contextmanager
-    def harness(self):
-        prev = self.in_harness
-        self.in_harness = True
+    def unseen(self) -> Iterator[None]:
+        """What the drill itself does is no place."""
+        self.quiet += 1
         try:
             yield
         finally:
-            self.in_harness = prev
+            self.quiet -= 1
+
+    def row(self, folder: str, kind: str, fields: dict) -> None:
+        """The driver writes this row now."""
+        more = ""
+        if kind == "input":
+            more = self.doing = " ".join(str(fields["action"][name]) for name in ("do", "key") if name in fields["action"])
+        elif kind == "became":
+            more = self.doing
+        elif kind == "decision":
+            more = fields.get("name") or fields["what"]
+        elif kind == "client":
+            more = str(fields["report"].get("type"))
+        elif kind == "reply":
+            more = "with a call" if any(block["type"] == "tool_use" for block in fields["reply"]["content"]) else "without a call"
+        elif kind == "record":
+            more = fields["state"]
+        elif kind == "told":
+            more = "with a picture" if fields["frame"] else "in words"
+        self.folder, self.phase, self.inside = folder, f"{kind} {more}".strip(), True
+
+    def at(self, kind: str, op: str, target: str = "", path: str | None = None) -> str | None:
+        """A call to the outside. It raises what goes wrong before or in place of the call, and answers what the fake has to do itself."""
+        self.alive()
+        if self.quiet:
+            return None
+        if path in self.busy:
+            if self.clock.now < self.busy[path]:
+                raise PermissionError(errno.EACCES, "used by another program", path)
+            del self.busy[path]
+        self.number += 1
+        alike = (self.sitting, self.part, self.phase, self.inside, kind, op, target)
+        self.alike[alike] += 1
+        frame, site = sys._getframe(1), ""
+        while frame and not site:
+            name = Path(frame.f_code.co_filename)  # the line that wanted it, and not the helpers that all calls to the disk go through
+            site = f"{name.name}:{frame.f_lineno}" if name.parent == K2 and frame.f_code.co_name not in HELPERS else ""
+            frame = frame.f_back
+        place = Place(self.number, kind, op, target, self.sitting, self.part, self.phase, self.inside, self.alike[alike], site)
+        if self.keep:
+            self.places.append(place)
+        fault = next((one for one in self.faults if not one.place and self.falls(one, place)), None)
+        if fault is None:
+            return None
+        fault.place = place
+        if kind.startswith("file_") and fault.kind == "disk_busy":
+            self.busy[path] = self.clock.now + 2.5
+            raise PermissionError(errno.EACCES, "used by another program", path)
+        if fault.kind == "os_error" and not kind.startswith("client_"):
+            raise OSError(errno.EIO, "the system says no")
+        return fault.kind
+
+    def falls(self, fault: Fault, place: Place) -> bool:
+        if fault.number:
+            return fault.number == place.number
+        if fault.where:
+            return fault.where(place)
+        if not self.faults[0].place or self.faults[0].place.sitting == place.sitting:
+            return False
+        fits = [kind for kind in FAULTS if same(place, kind)]
+        name = (place.part, place.phase, place.inside, place.kind, place.op, place.target)
+        if not fits or name in self.met:
+            return False
+        self.met.add(name)
+        fault.kind = fits[fault.pick % len(fits)]
+        return len(self.met) == fault.nth
 
 
-# ---- fake clock --------------------------------------------------------------------------------------------------------
+class Clock:
+    """Time passes only while somebody sleeps or waits."""
+    strftime, gmtime = staticmethod(time.strftime), staticmethod(time.gmtime)
 
-class DrillClock:
-    """Fake clock with zero real sleeps. Instruments sleep/time/monotonic/perf_counter_ns."""
-
-    def __init__(self, probe: Probe) -> None:
-        self.probe = probe
-        self.now = 0.0
-        self.ticks = 0
-        self.strftime = _REAL_STRFTIME
-        self.gmtime = _REAL_GMTIME
+    def __init__(self) -> None:
+        self.now, self.ticks, self.probe = 0.0, 0, None
 
     def monotonic(self) -> float:
-        self.probe.check_dead()
-        if self.now > MAX_SIM_SECONDS:
-            raise HangError(f"simulated clock exceeded {MAX_SIM_SECONDS}s")
+        self.probe.alive()
         return self.now
 
     def time(self) -> float:
-        self.probe.check_dead()
+        self.probe.alive()
         return 1_800_000_000.0 + self.now
 
     def perf_counter_ns(self) -> int:
-        self.probe.check_dead()
+        self.probe.alive()
         self.ticks = max(self.ticks + 1_000, round(self.now * 1e9))
         return self.ticks
 
+    def pass_(self, seconds: float) -> None:
+        self.now += max(0.0, seconds)
+        if self.now > MOST_TIME:
+            raise Hangs
+
     def sleep(self, seconds: float) -> None:
-        post, _ = self.probe.enter("clock", "sleep", f"{seconds:.3f}")
-        self.now += max(0.0, float(seconds))
-        if self.now > MAX_SIM_SECONDS:
-            raise HangError(f"simulated clock exceeded {MAX_SIM_SECONDS}s during sleep")
-        self.probe.after(post)
+        fault = self.probe.at("clock", "sleep")
+        if fault == "crash":
+            self.probe.crash()
+        self.pass_(seconds + (3600 if fault == "late" else 0))
 
 
-# ---- disk hooks --------------------------------------------------------------------------------------------------------
+# ---- the disk ----------------------------------------------------------------------------------------------------------
 
-class _TornWriter:
-    """Wraps a file object so its first write writes half the bytes and simulates hard process death."""
+FILES = [(re.compile(form), name) for form, name in (
+    (r"unit/(evidence|entry-\d+)/log-\d+\.jsonl", "log"), (r"unit/[^/]+/frames/.*", "frame"), (r"unit/[^/]+/ends-\d+\..*", "ends"),
+    (r"unit/unit\.json", "the unit's file"), (r"spend/units/[^/]*\.program\..*|spend/programs/.*", "seal"), (r"spend/units/.*", "mark"),
+    (r"spend/ledger\.jsonl", "ledger"), (r"spend/head\..*", "head"), (r"rec/.*/stream\.jsonl", "stream"), (r"rec/.*/choices\.jsonl", "choices"),
+    (r"worlds/[^/]*-client-\d+/(.*)", None), (r"worlds/.*/journal", "journal"), (r"worlds/.*/(ready\.json|previews|godot\.log)", None),
+    (r"worlds/.*", "a file of the world"), (r"program/.*", "a file of the program"), (r"made/.*", "the start state"), (r".*", "other"))]
 
-    def __init__(self, raw, probe: Probe) -> None:
-        self._raw = raw
-        self._probe = probe
-        self._torn = False
 
-    def write(self, data):
-        if not self._torn:
-            self._torn = True
-            half = data[:max(1, len(data) // 2)]
-            self._raw.write(half)
-            self._raw.flush()
-            self._raw.close()
-            self._probe.dead = True
-            raise Died("truncated write")
-        return self._raw.write(data)
+@functools.lru_cache(maxsize=256)
+def digest_of(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class Torn:
+    """A file of which only half of the first write gets to the disk, or whose writer dies once all is written."""
+
+    def __init__(self, file, fault: str, probe: Probe) -> None:
+        self.file, self.fault, self.probe = file, fault, probe
+
+    def write(self, data) -> int:
+        if self.fault == "die_after":
+            return self.file.write(data)
+        self.file.write(data[:max(1, len(data) // 2)])
+        self.file.flush()
+        if self.fault == "truncated":
+            self.file.close()
+            self.probe.die()
+        raise OSError(errno.ENOSPC, "the disk is full")
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
-        with contextlib.suppress(Exception):
-            self._raw.close()
-        return False
+    def __exit__(self, *_: object) -> None:
+        self.file.close()
+        if self.fault == "die_after" and not self.probe.dead:
+            self.probe.die()
 
     def __getattr__(self, name: str):
-        return getattr(self._raw, name)
+        return getattr(self.file, name)
 
 
-def _norm_key(path: os.PathLike | str | int, roots_str: tuple[str, ...]) -> str | None:
-    if isinstance(path, int):
+def disk(probe: Probe, roots: list[Path]) -> list:
+    """The patches under which every file below these folders is a place. Locks are none: the system frees them itself."""
+    starts = [os.path.normcase(os.path.abspath(root)) + os.sep for root in roots]
+
+    @functools.lru_cache(maxsize=None)
+    def named(path: str) -> str | None:
+        full = os.path.normcase(os.path.abspath(path.removeprefix("\\\\?\\")))
+        for start in starts:
+            if full.startswith(start):
+                place = full[len(start):].replace("\\", "/")
+                if place.endswith((".lock", "/lock")):
+                    return None
+                found, name = next((match, name) for form, name in FILES if (match := form.fullmatch(place)))
+                return (name or found[1]) + (" (new)" if place.endswith((".new", ".part")) else "")
         return None
-    raw = os.fspath(path)
-    if raw.startswith("\\\\?\\"):
-        raw = raw[4:]
-    full = os.path.abspath(raw).lower()
-    for tag, prefix in enumerate(roots_str):
-        if full.startswith(prefix):
-            return f"{tag}:{full[len(prefix):].replace(chr(92), '/')}"
-    return None
+
+    def opened(file, mode="r", *more, **given):
+        probe.alive()
+        name = None if probe.quiet or isinstance(file, int) else named(os.fspath(file))
+        if name is None:
+            return REAL.open(file, mode, *more, **given)
+        writes = set(mode) & set("wax+")
+        probe.opened = name if writes else probe.opened
+        fault = probe.at("file_write" if writes else "file_read", f"open {mode}" if "+" in mode else "write" if writes else "read", name, os.fspath(file))
+        real = REAL.open(file, mode, *more, **given)
+        return Torn(real, fault, probe) if fault else real
+
+    def replaced(of, to):
+        name = named(os.fspath(to))
+        fault = name and probe.at("file_rename", "put in place", name, os.fspath(to))
+        REAL.replace(of, to)
+        if fault:
+            probe.die()
+
+    def synced(number: int) -> None:
+        probe.at("file_sync", "sync", probe.opened, f"sync {number}")
+
+    def copied(of, to, *more):
+        name = named(os.fspath(to))
+        fault = name and probe.at("file_copy", "copy", name, os.fspath(to))
+        if fault == "truncated":
+            with REAL.open(of, "rb") as file, REAL.open(to, "wb") as half:
+                half.write(file.read()[:3])
+            probe.die()
+        REAL.copy(of, to, *more)
+        if fault:
+            probe.die()
+    return [mock.patch("builtins.open", opened), mock.patch.object(io, "open", opened), mock.patch.object(os, "replace", replaced),
+            mock.patch.object(os, "fsync", synced)] + ([mock.patch.object(shutil._winapi, "CopyFile2", copied)] if REAL.copy else [])
 
 
-def _make_disk_hooks(probe: Probe, roots: tuple[Path, ...]):
-    roots_str = tuple(os.path.abspath(r).lower().rstrip("\\/") + os.sep for r in roots)
+# ---- the program -------------------------------------------------------------------------------------------------------
 
-    def _is_write_mode(mode: str) -> bool:
-        return any(ch in mode for ch in ("w", "a", "x", "+"))
-
-    def hooked_open(file, mode="r", *args, **kwargs):
-        probe.check_dead()
-        if probe.in_harness or not _is_write_mode(mode):
-            return _REAL_OPEN(file, mode, *args, **kwargs)
-        key = _norm_key(file, roots_str)
-        if key is None or key.endswith(".lock"):
-            return _REAL_OPEN(file, mode, *args, **kwargs)
-        post, _ = probe.enter("file_write", "open", key, path_key=key)
-        f = _REAL_OPEN(file, mode, *args, **kwargs)
-        if post == "truncated":
-            return _TornWriter(f, probe)
-        if post == "die_after":
-            f.close()
-            probe.after(post)
-        return f
-
-    def hooked_io_open(file, mode="r", *args, **kwargs):
-        return hooked_open(file, mode, *args, **kwargs)
-
-    def hooked_replace(src, dst):
-        probe.check_dead()
-        if probe.in_harness:
-            return _REAL_REPLACE(src, dst)
-        key = _norm_key(dst, roots_str)
-        if key is None:
-            return _REAL_REPLACE(src, dst)
-        post, _ = probe.enter("file_rename", "replace", key, path_key=key)
-        _REAL_REPLACE(src, dst)
-        probe.after(post)
-
-    def hooked_fsync(fd: int):
-        probe.check_dead()
-        if probe.in_harness:
-            return
-        post, _ = probe.enter("file_sync", "fsync", f"fd={fd}", path_key=f"fsync:{fd}")
-        if not isinstance(fd, int) or fd < 0:
-            raise OSError(errno.EBADF, "bad file descriptor")
-        probe.after(post)
-
-    return hooked_open, hooked_io_open, hooked_replace, hooked_fsync
-
-
-class _InlineThread:
-    """Runs Window.taken()'s draw target synchronously in the fake harness (zero OS thread spawn latency)."""
-
-    def __init__(self, target=None, args=(), kwargs=None, daemon=None) -> None:
-        self._target = target
-        self._args = args
-        self._kwargs = kwargs or {}
-
-    def start(self) -> None:
-        if self._target is not None:
-            self._target(*self._args, **self._kwargs)
-
-
-# ---- fake host & solve (from test_k2_driver.py, using drill clock) -----------------------------------------------------
-
-def _canon(value: object) -> bytes:
+def canon(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-class DrillSolve:
-    """Real binary journal compatible with record.Evidence.journal() and private_record.solve()."""
+class Host:
+    """The program's session: its journal, and its half of the private record."""
 
-    _epochs = itertools.count(1)
-
-    def __init__(self, folder: Path) -> None:
-        self.path = folder / "journal"
-        self.epoch = next(self._epochs)
+    def __init__(self, folder: Path, line: Line | None, number: int, clock: Clock) -> None:
+        self.path, self.line, self.clock = folder / "journal", line, clock
+        self.rows, self.last, self.works = 0, "", {"dispatch": 0, "job": 0}
         folder.mkdir(parents=True, exist_ok=True)
-        if not self.path.exists() or self.path.stat().st_size == 0:
-            self.path.write_bytes(b"")
-            self.add({"record": "command_session", "epoch": self.epoch, "identity": fakes.FULL,
-                      "start": record.sha(b"solved"), "session": folder.name})
-        else:
-            self.add({"record": "command_epoch", "epoch": self.epoch})
-        frames = self.frames()
-        self.genesis = record.sha(_canon(frames[0]))
-        self.order = sum("transaction" in fr for fr in frames)
+        found = [frame for _, frame in private_record.frames(self.path.read_bytes())] if self.path.exists() else []
+        self.order = sum("transaction" in frame for frame in found)
+        first = {"record": "command_session", "epoch": number, "identity": fakes.FULL, "start": record.sha(b"solved"), "session": "s"}
+        self.write({"record": "command_epoch", "epoch": number} if found else first)
+        self.row("opening", opening=1, genesis=record.sha(canon(found[0] if found else first)), epoch=number)
 
-    def frames(self) -> list[dict]:
-        data = self.path.read_bytes()
-        at, found = 0, []
-        while at + 8 <= len(data):
-            size, comp = struct.unpack_from("<II", data, at)
-            if size ^ comp != 0xFFFFFFFF or len(data) < at + size + 40:
-                break
-            found.append(json.loads(data[at + 8:at + 8 + size]))
-            at += size + 40
-        return found
-
-    def add(self, frame: dict) -> None:
-        text = _canon(frame)
-        with _REAL_OPEN(self.path, "ab") as f:
-            f.write(struct.pack("<II", len(text), len(text) ^ 0xFFFFFFFF) + text + hashlib.sha256(text).digest())
-
-    def turn(self, name: str) -> dict:
-        self.order += 1
-        done = {"command": f"{name}#{self.order}", "order": self.order,
-                "post": record.sha(f"{name} {self.order}".encode()), "row": "twist.apply"}
-        self.add({"record": "command_action", "transaction": done})
-        return done
-
-
-class DrillHost:
-    """Program half of the private record, writing synchronously to the Straight line."""
-
-    def __init__(self, write: Callable[[bytes], None], launch: int, clock: DrillClock) -> None:
-        self.write = write
-        self.launch = launch
-        self.clock = clock
-        self.works = {"dispatch": 0, "job": 0}
-        self.rows = 0
-        self.last = ""
+    def write(self, frame: dict) -> None:
+        with open(self.path, "ab") as file:
+            file.write(fakes.frame(**frame))
 
     def row(self, kind: str, **fields: object) -> None:
-        self.rows += 1
-        body = {"at": self.clock.perf_counter_ns(), "from": "host", "kind": kind,
-                "launch": self.launch, "seq": self.rows, **fields}
-        self.last = record.sha(_canon(body))
-        self.write(_canon(body) + b"\n")
+        if self.line:
+            self.rows += 1
+            body = canon({"at": self.clock.perf_counter_ns(), "from": "host", "kind": kind, "launch": self.line.launch, "seq": self.rows, **fields})
+            self.last = record.sha(body)
+            self.line.hear(body + b"\n")
 
-    def work(self, kind: str, fate: str, opening: int = 1, actions: tuple = ()) -> None:
-        self.works[kind] += 1
-        number = {"id": self.works[kind], "work": kind}
-        command = record.sha(actions[0]["command"].encode()) if actions else None
-        self.row("begin", **number, command=command, opening=opening)
-        for one in actions:
-            self.row("action", **number, order=one["order"], state=one["post"])
-        self.row("end", **number, fate=fate)
+    def turn(self, name: str) -> None:
+        self.order += 1
+        command, post = f"{name}#{self.order}", record.sha(f"{name} {self.order}".encode())
+        self.write({"record": "command_action", "transaction": {"command": command, "order": self.order, "post": post, "row": "twist.apply"}})
+        self.works["dispatch"] += 1
+        number = {"id": self.works["dispatch"], "work": "dispatch"}
+        self.row("begin", **number, command=record.sha(command.encode()), opening=1)
+        self.row("action", **number, order=self.order, state=post)
+        self.row("end", **number, fate="committed")
 
     def stop(self) -> None:
+        self.row("closing", opening=1)
         self.row("stop", lost=0)
-        self.write(_canon({"last": self.last, "rows": self.rows, "works": self.works}) + b"\n")
+        if self.line:
+            self.line.hear(canon({"last": self.last, "rows": self.rows, "works": self.works}) + b"\n")
 
 
-class StraightLine:
-    """Synchronous in-process replacement for private_record.Line (zero extra threads)."""
+class Line:
+    """private_record.Line without its pipe and its thread: what the program hands over is there at once."""
 
     def __init__(self, launch: int, hear: Callable[[bytes], None]) -> None:
-        self.launch = launch
-        self.write = hear
-        self.environment = {private_record.VARIABLE: f"{launch} 99"}
-        self.given = {"_drill_line": self}
-        self.thread = mock.Mock(is_alive=lambda: False)
-        self.closed = False
+        self.launch, self.hear, self.environment, self.given = launch, hear, {private_record.VARIABLE: f"{launch} 99"}, {"line": self}
+        self.thread = SimpleNamespace(join=lambda seconds: None, is_alive=lambda: False)
 
     def close(self) -> None:
-        self.closed = True
+        pass
 
 
-# ---- fake Windows API & program (ground-truth event tracker) -----------------------------------------------------------
-
-@functools.lru_cache(maxsize=64)
-def _solid_frame(tag: int) -> bytes:
-    """Fast cached 1280x720 BGRX buffer whose first 4 bytes encode `tag` (distinct non-uniform pixels)."""
-    buf = bytearray(4 * driver.SIZE[0] * driver.SIZE[1])
-    struct.pack_into("<I", buf, 0, (tag & 0xFFFFFF) | 0x01000000)
-    buf[4] = 0x55
-    return bytes(buf)
+@functools.lru_cache(maxsize=16)
+def pixels(tag: int) -> bytes:
+    """A picture whose first pixel says which one it is."""
+    return struct.pack("<I", tag | 0x01000000) + b"\x55" + bytes(4 * driver.SIZE[0] * driver.SIZE[1] - 5)
 
 
-class DrillApi:
-    """Fake window.Api with full probe instrumentation and independent ground-truth event/action log."""
+DRAWN: dict[bytes, bytes] = {}
 
-    OURS = 11
-    OTHER = 22
 
-    def __init__(self, probe: Probe, clock: DrillClock, *, write_deep_shader: bool = False) -> None:
-        self.probe = probe
-        self.clock = clock
-        self.write_deep_shader = write_deep_shader
-        self.exit: int | None = None
-        self.focus = self.OTHER
-        self.found = [self.OURS]
-        self.down: set[str] = set()
-        self.place = (0, 0)
-        self.pid = 77
-        self.shows = fakes.SCREEN | {"card": fakes.CARD}
-        self.language = window.US
-        self.world: Path | None = None
-        self.events_dir: Path | None = None
-        self.solve: DrillSolve | None = None
-        self.host: DrillHost | None = None
-        self.line: StraightLine | None = None
-        self.frame_seq = 1
-        self.previews_count = 0
-        self.committed_previews = 0
-        self._silent_answers = False
-        self._silent_front = False
-        self._silent_clipboard = False
-        self._silent_close = False
-        self._is_task_world = False
-        # Ground-truth logs of what ACTUALLY reached the window in the task world (never cleared on restart!).
-        self.task_events: list[tuple] = []
-        self.task_starts = 0
-        self.all_starts = 0
+def png(data: bytes, width: int, height: int) -> bytes:
+    """window.png, once for each picture."""
+    name = hashlib.sha256(data).digest() + bytes([height % 251])
+    if name not in DRAWN:
+        DRAWN[name] = REAL.png(data, width, height)
+    return DRAWN[name]
 
-    def _in_task(self) -> bool:
-        return self._is_task_world
+
+@functools.lru_cache(maxsize=None)
+def tag_of(picture: bytes) -> int:
+    """Which picture this is, by its first pixel."""
+    red, green, blue = zlib.decompressobj().decompress(picture[picture.index(b"IDAT") + 4:], 4)[1:]
+    return red << 16 | green << 8 | blue
+
+
+class Windows:
+    """window.Api, with one window of the program. It keeps for itself every event that went in: `run.seen`."""
+    OURS, OTHER = 11, 22
+
+    def __init__(self, run: Run) -> None:
+        self.run, self.probe, self.clock, self.pid = run, run.probe, run.clock, 77
+        self.probe.crash = self.crash
+        self.exit, self.focus, self.down, self.place, self.world, self.host = 1, self.OTHER, set(), (0, 0), None, None
+        self.tag, self.starts, self.up, self.committed, self.silent = 1, 0, 0, 0, set()
+
+    def at(self, kind: str, op: str, target: str = "") -> bool:
+        """A call of the driver. It answers whether the program is silent there, from now on until its next start."""
+        fault = self.probe.at(kind, op, target)
+        if fault == "crash":
+            self.crash()
+        elif fault == "silence":
+            self.silent.add(op)
+        elif fault == "die_after":
+            self.dying = True
+        return op in self.silent
+
+    dying = False
+
+    def gone(self, answer=None):
+        """The end of a call: the driver dies here, if it was to die after it."""
+        if self.dying:
+            self.dying = False
+            self.probe.die()
+        return answer
+
+    def crash(self) -> None:
+        """The program dies, and has said nothing."""
+        self.exit, self.host = (3221225477 if self.exit is None else self.exit), None
 
     def poll(self) -> int | None:
-        self.probe.check_dead()
+        self.probe.alive()
         return self.exit
 
     def start(self, command: list[str], environment: dict[str, str], folder: Path, given: dict | None = None):
-        post, _ = self.probe.enter("program_start", "start", folder.name)
-        self.all_starts += 1
-        self.world = folder
-        self._is_task_world = folder.name == "world"
-        if self._is_task_world:
-            self.task_starts += 1
-        self.events_dir = Path(environment["M600_EVENTS_DIR"])
-        self.exit = None
-        self.focus = self.OTHER
-        self.down.clear()
-        self.previews_count = 0
-        self.committed_previews = 0
-        self._silent_answers = False
-        self._silent_front = False
-        self._silent_clipboard = False
-        self._silent_close = False
-        self.line = (given or {}).get("_drill_line")
-        with self.probe.harness():
-            self.solve = DrillSolve(folder / "session")
-            if self.line is not None:
-                self.host = DrillHost(self.line.write, self.line.launch, self.clock)
-                self.host.row("opening", opening=1, genesis=self.solve.genesis, epoch=self.solve.epoch)
-            else:
-                self.host = None
-            if post != "silence":
-                said = fakes.READY | {"build": environment["M600_BUILD_IDENTITY"]}
-                (self.events_dir / "ready.json").write_text(json.dumps(said), encoding="utf-8")
-                (self.events_dir / "godot.log").write_text(fakes.LOG.format(fakes.CARD), encoding="utf-8")
-                (self.events_dir / "previews").write_bytes(b"")
-            if self.write_deep_shader and self._is_task_world:
-                # Path just under 260 in world, over 260 when copied to world-entry-N.
-                base_len = len(str(folder))
-                if base_len < 220:
-                    dlen = max(10, 236 - base_len - 14)
-                    flen = max(10, 255 - base_len - (13 + dlen) - 2)
-                    deep = surroundings.far(folder / "home" / "roaming" / ("d" * dlen) / ("f" * flen))
-                    deep.parent.mkdir(parents=True, exist_ok=True)
-                    deep.write_bytes(b"shader-cache-bytes")
-        self.probe.after(post)
-        return self
+        silent = self.at("program_start", "start")
+        with self.probe.unseen():
+            self.world, self.exit, self.focus, self.up, self.committed, self.silent = folder, None, self.OTHER, 0, 0, set()
+            self.starts, self.tag, self.events = self.starts + 1, self.tag + 1, Path(environment["M600_EVENTS_DIR"])
+            self.run.saw("start", folder.name)
+            line = (given or {}).get("line")
+            if line:
+                keep = line.hear
+                line.hear = lambda data: (self.run.saw("host", data), keep(data))
+            self.host = Host(folder / "session", line, self.starts, self.clock)
+            if not silent:
+                (self.events / "ready.json").write_text(json.dumps(fakes.READY | {"build": environment["M600_BUILD_IDENTITY"]}), encoding="utf-8")
+                (self.events / "godot.log").write_text(fakes.LOG.format(fakes.CARD), encoding="utf-8")
+                (self.events / "previews").write_bytes(b"")
+            for name in self.run.leaves:
+                path = surroundings.far(folder / name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(fakes.frame(record="command_session", identity=fakes.FULL, session="deep", start="0" * 64))
+        return self.gone(self)
 
-    def _finish_host(self) -> None:
-        if self.host is not None:
-            with self.probe.harness():
-                self.host.row("closing", opening=1)
+    def ends(self, code: int) -> None:
+        if self.exit is None:
+            with self.probe.unseen():
                 self.host.stop()
-            self.host = None
-        if self.line is not None:
-            self.line.close()
-            self.line = None
+            self.exit, self.host = code, None
+
+    def killed(self) -> None:
+        """The system ends the job of a driver that died. The keys stay as they are."""
+        self.exit, self.host, self.focus = 1 if self.exit is None else self.exit, None, self.OTHER
 
     def end_job(self) -> None:
-        post, _ = self.probe.enter("program_close", "end_job", self.world.name if self.world else "")
-        if post == "silence":
-            # Program refuses to die even after end_job -> should trigger "program still runs".
-            return
-        if self.exit is None:
-            self._finish_host()
-            self.exit = 1
-        self.probe.after(post)
+        if not self.at("program_close", "end the job"):
+            self.exit, self.host = 1 if self.exit is None else self.exit, None
+        self.gone()
 
-    def kill_on_driver_death(self) -> None:
-        """Simulates OS terminating the Windows Job Object when the driver process dies."""
-        self.host = None
-        self.line = None
-        self.exit = 1
+    def ask_to_close(self, handle: int) -> None:
+        if not self.at("program_close", "ask to close"):
+            self.ends(0)
+        self.gone()
 
     def windows(self) -> list[int]:
-        post, _ = self.probe.enter("program_look", "windows")
-        res = [one for one in self.found if one != self.OURS or self.exit is None]
-        self.probe.after(post)
-        return res
+        return [] if self.at("program_look", "windows") or self.exit is not None else [self.OURS]
 
     def screen(self, handle: int | None = None) -> dict:
-        post, _ = self.probe.enter("program_look", "screen")
-        res = dict(self.shows)
-        self.probe.after(post)
-        return res
+        self.at("program_look", "screen")
+        return fakes.SCREEN | {"card": fakes.CARD}
 
     def exists(self, handle: int) -> bool:
-        self.probe.check_dead()
-        return handle in self.found and self.exit is None
+        self.probe.alive()
+        return handle == self.OURS and self.exit is None
 
     def answers(self, handle: int) -> bool:
-        post, _ = self.probe.enter("program_look", "answers")
-        if post == "silence":
-            self._silent_answers = True
-        res = not self._silent_answers
-        self.probe.after(post)
-        return res
+        return not self.at("program_look", "answers") and self.exit is None
 
     def size(self, handle: int) -> tuple[int, int]:
-        self.probe.check_dead()
         return driver.SIZE
 
     def front(self) -> int | None:
-        post, _ = self.probe.enter("program_look", "front")
-        if post == "silence":
-            self._silent_front = True
-        res = self.OTHER if self._silent_front else self.focus
-        self.probe.after(post)
-        return res
+        silent = self.at("program_look", "front")
+        return self.OTHER if silent or self.exit is not None else self.focus
 
     def bring_to_front(self, handle: int) -> list[list]:
-        post, _ = self.probe.enter("program_look", "bring_to_front")
-        if not self._silent_front:
-            self.focus = handle
-        self.probe.after(post)
+        self.at("program_look", "bring to front")
+        self.focus = handle
         return []
 
     def on_screen(self, handle: int, x: int, y: int) -> tuple[int, int]:
-        self.probe.check_dead()
         return x + 100, y + 50
 
     def pointer(self) -> tuple[int, int]:
-        self.probe.check_dead()
         return self.place
 
     def under(self, x: int, y: int) -> int | None:
-        self.probe.check_dead()
-        return self.focus if self.focus in self.found else self.OURS
-
-    def send(self, event: tuple) -> bool:
-        post, _ = self.probe.enter("window_send", event[0], str(event))
-        if self._in_task():
-            self.task_events.append(event)
-        kind = event[0]
-        if kind == "move":
-            self.place = event[1:]
-        elif kind in ("key", "button"):
-            key, is_down = event[1], event[2]
-            if is_down:
-                self.down.add(key)
-            else:
-                self.down.discard(key)
-                self._on_key_up(key)
-        elif kind == "letter" and not event[2]:
-            self.frame_seq += 1
-        self.probe.after(post)
-        return True
-
-    def _on_key_up(self, key: str) -> None:
-        if key in ("Shift", "Ctrl", "Alt", "left", "right"):
-            return
-        self.frame_seq += 1
-        with self.probe.harness():
-            if key == "P" and self.events_dir is not None:
-                self.previews_count += 1
-                with _REAL_OPEN(self.events_dir / "previews", "ab") as f:
-                    f.write(b"preview\n")
-            elif key == "Enter":
-                if self.previews_count > self.committed_previews and self.solve is not None:
-                    self.committed_previews = self.previews_count
-                    done = self.solve.turn(f"P{self.committed_previews}")
-                    if self.host is not None:
-                        self.host.work("dispatch", "committed", actions=(done,))
-            elif key == "S" and "Ctrl" in self.down and self.world is not None:
-                (self.world / "session" / "saved.txt").write_text("saved\n", encoding="utf-8")
-                if self.solve is not None:
-                    done = self.solve.turn("Ctrl+S")
-                    if self.host is not None:
-                        self.host.work("dispatch", "committed", actions=(done,))
-            elif self.solve is not None:
-                label = "+".join(sorted(self.down & {"Shift", "Ctrl", "Alt"}) + [key])
-                done = self.solve.turn(label)
-                if self.host is not None:
-                    self.host.work("dispatch", "committed", actions=(done,))
+        return self.OURS if self.exit is None else self.OTHER
 
     def is_down(self, name: str) -> bool:
-        self.probe.check_dead()
+        self.probe.alive()
         return name in self.down
 
     def keyboard(self, handle: int) -> int:
-        post, _ = self.probe.enter("program_look", "keyboard")
-        self.probe.after(post)
-        return self.language
-
-    def draw(self, handle: int, width: int, height: int) -> bytes | None:
-        post, _ = self.probe.enter("window_draw", "draw", f"seq={self.frame_seq}")
-        if post == "silence":
-            self.clock.now += window.OPEN + window.REST + 1.0
-            raise TimeoutError("window draw timed out")
-        res = _solid_frame(self.frame_seq)
-        self.probe.after(post)
-        return res
-
-    def ask_to_close(self, handle: int) -> None:
-        post, _ = self.probe.enter("program_close", "ask_to_close", self.world.name if self.world else "")
-        if post == "silence":
-            self._silent_close = True
-            return
-        if not self._silent_close and self.exit is None:
-            self._finish_host()
-            self.exit = 0
-        self.probe.after(post)
+        self.at("program_look", "keyboard")
+        return window.US
 
     def empty_clipboard(self, own: bool) -> bool:
-        post, _ = self.probe.enter("program_look", "empty_clipboard", f"own={own}")
-        if post == "silence":
-            self._silent_clipboard = True
-        res = not self._silent_clipboard
-        self.probe.after(post)
-        return res
+        return not self.at("program_look", "empty clipboard")
+
+    def draw(self, handle: int, width: int, height: int) -> bytes | None:
+        if self.at("window_draw", "draw"):
+            self.clock.pass_(window.OPEN + window.REST + 1)
+            raise TimeoutError
+        return pixels(self.tag) if self.exit is None else None
+
+    def send(self, event: tuple) -> bool:
+        fault = self.probe.at("window_send", "send", " ".join(map(str, event[:2])) if event[0] != "move" else "move")
+        if fault == "lost":
+            return False
+        if fault == "crash":
+            self.crash()
+        self.run.saw("event", event)
+        if event[0] == "move":
+            self.place = event[1:]
+        elif event[0] in ("key", "button"):
+            (self.down.add if event[2] else self.down.discard)(event[1])
+        if event[0] in ("key", "letter") and not event[2] and self.exit is None:
+            self.does(event[1])
+        if fault == "die_after":
+            self.probe.die()
+        return True
+
+    def does(self, key: str | int) -> None:
+        """What the program makes of a key that was let go."""
+        self.tag += 1
+        if type(key) is int or key in ("Shift", "Ctrl"):
+            return
+        with self.probe.unseen():
+            if key == "P":
+                self.up += 1
+                with open(self.events / "previews", "ab") as file:
+                    file.write(b"preview\n")
+            elif key != "Enter":
+                self.host.turn(key)
+            elif self.up > self.committed:
+                self.committed = self.up
+                self.host.turn("the preview")
 
 
-# ---- in-process realistic fake client (drives real serve.Talk) ---------------------------------------------------------
+# ---- the client --------------------------------------------------------------------------------------------------------
 
-class DrillClientState:
-    """Shared state across sittings of one unit run so the fake solver picks up at the right step on resume."""
+class Box(queue.Queue):
+    """A queue of serve.py. What the driver puts into `messages` or `answers` is with the client at once, and an empty `inbox` asks the client for
+    its next word. A client without one lets the time pass."""
+    client, op = None, ""
 
-    def __init__(self, evidence_dir: Path, turns: list[dict[str, Any]] | None = None) -> None:
-        self.evidence_dir = evidence_dir
-        self.turns = turns if turns is not None else UNIT_TURNS
-        self.quota_done = False
-        self.msg_numbers = itertools.count(1)
-        self.rpc_numbers = itertools.count(1)
-        # Ground-truth log of every text/prompt handed to the fake client for the task (outside driver memory).
-        self.given_task: list[dict[str, Any]] = []
-        self.given_entry: list[dict[str, Any]] = []
+    def put(self, item, block=True, timeout=None) -> None:
+        if not self.op:
+            return super().put(item)
+        if item is None:
+            return None
+        fault = self.client.run.probe.at("client_send", self.op)
+        if fault == "os_error":
+            self.client.gone()
+        else:
+            self.client.hears(self.op, json.loads(item))
+        if fault == "die_after":
+            self.client.run.probe.die()
 
-    def completed_decisions(self) -> int:
-        """Read directly from evidence files on disk how many task decisions have already been spent."""
-        if not self.evidence_dir.exists():
-            return 0
-        try:
-            rows, _, _ = record.read(self.evidence_dir)
-        except Exception:
-            return 0
-        return driver.Before(rows).used["decisions"]
-
-
-class _HookedInbox(queue.Queue):
-    """Queue driving serve.Talk synchronously via a fake client state machine with zero real sleep."""
-
-    def __init__(self, client_session: _FakeClientSession, clock: DrillClock, probe: Probe) -> None:
-        super().__init__()
-        self.session = client_session
-        self.clock = clock
-        self.probe = probe
-
-    def get(self, block: bool = True, timeout: float | None = None):
-        self.probe.check_dead()
-        while self.empty():
-            if not self.session.step():
-                break
+    def get(self, block=True, timeout=None):
+        self.client.run.probe.alive()
+        while self.empty() and self.client.speaks():
+            pass
         try:
             return super().get(block=False)
         except queue.Empty:
-            if timeout is not None:
-                self.clock.now += timeout
-                if self.clock.now > MAX_SIM_SECONDS:
-                    raise HangError("client inbox stalled beyond MAX_SIM_SECONDS")
+            self.client.run.clock.pass_(timeout)
             raise
 
 
-class _HookedOutbox(queue.Queue):
-    """Queue intercepting messages/answers sent from serve.Talk to the fake client."""
+class Client:
+    """Claude Code and the solver behind it, with the fields that the real client sends. It keeps for itself each message that it got and each
+    whole reply that it gave: `run.seen`."""
 
-    def __init__(self, op: str, on_put: Callable[..., None], inbox: queue.Queue, probe: Probe) -> None:
-        super().__init__()
-        self.op = op
-        self.on_put = on_put
-        self.inbox = inbox
-        self.probe = probe
+    def __init__(self, run: Run, boxes: list[Box], folder: Path) -> None:
+        self.run, (self.inbox, messages, answers) = run, boxes
+        self.inbox.client = messages.client = answers.client = self
+        messages.op, answers.op = "message", "answer"
+        with run.probe.unseen():
+            self.prompt = (folder / "prompt.txt").read_text(encoding="utf-8")
+        self.trial = "check a connection" in self.prompt
+        self.entry = "Nobody has given you a task" in self.prompt
+        self.words: list[tuple] = []  # what it is going to say: the kind of the word, and how
+        self.calls, self.call, self.after, self.shown, self.silent, self.wait, self.waited = [], None, {}, False, False, None, False
 
-    def put(self, item, block: bool = True, timeout: float | None = None) -> None:
-        if item is None:
-            return
-        post, _ = self.probe.enter("client_send", self.op, f"bytes={len(item)}")
-        if post == "os_error":
-            # Matches real serve.client()'s writes() thread catching OSError and reporting ("gone", ...).
-            self.inbox.put(("gone", "the client does not read: OSError"))
-            self.on_put(item, silent=True)
-            return
-        if post == "silence":
-            # Client stops answering after receiving this send.
-            self.on_put(item, silent=True)
-            return
-        self.on_put(item, silent=False)
-        self.probe.after(post)
+    def ask(self, method: str, **params: object) -> tuple:
+        meta = {"io.modelcontextprotocol/protocolVersion": serve.MODERN, "io.modelcontextprotocol/clientCapabilities": {}}
+        return "asked", {"jsonrpc": "2.0", "id": self.run.count("asked"), "method": method,
+                         "params": params | {"_meta": meta | params.pop("_meta", {})}}
 
+    def gone(self) -> None:
+        """It has ended, and says nothing more."""
+        self.inbox.put(("gone", "the client has ended"))
+        self.silent = True
 
-class _FakeClientSession:
-    """In-process Claude Code fake carrying real MCP + stream-json fields from test_k2_driver.py samples."""
-
-    def __init__(self, state: DrillClientState, tools: list[dict], prompt: str, clock: DrillClock,
-                 probe: Probe, request_rest: Callable[[], None]) -> None:
-        self.state = state
-        self.tools = tools
-        self.prompt = prompt
-        self.clock = clock
-        self.probe = probe
-        self.request_rest = request_rest
-        self.is_trial = "check a connection" in prompt
-        self.is_entry = "Nobody has given you a task" in prompt
-        self.inbox = _HookedInbox(self, clock, probe)
-        self.messages = _HookedOutbox("user_message", self._on_user_message, self.inbox, probe)
-        self.answers = _HookedOutbox("mcp_answer", self._on_mcp_answer, self.inbox, probe)
-        self.pending: list[tuple[str, str, Any]] = []  # (op_name, kind, payload)
-        self.silent_forever = False
-        self.initialized = False
-        self.greeted = False
-        self.pending_calls: list[dict] = []
-        self.current_quota_after = False
-        self.step_index = 0 if (self.is_trial or self.is_entry) else state.completed_decisions()
-        self.entry_done = False
-
-    def _next_rpc_id(self) -> int:
-        return next(self.state.rpc_numbers)
-
-    def _next_msg_num(self) -> int:
-        return next(self.state.msg_numbers)
-
-    def _enqueue_handshake(self) -> None:
-        meta = {"io.modelcontextprotocol/protocolVersion": serve.MODERN,
-                "io.modelcontextprotocol/clientCapabilities": {}}
-        self.pending.append(("discover", "asked", {"jsonrpc": "2.0", "id": self._next_rpc_id(),
-                                                   "method": "server/discover", "params": {"_meta": meta}}))
-        self.pending.append(("tools_list", "asked", {"jsonrpc": "2.0", "id": self._next_rpc_id(),
-                                                     "method": "tools/list", "params": {"_meta": meta}}))
-        self.pending.append(("init", "report", {
-            "type": "system", "subtype": "init",
-            "tools": [serve.PREFIX + t["name"] for t in self.tools],
-            "mcp_servers": [{"name": serve.SERVER, "status": "connected"}],
-            "model": spend.MODEL, "apiKeySource": "none",
-        }))
-        self.initialized = True
-
-    def _enqueue_reply(self, turn_spec: Any, quota_after: bool = False) -> None:
-        whole = fakes.reply(turn_spec, self._next_msg_num(), serve.PREFIX)
-        events = list(fakes.stream(whole, spend.MODEL))
-        self.pending.append(("reply_start", "stream_batch", (whole, events)))
-        self.current_quota_after = quota_after
-
-    def _on_user_message(self, raw: bytes, silent: bool = False) -> None:
-        if silent:
-            self.silent_forever = True
-            return
-        msg = json.loads(raw.decode("utf-8"))
-        content = msg["message"]["content"]
-        if not self.is_trial:
-            texts = [b["text"] for b in content if b.get("type") == "text"]
-            images = [b["source"]["data"] for b in content if b.get("type") == "image"]
-            target = self.state.given_entry if self.is_entry else self.state.given_task
-            target.append({"prompt": self.prompt, "kind": "user", "texts": texts, "images": len(images)})
-        if not self.initialized:
-            self._enqueue_handshake()
-        if self.is_trial:
-            self._enqueue_reply([["finish", {"statement": "ready"}]])
-            return
-        if not self.greeted:
-            self.greeted = True
-            self._enqueue_reply([])  # greeting reply
-            return
-        # Check if this is a post-end question or report form (exact wording from solver_prompt.md).
-        joined = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
-        if "one JSON object" in joined or "That is not the form yet:" in joined:
-            self._enqueue_reply({"stop_reason": "end_turn", "content": [{"type": "text", "text": fakes.REPORT}]})
-            return
-        if "Answer in words, and use no tool." in joined:
-            self._enqueue_reply({"stop_reason": "end_turn", "content": [{"type": "text", "text": "It was fine."}]})
-            return
-        if self.is_entry:
-            if not self.entry_done:
-                self.entry_done = True
-                self._enqueue_reply(ENTRY_TURN)
-            else:
-                self._enqueue_reply({"stop_reason": "end_turn", "content": [{"type": "text", "text": "It was fine."}]})
-            return
-        self._enqueue_next_task_turn()
-
-    def _enqueue_next_task_turn(self) -> None:
-        if self.step_index < len(self.state.turns):
-            spec = self.state.turns[self.step_index]
-            self.step_index += 1
-            quota_after = bool(spec.get("quota_after")) and not self.state.quota_done
-            self._enqueue_reply(spec["calls"], quota_after=quota_after)
+    def hears(self, op: str, message: dict) -> None:
+        """A message, or the answer to a request."""
+        if op == "message":
+            blocks = message["message"]["content"]
+            pictures = [block["source"]["data"] for block in blocks if block["type"] == "image"]
         else:
-            self._enqueue_reply([_finish()])
+            blocks = message.get("result", {}).get("content")
+            if blocks is None:
+                return  # to its own questions about the server
+            pictures = [block["data"] for block in blocks if block["type"] == "image"]
+        said = "\n".join(block["text"] for block in blocks if block["type"] == "text")
+        self.run.saw("given", {"prompt": self.prompt, "how": op, "text": said, "refused": bool(message.get("result", {}).get("isError")),
+                               "tag": self.run.api.tag, "pictures": pictures}, self.trial)
+        if op == "answer":
+            self.words.append(("tool result", ("report", {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": self.call, "content": blocks}]}})))
+            if self.calls:
+                self.next_call()
+                return
+        elif not self.shown:
+            self.shown = True
+            self.words += [("", self.ask("server/discover")), ("", self.ask("tools/list")), ("init", ("report", {
+                "type": "system", "subtype": "init", "tools": [serve.PREFIX + name for name in self.tools()],
+                "mcp_servers": [{"name": serve.SERVER, "status": "connected"}], "model": spend.MODEL, "apiKeySource": "none"}))]
+        after, self.after = self.after, {}
+        if after.get("quota_after") and not self.run.state.quota_was:
+            self.run.state.quota_was = True
+            self.words += [("quota", self.quota("rejected")), ("", None)]  # and then nothing more
+            return
+        self.replies(said)
 
-    def _on_mcp_answer(self, raw: bytes, silent: bool = False) -> None:
-        if silent:
-            self.silent_forever = True
-            return
-        ans = json.loads(raw.decode("utf-8"))
-        result = ans.get("result")
-        if not isinstance(result, dict) or "content" not in result:
-            return  # discover / tools/list
-        # Tool result returned by driver.
-        blocks = result["content"]
-        if not self.is_trial:
-            texts = [b["text"] for b in blocks if b.get("type") == "text"]
-            images = [b["data"] for b in blocks if b.get("type") == "image"]
-            target = self.state.given_entry if self.is_entry else self.state.given_task
-            target.append({"prompt": self.prompt, "kind": "tool_result", "texts": texts,
-                           "images": len(images), "isError": bool(result.get("isError"))})
-        # Emit realistic client "user" report carrying the tool_result (with image data so private_record sees delivery).
-        call_id = self._last_answered_call_id or "toolu_unknown"
-        self.pending.append(("tool_result", "report", {
-            "type": "user",
-            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call_id, "content": blocks}]},
-        }))
-        if self.pending_calls:
-            nxt = self.pending_calls.pop(0)
-            self._last_answered_call_id = nxt["id"]
-            self.pending.append(("tool_call", "asked", self._make_tool_call(nxt)))
-            return
-        if self.is_trial:
-            self._enqueue_reply({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Ready."}]})
-            return
-        if self.current_quota_after:
-            self.current_quota_after = False
-            self.state.quota_done = True
-            self.pending.append(("rate_limit", "report", {
-                "type": "rate_limit_event",
-                "rate_limit_info": {
-                    "status": "rejected",
-                    "resetsAt": 1798534800,
-                    "rateLimitType": "five_hour",
-                    "overageStatus": "rejected",
-                    "overageDisabledReason": "out_of_credits",
-                    "isUsingOverage": False,
-                },
-            }))
-            self.pending.append(("_stop", "stop_silent", None))
-            return
-        # If the driver told us "This part is over...", answer with plain text so `asks` drains `turning`.
-        if any("This part is over" in b.get("text", "") for b in blocks if b.get("type") == "text"):
-            self._enqueue_reply({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Understood."}]})
-            return
-        if self.is_entry:
-            self._enqueue_reply({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]})
-            return
-        self._enqueue_next_task_turn()
+    def tools(self) -> list[str]:
+        return ["act", "finish"] if self.entry else ["act", "finish", "note"]
 
-    _last_answered_call_id: str | None = None
+    @staticmethod
+    def quota(status: str) -> tuple:
+        return "report", {"type": "rate_limit_event", "rate_limit_info": {"status": status, "resetsAt": 1798534800, "rateLimitType": "five_hour",
+                                                                     "overageStatus": "rejected", "overageDisabledReason": "out_of_credits", "isUsingOverage": False}}
 
-    def _make_tool_call(self, block: dict) -> dict:
-        meta = {
-            "io.modelcontextprotocol/protocolVersion": serve.MODERN,
-            "io.modelcontextprotocol/clientCapabilities": {},
-            serve.CALL: block["id"],
-        }
-        return {
-            "jsonrpc": "2.0",
-            "id": self._next_rpc_id(),
-            "method": "tools/call",
-            "params": {"name": block["name"][len(serve.PREFIX):], "arguments": block["input"], "_meta": meta},
-        }
+    def replies(self, said: str) -> None:
+        """The solver's next reply. Which decision it is, "Left:" says."""
+        turn, step = {"calls": []}, None
+        if self.trial:
+            turn = {"calls": [["finish", {"statement": "ready"}]]} if not self.call else turn
+        elif left := re.search(r"Left: (\d+) decisions", said):
+            turns, limit = (ENTRY, ENTRY_LIMITS) if self.entry else (self.run.turns, self.run.limits)
+            step = limit["decisions"] - int(left[1])
+            turn = turns[step] if step < len(turns) else {"calls": [FINISH]}
+        elif "one JSON object" in said:
+            turn = {"calls": {"stop_reason": "end_turn", "content": [{"type": "text", "text": fakes.REPORT}]}}
+        whole = fakes.reply(turn["calls"], self.run.count("replies"), serve.PREFIX)
+        self.after = turn
+        events = [("report", {"type": "stream_event", "event": event, "parent_tool_use_id": None}) for event in fakes.stream(whole, spend.MODEL)]
+        self.words += [("", turn["think"])] if "think" in turn else []
+        self.words.append(("begin", events[:len(events) // 2]))
+        self.words += [("quota", self.quota("rejected"))] if "slow" in turn else []
+        for event in events[len(events) // 2:-1]:
+            self.words += [("", turn["slow"])] if "slow" in turn else []
+            self.words.append(("", event))
+        self.words.append(("end", [events[-1], ("report", {"type": "assistant", "message": {
+            "id": whole["id"], "model": spend.MODEL, "content": whole["content"]}})]))
+        self.whole = {"id": whole["id"], "step": step, "calls": [[block["id"], block["name"][len(serve.PREFIX):], block["input"]]
+                                                                 for block in whole["content"] if block["type"] == "tool_use"], "content": whole["content"]}
+        if whole["stop_reason"] == "tool_use":
+            self.calls = [block for block in whole["content"] if block["type"] == "tool_use"]
+            self.next_call()
+        else:
+            self.words += [("", turn["late"])] if "late" in turn else []
+            self.words.append(("result", ("report", {"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"})))
 
-    def step(self) -> bool:
-        """Advance the fake client by one logical event into `inbox`. Returns True if an item was queued."""
-        if self.silent_forever or not self.pending:
+    def next_call(self) -> None:
+        block = self.calls.pop(0)
+        self.words.append(("call", self.ask("tools/call", name=block["name"][len(serve.PREFIX):], arguments=block["input"],
+                                            _meta={serve.CALL: block["id"]})))
+        self.coming = block["id"]
+
+    def speaks(self) -> bool:
+        """Says the next word into the inbox. False if it has none now."""
+        if self.silent or not self.words:
             return False
-        op, kind, payload = self.pending.pop(0)
-        if kind == "stream_batch":
-            whole, events = payload
-            post_start, _ = self.probe.enter("client_reply", "reply_start", whole["id"])
-            if post_start == "os_error":
-                self.inbox.put(("gone", "the client's output: OSError"))
-                self.silent_forever = True
-                return True
-            if post_start == "silence":
-                self.silent_forever = True
+        op, how = self.words[0]
+        if how is None:
+            return False
+        if isinstance(how, (int, float)):  # so many seconds without a word
+            self.wait = self.run.clock.now + how if self.wait is None else self.wait
+            if self.run.clock.now < self.wait:
                 return False
-            if post_start == "truncated":
-                # Emit half the stream events without message_stop, then client exits ("gone").
-                for ev in events[:max(1, len(events) // 2)]:
-                    self.inbox.put(("report", {"type": "stream_event", "event": ev, "parent_tool_use_id": None}))
-                self.inbox.put(("gone", "the client has ended"))
-                self.silent_forever = True
-                return True
-            # Queue message_start..message_delta immediately, then hold message_stop for reply_end probe!
-            for ev in events[:-1]:
-                self.inbox.put(("report", {"type": "stream_event", "event": ev, "parent_tool_use_id": None}))
-            self.probe.after(post_start)
-            if post_start == "duplicate":
-                # Send a second complete copy of the stream after this one finishes.
-                self.pending.insert(0, ("reply_end", "stream_end", (whole, events[-1], True)))
-            else:
-                self.pending.insert(0, ("reply_end", "stream_end", (whole, events[-1], False)))
+            self.wait = None
+            self.words.pop(0)
             return True
-
-        if kind == "stream_end":
-            whole, last_ev, dup_reply = payload
-            post_end, _ = self.probe.enter("client_reply", "reply_end", f"{whole['id']}:{whole['stop_reason']}")
-            if post_end == "os_error":
-                self.inbox.put(("gone", "the client's output: OSError"))
-                self.silent_forever = True
-                return True
-            if post_end == "silence":
-                self.silent_forever = True
-                return False
-            if post_end == "truncated":
-                # Cut right before message_stop; client drops connection.
-                self.inbox.put(("gone", "the client has ended"))
-                self.silent_forever = True
-                return True
-            self.inbox.put(("report", {"type": "stream_event", "event": last_ev, "parent_tool_use_id": None}))
-            self.inbox.put(("report", {"type": "assistant", "message": {"id": whole["id"], "model": spend.MODEL, "content": whole["content"]}}))
-            if post_end == "signal":
-                self.request_rest()
-                # Yield an empty poll tick before result arrives so rest() is observed between reply_end and result.
-                self.pending.insert(0, ("_delay", "delay", None))
-            if whole["stop_reason"] == "tool_use":
-                calls = [b for b in whole["content"] if b.get("type") == "tool_use"]
-                if calls:
-                    first, rest_calls = calls[0], calls[1:]
-                    self._last_answered_call_id = first["id"]
-                    self.pending_calls = list(rest_calls)
-                    self.pending.append(("tool_call", "asked", self._make_tool_call(first)))
-            else:
-                self.pending.append(("result", "report", {
-                    "type": "result", "subtype": "success", "is_error": False, "stop_reason": whole["stop_reason"],
-                }))
-            if dup_reply or post_end == "duplicate":
-                # Replay the exact same reply stream (duplicate message / duplicate call id).
-                for ev in fakes.stream(whole, spend.MODEL):
-                    self.inbox.put(("report", {"type": "stream_event", "event": ev, "parent_tool_use_id": None}))
-            self.probe.after(post_end)
-            return True
-
-        if kind == "delay":
-            # Return False once so inbox.get raises queue.Empty once, letting Talk.until check port.rest()!
+        fault = self.run.probe.at("client_reply", op, ("with a call" if self.whole["calls"] else "in words") * (op in ("begin", "end"))) if op and not self.waited else None
+        self.waited = fault == "signal"  # a person asks for a rest, and the client says nothing for a moment
+        if self.waited:
+            self.run.rests = True
             return False
-
-        if kind == "stop_silent":
-            self.silent_forever = True
+        self.words.pop(0)
+        said = how if isinstance(how, list) else [how]
+        if fault == "silence":
+            self.silent = True
             return False
-
-        # Handshake RPCs are internal setup; report/tool_call/tool_result/rate_limit/result are probed client_reply places.
-        if op in ("discover", "tools_list"):
-            self.inbox.put((kind, payload))
+        if fault in ("os_error", "truncated"):
+            for one in said[:len(said) // 2] if fault == "truncated" and op == "begin" else ():
+                self.inbox.put(one)
+            self.gone()
             return True
-
-        post, _ = self.probe.enter("client_reply", op, str(payload.get("type") or payload.get("method") or op))
-        if post == "os_error":
-            self.inbox.put(("gone", "the server's line: OSError" if kind == "asked" else "the client's output: OSError"))
-            self.silent_forever = True
-            return True
-        if post == "silence":
-            self.silent_forever = True
-            return False
-        if post == "signal":
-            self.request_rest()
-        self.inbox.put((kind, payload))
-        if post == "duplicate":
-            self.inbox.put((kind, payload))
-        self.probe.after(post)
+        if op == "call":
+            self.call = self.coming
+        if op == "end":
+            self.run.saw("reply", self.whole, self.trial)
+        if fault == "duplicate" and op == "begin":  # its stream broke off, and the client began anew: that has other names
+            said = json.loads(json.dumps(said).replace("msg_", "msg_0").replace("toolu_", "toolu_0")) + said
+        elif fault == "duplicate":
+            said = said + [("report", {"type": "stream_event", "event": event, "parent_tool_use_id": None}) for event in fakes.stream(
+                {"id": self.whole["id"], "stop_reason": "tool_use" if self.whole["calls"] else "end_turn", "content": self.whole["content"]}, spend.MODEL)
+            ] if op == "end" else said + said
+        for one in said:
+            self.inbox.put(one)
         return True
 
 
-# ---- template setup (built once and copied per run for speed) ----------------------------------------------------------
+class Job:
+    """window.Job for the client: the real `serve.client` starts it, with a box where each queue is."""
 
-_TEMPLATE_DIR: Path | None = None
+    def __init__(self, run: Run) -> None:
+        self.run = run
+
+    def start(self, command: list[str], cwd: Path, **given: object) -> SimpleNamespace:
+        fault = self.run.probe.at("client_start", "start the client")
+        if fault == "os_error":
+            raise OSError(errno.EIO, "the client cannot be started")
+        client = Client(self.run, self.run.boxes[-3:], cwd)
+        client.silent = fault == "silence"
+        if fault == "die_after":
+            self.run.probe.die()
+        return SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), wait=lambda timeout: 0)
+
+    def end(self) -> None:
+        pass
 
 
-def _get_template() -> Path:
-    global _TEMPLATE_DIR
-    if _TEMPLATE_DIR is not None and _TEMPLATE_DIR.is_dir():
-        return _TEMPLATE_DIR
-    tpl = Path(tempfile.mkdtemp(prefix="k2_drill_tpl_"))
-    made = tpl / "made"
-    program = tpl / "program"
-    login = tpl / "login"
-    (made / "EJ4" / "session").mkdir(parents=True, exist_ok=True)
-    (made / "EJ4" / "session" / "journal").write_bytes(b"")
-    login.mkdir(parents=True, exist_ok=True)
-    fakes.product(program)
-    (program / play.NAMED).write_text(json.dumps({"run": "trial"}), encoding="utf-8")
-    state = {
-        "task": "EJ4",
-        "named": {},
-        "history": 3,
-        "practice_fixture": None,
-        "files_digest": fixtures.digest(made / "EJ4"),
-        "state_digest": "d",
-    }
-    (made / "EJ4.json").write_text(json.dumps(state), encoding="utf-8")
-    (tpl / "private.txt").write_text(PRIVATE_SECRET + "\n", encoding="utf-8")
-    _TEMPLATE_DIR = tpl
-    return tpl
+# ---- one run -----------------------------------------------------------------------------------------------------------
+
+@functools.lru_cache(maxsize=1)
+def made() -> Path:
+    """What each unit starts from: the start state, the program, the sign-in and the list of private texts. No run may change it."""
+    folder = Path(tempfile.mkdtemp(prefix="k2-drill-"))
+    (folder / "made" / "EJ4" / "session").mkdir(parents=True)
+    (folder / "made" / "EJ4" / "session" / "journal").write_bytes(b"")
+    (folder / "login").mkdir()
+    fakes.product(folder / "program")
+    (folder / "program" / play.NAMED).write_text(json.dumps({"run": "trial"}), encoding="utf-8")
+    (folder / "made" / "EJ4.json").write_text(json.dumps({"task": "EJ4", "named": {}, "history": 3, "practice_fixture": None, "state_digest": "d",
+                                                          "files_digest": fixtures.digest(folder / "made" / "EJ4")}), encoding="utf-8")
+    (folder / "private.txt").write_text(SECRET + "\n", encoding="utf-8")
+    return folder
+
+
+def away(*folders: Path) -> None:
+    for folder in folders:
+        shutil.rmtree(surroundings.far(folder), ignore_errors=True)
 
 
 @dataclass
-class SittingSnapshot:
-    sitting: int
-    counter_after: int
-    clock_after: float
-    quota_done: bool
-    msg_next: int
-    rpc_next: int
-    task_events: list[tuple]
-    given_task: list[dict[str, Any]]
-    kept_snapshots: dict[str, bytes]
-    prev_paused_active: float | None
-    prev_pause_gap: float
-    run_dir: Path
-    record_root: Path
+class Sitting:
+    """One start of play.py: its answer, or that the driver died, what the fakes saw meanwhile, and which rows of each evidence came."""
+    answer: dict | None = None
+    died: bool = False
+    seen: list[tuple] = field(default_factory=list)
+    rows: dict[str, tuple[int, int]] = field(default_factory=dict)
+    left: list[str] = field(default_factory=list)  # keys that are still down, and a program that still runs
 
-
-_SITTING_SNAPSHOTS: dict[int, SittingSnapshot] = {}
-
-
-def cleanup_snapshots() -> None:
-    for snap in list(_SITTING_SNAPSHOTS.values()):
-        shutil.rmtree(surroundings.far(snap.run_dir), ignore_errors=True)
-        shutil.rmtree(surroundings.far(snap.record_root), ignore_errors=True)
-    _SITTING_SNAPSHOTS.clear()
-
-
-def cleanup_template() -> None:
-    global _TEMPLATE_DIR
-    cleanup_snapshots()
-    if _TEMPLATE_DIR is not None and _TEMPLATE_DIR.exists():
-        shutil.rmtree(surroundings.far(_TEMPLATE_DIR), ignore_errors=True)
-        _TEMPLATE_DIR = None
-
-
-# ---- single drill execution (with play.py resumption loop) -------------------------------------------------------------
 
 @dataclass
-class RunResult:
-    sittings: list[dict[str, Any]] = field(default_factory=list)
-    final: dict[str, Any] | None = None
-    bare_error: str | None = None
-    places: list[Place] = field(default_factory=list)
-    fired_primary: bool = False
-    fired_secondary: bool = False
-    failures: list[str] = field(default_factory=list)
-    baseline_texts: list[dict[str, Any]] = field(default_factory=list)
+class State:
+    """All that a run knows beside its folder, so that another run can go on from here."""
+    sittings: list[Sitting] = field(default_factory=list)
+    files: dict[str, tuple] = field(default_factory=dict)  # how each file looked after the last sitting, and what stood in it
+    counts: Counter = field(default_factory=Counter)
+    quota_was: bool = False
+    now: float = 0.0
+    number: int = 0
+    tag: int = 1
+    starts: int = 0
 
 
-def _snapshot_kept_files(run_dir: Path, unit_dir: Path, record_root: Path) -> dict[str, bytes]:
-    """Snapshot all already-finalized/kept files on disk to verify no kept file is ever mutated later."""
-    snap: dict[str, bytes] = {}
-    for sub in ("program", "made"):
-        root = surroundings.far(run_dir / sub)
-        if root.is_dir():
-            for p in root.rglob("*"):
-                if p.is_file():
-                    snap[f"{sub}/{p.relative_to(root).as_posix()}"] = p.read_bytes()
-    for part in sorted(unit_dir.glob("evidence")) + sorted(unit_dir.glob("entry-*")):
-        frames = surroundings.far(part / "frames")
-        if frames.is_dir():
-            for p in frames.iterdir():
-                if p.is_file() and p.suffix == ".png":
-                    snap[f"unit/{part.name}/frames/{p.name}"] = p.read_bytes()
-        logs = sorted(part.glob("log-*.jsonl"), key=lambda x: int(x.stem.split("-")[1]))
-        for log in logs:
-            snap[f"unit/{part.name}/{log.name}"] = log.read_bytes()
-    return snap
+@dataclass
+class Saved:
+    folder: Path
+    state: State
 
 
-def _copy_dir_contents(src: Path, dst: Path) -> None:
-    for item in src.iterdir():
-        target = dst / item.name
-        if item.is_dir():
-            shutil.copytree(surroundings.far(item), surroundings.far(target))
-        else:
-            shutil.copy2(surroundings.far(item), surroundings.far(target))
+class Run:
+    """The unit, once, with these faults. `leaves` are files that the program leaves in its world, `may` the ends that this run may have beside those of
+    MAY_END, `plant` is a fault that somebody put into the driver, for the tests of the checks, and `between` is called after each sitting."""
 
-
-def _rewrite_unit_paths(unit_path: Path, new_world: Path, new_rec: Path) -> None:
-    cfg = json.loads(unit_path.read_text(encoding="utf-8"))
-    cfg["world"] = str(new_world)
-    if "record" in cfg:
-        cfg["record"]["folder"] = str(new_rec)
-    unit_path.write_text(json.dumps(cfg), encoding="utf-8")
-
-
-def _run_unit(
-    primary: FaultSpec | None = None,
-    secondary: FaultSpec | None = None,
-    baseline_texts: list[dict[str, Any]] | None = None,
-    *,
-    write_deep_shader: bool = False,
-    custom_hook: Callable[[dict[str, Any]], None] | None = None,
-    capture_snapshots: bool = False,
-) -> RunResult:
-    """Execute the full ~12-decision unit (with fault injection and play.py resumes) in a real temp folder."""
-    run_dir = Path(tempfile.mkdtemp(prefix="k2_drill_run_"))
-    record_root = Path(tempfile.mkdtemp(prefix="k2_drill_rec_"))
-    res = RunResult()
-    try:
-        tpl = _get_template()
-        unit_dir = run_dir / "unit"
-        worlds_dir = run_dir / "worlds"
-        world = worlds_dir / "world"
-        spend_ledger = run_dir / "spend" / "ledger.jsonl"
-        unit_path = unit_dir / "unit.json"
-
-        # Check if we can start from a clean on-disk sitting snapshot (exact same files, faster for Sitting 2/3 faults!).
-        snap: SittingSnapshot | None = None
-        if primary is not None and custom_hook is None and not write_deep_shader and _SITTING_SNAPSHOTS:
-            for s_num in sorted(_SITTING_SNAPSHOTS, reverse=True):
-                cand = _SITTING_SNAPSHOTS[s_num]
-                if primary.place > cand.counter_after:
-                    snap = cand
-                    break
-
-        probe = Probe(run_dir, primary=primary, secondary=secondary)
-        clock = DrillClock(probe)
-        probe.clock = clock
-        api = DrillApi(probe, clock, write_deep_shader=write_deep_shader)
-        client_state = DrillClientState(unit_dir / "evidence")
-
-        kept_snapshots: dict[str, bytes] = {}
-        prev_paused_active: float | None = None
-        prev_pause_gap = 0.0
-        start_sitting = 1
-
-        if snap is not None:
-            _copy_dir_contents(snap.run_dir, run_dir)
-            _copy_dir_contents(snap.record_root, record_root)
-            _rewrite_unit_paths(unit_path, world, record_root)
-            probe.counter = snap.counter_after
-            clock.now = snap.clock_after
-            client_state.quota_done = snap.quota_done
-            client_state.msg_numbers = itertools.count(snap.msg_next)
-            client_state.rpc_numbers = itertools.count(snap.rpc_next)
-            api.task_events = list(snap.task_events)
-            client_state.given_task = list(snap.given_task)
-            kept_snapshots = dict(snap.kept_snapshots)
-            prev_paused_active = snap.prev_paused_active
-            prev_pause_gap = snap.prev_pause_gap
-            start_sitting = snap.sitting + 1
-        else:
-            unit_dir.mkdir()
-            worlds_dir.mkdir()
-            config = {
-                "unit": "trial/EJ/1",
-                "channel": "subscription",
-                "long": True,
-                "limits": dict(DRILL_LIMITS),
-                "start": str(tpl / "made"),
-                "world": str(world),
-                "program": str(tpl / "program"),
-                "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"],
-                "environment": {"M600_CHROME": "1"},
-                "safe": True,
-                "ready": {"session": fakes.READY["session"], "services": ["engine", "journal"]},
-                "private": str(tpl / "private.txt"),
-                "client": ["claude.exe"],
-                "login": str(tpl / "login"),
-                "record": {"folder": str(record_root)},
-            }
-            unit_path.write_text(json.dumps(config), encoding="utf-8")
-            # Prepare ledger and program seal cleanly inside harness mode (before drill begins).
-            with probe.harness(), \
-                    mock.patch.object(spend, "LEDGER", spend_ledger), \
-                    mock.patch.object(spend, "time", clock), \
-                    mock.patch.object(record, "time", clock), \
-                    mock.patch.object(os, "fsync", lambda fd: None):
-                spend.Ledger().create()
-                play.seal("trial", tpl / "program", api)
-
-        # Hooked serve.client yielding real serve.Talk driven by our in-process fake client.
-        rest_requested = False
-
-        def request_rest() -> None:
-            nonlocal rest_requested
-            rest_requested = True
-
-        @contextlib.contextmanager
-        def fake_serve_client(command, environment, folder, tools, prompt, keep, clk=clock):
-            # Write prompt.txt, server.json, client.log with retry_busy just as real serve.client does.
-            spend.retry_busy(lambda: (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n"))
-            spend.retry_busy(lambda: (folder / "server.json").write_text(json.dumps({"mcpServers": {serve.SERVER: {
-                "type": "stdio", "command": sys.executable, "args": ["-B", str(K2 / "relay.py"), "drill"],
-                "env": {"K2_RELAY": "00" * 32}}}}), encoding="utf-8"))
-            with spend.retry_busy(lambda: open(folder / "client.log", "ab")) as log:
-                log.write(b"client started\n")
-            sess = _FakeClientSession(client_state, tools, prompt, clock, probe, request_rest)
-            talk = serve.Talk(tools, sess.inbox, sess.messages, sess.answers, keep, clock)
-            yield talk
-
-        # Wrap surroundings.Search.at so search() is also instrumented (for Ctrl+C / signal in last search!).
-        real_search_at = surroundings.Search.at
-
-        def hooked_search_at(self_search, w, cmd, added, given):
-            inner = real_search_at(self_search, w, cmd, added, given)
-
-            def wrapped_search():
-                post, _ = probe.enter("program_look", "search", w.name)
-                if post == "signal":
-                    raise KeyboardInterrupt("Ctrl+C in search")
-                out = inner()
-                probe.after(post)
-                return out
-            return wrapped_search
-
-        h_open, h_io_open, h_replace, h_fsync = _make_disk_hooks(probe, (run_dir, record_root))
-        real_beside = surroundings.beside
-
-        def fake_private(path: Path | None, machine=None):
-            lines = path.read_text(encoding="utf-8").splitlines() if path else []
-            return list(dict.fromkeys([FAKE_USER, FAKE_HOME, *[l.strip() for l in lines if l.strip()]]))
-
-        def fake_beside(folder: Path):
-            return [one for one in real_beside(folder) if str(run_dir) in one]
-
-        kept_mutations: list[str] = []
-        pause_active_checks: list[tuple[int, float, float, float]] = []  # (sitting, prev_active, pause_gap, next_active)
-
-        env_extra = {play.KEY: FAKE_KEY, "USERNAME": FAKE_USER, "USERPROFILE": FAKE_HOME}
-
-        patches = [
-            mock.patch.object(spend, "LEDGER", spend_ledger),
-            mock.patch.object(driver, "TALK", DRILL_TALK),
-            mock.patch.object(driver, "NEAR", DRILL_NEAR),
-            mock.patch.object(serve, "client", fake_serve_client),
-            mock.patch.object(serve, "time", clock),
-            mock.patch.object(spend, "time", clock),
-            mock.patch.object(record, "time", clock),
-            mock.patch.object(window, "time", clock),
-            mock.patch.object(window.threading, "Thread", _InlineThread),
-            mock.patch.object(private_record, "Line", StraightLine),
-            mock.patch.object(private_record.time, "perf_counter_ns", clock.perf_counter_ns),
-            mock.patch.object(surroundings, "private", fake_private),
-            mock.patch.object(surroundings, "beside", fake_beside),
-            mock.patch.object(surroundings.Search, "at", hooked_search_at),
-            mock.patch.object(os, "replace", h_replace),
-            mock.patch.object(os, "fsync", h_fsync),
-            mock.patch.object(io, "open", h_io_open),
-            mock.patch("builtins.open", h_open),
-            mock.patch.dict(os.environ, env_extra),
-        ]
-
-        with contextlib.ExitStack() as stack:
-            for p in patches:
-                stack.enter_context(p)
-            if custom_hook is not None:
-                custom_hook({"run_dir": run_dir, "world": world, "unit_path": unit_path,
-                             "probe": probe, "clock": clock, "api": api, "client_state": client_state})
-
-            for sitting in range(start_sitting, MAX_RESUMES + 1):
-                probe.sitting = sitting
-                probe.dead = False
-                rest_requested = False
-
-                # Before each resume sitting, verify no previously kept file changed.
-                with probe.harness():
-                    for kpath, old_bytes in kept_snapshots.items():
-                        full = surroundings.far(run_dir / kpath)
-                        if not full.exists():
-                            kept_mutations.append(f"missing kept file {kpath}")
-                        else:
-                            now_bytes = full.read_bytes()
-                            if now_bytes != old_bytes:
-                                kept_mutations.append(f"changed kept file {kpath}")
-
-                # Track active seconds after a pause gap (e.g. 5-hour quota rest).
-                began_count_before = 0
-                with probe.harness():
-                    if (unit_dir / "evidence").exists():
-                        try:
-                            began_count_before = len(record.read(unit_dir / "evidence")[0])
-                        except Exception:
-                            began_count_before = 0
-
-                sitting_result: dict[str, Any] | None = None
-                try:
-                    sitting_result = play.play(unit_path, rest=lambda: rest_requested, api=api, clock=clock)
-                    res.sittings.append({"sitting": sitting, "result": sitting_result})
-                except Died:
-                    # Hard process death: OS kills job object; a person restarts play.py!
-                    api.kill_on_driver_death()
-                    probe.dead = False
-                    res.sittings.append({"sitting": sitting, "died": True})
-                    # If this sitting began after a pause before dying, check its own `began` active time and clear pause tracker!
-                    if prev_paused_active is not None:
-                        with probe.harness():
-                            if (unit_dir / "evidence").exists():
-                                try:
-                                    ev_rows = record.read(unit_dir / "evidence")[0]
-                                    new_began = next((r for r in ev_rows[began_count_before:] if r["kind"] == "began"), None)
-                                    if new_began is not None:
-                                        pause_active_checks.append((sitting, prev_paused_active, prev_pause_gap, new_began["active"]))
-                                except Exception:
-                                    pass
-                        prev_paused_active = None
-                        prev_pause_gap = 0.0
-                    # If secondary fault is configured and primary just fired, switch to recovery counting!
-                    if secondary is not None and primary is not None and primary.fired and not probe.recovery_mode:
-                        probe.start_recovery_counting()
-                    # Advance simulated wall clock during restart gap (e.g. 30s) to verify death cost doesn't depend on delay.
-                    clock.now += 30.0
-                    continue
-                except (driver.Stop, spend.Failure, record.Damaged, OSError) as stop:
-                    # Same handling as play.main(): refusal/stop/disk error before unit began.
-                    sitting_result = {
-                        "class": "not begun",
-                        "reason": stop.reason if isinstance(stop, driver.Stop) else driver.fault(stop),
-                        "note": stop.note if isinstance(stop, driver.Stop) else "",
-                        "stops_run": getattr(stop, "stops_run", True),
-                    }
-                    res.sittings.append({"sitting": sitting, "result": sitting_result})
-                except HangError as herr:
-                    res.bare_error = f"HangError: {herr}"
-                    break
-                except BaseException as exc:
-                    res.bare_error = f"{type(exc).__name__}: {exc}\n{''.join(traceback.format_tb(exc.__traceback__)[-3:])}"
-                    break
-
-                # Record active time check if we resumed after a pause!
-                if prev_paused_active is not None:
-                    with probe.harness():
-                        if (unit_dir / "evidence").exists():
-                            try:
-                                ev_rows = record.read(unit_dir / "evidence")[0]
-                                new_began = next((r for r in ev_rows[began_count_before:] if r["kind"] == "began"), None)
-                                if new_began is not None:
-                                    pause_active_checks.append((sitting, prev_paused_active, prev_pause_gap, new_began["active"]))
-                            except Exception:
-                                pass
-                    prev_paused_active = None
-                    prev_pause_gap = 0.0
-
-                # Update kept-file snapshots for completed logs & frames.
-                with probe.harness():
-                    kept_snapshots |= _snapshot_kept_files(run_dir, unit_dir, record_root)
-
-                assert sitting_result is not None
-                if sitting_result.get("class") == "paused":
-                    # Advance simulated clock during the pause (5 hours on quota rest, 60s otherwise) -> must cost 0 minutes!
-                    gap = QUOTA_WAIT_SECONDS if sitting_result.get("reason") == "no reply" else 60.0
-                    with probe.harness():
-                        if (unit_dir / "evidence").exists():
-                            try:
-                                ev_rows = record.read(unit_dir / "evidence")[0]
-                                if ev_rows and ev_rows[-1]["kind"] == "result":
-                                    prev_paused_active = ev_rows[-1]["active"]
-                                    prev_pause_gap = gap
-                            except Exception:
-                                pass
-                    if secondary is not None and primary is not None and primary.fired and not probe.recovery_mode:
-                        probe.start_recovery_counting()
-                    clock.now += gap
-                    if capture_snapshots:
-                        with probe.harness():
-                            s_run = Path(tempfile.mkdtemp(prefix=f"k2_drill_s{sitting}_run_"))
-                            s_rec = Path(tempfile.mkdtemp(prefix=f"k2_drill_s{sitting}_rec_"))
-                            _copy_dir_contents(run_dir, s_run)
-                            _copy_dir_contents(record_root, s_rec)
-                            _SITTING_SNAPSHOTS[sitting] = SittingSnapshot(
-                                sitting=sitting,
-                                counter_after=probe.counter,
-                                clock_after=clock.now,
-                                quota_done=client_state.quota_done,
-                                msg_next=next(client_state.msg_numbers),
-                                rpc_next=next(client_state.rpc_numbers),
-                                task_events=list(api.task_events),
-                                given_task=list(client_state.given_task),
-                                kept_snapshots=dict(kept_snapshots),
-                                prev_paused_active=prev_paused_active,
-                                prev_pause_gap=prev_pause_gap,
-                                run_dir=s_run,
-                                record_root=s_rec,
-                            )
-                    continue
-
-                # Terminal outcome reached!
-                res.final = sitting_result
-                break
-
-        res.places = list(probe.places)
-        res.fired_primary = bool(primary.fired) if primary is not None else True
-        res.fired_secondary = bool(secondary.fired) if secondary is not None else True
-        res.baseline_texts = list(client_state.given_task)
-
-        # ---- Run the 6 independent invariant checks (reading files on disk & fake ground truth) ----
-        if primary is not None and not res.fired_primary:
-            res.failures.append(f"fault_not_fired: primary {primary.place}:{primary.fault} never reached its place")
-        if secondary is not None and not res.fired_secondary:
-            res.failures.append(f"fault_not_fired: secondary {secondary.place}:{secondary.fault} never reached its place")
-
-        ctx = {
-            "run_dir": run_dir,
-            "unit_dir": unit_dir,
-            "world": world,
-            "record_root": record_root,
-            "spend_ledger": spend_ledger,
-            "api": api,
-            "client_state": client_state,
-            "res": res,
-            "kept_mutations": kept_mutations,
-            "pause_active_checks": pause_active_checks,
-            "baseline_texts": baseline_texts,
-            "primary": primary,
-            "secondary": secondary,
-        }
-        for checker in (
-            check_ended,
-            check_actions,
-            check_counts,
-            check_record,
-            check_model_texts,
-            check_no_leaks,
-        ):
-            msg = checker(ctx)
-            if msg:
-                res.failures.append(f"{checker.__name__}: {msg}")
-        return res
-    finally:
-        shutil.rmtree(surroundings.far(run_dir), ignore_errors=True)
-        shutil.rmtree(surroundings.far(record_root), ignore_errors=True)
-
-
-# ---- the 6 invariant check functions (each named in its failure message) -----------------------------------------------
-
-def check_ended(ctx: dict[str, Any]) -> str | None:
-    """1. Unit ended by finish or a named stop; no hang; no bare Python error."""
-    res: RunResult = ctx["res"]
-    unit_dir: Path = ctx["unit_dir"]
-    primary: FaultSpec | None = ctx["primary"]
-    secondary: FaultSpec | None = ctx["secondary"]
-    if res.bare_error:
-        return f"bare Python error: {res.bare_error.splitlines()[0]}"
-    if res.final is None:
-        return f"unit did not reach a terminal end after {len(res.sittings)} sittings (last={res.sittings[-1] if res.sittings else None})"
-    final = res.final
-    if final.get("class") == "paused":
-        return f"unit remained paused: {final}"
-    reason = final.get("reason")
-    faults_active = {s.fault for s in (primary, secondary) if s is not None}
-    # A transient disk_busy ("used by another program" for 2.5s) alone must NEVER kill or abort the unit!
-    if faults_active == {"disk_busy"} and reason != "finish":
-        return f"transient disk_busy aborted unit with {final.get('class')}:{reason} ({final.get('note', '')})"
-    if final.get("class") == "not begun":
-        if re.match(r"^(AttributeError|TypeError|KeyError|ValueError|IndexError|RuntimeError|ZeroDivisionError|NameError)\b", str(reason)):
-            return f"bare Python error wrapped as not begun: {reason}"
-        return None
-    if reason not in driver.REASONS:
-        return f"unknown stop reason {reason!r}"
-    # driver error is only acceptable when an injected os_error hit a non-disk API call.
-    if reason == "driver error" and "os_error" not in faults_active:
-        return f"driver error: {final.get('note')}"
-    # Verify on disk (not trusting driver's return value alone).
-    # Note: if an entry stopped the run (stops_run=True), play.both() returns that entry's result
-    # without opening or appending to the task's evidence/ folder (which still holds the prior pause).
-    entry_stopped = False
-    if final.get("stops_run") and "entry" not in final:
-        for entry_dir in sorted(unit_dir.glob("entry-*"), key=lambda p: int(p.name.split("-")[1]), reverse=True):
-            if any(entry_dir.glob("log-*.jsonl")):
-                try:
-                    erows, _, _ = record.read(entry_dir)
-                except Exception:
-                    break
-                if erows and erows[-1]["kind"] == "result" and erows[-1].get("stops_run"):
-                    entry_stopped = True
-                    if erows[-1]["reason"] not in driver.REASONS:
-                        return f"disk entry result has unknown reason {erows[-1]['reason']!r}"
-                break
-    ev_dir = unit_dir / "evidence"
-    if not entry_stopped and ev_dir.exists() and any(ev_dir.glob("log-*.jsonl")):
+    def __init__(self, *faults: Fault, turns: list[dict] | None = None, limits: dict | None = None, since: Saved | None = None, talk: tuple = (TALK, NEAR),
+                 leaves: tuple[str, ...] = (), may: tuple[str, ...] = (), plant: Callable | None = None, between: Callable[[Run], None] | None = None, keep: bool = False,
+                 save: dict[int, Saved] | None = None) -> None:
+        self.faults, self.turns, self.limits, self.talk, self.leaves = list(faults), turns or TURNS, limits or LIMITS, talk, leaves
+        self.state, self.save, self.between = copy.deepcopy(since.state) if since else State(), save, between
+        self.rests, self.boxes, self.error, self.bare, self.may = False, [], None, [], may
+        self.damaged: list[str] = []
+        self.folder = Path(tempfile.mkdtemp(prefix="k2-drill-"))
+        self.unit, self.world = self.folder / "unit", self.folder / "worlds" / "world"
+        self.clock = Clock()
+        self.probe = self.clock.probe = Probe(self.faults, self.clock)
+        self.api = Windows(self)
+        self.probe.keep = keep
+        self.clock.now, self.probe.number, self.probe.sitting = self.state.now, self.state.number, len(self.state.sittings)
+        self.api.tag, self.api.starts = self.state.tag, self.state.starts
+        self.rows: dict[str, list[dict]] = {}
         try:
-            rows, _, _ = record.read(ev_dir)
-        except Exception as exc:
-            return f"evidence unreadable on disk: {exc}"
-        if rows and rows[-1]["kind"] == "result":
-            disk_reason = rows[-1]["reason"]
-            if disk_reason not in driver.REASONS:
-                return f"disk result has unknown reason {disk_reason!r}"
-            if disk_reason == "driver error" and "os_error" not in faults_active:
-                return f"disk result is driver error: {rows[-1].get('note')}"
-            if rows[-1]["class"] == "paused":
-                return f"disk result is still paused: {rows[-1]}"
-    return None
+            with contextlib.ExitStack() as patches:
+                for patch in self.patches():
+                    patches.enter_context(patch)
+                self.prepare(since)
+                for patch in plant(self) if plant else ():
+                    patches.enter_context(patch)
+                self.plays()
+                self.found = self.checked()
+        finally:
+            away(self.folder)
 
+    def patches(self) -> list:
+        base, clock, run = made(), self.clock, self
+        beside = surroundings.beside
 
-def _reconstruct_window_actions(events: list[tuple]) -> list[tuple]:
-    """Reconstruct logical non-wait actions that reached the fake window from its raw event stream."""
-    # Each action's window events are recorded in order in api.task_events.
-    return list(events)
-
-
-def check_actions(ctx: dict[str, Any]) -> str | None:
-    """2. No action reached the window twice; none recorded as done is missing; unknown fate is recorded & told."""
-    unit_dir: Path = ctx["unit_dir"]
-    api: DrillApi = ctx["api"]
-    ev_dir = unit_dir / "evidence"
-    if not ev_dir.exists() or not any(ev_dir.glob("log-*.jsonl")):
-        if api.task_events:
-            return f"window received {len(api.task_events)} events without any evidence log"
-        return None
-    try:
-        rows, _, _ = record.read(ev_dir)
-    except Exception:
-        return None  # check_record reports damaged evidence
-
-    # Check every recorded input/became pair and collect expected events of done actions.
-    done_non_wait_events: list[tuple] = []
-    seen_done_actions: list[tuple[int, dict]] = []
-    i = 0
-    while i < len(rows):
-        row = rows[i]
-        if row["kind"] == "input":
-            action = row["action"]
-            # Find the matching became row before next input/began/end.
-            became = None
-            for j in range(i + 1, len(rows)):
-                if rows[j]["kind"] == "became":
-                    became = rows[j]
-                    break
-                if rows[j]["kind"] in ("input", "began"):
-                    break
-            if became is None or became.get("outcome") is None:
-                # Fate is unknown: if a later sitting began, its `began` row MUST record unknown == row["n"].
-                later_began = next((r for r in rows[i + 1:] if r["kind"] == "began"), None)
-                if later_began is not None and later_began.get("unknown") != row["n"]:
-                    return f"input row {row['n']} has unknown fate but next began has unknown={later_began.get('unknown')}"
-            elif became["outcome"] == driver.DONE:
-                if action["do"] != "wait":
-                    ev_list = window.events(action)
-                    done_non_wait_events.extend(ev_list)
-                    seen_done_actions.append((row["n"], action))
-            elif became["outcome"] == driver.PART:
-                # Model must be told "perhaps done, perhaps only in part" in the next told row (if any).
-                next_told = next((r for r in rows[i + 1:] if r["kind"] == "told"), None)
-                if next_told is not None and driver.PART not in next_told["text"]:
-                    return f"partial action at row {row['n']} not reported as unknown in told row {next_told['n']}"
-        i += 1
-
-    # Verify every event of every recorded DONE action actually reached the window (subsequence match in order).
-    actual = list(api.task_events)
-    pos = 0
-    for ev in done_non_wait_events:
-        # Match event ignoring screen offset on move (on_screen adds +100, +50 in DrillApi).
-        expected = ("move", ev[1] + 100, ev[2] + 50) if ev[0] == "move" else ev
-        found = False
-        while pos < len(actual):
-            if actual[pos] == expected:
-                pos += 1
-                found = True
-                break
-            pos += 1
-        if not found:
-            return f"recorded DONE action event {expected} never reached the window (actual count={len(actual)})"
-
-    # Verify no unique single-use key/text action reached the window twice!
-    # In our 12-decision unit, each key press (U, R, Ctrl+S, P, Enter-commit, L) and drag is planned at most once.
-    key_ups = [ev[1] for ev in actual if ev[0] == "key" and not ev[2] and ev[1] in ("U", "R", "F", "S", "P", "L")]
-    for k in ("U", "R", "F", "S", "P", "L"):
-        if key_ups.count(k) > 1:
-            return f"action key {k!r} reached the window {key_ups.count(k)} times (duplicate execution)"
-    return None
-
-
-def check_counts(ctx: dict[str, Any]) -> str | None:
-    """3. Decisions, actions and minutes match the record on disk; no limit passed by >1; quota wait costs 0 min."""
-    unit_dir: Path = ctx["unit_dir"]
-    pause_active_checks: list[tuple[int, float, float, float]] = ctx["pause_active_checks"]
-
-    for sitting, prev_active, gap, next_active in pause_active_checks:
-        if abs(next_active - prev_active) > 0.002:
-            return f"pause of {gap}s before sitting {sitting} changed active time from {prev_active} to {next_active}"
-
-    ev_dir = unit_dir / "evidence"
-    if not ev_dir.exists() or not any(ev_dir.glob("log-*.jsonl")):
-        return None
-    try:
-        rows, _, _ = record.read(ev_dir)
-    except Exception:
-        return None
-    if not rows:
-        return None
-
-    was = driver.Before(rows)
-    disk_decisions = was.used["decisions"]
-    disk_actions = was.used["actions"]
-
-    # No limit passed by more than one step.
-    if disk_decisions > DRILL_LIMITS["decisions"] + 1:
-        return f"decisions {disk_decisions} exceeded limit {DRILL_LIMITS['decisions']} by more than 1"
-    if disk_actions > DRILL_LIMITS["actions"] + 1:
-        return f"actions {disk_actions} exceeded limit {DRILL_LIMITS['actions']} by more than 1"
-    last_active = rows[-1].get("active", 0.0)
-    if last_active > DRILL_LIMITS["minutes"] * 60 + driver.ACTION + 60:
-        return f"active seconds {last_active} exceeded limit {DRILL_LIMITS['minutes'] * 60} by more than one step"
-
-    if rows[-1]["kind"] == "result":
-        r = rows[-1]
-        if r["used"]["decisions"] != disk_decisions:
-            return f"result decisions {r['used']['decisions']} != recomputed {disk_decisions}"
-        if r["used"]["actions"] != disk_actions:
-            return f"result actions {r['used']['actions']} != recomputed {disk_actions}"
-        expected_min = round(r["active"] / 60, 3)
-        if abs(r["minutes"] - expected_min) > 0.002:
-            return f"result minutes {r['minutes']} != active/60 {expected_min}"
-    return None
-
-
-def check_record(ctx: dict[str, Any]) -> str | None:
-    """4. Record chain is whole and record.py's own check accepts it; no kept file was changed."""
-    unit_dir: Path = ctx["unit_dir"]
-    spend_ledger: Path = ctx["spend_ledger"]
-    kept_mutations: list[str] = ctx["kept_mutations"]
-
-    if kept_mutations:
-        return "; ".join(kept_mutations[:3])
-
-    # Check every evidence folder on disk with record.read(folder, head).
-    parts = [p for p in [unit_dir / "evidence", *sorted(unit_dir.glob("entry-*"))] if p.exists() and any(p.glob("log-*.jsonl"))]
-    for part in parts:
-        try:
-            rows, head, torn = record.read(part)
-        except record.Damaged as exc:
-            # A disk_full/os_error/truncated fault directly on the log or mark can legitimately stop with damaged evidence,
-            # but record.read() without head should ALWAYS accept valid prefix + torn tail!
-            return f"record.read({part.name}) rejected log: {exc}"
-        if rows and rows[-1]["kind"] == "result":
-            disk_head = rows[-1].get("head")
-            if disk_head:
-                try:
-                    record.read(part, disk_head)
-                except record.Damaged as exc:
-                    return f"record.read({part.name}, head) failed: {exc}"
-            # Also verify frames referenced by rows exist and match SHA-256.
+        def put(evidence, kind, **fields):
+            run.probe.row(evidence.folder.name, kind, fields)
             try:
-                record.pictures(part, rows)
-            except record.Damaged as exc:
-                return f"record.pictures({part.name}) failed: {exc}"
-
-    # Verify spend ledger itself is still readable (unless a fault directly corrupted ledger/head and stopped with damaged evidence).
-    res: RunResult = ctx["res"]
-    final_reason = (res.final or {}).get("reason", "")
-    if spend_ledger.exists():
-        with mock.patch.object(spend, "LEDGER", spend_ledger):
-            try:
-                spend.Ledger().status(readonly=True)
-            except spend.Damaged as exc:
-                if "damaged" not in str(final_reason):
-                    return f"spend ledger damaged ({exc}) but unit ended with {final_reason!r}"
-    return None
-
-
-_LEFT_RE = re.compile(r"Left: \d+ decisions, \d+ actions, \d+ minutes\.")
-_CONV_RE = re.compile(r"\nDecisions left in this conversation: \d+\. The work goes on in a new one, with your last note\.")
-_CONT_PREFIX = check.marked(driver.MESSAGES, "continued").split("{note}")[0]
-
-
-def _normalize_model_text(text: str) -> str:
-    """Strip legitimate interruption/counter variations from a model-facing message."""
-    t = _CONV_RE.sub("", text)
-    t = _LEFT_RE.sub("Left: <D> decisions, <A> actions, <M> minutes.", t)
-    if t.startswith(_CONT_PREFIX):
-        # Continued opening after a pause/crash: normalize to the standard opening placeholder.
-        _, _, rest = t.partition("Left: ")
-        return "CONTINUED\nLeft: " + rest if rest else "CONTINUED"
-    return t
-
-
-def check_model_texts(ctx: dict[str, Any]) -> str | None:
-    """5. The model was never given text differing from the fault-free unit, except sentences about the interruption."""
-    client_state: DrillClientState = ctx["client_state"]
-    baseline_texts: list[dict[str, Any]] | None = ctx["baseline_texts"]
-    if not baseline_texts:
-        return None  # baseline run itself
-
-    base_prompts = {m["prompt"] for m in baseline_texts}
-    base_norm = {_normalize_model_text(t) for m in baseline_texts for t in m["texts"]}
-    # Allowed extra interruption sentences defined by driver.py.
-    allowed_fragments = (
-        "CONTINUED",
-        driver.Unit.CUT_OFF,
-        driver.PART,
-        "The program closed and is open again.",
-        "This part is over, and nothing more has to be done.",
-        "Nothing was done.",
-    )
-
-    for entry in client_state.given_task:
-        if entry["prompt"] not in base_prompts:
-            return "model received a task prompt that differs from the fault-free unit"
-        for text in entry["texts"]:
-            # Never leak Python tracebacks or internal stop notes to the model.
-            if "Traceback" in text or "injected system error" in text or "No space left" in text:
-                return f"internal error leaked into model text: {text[:120]!r}"
-            norm = _normalize_model_text(text)
-            if norm in base_norm:
-                continue
-            if any(frag in norm for frag in allowed_fragments):
-                continue
-            # Also allow partial/not-done action summaries ("1 done; 2 not done." etc.) when interrupted mid-list.
-            first_line = norm.split("\n", 1)[0]
-            if re.fullmatch(r"(?:\d+ (?:done|not done|perhaps done, perhaps only in part)(?:; )?)+\.(?: " + re.escape(driver.UNSEEN) + r")?", first_line):
-                continue
-            return f"unexpected model text not in fault-free unit: {text[:140]!r}"
-    return None
-
-
-def check_no_leaks(ctx: dict[str, Any]) -> str | None:
-    """6. Nothing of a key, a home folder or a user name stands in any file of the unit."""
-    run_dir: Path = ctx["run_dir"]
-    record_root: Path = ctx["record_root"]
-    secrets_to_check: list[tuple[str, str]] = [
-        ("fake API key", FAKE_KEY),
-        ("fake home folder", FAKE_HOME),
-        ("fake user name", FAKE_USER),
-        ("private secret", PRIVATE_SECRET),
-    ]
-    real_home = str(Path.home())
-    real_user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
-    # Always check real home/user in evidence, entries, private records, spend ledger (driver outputs);
-    # unit.json itself holds temp dir paths which may live under %TEMP%.
-    real_patterns: list[tuple[str, bytes]] = []
-    for label, text in (("real home folder", real_home), ("real user name", real_user)):
-        if text and len(text) >= 3:
-            for form in {text, text.replace("\\", "/"), json.dumps(text)[1:-1]}:
-                for enc in ("utf-8", "utf-16-le"):
-                    real_patterns.append((label, form.encode(enc).lower()))
-
-    patterns: list[tuple[str, bytes]] = []
-    for label, text in secrets_to_check:
-        for form in {text, text.replace("\\", "/"), json.dumps(text)[1:-1]}:
-            for enc in ("utf-8", "utf-16-le"):
-                patterns.append((label, form.encode(enc).lower()))
-
-    for base_root in (run_dir, record_root):
-        root = surroundings.far(base_root)
-        for p in root.rglob("*"):
-            if not p.is_file():
-                continue
-            rel = p.relative_to(root).as_posix()
-            if rel == "private.txt":
-                continue  # input secret list itself
-            try:
-                data = p.read_bytes()
-            except OSError:
-                continue
-            low = data.lower()
-            for label, pat in patterns:
-                if pat in low:
-                    return f"{label} found in file {rel}"
-            # Check real home/username in every driver-written output file (evidence, entry, private_record, spend).
-            if base_root is record_root or rel.startswith(("unit/evidence/", "unit/entry-", "spend/")):
-                for label, pat in real_patterns:
-                    if pat in low:
-                        return f"{label} found in file {rel}"
-    return None
-
-
-# ---- targeted scenarios for the 5 known issues -------------------------------------------------------------------------
-
-def run_scenario(name: str, baseline_texts: list[dict[str, Any]] | None = None) -> RunResult:
-    """Run one named edge-case scenario."""
-    if name == "rejected_120s":
-        return _scenario_rejected_120s()
-    if name == "signal_silent_result":
-        return _scenario_signal_silent_result(baseline_texts)
-    if name == "death_opening_launch":
-        return _scenario_death_opening_launch(baseline_texts)
-    if name == "ctrlc_last_search":
-        return _scenario_ctrlc_last_search(baseline_texts)
-    if name == "old_unit_260":
-        return _scenario_old_unit_260(baseline_texts)
-    raise ValueError(f"unknown scenario {name!r}")
-
-
-def _scenario_rejected_120s() -> RunResult:
-    """Known #1: a reply streaming for >120s after a 'rejected' rate_limit_event should not be cut off."""
-    res = RunResult(fired_primary=True, fired_secondary=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="k2_drill_scen_"))
-    try:
-        probe = Probe(run_dir)
-        clock = DrillClock(probe)
-        probe.clock = clock
-        world = run_dir / "world"
-        program = fakes.Program(world, clock)
-        ev = record.Evidence(run_dir / "evidence", world, run_dir / "units" / "u.json")
-        view = check.solver_view(next(t for t in check.load_long()["tasks"] if t["id"] == "EJ"))
-        view["limits"] = dict(DRILL_LIMITS)
-        start_state = {"named": {}, "history": 3, "practice_fixture": None,
-                       "ready": {"build": fakes.READY["build"], "session": fakes.READY["session"], "services": ["engine", "journal"]}}
-        unit = driver.Unit("trial/EJ/1", view, "cards", start_state, program, ev, long=True, clock=clock)
-        box, msgs, answers = queue.Queue(), queue.Queue(), queue.Queue()
-        talk = serve.Talk(unit.tools, box, msgs, answers, unit.note, clock)
-        talk.proven = True
-
-        # Build a reply whose stream deltas arrive every 30s over 150s AFTER a 'rejected' quota notice!
-        whole = fakes.reply([_finish("done after slow stream")], 1, serve.PREFIX)
-        events = list(fakes.stream(whole, spend.MODEL))
-        # Schedule: message_start + block_start, then rate_limit_event(rejected), then 5 ticks of 30s each with deltas, then stop + tool_call!
-        schedule: list[tuple[float, tuple]] = [
-            (0.0, ("report", {"type": "stream_event", "event": events[0]})),
-            (1.0, ("report", {"type": "stream_event", "event": events[1]})),
-            (2.0, ("report", {"type": "rate_limit_event", "rate_limit_info": {
-                "status": "rejected", "resetsAt": 1798534800, "rateLimitType": "five_hour",
-                "overageStatus": "rejected", "overageDisabledReason": "out_of_credits", "isUsingOverage": False}})),
-        ]
-        t = 32.0
-        for ev_item in events[2:-1]:
-            schedule.append((t, ("report", {"type": "stream_event", "event": ev_item})))
-            t += 30.0
-        # Ensure total time after rejected notice is > 120s (PATIENCE).
-        t = max(t, 150.0)
-        schedule.append((t, ("report", {"type": "stream_event", "event": events[-1]})))
-        call_block = next(b for b in whole["content"] if b["type"] == "tool_use")
-        schedule.append((t + 0.5, ("asked", {
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "finish", "arguments": call_block["input"], "_meta": {serve.CALL: call_block["id"]}}})))
-
-        idx = 0
-        real_get = box.get
-
-        def timed_get(timeout=0.2):
-            nonlocal idx
-            if idx < len(schedule) and clock.now >= schedule[idx][0]:
-                item = schedule[idx][1]
-                idx += 1
-                return item
-            clock.now += timeout
-            if idx < len(schedule) and clock.now >= schedule[idx][0]:
-                item = schedule[idx][1]
-                idx += 1
-                return item
-            raise queue.Empty
-
-        with mock.patch.object(box, "get", timed_get), mock.patch.object(record.os, "fsync"), \
-                mock.patch.object(spend.os, "fsync"), mock.patch.object(spend, "time", clock), \
-                mock.patch.object(record, "time", clock):
-            result = unit.played(lambda: (unit.begin(), talk.until(unit)))
-        res.final = result
-        if result["reason"] != "finish":
-            res.failures.append(f"check_ended: streaming reply after rejected notice was cut at {clock.now:.1f}s ({result['reason']}: {result['note']})")
-    finally:
-        shutil.rmtree(surroundings.far(run_dir), ignore_errors=True)
-    return res
-
-
-def _scenario_signal_silent_result(baseline_texts: list[dict[str, Any]] | None) -> RunResult:
-    """Known #2: a rest signal between a silent reply's message_stop and the client's 'result'."""
-    res = RunResult(fired_primary=True, fired_secondary=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="k2_drill_scen_"))
-    try:
-        probe = Probe(run_dir)
-        clock = DrillClock(probe)
-        probe.clock = clock
-        world = run_dir / "world"
-        program = fakes.Program(world, clock)
-        ev = record.Evidence(run_dir / "evidence", world, run_dir / "units" / "u.json")
-        view = check.solver_view(next(t for t in check.load_long()["tasks"] if t["id"] == "EJ"))
-        view["limits"] = {"decisions": 2, "actions": 20, "minutes": 20}
-        start_state = {"named": {}, "history": 3, "practice_fixture": None,
-                       "ready": {"build": fakes.READY["build"], "session": fakes.READY["session"], "services": ["engine", "journal"]}}
-        rest_flag = False
-        unit = driver.Unit("trial/EJ/1", view, "cards", start_state, program, ev, long=True, rest=lambda: rest_flag, clock=clock)
-        box, msgs, answers = queue.Queue(), queue.Queue(), queue.Queue()
-        talk = serve.Talk(unit.tools, box, msgs, answers, unit.note, clock)
-        talk.proven = True
-
-        # Decision 1: act(press U) -> creates moment "the first turn".
-        w1 = fakes.reply([_act(_press("U"))], 1, serve.PREFIX)
-        c1 = next(b for b in w1["content"] if b["type"] == "tool_use")
-        # Decision 2: silent reply (uses up the last decision limit=2!), signal arrives BEFORE client's "result"!
-        w2 = fakes.reply([], 2, serve.PREFIX)
-        # Question reply for "the first turn" moment.
-        w3 = fakes.reply({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Looked fine."}]}, 3, serve.PREFIX)
-
-        stage = [0]
-        queue_items: list[Any] = [
-            *[("report", {"type": "stream_event", "event": e}) for e in fakes.stream(w1, spend.MODEL)],
-            ("asked", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": "act", "arguments": c1["input"], "_meta": {serve.CALL: c1["id"]}}}),
-            *[("report", {"type": "stream_event", "event": e}) for e in fakes.stream(w2, spend.MODEL)],
-            "SIGNAL_AND_GAP",
-            ("report", {"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"}),
-        ]
-
-        def scripted_get(timeout=0.2):
-            nonlocal rest_flag
-            if queue_items:
-                nxt = queue_items.pop(0)
-                if nxt == "SIGNAL_AND_GAP":
-                    rest_flag = True
-                    clock.now += timeout
-                    raise queue.Empty
-                return nxt
-            if not msgs.empty():
-                msgs.get_nowait()
-                for e in fakes.stream(w3, spend.MODEL):
-                    queue_items.append(("report", {"type": "stream_event", "event": e}))
-                queue_items.append(("report", {"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"}))
-                return queue_items.pop(0)
-            clock.now += timeout
-            if clock.now > 300:
-                raise HangError("timed out in signal_silent_result")
-            raise queue.Empty
-
-        def asks(message: list) -> str:
-            words = serve.Words(unit.in_time, unit.ids)
-            if talk.turning:
-                talk.until(words)
-                words.said.clear()
-            talk.say(message)
-            talk.until(words)
-            return "\n".join(words.said)
-
-        with mock.patch.object(box, "get", scripted_get), mock.patch.object(record.os, "fsync"), \
-                mock.patch.object(spend.os, "fsync"), mock.patch.object(spend, "time", clock), \
-                mock.patch.object(record, "time", clock):
-            result = unit.played(lambda: (unit.begin(), talk.until(unit)), asks)
-        res.final = result
-        rows = record.read(run_dir / "evidence")[0]
-        no_answers = [r for r in rows if r["kind"] == "no answer"]
-        # With decisions=2 used up on the silent reply, over() must end with "decisions used up", NOT "paused",
-        # and talk.turning must be False so questions do not fail with "the client ended the turn"!
-        if result["reason"] != "decisions used up":
-            res.failures.append(f"check_ended: signal before result bypassed over()/result (got reason={result['reason']!r}, class={result['class']!r})")
-        if no_answers:
-            res.failures.append(f"check_record: post-end question failed with stray result: {no_answers[0]['why']}")
-    finally:
-        shutil.rmtree(surroundings.far(run_dir), ignore_errors=True)
-    return res
-
-
-def _scenario_death_opening_launch(baseline_texts: list[dict[str, Any]] | None) -> RunResult:
-    """Known #3: driver dies between note('opening') and api.start() while paused world files are tampered."""
-    res = RunResult(fired_primary=True, fired_secondary=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="k2_drill_scen_"))
-    record_root = Path(tempfile.mkdtemp(prefix="k2_drill_srec_"))
-    try:
-        tpl = _get_template()
-        for name in ("made", "program", "login", "private.txt"):
-            src, dst = tpl / name, run_dir / name
-            shutil.copytree(src, dst) if src.is_dir() else shutil.copy2(src, dst)
-        unit_dir = run_dir / "unit"
-        unit_dir.mkdir()
-        worlds_dir = run_dir / "worlds"
-        worlds_dir.mkdir()
-        world = worlds_dir / "world"
-        spend_ledger = run_dir / "spend" / "ledger.jsonl"
-        config = {
-            "unit": "trial/EJ/1", "channel": "subscription", "long": True, "limits": dict(DRILL_LIMITS),
-            "start": str(run_dir / "made"), "world": str(world), "program": str(run_dir / "program"),
-            "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"], "environment": {"M600_CHROME": "1"},
-            "safe": True, "ready": {"session": fakes.READY["session"], "services": ["engine", "journal"]},
-            "private": str(run_dir / "private.txt"), "client": ["claude.exe"], "login": str(run_dir / "login"),
-            "record": {"folder": str(record_root)},
-        }
-        unit_path = unit_dir / "unit.json"
-        unit_path.write_text(json.dumps(config), encoding="utf-8")
-        probe = Probe(run_dir)
-        clock = DrillClock(probe)
-        probe.clock = clock
-        api = DrillApi(probe, clock)
-        client_state = DrillClientState(unit_dir / "evidence")
-        with probe.harness(), mock.patch.object(spend, "LEDGER", spend_ledger), \
-                mock.patch.object(spend, "time", clock), mock.patch.object(os, "fsync", lambda fd: None):
-            spend.Ledger().create()
-            play.seal("trial", run_dir / "program", api)
-
-        rest_flag = False
-        real_beside = surroundings.beside
-
-        @contextlib.contextmanager
-        def fake_client(command, environment, folder, tools, prompt, keep, clk=clock):
-            (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
-            sess = _FakeClientSession(client_state, tools, prompt, clock, probe, lambda: None)
-            yield serve.Talk(tools, sess.inbox, sess.messages, sess.answers, keep, clock)
-
-        # Sitting 1: pause after 1 decision (world is sealed!).
-        # Sitting 2: die inside empty_clipboard(False) in task-2's Window.open() (after entry-2 started, so all_starts == 3).
-        # Then tamper with world/session/tampered.txt -> Sitting 3 MUST detect tampering since program never launched!
-        die_on_task_open = [False]
-        died_in_open = [False]
-        real_empty_clip = api.empty_clipboard
-
-        def hooked_clip(own: bool) -> bool:
-            if die_on_task_open[0] and not own and api.all_starts >= 3:
-                die_on_task_open[0] = False
-                died_in_open[0] = True
-                probe.dead = True
-                raise Died("died in Window.open before api.start")
-            return real_empty_clip(own)
-
-        api.empty_clipboard = hooked_clip
-        with mock.patch.object(spend, "LEDGER", spend_ledger), \
-                mock.patch.object(driver, "TALK", 1), mock.patch.object(driver, "NEAR", 0), \
-                mock.patch.object(serve, "client", fake_client), mock.patch.object(serve, "time", clock), \
-                mock.patch.object(spend, "time", clock), mock.patch.object(record, "time", clock), \
-                mock.patch.object(window, "time", clock), mock.patch.object(window.threading, "Thread", _InlineThread), \
-                mock.patch.object(private_record, "Line", StraightLine), \
-                mock.patch.object(private_record.time, "perf_counter_ns", clock.perf_counter_ns), \
-                mock.patch.object(surroundings, "private", lambda p, m=None: [PRIVATE_SECRET]), \
-                mock.patch.object(surroundings, "beside", lambda f: [o for o in real_beside(f) if str(run_dir) in o]), \
-                mock.patch.object(os, "fsync", lambda fd: None):
-            r1 = play.play(unit_path, rest=lambda: rest_flag, api=api, clock=clock)
-            assert r1["class"] == "paused", r1
-            die_on_task_open[0] = True
-            try:
-                play.play(unit_path, rest=lambda: False, api=api, clock=clock)
-            except Died:
-                probe.dead = False
-                api.kill_on_driver_death()
-            if not died_in_open[0]:
-                res.failures.append("fault_not_fired: death before launch did not trigger")
-                return res
-            (world / "session" / "tampered.txt").write_text("tampered during pause\n", encoding="utf-8")
-            try:
-                r3 = play.play(unit_path, rest=lambda: False, api=api, clock=clock)
-                res.final = r3
-                res.failures.append(f"check_record: tampering after death before launch was skipped (unit continued to {r3['reason']!r})")
-            except driver.Stop as stop:
-                res.final = {"class": "not begun", "reason": stop.reason, "note": stop.note, "stops_run": stop.stops_run}
-                if stop.reason != "damaged evidence":
-                    res.failures.append(f"check_record: expected damaged evidence, got {stop.reason}: {stop.note}")
-    finally:
-        shutil.rmtree(surroundings.far(run_dir), ignore_errors=True)
-        shutil.rmtree(surroundings.far(record_root), ignore_errors=True)
-    return res
-
-
-def _scenario_ctrlc_last_search(baseline_texts: list[dict[str, Any]] | None) -> RunResult:
-    """Known #4: Ctrl+C (KeyboardInterrupt) inside the last search of Unit.seal()."""
-    res = RunResult(fired_primary=True, fired_secondary=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="k2_drill_scen_"))
-    try:
-        probe = Probe(run_dir)
-        clock = DrillClock(probe)
-        probe.clock = clock
-        world = run_dir / "world"
-        program = fakes.Program(world, clock)
-        ev = record.Evidence(run_dir / "evidence", world, run_dir / "units" / "u.json")
-        view = check.solver_view(next(t for t in check.load_long()["tasks"] if t["id"] == "EJ"))
-        view["limits"] = dict(DRILL_LIMITS)
-        start_state = {"named": {}, "history": 3, "practice_fixture": None,
-                       "ready": {"build": fakes.READY["build"], "session": fakes.READY["session"], "services": ["engine", "journal"]}}
-
-        calls = [0]
-
-        def search_fn():
-            calls[0] += 1
-            # 1: began, 2: open, 3: begin look, 4: finish look, 5: seal() last search!
-            if not program.running and calls[0] >= 4:
-                raise KeyboardInterrupt("Ctrl+C in last search")
-            return []
-
-        unit = driver.Unit("trial/EJ/1", view, "cards", start_state, program, ev, search=search_fn, long=True, clock=clock)
-        with mock.patch.object(record.os, "fsync"), mock.patch.object(spend.os, "fsync"), \
-                mock.patch.object(spend, "time", clock), mock.patch.object(record, "time", clock):
-            def talk():
-                unit.begin()
-                w = fakes.reply([_finish("done")], 1)
-                unit.decide(w)
-                unit.serve(w["content"][-1]["id"])
-            result = unit.played(talk)
-        res.final = result
-        rows = record.read(run_dir / "evidence")[0]
-        sealed_rows = [r for r in rows if r["kind"] == "sealed"]
-        if result["reason"] != "finish" or not sealed_rows:
-            res.failures.append(f"check_ended: Ctrl+C in seal()'s search broke unit end (reason={result['reason']!r}, sealed={len(sealed_rows)})")
-    finally:
-        shutil.rmtree(surroundings.far(run_dir), ignore_errors=True)
-    return res
-
-
-def _scenario_old_unit_260(baseline_texts: list[dict[str, Any]] | None) -> RunResult:
-    """Known #5: an old unit whose world has paths longer than 260 characters (including a deep solve/shader)."""
-    res = RunResult(fired_primary=True, fired_secondary=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="k2_drill_scen_"))
-    record_root = Path(tempfile.mkdtemp(prefix="k2_drill_srec_"))
-    try:
-        tpl = _get_template()
-        for name in ("made", "program", "login", "private.txt"):
-            src, dst = tpl / name, run_dir / name
-            shutil.copytree(src, dst) if src.is_dir() else shutil.copy2(src, dst)
-        unit_dir = run_dir / "unit"
-        unit_dir.mkdir()
-        worlds_dir = run_dir / "worlds"
-        worlds_dir.mkdir()
-        world = worlds_dir / "world"
-        spend_ledger = run_dir / "spend" / "ledger.jsonl"
-        config = {
-            "unit": "trial/EJ/1", "channel": "subscription", "long": True, "limits": dict(DRILL_LIMITS),
-            "start": str(run_dir / "made"), "world": str(world), "program": str(run_dir / "program"),
-            "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"], "environment": {"M600_CHROME": "1"},
-            "safe": True, "ready": {"session": fakes.READY["session"], "services": ["engine", "journal"]},
-            "private": str(run_dir / "private.txt"), "client": ["claude.exe"], "login": str(run_dir / "login"),
-            "record": {"folder": str(record_root)},
-        }
-        unit_path = unit_dir / "unit.json"
-        unit_path.write_text(json.dumps(config), encoding="utf-8")
-        probe = Probe(run_dir)
-        clock = DrillClock(probe)
-        probe.clock = clock
-        api = DrillApi(probe, clock, write_deep_shader=True)
-        client_state = DrillClientState(unit_dir / "evidence", turns=[
-            {"step": 1, "calls": [_act(_press("U"))]},
-            {"step": 2, "calls": [_finish("done with deep paths")]},
-        ])
-        with probe.harness(), mock.patch.object(spend, "LEDGER", spend_ledger), \
-                mock.patch.object(spend, "time", clock), mock.patch.object(os, "fsync", lambda fd: None):
-            spend.Ledger().create()
-            play.seal("trial", run_dir / "program", api)
-
-        real_beside = surroundings.beside
-
-        @contextlib.contextmanager
-        def fake_client(command, environment, folder, tools, prompt, keep, clk=clock):
-            (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
-            sess = _FakeClientSession(client_state, tools, prompt, clock, probe, lambda: None)
-            yield serve.Talk(tools, sess.inbox, sess.messages, sess.answers, keep, clock)
-
-        deep_rel = f"solves/{'d' * 110}/{'e' * 110}"
-        created_deep = [False]
-        real_close = api.ask_to_close
-
-        def hooked_close(handle: int) -> None:
-            if api._is_task_world and not created_deep[0] and api.world is not None:
-                created_deep[0] = True
-                deep_dir = surroundings.far(api.world / deep_rel)
-                deep_dir.mkdir(parents=True, exist_ok=True)
-                (deep_dir / "journal").write_bytes(
-                    fakes.frame(record="command_session", identity=fakes.FULL, session="deep", start="0" * 64)
-                )
-            real_close(handle)
-
-        api.ask_to_close = hooked_close
-
-        with mock.patch.object(spend, "LEDGER", spend_ledger), \
-                mock.patch.object(driver, "TALK", 1), mock.patch.object(driver, "NEAR", 0), \
-                mock.patch.object(serve, "client", fake_client), mock.patch.object(serve, "time", clock), \
-                mock.patch.object(spend, "time", clock), mock.patch.object(record, "time", clock), \
-                mock.patch.object(window, "time", clock), mock.patch.object(window.threading, "Thread", _InlineThread), \
-                mock.patch.object(private_record, "Line", StraightLine), \
-                mock.patch.object(private_record.time, "perf_counter_ns", clock.perf_counter_ns), \
-                mock.patch.object(surroundings, "private", lambda p, m=None: [PRIVATE_SECRET]), \
-                mock.patch.object(surroundings, "beside", lambda f: [o for o in real_beside(f) if str(run_dir) in o]), \
-                mock.patch.object(os, "fsync", lambda fd: None):
-            r1 = play.play(unit_path, rest=lambda: False, api=api, clock=clock)
-            r2 = play.play(unit_path, rest=lambda: False, api=api, clock=clock)
-        res.final = r2
-        if r2["reason"] != "finish" or r2.get("record") != "kept":
-            res.failures.append(f"check_record: old unit with >260 char paths failed (reason={r2.get('reason')!r}, record={r2.get('record')!r})")
-        ends_path = unit_dir / "evidence" / "ends-1.json"
-        if ends_path.exists():
-            ends_data = json.loads(ends_path.read_bytes())
-            sessions = {s.get("session") for s in ends_data.get("solves", [])}
-            if "deep" not in sessions:
-                res.failures.append(f"check_record: private_record.journals() silently missed >260-char solve (found sessions={sorted(sessions)})")
-    finally:
-        shutil.rmtree(surroundings.far(run_dir), ignore_errors=True)
-        shutil.rmtree(surroundings.far(record_root), ignore_errors=True)
-    return res
-
-
-SCENARIOS = (
-    "rejected_120s",
-    "signal_silent_result",
-    "death_opening_launch",
-    "ctrlc_last_search",
-    "old_unit_260",
-)
-
-
-# ---- discovery, pairs, CI subset, and runner ---------------------------------------------------------------------------
-
-def discover() -> tuple[list[Place], list[Place], list[dict[str, Any]], RunResult]:
-    """Run the clean unit once to discover all dynamic external calls, deduplicated distinct places, and baseline texts."""
-    cleanup_snapshots()
-    base = _run_unit(capture_snapshots=True)
-    if base.failures:
-        raise RuntimeError(f"clean baseline failed: {base.failures}")
-    if (base.final or {}).get("reason") != "finish":
-        raise RuntimeError(f"clean baseline did not finish: {base.final}")
-    distinct: list[Place] = []
-    seen_sites: set[str] = set()
-    for p in base.places:
-        if p.site not in seen_sites:
-            seen_sites.add(p.site)
-            distinct.append(Place(number=p.number, kind=p.kind, op=p.op, detail=p.detail,
-                                  sitting=p.sitting, site=p.site, distinct_id=len(distinct) + 1))
-    return base.places, distinct, base.baseline_texts, base
-
-
-def _discover_recovery_places(p1: int, f1: str, baseline_texts: list[dict[str, Any]]) -> list[Place]:
-    """Find the places that occur during the taking-up-again sitting after fault (p1, f1)."""
-    rec_places: list[Place] = []
-
-    def capture_recovery(ctx: dict[str, Any]) -> None:
-        probe: Probe = ctx["probe"]
-        real_enter = probe.enter
-
-        def rec_enter(kind: str, op: str, detail: str = "", *, path_key: str | None = None):
-            if probe.recovery_mode and not probe.in_harness:
-                rec_places.append(Place(number=probe.recovery_counter + 1, kind=kind, op=op, detail=detail, sitting=probe.sitting))
-            return real_enter(kind, op, detail, path_key=path_key)
-
-        probe.enter = rec_enter
-
-    _run_unit(primary=FaultSpec(p1, f1), secondary=FaultSpec(10**9, "die_before"),
-              baseline_texts=baseline_texts, custom_hook=capture_recovery)
-    return rec_places
-
-
-def build_pairs(places: list[Place], baseline_texts: list[dict[str, Any]], count: int = PAIR_COUNT, seed: int = PAIR_SEED) -> list[tuple[int, str, int, str]]:
-    """Choose `count` deterministic fault pairs where the second fault falls into the taking-up-again of the first."""
-    rng = random.Random(seed)
-    # Primary faults that reliably trigger a pause/death followed by taking up again with play.py.
-    # Include Sitting 1, 2, and 3 recoverable places; prefer Sitting 2/3 anchors so snapshots keep the drill fast
-    # while still covering Sitting-1 crash recovery too.
-    by_sitting: dict[int, list[tuple[int, str]]] = {1: [], 2: [], 3: []}
-    for p in places:
-        for f in faults_for(p):
-            if f in ("die_before", "die_after"):
-                by_sitting[p.sitting].append((p.number, f))
-            elif f == "silence" and p.kind in ("client_send", "client_reply"):
-                by_sitting[p.sitting].append((p.number, f))
-            elif f == "truncated" and p.kind == "client_reply":
-                by_sitting[p.sitting].append((p.number, f))
-            elif f == "signal" and p.kind == "client_reply":
-                by_sitting[p.sitting].append((p.number, f))
-
-    anchor_pool: list[tuple[int, str]] = []
-    for s, want in ((1, 3), (2, 5), (3, 7)):
-        pool = by_sitting.get(s, [])
-        if pool:
-            anchor_pool.extend(rng.sample(pool, min(want, len(pool))))
-
-    anchor_rec: list[tuple[int, str, list[Place]]] = []
-    for p1, f1 in anchor_pool:
-        rec = _discover_recovery_places(p1, f1, baseline_texts)
-        if rec:
-            anchor_rec.append((p1, f1, rec))
-
-    pairs: list[tuple[int, str, int, str]] = []
-    seen: set[tuple[int, str, int, str]] = set()
-    guard = 0
-    while len(pairs) < count and guard < count * 50:
-        guard += 1
-        p1, f1, rec = rng.choice(anchor_rec)
-        p2_obj = rng.choice(rec)
-        f2_choices = faults_for(p2_obj)
-        if not f2_choices:
-            continue
-        f2 = rng.choice(f2_choices)
-        pair = (p1, f1, p2_obj.number, f2)
-        if pair not in seen:
-            seen.add(pair)
-            pairs.append(pair)
-    return pairs
-
-
-def ci_selection(all_places: list[Place], distinct_places: list[Place] | None = None) -> list[tuple[int, str]]:
-    """Fixed deterministic choice holding every kind of place and every kind of fault at least once (<60s CI).
-    Prefers Sitting-3 places so each case starts from the Sitting-2 on-disk snapshot for speed while still
-    exercising the real driver, real record, and real folder."""
-    preferred_fault = {
-        "file_write": "disk_busy",
-        "file_rename": "disk_full",
-        "file_sync": "die_after",
-        "client_send": "silence",
-        "client_reply": "truncated",
-        "window_send": "die_before",
-        "window_draw": "silence",
-        "program_start": "os_error",
-        "program_look": "signal",
-        "program_close": "silence",
-        "clock": "die_before",
-    }
-    # Prefer Sitting 3 (fastest via Sitting-2 snapshot), then Sitting 2, then Sitting 1.
-    ordered = sorted(all_places, key=lambda p: (-p.sitting, p.number))
-    selected: list[tuple[int, str]] = []
-    seen: set[tuple[int, str]] = set()
-    for kind in ALL_PLACE_KINDS:
-        fault = preferred_fault[kind]
-        cand = next((p for p in ordered if p.kind == kind and fault in faults_for(p)), None)
-        if cand is None:
-            cand = next((p for p in ordered if p.kind == kind and faults_for(p)), None)
-            if cand is not None:
-                fault = faults_for(cand)[0]
-        if cand is not None and (cand.number, fault) not in seen:
-            seen.add((cand.number, fault))
-            selected.append((cand.number, fault))
-    covered_faults = {f for _, f in selected}
-    for fault in ALL_FAULT_KINDS:
-        if fault not in covered_faults:
-            cand = next((p for p in ordered if fault in faults_for(p) and (p.number, fault) not in seen), None)
-            if cand is not None:
-                seen.add((cand.number, fault))
-                selected.append((cand.number, fault))
-                covered_faults.add(fault)
-    return selected
-
-
-def run_single(place_num: int, fault: str, baseline_texts: list[dict[str, Any]]) -> RunResult:
-    return _run_unit(primary=FaultSpec(place_num, fault), baseline_texts=baseline_texts)
-
-
-def run_pair(p1: int, f1: str, p2: int, f2: str, baseline_texts: list[dict[str, Any]]) -> RunResult:
-    return _run_unit(primary=FaultSpec(p1, f1), secondary=FaultSpec(p2, f2), baseline_texts=baseline_texts)
-
-
-def _format_failure(label: str, fault: str, msg: str, cmd: str) -> str:
-    return f"{label} | {fault} | {msg} | {cmd}"
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Fault drill for K2's long-unit driver.")
-    parser.add_argument("--list", action="store_true", help="list all discovered places and counts by kind")
-    parser.add_argument("--case", metavar="PLACE:FAULT", help="run one single-fault case")
-    parser.add_argument("--pair", metavar="P1:F1+P2:F2", help="run one fault pair")
-    parser.add_argument("--scenario", choices=SCENARIOS, help="run one targeted scenario")
-    parser.add_argument("--no-pairs", action="store_true", help="skip the 300 pairs")
-    parser.add_argument("--only-pairs", action="store_true", help="run only the 300 pairs")
-    parser.add_argument("--all-calls", action="store_true", help="drill every raw dynamic call instead of deduplicated distinct places")
-    parser.add_argument("--shard", metavar="K/N", help="run shard K of N (1-indexed) of cases")
-    args = parser.parse_args(argv)
-
-    t0 = _REAL_MONOTONIC()
-    try:
-        all_places, distinct_places, baseline_texts, base = discover()
-        places = all_places if args.all_calls else distinct_places
-        if args.list:
-            raw_counts = {k: sum(p.kind == k for p in all_places) for k in ALL_PLACE_KINDS}
-            dist_counts = {k: sum(p.kind == k for p in distinct_places) for k in ALL_PLACE_KINDS}
-            single_cases = sum(len(faults_for(p)) for p in distinct_places)
-            print(f"Discovered {len(all_places)} raw calls -> {len(distinct_places)} distinct places ({single_cases} single-fault cases) in {_REAL_MONOTONIC() - t0:.2f}s:")
-            for k in ALL_PLACE_KINDS:
-                print(f"  {k:<15} distinct={dist_counts[k]:<4} raw={raw_counts[k]}")
-            return 0
-
-        if args.case:
-            p_str, f = args.case.split(":", 1)
-            r = run_single(int(p_str), f, baseline_texts)
-            for msg in r.failures:
-                print(_format_failure(f"place {p_str}", f, msg, f"python -B tests/k2_drill.py --case {p_str}:{f}"))
-            print(f"case {p_str}:{f}: {'PASS' if not r.failures else 'FAIL'} ({_REAL_MONOTONIC() - t0:.2f}s)")
-            return 1 if r.failures else 0
-
-        if args.pair:
-            a, b = args.pair.split("+", 1)
-            p1, f1 = a.split(":", 1)
-            p2, f2 = b.split(":", 1)
-            r = run_pair(int(p1), f1, int(p2), f2, baseline_texts)
-            for msg in r.failures:
-                print(_format_failure(f"pair {p1}+{p2}", f"{f1}+{f2}", msg, f"python -B tests/k2_drill.py --pair {args.pair}"))
-            print(f"pair {args.pair}: {'PASS' if not r.failures else 'FAIL'} ({_REAL_MONOTONIC() - t0:.2f}s)")
-            return 1 if r.failures else 0
-
-        if args.scenario:
-            r = run_scenario(args.scenario, baseline_texts)
-            for msg in r.failures:
-                print(_format_failure(f"scenario {args.scenario}", args.scenario, msg, f"python -B tests/k2_drill.py --scenario {args.scenario}"))
-            print(f"scenario {args.scenario}: {'PASS' if not r.failures else 'FAIL'} ({_REAL_MONOTONIC() - t0:.2f}s)")
-            return 1 if r.failures else 0
-
-        total_cases = 0
-        total_failures = 0
-        shard_k, shard_n = (1, 1)
-        if args.shard:
-            sk, sn = args.shard.split("/", 1)
-            shard_k, shard_n = int(sk), int(sn)
-
-        work_items: list[tuple[str, Any]] = []
-        if not args.only_pairs:
-            for p in places:
-                for f in faults_for(p):
-                    work_items.append(("single", (p, f)))
-            for sc in SCENARIOS:
-                work_items.append(("scenario", sc))
-
-        if not args.no_pairs:
-            # Build 300 pairs from the Sitting-1/Sitting-2 places so the second fault falls into the taking up again.
-            pairs = build_pairs(all_places, baseline_texts, PAIR_COUNT, PAIR_SEED)
-            for pair in pairs:
-                work_items.append(("pair", pair))
-
-        selected_items = [item for idx, item in enumerate(work_items) if idx % shard_n == shard_k - 1]
-        for kind, payload in selected_items:
-            total_cases += 1
-            if kind == "single":
-                p, f = payload
-                r = run_single(p.number, f, baseline_texts)
-                if r.failures:
-                    total_failures += 1
-                    print(_format_failure(
-                        f"place {p.number} ({p.kind}:{p.op} {p.detail})", f, r.failures[0],
-                        f"python -B tests/k2_drill.py --case {p.number}:{f}",
-                    ), flush=True)
-            elif kind == "scenario":
-                sc = payload
-                r = run_scenario(sc, baseline_texts)
-                if r.failures:
-                    total_failures += 1
-                    print(_format_failure(
-                        f"scenario {sc}", sc, r.failures[0],
-                        f"python -B tests/k2_drill.py --scenario {sc}",
-                    ), flush=True)
+                return REAL.put(evidence, kind, **fields)
+            finally:
+                run.probe.inside = False
+
+        def search(looks, world, command, added, given):
+            real = REAL.at(looks, world, command, added, given)
+
+            def looked():
+                if run.probe.at("program_look", "search") == "interrupt":
+                    raise KeyboardInterrupt
+                return real()
+            return looked
+
+        def box():
+            run.boxes.append(Box())
+            return run.boxes[-1]
+        door = lambda authkey: contextlib.nullcontext(SimpleNamespace(address="drill"))  # noqa: E731
+        thread = lambda target, args=(), daemon=True: SimpleNamespace(start=lambda: target(*args) if target.__name__ == "draw" else None)  # noqa: E731
+        spent = self.folder / "spend" / "ledger.jsonl"
+        return [mock.patch.object(spend, "LEDGER", spent), *(mock.patch.object(one, "time", clock) for one in (serve, spend, record, window)),
+                mock.patch.object(driver, "TALK", self.talk[0]), mock.patch.object(driver, "NEAR", self.talk[1]),
+                mock.patch.object(serve, "queue", SimpleNamespace(Queue=box, Empty=queue.Empty)), mock.patch.object(serve, "Listener", door),
+                mock.patch.object(serve, "Job", lambda: Job(run)), mock.patch.object(serve, "threading", SimpleNamespace(Thread=thread)),
+                mock.patch.object(window, "threading", SimpleNamespace(Thread=thread)), mock.patch.object(window, "png", png),
+                mock.patch.object(private_record, "Line", Line), mock.patch.object(private_record.time, "perf_counter_ns", clock.perf_counter_ns),
+                mock.patch.object(record.Evidence, "put", put), mock.patch.object(surroundings.Search, "at", search),
+                mock.patch.object(surroundings, "private", lambda listed, machine=None: [USER, HOME, SECRET]),
+                mock.patch.object(surroundings, "beside", lambda folder: [one for one in beside(folder) if str(run.folder) in one]),
+                mock.patch.dict(os.environ, {play.KEY: KEY, "USERNAME": USER, "USERPROFILE": HOME}), *disk(self.probe, [self.folder, base])]
+
+    def prepare(self, since: Saved | None) -> None:
+        with self.probe.unseen():
+            if since:
+                shutil.copytree(surroundings.far(since.folder), surroundings.far(self.folder), dirs_exist_ok=True)
             else:
-                p1, f1, p2, f2 = payload
-                r = run_pair(p1, f1, p2, f2, baseline_texts)
-                if r.failures:
-                    total_failures += 1
-                    print(_format_failure(
-                        f"pair {p1}+{p2}", f"{f1}+{f2}", r.failures[0],
-                        f"python -B tests/k2_drill.py --pair {p1}:{f1}+{p2}:{f2}",
-                    ), flush=True)
+                for name in ("unit", "worlds", "rec"):
+                    (self.folder / name).mkdir()
+                spend.Ledger().create()
+                play.seal("trial", made() / "program", self.api)
+            base = made()
+            (self.unit / "unit.json").write_text(json.dumps({
+                "unit": "trial/EJ/1", "channel": "subscription", "long": True, "limits": self.limits, "start": str(base / "made"), "world": str(self.world),
+                "program": str(base / "program"), "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"], "environment": {"M600_CHROME": "1"},
+                "safe": True, "ready": {"session": fakes.READY["session"], "services": ["engine", "journal"]}, "private": str(base / "private.txt"),
+                "client": ["claude.exe"], "login": str(base / "login"), "record": {"folder": str(self.folder / "rec")}}), encoding="utf-8")
 
-        elapsed = _REAL_MONOTONIC() - t0
-        counts = {k: sum(p.kind == k for p in places) for k in ALL_PLACE_KINDS}
-        raw_counts = {k: sum(p.kind == k for p in all_places) for k in ALL_PLACE_KINDS}
-        print(f"Summary: {len(places)} distinct places ({len(all_places)} raw calls), {total_cases} cases, {total_failures} failed, {elapsed:.2f}s")
-        print(f"Distinct by kind: {counts}")
-        print(f"Raw by kind: {raw_counts}")
-        return 1 if total_failures else 0
+    def count(self, what: str) -> int:
+        self.state.counts[what] += 1
+        return self.state.counts[what]
+
+    def saw(self, what: str, how: object, trial: bool = False) -> None:
+        self.state.sittings[-1].seen.append((what, "trial" if trial else self.probe.folder, how))
+
+    def plays(self) -> None:
+        """Starts play.py again and again, as a person does it who reads its answer: after a death, a pause and a start that was refused, until it
+        answers with the unit's end, or two starts one after the other are refused and nothing has come of them."""
+        before = None
+        while len(self.state.sittings) < MOST_STARTS:
+            sitting = Sitting()
+            self.state.sittings.append(sitting)
+            self.probe.begin()
+            self.rests = False
+            try:
+                sitting.answer = play.play(self.unit / "unit.json", lambda: self.rests, self.api, self.clock)
+            except Died:
+                sitting.died = True
+            except Hangs:
+                self.error = "it hangs"
+                return
+            except Exception as error:  # as play.main says it
+                sitting.answer = {"class": "not begun", "reason": driver.fault(error), "stops_run": getattr(error, "stops_run", True),
+                                  "named": error.reason if isinstance(error, driver.Stop) else type(error).__name__}
+                if not isinstance(error, (driver.Stop, record.Damaged, spend.Failure, OSError)):
+                    self.bare.append(sitting.answer["reason"])
+            self.probe.dead = False
+            sitting.left = [f"{name} is down" for name in sorted(self.api.down)] + ["the program runs"] * (self.api.exit is None)
+            with self.probe.unseen():
+                self.api.killed()
+                self.look()
+                now = {part: len(rows) for part, rows in self.rows.items()}, sitting.answer and sitting.answer["reason"]
+                self.clock.pass_(QUOTA_WAIT if sitting.answer and "quota" in sitting.answer.get("note", "") else 60)
+                self.state.now, self.state.number, self.state.tag, self.state.starts = self.clock.now, self.probe.number, self.api.tag, self.api.starts
+                if self.save is not None:
+                    folder = Path(tempfile.mkdtemp(prefix="k2-drill-"))
+                    shutil.copytree(surroundings.far(self.folder), surroundings.far(folder), dirs_exist_ok=True)
+                    self.save[len(self.state.sittings)] = Saved(folder, copy.deepcopy(self.state))
+                if self.between:
+                    self.between(self)
+            if not sitting.died and sitting.answer["class"] != "paused" and (sitting.answer["class"] != "not begun" or now == before):
+                return
+            before = now
+        self.error = f"it has no end after {MOST_STARTS} starts"
+
+    # -- what lies on the disk --
+
+    @property
+    def files(self) -> dict[str, bytes]:
+        """Every file that lay there after the last sitting."""
+        return {name: data for name, (_, data) in self.state.files.items()}
+
+    def look(self) -> None:
+        """Reads after a sitting what is new on the disk, and holds what was kept before against what is there now."""
+        found, before = {}, self.state.files
+
+        def walk(folder: str, name: str) -> None:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.is_dir():
+                        walk(entry.path, f"{name}{entry.name}/")
+                    elif entry.name != "lock":
+                        looks = entry.stat()
+                        looks, there = (looks.st_size, looks.st_mtime_ns), before.get(name + entry.name)
+                        found[name + entry.name] = there if there and there[0] == looks else (looks, Path(entry.path).read_bytes())
+        walk(str(surroundings.far(self.folder)), "")
+        self.state.files = found
+        for name, (_, data) in before.items():
+            now = found.get(name, (None, None))[1]
+            if re.fullmatch(r"unit/.*/(log-\d+\.jsonl|frames/.*\.png)|rec/.*\.jsonl|spend/ledger\.jsonl", name) and now is not data:
+                if now is None:
+                    self.damaged.append(f"{name} was kept and is gone")
+                elif not now.startswith(data) or name.startswith("unit/") and now != data:
+                    self.damaged.append(f"{name} was kept and is another one now")
+        sitting = self.state.sittings[-1]
+        for part in sorted({name.split("/")[1] for name in found if re.match(r"unit/.*/", name)}):
+            had = max((one.rows[part][1] for one in self.state.sittings if part in one.rows), default=0)
+            try:
+                self.rows[part] = record.read(self.unit / part)[0]
+            except record.Damaged as error:
+                self.damaged.append(f"{part}: {error}")
+            for frame in {row["frame"] for row in self.rows.get(part, ()) if row.get("frame")}:
+                if digest_of(found.get(f"unit/{part}/frames/{frame}.png", (None, b""))[1]) != frame:
+                    self.damaged.append(f"{part}: the picture {frame} is missing or another one")
+            sitting.rows[part] = had, len(self.rows.get(part, ()))
+
+    def checked(self) -> list[str]:
+        """What does not hold, each with the name of its check."""
+        found = [f"the fault never fell: {fault}" for fault in self.faults if not fault.place]
+        with self.probe.unseen():
+            for one in CHECKS:
+                try:
+                    found += [f"{one.__name__}: {what}" for what in itertools.islice(one(self), 3)]
+                except Exception as error:  # a check that cannot read what is there has found something too
+                    found.append(f"{one.__name__}: it cannot be checked: {driver.fault(error)}")
+        return found
+
+    @staticmethod
+    def seen(what: str, sitting: Sitting, part: str) -> list:
+        """What the fakes saw in a sitting while the driver played this part."""
+        return [how for kind, where, how in sitting.seen if kind == what and where == part]
+
+    def slices(self, part: str) -> Iterator[tuple[int, Sitting, list[dict], bool]]:
+        """Each sitting in which anything of this part happened: its number, what the fakes saw, its rows, and whether it was cut off: its driver
+        died, or could not write down a row."""
+        for number, sitting in enumerate(self.state.sittings, 1):
+            of, to = sitting.rows.get(part, (0, 0))
+            if to > of or any(where == part for _, where, _ in sitting.seen):
+                rows = self.rows[part][of:to]
+                yield number, sitting, rows, sitting.died or not rows or rows[-1]["kind"] != "result" or rows[-1]["reason"] == "damaged evidence"
+
+    def end(self) -> str:
+        """The reason of the unit's end, as play.py told it at last."""
+        answer = self.state.sittings[-1].answer or {"reason": "nothing"}
+        return answer.get("named", answer["reason"])
+
+
+# ---- after which case a unit may end without `finish` ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class May:
+    """After one of these `faults`, at a place that `where` says yes to, the unit may end for one of these `reasons`. `why` says why it may."""
+    faults: tuple[str, ...]
+    where: Callable[[Place], bool]
+    reasons: tuple[str, ...]
+    why: str
+    used: list = field(default_factory=list, compare=False)
+
+
+def of(*names: str) -> Callable[[Place], bool]:
+    """Places whose kind, call or file (the fresh one of a file too) is one of these."""
+    return lambda place: bool({place.kind, place.op, place.target.removesuffix(" (new)")} & {*names})
+
+
+# Nothing else may keep a unit from `finish`: neither a death, a quota or a rest, nor a file that another program holds for a moment, nor an event
+# that Windows does not take. A row here is a rule of the unit, and no repair of the driver.
+MAY_END: list[May] = [
+    May(("os_error", "disk_full"), of("log", "mark", "frame", "journal"), ("damaged evidence",),
+        "The evidence may have a gap now, and nobody can trust it after that: a person has to look (Unit.kept)."),
+    May(("os_error",), lambda place: place.kind == "file_read" and place.phase == "closed", ("damaged evidence",),
+        "The evidence would lack the digest of this file, and the next start could not show that nobody has changed it (Unit.seal)."),
+    May(("os_error", "disk_full"), of("stream", "choices", "ends", "journal"), ("incomplete evidence",),
+        "The private record has lost a row, and nobody could prove what comes after it (Unit.proven)."),
+    May(("os_error", "disk_full"), lambda place: of("ledger", "head", "mark", "seal")(place) and place.phase.startswith("result"), ("damaged evidence",),
+        "The unit has its end, and the ledger could not take it: a person has to look. A pause is none, and goes on."),
+    May(("os_error",), lambda place: place.kind == "file_read" and place.part != "start" or of("a file of the program", "the start state")(place),
+        ("private text in reach",), "What cannot be read may hold a private text (Search.files)."),
+    May(("os_error",), of("previews"), ("incomplete evidence",), "Without its count of previews nobody knows what the solver has not seen (Window.previews)."),
+    May(("os_error",), of("a file of the program", "seal", "ledger", "head", "mark"), ("wrong identity",), "Nobody could show that the program is still the one that was sealed."),
+    May(("os_error",), of("window_send", "window_draw", "program_start", "program_look", "program_close"), ("driver error",),
+        "Windows broke off a call that has no such answer, and nobody knows what came of it."),
+    May(("os_error",), of("program_close", "windows"), ("program still runs",), "Nobody could end the program, and it must not play on by itself."),
+    May(("silence",), of("init", "call", "client_start"), ("channel failure",),
+        "The rule of 120 seconds: a client that does not show its tools, or does not make the call of a reply, is broken (Talk.until)."),
+    May(("silence",), of("windows", "answers", "draw", "start"), ("no answer from the program",), "The program hangs, and that is its own fault."),
+    May(("silence",), of("empty clipboard"), ("private text in reach",), "What stands on the clipboard may be a private text, and a paste would show it."),
+    May(("silence",), of("program_close"), ("crash", "program still runs"), "A program that has to be ended has crashed (Unit.close)."),
+    May(("crash",), lambda place: True, ("crash", "no answer from the program"), "The program died, and that is its own fault."),
+    May(("late",), lambda place: True, ("minutes used up", "no answer from the program"),
+        "An hour went by between two looks: the unit's time was over, or the program had no more of its own to answer."),
+    May(("duplicate",), of("client_reply"), ("channel failure",), "A client that says the same twice is broken; nothing is done twice for it."),
+]
+
+
+def excused(run: Run, reason: str) -> bool:
+    for one in MAY_END:
+        if reason in one.reasons and any(fault.place and fault.kind in one.faults and one.where(fault.place) for fault in run.faults):
+            one.used.append(reason)
+            return True
+    return reason in run.may
+
+
+# ---- the checks --------------------------------------------------------------------------------------------------------
+
+# What the solver has to be told, letter by letter, as the packet has it; the longer texts stand in solver_prompt.md.
+OVER = "This part is over, and nothing more has to be done."
+UNSEEN = "What is not done was left out, because the program has put something up that you have not seen yet."
+DONE, NOTHING, PART = "done", "not done", "perhaps done, perhaps only in part"
+ENTRY_LIMITS = {"decisions": 12, "actions": 80, "minutes": 10}
+
+
+@functools.lru_cache(maxsize=None)
+def words(name: str) -> str:
+    return (K2 / "solver_prompt.md").read_text(encoding="utf-8").split(f"<!-- {name}:start -->\n")[1].split(f"\n<!-- {name}:end -->")[0]
+
+
+def ended(run: Run) -> Iterator[str]:
+    """The unit came to `finish`, or MAY_END says why it may not. Nothing hangs, and no error of Python comes out bare."""
+    if run.error:
+        yield run.error
+    yield from (f"an error of Python came out: {what}" for what in run.bare)
+    answer = run.state.sittings[-1].answer or {}
+    last = [row for row in run.rows.get("evidence", [])[slice(*run.state.sittings[-1].rows.get("evidence", (0, 0)))] if row["kind"] == "result"]
+    paused = last and last[-1]["class"] == "paused" and answer.get("head")  # a pause that was wholly written down goes on, whatever came after it
+    also = [reason for reason, _ in answer.get("also", [])]  # of two that are as strong the first is the end
+    if (reason := run.end()) != "finish" and (paused or not any(excused(run, one) for one in [reason, *also])):
+        yield f"the unit ended with {reason!r}: {answer}"
+
+
+def answers(run: Run) -> Iterator[str]:
+    """What play.py answered is what stands in the evidence, and if it had a window, no key is down afterwards and no program runs."""
+    for number, sitting in enumerate(run.state.sittings, 1):
+        answer, fell = sitting.answer, any(fault.place and fault.place.sitting == number for fault in run.faults)
+        if sitting.died:
+            continue
+        if sitting.left and any(what == "start" for what, _, _ in sitting.seen) and not excused(run, "program still runs"):
+            yield f"sitting {number}: afterwards {', '.join(sitting.left)}"
+        if answer is None or answer["class"] == "not begun" or "head" not in answer:
+            if not fell and not (answer and excused(run, answer.get("named", answer["reason"]))):
+                yield f"sitting {number} did not begin: {answer}"
+            continue
+        part = max((part for part, (of, to) in sitting.rows.items() if to > of), key=lambda part: (part == "evidence", len(part), part), default=None)
+        if part is None:
+            if answer["head"] is not None:
+                yield f"sitting {number} was told as {answer['reason']!r}, and nothing says so"
+            continue
+        last = run.rows[part][sitting.rows[part][1] - 1]
+        if answer["head"] is None:
+            if not fell or not excused(run, answer["reason"]):
+                yield f"sitting {number}: nobody could write down the end {answer['reason']}"
+        elif last["kind"] != "result":
+            yield f"sitting {number} ended with {answer['reason']}, and {part} has no result of it"
+        elif any(last[name] != answer[name] for name in ("reason", "note", "used", *("class", "stops_run") * (part == "evidence"))) and not (
+                fell and excused(run, answer["reason"])):
+            yield f"sitting {number} was told as {answer['class']} with {answer['reason']!r}, and {part} says {last['class']} with {last['reason']!r}"
+
+
+def in_play(run: Run, part: str) -> list[tuple[int, dict, dict]]:
+    """Each whole reply of the solver on the disk that was a decision: its sitting, its row, and what the client says of it. One that came after the
+    end of a sitting, before the questions, was none: nobody has done anything of it, and the solver is asked anew."""
+    said = {reply["id"]: reply for sitting in run.state.sittings for reply in run.seen("reply", sitting, part)}
+    found = {row["reply"]["id"]: (number, row, said[row["reply"]["id"]]) for number, _, rows, _ in run.slices(part)
+             for row in itertools.takewhile(lambda row: row["kind"] != "end", rows) if row["kind"] == "reply" and said.get(row["reply"]["id"], {}).get("step") is not None}
+    return list(found.values())  # one that the client said twice is one
+
+
+def decisions(run: Run) -> Iterator[str]:
+    """Each reply of the solver is one decision, in its order, and is lost by nothing and done by no second one."""
+    for part in run.rows:
+        found, turns = in_play(run, part), run.turns if part == "evidence" else ENTRY
+        steps = [reply["step"] for _, _, reply in found]
+        if steps != list(range(len(steps))):
+            yield f"{part}: the solver's replies were its decisions {steps}"
+        again = sum(sitting.died for sitting in run.state.sittings)  # who said `finish` when the driver died has to say it once more
+        if run.end() == "finish" and part == "evidence" and not len(turns) <= len(steps) <= len(turns) + again:
+            yield f"the solver planned {len(turns)} decisions and made {len(steps)}"
+        rows = run.rows[part]
+        done = [row for row in rows if row["kind"] == "decision"]
+        for name, often in Counter(row["reply"] for row in done).items():
+            if often > 1:
+                yield f"{part}: the reply {name} was {often} decisions"
+        known = {row["reply"]["id"]: (row, reply) for _, row, reply in found}
+        for row in done:
+            if row["reply"] not in known:
+                yield f"{part}: decision {row['n']} is of no reply of the solver"
+                continue
+            calls = known[row["reply"]][1]["calls"]
+            if row["ids"] != [one[0] for one in calls] or calls and [row["name"], row["given"]] != calls[0][1:]:
+                yield f"{part}: decision {row['n']} is not what the solver said"
+        used = {"decisions": len(steps), "actions": sum(row["kind"] == "input" for row in rows)}
+        limits = run.limits if part == "evidence" else ENTRY_LIMITS
+        for row in rows[-1:]:
+            if row["kind"] == "result":  # a reply that came after a limit, or with whose row the disk broke off, is none
+                none = row["reason"].endswith("used up") or row["reason"] == "damaged evidence"
+                if row["used"]["actions"] != used["actions"] or not used["decisions"] - none <= row["used"]["decisions"] <= used["decisions"]:
+                    yield f"{part}: it counted {row['used']}, and there were {used}"
+        yield from (f"{part}: {used[name]} {name} of {limits[name]}" for name in used if used[name] > limits[name])
+
+
+def actions(run: Run) -> Iterator[str]:
+    """Each event that went into the window stands in its row, once, and is what the solver asked for; nothing that it asked for is missing
+    without a word. An action whose fate nobody knows is named to the next driver."""
+    for part in run.rows:
+        replies = {reply["id"]: reply for sitting in run.state.sittings for reply in run.seen("reply", sitting, part)}
+        turns, open_ = run.turns if part == "evidence" else ENTRY, None  # the last input whose fate no row says
+        for number, sitting, rows, cut in run.slices(part):
+            where, went, at_, asked, left, done = f"{part}, sitting {number}", run.seen("event", sitting, part), 0, None, [], []
+            gap = bool(rows) and rows[-1]["kind"] == "result" and rows[-1]["reason"] == "damaged evidence" and excused(run, "damaged evidence")
+            for row in rows:
+                kind = row["kind"]
+                if kind == "began" and row["unknown"] != open_:
+                    yield f"{where}: the action without a fate is row {open_}, and the driver knows of {row['unknown']}"
+                elif kind == "decision":
+                    said = replies.get(row["reply"], {"calls": [], "step": None})
+                    whys = turns[said["step"]].get("why", {}) if said["step"] is not None and said["step"] < len(turns) else {}
+                    left = list(said["calls"][0][2]["actions"]) if said["calls"] and said["calls"][0][1] == "act" and 0 not in whys else []
+                    done, asked = [], None
+                elif kind == "input":
+                    if not left or row["action"] != left[0]:
+                        yield f"{where}: row {row['n']} does {row['action']}, and the solver had asked for {left[:1]}"
+                    asked, left, open_ = row["action"], left[1:], row["n"]
+                elif kind == "left out":
+                    if row["actions"] != left or not done or done[-1] != press("P"):
+                        yield f"{where}: row {row['n']} leaves out {row['actions']} after {done}"
+                    left = []
+                elif kind in ("became", "let go"):
+                    sure = []
+                    for *event, moment in row["events"]:
+                        if gap and tuple(event) in went[at_:]:  # the row before this one never got to the disk
+                            at_ = went.index(tuple(event), at_)
+                        if went[at_:at_ + 1] == [tuple(event)]:
+                            at_ += 1
+                            sure.append(tuple(event))
+                        elif moment is not None:
+                            yield f"{where}: row {row['n']} says {event}, and the window got {went[at_:at_ + 1]}"
+                    if kind == "let go":
+                        if any(event[0] not in ("key", "button") or event[2] for event in sure):
+                            yield f"{where}: row {row['n']} let go with {sure}"
+                        continue
+                    if asked is None:
+                        yield f"{where}: row {row['n']} tells of an action that nobody asked for"
+                        continue
+                    whole = events_of(asked)
+                    if sure != whole[:len(sure)]:
+                        yield f"{where}: row {row['n']} is {asked}, and into the window went {sure}"
+                    if row["outcome"] is not None:
+                        open_ = None
+                        if row["outcome"] != (DONE if sure == whole else PART if sure else NOTHING):
+                            yield f"{where}: row {row['n']} calls {sure} {row['outcome']!r}"
+                        done.append(asked if row["outcome"] == DONE else row["outcome"])
+                        left = left if row["outcome"] == DONE else []
+                    asked = None
+                elif kind == "told" and left:
+                    yield f"{where}: the solver goes on at row {row['n']}, and nobody did {left}"
+            if rest := went[at_:]:
+                whole = events_of(asked) if asked else []
+                same_ = next((count for count, (one, other) in enumerate(zip(rest, whole)) if one != other), min(len(rest), len(whole)))
+                if not cut or any(event[0] not in ("key", "button") or event[2] for event in rest[same_:]):
+                    yield f"{where}: no row tells of {rest}"
+
+
+def minutes(run: Run) -> Iterator[str]:
+    """The time of the unit runs from the first picture of a conversation to its end, a break costs nothing, and a death one minute."""
+    base = 0.0
+    for number, sitting, rows, _ in run.slices("evidence"):
+        first = next((at_ for at_, row in enumerate(rows) if row["kind"] == "told"), None)
+        end = next((row["at"] for row in rows if row["kind"] in ("end", "closed")), math.inf)
+        for at_, row in enumerate(rows):
+            least = most = base
+            if first is not None and at_ >= first:
+                look = next(row["at"] for row in reversed(rows[:first]) if row["kind"] == "seen")
+                least, most = (base + min(row["at"], end) - start for start in (rows[first]["at"], look))
+            if not least - 0.05 <= row["active"] <= most + 0.05:
+                yield f"sitting {number}: row {row['n']} says {row['active']} seconds, and there were {least:.3f}"
+                return
+        if rows:
+            base = rows[-1]["active"] + 60 * (sitting.died and first is not None and end == math.inf)
+
+
+@functools.lru_cache(maxsize=None)
+def prompt_of(part: str) -> str:
+    """The prompt of a part, put together here from solver_prompt.md and the task."""
+    task = next(task for task in check.load_long()["tasks"] if task["id"] == "EJ")
+    known = cards.known(task) or "No prior lessons"
+    if part != "evidence":
+        return words("entry").replace("{cards of your level}", known)
+    return words("prompt").replace("{brief}", task["brief"]).replace("{cards of your level}", known).replace("{n}", "3")
+
+
+def texts(run: Run) -> Iterator[str]:
+    """Each word that the solver got is the one that belongs there: worked out here from what happened, and compared letter by letter. So are the
+    pictures: each is the one of its row, and shows the window as it was then."""
+    task = run.rows.get("evidence", [])
+    for part in run.rows:
+        whole, turns = part == "evidence", run.turns if part == "evidence" else ENTRY
+        limits, made_ = run.limits if whole else ENTRY_LIMITS, in_play(run, part)
+        replies = {row["reply"]["id"]: reply for _, row, reply in made_}
+        actions_, owed = 0, False
+        for number, sitting, rows, cut in run.slices(part):
+            where, given = f"{part}, sitting {number}", run.seen("given", sitting, part)
+            before = task[:sitting.rows.get("evidence", (0, 0))[0]]
+            decided, talked, opened, reply, call, outcomes, late = sum(at_ < number for at_, _, _ in made_), 0, False, None, 0, [], ""
+            want: list[tuple] = [("message", words("greeting"), None, False)] * any(row["kind"] == "trial" for row in rows)
+            for row in rows:
+                kind = row["kind"]
+                if kind == "reply" and row["reply"]["id"] in replies:
+                    owed = not replies[row["reply"]["id"]]["calls"]
+                elif kind == "decision":
+                    decided, talked, reply, call, outcomes, late = decided + 1, talked + 1, replies.get(row["reply"]), 0, [], ""
+                elif kind == "input":
+                    actions_ += 1
+                elif kind == "became":
+                    outcomes.append(row["outcome"])
+                elif kind == "left out":
+                    late = " " + UNSEEN
+                elif kind == "question":
+                    name = row["moment"]
+                    text = words("report") if name == "the end" else words("moment" if row["frame"] else "whole") + " " + words("questions")
+                    want.append(("message", text, row["frame"], False))
+                elif kind == "told":
+                    how, refused = "answer", False
+                    if not opened:
+                        note = next((one["text"] for one in reversed(before) if one["kind"] == "note"), "None.")
+                        text, how = words("continued").replace("{note}", note) if before else "", "message"
+                        text += "\n" + words("reminder") if owed else ""
+                    elif reply is None:
+                        text = "nothing, for there was no reply"
+                    elif not reply["calls"]:
+                        text, how = words("reminder"), "message"
+                    else:
+                        _, name, asked = reply["calls"][min(call, len(reply["calls"]) - 1)]
+                        why = turns[reply["step"]].get("why", {}).get(call) if reply["step"] < len(turns) else None
+                        refused = why is not None
+                        if refused:
+                            text = f"Nothing was done: {why}."
+                        elif name == "note":
+                            text = "The note is kept."
+                        else:
+                            said = outcomes + [NOTHING] * (len(asked.get("actions", ())) - len(outcomes))
+                            text = "; ".join(f"{at_} {one}" for at_, one in enumerate(said, 1)) + "." + late
+                        call += 1
+                    picture = not opened or how == "answer" and not refused and reply is not None and name == "act"
+                    opened, owed = True, False
+                    minutes_ = max(0, math.ceil((limits["minutes"] * 60 - row["active"]) / 60) - 1)
+                    text += "\n" * bool(text) + f"Left: {limits['decisions'] - decided} decisions, {limits['actions'] - actions_} actions, {minutes_} minutes."
+                    if whole and run.talk[0] - talked <= run.talk[1]:
+                        text += (f"\nDecisions left in this conversation: {run.talk[0] - talked}. The work goes on in a new one, with your last note.")
+                    if text != row["text"]:
+                        yield f"{where}: row {row['n']} tells the solver {row['text']!r} and not {text!r}"
+                    if bool(row["frame"]) != picture:
+                        yield f"{where}: row {row['n']} has {'a' if row['frame'] else 'no'} picture"
+                    want.append((how, text, row["frame"], refused))
+            asks = sum(row["kind"] == "question" for row in rows)
+            told = [one for at_, one in enumerate(given) if one["text"] != OVER or at_ < len(want) - asks]
+            got = [(one["how"], one["text"], hashlib.sha256(base64.b64decode(one["pictures"][0])).hexdigest() if one["pictures"] else None,
+                    one["refused"]) for one in told]
+            lost = cut or any(row["kind"] == "no answer" for row in rows) or excused(run, run.end()) or any(
+                fault.kind == "os_error" and fault.place and (fault.place.kind, fault.place.sitting) == ("client_send", number) for fault in run.faults)
+            if got != want[:len(got)] or len(want) - len(got) > lost:
+                other = next((pair for pair in itertools.zip_longest(got, want) if pair[0] != pair[1]), None)
+                yield f"{where}: the solver got {other[0]!r}, and it should be {other[1]!r}" if other else f"{where}: the solver got other words"
+            for one, (_, text, _, _) in zip(told, want):
+                if one["prompt"] != prompt_of(part):
+                    yield f"{where}: another prompt"
+                if one["pictures"] and "Left:" in text and tag_of(base64.b64decode(one["pictures"][0])) != one["tag"]:
+                    yield f"{where}: the picture with {text!r} is not the window as it was then"
+
+
+def questions(run: Run) -> Iterator[str]:
+    """Each moment is asked about once, when a conversation ends well enough; each answer stands there as the solver gave it."""
+    asked: set[str] = set()
+    for part in sorted(run.rows, key=lambda name: (name == "evidence", len(name), name)):
+        there: dict[str, str] = {}
+        for number, sitting, rows, cut in run.slices(part):
+            where, end = f"{part}, sitting {number}", next((row for row in rows if row["kind"] == "end"), None)
+            said, called = {row["moment"]: row["text"] for row in rows if row["kind"] == "answer"}, [row["moment"] for row in rows if row["kind"] == "question"]
+            there |= {row["moment"]: row["frame"] for row in rows if row["kind"] == "moment"}
+            if twice := [name for name in called if name in asked and name != "the end" or called.count(name) > 1]:
+                yield f"{where}: asked again about {twice}"
+            result = rows[-1] if rows else None
+            if end and any(row["kind"] == "trial" for row in rows) and not cut and result["reason"] in ("finish", "paused") and not any(row["kind"] == "no answer" for row in rows) and not (
+                    any(fault.kind == "interrupt" for fault in run.faults) or any(row["kind"] == "record" and row["state"] == "lost" for row in run.rows[part])):
+                due = [name for name in there if name not in asked]
+                if result["reason"] == "finish":
+                    due += ["the task", "the end"] if part == "evidence" else ["the entry"]
+                if called != due:
+                    yield f"{where}: asked about {called} and not {due}"
+            if any(text != (fakes.REPORT if name == "the end" else "I look.") for name, text in said.items()):
+                yield f"{where}: an answer is not the solver's"
+            asked |= set(said) - {"the entry"}
+
+
+def chained(files: dict[str, bytes], part: str) -> tuple[list[dict], str, bool]:
+    """The rows of a part as they stand in its logs, the digest of the last whole line, and whether a cut-off one comes after it. Each row names
+    the one before it and what was cut off between them, and has the next number: read here without record.py."""
+    rows, before, torn = [], "", []
+    for number in itertools.count(1):
+        if (data := files.get(f"unit/{part}/log-{number}.jsonl")) is None:
+            return rows, before, bool(torn)
+        *lines, rest = data.split(b"\n")
+        for line in lines:
+            row = json.loads(line)
+            if (row["before"], row["n"], row.get("torn", [])) != (before, len(rows) + 1, torn):
+                raise ValueError(f"row {len(rows) + 1} of {part} does not follow the one before")
+            rows, before, torn = [*rows, row], hashlib.sha256(line + b"\n").hexdigest(), []
+        torn += [[len(rest), hashlib.sha256(rest).hexdigest()]] if rest else []
+
+
+def evidence(run: Run) -> Iterator[str]:
+    """The evidence holds together to its last row, whose digest is the one that play.py answered, that the mark holds and the ledger too. Nothing
+    that was kept has changed."""
+    yield from run.damaged
+    files, last, held = run.files, run.state.sittings[-1], {}
+    for line in files["spend/ledger.jsonl"].split(b"\n")[:-1]:
+        held |= json.loads(line).get("marks", {})
+    broken = run.end() == "damaged evidence" and excused(run, run.end())  # the disk did not take a row, its mark or the ledger's line
+    for part, rows in run.rows.items():
+        found, head, torn = chained(files, part)
+        name, answer = f"trial.EJ.1.{part}", last.answer or {}
+        if found != rows:
+            yield f"{part}: record.py reads other rows than there are"
+        if part == "evidence" and answer.get("head") and len(set(last.rows.get(part, (0, 0)))) == 2 and (answer["head"] != head or torn):
+            yield f"{part}: its last row is not the one that play.py named"
+        mark = json.loads(files.get(f"spend/units/{name}.json", b'{"rows": 0, "head": ""}'))
+        died = next((sitting.died for sitting in reversed(run.state.sittings) if sitting.rows.get(part, (0, 0))[1] > sitting.rows.get(part, (0, 0))[0]), False)
+        if (mark["rows"], mark["head"]) != (len(rows), head) and not ((died or broken) and len(rows) - mark["rows"] == 1):
+            yield f"{part}: the mark names row {mark['rows']} of {len(rows)}"
+        elif held.get(name, [0, ""]) != [mark["rows"], mark["head"]] and not broken:
+            yield f"{part}: the ledger does not hold row {mark['rows']}"
+        for row in rows:  # what a break has sealed is what lies there now, or what the later rows of it began with
+            if row["kind"] == "record" and row["state"] == "kept":
+                for file, (size, digest) in row["files"].items():
+                    if file != "ends" and not any(hashlib.sha256(data[:size]).hexdigest() == digest for path, data in files.items()
+                                                  if re.fullmatch(rf"rec/{re.escape(name)}-{row['segment']}-\w+/{file}\.jsonl", path)):
+                        yield f"{part}: row {row['n']} sealed another {file}"
+
+
+KEPT = {"seen": "look", "told": "delivery", "decision": "decision", "input": "press", "became": "pressed", "left out": "dropped"}
+
+
+def private(run: Run) -> Iterator[str]:
+    """The private record's files are chains without a gap; its rows of the driver are those of the evidence, and its rows of the program are
+    those that the program handed over. A row may be missing only at a death, and only the last one."""
+    files = run.files
+    for part, rows in run.rows.items():
+        heard = [(number, data, sitting.died) for number, sitting in enumerate(run.state.sittings, 1) for data in run.seen("host", sitting, part)]
+        kept, streams = [], []
+        # A driver that died before its row said that a segment began has left a folder with the first lines at most, and the next one made another.
+        folders = sorted({int(path.split("/")[1].split("-")[-2]): path.rpartition("/")[0] for path in sorted(
+            files, key=lambda path: files[path].count(b"\n")) if path.startswith(f"rec/trial.EJ.1.{part}-") and path.endswith("/stream.jsonl")}.items())
+        if [number for number, _ in folders] != list(range(1, len(folders) + 1)):
+            yield f"{part}: its private record has the segments {[number for number, _ in folders]}"
+        for segment, folder in folders:
+            for file, into in (("stream", streams), ("choices", kept)):
+                before = ""
+                data = files.get(f"{folder}/{file}.jsonl", b"")
+                for n, line in enumerate(data.split(b"\n")[:-1]):
+                    row = json.loads(line)
+                    if n and (row["prev"], row["n"]) != (before, n):
+                        yield f"{part}, segment {segment}, {file}.jsonl: row {n} does not follow the one before"
+                    before = hashlib.sha256(line).hexdigest()
+                    into += [row["body"]] if n else []
+        want, tail = [], []
+        for number, _, slice_, cut in run.slices(part):
+            sitting_rows = [(KEPT[row["kind"]], row["n"]) for row in slice_ if row["kind"] in KEPT and (row["kind"] != "told" or row["frame"])]
+            want.append((sitting_rows, cut))
+        got = [(body["kind"], body.get("row")) for body in kept if body["kind"] in KEPT.values()]
+        at_ = 0
+        for number, (some, cut) in enumerate(want, 1):
+            for count, (kind, n) in enumerate(some):
+                if at_ < len(got) and got[at_][0] == kind and got[at_][1] in (n, None):
+                    at_ += 1
+                elif not (cut and count == len(some) - 1):
+                    if not any(row["kind"] == "record" and row["state"] == "lost" for row in rows):
+                        yield f"{part}: the private record has no {kind} of row {n}"
+                    return
+        if at_ < len(got):
+            yield f"{part}: the private record tells of {got[at_:][:3]}, and the evidence does not"
+        said = [body for body in streams if body["from"] == "host"]
+        told = [(json.loads(data), died) for _, data, died in heard if b'"works"' not in data]
+        at_ = 0
+        for body, died in told:
+            if at_ < len(said) and said[at_] == body:
+                at_ += 1
+            elif not died and not any(row["kind"] == "record" and row["state"] == "lost" for row in rows):
+                yield f"{part}: the private record lacks what the program said: {body['kind']} {body['seq']}"
+                return
+        if at_ < len(said):
+            yield f"{part}: the private record holds {said[at_]}, and the program did not say it"
+
+
+def starts(run: Run) -> Iterator[str]:
+    """Each start of the program has its row before it, and none comes after the end of its part."""
+    for part in run.rows:
+        for number, sitting, rows, cut in run.slices(part):
+            opened, began = sum(row["kind"] == "opening" for row in rows), len(run.seen("start", sitting, part))
+            if not began <= opened <= began + 1 or began < opened and not any(
+                    fault.place and fault.place.sitting == number for fault in run.faults):
+                yield f"{part}, sitting {number}: the program started {began} times, and {opened} rows say so"
+
+
+def leaks(run: Run) -> Iterator[str]:
+    """No key, no private text and no path of this computer stands in what is kept or told."""
+    texts_ = [text.encode(code) for text in (KEY, USER, SECRET) for code in ("utf-8", "utf-16-le")]
+    here = [text.encode() for path in (run.folder, Path.home()) for text in {str(path), path.as_posix(), json.dumps(str(path))[1:-1]}]
+    for name, data in run.files.items():
+        if not name.endswith(".png"):
+            if any(text in data for text in texts_):
+                yield f"{name} holds a private text"
+            if re.match(r"unit/.*/|rec/", name) and any(text in data for text in here):
+                yield f"{name} holds a path of this computer"
+    for sitting in run.state.sittings:
+        said = json.dumps([sitting.answer, [how for what, _, how in sitting.seen if what == "given"]], ensure_ascii=False).encode()
+        if any(text in said for text in texts_ + here):
+            yield "an answer or a message holds a private text"
+
+
+CHECKS = [ended, answers, decisions, actions, minutes, texts, questions, evidence, private, starts, leaks]
+
+
+# ---- the cases ---------------------------------------------------------------------------------------------------------
+
+class Drill:
+    """The run without a fault, its places, the cases that they make, and what the unit was after each of its first sittings, so that a case may
+    begin with the sitting of its fault."""
+
+    def __init__(self) -> None:
+        self.saved: dict[int, Saved] = {}
+        self.base = Run(keep=True, save=self.saved)
+        if self.base.found or len(self.saved) != 3:
+            raise SystemExit("the unit without a fault is not whole:\n" + "\n".join(self.base.found))
+        self.places = self.base.probe.places
+        self.cases: list[tuple[Place, str]] = []
+        for fault in FAULTS:
+            first: dict[tuple, Place] = {}
+            for place in self.places:
+                if (name := same(place, fault)) is not None:
+                    first.setdefault(name, place)
+            self.cases += [(place, fault) for place in first.values()]
+        self.cases.sort(key=lambda case: case[0].number)
+
+    def counted(self) -> str:
+        return f"{len(self.places)} calls to the outside, {len({place.number for place, _ in self.cases})} of them places that stand for all"
+
+    def close(self) -> None:
+        away(*(saved.folder for saved in self.saved.values()))
+
+    def run(self, *faults: Fault, sitting: int = 1, **more: Any) -> Run:
+        return Run(*faults, since=self.saved.get(sitting - 1), **more)
+
+    def single(self, place: Place, kind: str) -> Run:
+        return self.run(Fault(kind, place.number), sitting=place.sitting)
+
+    def pair(self, index: int) -> Run:
+        """The pair with this number. Its first fault is one after which the unit has to go on, and the second falls at a place of the taking up. Which
+        places there are is only known then: if there are fewer than the drawn number, it is drawn anew among those that there are."""
+        dice = random.Random(SEED + index)
+        breaks = [case for case in self.cases if case[1] in ("die_after", "truncated", "silence", "signal") and not any(
+            case[1] in one.faults and one.where(case[0]) for one in MAY_END)]
+        while True:
+            (place, kind), nth, pick = dice.choice(breaks), dice.randint(1, 200), dice.randrange(1000)
+            for _ in range(2):
+                run = self.run(Fault(kind, place.number), Fault(nth=nth, pick=pick), sitting=place.sitting)
+                if run.faults[1].place or not run.probe.met:
+                    break
+                nth = (nth - 1) % len(run.probe.met) + 1
+            if run.faults[1].place:
+                return run
+
+
+# ---- named cases: what a fault at one place does not show --------------------------------------------------------------
+
+def expects(run: Run, end: str = "finish", sittings: int = 0) -> Run:
+    """Finds fault with a run that ended otherwise, or after another number of sittings."""
+    if run.end() != end:
+        run.found.append(f"expected: the end {end!r}, and it was {run.end()!r}")
+    if sittings and len(run.state.sittings) != sittings:
+        run.found.append(f"expected: {sittings} sittings, and there were {len(run.state.sittings)}")
+    return run
+
+
+def turned(at_: int, **more: object) -> list[dict]:
+    return [turn | more if number == at_ else turn for number, turn in enumerate(TURNS)]
+
+
+def when(part: str, sitting: int, kind: str, target: str = "", phase: str = "", nth: int = 1) -> Callable[[Place], bool]:
+    """The place in this sitting with this kind or call, file and row."""
+    return lambda place: (place.part, place.sitting, place.nth) == (part, sitting, nth) and kind in (place.kind, place.op) \
+        and target in ("", place.target) and phase in ("", place.phase)
+
+
+def tampered(drill: Drill, file: str, *faults: Fault, after: int = 1, end: bool = False) -> Run:
+    """Somebody changes a file during a break. The unit must not go on as if nothing had happened."""
+    def change(run: Run) -> None:
+        if len(run.state.sittings) == after:
+            path = next(run.folder / name for name in sorted(run.files) if re.fullmatch(file, name))
+            data = path.read_bytes()
+            path.write_bytes(data[:-9] + bytes([data[-9] ^ 1]) + data[-8:] if len(data) > 9 else data + b"x")
+    run = drill.run(*faults, between=change)
+    run.found = [f"nobody saw that {file} was changed"] if run.end() == "finish" else [
+        what for what in run.found if what.startswith("the fault never fell")]
+    return run
+
+
+DEATH = functools.partial(Fault, "die_after", where=when("task", 1, "write", "log", "input press R"))
+SILENT = when("task", 1, "result", nth=2)  # the end of the turn whose reply had no call
+
+NAMED: dict[str, Callable[[Drill], Run]] = {
+    # time: 600 seconds for a client that stands still in a turn, 120 for what it owes the unit, and a slow solver is no silence
+    "slow-reply-after-the-quota": lambda drill: expects(drill.run(turns=turned(2, slow=100), limits=LIMITS | {"minutes": 60}), sittings=3),
+    "a-long-thought": lambda drill: expects(drill.run(turns=turned(3, think=590), limits=LIMITS | {"minutes": 60}), sittings=3),
+    "a-late-result": lambda drill: expects(drill.run(turns=turned(1, late=590), limits=LIMITS | {"minutes": 60}), sittings=3),
+    "no-result-after-a-silent-reply": lambda drill: expects(drill.run(Fault("silence", where=SILENT)), sittings=3),
+    "a-rest-after-a-silent-reply": lambda drill: expects(drill.run(Fault("signal", where=SILENT)), sittings=3),
+    "a-new-conversation-after-a-silent-reply": lambda drill: expects(drill.run(talk=(2, 1))),
+    # the limits
+    "finish-is-the-last-decision": lambda drill: expects(drill.run(limits=LIMITS | {"decisions": 12})),
+    "one-decision-too-few": lambda drill: expects(drill.run(limits=LIMITS | {"decisions": 11}, may=("decisions used up",)), "decisions used up"),
+    "one-action-is-left": lambda drill: expects(drill.run(limits=LIMITS | {"actions": 15})),
+    "the-last-action": lambda drill: expects(drill.run(limits=LIMITS | {"actions": 14}, may=("actions used up",)), "actions used up"),
+    "a-death-at-the-last-action": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 3, "write", "log", "input press L")), limits=LIMITS | {
+        "actions": 14}, may=("actions used up",)), "actions used up"),
+    "three-deaths-in-four-minutes": lambda drill: expects(drill.run(*(Fault("die_after", where=when(
+        "task", number, "write", "log", "decision act")) for number in (1, 2, 3)), limits=LIMITS | {"minutes": 4})),
+    "three-deaths-in-three-minutes": lambda drill: expects(drill.run(*(Fault("die_after", where=when("task", number, "write", "log", "decision act")) for number in (
+        1, 2, 3)), limits=LIMITS | {"minutes": 3}, may=("minutes used up",)), "minutes used up"),
+    # On the list: who said `finish` with the last decision when the driver died can not say it once more.
+    "a-death-after-finish-with-the-last-decision": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 3, "write", "log", "decision finish")), limits=LIMITS | {
+        "decisions": 12}, may=("decisions used up",)), "decisions used up"),
+    # what somebody changes during a break
+    "a-changed-world": lambda drill: tampered(drill, r"worlds/world/session/journal"),
+    "a-changed-picture": lambda drill: tampered(drill, r"unit/evidence/frames/.*"),
+    "a-changed-row": lambda drill: tampered(drill, r"unit/evidence/log-1\.jsonl"),
+    "a-changed-mark": lambda drill: tampered(drill, r"spend/units/trial\.EJ\.1\.evidence\.json"),
+    "a-changed-ledger": lambda drill: tampered(drill, r"spend/ledger\.jsonl"),
+    "a-changed-private-record": lambda drill: tampered(drill, r"rec/trial\.EJ\.1\.evidence-1-\w+/stream\.jsonl"),
+    "a-changed-world-and-a-death-before-the-start": lambda drill: tampered(drill, r"worlds/world/session/journal", Fault(
+        "die_after", where=when("task", 2, "write", "stream")), after=2),
+    # what else
+    "ctrl-c-in-the-last-look": lambda drill: halted(drill.run(Fault("interrupt", where=when("task", 3, "search", phase="closed")))),
+    "long-paths": lambda drill: expects(drill.run(leaves=(f"session/{'d' * 120}/{'e' * 120}/journal", f"home/{'f' * 200}/{'g' * 90}"))),
+    # what the logs of the first drill showed, by its own numbers
+    "934-ledger-write": lambda drill: expects(drill.run(Fault("os_error", where=when("task", 1, "write", "ledger"))), sittings=3),
+    "934-ledger-full": lambda drill: expects(drill.run(Fault("disk_full", where=when("task", 1, "write", "ledger"))), sittings=3),
+    "935-ledger-sync": lambda drill: expects(drill.run(Fault("os_error", where=when("task", 1, "sync", "ledger"))), sittings=3),
+    "936-head-full": lambda drill: expects(drill.run(Fault("disk_full", where=when("task", 1, "write", "head (new)"))), sittings=3),
+    "938-head-in-place": lambda drill: expects(drill.run(Fault("os_error", where=when("task", 1, "put in place", "head"))), sittings=3),
+    "1272+809-death-then-ledger": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=when("task", 2, "write", "ledger")))),
+    "1110+762-death-then-ledger-full": lambda drill: expects(drill.run(DEATH(), Fault("disk_full", where=when("task", 2, "write", "ledger")))),
+    "1110+892-death-then-head": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=when("task", 2, "put in place", "head")))),
+    "1272+1374-death-then-an-action-without-a-row": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=lambda place: when(
+        "task", 2, "write", "log")(place) and place.inside and place.phase.startswith("input"))), "damaged evidence"),
+    "1110+1306-death-then-no-answer-of-windows": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=when("task", 2, "front"))), "driver error"),
+    "1386+942-death-then-a-busy-disk": lambda drill: expects(drill.run(DEATH(), Fault("disk_busy", where=when("task", 2, "read", "previews")))),
+}
+
+
+def halted(run: Run) -> Run:
+    """Somebody broke off the last look for private texts of a unit that had said `finish`: that is its end, and the run stops."""
+    if not run.state.sittings[-1].answer["stops_run"] or any(row["kind"] == "question" for row in run.rows["evidence"][-3:]):
+        run.found.append("the run goes on after Ctrl+C, or the solver was asked")
+    return expects(run)
+
+
+# ---- the command line --------------------------------------------------------------------------------------------------
+
+def show(run: Run) -> None:
+    for number, sitting in enumerate(run.state.sittings, 1):
+        print(f"sitting {number}: {'the driver died' if sitting.died else sitting.answer}")
+        for part, (of, to) in sitting.rows.items():
+            for row in run.rows[part][of:to]:
+                if row["kind"] != "client":
+                    print(f"  {part} {json.dumps({name: value for name, value in row.items() if name not in ('before', 'code', 'pins', 'files', 'reports')})[:300]}")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("--shard", default="1/1")
+    parser.add_argument("--list", nargs="?", const="")
+    parser.add_argument("--case")
+    parser.add_argument("--pair", type=int)
+    parser.add_argument("--named")
+    parser.add_argument("--rows", action="store_true")
+    given = parser.parse_args(argv)
+    began, drill = time.monotonic(), Drill()
+    try:
+        if given.list is not None:
+            for place, fault in drill.cases if given.list else ():
+                if given.list in str(place) or given.list == fault:
+                    print(f"--case {place.number}:{fault}  {place}  {place.site}")
+            print(f"{drill.counted()}, {len(drill.cases)} single cases: "
+                  + ", ".join(f"{fault} {number}" for fault, number in Counter(fault for _, fault in drill.cases).items()))
+            return 0
+        part, whole = map(int, given.shard.split("/"))
+        jobs: list[tuple[str, Callable[[], Run]]] = [
+            *((f"--case {place.number}:{fault}", functools.partial(drill.single, place, fault)) for place, fault in drill.cases),
+            *((f"--named {name}", functools.partial(make, drill)) for name, make in NAMED.items()),
+            *((f"--pair {index}", functools.partial(drill.pair, index)) for index in range(PAIRS))]
+        if given.case:
+            number, _, fault = given.case.partition(":")
+            jobs = [(f"--case {given.case}", functools.partial(drill.single, drill.places[int(number) - 1], fault))]
+        elif given.pair is not None or given.named:
+            jobs = [job for job in jobs if job[0] in (f"--pair {given.pair}", f"--named {given.named}")]
+        elif whole > 1:
+            jobs = jobs[part - 1::whole]
+        failed, ends, count, last = 0, Counter(), Counter(), time.monotonic()
+        for name, job in jobs:
+            run = job()
+            count[name.split()[0]] += 1
+            ends[run.end()] += 1
+            failed += bool(run.found)
+            if run.found:
+                print(f"{name}: {'; '.join(map(str, run.faults))}: " + " | ".join(what[:400] for what in run.found), flush=True)
+            if given.rows:
+                show(run)
+            if REAL.monotonic() - last > 60:
+                last = REAL.monotonic()
+                print(f"... {sum(count.values())} of {len(jobs)}, {failed} failed", flush=True)
+        kinds = {"--case": "single cases", "--named": "named cases", "--pair": "pairs"}
+        print(f"{drill.counted()}; " + ", ".join(f"{number} {kinds[name]}" for name, number in count.items())
+              + f"; {failed} failed; {time.monotonic() - began:.0f} s; ends: {dict(ends)}")
+        if len(jobs) > 1:
+            unused = [one for one in MAY_END if not one.used]
+            print("rows of MAY_END that no case of this shard used: " + ("; ".join(one.why for one in unused) or "none"))
+        return bool(failed)
     finally:
-        cleanup_template()
+        drill.close()
+        away(made())
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

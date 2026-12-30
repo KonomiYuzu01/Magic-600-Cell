@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE))
 
 import check  # noqa: E402
 import fixtures  # noqa: E402
+import spend  # noqa: E402
 from driver import Stop  # noqa: E402
 from record import sha  # noqa: E402
 
@@ -115,7 +116,7 @@ def contents(program: Path) -> dict[str, list]:
         if path.is_symlink() or path.is_junction():
             raise Stop("fixture", f"{name} in the program's folder is a link")
         if path.is_file():
-            data = path.read_bytes()
+            data = spend.data(path)
             found[name] = [len(data), sha(data)]
     if not found:
         raise Stop("fixture", "the program's folder holds no file")
@@ -207,8 +208,9 @@ class Search:
                 if name not in seen or seen[name][0] != look:
                     named = self.within("a file name", name.encode())
                     place = "a file with such a name" if named else name
-                    # The session's lock is empty, and nobody else can read it while the program runs.
-                    data = path.read_bytes() if path.is_file() and path.name != "lock" else b""
+                    # The session's lock is empty, and nobody else can read it while the program runs; the caches it holds that long too.
+                    read = path.read_bytes if HELD.search(name) else lambda path=path: spend.data(path)
+                    data = read() if path.is_file() and path.name != "lock" else b""
                     seen[name] = look, named + self.within(place, data)
                 found += seen[name][1]
             except FileNotFoundError:  # it is gone again
