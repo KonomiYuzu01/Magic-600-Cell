@@ -274,15 +274,15 @@ fn attack_short_units() {
     good.close();
     let mut bad = whole(1,C1,"yes");
     bad.close();
-    each(&mut bad,"located","look",int(1));
-    attack::pair("M5",&good.rows,&good.driver,&bad.rows,|s,d|
+    each(&mut bad,"located","look",int(0));
+    attack::pair("M5",16,&good.rows,&good.driver,&bad.rows,|s,d|
         m5(&good.report(),s,d,&good.filters,1,&object([("Q",int(Q))]),true,&good.statement).outcome);
     let mut good = compared();
     good.close();
     let mut bad = compared();
     bad.close();
     each(&mut bad,"help","press",int(0));
-    attack::pair("M11",&good.rows,&good.driver,&bad.rows,|s,d|
+    attack::pair("M11",16,&good.rows,&good.driver,&bad.rows,|s,d|
         m11(&good.report(),s,d,&[],3,&object([("control",text(CONTROL))])).outcome);
 }
 

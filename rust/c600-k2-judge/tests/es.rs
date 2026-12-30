@@ -552,7 +552,7 @@ fn attack_long_unit() {
     let report = object([("entries", Value::Array(played.entries.clone())), ("exit", int(0))]);
     let mut failed = played.rows.clone();
     set(failed.iter_mut().rfind(|r| is(r,"previews")).unwrap(),"command",hash("another word"));
-    attack::pair("ES",&played.rows,&played.choices,&failed,|rows,choices| {
+    attack::pair("ES",8,&played.rows,&played.choices,&failed,|rows,choices| {
         let result = es::judge(&es::Unit { run:played.run, report:&report, rows, choices, pictures:&played.pictures,
             log:&played.log, prepared:1, made:&played.made, lost:&played.lost },model());
         // ES always reserves the final decision for a human reader.

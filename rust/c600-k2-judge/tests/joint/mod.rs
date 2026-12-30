@@ -79,7 +79,7 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
                 *change(step,"events") = int(0);
             }
         }
-        attack::pair(task,&rows,&choices,&failed,|stream,driver| match task {
+        attack::pair(task,if task=="M8" {6} else {120},&rows,&choices,&failed,|stream,driver| match task {
             "M1" => judge(&report,stream,driver,&pictures,Ok(initial),true),
             "M2" => m2(&report,stream,driver,&pictures,Ok(initial)).0,
             "M3" => m3(&report,stream,driver,&pictures,Ok(initial),&info[2]).0,

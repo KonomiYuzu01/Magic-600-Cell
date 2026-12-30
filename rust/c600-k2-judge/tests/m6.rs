@@ -759,7 +759,7 @@ fn attack_units_with_files() {
     for (task, unit, row) in [("M6",practice(),"file.document.open"), ("M10",takeover(),"file.log.export")] {
         let mut failed = unit.clone();
         failed.unsent(unit.sent(row)[0]);
-        attack::pair(task,&unit.rows,&unit.driver,&failed.rows,|s,d| {
+        attack::pair(task,if task=="M10" {5} else {16},&unit.rows,&unit.driver,&failed.rows,|s,d| {
             let judge = if task=="M6" {m6} else {m10};
             judge(&unit.report,s,d,&unit.pictures,Ok(&unit.initial),&unit.kept).0
         });

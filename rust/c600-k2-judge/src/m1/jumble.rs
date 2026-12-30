@@ -141,7 +141,7 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
     let displayed = *displays.get(&job).ok_or(Unprovable)?;
     let cap = n(list,"look")?;
     if !live(list,request,displayed) || n(displayed,"actions")? != 0 { lines[1] = Failed; return Ok(()) }
-    let exact = Exact::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).map_err(|_| Unprovable)?;
+    let exact = Exact::shared().ok_or(Unprovable)?;
     let ctx = &exact.ctx;
     // M8 starts at the prepared crossing and two pose moves. Rebuild only from checked matrices.
     let mut state = State::new(Some(exact.menu.clone()));

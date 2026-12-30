@@ -491,7 +491,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                     (prepared,n(commit,"effect_size")?)
                 } else if lines.is_empty() {
                     let (draft, cap, item) = turn.ok_or(Unprovable)?;
-                    let exact = Exact::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).map_err(|_| Unprovable)?;
+                    let exact = Exact::shared().ok_or(Unprovable)?;
                     if !exact.single(cap as usize, item as usize, steps) { return Err(Failed) }
                     (draft,n(commit,"effect_size")?)
                 } else { (prepared,steps.as_array().ok_or(Unprovable)?.len() as u64) };
