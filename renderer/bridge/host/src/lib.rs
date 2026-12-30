@@ -1166,7 +1166,8 @@ impl ShellHost {
             Ok(Landing::Back(back)) => *back,
             Err(error) => {
                 evidence::lose();
-                self.turns = None;
+                // The next opening tells of what the worker still did, as it does after an end of the program.
+                self.retired = self.keys.away.take().map(|away| away.position);
                 self.opening = services::fresh_opening();
                 return Err((M6H_E_SESSION, error));
             }
@@ -1178,6 +1179,11 @@ impl ShellHost {
         self.deliver_reports();
         self.sync_preview()?;
         Ok(true)
+    }
+
+    /// What is known of the open solve without waiting for it ([`keys::Known`]); `None` without one.
+    fn known(&mut self) -> Option<keys::Known> {
+        self.turns.as_mut().map(keys::Known::of).or_else(|| self.keys.away.clone())
     }
 
     /// Keeps a presentation report for the session's layer, and what a key pressed from now on has seen on the screen: the
@@ -4201,7 +4207,8 @@ pub unsafe extern "C" fn m6h_key_post_as(
 }
 
 /// Answers the oldest posted key whose routing is done (version 15, brief SF2), in press order, and applies it as
-/// [`m6h_key_down`] does; `out.ticket` is 0 when none is ready. It never waits: a batch still running answers 0. With
+/// [`m6h_key_down`] does; `out.ticket` is 0 when none is ready. A key that is refused behind an input that takes long is
+/// answered before that input. The call never waits: a batch still running answers 0. With
 /// nothing left to answer it hands the keys still waiting to the worker, so a frame that polls until 0 has handled
 /// every answer before the next batch takes the session.
 ///

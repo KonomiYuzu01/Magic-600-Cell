@@ -650,13 +650,14 @@ pub unsafe extern "C" fn m6h_preview_build(handle: *mut ShellHost, letters: *con
             if !(2..=3).contains(&count) {
                 return Err(invalid("a repair witness has two or three twists"));
             }
-            shell.preview.clear(shell.revision)?;
+            // A call that is refused leaves the drawing as it is.
             if shell.turns()?.puzzle() != crate::Puzzle::JumbleOn {
                 return Err(session("A repair preview needs Jumble on.".to_owned()));
             }
             if shell.assigned != shell.revision {
                 return Err(session("Wait for the committed state to draw, then stage again.".to_owned()));
             }
+            shell.preview.clear(shell.revision)?;
             shell.preview.functions()?;
             let letters: Vec<_> = std::slice::from_raw_parts(letters, count as usize)
                 .iter()

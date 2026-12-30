@@ -11,6 +11,10 @@
 //! 5. Its answer reaches another solve.
 //! 6. A stop leaves half of something: of the act, which goes on, or of the job that was to stop.
 //! 7. An act that is short today takes another way than it had.
+//! 8. The worker dies with the act, and the window says for ever that it runs, or cannot be closed; or the act is done again.
+//! 9. What the window asks or reads meanwhile takes something from it: a receipt that names no solve or another one, a
+//!    drawing that goes although its call is refused, a script that the editor has open and the host no longer knows, or a
+//!    text that is judged for another puzzle than the open one.
 //!
 //! That an act belongs to the press that began it is held in `evidence`, whose tests read the private record.
 #[path = "../../tests/common/mod.rs"]
@@ -26,7 +30,11 @@ use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_render::FakeCore;
 use c600_shell_host::acts::{m6h_act, m6h_act_state, ActStep};
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take};
-use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_result, m6h_preview_state};
+use c600_shell_host::own_views::m6h_own_view_leave;
+use c600_shell_host::preview::{
+    m6h_preview_bind, m6h_preview_build, m6h_preview_report, m6h_preview_result, m6h_preview_state,
+};
+use c600_shell_host::programs::m6h_program_text;
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::results::{m6h_job_cancel, m6h_jobs, m6h_receipts, M6H_JOB_OPENING, M6H_JOB_SESSION};
 use c600_shell_host::services::m6h_invoke_on;
@@ -360,17 +368,45 @@ impl Run {
         (code, ticket)
     }
 
-    /// The receipts after `after`, as `(row, status)`, and the number of the newest.
-    fn receipts(&self, after: u64) -> (Vec<(String, String)>, u64) {
+    /// The receipts after `after`, and the number of the newest.
+    fn told(&self, after: u64) -> (Vec<Value>, u64) {
         let mut latest = 0;
         // SAFETY: a live handle and a writable number.
         self.ok(unsafe { m6h_receipts(self.host, after, &mut latest) });
-        let answer = self.answer();
+        (at(&self.answer(), "receipts").as_array().unwrap().to_vec(), latest)
+    }
+
+    /// The same, as `(row, status)`.
+    fn receipts(&self, after: u64) -> (Vec<(String, String)>, u64) {
+        let (told, latest) = self.told(after);
         let said = |receipt: &Value| {
             let word = |keys: &str| at(receipt, keys).as_str().unwrap_or("-").to_owned();
             (word("row"), word("outcome"))
         };
-        (at(&answer, "receipts").as_array().unwrap().iter().map(said).collect(), latest)
+        (told.iter().map(said).collect(), latest)
+    }
+
+    /// The preview that the newest frame drew, or 0.
+    fn drawn(&self) -> i64 {
+        self.frame();
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_preview_report(self.host) });
+        number(&self.answer(), "drawn/preview_id")
+    }
+
+    /// The editor tells of a text by `route`, of a change alone without `digest`. The puzzle and the class that the text is
+    /// judged for then, and the open script that the host takes it for.
+    fn tells(&self, digest: Option<&str>, route: &str) -> (Value, Value, Value, Option<String>) {
+        let digest = digest.unwrap_or("");
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe {
+            let (text, by) = (digest.as_ptr(), route.as_ptr());
+            m6h_program_text(self.host, text, digest.len(), by, route.len(), ptr::null(), 0)
+        });
+        let answer = self.answer();
+        let said = |key: &str| at(&answer, key).clone();
+        // SAFETY: a live handle.
+        (said("identity"), said("profile"), said("author"), unsafe { (*self.host).script_shown() })
     }
 
     fn close(&self) {
@@ -522,6 +558,9 @@ fn no_other_act_is_taken_while_one_runs_and_no_call_waits_for_it() {
         run.busy(unsafe { m6h_lifecycle_start(run.host, request.as_ptr(), request.len(), &mut job) }, long);
         // SAFETY: a live handle.
         run.busy(unsafe { m6h_key_drain(run.host) }, long);
+        // A script that waits for a click goes on to wait.
+        // SAFETY: a live handle.
+        run.busy(unsafe { m6h_own_view_leave(run.host, 0, 0) }, long);
         run.busy(run.jobs(), long);
         assert_eq!(run.poll().ticket, 0);
         // The window's focus and the end of a held key are kept for the session.
@@ -660,8 +699,8 @@ fn an_end_of_the_session_waits_for_the_act_and_keeps_it_once() {
     }
 }
 
-/// 5 and 6. Another solve stands and waits: it is not taken over while the act runs, its stop is carried out at once, and
-/// the act's answer is of its own solve.
+/// 5, 6 and 9. Another solve stands and waits: it is not taken over while the act runs, its stop is carried out at once, with
+/// a receipt that names the open solve as it stands, and the act's answer is of its own solve.
 #[test]
 fn another_solve_that_waits_is_not_taken_over_and_can_be_stopped() {
     let (folder, run) = (Temp::new("other"), Run::new());
@@ -669,6 +708,8 @@ fn another_solve_that_waits_is_not_taken_over_and_can_be_stopped() {
     run.turned(&folder.at("a"));
     let (opening, before) = (run.opening(), run.stands());
     let job = run.begins(&folder.at("b"));
+    let (told, latest) = run.told(0);
+    let place = at(told.last().unwrap(), "after").clone();
     let gate = Gate::at(&run, ActStep::Written);
     let ticket = run.acts("session.rollback", &run.back_to(3));
     let gate = gate.reached();
@@ -678,6 +719,12 @@ fn another_solve_that_waits_is_not_taken_over_and_can_be_stopped() {
     // SAFETY: a live handle and a writable answer.
     run.ok(unsafe { m6h_job_cancel(run.host, M6H_JOB_OPENING, job, &mut stopped) });
     assert_eq!(at(&run.answer(), "code"), &Value::Null);
+    let (told, _) = run.told(latest);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let said = |keys: &str| at(&told[0], keys).clone();
+    assert_eq!((said("job"), said("outcome")), (Value::Int(job as i64), text("cancelled")));
+    assert_eq!((said("opening"), said("before"), said("after")), (text(&opening), place.clone(), place));
+    assert_eq!(said("history/mechanical/after/cursor"), Value::Int(before.1));
     gate.open();
     assert_eq!(run.ends(ticket).code, M6H_OK);
     let after = run.stands();
@@ -687,33 +734,127 @@ fn another_solve_that_waits_is_not_taken_over_and_can_be_stopped() {
     assert_eq!(reopened(&folder.at("b")), before);
 }
 
-/// 6. A job of the session is stopped while the act has the session: the stop is kept, and carried out after the act.
+/// 6. A job of the session is stopped while the act has the session: the stop is kept, and carried out after the act. An
+/// act that changed the state has ended the job by itself, and its receipt says so; the stop is about nothing then. After
+/// an act that was refused the job is there still, and ends by the stop.
 #[test]
 fn the_stop_of_a_job_meanwhile_is_carried_out_after_the_act() {
-    let (folder, run) = (Temp::new("stop"), Run::new());
+    for (refused, why) in [(false, "KN7:cancelled.revision_replaced"), (true, "KN7:cancelled.by_user")] {
+        let (folder, run) = (Temp::new(&format!("stop-{refused}")), Run::new());
+        run.turned(&folder.at("a"));
+        let before = run.stands();
+        let staged =
+            run.done("jumble.scramble", &json::object([("seed", Value::Int(7)), ("length", Value::Int(1000))]));
+        let job = number(&staged, "job") as u64;
+        let gate = Gate::at(&run, if refused { ActStep::Written } else { ActStep::Turned(0) });
+        // A return from a state that is not the present one is refused when it has the session.
+        let order = number(&run.status(), "mechanical/undo/order") - i64::from(refused);
+        let hint = json::object([("order", Value::Int(order)), ("target", Value::Int(LEFT))]);
+        let ticket = run.acts("session.rollback", &json::object([("hint", hint)]));
+        let gate = gate.reached();
+        let (_, latest) = run.receipts(0);
+        let mut stopped = 9;
+        // SAFETY: a live handle and a writable answer.
+        run.ok(unsafe { m6h_job_cancel(run.host, M6H_JOB_SESSION, job, &mut stopped) });
+        assert_eq!((stopped, at(&run.answer(), "code")), (0, &Value::Null), "asked, and not ended yet");
+        gate.open();
+        assert_eq!(run.ends(ticket).code, M6H_OK);
+        let act = ("session.rollback".to_owned(), if refused { "refused" } else { "committed" }.to_owned());
+        assert!(run.receipts(latest).0.contains(&act), "{:?}", run.receipts(latest).0);
+        let until = Instant::now() + Duration::from_secs(60);
+        let ended = loop {
+            let of = |one: &Value| at(one, "row").as_str() == Some("jumble.scramble");
+            if let Some(ended) = run.told(latest).0.into_iter().find(of) {
+                break ended;
+            }
+            assert!(Instant::now() < until, "the stop was lost");
+            run.poll();
+        };
+        assert_eq!((number(&ended, "job") as u64, at(&ended, "code").as_str()), (job, Some(why)));
+        run.poll();
+        let stops: Vec<_> = run.receipts(latest).0.into_iter().filter(|(row, _)| row == "job.stop").collect();
+        assert_eq!(stops, if refused { vec![("job.stop".to_owned(), "no_effect".to_owned())] } else { vec![] });
+        run.ok(run.jobs());
+        assert_eq!(at(&run.answer(), "jobs").as_array().unwrap().len(), 0);
+        let after = run.stands();
+        assert_eq!((after.1, after.2), if refused { (before.1, before.2) } else { (LEFT, STEPS) });
+        run.close();
+    }
+}
+
+/// 8. The worker dies before the act's first turn, or after its write: the window hears once that nobody knows what became
+/// of the act, nothing runs any more, the close ends, and the solve stands before the act or after it.
+#[test]
+fn a_worker_that_dies_leaves_nothing_that_runs() {
+    for (name, step) in [("first", ActStep::Turned(0)), ("written", ActStep::Written)] {
+        let (folder, run) = (Temp::new(&format!("worker-{name}")), Run::new());
+        run.turned(&folder.at("a"));
+        let before = run.stands();
+        let watch = move |now| assert!(now != step, "a test ends the worker here");
+        // SAFETY: a live handle.
+        unsafe { (*run.host).watch_acts(Arc::new(watch)) };
+        let ticket = run.acts("session.rollback", &run.back_to(3));
+        let (until, mut answer) = (Instant::now() + Duration::from_secs(60), M6hKeyAnswer::default());
+        while answer.ticket == 0 {
+            assert!(Instant::now() < until, "the act runs for ever");
+            // SAFETY: a live handle and a writable answer.
+            unsafe { m6h_key_poll(run.host, &mut answer) };
+        }
+        assert_eq!((answer.ticket, answer.code), (ticket, M6H_E_SESSION));
+        assert!(run.error().contains("nobody knows"), "{}", run.error());
+        assert_eq!((run.runs(), run.poll().ticket), (None, 0));
+        // SAFETY: a live handle and a writable answer.
+        assert_ne!(unsafe { m6h_close_session(run.host, 0, &mut 0) }, M6H_OK, "there is no session to close");
+        drop(run);
+        let after = reopened(&folder.at("a"));
+        assert_eq!((after.1, after.2), if name == "first" { (before.1, 0) } else { (LEFT, STEPS) });
+    }
+}
+
+/// 9. A repair that is asked for while a preview is committed is refused, and the preview stays on the screen.
+#[test]
+fn a_preview_that_is_refused_leaves_the_drawing() {
+    let (folder, run) = (Temp::new("drawing"), Run::new());
+    run.open("session.new", &folder.at("a"));
+    let args = run.word();
+    let drawn = run.drawn();
+    assert_ne!(drawn, 0);
+    let gate = Gate::at(&run, ActStep::Turned(0));
+    let ticket = run.acts("jumble.word.commit", &args);
+    let gate = gate.reached();
+    // SAFETY: a live handle and two readable letters.
+    run.busy(unsafe { m6h_preview_build(run.host, [[3, 1], [5, 1]].as_ptr(), 2) }, "commit");
+    assert_eq!(run.drawn(), drawn);
+    gate.open();
+    assert_eq!(run.ends(ticket).code, M6H_OK);
+}
+
+/// 9. The editor goes on while the act runs: the script that it shows stays the one that the host knows, one that comes into
+/// view is known too, and each text is judged for the open puzzle.
+#[test]
+fn a_text_is_judged_for_the_open_solve_meanwhile() {
+    let (folder, run) = (Temp::new("texts"), Run::new());
     run.turned(&folder.at("a"));
-    let staged = run.done("jumble.scramble", &json::object([("seed", Value::Int(7)), ("length", Value::Int(1000))]));
-    let job = number(&staged, "job") as u64;
+    let script = |n: i64| {
+        let made = run.done("file.document.new", &json::object([("kind", text("script"))]));
+        assert_eq!(at(&made, "status/name"), &text("completed"), "{made:?} {n}");
+        // SAFETY: a live handle.
+        run.ok(unsafe { services::m6h_documents(run.host) });
+        at(&run.answer(), "active").as_str().unwrap().to_owned()
+    };
+    let digest = c600_digest::sha256_hex(b"");
+    let shown = script(1);
+    let before = run.tells(Some(&digest), "opened");
+    assert_eq!((at(&before.0, "puzzle"), before.3.as_ref()), (&text("jumbling"), Some(&shown)));
     let gate = Gate::at(&run, ActStep::Turned(0));
     let ticket = run.acts("session.rollback", &run.back_to(3));
     let gate = gate.reached();
-    let (_, latest) = run.receipts(0);
-    let mut stopped = 9;
-    // SAFETY: a live handle and a writable answer.
-    run.ok(unsafe { m6h_job_cancel(run.host, M6H_JOB_SESSION, job, &mut stopped) });
-    assert_eq!((stopped, at(&run.answer(), "code")), (0, &Value::Null), "asked, and not ended yet");
+    assert_eq!(run.tells(Some(&digest), "opened"), before);
+    assert_eq!(run.tells(None, "typed"), before);
+    assert_eq!(run.tells(Some(&digest), "typed"), before);
     gate.open();
     assert_eq!(run.ends(ticket).code, M6H_OK);
-    let until = Instant::now() + Duration::from_secs(60);
-    while !run.receipts(latest).0.iter().any(|(row, _)| row == "job.stop") {
-        assert!(Instant::now() < until, "the stop was lost");
-        run.poll();
-    }
-    run.ok(run.jobs());
-    assert_eq!(at(&run.answer(), "jobs").as_array().unwrap().len(), 0);
-    let after = run.stands();
-    assert_eq!((after.1, after.2), (LEFT, STEPS));
-    run.close();
+    assert_eq!(run.tells(Some(&digest), "opened"), before);
 }
 
 /// 7. What is short is answered in the call, as `m6h_invoke_on` does, and so is what the call has to refuse.

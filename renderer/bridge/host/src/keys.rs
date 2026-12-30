@@ -12,7 +12,8 @@
 //! An input can take long: the undo of a scramble, by its key, or a row that the window handed over for that reason
 //! ([`crate::acts`]; K2, 29 Dec 2026). The worker says so before it does any of it, and then how far it is ([`Long`]).
 //! From then on no call waits for it: one that needs the session is refused at once ([`Long::refusal`]), and so is a key
-//! that was pressed behind it. Only the end of the session waits, so that nothing that was begun is lost.
+//! that was pressed behind it. Only the end of the session waits, so that nothing that was begun is lost. What a call may
+//! know of the solve without its `Turns` is what the batch left behind ([`Known`]): never that there is none.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,10 +22,15 @@ use std::sync::{Arc, OnceLock};
 
 use c600_command::code::LANE_FULL;
 use c600_command::keys::Pressed;
-use c600_command::{Far, PresentedFrame as LayerFrame};
+use c600_command::{Far, Position, PresentedFrame as LayerFrame};
 use c600_display::plan::TransformInput;
 use c600_kernel::json::Value;
+use c600_module::Identity;
+use c600_run::provenance::Profile;
+use c600_runtime::parent::RUNTIME_LOST;
+use c600_session::documents::SharedDocuments;
 
+use crate::programs::session_context;
 use crate::results::{JobRow, Step};
 use crate::turns::{Press, Turns};
 
@@ -118,6 +124,22 @@ pub(crate) struct Answer {
     pub row: Option<(TransformInput, u64)>,
 }
 
+/// What a call may know of the open solve that needs nothing done in it: where it stands, the puzzle and the profile that a
+/// text is judged for, and the open texts.
+#[derive(Clone)]
+pub(crate) struct Known {
+    pub position: Position,
+    pub context: Option<(Identity, Profile)>,
+    pub documents: Option<SharedDocuments>,
+}
+
+impl Known {
+    pub fn of(turns: &mut Turns) -> Known {
+        let documents = turns.services().documents().ok().map(|(_, documents)| documents.clone());
+        Known { position: turns.position().clone(), context: session_context(turns).ok(), documents }
+    }
+}
+
 type Batch = (Turns, Vec<Posted>, Option<Watch>);
 type Back = (Turns, Vec<Done>);
 
@@ -204,14 +226,16 @@ pub(crate) struct Keys {
     worker: Option<Worker>,
     /// Whether a batch is with the worker (the session's `Turns` with it).
     flying: bool,
-    /// The keys of that batch, the input of it that takes long, and its outcome when it is not landed yet.
-    downs: Vec<u64>,
+    /// The inputs of that batch that are owed an answer, each with whether it is a key; the input of it that takes long;
+    /// and its outcome when it is not landed yet.
+    owed: Vec<(u64, bool)>,
     long: Option<Arc<Long>>,
     back: Option<Box<Back>>,
-    /// The session's live jobs, as they were when the batch in flight left.
+    /// The session's live jobs and what else is known of it, as they were when the batch in flight left.
     pub jobs: Vec<JobRow>,
+    pub away: Option<Known>,
     pub watch: Option<Watch>,
-    /// The keys pressed behind a long input, which nobody routes, each with the reason.
+    /// The inputs that nobody routes, each with the reason: a key behind a long input, and what a worker had that died.
     pub refused: Vec<(u64, String)>,
     /// Posted inputs not handed to the worker yet.
     pub waiting: VecDeque<Posted>,
@@ -254,7 +278,12 @@ impl Keys {
             Word::Long(long) => long,
             Word::Back(back) => return self.back = Some(back),
         };
-        let mut behind: Vec<u64> = self.downs.iter().copied().filter(|ticket| *ticket > long.ticket).collect();
+        let mut behind = Vec::new();
+        self.owed.retain(|&(ticket, key)| {
+            let refused = key && ticket > long.ticket;
+            behind.extend(refused.then_some(ticket));
+            !refused
+        });
         self.waiting.retain(|posted| {
             let down = matches!(posted.input, Input::Down { .. });
             behind.extend(down.then_some(posted.ticket));
@@ -266,18 +295,17 @@ impl Keys {
 
     /// Hands `turns` and the first `count` waiting inputs to the worker; gives `turns` back when the worker cannot take
     /// it.
-    pub fn launch(&mut self, turns: Turns, count: usize) -> Result<(), Turns> {
+    pub fn launch(&mut self, mut turns: Turns, count: usize) -> Result<(), Turns> {
         if self.worker.is_none() {
             self.worker = Worker::start();
         }
         let Some(worker) = &self.worker else { return Err(turns) };
         let batch: Vec<Posted> = self.waiting.drain(..count).collect();
-        let downs = batch.iter().filter(|posted| matches!(posted.input, Input::Down { .. }));
-        self.downs = downs.map(|posted| posted.ticket).collect();
-        let jobs = turns.live_jobs();
+        let owed = batch.iter().filter_map(owes).collect();
+        let (jobs, away) = (turns.live_jobs(), Some(Known::of(&mut turns)));
         match worker.to.send((turns, batch, self.watch.clone())) {
             Ok(()) => {
-                (self.flying, self.jobs) = (true, jobs);
+                (self.flying, self.owed, self.jobs, self.away) = (true, owed, jobs, away);
                 Ok(())
             }
             Err(error) => {
@@ -289,17 +317,32 @@ impl Keys {
         }
     }
 
-    /// The batch in flight, once it is back; an error when the worker died with it.
+    /// The worker died with the batch: nothing runs any more, and every input that is owed an answer has this one, once.
+    /// What was known of the solve stays for the one who lands it.
+    fn dies(&mut self) -> String {
+        let why = format!(
+            "{RUNTIME_LOST}: the session's worker stopped, and nobody knows what it still did. Open the solve again."
+        );
+        let mut owed = std::mem::take(&mut self.owed);
+        owed.extend(self.waiting.drain(..).filter_map(|posted| owes(&posted)));
+        self.refused.extend(owed.into_iter().map(|(ticket, _)| (ticket, why.clone())));
+        (self.flying, self.long, self.worker) = (false, None, None);
+        self.jobs = Vec::new();
+        why
+    }
+
+    /// The batch in flight, once it is back; an error when the worker died with it ([`Keys::dies`]).
     pub fn land(&mut self, wait: Wait) -> Result<Landing, String> {
         loop {
             if !self.flying {
                 return Ok(Landing::Free);
             }
             if let Some(back) = self.back.take() {
-                (self.flying, self.long, self.jobs) = (false, None, Vec::new());
+                (self.flying, self.long, self.jobs, self.away) = (false, None, Vec::new(), None);
+                self.owed.clear();
                 return Ok(Landing::Back(back));
             }
-            let Some(worker) = &self.worker else { return Err("the key worker is gone".to_owned()) };
+            let Some(worker) = &self.worker else { return Err(self.dies()) };
             let waits = wait == Wait::End || wait == Wait::Short && self.long.is_none();
             let word = if waits {
                 worker.from.recv().ok()
@@ -309,9 +352,16 @@ impl Keys {
                     word => word.ok(),
                 }
             };
-            self.hear(word.ok_or("the key worker stopped with the session")?);
+            let Some(word) = word else { return Err(self.dies()) };
+            self.hear(word);
         }
     }
+}
+
+/// The ticket of an input that the poll always answers, and whether it is a key.
+fn owes(posted: &Posted) -> Option<(u64, bool)> {
+    let key = matches!(posted.input, Input::Down { .. });
+    (key || matches!(posted.input, Input::Act { .. })).then_some((posted.ticket, key))
 }
 
 impl Drop for Keys {
@@ -344,6 +394,17 @@ pub(crate) fn route(turns: &mut Turns, posted: Posted) -> Done {
             Done { ticket: posted.ticket, down: false, press: Ok(Press::None), steps: Vec::new(), row: None }
         }
         Input::Act { row, args, press } => {
+            // The act that a stop waited for has ended the job: its receipt says so, and there is nothing to stop.
+            let of = |job: &JobRow| args.get("job") == Some(&Value::Int(job.job as i64));
+            if row == c600_command::JOB_STOP_ROW && !turns.live_jobs().iter().any(of) {
+                return Done {
+                    ticket: posted.ticket,
+                    down: true,
+                    press: Ok(Press::Other),
+                    steps: turns.take_steps(),
+                    row: None,
+                };
+            }
             let answer = turns.invoke_pressed(&row, args, press);
             let _ = turns.run_jobs();
             // Its receipt says how it ended.

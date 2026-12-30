@@ -156,6 +156,18 @@ pub(crate) fn text_digest(contents: &str) -> String {
     c600_digest::sha256_hex(contents.replace("\r\n", "\n").as_bytes())
 }
 
+/// The open script that holds the text with the SHA-256 `digest`, by its id: the active one, or the only one.
+pub(crate) fn script_with(documents: &SharedDocuments, digest: &str) -> Option<String> {
+    documents.with(|store| {
+        let holds = |id: &str| script_of(store, id).filter(|script| script.digest == digest).map(|script| script.id);
+        if let Some(active) = store.active().and_then(holds) {
+            return Some(active);
+        }
+        let mut held = store.open_documents().into_iter().filter_map(holds);
+        held.next().filter(|_| held.next().is_none())
+    })
+}
+
 fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
     let told = store.document(id).ok()?;
     let kind = told.get("kind").and_then(Value::as_str);
@@ -230,20 +242,6 @@ impl Services {
         Some(told)
     }
 
-    /// The open script that holds the text with the SHA-256 `digest`, by its id: the active one, or the only one.
-    pub(crate) fn script_with(&self, digest: &str) -> Option<String> {
-        let (_, documents) = self.documents.as_ref()?;
-        documents.with(|store| {
-            let holds =
-                |id: &str| script_of(store, id).filter(|script| script.digest == digest).map(|script| script.id);
-            if let Some(active) = store.active().and_then(holds) {
-                return Some(active);
-            }
-            let mut held = store.open_documents().into_iter().filter_map(holds);
-            held.next().filter(|_| held.next().is_none())
-        })
-    }
-
     /// The open script `id`; `None` for a log and for a text that is not UTF-8.
     pub(crate) fn script(&self, id: &str) -> Option<Script> {
         let (_, documents) = self.documents.as_ref()?;
@@ -265,7 +263,7 @@ impl Services {
         file.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).map(str::to_owned)
     }
 
-    fn documents(&self) -> Result<&(Folders, SharedDocuments), Failure> {
+    pub(crate) fn documents(&self) -> Result<&(Folders, SharedDocuments), Failure> {
         self.documents.as_ref().ok_or_else(|| self.failure("documents"))
     }
 
@@ -795,11 +793,11 @@ fn difference(opening: &str, services: Option<&Services>, expect: &Value) -> Opt
 // that call's &mut ShellHost or wait for its disk. The registry holds no handles or documents.
 // No entry lock spans a host call. Ordinary FFI calls keep their exclusive-handle contract.
 static ACTIVE: LazyLock<Mutex<BTreeMap<usize, String>>> = LazyLock::new(Mutex::default);
-struct Admission(usize);
+pub(crate) struct Admission(usize);
 
 impl Admission {
     /// SAFETY: a non-null live handle. All concurrent users must enter here first.
-    unsafe fn enter(handle: *mut ShellHost) -> Result<Self, String> {
+    pub(crate) unsafe fn enter(handle: *mut ShellHost) -> Result<Self, String> {
         let key = handle as usize;
         let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(opening) = active.get(&key) {
@@ -810,7 +808,7 @@ impl Admission {
         Ok(Self(key))
     }
 
-    fn after_drain(&self, opening: &str) {
+    pub(crate) fn after_drain(&self, opening: &str) {
         ACTIVE.lock().unwrap_or_else(PoisonError::into_inner).insert(self.0, opening.to_owned());
     }
 }

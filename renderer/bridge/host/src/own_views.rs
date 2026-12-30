@@ -891,8 +891,9 @@ fn place(link: &SourceLink, source: &[u8]) -> Json {
 fn views(shell: &mut ShellHost) -> Result<&mut OwnViews, Failure> {
     let turns = shell.turns.as_mut();
     turns.map(|turns| &mut turns.programs.views).ok_or_else(|| {
+        let busy = shell.keys.long().map(|long| long.refusal());
         let why = if shell.keys.flying() { "the keys on their way hold the session" } else { "no session is open" };
-        (M6H_E_UNAVAILABLE, why.to_owned())
+        (M6H_E_UNAVAILABLE, busy.unwrap_or_else(|| why.to_owned()))
     })
 }
 
@@ -1107,7 +1108,6 @@ pub unsafe extern "C" fn m6h_own_view_leave(handle: *mut ShellHost, number: u64,
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            views(shell)?;
             inputs::leave(shell.turns()?, number, last != 0);
             Ok(())
         })

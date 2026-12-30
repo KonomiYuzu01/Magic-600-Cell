@@ -16,7 +16,7 @@ use c600_kernel::json::{self, Value};
 use crate::keys::Input;
 #[doc(hidden)]
 pub use crate::keys::{ActStep, Watch};
-use crate::{lifecycle, services, utf8, with_host, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_OK};
+use crate::{lifecycle, services, utf8, with_host, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, M6H_OK};
 
 impl ShellHost {
     /// The input that takes long now, for [`m6h_act_state`].
@@ -62,13 +62,15 @@ pub unsafe extern "C" fn m6h_act(
     out_job: *mut u64,
     out_ticket: *mut u64,
 ) -> i32 {
-    if out_job.is_null() || out_ticket.is_null() {
+    if handle.is_null() || out_job.is_null() || out_ticket.is_null() {
         return M6H_E_INVALID_ARGUMENT;
     }
     // SAFETY: the contract.
     unsafe {
         out_job.write(0);
         out_ticket.write(0);
+        // An edit may come meanwhile, as in the other call, which enters for itself.
+        let Ok(admission) = services::Admission::enter(handle) else { return M6H_E_SESSION };
         let (mut ticket, object) = (0, |text: &str| json::parse(text.as_bytes()).ok());
         let code = with_host(handle, |shell| {
             let (expect, row) = (utf8(expect, expect_len, "expect")?, utf8(row, row_len, "row")?);
@@ -76,6 +78,7 @@ pub unsafe extern "C" fn m6h_act(
             let args = if args_len == 0 { None } else { object(utf8(args, args_len, "arguments")?) };
             let (Some(expect), Some(args)) = (object(expect), args) else { return Ok(()) };
             shell.drain_keys()?;
+            admission.after_drain(&shell.opening);
             // So it does where the window shows another opening, and where the row leaves the open solve.
             if expect != json::object([("opening", Value::String(shell.opening.clone()))])
                 || lifecycle::routed(shell, row, &args)
@@ -92,6 +95,7 @@ pub unsafe extern "C" fn m6h_act(
             out_ticket.write(ticket);
             return code;
         }
+        drop(admission);
         services::invoke(handle, Some((expect, expect_len)), row, row_len, args, args_len, out_job)
     }
 }
