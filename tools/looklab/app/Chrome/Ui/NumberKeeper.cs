@@ -14,7 +14,7 @@ namespace Magic600.Chrome;
 public sealed partial class NumberKeeper : Node
 {
     private const string Known = "number_keeper";
-    private const string Listens = Known + "_listens", Inking = Known + "_inking";
+    private const string Listens = Known + "_listens", Inking = Known + "_inking", Edged = Known + "_edge";
     // The control under the pointer; its own tooltip, and the one with the whole of its cut text before that.
     private const string Under = Known + "_under", Own = Known + "_tip", Given = Known + "_tip_given";
     private static readonly HashSet<Control> Cut = new();
@@ -47,7 +47,8 @@ public sealed partial class NumberKeeper : Node
         // A tooltip and a choice's list are their control's children, and say the whole text.
         (node as Popup ?? (node as OptionButton)?.GetPopup() ?? (node as MenuButton)?.GetPopup())?.SetTranslationDomain("");
         if (node is not Control control) return;
-        if (control.ClipContents && control is not Container && !edges.Contains(control)) control.Resized += () => moved = true;
+        // Once for each control: a keeper that comes back starts with no edges, and the same call would be connected again.
+        if (control.ClipContents && control is not Container && !control.HasMeta(Edged)) { control.SetMeta(Edged, true); control.Resized += () => moved = true; }
         if (control is ScrollContainer || control.ClipContents) edges.Add(control);
         if (Clips(control) || Flows(control)) Follow(control);
         else if (control is Container container && !control.HasMeta(Known)) { control.SetMeta(Known, true); container.SortChildren += () => moved = true; }
