@@ -106,12 +106,18 @@ class Evidence:
             fits = False
         if not fits:
             raise Damaged("the rows are not those that the unit's mark names")
+        self.unmarked = self.count != last["rows"]
         pictures(folder, self.rows)
         self.path = next(path for number in itertools.count(1) if not (path := folder / f"log-{number}.jsonl").exists())
         self.grown = next((row["journal"] for row in reversed(self.rows) if row.get("journal")), [0, sha(b"")])
 
     def put(self, kind: str, **fields: object) -> str:
         """Appends a row, and answers its digest once it is on the disk."""
+        if self.unmarked:
+            # A second death between row and mark must still leave at most
+            # one whole row ahead of the mark. A reader alone changes nothing.
+            spend.replaced(self.mark, {"rows": self.count, "head": self.before})
+            self.unmarked = False
         row = {"before": self.before, "n": self.count + 1, "at": round(time.time(), 3), "kind": kind, **fields}
         line = json.dumps(row | ({"torn": self.torn} if self.torn else {}), allow_nan=False).encode("ascii") + b"\n"
         with open(self.path, "ab" if self.size else "xb") as file:
@@ -155,8 +161,14 @@ class Evidence:
 
     def files(self) -> dict[str, list]:
         """The size and the digest of every file that the program had or left. It has ended by then."""
-        found = {}
-        for path in sorted(one for one in self.world.rglob("*") if one.is_file()):
-            data = path.read_bytes()
-            found[path.relative_to(self.world).as_posix()] = [len(data), sha(data)]
-        return found
+        from surroundings import far
+
+        def failed(error: OSError) -> None:
+            raise Damaged("a folder of the program could not be read") from error
+        found, root = {}, far(self.world)
+        for folder, _, names in os.walk(root, onerror=failed):
+            for name in names:
+                path = Path(folder) / name
+                data = path.read_bytes()
+                found[path.relative_to(root).as_posix()] = [len(data), sha(data)]
+        return dict(sorted(found.items()))

@@ -330,7 +330,7 @@ class Turns(Case):
         self.assertEqual((fakes.shown(second[0]), second[1]), ("U Ctrl+R", "1 done; 2 done.\nLeft: 14 decisions, 78 actions, 14 minutes."))
         self.assertEqual((result["used"], result["refused"], result["note"]), ({"decisions": 2, "actions": 2}, 0, "I see one turn."))
         self.assertEqual([row["kind"] for row in self.rows()], [
-            "began", "opened", "seen", "told", "decision", "input", "became", "input", "became", "seen", "moment", "told", "decision", "seen",
+            "began", "opening", "opened", "seen", "told", "decision", "input", "became", "input", "became", "seen", "moment", "told", "decision", "seen",
             "end", "closed", "sealed", "result"])
 
     def test_what_the_solver_reads_about_typing_is_what_the_driver_does(self):
@@ -1037,7 +1037,7 @@ class Pauses(Case):
                     self.killed(("end", kind) if kind != "end" else kind, faults=faults)
                     self.assertEqual((self.rows("end")[0]["class"], self.rows()[-1]["kind"]), ("paused", kind))
                     if reason:
-                        self.assertEqual(self.over(reason)["reason"], reason if reason in RUN_STOPS else "driver died")
+                        self.assertEqual(self.over(reason)["reason"], reason)
                     else:
                         self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
 
@@ -1086,12 +1086,19 @@ class Pauses(Case):
                         self.assertRaisesRegex(Stop, "somebody changed the program's files", self.unit, long=True)
                     else:
                         self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
-        self.setUp()  # but the next driver had started the program, and died before it could say so: then the files are the program's
+        self.setUp()  # the events folder predates the launch and proves nothing about who wrote a file
         self.killed("result")
         self.killed("began")
         (self.world / "events" / "2").mkdir(parents=True)
         layout()
-        self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+        self.assertRaisesRegex(Stop, "somebody changed the program's files", self.unit, long=True)
+        for kind in ("opening", "opened"):  # but the next driver had started the program, and died before it could say more: the files are the program's
+            with self.subTest(kind):
+                self.setUp()
+                self.killed("result")
+                self.killed(kind)
+                layout()
+                self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
 
     def test_k2_r1_06_a_whole_reply_without_its_decision_is_one(self):
         def dies(turn, before=()):
@@ -1277,7 +1284,7 @@ class Pauses(Case):
                 result = self.rows("result")
                 self.assertEqual(len(result), 1)
                 if any(row["kind"] == "end" and row["reason"] == "finish" for row in rows) or not long and rows:
-                    self.assertEqual(result[0]["reason"], "finish" if complete else "driver died", step)
+                    self.assertEqual(result[0]["reason"], "finish" if long or complete else "driver died", step)
                     self.assertEqual(self.program.turns(), turns)  # nothing in it went on
                 else:
                     self.assertEqual((result[0]["reason"], self.program.turns()), ("finish", goal), step)
@@ -1300,7 +1307,7 @@ class Pauses(Case):
                         self.ends(self.play(unit, finish()), "finish", "finished")
                         continue
                     result = self.play(unit, finish())
-                    self.ends(result, reason if reason in RUN_STOPS else "driver died")
+                    self.ends(result, reason if long or reason in RUN_STOPS else "driver died")
                     self.assertIn(reason, [result["reason"], *(one for one, _ in result["also"])])
                     self.assertEqual(self.program.calls, ["neutral", "close"])  # nothing was opened again
         self.setUp()  # a request had left: only the ledger can say what it costs
@@ -2500,7 +2507,9 @@ class Subscription(Case):
 
     @staticmethod
     def quota(status, **more):
-        return "report", {"type": "rate_limit_event", "rate_limit_info": {"status": status, "resetsAt": 1798534800, "rateLimitType": "five_hour"} | more}
+        return "report", {"type": "rate_limit_event", "rate_limit_info": {"status": status, "resetsAt": 1798534800, "rateLimitType": "five_hour",
+                                                                     "overageStatus": "rejected", "overageDisabledReason": "out_of_credits",
+                                                                     "isUsingOverage": False} | more}  # as the client of run 1 said it
 
     def filled(self, script):
         for one in script:
@@ -3512,7 +3521,7 @@ class Private(Case):
         self.straight()
         self.assertRaises(Died, self.play, unit, act(press("U")), dies)
         self.assertEqual(self.states(), ["began", "lost"])
-        self.ends(self.play(self.recorded(long=True), act(press("R"))), "driver died")
+        self.ends(self.play(self.recorded(long=True), act(press("R"))), "incomplete evidence")
         self.assertEqual((len(self.told), self.program.calls.count("open")), (1, 0))
 
     def test_6_a_folder_that_is_gone_and_a_file_that_somebody_else_writes_to(self):
@@ -3895,7 +3904,8 @@ class Play(Case):
             (made / task / "practice" / "fixture.json").write_text("{}")
         if not (program / "game.exe").exists():
             fakes.product(program)
-        (made / f"{start_id}.json").write_text(json.dumps(start(task) | {"files_digest": fixtures.digest(made / start_id), "state_digest": "d"}))
+        (made / f"{start_id}.json").write_text(json.dumps(start(task) | {
+            "task": start_id, "files_digest": fixtures.digest(made / start_id), "state_digest": "d"}))
         (self.folder / "private.txt").write_text(SECRET, encoding="utf-8")
         config = {"unit": f"run1/{task}/1", "channel": "subscription", "long": False, "start": str(made), "world": str(self.world),
                   "program": str(program), "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"],
@@ -3990,6 +4000,17 @@ class Play(Case):
         for part, _, message in self.said:
             self.assertIn("Your last note to yourself: First U.", message[1], part)
         self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path)
+
+    def test_no_reply_in_a_long_units_entry_or_trial_waits_for_a_new_start(self):
+        path = self.file(long=True)
+
+        def exhausted(*_):
+            raise Stop("no reply", "quota")
+        for options in ({"prove": exhausted}, {"entry": [exhausted]}):
+            result = self.plays(path, finish(), **options)
+            self.assertEqual((result["reason"], result["class"]), ("no reply", "paused"))
+            self.assertFalse(self.log("evidence"))
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
 
     def test_the_moments_of_the_entry_are_not_asked_about_again(self):
         turn = [act({"do": "press", "key": "U", "with": []}), act(click(5_000, 0)), finish()]
@@ -4232,7 +4253,7 @@ class Play(Case):
         path = self.file()
         journal = self.folder / "made" / "M1" / "session" / "journal"
         journal.write_bytes(fakes.frame(record="command_session", identity=fakes.FULL | {"model_id": "other"}, session="s", start="0"))
-        (self.folder / "made" / "M1.json").write_text(json.dumps(start() | {"files_digest": fixtures.digest(journal.parents[1]), "state_digest": "d"}))
+        (self.folder / "made" / "M1.json").write_text(json.dumps(start() | {"task": "M1", "files_digest": fixtures.digest(journal.parents[1]), "state_digest": "d"}))
         self.assertRaisesRegex(Stop, "another model", self.plays, path, finish())
         self.assertEqual((self.started, self.world.exists()), ([], False))
 
@@ -4242,7 +4263,7 @@ class Play(Case):
         made = self.folder / "made" / "M9"
         (made / "files").mkdir()
         (made / "files" / "claim.json").write_text("{}")
-        (self.folder / "made" / "M9.json").write_text(json.dumps(start("M9") | {"files_digest": fixtures.digest(made), "state_digest": "d"}))
+        (self.folder / "made" / "M9.json").write_text(json.dumps(start("M9") | {"task": "M9", "files_digest": fixtures.digest(made), "state_digest": "d"}))
         self.assertEqual(self.plays(path, finish())["reason"], "finish")
         for _, environment, folder, files in self.started:
             self.assertIn("files/claim.json", files)
@@ -4783,7 +4804,7 @@ class Play(Case):
             self.plays(self.file("M3", channel="paid"))
         path = self.file("M6")
         for practice in ("M6/../M1.json", "M5/practice/fixture.json", "M6/practice/none.json", str(self.folder / "made" / "M6" / "practice" / "fixture.json")):
-            state = start("M6") | {"files_digest": fixtures.digest(self.folder / "made" / "M6"), "practice_fixture": practice}
+            state = start("M6") | {"task": "M6", "files_digest": fixtures.digest(self.folder / "made" / "M6"), "practice_fixture": practice}
             (self.folder / "made" / "M6.json").write_text(json.dumps(state))
             with self.assertRaisesRegex(Stop, "practice copy"):
                 self.plays(path)
