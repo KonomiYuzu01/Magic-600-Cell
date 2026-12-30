@@ -254,16 +254,22 @@ public sealed class FileChoice
     }
 
     /// <summary>The digest (64 hexadecimal digits) that a small JSON file has under this name, or nothing.</summary>
-    public static string Digest(string path, string field, int most = 1 << 20)
+    public static string Digest(string path, string field, int most = 1 << 20) => TryDigest(path, field, out string digest, most) ? digest : "";
+
+    /// <summary>Reads <see cref="Digest"/>, returning false only when the file could not be read due to an I/O or access fault.</summary>
+    public static bool TryDigest(string path, string field, out string digest, int most = 1 << 20)
     {
+        digest = "";
         try
         {
-            if (new FileInfo(path) is not { Exists: true } file || file.Length > most) return "";
+            if (new FileInfo(path) is not { Exists: true } file || file.Length > most) return true;
             using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(path));
-            return document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String
-                && value.GetString() is { Length: 64 } text && text.All(Uri.IsHexDigit) ? text : "";
+            if (document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String
+                && value.GetString() is { Length: 64 } text && text.All(Uri.IsHexDigit)) digest = text;
+            return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return ""; }
+        catch (JsonException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Redacts a full disk path to its bare file or folder name for console records; relative archive names stay as typed.</summary>

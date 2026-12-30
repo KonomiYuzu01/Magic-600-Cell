@@ -67,6 +67,8 @@ internal static class EditorWords
         Waits = "the script waits for your click: the views say for what", WaitsNoMore = "the script no longer waits for a click",
         ChecksFirst = "checking the text; it becomes active once the check is clean", ShowAll = "Show all",
         LeftUnchecked = "not activated: another script was shown before the check ended; press Activate again",
+        ClosedUnchecked = "not activated: the script was closed before the check ended; press Activate again",
+        ChangedUnchecked = "not activated: the text changed before the check ended; press Activate again",
         OtherSolve = "not activated: another solve or puzzle is open; press Activate again";
     private static readonly Regex Code = new(@"\b[A-Z]{2,3}\d*:[a-z0-9_]+(?:\.[a-z0-9_]+)+(?::\s*)?", RegexOptions.CultureInvariant),
         Comments = new(@"\A(?:[ \t\r\n]|#[^\n]*)*\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -307,6 +309,24 @@ internal sealed class ScriptLines
     public void Forget() => _kept.Clear();
 }
 
+/// <summary>Keeps the last job whose void result was written to the Console, so two events in one frame never repeat it.</summary>
+internal sealed class VoidOnce
+{
+    private ulong? _job;
+
+    public bool Take(ulong runJob, ulong resultJob)
+    {
+        if (runJob != resultJob || _job == resultJob)
+        {
+            return false;
+        }
+        _job = resultJob;
+        return true;
+    }
+
+    public void Reset() { _job = null; }
+}
+
 /// <summary>What a press on Activate does next.</summary>
 internal enum ActivateStep
 {
@@ -318,20 +338,26 @@ internal enum ActivateStep
     Wait,
     /// <summary>Another script, solve or puzzle is there than the press was made on: it ends.</summary>
     Gone,
+    /// <summary>The text changed while the press waited for its check: it ends without activating the newer text.</summary>
+    Changed,
 }
 
 /// <summary>
 /// The solver's one press on Activate (K2 A-07): it checks the text itself and goes on once that check is clean. What must never happen: a text
-/// becomes active without its own clean check; a press goes on in another script, solve or puzzle; one press activates twice; a press ends without a
-/// sentence. A text that changed since its check, or while the press waits, is checked again. The panel asks once at the press, and then in
-/// each frame in which the library is free, until the press has ended.
+/// becomes active without its own clean check; a press activates text typed after the press; a press goes on in another script, solve or puzzle;
+/// one press activates twice; a press ends without a sentence. The panel asks once at the press, and then in each frame in which the library is
+/// free, until the press has ended.
 /// </summary>
 internal sealed class ActivatePress
 {
     private object? _on;
+    private TextAsk? _for;
 
     /// <summary>Whether a press is on its way.</summary>
     public bool Waits => _on != null;
+
+    /// <summary>Whether the waiting press is still for <paramref name="shown"/>.</summary>
+    public bool For(TextAsk? shown) => _for != null && _for.Same(shown);
 
     /// <param name="on">Where the press is made, compared by value: the script, the opening of the solve and the puzzle.</param>
     /// <param name="shown">The text that the field shows.</param>
@@ -339,11 +365,19 @@ internal sealed class ActivatePress
     /// <param name="busy">Whether the library reads a text.</param>
     public ActivateStep Step(object on, TextAsk shown, TextAsk? clean, bool busy)
     {
-        _on ??= on;
+        if (_on == null)
+        {
+            (_on, _for) = (on, shown);
+        }
         if (!_on.Equals(on))
         {
             Ends();
             return ActivateStep.Gone;
+        }
+        if (!_for!.Same(shown))
+        {
+            Ends();
+            return ActivateStep.Changed;
         }
         if (!shown.Same(clean))
         {
@@ -361,7 +395,7 @@ internal sealed class ActivatePress
     public bool Ends()
     {
         var waited = Waits;
-        _on = null;
+        (_on, _for) = (null, null);
         return waited;
     }
 }

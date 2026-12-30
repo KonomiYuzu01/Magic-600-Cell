@@ -1189,7 +1189,7 @@ internal sealed class SessionServices
         {
             return did.Why != null ? did : Unknown();
         }
-        Tell(row, "saved " + (shown.Kind == DocumentKind.Session ? Set.Documents[0].Name : Path.GetFileName(saved)) + did.Told.Without);
+        Tell(row, "saved " + (shown.Kind == DocumentKind.Session ? Set.Documents[0].Name : Path.GetFileName(saved)) + did.Told.Without + (row == SaveAs ? Set.SameNameNote(shown, saved) : ""));
         return did;
     }
 

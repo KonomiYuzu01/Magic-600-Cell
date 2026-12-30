@@ -51,6 +51,7 @@
   "Shell.Switched > ShellMotion.Forget": "ShellMotion: Posted",
   "Shell.Switched > ShellMotion.Forget > MotionQueue.Forget": "MotionQueue: Waiting lastQueuedSeconds pending",
   "Shell.Switched > EditorPanel.Forget": "EditorPanel: _active _goes _shown",
+  "Shell.Switched > EditorPanel.Forget > VoidOnce.Reset": "VoidOnce: _job",
   "Shell.Switched > EditorPanel.Forget > RunScripts.Clear": "RunScripts: _newest _versions",
   "Shell.Switched > EditorPanel.Forget > ScriptLines.Forget": "ScriptLines: _kept",
   "Shell.Switched > EditorPanel.Forget > SolveRows.In": "SolveRows: of rows",
@@ -73,7 +74,7 @@
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw > ShellFilter.Refresh": "ShellFilter: _drawn"
  },
  "follows": {
-  "ActivatePress": "_on",
+  "ActivatePress": "_on _for",
   "CapDrag": "Cap Grip Turned last revision",
   "CapMapControl": "Hovered Map Meeting Named cell meeting members",
   "CapMapPanel": "State said",
@@ -140,7 +141,7 @@
   "ReadiedStop": "at job",
   "ReadoutRow": "shownMarked shownSlots shownTokens",
   "RecordModel": "Place Shown WithWords due of present session solve untold writes",
-  "RecordView": "made",
+  "RecordView": "made madeLoose",
   "RecordWindow": "InView Line Sentence asked last lit of since skipped state waits",
   "RepairListModel": "Focused Job Ledger",
   "RepairPreview": "Facts Letters",
@@ -345,6 +346,7 @@
   "PinnedCardsPanel": "capControls",
   "PinnedMenu": "Items",
   "PlaceNames": "Letters places",
+  "PlainField": "ownWords",
   "PracticeAdapter": "_seat",
   "PracticeWindow": "At Host Shared asked launch leaving making process steps",
   "PreviewModel": "Releases Side next",
