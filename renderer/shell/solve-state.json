@@ -435,6 +435,7 @@
   "Surfaces": "Second There Window bodies due moving",
   "TextChecks": "_ended _found _next _now _works",
   "TimerCell": "shownSecond",
+  "TipSession": "ActiveBox ActiveId ActiveText LastPointer Suppressed SuppressedAt",
   "TokenSet": "missing",
   "TokenSpecimen": "Type",
   "Tuning": "Advanced ExportLine Issues Other Preset Shown Simulating Simulation after before beforeOther beforePreset beforePresets beforeShown beforeStore held heldLive presets",

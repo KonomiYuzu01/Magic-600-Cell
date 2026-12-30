@@ -313,7 +313,7 @@ public sealed partial class OrbitRail : PanelContainer
 }
 
 // The 35 cells, drawn as one control.
-internal sealed partial class RailCells : Control
+internal sealed partial class RailCells : Control, ITipPart
 {
     private readonly OrbitRail rail; private readonly Func<TokenSet> tokens;
     // The half side of the box a cell's group glyph is drawn in.
@@ -336,11 +336,13 @@ internal sealed partial class RailCells : Control
     public void Retip() { if (Hover is { } orbit) TooltipText = rail.Tip(orbit); }
 
     private float Step => Size.X / OrbitAtlas.Count;
-    private int? At(Vector2 at)
+    private int? AtIndex(Vector2 at)
     {
         var all = rail.Cells(); (_, float name, int? working) = Names(all);
-        return at.Y >= 0 && at.Y <= Size.Y && RailTicks.At(at.X, at.Y < FontSize + 2, all.Count, working, name, Size.X) is { } i ? all[i].Orbit : null;
+        return at.Y >= 0 && at.Y <= Size.Y ? RailTicks.At(at.X, at.Y < FontSize + 2, all.Count, working, name, Size.X) : null;
     }
+    private int? At(Vector2 at) => AtIndex(at) is { } i ? rail.Cells()[i].Orbit : null;
+    public Rect2? TipPartAt(Vector2 at) => AtIndex(at) is { } i ? new Rect2(i * Step, 0, Step, Size.Y) : null;
 
     // Where a cell is narrower than its name the number stands alone: "O0" twice would name no orbit. Cut: the letters left out.
     private (int Cut, float Width, int? Working) Names(IReadOnlyList<RailCell> all)

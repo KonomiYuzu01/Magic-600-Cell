@@ -142,8 +142,9 @@ public sealed partial class SetupWaysView : VBoxContainer
     private const int FewLines = 3, ManyLines = 8, HighWindow = 900;
     // What a list covers, in short. The host's whole sentence is its tip.
     public const string CoversShort = "the program's table, in its order; other ways exist", UseNeeds = "Use: ";
+    public const string WaysHint = "Click a way to preview it alone";
     private readonly ISetupSource source; private readonly Func<TokenSet> tokens;
-    private readonly Label head, reason, covers, needs;
+    private readonly Label head, hint, reason, covers, needs;
     private readonly VBoxContainer rows = new() { Name = "Ways", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { Name = ScrollName, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly List<Button> uses = new();
@@ -159,6 +160,7 @@ public sealed partial class SetupWaysView : VBoxContainer
             Button search = ChromeWidgets.Tool(text, tip); search.Name = "Ways_" + name; search.Pressed += () => source.Search(name); buttons.AddChild(search);
         }
         head = ChromeWidgets.Text("", "MicroLabel", true); AddChild(head);
+        hint = ChromeWidgets.Text(WaysHint, "MicroLabel", true); AddChild(hint);
         reason = Wrapped("", "MicroLabel"); reason.Name = ReasonName;
         var room = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; room.AddChild(reason); room.AddChild(rows); scroll.AddChild(room);
         AddChild(scroll);
@@ -176,7 +178,7 @@ public sealed partial class SetupWaysView : VBoxContainer
     public void Refresh()
     {
         StripWays? list = source.Ways; string? why = source.NoUse;
-        head.Visible = scroll.Visible = covers.Visible = source.Opened;
+        head.Visible = scroll.Visible = covers.Visible = source.Opened; hint.Visible = source.Opened;
         // Why Use is off stands under the list, in the list's own room: neither the lines nor what is below them move for it.
         needs.Visible = source.Opened && list is { Ways.Count: > 0 } && why != null; needs.Text = needs.TooltipText = UseNeeds + why;
         scroll.CustomMinimumSize = new Vector2(0, (IsInsideTree() && GetViewportRect().Size.Y >= HighWindow ? ManyLines : FewLines) * SetupSlotView.RowHeight);
@@ -206,7 +208,7 @@ public sealed partial class SetupWaysView : VBoxContainer
 
         public WayLine(Label turns, Func<TokenSet> tokens, Action pressed)
         {
-            this.tokens = tokens; this.pressed = pressed; Name = "WayLine"; SizeFlagsHorizontal = SizeFlags.ExpandFill; TooltipText = "Preview this way alone";
+            this.tokens = tokens; this.pressed = pressed; Name = "WayLine"; SizeFlagsHorizontal = SizeFlags.ExpandFill; TooltipText = turns.Text;
             AddThemeStyleboxOverride("panel", new StyleBoxEmpty()); turns.MouseFilter = MouseFilterEnum.Ignore; AddChild(turns);
             MouseEntered += () => { hovered = true; QueueRedraw(); }; MouseExited += () => { hovered = false; QueueRedraw(); };
         }
