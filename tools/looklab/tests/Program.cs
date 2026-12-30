@@ -534,7 +534,7 @@ internal static partial class Program
         // K2 gap package 7: the draft of the open solve.
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
-        tests.AddRange(K2EditorTests());
+        tests.AddRange(K2EditorTests()); tests.AddRange(K2EditorPanelTests());
         // K2 gap package 11: mistakes in a script and what it printed have their places.
         tests.AddRange(K2ProblemsTests());
         tests.AddRange(K2RunLeftTests());
