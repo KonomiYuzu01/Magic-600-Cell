@@ -8,7 +8,23 @@ use std::rc::Rc;
 pub struct Model {
     kernel: Kernel,
     full: Full,
+    /// For each cell, whether a turn of it shares a sticker with a turn of each other cell. Two that share none change places freely.
+    touch: Vec<Vec<bool>>,
 }
+
+/// What a row of turns does, in whatever order and with whatever letters it was written: the turns of cells that share no sticker
+/// change places, and those of one cell are one turn of it, or none.
+#[derive(Clone, Default)]
+struct Line {
+    /// The cell, where its corners are now, and how many letters of the scramble went into that. A turn of the scramble keeps its place
+    /// when a later word has taken it back, since the next one can bring it again.
+    turns: Vec<(usize, [usize; 4], usize)>,
+    /// How many letters of the scramble are taken back now, and how many were at most.
+    back: usize,
+    most: usize,
+}
+
+const HOME: [usize; 4] = [0, 1, 2, 3];
 
 /// The slots of each piece, by the orbit.
 type Pieces = BTreeMap<usize, Vec<Vec<usize>>>;
@@ -45,6 +61,11 @@ impl Walk {
     }
 }
 
+/// The cell that a letter turns.
+fn cell(letter: usize) -> usize {
+    (letter - 1) / 2
+}
+
 fn letters(steps: &Value) -> Check<Vec<i32>> {
     let steps = steps.as_array().ok_or(Unprovable)?;
     steps.iter().map(|v| v.as_i64().and_then(|m| i32::try_from(m).ok())
@@ -60,7 +81,61 @@ impl Model {
     pub fn load() -> Result<Self> {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let kernel = Kernel::load(&assets).map_err(engine)?;
-        Ok(Self { full: Full::load(&assets, &kernel)?, kernel })
+        let full = Full::load(&assets, &kernel)?;
+        let mut cells = vec![Vec::new(); SLOTS];
+        for letter in 1..=c600_kernel::GENERATORS {
+            for slot in full.moved(letter) {
+                if cells[slot].last() != Some(&cell(letter)) { cells[slot].push(cell(letter)) }
+            }
+        }
+        let mut touch = vec![vec![false; c600_kernel::GENERATORS / 2]; c600_kernel::GENERATORS / 2];
+        for (&a, own) in cells.iter().flat_map(|own| own.iter().map(move |a| (a, own))) { own.iter().for_each(|&b| touch[a][b] = true) }
+        Ok(Self { full, kernel, touch })
+    }
+
+    /// Puts the letters of a word behind a line. A cell has twelve turns, those of a tetrahedron: its first letter exchanges two pairs of
+    /// the four corners, and its second turns three of them.
+    fn add(&self, line: &mut Line, word: &[i32], scramble: bool) {
+        for &letter in word {
+            let (own, mine) = (cell(letter.unsigned_abs() as usize), usize::from(scramble));
+            let turn = if letter % 2 != 0 { [1, 0, 3, 2] } else if letter > 0 { [1, 2, 0, 3] } else { [2, 0, 1, 3] };
+            match line.turns.iter().rposition(|&(other, now, _)| other == own || now != HOME && self.touch[other][own]) {
+                Some(at) if line.turns[at].0 == own => {
+                    let (_, now, letters) = &mut line.turns[at];
+                    if *now == HOME { line.back -= *letters }
+                    (*now, *letters) = (now.map(|corner| turn[corner]), *letters + mine);
+                    if *now == HOME && (scramble || *letters == 0) { line.turns.remove(at); }
+                    else if *now == HOME { line.back += *letters }
+                    line.most = line.most.max(line.back);
+                }
+                _ => line.turns.push((own, turn, mine)),
+            }
+        }
+    }
+
+    /// How many letters of the entry `scramble` were taken back at one time at most, by the words that stand or by some that were undone.
+    pub(super) fn taken_back(&self, history: &History, scramble: u64) -> Check<usize> {
+        let mut line = Line::default();
+        let mut most = 0;
+        for entry in std::iter::once(None).chain(history.path.iter().map(Some)) {
+            let mut number = 0;
+            if let Some(entry) = entry {
+                number = n(entry, "number")?;
+                self.add(&mut line, &word(entry)?, number == scramble);
+            }
+            let above = |number: u64, line: &Line| {
+                let line = history.undone.contains_key(&number).then(|| Rc::new(line.clone()));
+                history.undone.get(&number).into_iter().flatten().filter_map(move |&entry| Some((line.clone()?, entry))).collect::<Vec<_>>()
+            };
+            let mut open = above(number, &line);
+            while let Some((before, entry)) = open.pop() {
+                let mut line = (*before).clone();
+                self.add(&mut line, &word(entry)?, false);
+                most = most.max(line.most);
+                open.extend(above(n(entry, "number")?, &line));
+            }
+        }
+        Ok(most.max(line.most))
     }
 
     /// The steps of an entry by the recipe of its action, each as its letters, or its whole word where the journal has no recipe.

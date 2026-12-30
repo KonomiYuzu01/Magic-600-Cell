@@ -49,6 +49,12 @@ impl Full {
         Ok(net)
     }
 
+    /// The slots that a letter moves.
+    pub fn moved(&self, letter: usize) -> impl Iterator<Item = usize> + '_ {
+        let own = self.offsets[letter - 1] as usize..self.offsets[letter] as usize;
+        self.sources[own.clone()].iter().zip(&self.destinations[own]).filter(|(a, b)| a != b).map(|(_, &d)| d as usize)
+    }
+
     /// The orbit and the piece that a slot belongs to. The fixed centres have an orbit beyond the moving ones.
     pub fn owner(&self, slot: usize) -> (usize, i32) {
         (self.orbit[slot], self.pieces[slot])

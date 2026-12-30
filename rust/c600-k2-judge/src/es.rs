@@ -18,7 +18,8 @@ const CHANCE: u64 = 10;
 /// The most inputs from a finished orbit to the first preview in the next one, by the table of automation.
 const NEXT_ORBIT: u64 = 10;
 
-/// So many letters in a row of the scramble, or of its inverse, stand in no other word by chance.
+/// So many letters in a row of the scramble, or of its inverse, stand in no other word by chance, and so many of its letters are not
+/// taken back by chance either.
 const RUN: usize = 8;
 
 /// The recipe of an action and the provenance that its transaction carries, as the journal has them.
@@ -234,7 +235,7 @@ struct History<'a> {
 }
 
 /// Line 2 beside the previews: nothing came from outside, the start stands, and the scramble is in no word of the solver's.
-fn boundary(unit: &Unit, commits: &[Commit], history: &Check<History>, told: &mut Findings, facts: &mut Vec<(&'static str, Value)>) {
+fn boundary(unit: &Unit, model: &Model, commits: &[Commit], history: &Check<History>, told: &mut Findings, facts: &mut Vec<(&'static str, Value)>) {
     let scramble = unit.entries().take_while(|e| n(e, "number").is_ok_and(|number| number <= unit.prepared))
         .find(|e| e.get("origin").is_some_and(|o| is(o, "scramble")));
     for entry in unit.played() {
@@ -260,17 +261,21 @@ fn boundary(unit: &Unit, commits: &[Commit], history: &Check<History>, told: &mu
     if has("end", &|r| s(r, "fate") == Ok("unknown_outcome")) || has("exit", &|r| !ended_launch(r,&rested)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows) {
         told.add(2, Unprovable, "a command, an input or a launch without a known end");
     }
-    let Some((scramble, seed)) = scramble.and_then(|e| Some((word(e).ok()?, n(e.get("origin")?, "seed").ok()?))) else {
+    let Some((start, scramble, seed)) = scramble.and_then(|e| Some((n(e, "number").ok()?, word(e).ok()?, n(e.get("origin")?, "seed").ok()?))) else {
         return told.add(2, Unprovable, "the start has no scramble to hold the words against");
     };
     let words = told.take(2, spoken(commits, history), "the words of the commits or their order are not known").unwrap_or_default();
     let run = longest_run(&scramble, &words);
     if run >= RUN { told.add(2, Failed, format!("the commits hold {RUN} turns in a row of the scramble or of its inverse")); }
+    // The same without its letters: in another order of turns that do not touch, or with another power of a letter.
+    let back = history.as_ref().map_err(|&outcome| outcome).and_then(|history| model.taken_back(history, start));
+    let back = told.take(2, back, "the words of the commits or their order are not known").unwrap_or(0);
+    if back >= RUN && run < RUN { told.add(2, Failed, format!("the commits took back {back} turns of the scramble")); }
     let typed = unit.log.iter().filter(|r| is(r, "input")).filter_map(|r| r.get("action")).filter_map(|a| a.get("text")?.as_str());
     let seed = seed.to_string();
     let named = typed.flat_map(|text| text.split(|c: char| !c.is_ascii_digit())).any(|number| number == seed);
     if named { told.add(2, Unprovable, "the solver typed the scramble's seed, and a reader has to say what for"); }
-    facts.extend([("scramble_run", int(run as u64)), ("seed_typed", Value::Bool(named))]);
+    facts.extend([("scramble_back", int(back as u64)), ("scramble_run", int(run as u64)), ("seed_typed", Value::Bool(named))]);
 }
 
 /// What the solver played on the scramble: the commits that stand as one word, since short ones can take it back turn by turn, and
@@ -486,7 +491,7 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
     let saves = record.saves(unit.log).ok();
     plan(unit, first.as_ref(), saves.as_deref(), told);
     let history = unit.history();
-    boundary(unit, &commits, &history, told, facts);
+    boundary(unit, model, &commits, &history, told, facts);
     sights(&commits, told);
     let (walk, mut passed) = (unit.walk(model, &bar, &history), Vec::new());
     let share = match &walk {
