@@ -1,101 +1,46 @@
 edition "6cs-1";
-# Warm sunlight illuminates near cells while receding back cells soften into cool slate mist without losing their cap hues.
-# It teaches aerial depth separation from front (+z) to back (-z) while keeping all 600 home cap classes (0..599) distinct.
-# Fibonacci 377/610 matches 1/phi within 1.2e-6 and gives 600 distinct binary32 hues on 0..599 via 9-bit binary wrapping.
-# Change chroma (~24"0.25" or ~24"0.75") for stone or vivid caps, mist_amount (~24"0" or ~24"0.75") for depth fade, and depth_span (~24"1.75").
-stage fragment soft_depth_light ops 157 overdraw 108;
+# Use 02_cap_shells at cell shrink 0.5625. Look for cool blue gaps between the sunlit fronts of the caps.
+# Light follows projected depth (+z is nearer). Hue also turns with screen direction, so 01 can colour its loops.
+# Home classes share colours. Compare the bright face and dim edge of a single cap.
+# Try mist_z ~24"0" to clear the rims, depth_span ~24"1" for a gentler fade or tint ~24"0" to remove directional colour.
+stage fragment soft_depth_light ops 75 overdraw 108;
 
 fn clamp_unit(value: Approx<P24>) -> Approx<P24> effects [] {
     let low = display_if(approx_less(value, ~24"0"), ~24"0", value);
-    let high = display_if(approx_less(~24"1", low), ~24"1", low);
-    return high;
-}
-
-fn mix_channel(from_val: Approx<P24>, to_val: Approx<P24>, amount: Approx<P24>) -> Approx<P24> effects [] {
-    let delta = approx_sub(to_val, from_val);
-    let step = approx_mul(amount, delta);
-    return approx_add(from_val, step);
-}
-
-fn fractional_part(positive: Approx<P24>) -> Approx<P24> effects [] {
-    let under_top = display_if(approx_less(positive, ~24"256"), positive, approx_sub(positive, ~24"256"));
-    let scaled = approx_mul(under_top, ~24"0.00390625");
-    let wrapped = repeat(8, scaled, fn(turn: Approx<P24>) -> Approx<P24> {
-        let doubled = approx_add(turn, turn);
-        return display_if(approx_less(doubled, ~24"1"), doubled, approx_sub(doubled, ~24"1"));
-    });
-    return wrapped;
-}
-
-fn wrap_unit(value: Approx<P24>) -> Approx<P24> effects [] {
-    let wrapped = display_if(approx_less(value, ~24"1"), value, approx_sub(value, ~24"1"));
-    return wrapped;
-}
-
-fn hue_wave(hue: Approx<P24>, shift: Approx<P24>) -> Approx<P24> effects [] {
-    let shifted = approx_add(hue, shift);
-    let wrapped = wrap_unit(shifted);
-    let six_h = approx_mul(~24"6", wrapped);
-    let centered = approx_sub(six_h, ~24"3");
-    let tent = approx_abs(centered);
-    let raw = approx_sub(tent, ~24"1");
-    return clamp_unit(raw);
+    return display_if(approx_less(~24"1", low), ~24"1", low);
 }
 
 export fn main(class: Approx<P24>, shade: Approx<P24>, x: Approx<P24>, y: Approx<P24>, z: Approx<P24>) -> record { r: Approx<P24>, g: Approx<P24>, b: Approx<P24> } effects [] {
-    let chroma = ~24"0.5625";
-    let depth_span = ~24"1.75";
-    let mist_amount = ~24"0.75";
-    let safe_class = display_if(approx_less(class, ~24"0"), ~24"0", class);
-    let golden_step = approx_div(~24"377", ~24"610");
-    let class_turn = approx_mul(safe_class, golden_step);
-    let hue = fractional_part(class_turn);
-    let one_third = approx_div(~24"1", ~24"3");
-    let two_thirds = approx_div(~24"2", ~24"3");
-    let wave_r = hue_wave(hue, ~24"0");
-    let wave_g = hue_wave(hue, two_thirds);
-    let wave_b = hue_wave(hue, one_third);
-    let clean_chroma = clamp_unit(chroma);
-    let cap_r = mix_channel(~24"0.5625", wave_r, clean_chroma);
-    let cap_g = mix_channel(~24"0.5625", wave_g, clean_chroma);
-    let cap_b = mix_channel(~24"0.5625", wave_b, clean_chroma);
-    let twice_shade = approx_add(shade, shade);
-    let raw_facet = approx_sub(twice_shade, ~24"1");
-    let clean_shade = clamp_unit(raw_facet);
-    let shade_gain = approx_mul(~24"0.5625", clean_shade);
-    let facet_light = approx_add(~24"0.4375", shade_gain);
-    let abs_x = approx_abs(x);
-    let abs_y = approx_abs(y);
-    let xy_sum = approx_add(abs_x, abs_y);
-    let span_xy = approx_add(~24"1.5", xy_sum);
-    let half_x = approx_mul(~24"0.5", x);
-    let tilt_xy = approx_sub(y, half_x);
-    let key_dir = approx_div(tilt_xy, span_xy);
-    let key_bounce = approx_mul(~24"0.125", key_dir);
-    let key_light = approx_add(facet_light, key_bounce);
-    let lit_r = approx_mul(cap_r, key_light);
-    let lit_g = approx_mul(cap_g, key_light);
-    let lit_b = approx_mul(cap_b, key_light);
-    let back_dist = approx_sub(~24"1.5", z);
-    let abs_span = approx_abs(depth_span);
-    let safe_span = display_if(approx_less(abs_span, ~24"0.25"), ~24"0.25", abs_span);
-    let raw_back = approx_div(back_dist, safe_span);
-    let backness = clamp_unit(raw_back);
-    let frontness = approx_sub(~24"1", backness);
-    let sun_lift = approx_mul(~24"0.1875", frontness);
-    let warm_r = approx_add(lit_r, sun_lift);
-    let lift_g = approx_mul(~24"0.875", sun_lift);
-    let warm_g = approx_add(lit_g, lift_g);
-    let lift_b = approx_mul(~24"0.4375", sun_lift);
-    let warm_b = approx_add(lit_b, lift_b);
-    let clean_mist = clamp_unit(mist_amount);
-    let raw_mist = approx_mul(clean_mist, backness);
-    let mist = clamp_unit(raw_mist);
-    let misted_r = mix_channel(warm_r, ~24"0.1875", mist);
-    let misted_g = mix_channel(warm_g, ~24"0.25", mist);
-    let misted_b = mix_channel(warm_b, ~24"0.34375", mist);
-    let out_r = clamp_unit(misted_r);
-    let out_g = clamp_unit(misted_g);
-    let out_b = clamp_unit(misted_b);
+    let mist_z = ~24"0.34375";
+    let depth_span = ~24"0.5625";
+    let tint = ~24"0.109375";
+
+    # Bring the whole transition forward to the depths exposed by the twin globes.
+    let span = approx_abs(depth_span);
+    let safe_span = display_if(approx_less(span, ~24"0.0625"), ~24"0.0625", span);
+    let sun = clamp_unit(approx_div(approx_sub(z, mist_z), safe_span));
+    # From indigo through teal to warm light. The middle stop keeps the rims legible.
+    let water = clamp_unit(approx_mul(~24"2.5", sun));
+    let sky = approx_sub(sun, approx_mul(~24"0.375", water));
+    let red = approx_add(~24"0.125", approx_mul(~24"1.25", sky));
+    let green_base = approx_add(~24"0.1875", approx_mul(~24"0.40625", water));
+    let green = approx_add(green_base, approx_mul(~24"0.4375", sky));
+    let blue_base = approx_add(~24"0.46875", approx_mul(~24"0.15625", water));
+    let blue = approx_sub(blue_base, approx_mul(~24"0.25", sky));
+
+    # Three directions 120 degrees apart give a continuous tint, fading to zero on the axis.
+    let r2 = approx_add(approx_mul(x, x), approx_mul(y, y));
+    let soft_r2 = approx_add(r2, ~24"0.015625");
+    let radius = repeat(6, ~24"1", fn(r: Approx<P24>) -> Approx<P24> {
+        return approx_mul(~24"0.5", approx_add(r, approx_div(soft_r2, r)));
+    });
+    let gain = approx_div(tint, radius);
+    let east = approx_mul(x, gain);
+    let west = approx_mul(~24"-0.5", east);
+    let north = approx_mul(~24"0.86602783203125", approx_mul(y, gain));
+    let light = approx_add(~24"0.75", approx_mul(~24"0.25", shade));
+    let out_r = clamp_unit(approx_mul(light, approx_add(red, east)));
+    let out_g = clamp_unit(approx_mul(light, approx_add(green, approx_add(west, north))));
+    let out_b = clamp_unit(approx_mul(light, approx_add(blue, approx_sub(west, north))));
     return record { r = out_r, g = out_g, b = out_b };
 }

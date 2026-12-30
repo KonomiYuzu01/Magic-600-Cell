@@ -1,61 +1,126 @@
 edition "6cs-1";
-# Concentric Clifford-torus rings step strictly outward from one centre on a shallow Hopf dome, viewed face-on.
-# It teaches the Hopf fibration for (x+iy, z+iw): 150 four-cell fibres map to stations around nested circles of radius r_xy.
-# In binary32, 4 Newton steps give 4D norm and 5 steps give the (z, w) radius within 2e-7 outside the excluded ~0.4% rim.
-# Change ring_scale (~24"1.75" or ~24"2.5") to resize, dome_height (~24"0" for flat rings or ~24"1"), and fibre_lift (~24"0.25").
-stage vertex hopf_rings ops 63 overdraw 108;
+# Use 06_soft_depth_light at cell shrink 0.76 and sticker shrink 0.82. Follow ten centre stickers around a loop.
+# Each loop is a Hopf fibre. The seven concentric rows stand for nested tori with 5, 10, 10, 10, 10, 10 and 5 fibres.
+# Start in the reference view. Turning breaks the alignment. Only each cell's centre sticker has area here.
+# Try ring_scale ~24"0.875" to bring the rows in or loop_radius ~24"0.125" to tighten the little loops.
+stage vertex hopf_rings ops 208 overdraw 108;
+
+fn ramp(v: Approx<P24>) -> Approx<P24> effects [] {
+    let low = display_if(approx_less(v, ~24"0"), ~24"0", v);
+    return display_if(approx_less(~24"1", low), ~24"1", low);
+}
+
+# Normalize away from the axis and shrink continuously to zero at it.
+fn length_floor(sq: Approx<P24>) -> Approx<P24> effects [] {
+    let safe = display_if(approx_less(sq, ~24"0.03125"), ~24"0.03125", sq);
+    return repeat(5, ~24"1", fn(r: Approx<P24>) -> Approx<P24> {
+        return approx_mul(~24"0.5", approx_add(r, approx_div(safe, r)));
+    });
+}
+
+# Azimuth east or west of north, measured in fifths of a turn. Approximate atan on the
+# first octant only. Its two endpoints agree exactly with the reflected octants.
+fn fifths(east: Approx<P24>, north: Approx<P24>) -> Approx<P24> effects [] {
+    let a = approx_abs(east);
+    let b = approx_abs(north);
+    let steep = approx_less(b, a);
+    let hi = display_if(steep, a, b);
+    let lo = display_if(steep, b, a);
+    let den = display_if(approx_less(~24"0", hi), hi, ~24"1");
+    let u = approx_div(lo, den);
+    let bend = approx_add(~24"0.1796875", approx_mul(~24"0.078125", u));
+    let slope = approx_add(~24"0.625", approx_mul(approx_sub(~24"1", u), bend));
+    let octant = approx_mul(u, slope);
+    let quadrant = display_if(steep, approx_sub(~24"1.25", octant), octant);
+    return display_if(approx_less(north, ~24"0"), approx_sub(~24"2.5", quadrant), quadrant);
+}
 
 export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {
-    let ring_scale = ~24"2.25";
-    let dome_height = ~24"0.625";
-    let fibre_lift = ~24"0.125";
-    let x_sq = approx_mul(x, x);
-    let y_sq = approx_mul(y, y);
-    let z_sq = approx_mul(z, z);
-    let w_sq = approx_mul(w, w);
-    let raw_xy_sq = approx_add(x_sq, y_sq);
-    let raw_zw_sq = approx_add(z_sq, w_sq);
-    let norm_sq = approx_add(raw_xy_sq, raw_zw_sq);
+    let ring_scale = ~24"1";
+    let loop_radius = ~24"0.15625";
+
+    # The cell is tangent to the unit sphere. Squared distance from its centre is
+    # |q|^2 - 1, unchanged by view turns. Taper to the axis in the gap after sticker 0.
+    let xx = approx_mul(x, x);
+    let ww = approx_mul(w, w);
+    let yz = approx_add(approx_mul(y, y), approx_mul(z, z));
+    let norm_sq = approx_add(approx_add(xx, ww), yz);
     let origin_guard = exclude(norm_sq, ~24"0.000244140625");
-    # Four Newton steps refine ||(x, y, z, w)|| to within 2e-7 in binary32 on the mesh.
-    let norm = repeat(4, ~24"1", fn(guess: Approx<P24>) -> Approx<P24> {
-        let quotient = approx_div(norm_sq, guess);
-        let sum = approx_add(guess, quotient);
-        return approx_mul(~24"0.5", sum);
-    });
-    let unit_x = approx_div(x, norm);
-    let unit_y = approx_div(y, norm);
-    let unit_z = approx_div(z, norm);
-    let unit_w = approx_div(w, norm);
-    let ux_sq = approx_mul(unit_x, unit_x);
-    let uy_sq = approx_mul(unit_y, unit_y);
-    let uz_sq = approx_mul(unit_z, unit_z);
-    let uw_sq = approx_mul(unit_w, unit_w);
-    let xy_sq = approx_add(ux_sq, uy_sq);
-    let zw_sq = approx_add(uz_sq, uw_sq);
-    let rim_guard = exclude(zw_sq, ~24"0.00390625");
-    let seed_part = approx_mul(~24"0.875", zw_sq);
-    let zw_seed = approx_add(~24"0.125", seed_part);
-    # Five Newton steps refine sqrt(unit_z^2 + unit_w^2) to within 2e-7 in binary32 above 1/256.
-    let zw_rad = repeat(5, zw_seed, fn(rad_guess: Approx<P24>) -> Approx<P24> {
-        let rad_quot = approx_div(zw_sq, rad_guess);
-        let rad_sum = approx_add(rad_guess, rad_quot);
-        return approx_mul(~24"0.5", rad_sum);
-    });
-    let xz = approx_mul(unit_x, unit_z);
-    let yw = approx_mul(unit_y, unit_w);
-    let hopf_x = approx_add(xz, yw);
-    let yz = approx_mul(unit_y, unit_z);
-    let xw = approx_mul(unit_x, unit_w);
-    let hopf_y = approx_sub(yz, xw);
-    let inv_zw = approx_div(ring_scale, zw_rad);
-    let ring_x = approx_mul(inv_zw, hopf_x);
-    let ring_y = approx_mul(inv_zw, hopf_y);
-    let dome_lat = approx_sub(zw_sq, xy_sq);
-    let dome_z = approx_mul(dome_height, dome_lat);
-    let z_bias = approx_mul(~24"0.375", unit_z);
-    let fibre_phase = approx_add(unit_w, z_bias);
-    let lift_z = approx_mul(fibre_lift, fibre_phase);
-    let ring_z = approx_add(dome_z, lift_z);
-    return record { x = ring_x, y = ring_y, z = ring_z };
+    let margin = approx_sub(~24"1.00115966796875", norm_sq);
+    let focus = ramp(approx_mul(~24"16384", margin));
+
+    # Turn y,z by atan(1/phi) to put a fivefold axis along i. Form the Hopf base
+    # (east, north, h) = (2 a conjugate(b), |a|^2 - |b|^2) / |q|^2 for a=x+iY, b=Z+iw.
+    let c = ~24"0.850650787353515625";
+    let s = ~24"0.525730133056640625";
+    let ay = approx_sub(approx_mul(c, y), approx_mul(s, z));
+    let bz = approx_add(approx_mul(s, y), approx_mul(c, z));
+    let twice = approx_div(~24"2", norm_sq);
+    let east = approx_mul(twice, approx_add(approx_mul(x, bz), approx_mul(ay, w)));
+    let north = approx_mul(twice, approx_sub(approx_mul(ay, bz), approx_mul(x, w)));
+    let aa = approx_add(xx, approx_mul(ay, ay));
+    let h = approx_sub(approx_mul(twice, aa), ~24"1");
+    let lat = approx_abs(h);
+    let south = approx_less(h, ~24"0");
+
+    # Spread the seven measured latitudes (0, +/-0.2764, +/-0.7236, +/-0.8944)
+    # into evenly spaced rows. Ramps join the flat parts as the view turns.
+    let first = ramp(approx_mul(~24"8", approx_sub(lat, ~24"0.078125")));
+    let second = ramp(approx_mul(~24"4", approx_sub(lat, ~24"0.375")));
+    let third = ramp(approx_mul(~24"16", approx_sub(lat, ~24"0.78125")));
+    let steps = approx_add(first, approx_add(second, third));
+    let level = display_if(south, approx_neg(steps), steps);
+    let row = approx_add(~24"2", approx_mul(~24"0.5", level));
+    # Alternate light and dark rows so the eye can follow a torus across the gaps.
+    # Join the reference depths with the same ramps as the radii.
+    let bright = display_if(south, ~24"0.875", ~24"0.75");
+    let dark = display_if(south, ~24"0.375", ~24"0.4375");
+    let rim = display_if(south, ~24"0.6875", ~24"0.84375");
+    let mid = approx_add(~24"0.53125", approx_mul(first, approx_sub(bright, ~24"0.53125")));
+    let beyond = approx_add(mid, approx_mul(second, approx_sub(dark, bright)));
+    let depth = approx_add(beyond, approx_mul(third, approx_sub(rim, dark)));
+
+    # Fold the five sectors about their midlines. Spread each pair towards the
+    # quarter-sector marks so neighbouring loops have room. Keep the cyclic order.
+    let bearing = fifths(east, north);
+    let outer = display_if(approx_less(bearing, ~24"1.5"), ~24"1", ~24"2");
+    let axis = display_if(approx_less(bearing, ~24"0.5"), ~24"0", outer);
+    let deviation = approx_sub(bearing, axis);
+    let offset = approx_abs(deviation);
+    let southern = approx_mul(~24"0.21875", approx_sub(~24"1", third));
+    let pair = display_if(south, southern, approx_sub(~24"0.5", southern));
+    let equator = approx_mul(~24"0.5", ramp(approx_sub(approx_mul(~24"4", offset), ~24"0.5")));
+    let station_angle = approx_add(equator, approx_mul(first, approx_sub(pair, equator)));
+
+    # Ease the correction to zero on each mirror. Rotate by the small residual
+    # angle using the first two Taylor terms, then restore the signs of both folds.
+    let left = ramp(approx_mul(~24"16", offset));
+    let right = ramp(approx_sub(approx_mul(~24"16", offset), ~24"7"));
+    let aim = approx_add(approx_mul(left, station_angle), approx_mul(right, approx_sub(~24"0.5", station_angle)));
+    let delta = approx_mul(~24"1.256591796875", approx_sub(aim, offset));
+    let turn = display_if(approx_less(deviation, ~24"0"), approx_neg(delta), delta);
+    let sn = display_if(approx_less(east, ~24"0"), approx_neg(turn), turn);
+    let cs = approx_sub(~24"1", approx_mul(~24"0.5", approx_mul(sn, sn)));
+    let u = approx_add(approx_mul(cs, east), approx_mul(sn, north));
+    let v = approx_sub(approx_mul(cs, north), approx_mul(sn, east));
+    let distance = length_floor(approx_add(approx_mul(east, east), approx_mul(north, north)));
+    let base_len = display_if(approx_less(distance, ~24"0.375"), ~24"0.375", distance);
+
+    # Leave some local variation in the base so each mark has area.
+    let band = approx_add(approx_mul(~24"0.2763671875", first), approx_mul(~24"0.447265625", second));
+    let height = approx_add(band, approx_mul(~24"0.1708984375", third));
+    let latitude = display_if(south, approx_neg(height), height);
+    # dh / length(east,north) measures motion across the torus even at the equator.
+    let across = approx_div(approx_sub(h, latitude), base_len);
+    let radial = approx_add(approx_mul(ring_scale, row), across);
+    let scale = approx_sub(approx_div(radial, base_len), ~24"1");
+    let px = approx_add(east, approx_mul(scale, u));
+    let py = approx_add(north, approx_mul(scale, v));
+
+    # Carry the common phase around each loop and compensate for the camera at z=5.
+    let phase = approx_div(loop_radius, length_floor(aa));
+    let lens = approx_mul(focus, approx_sub(~24"1", approx_div(depth, ~24"5")));
+    let out_x = approx_mul(lens, approx_add(px, approx_mul(phase, x)));
+    let out_y = approx_mul(lens, approx_add(py, approx_mul(phase, ay)));
+    return record { x = out_x, y = out_y, z = depth };
 }

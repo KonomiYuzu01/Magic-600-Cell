@@ -55,6 +55,22 @@ The checker refuses rule violations with `LG2:type.stage_rule_violation` (and ba
 
 ## Beginning from an example
 
-Start from [`01_hopf_rings.6cs`](../../renderer/bridge/editor/src/examples/stages/01_hopf_rings.6cs) through
-[`06_soft_depth_light.6cs`](../../renderer/bridge/editor/src/examples/stages/06_soft_depth_light.6cs): change the named
-values at the top of `main`, update `ops` if you add or remove steps, and translate headless with `c600-stage-hlsl`.
+Choose a map and a colour stage together. Change the named values at the top of `main`, update `ops` if you add
+or remove steps, and translate headless with `c600-stage-hlsl`.
+
+| Map | Colour | What to look for |
+| --- | --- | --- |
+| [01 Hopf rings](../../renderer/bridge/editor/src/examples/stages/01_hopf_rings.6cs) | [06 Soft depth light](../../renderer/bridge/editor/src/examples/stages/06_soft_depth_light.6cs) | Start in the reference view. Count ten centre stickers around a small loop, then follow its row around the centre of the picture. |
+| [02 Cap shells](../../renderer/bridge/editor/src/examples/stages/02_cap_shells.6cs) | [04 Fourth contours](../../renderer/bridge/editor/src/examples/stages/04_fourth_contours.6cs) | To read the fourth coordinate, 04 needs 02 with the same `lobe_span`. The gold waist marks zero. |
+| 02 Cap shells | 06 Soft depth light | Set cell shrink to 0.5625 to open gaps between the caps. Follow either globe from its bright front to the cool rim. Set `tint` to zero to remove the change of hue with direction. |
+| [03 Movable pole](../../renderer/bridge/editor/src/examples/stages/03_movable_pole.6cs) | Built-in | Move the pole with `pole_turn` and watch which cap expands towards the edge. |
+| Built-in | [05 Cap shell colours](../../renderer/bridge/editor/src/examples/stages/05_cap_shell_colours.6cs) | The gold cap follows its home class. The shells stay centred on the chosen point in 3D. |
+
+01 is a diagram of the 600 cell centres. After a turn in the `y,z` plane by `atan(1/φ)`, write a unit centre as
+`(a,b) = (x+iy,z+iw)`. Turning both complex numbers through the same angle traces a closed Hopf fibre.
+The ten centres on each fibre share the same base point `(2a conjugate(b), |a|² − |b|²)`. Its last coordinate
+selects a torus. The seven rows contain 5, 10, 10, 10, 10, 10 and 5 fibres from the inside out.
+
+The map spreads the rows apart and uses depth to alternate their brightness. With cell shrink 0.76 and sticker
+shrink 0.82, only the centre sticker of each cell has area in this view. The other stickers project onto the axis.
+Turning the view moves the centres out of alignment with this choice of fibres.

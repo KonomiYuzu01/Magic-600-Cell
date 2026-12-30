@@ -1,7 +1,7 @@
 edition "6cs-1";
 # Compactified stereographic projection maps S^3 smoothly into a 3-ball around a one-number movable pole without spikes.
 # It teaches monotone stereographic unfolding r' = R*r_s/(1+r_s): sliding pole_turn turns caps inside out without fold-back.
-# In binary32, 4 Newton steps give 4D norm and 6 steps give 3D radius within 2e-7 past 0.05 (~0.05% excluded at the pole).
+# In binary32, 4 Newton steps give 4D norm and 6 steps give 3D radius within 2e-7 past 0.05 (~0.015% of S^3 excluded at the pole).
 # Change pole_turn (~24"0" for +w, ~24"0.75", or ~24"1" for +x) to slide the pole, and ball_radius (~24"1.75" or ~24"2.5") to resize.
 stage vertex movable_pole ops 68 overdraw 108;
 
