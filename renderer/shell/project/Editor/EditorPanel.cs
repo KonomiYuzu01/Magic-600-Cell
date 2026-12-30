@@ -544,7 +544,9 @@ public sealed class EditorPanel : IShellModule
         var text = _code.Text;
         var digest = ServiceAnswers.Hash(text);
         var (author, lineage, puzzle) = (_ask?.Author, _ask?.Lineage ?? "[]", _puzzle);
-        if (Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty) == HostLibrary.Ok)
+        // Two scripts can have one text, so the host is told which of them was opened.
+        var opened = route == Opened && _script != null ? JsonSerializer.Serialize(new[] { _script }) : string.Empty;
+        if (Context.Host.ProgramText(Context.HostHandle, digest, route, opened) == HostLibrary.Ok)
         {
             using var told = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
             (author, lineage) = (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText());

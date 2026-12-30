@@ -1046,9 +1046,21 @@ fn witness_distinct_poses(target: usize) -> (usize, Vec<(u32, u64)>, String) {
     (piece, pairs, probe.digest(exact))
 }
 
+/// A script that draws, and whose run goes on: its runtime is a program that waits for its input.
 fn install_running_script(run: &HostRun) {
     const CODE: &str = "edition \"6cs-1\";\nmodule plot requires [];\nexport command draw() -> Unit effects [view] {\n    return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = \"piece\", label = \"\", layout = \"xy\", link = \"piece\", radii = list<Nat>(), rows = list<record { piece: List<Nat>, x: Nat }>(record { piece = list<Nat>(7), x = 1 }), size = \"\", status = \"\", v = 1, value = \"\", x = \"x\", y = \"x\" });\n}\n";
-    let digest = sha256_hex(CODE.as_bytes());
+    install_script(run, "plot", "draw", CODE);
+}
+
+/// A script that draws nothing, and whose run goes on.
+fn install_quiet_script(run: &HostRun) {
+    const CODE: &str =
+        "edition \"6cs-1\";\nmodule quiet requires [];\nexport command count() -> Nat effects [] { return 1; }\n";
+    install_script(run, "quiet", "count", CODE);
+}
+
+fn install_script(run: &HostRun, module: &str, function: &str, source: &str) {
+    let digest = sha256_hex(source.as_bytes());
     let route = "typed";
     unsafe {
         run.ok(m6h_program_text(
@@ -1066,9 +1078,9 @@ fn install_running_script(run: &HostRun) {
     let parsed = provenance::parse(id_json.canonical().as_bytes()).unwrap();
     let identity = Identity::from_json(&parsed).unwrap();
     let manifest = Manifest {
-        module: "plot".into(),
+        module: module.into(),
         edition: "6cs-1".into(),
-        source: sha256(CODE.as_bytes()),
+        source: sha256(source.as_bytes()),
         dependencies: vec![],
         capabilities: vec![],
         boundary: None,
@@ -1076,12 +1088,12 @@ fn install_running_script(run: &HostRun) {
         supports: vec![identity.clone()],
     }
     .bytes();
-    let files = Files::new().with("src/root.6cs", CODE.as_bytes());
+    let files = Files::new().with("src/root.6cs", source.as_bytes());
     let lock = resolve(&manifest, &files).unwrap().bytes();
     let mut sets = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()));
     let entry = Entry {
-        module: "plot".into(),
-        function: "draw".into(),
+        module: module.into(),
+        function: function.into(),
         author: Author::Own,
         profile: Profile::Solving,
         grant: Grant::none(),
@@ -1089,13 +1101,13 @@ fn install_running_script(run: &HostRun) {
     };
     let checked = sets.of(&identity).check(&manifest, &lock, &files, &[entry]).unwrap();
     let bundle = json::object([
-        ("module", Value::String("plot".into())),
+        ("module", Value::String(module.into())),
         ("file", Value::String("src/root.6cs".into())),
-        ("text", Value::String(CODE.into())),
+        ("text", Value::String(source.into())),
         ("manifest", Value::String(String::from_utf8(manifest).unwrap())),
         ("lock", Value::String(String::from_utf8(lock).unwrap())),
         ("author", Value::String("own".into())),
-        ("entries", Value::Array(vec![Value::String("draw".into())])),
+        ("entries", Value::Array(vec![Value::String(function.into())])),
         ("closure", Value::String(hex(&checked.digest))),
         ("puzzle", meta.get("puzzle").unwrap().clone()),
         ("profile", meta.get("profile").unwrap().clone()),
@@ -1107,7 +1119,7 @@ fn install_running_script(run: &HostRun) {
         .to_string_lossy()
         .into_owned();
     unsafe { run.ok(m6h_set_program(run.host, bundle.as_ptr(), bundle.len(), runtime.as_ptr(), runtime.len())) };
-    run.turns().register_row("plot", "draw", "Draw", None).expect("register script row");
+    run.turns().register_row(module, function, function, None).expect("register script row");
 }
 
 fn commit_retained_letters(run: &HostRun, letters: &[i32], seq: &mut u64) {
@@ -1288,6 +1300,52 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
 
     let mut ended2 = 0u32;
     unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, script_job2, &mut ended2)) };
+}
+
+/// A script that draws nothing has nothing to do with the panel: while it runs a tree can be asked for, and when it starts,
+/// is stopped or fails while a tree is computed, the tree comes all the same.
+#[test]
+fn a_script_that_draws_nothing_leaves_the_panel_to_a_tree() {
+    let run = HostRun::open("quiet", M6H_PUZZLE_JUMBLE_ON);
+    install_quiet_script(&run);
+    let pump = || unsafe { run.ok(m6h_pump(run.host)) };
+    let starts = || {
+        let r = run.turns().invoke("tool.quiet.count", json::object([])).expect("invoke script");
+        assert_eq!(r.status.name(), "running");
+        run.turns().run_jobs().unwrap();
+        pump();
+        r.job.expect("script job")
+    };
+    let stops = |job: u64| {
+        let mut ended = 0u32;
+        unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, job, &mut ended)) };
+        assert_eq!(ended, 1);
+        pump();
+    };
+    let drawn = |job: u64, what: &str| {
+        let read = run.wait_pose_tree(job);
+        let status = read.get("run").unwrap().get("status").and_then(Value::as_str);
+        assert_eq!(status, Some("completed"), "{what}: {}", read.canonical());
+        assert_ne!(read.get("drawing"), Some(&Value::Null), "{what}");
+        assert_eq!(view_result(run.host, job).expect("its end").0.status, M6H_VIEW_STATUS_PUBLISHED, "{what}");
+    };
+
+    let script = starts();
+    let tree = run.ask_pose_tree("0", false).expect("a tree while the script runs");
+    drawn(tree, "asked for while the script runs");
+    stops(script);
+    assert_ne!(run.own_view_read().get("drawing"), Some(&Value::Null), "the tree stays when the script ends");
+
+    let (gate, pass) = clock::Gate::new();
+    unsafe { (*run.host).watch_pose_trees(Some(Arc::new(move || pass.block()))) };
+    let tree = run.ask_pose_tree("0", true).expect("a tree");
+    gate.wait_arrived("worker entered");
+    let script = starts();
+    let _ = run.own_view_status();
+    stops(script);
+    let _ = run.own_view_status();
+    gate.open();
+    drawn(tree, "a script came and went while it was computed");
 }
 
 /// Repair 7: outdated tree words say the tree is of an earlier state, never "its result is void".

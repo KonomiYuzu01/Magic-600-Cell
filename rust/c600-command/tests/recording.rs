@@ -1754,6 +1754,45 @@ fn ct_ev4_19_the_play_table_rewinds_and_job_stop() {
     assert_eq!(f.state("r").status, PlayStatus::Finished);
 }
 
+/// Never: a playback goes on in a recording that took the name of its own. Its cursor and the solver's word to play it are of
+/// the old one, and the steps of the new one are others. A stop that stored the new one ends it, and so does a read of the
+/// recorder that finds one there. The child that ran is on its own, and the new one plays from its beginning.
+#[test]
+fn a_recording_that_takes_the_name_ends_the_playback_of_the_old_one() {
+    for unknown in [false, true] {
+        let mut f = fixture();
+        let old = [completed_rotate(), completed_write("old", &[1], 1), completed_write("older", &[1], 2)];
+        f.put(vec![recording("r", old.to_vec()), recording("other", old.to_vec())]);
+        let played = f.play("r", None);
+        assert!(matches!(played.status, Status::Running(_)), "{:?}", played.status);
+        f.layer.run_jobs();
+        let child = f.layer.take_program_job().expect("the first step's job");
+        f.start("r");
+        for name in ["one", "two", "three"] {
+            f.write(name, &[2]);
+        }
+        let log = f.log();
+        if unknown {
+            f.recorder.set_unknown_writes(true);
+            f.recorder.inject(Fate::Unknown);
+            f.press(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
+        }
+        f.stop("r");
+        let replaced = Status::Cancelled(CancelReason::ReplacedRevision);
+        assert_eq!(f.receipt(&played.command, &played.request).status, replaced);
+        let state = f.state("r");
+        assert_eq!(state.status, PlayStatus::Stopped(Stop::Code(code::REVISION_REPLACED.to_owned())));
+        assert_eq!((state.step, state.pending), (0, None));
+        f.layer.finish_program_job(child.job, Ok(Value::Null)).unwrap();
+        f.drive();
+        assert_eq!(f.log(), log, "no step of either was played");
+        assert!(matches!(f.play("r", None).status, Status::Running(_)));
+        f.drive();
+        assert_eq!((f.state("r").step, f.state("r").status), (3, PlayStatus::Finished));
+        assert_eq!(f.log(), log + 3);
+    }
+}
+
 /// CT-EV4-20 (whole; EV4.18, PS1.44; X1: `session.undo` and `session.redo` on the move history, which EV4.15's
 /// single order
 /// would read the same, since no layout step is involved). W recorded as action 1 plays as a new action; a

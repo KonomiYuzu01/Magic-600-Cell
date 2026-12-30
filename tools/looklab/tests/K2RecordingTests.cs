@@ -385,6 +385,11 @@ internal static partial class Program
         macros.Take(host.Stop("r1")); K2MacFrames(macros, host);
         Equal((macros.Recordings.NextName, macros.Recordings.Shown?.Name), ("r2", "r1"));
         Equal(macros.Recordings.Running, null, "a stopped recording is kept");
+        // With the Library folded nothing reads the steps: the question then gives no number, also after a reset, which the recording outlasts.
+        SolveMacros folded = K2M4Open(host); folded.Take(host.Start("r9")); var begun = folded.Recordings.Running;
+        folded.Take(host.Turn(4)); var later = folded.Recordings.Running; Equal(later?.Name, "The recording r9 that still runs", "0 steps are told of a recording that has one"); Check(later?.Of != begun?.Of, "a yes to an empty recording is one to a longer one");
+        folded.Take(host.Receipt("session.reset")); Equal(folded.Recordings.Running?.Name, "The recording r9 that still runs", "nobody asks about a recording after a reset");
+        folded.Take(host.Stop("r9")); host.Recordings.Remove("r9");
         macros.Take(host.Convert("r1")); K2MacFrames(macros, host);
         Equal(SolveRecordings.Summary(macros.Recordings.Shown!.Draft!), "+2, +3, -2 \u00b7 3 turns");
         macros.DiscardRecording("r1"); Equal(macros.Recordings.Shown, null, "discard did not hide line");

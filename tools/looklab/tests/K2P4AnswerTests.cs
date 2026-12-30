@@ -106,6 +106,7 @@ internal static partial class Program
         }
         Needs(a => HostPreview.Read(a) != null, "at work", "state", "preview", "presented", "remaining_ms", "end", "computing", "computing.preview", "computing.letters");
         Needs(a => HostPreview.Read(a) != null, "committed", "state", "end.preview", "end.state");
+        Equal((HostPreview.Read(K2P4Real("program, older text", "state"))!.Older, HostPreview.Read(K2P4Real("program", "state"))!.Older), (true, false), "a script with another text");
         ulong program = K2P4Number("program");
         Needs(a => HostWord.Read(a, program) != null, "program", "result", "stale", "value", "value.id", "value.primitive_count", "value.end", "effect", "effect.preview", "effect.moved", "effect.moved.pieces",
             "effect.moved.orbits", "effect.protected", "effect.conflicts", "effect.origin", "effect.origin.kind");

@@ -168,6 +168,12 @@ pub(crate) fn script_with(documents: &SharedDocuments, digest: &str) -> Option<S
     })
 }
 
+/// The open script `id`, when it holds the text with the SHA-256 `digest`.
+pub(crate) fn script_named(documents: &SharedDocuments, id: &str, digest: &str) -> Option<String> {
+    let script = documents.with(|store| script_of(store, id));
+    script.filter(|script| script.digest == digest).map(|script| script.id)
+}
+
 fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
     let told = store.document(id).ok()?;
     let kind = told.get("kind").and_then(Value::as_str);

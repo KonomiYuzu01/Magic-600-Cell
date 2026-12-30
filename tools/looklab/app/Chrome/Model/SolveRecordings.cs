@@ -19,8 +19,10 @@ public sealed class SolveRecordings
 
     private readonly HashSet<(string Name, long? Steps, string? Digest)> discarded = new();
 
-    // How many recordings have started: two of one name are not the same.
-    private long starts;
+    // How many recordings have started, since two of one name are not the same, and what the solver did since the last start.
+    private long starts, acts;
+    // Whether CapturedSteps is older than that: the engine counts the steps, and nothing reads them while the Library is folded.
+    private bool behind;
     public string? Capturing { get; private set; }
     public long CapturedSteps { get; private set; }
     public IReadOnlyList<SolveRecording> Items { get; private set; } = Array.Empty<SolveRecording>();
@@ -48,7 +50,7 @@ public sealed class SolveRecordings
 
     /// <summary>What a close, a new solve or another one would lose, and how far it is: the engine keeps a recording only once it has
     /// stopped.</summary>
-    public (string Name, string Of)? Running => Capturing is { } name ? ($"The recording {name} that still runs, {SolveHistory.Counted(CapturedSteps, "step")}", FormattableString.Invariant($"{starts}: {CapturedSteps}")) : null;
+    public (string Name, string Of)? Running => Capturing is { } name ? ($"The recording {name} that still runs{(behind ? "" : ", " + SolveHistory.Counted(CapturedSteps, "step"))}", FormattableString.Invariant($"{starts}: {acts}")) : null;
 
     public SolveRecording? Shown
     {
@@ -80,7 +82,7 @@ public sealed class SolveRecordings
 
     public void Forget()
     {
-        (Capturing, CapturedSteps, Items, Focus, TypedName) = (null, 0, Array.Empty<SolveRecording>(), null, "");
+        (Capturing, CapturedSteps, Items, Focus, TypedName, acts, behind) = (null, 0, Array.Empty<SolveRecording>(), null, "", 0, false);
         discarded.Clear();
     }
 
@@ -96,8 +98,7 @@ public sealed class SolveRecordings
         if (now == null || now.Opening != was?.Opening) { Forget(); return false; }
         if (now.Mode != "jumble_off") { (Capturing, CapturedSteps) = (null, 0); return false; }
         bool ran = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
-        if (ran && receipt.Row == "session.reset") { (Capturing, CapturedSteps) = (null, 0); return true; }
-        if (ran && receipt.Row == RecordingCall.Start) { starts++; (Capturing, CapturedSteps) = (Arg(receipt.Args, "name") ?? Capturing, 0); return true; }
+        if (ran && receipt.Row == RecordingCall.Start) { starts++; (Capturing, CapturedSteps, acts, behind) = (Arg(receipt.Args, "name") ?? Capturing, 0, 0, false); return true; }
         if (ran && receipt.Row == RecordingCall.Stop)
         {
             string? stopped = Arg(receipt.Args, "recording") ?? Capturing;
@@ -110,12 +111,16 @@ public sealed class SolveRecordings
             if (Arg(receipt.Args, "recording") is { } conv) { Focus = conv; discarded.RemoveWhere(d => d.Name == conv); }
             return true;
         }
-        return Capturing != null && !RecordingCall.Is(receipt.Row ?? "");
+        if (Capturing == null) return ran && receipt.Row == "session.reset";
+        if (RecordingCall.Is(receipt.Row ?? "")) return false;
+        (acts, behind) = (acts + 1, true);
+        return true;
     }
 
     public void Follow(SolveRecordingState? state, bool jumbleOn)
     {
         if (state == null) return;
+        behind = false;
         (Capturing, CapturedSteps, Items) = (jumbleOn ? null : state.Capturing, jumbleOn ? 0 : state.CapturedSteps, state.Items);
         if (Focus != null && Items.All(item => item.Name != Focus)) Focus = null;
     }

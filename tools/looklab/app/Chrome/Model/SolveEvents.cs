@@ -80,8 +80,9 @@ public sealed record SolveSeen(string Session, long? Order, string? Uncertain);
 public sealed class SolveEvents
 {
     public const string NoneYet = "none yet";
-    // The events that may wait for their picture, and how often the host is asked about one preview.
-    public const int Kept = 1024, Tries = 120;
+    // The events that may wait for their picture; and in how many steps the host is asked about one preview, and then in one of how
+    // many: its pane may be out of sight for long, and that it was shown at last is told too.
+    public const int Kept = 1024, Tries = 120, Rarely = 30;
 
     public static readonly IReadOnlyList<SolveSource> Sources = new SolveSource[]
     {
@@ -146,7 +147,8 @@ public sealed class SolveEvents
     private ulong preview;
     private bool stands;
     private (int? Id, PreviewStatus? Status, bool Done) window;
-    private int tries;
+    // The steps since the host is asked about it, or -1 when there is nothing more to ask.
+    private int asks = -1;
     // Whether the next turn goes into the draft, as the host last said, or null where it has no route. A receipt that moved nothing
     // may have changed it, so it is asked after each: routes says that it is due. The first answer is where it stands, and no news.
     private bool? draft;
@@ -335,12 +337,12 @@ public sealed class SolveEvents
     }
 
     /// <summary>Whether the host is asked about its preview now, by what the window shows of one: after each change there, until a frame
-    /// has shown the whole of it.</summary>
+    /// has shown the whole of it, and rarely when that takes long.</summary>
     public bool AsksPreview(int? id, PreviewStatus? status, bool done)
     {
         if (over || of == null) return false;
-        if ((id, status, done) != window) (window, tries) = ((id, status, done), Tries);
-        return tries > 0 && tries-- > 0;
+        if ((id, status, done) != window) (window, asks) = ((id, status, done), 0);
+        return asks >= 0 && (asks++ < Tries || (asks - Tries) % Rarely == 0);
     }
 
     /// <summary>Whether the host is asked now where the next turn goes: once after each receipt.</summary>
@@ -375,7 +377,7 @@ public sealed class SolveEvents
             (preview, stands) = (id, true);
             Tell(new[] { OfPreview(SolveKind.PreviewShown) });
         }
-        if (now is { Id: null, Working: null } || now.Id == preview) tries = 0;
+        if (now is { Id: null, Working: null } || now.Id == preview) asks = -1;
     }
 
     private SolveEvent OfPreview(SolveKind kind) => Event(kind, Present, order, revision, "p" + Text((long)preview)) with { Preview = preview };

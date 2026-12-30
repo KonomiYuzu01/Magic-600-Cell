@@ -240,6 +240,7 @@ public sealed class RepairPreview
             case PreviewFollow.Drop: Cancel(); break;
             case PreviewFollow.Done: Model.MarkDone(); break;
         }
+        if (Foreign is { } made && host.Id == made.Facts.Id) Model.Name(host.Older ? made.Source + HostPreview.TextChanged : made.Source);
         return false;
     }
 

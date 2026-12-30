@@ -193,6 +193,13 @@ public sealed class PreviewModel
         if (to != Scrub) { Scrub = to; Safe.Raise(Changed); }
     }
 
+    // What the pending preview is said to be from. The preview itself stays the same.
+    public void Name(string source)
+    {
+        if (Pending == null || Pending.Source == source) return;
+        Pending = Pending with { Source = source }; Safe.Raise(Changed);
+    }
+
     public void MarkStale(string reason)
     {
         if (Pending == null) return;

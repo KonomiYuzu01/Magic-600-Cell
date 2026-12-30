@@ -92,7 +92,7 @@ use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
 use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
-use crate::services::script_with;
+use crate::services::{script_named, script_with};
 use crate::turns::{row_id, Turns};
 use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
@@ -597,8 +597,6 @@ struct Found {
     job: u64,
     program: Installed,
     basis: Basis,
-    /// The text that the run's script had at its end, by its digest; the editor's when the script is not known.
-    document: Option<String>,
     output: String,
     word: Option<Vec<i32>>,
     /// The word's block, when the boundary admitted the word.
@@ -921,6 +919,20 @@ impl Programs {
         ])
     }
 
+    /// Whether the pending preview `id` is of a word whose script has another text now than the one that ran. The result names
+    /// the version that ran and does not change with the text: the window takes a changed one for another end.
+    pub(crate) fn previews_older(&self, id: u64) -> bool {
+        let Some(found) = self.result.as_ref().filter(|found| found.preview == Some(id)) else { return false };
+        let now = found.program.document.as_deref().and_then(|script| self.bench.lock().digest(Some(script)));
+        now.is_some_and(|now| now != found.program.text)
+    }
+
+    /// Whether a run of `row` is the panel's as far as anybody knows: one that has drawn nothing yet and says nothing of a
+    /// drawing in its text is not, until it draws.
+    pub(crate) fn draws(&self, row: &str) -> bool {
+        matches!(self.part(row), Part::Draws)
+    }
+
     /// What a run of `row` that begins now is for the panel. A run of the row whose drawing is shown is the panel's also
     /// when a new text of it says nothing of a drawing: its end takes that drawing away.
     fn part(&self, row: &str) -> Part {
@@ -999,7 +1011,7 @@ impl Found {
             ("profile", text(self.basis.profile.name())),
             ("closure", text(self.program.closure.clone())),
             ("source", text(self.program.source.clone())),
-            ("document", optional(self.document.clone())),
+            ("document", text(self.program.text.clone())),
             ("word", self.word.as_deref().map_or(Json::Null, letters)),
             ("block", optional(self.block.clone())),
             ("parts", Json::Array(parts.iter().map(|digest| text(hex(digest))).collect())),
@@ -1312,7 +1324,6 @@ fn keep(
     }
     let shown = turns.layer()?.preview().filter(|shown| Some(shown.id) == preview);
     let label = shown.and_then(|shown| shown.source.clone());
-    let document = turns.programs.bench.lock().digest(flight.program.document.as_deref());
     let operations = ran.staged.as_ref().and_then(|staged| staged.get("operations")).cloned();
     turns.programs.staged = ran.staged.zip(flight.launch.take()).map(|(answer, launch)| {
         // One proposal waits: a newer run's takes its place, as its result does.
@@ -1322,7 +1333,6 @@ fn keep(
         job: flight.job,
         program: flight.program.clone(),
         basis: flight.basis.clone(),
-        document,
         output: ran.output,
         word: ran.offer.map(|(word, _)| word).or(ran.word),
         block,
@@ -1390,7 +1400,8 @@ fn track(turns: &mut Turns) -> Result<(), String> {
         }
     }
     if matches!(result.stage, Stage::Value | Stage::Preview) {
-        // The document may change while the preview is open: the preview names the version that ran.
+        // The document may change while the preview is open: the preview names the version that ran, and says when it is not
+        // the script's text any more ([`Programs::previews_older`]).
         if let Some(why) = result.basis.changed(&now, result.stage == Stage::Value) {
             result.why = Some(why);
             result.stage = Stage::Void;
@@ -2245,9 +2256,12 @@ pub unsafe extern "C" fn m6h_set_program(
             if let Some(easel) = easel {
                 turns.programs.views.set_easel(easel);
             }
-            let documents = turns.services().documents().ok();
-            let document =
-                documents.and_then(|(_, documents)| script_with(documents, &sha256_hex(named("text").as_bytes())));
+            // Of several scripts with this text it is the one that the field shows.
+            let shown = turns.programs.bench.lock().document.script.clone();
+            let digest = sha256_hex(named("text").as_bytes());
+            let document = turns.services().documents().ok().and_then(|(_, documents)| {
+                shown.and_then(|id| script_named(documents, &id, &digest)).or_else(|| script_with(documents, &digest))
+            });
             let (session_identity, session_profile) =
                 session_context(turns).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
             let (answer, reference) =
@@ -2271,6 +2285,8 @@ pub unsafe extern "C" fn m6h_set_program(
 /// trusted by a call, until the digest is the empty text's. The route `opened` is a text that the session gave with one
 /// of its scripts, and voids no run of an open script: its class starts anew, as the one that the host knows the text by,
 /// also from an earlier run of the program, as `imported` where it knows none, and as `unknown` while its record of the texts does not read.
+/// Its `lineage` is the id of that script alone in the array: two scripts can have one text. Empty, the host takes the open script
+/// that has the text.
 /// [`crate::m6h_answer`] gives `{"version", "author", "lineage", "notice"}`: the class that the document has then, which the
 /// editor's library takes for its next check (`m6e_set_author`), and null or a line of that record that the solver must see,
 /// which a call with a digest gives once.
@@ -2306,9 +2322,13 @@ pub unsafe extern "C" fn m6h_program_text(
                 json::parse(lineage.as_bytes()).ok().and_then(names).ok_or_else(malformed)?
             };
             let known = shell.known();
-            let script = digest
-                .filter(|_| route == "opened")
-                .and_then(|digest| script_with(known.as_ref()?.documents.as_ref()?, digest));
+            let script = digest.filter(|_| route == "opened").and_then(|digest| {
+                let documents = known.as_ref()?.documents.as_ref()?;
+                match lineage.first() {
+                    Some(id) => script_named(documents, id, digest),
+                    None => script_with(documents, digest),
+                }
+            });
             let mut held = shell.bench.lock();
             held.tell(digest, route, lineage, script);
             let (document, texts) = held.texts();
@@ -2342,6 +2362,8 @@ pub unsafe extern "C" fn m6h_program_text(
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
 ///   "parts", "output", "type", "state", "preview", "label", "commit", "customisation", "code", "detail"}`: the program and the
 ///   digests of the version that ran, the word's provenance block and its parts' digests, and how far the word came.
+///   `document` is the digest of the text that ran, and `"older": true` stands beside it while that script has another text
+///   now; a preview stays all the same.
 ///   `type` is the type of `output` as a script writes it, or null where the language has no literal for its values.
 ///   `state` is `value` (no preview), `preview` (with the preview's ID and its label, `source` of the preview's summary),
 ///   `committed` (with the commit's event), `staged` or `void`; `code` and `detail` say why a word is no preview or why

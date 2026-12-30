@@ -158,6 +158,11 @@ internal static partial class Program
         Equal((run.Model.Pending.Effects.Count, run.Model.Pending.Effects.Sum(e => e.Moved)), (35, 4371), "the whole effect"); Sequence(run.Model.Pending.Effects.Take(2).Select(e => (e.Orbit, e.Moved)), new[] { ("Orbit 0", 6), ("Orbit 1", 29) }, "the host's own rows");
         Check(!run.Follow(K2P4State(9, true)), "the host's preview is taken again"); run.Stage.Word.Clear(); Equal(run.Preview.Facts?.Id, 9UL, "the end of the staged word takes another preview along");
         run.Preview.Cancel(); Equal((run.Preview.Facts, run.Model.Pending), ((RepairPreviewFacts?)null, (Preview?)null), "the host's preview cannot be dropped");
+        // The script of the word got another text: the bar says so beside the source as long as that is so, and once.
+        run = new K2P4Preview(); run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!); string made = run.Model.Pending!.Source, older = K2P4State(9, true).Insert(1, "\"older\":true,");
+        changes = run.Changes; for (int i = 0; i < 3; i++) Check(!run.Follow(older), "the same preview"); Equal((run.Model.Pending!.Source, run.Model.Pending.Status, run.Changes), (made + HostPreview.TextChanged, PreviewStatus.Ready, changes + 1), "an older text's word");
+        Equal(run.Refusal, null, "it is the word that stands there, so it still commits"); run.Follow(K2P4State(9, true)); Equal(run.Model.Pending.Source, made, "the text is back");
+        run.Follow(older.Replace("\"preview\":9", "\"preview\":10", StringComparison.Ordinal)); Equal(run.Model.Pending.Source, made, "what is said of another preview");
         // What the views and the bar call it.
         run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview ready"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
         run.Model.Work(null); run.Model.MarkDone(); Equal(PreviewWords.Of(run.Model).Text, "Preview committed"); run = new K2P4Preview(); run.Model.MarkStale("old"); Equal(PreviewWords.Of(run.Model).Text, "Preview out of date");
