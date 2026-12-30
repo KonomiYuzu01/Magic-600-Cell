@@ -92,8 +92,9 @@ internal sealed class CrossingAdapter : IShellAdapter
         }
     }
 
-    /// <summary>One shared commit path for typed jumble.twist.menu, Local's slice offer, and held seat chords.</summary>
-    internal void CommitMenuTurn(int cap, int item, string? pinnedRevision, UserEvent? asked)
+    /// <summary>One shared commit path for typed jumble.twist.menu, Local's slice offer, and held seat chords. still: the turn waited
+    /// and is sent at once now, so it has no sweep.</summary>
+    internal void CommitMenuTurn(int cap, int item, string? pinnedRevision, UserEvent? asked, bool still = false)
     {
         if (_seat is not { } seat)
         {
@@ -135,7 +136,7 @@ internal sealed class CrossingAdapter : IShellAdapter
         seat.Follow();
         if (sent.Receipt is { Outcome: CommandOutcome.Committed } committed)
         {
-            D02.ShellTurn.Committed(committed.EngineRevision, !D02.ShellMotion.Sweeps);
+            D02.ShellTurn.Committed(committed.EngineRevision, still || !D02.ShellMotion.Sweeps);
             D02.ShellStyle.Committed(committed.EngineRevision);
             return;
         }

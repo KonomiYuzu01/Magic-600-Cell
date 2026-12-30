@@ -253,7 +253,7 @@ def members(codes: tuple[str, ...] | None = None) -> dict[str, set[str]]:
 def method_in(owner: str, called: str, code: str) -> str:
     if f"class {owner}" not in code or not re.search(rf"\bclass {owner}\b", code):
         return ""
-    start = re.search(rf"\b(?:void|\w+\??) {called}\([^;{{]*?\)\s*(=>|{{)", code)
+    start = re.search(rf"\b(?:void|\w+(?:<\w+>)?\??) {called}\([^;{{]*?\)\s*(=>|{{)", code)
     if not start:
         return ""
     return code[start.start():close(code, start.end() - 1) if start.group(1) == "{" else code.index(";", start.end())]

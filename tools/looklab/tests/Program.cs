@@ -590,6 +590,8 @@ internal static partial class Program
         tests.AddRange(K2PoseTreeTests());
         // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
         tests.AddRange(K2SilentKeysTests());
+        // The keys that wait: each does its one thing once, or the window says why not.
+        tests.AddRange(K2WaitingKeysTests());
         // k2-truewords: six small untrue words (A-40 to A-45).
         tests.AddRange(K2TrueWordsTests());
         // K2 tips (A-38, A-39): one placement rule and list instructions in the head.

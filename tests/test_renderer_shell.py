@@ -700,7 +700,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("KeyChord.Code(key.PhysicalKeycode)", shell)
         # P4-02: the facts of a press are taken when the key goes down, before the motion queue can hold it back, and the
         # key is posted with them.
-        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null)"):shell.index("private void SendTurn(")]
+        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null, bool second = false)"):shell.index("private void SendTurn(")]
         self.assertLess(turn.index("library.KeyFacts(_host, out facts)"), turn.index("D02.ShellMotion.TryQueue(input, SendTurn)"))
         self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket)", shell)
         self.assertEqual(shell.count("library.KeyPost("), 1)

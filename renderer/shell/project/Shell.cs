@@ -74,7 +74,10 @@ public partial class Shell : Control
     /// <summary>Brief SF2: posted keys waiting for their commit answer, by ticket.</summary>
     private readonly Dictionary<ulong, PostedKey> _posted = new();
 
-    private sealed record PostedKey(string Chord, long Qpc, bool StaticMotion, long Arming, long Posted, bool Row = false);
+    private sealed record PostedKey(string Chord, long Qpc, bool StaticMotion, long Arming, long Posted, bool Row = false)
+    {
+        public Magic600.Chrome.MotionKey Key { get; init; }
+    }
     /// <summary>The engine revision of the newest presentation the core confirmed.</summary>
     private ulong _shownRevision;
     /// <summary>The shown revision at which ADR-D02 last bound a sample state to the session (B5).</summary>
@@ -582,7 +585,7 @@ public partial class Shell : Control
     }
 
     /// <summary>Routes a key event to the session: a key-down's press goes to the log; a key-up releases it.</summary>
-    private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null)
+    private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null, bool second = false)
     {
         if (!_session || KeyChord.Code(key.PhysicalKeycode) is not { } code)
         {
@@ -593,11 +596,13 @@ public partial class Shell : Control
         var facts = saw ?? default;
         if (key.Pressed && saw is null && _hostLibrary is { } library && library.KeyFacts(_host, out facts) != HostLibrary.Ok)
         {
-            GD.PushWarning($"m6h_press_facts: {library.LastError(_host)}");
+            NoFacts(library, key.Echo);
+            if (second) _group.Kept(second);
             return;
         }
         var input = new Magic600.Chrome.MotionKey(code, KeyChord.Chord(key, code), key.Pressed, key.Echo, qpc, facts,
-            key.Pressed ? _chrome?.RowOf(key) : null);
+            key.Pressed ? _chrome?.RowOf(key) : null) { Second = second };
+        if (key.Pressed && !key.Echo) _group.Went(input.Chord);
         if (!D02.ShellJumble.On || !D02.ShellMotion.TryQueue(input, SendTurn))
         {
             SendTurn(input, false);
@@ -610,6 +615,7 @@ public partial class Shell : Control
         // K2 P4-02: a key of the preview is the window's; the session's router never hears of it.
         if (key.Own is { } own)
         {
+            if (staticMotion) own = own with { Still = true };
             if (key.Pressed && !key.Echo) RunOwnKey(own, key.Qpc);
             return;
         }
@@ -625,6 +631,7 @@ public partial class Shell : Control
             {
                 _chrome?.Frame.Say(refusal, true);
                 _evidence?.Evidence(4, qpc);
+                _group.Kept(key.Second);
             }
             return;
         }
@@ -637,6 +644,7 @@ public partial class Shell : Control
             {
                 _chrome?.Frame.Say(held, true);
                 _evidence?.Evidence(5, qpc);
+                _group.Kept(key.Second);
             }
             return;
         }
@@ -656,12 +664,13 @@ public partial class Shell : Control
         {
             Refused($"m6h_key_post_as {chord}: {code}", library.LastError(_host), key.Echo);
             _evidence?.Evidence(6, qpc);
+            _group.Kept(key.Second);
             FollowSolve();
             return;
         }
         // Under reduced motion no twist sweeps (its rows are 0 s), so the key is static and holds no queue.
         staticMotion |= !D02.ShellMotion.Sweeps;
-        _posted[ticket] = new PostedKey(chord, qpc, staticMotion, arming, EventLog.Now());
+        _posted[ticket] = new PostedKey(chord, qpc, staticMotion, arming, EventLog.Now()) { Key = key };
         _evidence?.Evidence(2, qpc, ticket);
         D02.ShellMotion.KeyPosted(staticMotion);
         FollowSolve();
@@ -762,6 +771,7 @@ public partial class Shell : Control
             // twist), so LF1's slice and status sends cover it: its first frame never draws without the status bytes.
             if (answer.EngineRevision != 0) D02.ShellStyle.Committed(answer.EngineRevision);
         }
+        if (posted.Key is { Pressed: true, Echo: false } key) SayOfNothing(answer.Press, key);
     }
 
     private void CreateEcho()
@@ -802,8 +812,9 @@ public partial class Shell : Control
             let = true;
         }
         _chrome?.SawInput(@event);
+        // The second key of the session's group is the session's, before any meaning that the window has for it.
         // K2 P2: a letter or a digit with no view chosen is nobody's, and a held one acts once (Shell.Input.cs).
-        if (@event is InputEventKey previewKey && (_chrome?.NobodyTakes(previewKey) == true
+        if (@event is InputEventKey previewKey && (SecondKey(previewKey) || _chrome?.NobodyTakes(previewKey) == true
             || (_editor?.TextFocused != true && _chrome?.TakePreviewKey(previewKey) == true)))
         {
             GetViewport().SetInputAsHandled();
@@ -881,9 +892,12 @@ public partial class Shell : Control
             }
             else if (!chrome.Takes(turn))
             {
-                if (Sliced(turn)) GetViewport().SetInputAsHandled(); else Turn(turn, qpc);
+                // Enter that makes no turn in Local is the focused button's, which needs its release as well.
+                var button = turn is { Keycode: Key.Enter or Key.KpEnter, CtrlPressed: false, AltPressed: false, ShiftPressed: false, MetaPressed: false }
+                    && GetViewport().GuiGetFocusOwner() is BaseButton;
+                if (Sliced(turn)) GetViewport().SetInputAsHandled(); else if (!button || !turn.Pressed) Turn(turn, qpc);
                 // The editor's code field keeps the keys its text focus takes (the router routes by that focus).
-                if (_session && KeyChord.Code(turn.PhysicalKeycode) is not null && _editor?.TextFocused != true)
+                if (!button && _session && KeyChord.Code(turn.PhysicalKeycode) is not null && _editor?.TextFocused != true)
                 {
                     GetViewport().SetInputAsHandled();
                 }
@@ -966,6 +980,7 @@ public partial class Shell : Control
     private void LetGo()
     {
         _downs?.Clear();
+        _group.Forget();
         EndGestures();
         _held.LetGo();
         if (GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
@@ -1301,9 +1316,10 @@ public partial class Shell : Control
         // press that was finished before and only waited for a turn is sent; a key that is only held sends nothing.
         if ((what == (int)NotificationWMWindowFocusOut || what == (int)NotificationWMCloseRequest) && D02.ShellJumble.On)
         {
-            D02.ShellMotion.Keys.DropUnfinished();
+            var dropped = D02.ShellMotion.Keys.DropUnfinished();
             FlushMotion();
             D02.ShellMotion.Keys.ReleaseHeldKeys();
+            GivenBack(dropped, Magic600.Chrome.MotionQueue.Unfinished);
         }
         if (what == NotificationWMWindowFocusOut) LetGo();
         if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
@@ -1347,7 +1363,12 @@ public partial class Shell : Control
         var view = ViewAt(up.Position);
         // K2 P4-02: the click is the press. Its pick is answered some frames later, so what the solver saw is taken now, and a
         // click that is too old by then turns nothing and says so.
-        if (_hostLibrary is not { } library || library.KeyFacts(_host, out var facts) != HostLibrary.Ok) return true;
+        if (_hostLibrary is not { } library) return true;
+        if (library.KeyFacts(_host, out var facts) != HostLibrary.Ok)
+        {
+            NoFacts(library, false);
+            return true;
+        }
         D02.ShellPick.GripClick(at.X, at.Y, pick =>
         {
             if (press != D02.ShellGrip.Gesture || !CanClickGrip())
@@ -1449,7 +1470,7 @@ public partial class Shell : Control
         if (!D02.ShellJumble.On || !D02.ShellLocal.Plan.Jumble || !_session || _hostLibrary is not { } library || _chrome == null) return;
         var places = _chrome.Sample?.Places ?? Magic600.Chrome.CorePlaces.Load(System.Environment.GetEnvironmentVariable("M600_ASSETS")!);
         _globalShape ??= D02.ShellShape.Read(D02.ShellShape.OpeningPath());
-        D02.ShellGrip.Connect(library, _host, places, () => _adoptedRevision, CanClickGrip, () => GripPanes(places), FollowSolve);
+        D02.ShellGrip.Connect(library, _host, places, () => _adoptedRevision, CanClickGrip, () => GripPanes(places), FollowSolve, WaitingFirst);
     }
 
     private IEnumerable<D02.ShellGrip.GripPane> GripPanes(Magic600.Chrome.CorePlaces places)

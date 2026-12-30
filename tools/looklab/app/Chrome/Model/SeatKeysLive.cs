@@ -73,7 +73,8 @@ public static class JumbleTurnRow
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out item) && item is >= MinItem and <= MaxItem;
 }
 
-public enum SeatAct { Pass, Consume, Commit, PlainRelease, Refuse }
+// PlainTurn: the seat key was let go alone, and the solver's own keyboard has a turn on it.
+public enum SeatAct { Pass, Consume, Commit, PlainRelease, PlainTurn, Refuse }
 
 // Words: of a refused press, what is said in place of the turn.
 public readonly record struct SeatResult(SeatAct Act, int Item = 0, string? Chord = null, string? PlainKey = null, string? Words = null);
@@ -126,8 +127,8 @@ public sealed class LiveSeatHold
 
     // here: the seat keys are the seats' now (the jumbled puzzle, the keyboard in a view). why: what keeps every seat from turning;
     // the hold goes on, so that its second key is answered with it. modified: Ctrl, Alt or Meta is down. bound: the window's key map
-    // has a row for the key.
-    public SeatResult Key(SeatKeys? seats, string? key, bool pressed, bool echo, bool modified, bool here, string? why = null, bool shift = false, bool bound = false)
+    // has a row for the key. turns: the session turns by the key alone.
+    public SeatResult Key(SeatKeys? seats, string? key, bool pressed, bool echo, bool modified, bool here, string? why = null, bool shift = false, bool bound = false, bool turns = false)
     {
         // A second key is spent until it comes up. One that goes down anew came up where nobody here saw it (a field had the keys).
         if (key != null && downSecond.Contains(key))
@@ -147,7 +148,7 @@ public sealed class LiveSeatHold
                 if (pressed) return new(SeatAct.Consume);
                 bool wasUsed = used;
                 (Held, used) = (null, false);
-                return wasUsed ? new(SeatAct.Consume) : new(SeatAct.PlainRelease, PlainKey: held.Key);
+                return wasUsed ? new(SeatAct.Consume) : new(turns ? SeatAct.PlainTurn : SeatAct.PlainRelease, PlainKey: held.Key);
             }
             if (!pressed) return new(SeatAct.Pass);
             if (modified || seats == null || !here || !Types(key)) { Cancel(); return new(SeatAct.Pass); }
@@ -168,7 +169,7 @@ public sealed class LiveSeatHold
             (Held, used, cancelledKey) = (seat, false, null);
             return new(SeatAct.Consume);
         }
-        if (echo || bound || seats.Retained.All(r => r.Key != key)) return new(SeatAct.Pass);
+        if (echo || bound || turns || seats.Retained.All(r => r.Key != key)) return new(SeatAct.Pass);
         // A second key without its seat: the hold ended under it, or there was none.
         if (cancelledKey is { } ended)
         {

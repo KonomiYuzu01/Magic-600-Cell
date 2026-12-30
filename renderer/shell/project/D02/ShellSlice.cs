@@ -34,7 +34,7 @@ public static class ShellSlice
     internal static Func<SliceNow>? Window { get; set; }
     internal static Action<string>? Say { get; set; }
     internal static Func<string?>? LayerRevision { get; set; }
-    internal static Action<int, int, string, UserEvent>? Commit { get; set; }
+    internal static Action<string?, MenuTurn>? Commit { get; set; }
 
     /// <summary>The pure model: the split, the shell, the preview and the named twist.</summary>
     public static CutSlice Model { get; } = new();
@@ -100,7 +100,7 @@ public static class ShellSlice
         {
             // One press is one turn, whatever the rules say of a repeat.
             if (key.Echo) return true;
-            CommitReady(UserEvent.Key("Enter"));
+            CommitReady(UserEvent.Key("Enter"), KeyChord.Code(key.PhysicalKeycode));
             return true;
         }
         if (act == SliceAct.Split) Model.HoldSplit();
@@ -167,21 +167,21 @@ public static class ShellSlice
         }
         else if (owed is { } release)
         {
-            string? layerRev = LayerRevision is { } read ? read() : null;
+            string? layerRev = LayerRevision is { } read ? read() ?? "" : null;
             Model.Check(revision, release, System.Environment.TickCount64, layerRev);
             Judge(library, host, revision);
         }
     }
 
     /// <summary>Commits the clear slice offer once, only if the cap and revision on screen still match.</summary>
-    public static bool CommitReady(UserEvent asked)
+    public static bool CommitReady(UserEvent asked, string? code = null)
     {
         if (ShellRaw.On || Model.TakeReady(ShellTurn.Cap, _revision) is not { } offer || Commit is not { } send)
         {
             Tell(ShellRaw.On ? SliceKeys.RawView : SliceKeys.Moved);
             return false;
         }
-        send(offer.Cap, offer.Item, offer.LayerRevision, asked);
+        send(code, new MenuTurn(offer.Cap, offer.Item, offer.LayerRevision, asked));
         Restyle = true;
         return true;
     }

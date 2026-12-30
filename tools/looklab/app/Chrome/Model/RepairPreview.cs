@@ -103,7 +103,12 @@ public sealed class RepairPreview
     public HostWord? Foreign { get; private set; }
     // The staged letters are gone with their preview.
     public event Action? Left;
-    public const string Repairs = "Repair list", WholeRepair = "a repair commits only as a whole", NoPart = "a part is at least one turn and not the whole word",
+    // When the staged letters' own preview came back, until it is built anew: no frame may have shown it yet.
+    private double? back;
+    // The session's state that the letters were staged at, or null where the host refused them there. The list found the repair for
+    // that state: at any other the same letters are a word like another, which still commits as a whole.
+    private string? stagedAt;
+    public const string Repairs = "Repair list", Staged = "Staged word", WholeRepair = "a repair commits only as a whole", WholeStaged = "a staged word commits only as a whole", NoPart = "a part is at least one turn and not the whole word",
         OtherPart = "the preview stands at another turn now";
     public const string NoPreview = "no preview is staged", AtTheEnd = "the preview stands at its end", AtTheStart = "the preview stands at its start", AtThePlace = "the preview stands there already",
         NeedsSolver = "this needs the solver's action";
@@ -113,7 +118,7 @@ public sealed class RepairPreview
     {
         word = stage.Word; this.ledger = ledger; Model = model; this.now = now; this.build = build;
         this.protectedPieces = protectedPieces; this.wordCommit = wordCommit;
-        word.Changed += Rebuild;
+        word.Changed += () => Rebuild(false);
         Model.SetSide(PreviewSide.After);
         Model.WholeCommit = Gate;
     }
@@ -151,7 +156,8 @@ public sealed class RepairPreview
         return wordCommit == null ? PreviewModel.NoWholeCommit : wordCommit();
     }
 
-    private void Rebuild()
+    // again: the letters are the ones that were staged before, and their preview comes back.
+    private void Rebuild(bool again)
     {
         if (word.Letters.Count == 0)
         {
@@ -159,14 +165,15 @@ public sealed class RepairPreview
             if (Foreign == null) Drop();
             return;
         }
-        Foreign = null;
+        Foreign = null; back = again ? now() : null;
         string[] moves = word.Letters.Select(letter => letter.ToString()).ToArray();
         Letters = word.Letters.ToArray();
         var facts = Facts = build(word.Letters);
+        if (!again) stagedAt = facts.Refusal == null ? facts.LayerRevision : null;
         int marked = protectedPieces?.Invoke().Distinct().Count() ?? 0;
         string protection = ProtectionUnchecked() ? "Protection unchecked: " + NoMovedSet + " · " + facts.Protection
             : ProtectionLine(facts.Protection, Conflicts().Count, marked);
-        Model.Show(Origin.Solver, word.Text(), Repairs, moves,
+        Model.Show(Origin.Solver, word.Text(), !again || facts.LayerRevision == stagedAt ? Repairs : Staged, moves,
             facts.Refusal == null ? PreviewStatus.Ready : PreviewStatus.Refused, facts.Refusal,
             facts.Effects, protection, now(), wholeOnly: true,
             movedPerStep: facts.MovedPerStep, movedTotal: facts.Refusal == null ? facts.Moved : null);
@@ -179,11 +186,30 @@ public sealed class RepairPreview
         Model.Discard();
     }
 
-    // The preview is dropped. Staged letters that waited behind another word's preview have their own again: a build, and no commit.
-    public void Cancel()
+    // Whether staged letters wait behind the preview of another word.
+    public bool Behind => Foreign != null && word.Letters.Count > 0;
+
+    // The solver cancels: one press, one word. After another word's preview the staged letters have their own again, and only a press
+    // made once that one stands on the screen takes them away. The answer is why this one did not, or null.
+    public string? Cancel()
     {
-        if (Foreign == null || Model.Done || word.Letters.Count == 0) Leave();
-        else Rebuild();
+        if (back is { } since && Foreign == null && !Model.Done)
+        {
+            // The host counts the frames of a preview that it holds. One that it refused is in the window alone.
+            bool unseen = Model.Pending is { Status: PreviewStatus.Ready } ? Model.CommitRefusal(now()) is { } why && (PreviewWords.Settles(why) || why == HostPreview.KeysFirst)
+                : now() - since < PreviewModel.Settle;
+            if (unseen) return PreviewModel.JustChanged;
+        }
+        Close();
+        return null;
+    }
+
+    // The shown preview goes. Staged letters behind another word's have their own again, also after that word's commit: a build and no
+    // commit, for which the host checks them anew at the state that there is now.
+    public void Close()
+    {
+        if (Behind) Rebuild(true);
+        else Leave();
     }
 
     // The preview's state is gone, or its pane is closed: the staged letters go with it.
@@ -237,7 +263,7 @@ public sealed class RepairPreview
                 if (!Model.Done && Model.Pending is { Status: PreviewStatus.Ready }) Model.MarkStale(Presses.Replaced);
                 return true;
             case PreviewFollow.Old: Model.MarkStale(HostPreview.OutOfDate); break;
-            case PreviewFollow.Drop: Cancel(); break;
+            case PreviewFollow.Drop: Close(); break;
             case PreviewFollow.Done: Model.MarkDone(); break;
         }
         if (Foreign is { } made && host.Id == made.Facts.Id) Model.Name(host.Older ? made.Source + HostPreview.TextChanged : made.Source);
@@ -284,6 +310,7 @@ public sealed class RepairPreview
         { Pending: null } => NoPreview,
         { Done: true } => HostPreview.Committed,
         { Pending: { Status: not PreviewStatus.Ready } old } => old.Reason,
+        { Pending: { Source: Staged } } => WholeStaged,
         _ when Foreign == null || Foreign.Source == Repairs => WholeRepair,
         _ when Foreign.Refusal == HostWord.UnknownSource => HostWord.UnknownSource,
         _ when first != Model.Scrub => OtherPart,

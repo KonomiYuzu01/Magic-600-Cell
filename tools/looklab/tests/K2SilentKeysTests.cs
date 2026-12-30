@@ -294,14 +294,14 @@ internal static partial class Program
     {
         string slice = Repo(K2P4Shell + "D02/ShellSlice.cs"), chrome = Repo(K2P4Shell + "ShellChrome.cs"), shell = Repo(K2P4Shell + "Shell.cs");
         string follow = slice.Split("public static bool Follow(")[1].Split("private static SliceNow Now(")[0];
-        K2P4InOrder(follow, "Local's key", "SliceKeys.Of(Model, Now(revision), code, key.Pressed, key.Echo,", "if (words != null) Tell(words);", "return true;", "if (key.Echo) return true;", "CommitReady(UserEvent.Key(\"Enter\"));", "SliceKeys.Held(Model, cap)");
+        K2P4InOrder(follow, "Local's key", "SliceKeys.Of(Model, Now(revision), code, key.Pressed, key.Echo,", "if (words != null) Tell(words);", "return true;", "if (key.Echo) return true;", "CommitReady(UserEvent.Key(\"Enter\"), KeyChord.Code(key.PhysicalKeycode));", "SliceKeys.Held(Model, cap)");
         Equal(follow.Split("CommitReady(").Length, 2, "a second way from a key to the turn");
-        K2P4InOrder(slice, "an offer that is gone", "public static bool CommitReady(", "Tell(ShellRaw.On ? SliceKeys.RawView : SliceKeys.Moved);", "return false;", "send(offer.Cap, offer.Item, offer.LayerRevision, asked);");
+        K2P4InOrder(slice, "an offer that is gone", "public static bool CommitReady(", "Tell(ShellRaw.On ? SliceKeys.RawView : SliceKeys.Moved);", "return false;", "send(code, new MenuTurn(offer.Cap, offer.Item, offer.LayerRevision, asked));");
         K2P4InOrder(chrome, "what the slice knows of the window", "ShellSlice.Window = () => new SliceNow(", "Routes.Views.Chosen == ViewChoice.Local", "GuiGetFocusOwner() is BaseButton", "ShellSlice.Say = words => Frame.SayIn(Frame.Local, words, true);");
         string take = K2P4Body(chrome, "private bool TakeSeatKey(InputEventKey key)\n    {");
-        K2P4InOrder(take, "a seat's key", "SeatsHere(), CanUseSeat(), key.ShiftPressed, RowOf(key) != null);", "case SeatAct.PlainRelease:", "LiveSeatHold.Alone(_seatKeys, result.PlainKey)", "case SeatAct.Refuse:", "Frame.SayKey(result.Words!, true);", "return true;");
+        K2P4InOrder(take, "a seat's key", "SeatsHere(), CanUseSeat(), key.ShiftPressed, RowOf(key) != null,", "case SeatAct.PlainRelease:", "LiveSeatHold.Alone(_seatKeys, result.PlainKey)", "case SeatAct.Refuse:", "Frame.SayKey(result.Words!, true);", "return true;");
         // A pending preview takes its own keys first, and the seats answer for the rest.
         K2P4InOrder(K2P4Body(chrome, "internal bool TakePreviewKey(InputEventKey key)\n    {"), "the keys while a preview waits", "if (_preview is not { Holds: true } && TakeSeatKey(key)) return true;", "if (Frame.PreviewKey(name, PreviewRow) == null && TakeSeatKey(key)) return true;", "_previewKeys.Add(key.PhysicalKeycode, binding);");
-        K2P4InOrder(K2P4Body(shell, "public override void _Input(InputEvent @event)\n    {"), "the order of the window", "_chrome?.TakePreviewKey(previewKey) == true", "else if (!chrome.Takes(turn))", "if (Sliced(turn)) GetViewport().SetInputAsHandled(); else Turn(turn, qpc);");
+        K2P4InOrder(K2P4Body(shell, "public override void _Input(InputEvent @event)\n    {"), "the order of the window", "_chrome?.TakePreviewKey(previewKey) == true", "else if (!chrome.Takes(turn))", "if (Sliced(turn)) GetViewport().SetInputAsHandled(); else if (!button || !turn.Pressed) Turn(turn, qpc);");
     }
 }

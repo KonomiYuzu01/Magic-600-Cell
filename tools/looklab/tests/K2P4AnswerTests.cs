@@ -146,7 +146,7 @@ internal static partial class Program
         foreach (string way in new[] { @"\.JobResult\(", @"\.Received\b", @"\bCommandReceipt\b" }) Check(!Regex.IsMatch(source, way), "a second way to a preview's result: " + way);
         // One that cannot be read all the same is said, looks like one and is dropped by Esc.
         Check(source.Contains("internal bool Holds => Pending || Model.Working != null || unread != 0;", StringComparison.Ordinal), "Esc does not reach a preview that the window cannot show");
-        K2P4InOrder(source, "the cancel row", "case CancelRow when Model.Working is { } word:", "case CancelRow when Unshown: DropUnread(asked); break;", "case CancelRow: preview.Cancel(); break;");
+        K2P4InOrder(source, "the cancel row", "case CancelRow when Model.Working is { } word:", "case CancelRow when Unshown: DropUnread(asked); break;", "case CancelRow: if (preview.Cancel() is");
         K2P4InOrder(K2P4Method("private void DropUnread(UserEvent? asked)"), "the end of a preview that is not shown", "if (asked == null)", "return;", "if (!Clear())", "Refuse(CancelRow,", "unread = 0;", "frame.Say(");
         Check(K2P4Method("private void Dress()").Contains("Unshown ? NotReadMark : PreviewWords.Of(Model)", StringComparison.Ordinal), "the views say that there is no preview"); K2P4InOrder(take, "the next preview", "if (unread != 0 && now.Id != unread)", "unread = 0;", "id == unread");
     }
@@ -265,11 +265,10 @@ internal static partial class Program
         Equal(run.Model.Done, false, "a preview that comes back is committed"); run.Preview.Cancel(); Equal((run.Model.Pending, run.Stage.Word.Letters.Count), ((Preview?)null, 0), "the next Esc drops them");
         // The same where the session dropped it by a key of its own.
         run = Behind(); run.Follow(K2P4Real("dropped", "state", ("end.preview", K2P4Number("program")))); Equal((run.Preview.Foreign, run.Preview.Facts?.Id), ((HostWord?)null, (ulong?)70), "the session's own drop");
-        // After its commit the letters are of a state that is gone, and a closed pane closes: neither brings anything back.
-        run = Behind(); run.Model.MarkDone(); run.Preview.Leave(); Equal((run.Model.Pending, run.Stage.Word.Letters.Count, run.Preview.Foreign), ((Preview?)null, 0, (HostWord?)null), "the letters of the state before the commit");
-        run = Behind(); run.Model.MarkDone(); run.Preview.Cancel(); Equal((run.Model.Pending, run.Stage.Word.Letters.Count), ((Preview?)null, 0), "a cancel after the commit brings the letters of the earlier state back");
+        // After its commit too, where the host checks them at the new state (K2WaitingStagedLettersOutliveAnotherWordsCommit). A pane that the solver closes closes.
+        run = Behind(); run.Preview.Leave(); Equal((run.Model.Pending, run.Stage.Word.Letters.Count, run.Preview.Foreign), ((Preview?)null, 0, (HostWord?)null), "a closed pane");
         // Without staged letters there is nothing to come back.
         run = Behind(); run.Stage.Word.Clear(); run.Preview.Cancel(); Equal((run.Model.Pending, run.Preview.Facts), ((Preview?)null, (RepairPreviewFacts?)null));
-        string source = Repo(K2P4PreviewSource); Check(source.Contains("if (Pending && !frame.Model.IsOpen(Pane)) preview.Leave();", StringComparison.Ordinal), "a pane that the solver closes opens again by itself"); Check(K2P4Method("internal void Follow()").Contains("preview.Leave();", StringComparison.Ordinal), "the end of a commit builds a preview");
+        string source = Repo(K2P4PreviewSource); Check(source.Contains("if (Pending && !frame.Model.IsOpen(Pane)) preview.Leave();", StringComparison.Ordinal), "a pane that the solver closes opens again by itself");
     }
 }
