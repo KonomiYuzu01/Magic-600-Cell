@@ -137,6 +137,9 @@ internal static class K2WordsUi
                 if (Tip(note).Length > 0) wrong($"a run in a label of {wide} px: {run}", $"all of it stands there, and its tooltip says \"{Tip(note)}\"");
                 note.Free();
             }
+        // A cap has no room for a word in two parts: it ends with its sign.
+        foreach (float wide in new[] { 40f, 60f })
+            if (NumberKeeper.Flow(frame.GetThemeFont("font"), 11, "Orientation-of-everything", wide, 2) is var cap && (Regex.IsMatch(cap, @"\w\n\w") || wide < 50 && !cap.Split('\n')[0].EndsWith('…'))) wrong($"a word on a cap of {wide} px", $"it is drawn \"{cap}\"");
         // What a view says before a commit can be read to its end in the least view.
         foreach (string? words in new[] { HiddenEffect.Line(0, true), HiddenEffect.Line(3094, false), HiddenEffect.Line(3094, true) })
         {

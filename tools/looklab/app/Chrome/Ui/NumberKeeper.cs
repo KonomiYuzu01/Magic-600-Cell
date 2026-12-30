@@ -168,7 +168,7 @@ public sealed partial class NumberKeeper : Node
     public static bool Whole(CanvasItem on, Font font, int size, string text, float x) => on is not Control own || Words(own, font, size, text, x) == text;
 
     /// <summary>A text in at most <paramref name="most"/> lines of <paramref name="room"/> pixels, as they can be shown.</summary>
-    public static string Flow(Font font, int size, string text, float room, int most) => Lines(font, size, text, 0, room, room, most, HorizontalAlignment.Left) ?? text;
+    public static string Flow(Font font, int size, string text, float room, int most) => Lines(font, size, text, 0, room, room, most, HorizontalAlignment.Left, false) ?? text;
 
     /// <summary>A chip among others in a row: its words wrap, in a line of their own where fewer than <paramref name="least"/> pixels are left.</summary>
     public static void Wrap(PanelContainer chip, float least)
@@ -196,16 +196,16 @@ public sealed partial class NumberKeeper : Node
     // What the engine keeps on one line.
     private static readonly Regex Parts = new(@"[^\s\-/]+[\-/]?");
 
-    private static string? Lines(Font font, int size, string text, float left, float right, float room, int most, HorizontalAlignment side)
+    private static string? Lines(Font font, int size, string text, float left, float right, float room, int most, HorizontalAlignment side, bool folds = true)
     {
         double Of(string part) => Wide(font, size, part);
         string whole = text; bool ended = left <= 0 && right < room && right > Of(WholeNumbers.More) && side is HorizontalAlignment.Left or HorizontalAlignment.Fill;
         // Lines that an edge ends are as long as it lets them be. One who has scrolled sideways sees them as they are.
-        double own = room; if (ended) room = right;
+        double own = folds ? room : double.PositiveInfinity; if (ended) room = right;
         // A number that is wider than the lines would be broken into two. A name that the label itself is too narrow for goes on in the next line,
-        // and a word that only the edge leaves no room for ends there. No sign is wider than twice its size.
+        // and a word that only the edge leaves no room for ends there, as each does on a key's cap. No sign is wider than twice its size.
         foreach ((int from, int to) in WholeNumbers.Of(text).Reverse()) if (Of(text[from..to]) > room + FullText.Slack) text = text[..from] + WholeNumbers.More + text[to..];
-        if (ended) foreach (Match part in Parts.Matches(text).Reverse()) if (part.Length * size * 2 > room && Of(part.Value) is var wide && wide > room + FullText.Slack && wide <= own + FullText.Slack) text = text[..part.Index] + WholeNumbers.Line(part.Value, Of, 0, room) + text[(part.Index + part.Length)..];
+        if (own > room) foreach (Match part in Parts.Matches(text).Reverse()) if (part.Length * size * 2 > room && Of(part.Value) is var wide && wide > room + FullText.Slack && wide <= own + FullText.Slack) text = text[..part.Index] + WholeNumbers.Line(part.Value, Of, 0, room) + text[(part.Index + part.Length)..];
         if (!ended && left <= 0 && right >= room && (most <= 0 && !text.Any(char.IsAsciiDigit) || !text.Contains('\n') && Of(text) <= room)) return text == whole ? null : text;
         TextParagraph flow = Paragraph(font, size, text, room); var numbers = WholeNumbers.Of(text).ToArray(); var begun = new List<int>();
         // Where a line would end within a number, the number begins the next one.
