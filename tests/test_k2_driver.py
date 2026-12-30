@@ -175,7 +175,7 @@ class Case(unittest.TestCase):
     def ends(self, result, reason, kind=None):
         """The unit has this one end, and its evidence says so and is whole."""
         self.assertEqual(result["reason"], reason, result)
-        self.assertEqual(result["stops_run"], reason in RUN_STOPS and result["class"] != "paused", result)
+        self.assertEqual(result["stops_run"], reason == "crash" or reason in RUN_STOPS - {"interrupted"} if result["class"] == "paused" else reason in RUN_STOPS, result)
         self.assertEqual(result["class"], kind or driver.REASONS[reason][0])
         if result["head"]:
             rows, _, _ = record.read(self.folder / "evidence", result["head"])
@@ -641,7 +641,7 @@ class Turns(Case):
                 self.assertEqual(self.program.turns(), turns)
         self.setUp()  # an id of the conversation before the pause is known too
         self.play(self.unit(long=True, rest=lambda: bool(self.program.done)), {"stop_reason": "tool_use", "content": [used(1)]})
-        self.ends(self.play(self.unit(long=True), {"stop_reason": "tool_use", "content": [used(1)]}), "unusable reply")
+        self.ends(self.play(self.unit(long=True), {"stop_reason": "tool_use", "content": [used(1)]}), "unusable reply", "paused")
         self.assertEqual(self.program.turns(), ["U"])
 
     def test_r4_10_every_reply_is_a_decision_whoever_answers_its_calls(self):
@@ -1043,23 +1043,20 @@ class Pauses(Case):
         self.assertRaisesRegex(Stop, "the unit has ended", self.unit, long=True)
         return result
 
-    def test_k2_r1_03_the_strongest_end_on_the_disk_counts(self):
-        """The first `end` is only what was known before the keys were let go and the program was closed."""
+    def test_k2_r1_03_what_went_wrong_as_a_pause_began_ends_nothing(self):
+        """The first `end` is only what was known before the keys were let go and the program was closed. None of the rest is an end of a long unit."""
         crash, killed, unsaved = {"code": 3, "ended": False}, {"code": 1, "ended": True}, {"code": 4, "ended": False}
-        for faults, kinds, reason in (
-                ({"close 1": crash}, ("closed", "sealed"), "crash"), ({"close 1": killed}, ("closed", "sealed"), "crash"),
-                ({"close 1": Stop("program still runs")}, ("sealed",), "program still runs"), ({"close 1": OSError()}, ("sealed",), "program still runs"),
-                ({"neutral 3": ["Shift"]}, ("let go", "closed", "sealed"), "keys still down"), ({"neutral 3": Stop("keys still down")}, ("let go",), "keys still down"),
-                ({"close 1": unsaved}, ("closed", "sealed"), None), ({}, ("end", "closed", "sealed"), None)):
+        for faults, kinds in (
+                ({"close 1": crash}, ("closed", "sealed")), ({"close 1": killed}, ("closed", "sealed")),
+                ({"close 1": Stop("program still runs")}, ("sealed",)), ({"close 1": OSError()}, ("sealed",)),
+                ({"neutral 3": ["Shift"]}, ("let go", "closed", "sealed")), ({"neutral 3": Stop("keys still down")}, ("let go",)),
+                ({"close 1": unsaved}, ("closed", "sealed")), ({}, ("end", "closed", "sealed"))):
             for kind in kinds:
                 with self.subTest(faults=faults, kind=kind):
                     self.setUp()
                     self.killed(("end", kind) if kind != "end" else kind, faults=faults)
                     self.assertEqual((self.rows("end")[0]["class"], self.rows()[-1]["kind"]), ("paused", kind))
-                    if reason:
-                        self.assertEqual(self.over(reason)["reason"], reason)
-                    else:
-                        self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+                    self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
 
     def test_k2_r1_03_a_fault_without_an_end_counts_too(self):
         """The driver died between the row that shows the fault and the `end` that would have named it."""
@@ -1075,16 +1072,19 @@ class Pauses(Case):
                 self.setUp()
                 self.killed(kind, **more)
                 self.assertEqual(self.rows("end"), [])
-                self.over(reason)
+                if reason in driver.OVER:
+                    self.over(reason)
+                else:
+                    self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
 
-    def test_k2_r1_03_a_question_that_stopped_the_run_is_not_forgotten(self):
+    def test_k2_r1_03_a_client_that_is_another_one_in_a_question_ends_nothing(self):
         def ask(message):
             raise Stop("channel failure", "the client is another one")
         unit = self.unit(long=True, rest=lambda: bool(self.program.done))
         real = unit.evidence.put
         unit.evidence.put = lambda kind, **fields: (real(kind, **fields), kind == "no answer" and self.die())[0]
         self.assertRaises(Died, self.play, unit, act(press("U")), ask=ask)
-        self.assertEqual(self.over("channel failure", "the client is another one")["reason"], "channel failure")
+        self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
 
     def test_k2_r1_03_a_seal_is_compared_whenever_there_is_one(self):
         layout = lambda: (self.world / "session" / "layout").write_text("somebody else's")
@@ -1150,9 +1150,11 @@ class Pauses(Case):
                 self.assertEqual((result["used"], self.program.turns()), ({"decisions": 3, "actions": 1}, ["R"]))
         dies([], [[], act(press("U"))])  # a decision has its row, and is no second one
         self.assertEqual((self.unit(long=True).used["decisions"], self.current.quiet), (3, 1))
-        for turn, reason in (("refusal", "refusal by the model"), ({"stop_reason": "tool_use", "content": []}, "unusable reply")):
+        for turn in ("refusal", {"stop_reason": "tool_use", "content": []}):  # none that could be counted, and no end
             dies(turn)
-            self.over(reason)
+            result = self.play(self.unit(long=True), finish())
+            self.ends(result, "finish", "finished")
+            self.assertEqual(result["used"]["decisions"], 1)
         self.setUp()  # a person's second Ctrl+C between the two rows
         talk = lambda: (self.current.begin(), self.current.note("reply", reply=fakes.reply([], next(NUMBERS))), (_ for _ in ()).throw(KeyboardInterrupt()))
         self.ends(self.unit(long=True).played(talk), "interrupted", "paused")
@@ -1223,18 +1225,26 @@ class Pauses(Case):
             self.setUp()
             self.ends(self.play(self.unit(), *[act(press("U"))] * 6, finish()), "finish", "finished")  # a short unit has one conversation
 
+    def test_the_four_ends_of_a_long_unit(self):
+        """Written out here, so that no reason comes to them or leaves them by itself."""
+        self.assertEqual(driver.OVER, {"finish", "two replies without a call", "the solver closed the program", "closed over unsaved text", "decisions used up",
+                                       "actions used up", "minutes used up", "damaged evidence", "wrong identity", "sample data"})
+        self.assertLessEqual(driver.OVER, set(driver.REASONS))
+
     def test_what_a_pause_may_follow(self):
         for reason in driver.REASONS:
             self.setUp()
             result = self.play(self.unit(long=True, faults={"do 1": Stop(reason)}), act(press("U")))
-            pauses = reason in ("paused", "interrupted", "lost focus", "no reply")
-            self.ends(result, reason, "paused" if pauses else None)
-            if pauses:
-                self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
-                self.setUp()  # not if anything else went wrong with it
-                self.ends(self.play(self.unit(long=True, faults={"do 1": Stop(reason), "close 1": {"code": 3, "ended": False}}),
-                                    act(press("U"))), "interrupted" if reason == "interrupted" else "crash" if reason == "paused" else reason,
-                          None)
+            if reason in driver.OVER:
+                self.ends(result, reason)
+                self.assertRaisesRegex(Stop, "the unit has ended", self.unit, long=True)
+                continue
+            self.ends(result, "no answer from the program" if reason == "crash" else reason, "paused")
+            self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+            self.setUp()  # and so if more went wrong with it
+            result = self.play(self.unit(long=True, faults={"do 1": Stop(reason), "close 1": {"code": 3, "ended": False}}), act(press("U")))
+            self.assertEqual((result["class"], "no answer from the program" in [result["reason"], *(one for one, _ in result["also"])]), ("paused", True))
+            self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
 
     def test_a_unit_goes_on_only_as_it_began(self):
         def paused():
@@ -1323,7 +1333,7 @@ class Pauses(Case):
                     self.assertRaises(Died, self.play, unit, act(press("U")))
                     self.assertEqual(self.rows()[-1]["kind"], "end")  # before anything else happened
                     unit = self.unit(long=long)
-                    if long and reason == "interrupted":  # a pause goes on
+                    if long and reason not in driver.OVER:  # a pause goes on
                         self.ends(self.play(unit, finish()), "finish", "finished")
                         continue
                     result = self.play(unit, finish())
@@ -3038,6 +3048,7 @@ class Solve:
 class Recorded(fakes.Program):
     """The fake program with a solve that the reader can read. It starts and ends as window.py does it, and tells the record what it does."""
     lost, untold, silent_end = (), False, False
+    shows = False  # whether it says at once that the result of a turn stands on the screen
 
     def open(self):
         self.host, line = None, self.record.launch()
@@ -3057,6 +3068,12 @@ class Recorded(fakes.Program):
         done = self.solve.turn(name)
         if self.host:
             self.host.work("dispatch", "committed", actions=[done])
+            if self.shows:
+                place = {"epoch": 1, "id": 1, "row": done["order"], "frame": done["order"]}
+                self.host.row("handed", id=done["order"], opening=1, order=done["order"])
+                self.host.row("done", id=done["order"], state=done["post"])
+                self.host.row("frame", **place, actions=1, order=done["order"])
+                self.host.row("delivery", **place)
 
     def do(self, action, until):
         done = super().do(action, until)
@@ -3439,6 +3456,9 @@ class Private(Case):
     # -- 5 and 7 --
 
     def test_5_with_and_without_a_record_the_solver_gets_the_same(self):
+        """To the last second, where each result stands at once. For one that does not the unit with a record waits (test_r5)."""
+        self.straight()
+        self.enterContext(mock.patch.object(Recorded, "shows", True))
         turns = [act(press("U"), PREVIEW, COMMIT), [], act(COMMIT), "cut", act(click(5_000, 0)), act(CLOSE), finish()]
         found = []
         for kept in (True, False):
@@ -3452,6 +3472,116 @@ class Private(Case):
         self.assertEqual((self.rows("record"), list(self.root.iterdir()), list((self.folder / "evidence").glob("ends*"))), ([], [], []))
 
     # -- 6 --
+
+    def test_r5_a_wait_that_is_given_up_is_given_up_once(self):
+        """A program that never says that a result stands costs its ten seconds once and not before each action."""
+        self.straight()
+        began = []
+
+        class Never(Recorded):
+            def do(self, action, until):
+                began.append(self.clock.now)
+                done = super().do(action, until)
+                if len(began) == 1:
+                    self.host.row("handed", id=1, opening=1, order=1)
+                return done
+        with mock.patch.object(sys.modules[__name__], "Recorded", Never):
+            self.play(self.recorded(), act(press("R"), click(1, 1), click(2, 2)), finish())
+        self.assertAlmostEqual(began[1] - began[0], driver.SETTLE + driver.RESULT, delta=0.1)
+        self.assertAlmostEqual(began[2] - began[1], driver.SETTLE, delta=0.1)
+
+    def test_6_a_segment_that_cannot_begin_says_nothing_of_the_one_before(self):
+        recorder = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {"build": "a" * 64}, {}, self.world)
+        recorder.goes_on = True
+        before = mock.Mock(numbers={}, segment=1, starts={}, resumes=False)  # the first segment was sealed, and the program was opened after it
+        with mock.patch.object(recorder, "new", side_effect=OSError(28, "full")), mock.patch.object(private_record, "Before", return_value=before) as read:
+            said = recorder.begin([])
+        self.assertEqual((said["state"], said["segment"], recorder.segment), ("open", 0, 1))
+        read.assert_called_once_with([], goes_on=True)  # it counts the rows as the unit does
+
+    def test_r5_the_next_press_waits_until_the_last_result_stands(self):
+        """Two turns in one list. The judge asks of every commit that its result stood on the screen before the next one came."""
+        for shows, least, most in ((3.0, 3.0 - driver.SETTLE, 3.1 - driver.SETTLE), (0.0, 0.0, 0.1), (None, driver.SOON, driver.SOON + 0.1), (99.0, driver.RESULT, driver.RESULT + 0.1),
+                                         ("begun", driver.RESULT, driver.RESULT + 0.1), ("unkept", 0.0, 0.0),
+                                         ("slow", 3.1 - driver.SETTLE, 3.3 - driver.SETTLE)):  # its commit lands at 2 seconds, is handed over at 2.1 and stands at 3.1
+            with self.subTest(shows=shows):
+                self.setUp()
+                pressed, due, later, clock = [], [], [], self.clock
+
+                class Late(Recorded):
+                    def do(self, action, until):
+                        pressed.append(clock.now)
+                        return super().do(action, until)
+
+                    def turn(self, name):
+                        if shows == "slow":
+                            done, number = self.solve.turn(name), {"id": self.host.works["dispatch"] + 1, "work": "dispatch"}
+                            self.host.works["dispatch"] += 1
+                            self.host.row("begin", **number, command=None, opening=1)
+                            later.extend([(clock.now + 2.0, "action", number | {"order": done["order"], "state": done["post"]}), (clock.now + 2.05, "end", number | {"fate": "committed"}),
+                                          (clock.now + 2.1, "handed", {"id": done["order"], "opening": 1, "order": done["order"]})])
+                            due.append((clock.now + 3.1, done["order"]))
+                            return
+                        super().turn(name)
+                        if shows == "begun":  # another commit goes on and nobody hears of its end
+                            self.host.works["dispatch"] += 1
+                            self.host.row("begin", id=self.host.works["dispatch"], work="dispatch", command=None, opening=1)
+                        elif shows not in (None, "unkept"):
+                            order = self.solve.order
+                            self.host.row("handed", id=order, opening=1, order=order)
+                            due.append((clock.now + shows, order))
+                            self.tick()
+
+                    def tick(self):
+                        while later and later[0][0] <= clock.now and self.host:
+                            _, kind, fields = later.pop(0)
+                            self.host.row(kind, **fields)
+                        while due and due[0][0] <= clock.now and self.host:
+                            order = due.pop(0)[1]
+                            place = {"epoch": 1, "id": 1, "row": order, "frame": order}
+                            self.host.row("delivery", **place | {"frame": 0})  # another frame says nothing of it
+                            self.host.row("done", id=order, state="a" * 64)
+                            self.host.row("frame", **place, actions=1, order=order)
+                            self.host.row("delivery", **place)
+
+                sleep = clock.sleep
+
+                def slept(seconds):
+                    sleep(seconds)
+                    self.program.tick()
+
+                with mock.patch.object(sys.modules[__name__], "Recorded", Late), mock.patch.object(clock, "sleep", slept), \
+                        mock.patch.object(private_record, "Line", Straight):  # the pipe's thread knows nothing of the test's clock
+                    self.play(self.recorded(kept=shows != "unkept"), act(press("R"), press("U")), finish())
+                self.assertEqual(len(pressed), 2)
+                waited = pressed[1] - pressed[0] - driver.SETTLE
+                self.assertTrue(least - 1e-6 <= waited <= most + 1e-6, waited)
+
+    def test_r5_what_the_programs_rows_say_of_a_result(self):
+        """The rows of one launch say nothing of another's commit, and a result needs its own revision, adopted, on a frame that was delivered."""
+        def told(*rows, soon=False):
+            results = private_record.Results()
+            for row in rows:
+                results.row({"launch": 1, **row})
+            why = results.waits()
+            results.forget()
+            self.assertIsNone(results.waits())
+            return why is None or why == private_record.UNHANDED and not soon
+        place = {"epoch": 1, "id": 1, "row": 5, "frame": 7}
+        whole = [{"kind": "action", "order": 4}, {"kind": "handed", "id": 9, "order": 4}, {"kind": "done", "id": 9},
+                 {"kind": "frame", **place, "actions": 3, "order": 9}, {"kind": "delivery", **place}]
+        self.assertTrue(told(*whole))
+        self.assertTrue(told(*whole[:1]))  # nothing was handed to the screen, and by now it would have been
+        self.assertFalse(told(*whole[:1], soon=True))
+        for left in range(1, 5):
+            self.assertFalse(told(*whole[:left], *whole[left + 1:]) and left > 1, left)
+        for at, wrong in ((2, {"id": 8}), (3, {"actions": 2}), (3, {"order": 8}), (4, {"frame": 6}), (4, {"launch": 2})):
+            self.assertFalse(told(*whole[:at], whole[at] | wrong, *whole[at + 1:]), (at, wrong))
+        self.assertFalse(told(*whole, {"kind": "begin", "work": "dispatch", "id": 2}))
+        self.assertFalse(told({"kind": "begin", "work": "dispatch", "id": 2}, *whole[:1]))  # too early to say that nothing will be handed over
+        self.assertTrue(told(*whole, {"kind": "begin", "work": "job", "id": 2}))  # a long check: the solver may go on beside it
+        self.assertTrue(told(*whole[:2], {"kind": "begin", "work": "dispatch", "id": 2}, {"kind": "stop"}))
+        self.assertFalse(told(*whole[:2], {"kind": "stop", "launch": 2}))
 
     def test_6_nothing_is_pressed_or_answered_after_a_row_that_could_not_be_written(self):
         """Wherever the disk is full, from the folder to the last seal. A unit that had finished by then has finished all the same."""
@@ -3540,8 +3670,9 @@ class Private(Case):
         self.ends(self.play(self.recorded(faults={"do 1": self.lose}, limits={"decisions": 1}), act(press("U"))), "incomplete evidence")
         self.assertEqual((len(self.rows("told")), self.program.done), (1, [press("U")]))
 
-    def test_6_a_unit_whose_record_is_lost_does_not_go_on_another_time(self):
-        """It does not rest, whether the loss is found at the pause or at the last seal, and a driver that dies right after it is the last."""
+    def test_6_a_unit_whose_record_the_disk_did_not_take_goes_on(self):
+        """It rests with an open segment, whether that is found at the pause or at the last seal. A record that contradicts itself is lost, and a driver
+        that dies right after it is the last."""
         for step, reason in (("seal", "paused"), ("seal", "lost focus"), ("put", "paused")):
             self.setUp()
             faults = {"do 1": Stop("lost focus")} if reason == "lost focus" else None
@@ -3554,9 +3685,9 @@ class Private(Case):
                 return real(chain, *given)
             with mock.patch.object(private_record.Chain, step, fails):
                 result = self.play(unit, act(press("U")))
-            self.ends(result, "lost focus" if faults else "incomplete evidence", "infrastructure")
-            self.assertEqual(result["record"], "lost")
-            self.assertRaisesRegex(Stop, "the unit has ended", self.recorded, long=True)
+            self.assertEqual((result["class"], result["record"], result["stops_run"]), ("paused", "open", False))
+            self.assertIn("incomplete evidence", [result["reason"], *(one for one, _ in result["also"])])
+            self.ends(self.play(self.recorded(long=True), finish()), "finish", "finished")
         self.setUp()
         unit = self.recorded(long=True)
 
@@ -4440,6 +4571,9 @@ class Play(Case):
                     with mock.patch.object(record.Evidence, "put", put):
                         self.assertRaises(Died, self.plays, path, finish(), entry=[stops])
                     self.killed, starts = None, len(self.started)
+                    if reason not in driver.OVER:  # a pause of the unit, which plays another entry
+                        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+                        continue
                     result = self.plays(path, finish(), prove=self.proves())
                     self.assertEqual((result["reason"], result["stops_run"]), (reason, True))
                     self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish(), prove=self.proves())
@@ -4554,8 +4688,8 @@ class Play(Case):
                 result = self.plays(path, finish(), entry=[stops])
                 self.assertEqual((self.folder / "evidence" / "log-1.jsonl").exists(), goes_on)
                 self.assertEqual(result["reason"], "finish" if goes_on else reason)
-                if long and reason == "interrupted":  # only this one can go on
-                    self.assertEqual((result["class"], result["stops_run"]), ("paused", False))
+                if long:  # it can go on, and for a refused budget a person is told
+                    self.assertEqual((result["class"], result["stops_run"]), ("paused", reason != "interrupted"))
                     self.assertEqual(self.plays(path, finish())["reason"], "finish")
                 self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
 
@@ -4654,8 +4788,8 @@ class Play(Case):
             game.write_bytes(b"y")
             raise KeyboardInterrupt
         result = self.plays(path, finish(), entry=[spoils])
-        self.assertEqual((result["class"], result["reason"], result["stops_run"]), ("infrastructure", "interrupted", True))
-        self.assertEqual([reason for reason, _ in result["also"]], ["wrong identity"])
+        self.assertEqual((result["class"], result["reason"], result["stops_run"]), ("infrastructure", "wrong identity", True))
+        self.assertEqual(([reason for reason, _ in result["beside"]], result["also"]), (["interrupted"], []))
         game.write_bytes(b"x")  # it is as it was sealed again, and the unit has ended all the same
         self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
 
@@ -4819,7 +4953,7 @@ class Play(Case):
         self.setUp()  # a person's stop is no pause of such a unit
         path = self.file(long=True, **self.option())
         result = self.plays(path, entry=[stops])
-        self.assertEqual((result["reason"], result["class"], result["stops_run"], result["record"]), ("interrupted", "infrastructure", True, "lost"))
+        self.assertEqual((result["reason"], result["class"], result["stops_run"], result["record"]), ("incomplete evidence", "infrastructure", True, "lost"))
         self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
 
     def test_6_a_task_that_finished_and_lost_its_record_is_not_played_again(self):

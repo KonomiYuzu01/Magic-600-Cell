@@ -179,8 +179,8 @@ class Walk(fake.Case):
                 self.assertEqual((result["reason"], [reason for reason, _ in result["also"]]), ("sample data", ["wrong identity"]))
 
     def test_kill_while_recording_failed_input(self):
-        for failure, reason in ((Stop("channel failure"), "channel failure"), (driver.Exited(3), "crash")):
-            with self.subTest(reason=reason):
+        for failure in (Stop("channel failure"), driver.Exited(3)):  # neither is an end of a long unit
+            with self.subTest(failure=failure):
                 self.setUp()
                 unit = self.unit(long=True, faults={"do 1": failure})
                 append = unit.evidence.put
@@ -192,9 +192,10 @@ class Walk(fake.Case):
                     return head
                 unit.evidence.put = put
                 self.assertRaises(Died, self.play, unit, fake.act(fake.press("U")))
+                pressed = [call for call in self.program.calls if call == "do"]
                 result = self.play(self.unit(long=True), fake.finish())
-                self.assertEqual(result["reason"], reason)
-                self.assertNotIn("open", self.program.calls)
+                self.ends(result, "finish", "finished")
+                self.assertEqual((result["used"]["actions"], len(pressed), self.program.calls.count("do")), (1, 1, 0))  # counted once, and never repeated
 
     def test_reused_message_id_in_a_new_conversation_is_a_new_reply(self):
         for step in range(2):

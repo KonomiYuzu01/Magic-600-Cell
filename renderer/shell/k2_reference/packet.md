@@ -273,7 +273,7 @@ public table holds no paths, screenshots or machine data.
 
 ## 6. Stop rules
 
-A unit has one end. All that went wrong is collected, and the end is the strongest: a stop of the run before all others, a fault of
+This section is for units that are not long; what it means for a long one stands in section 11. A unit has one end. All that went wrong is collected, and the end is the strongest: a stop of the run before all others, a fault of
 anything else before one of the solver, and `finish` last. The others stand beside it. The class of a unit that did not finish is a
 first one, until somebody has looked at it.
 
@@ -291,8 +291,8 @@ first one, until somebody has looked at it.
   on. Every other reservation refusal, unbookable reply or exceeded reservation ends the run.
 - A unit with rows and no `result` was killed. The next start gives it the end "driver died", beside all that had stopped it by its own rows,
   and plays nothing. That is the reason in its `end`, and also what a later row shows: a program that ended with an error or had to be ended, a
-  key that stayed down, a record that was lost. Only a long unit that nothing had stopped goes on. What stopped the run in an entry ends the
-  unit also if the driver died right after it; no client and no program starts again.
+  key that stayed down, a record that was lost. What stopped the run in an entry ends the unit also if the driver died right after it; no client
+  and no program starts again. A long unit goes on after all of this, if none of its four ends stands there.
 - An end of the entry that stops the run ends the unit too; any other lets the task begin.
 - A unit whose file asks for a private record ends as "incomplete evidence" once that is lost, before its next request and its next
   press, and never goes on; a record that is lost in the entry ends the unit too. One that had finished stays finished, without the
@@ -489,8 +489,19 @@ jumbling puzzle. Their requirements and how they are counted are in `docs/progre
 What the driver has for them (`long` in the unit's file):
 
 - **A pause.** Ctrl+C asks for it. The unit rests before the next message to the solver: between two decisions, with every key up and
-  the program closed. Nothing is counted while it rests. If anything else went wrong on the way to that rest, it is no pause, and
-  the unit has ended. After an entry in which that happened the unit still goes on, with a new entry, unless what went wrong stops a run.
+  the program closed. Nothing is counted while it rests.
+- **Four things end it, and nothing else does** (`driver.ENDS`): the solver's own end (`finish`, two replies without a call, the program closed
+  by the solver); a used-up limit; evidence that contradicts itself, the private record too; another program or start state than those that
+  began. What the client, the network, the disk, the clock, the program or the machine do is a pause, whatever class section 6 gives it, and
+  the next start goes on. A `finish` counts from the moment its reply is on the disk; what goes wrong after it stands in `beside`.
+- **What a pause cannot get round.** It gives no decision, action or minute back, and a death costs one minute. After five starts in a row without
+  a new decision `stops_run` tells a person, and so it does after a fault that would stop a run of short units, and after a crash: that is a
+  program that ended or was silent at two starts in a row. The unit can still go on.
+- **Time that is nobody's.** If the driver itself stood still for more than a minute (the machine slept), or a look had no answer, that time is
+  written into the next row (`stood`) and is none of the unit's. A look without an answer is taken once more before the unit rests.
+- **A result is seen before the next commit.** Between two actions of one list the driver waits until the program's own rows say that the last
+  commit's result stood on the screen, for ten seconds at most (`Unit.stands`). Without a private record there are no such rows and no such wait.
+- **A row that the disk does not take** is tried again for five seconds, then cut off, and the unit rests. The next start names the last whole row.
 - **A new conversation in good time.** After 250 decisions in one conversation the unit rests by itself in the same way, and whoever plays it
   starts it again at once: a conversation that reaches the model's window would be shortened or ended by the client. The last ten messages
   before it tell the solver how many decisions are left in this conversation, so that it can write its note.

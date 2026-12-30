@@ -26,6 +26,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 import build_product  # noqa: E402
 import check  # noqa: E402
 import fixtures  # noqa: E402
+import spend  # noqa: E402
 from driver import Stop  # noqa: E402
 from private_record import frames  # noqa: E402
 from record import JOURNAL, sha  # noqa: E402
@@ -83,10 +84,10 @@ def read(program: Path) -> dict:
         raise Stop("fixture", f"the program's folder holds not one product build, but {len(hosts)}")
     build = hosts[0].parents[1]
     try:
-        parts = {name: sha(path.read_bytes()) for name, path in build_product.part_paths(build).items()}
-        library, (full, jumble) = hosts[0].read_bytes(), models(build)
-    except OSError as error:
+        parts = {name: sha(spend.data(path)) for name, path in build_product.part_paths(build).items()}
+        library, (full, jumble) = spend.data(hosts[0]), spend.retry_busy(lambda: models(build))
+    except spend.ANSWERS as error:  # another error of the disk says nothing of what the folder holds, and passes through
         raise Stop("fixture", f"the program's folder holds no whole product build: {type(error).__name__}") from None
     overlay = program / OVERLAY
     return {"build": build_product.identity(parts), "kernel": kernel(library), "tables": tables(library), "identity": full, "jumble": jumble,
-            "overlay": fixtures.digest(overlay) if overlay.is_dir() else None}
+            "overlay": spend.retry_busy(lambda: fixtures.digest(overlay)) if overlay.is_dir() else None}

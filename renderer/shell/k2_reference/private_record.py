@@ -11,7 +11,9 @@ A driver that ends in good order closes its segment, and the next one goes on in
 for as long as the unit goes on, and one that went on after that has to begin so: without it the record is lost (`gone`). A driver that died
 left its segment as it is, open, and the next driver begins another. A record that something goes wrong with is lost: the unit ends as
 "incomplete evidence" before its next press and before its next request, and never goes on; one that had finished by then stays finished, with
-`lost` in its result. The files of a lost record or of an open segment may end anywhere, also inside of a line.
+`lost` in its result. The files of a lost record or of an open segment may end anywhere, also inside of a line. In a long unit a record is lost
+only if it contradicts itself. If the disk did not take a row, or the program ended inside of one, the segment stays open, the unit rests, and the
+next driver begins another segment.
 
 The evidence says in rows of the kind `record` what became of each segment, by `state`:
     began, goes on    segment, starts               how many frames each solve's journal had when the segment began
@@ -19,6 +21,8 @@ The evidence says in rows of the kind `record` what became of each segment, by `
                                                     folders in the world, in the order of the ends; files: {stream, choices, ends: [bytes, SHA-256]}
     lost              segment, why
     open              segment 0                     another driver was killed, and this one only writes down the unit's end
+    open              segment, why                  in a long unit: this driver could not go on with it, and the next one begins another;
+                                                    segment 0 if it could not even begin its own
 Only `files` of the last row `kept` proves that a file is whole. The unit's result is `kept` if one segment holds the whole attempt.
 
 The form of choices.jsonl, `c600-k2-choices-1`. A line is one object in canonical JSON (names in order, no spaces, UTF-8, whole numbers only)
@@ -68,8 +72,9 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from driver import DONE, NOTHING, Before, Stop, fault  # noqa: E402
-from record import JOURNAL, Damaged, sha  # noqa: E402
-from spend import replaced  # noqa: E402
+from record import JOURNAL, Broken, Damaged, sha  # noqa: E402
+from spend import ANSWERS, Tail, data as read_whole, replaced, retry_busy  # noqa: E402
+from surroundings import far  # noqa: E402
 
 STREAM, CHOICES, ENDS = "c600-k2-evidence-1", "c600-k2-choices-1", "c600-k2-ends-1"
 WHOLE, LINE = 256 << 20, 4_096  # the bytes of a file, and of a line with its end
@@ -93,8 +98,9 @@ BACK = ("session.undo", "session.redo")  # take such a log back, and put it back
 
 def foreign(folder: Path, blocks: tuple) -> list[str]:
     """The solves under this folder that are of another model than those of `blocks`, by what their first frame says."""
-    found = {path: frames(path.read_bytes())[:1] for path in sorted(folder.rglob(JOURNAL)) if path.is_file()}
-    return [path.parent.relative_to(folder).as_posix() for path, first in found.items() if first and first[0][1].get("identity") not in blocks]
+    root = far(folder)
+    found = {path: frames(read_whole(path))[:1] for path in sorted(root.rglob(JOURNAL)) if path.is_file()}
+    return [path.parent.relative_to(root).as_posix() for path, first in found.items() if first and first[0][1].get("identity") not in blocks]
 
 
 def imported(reports: list[Path]) -> list[str]:
@@ -117,7 +123,7 @@ def imported(reports: list[Path]) -> list[str]:
 def customised(world: Path) -> str | None:
     """The digest of the customisation file that a program in this world finds at its next start, or None without one."""
     file = world / "overlay" / "overlay.json"
-    return sha(file.read_bytes()) if file.is_file() else None
+    return sha(read_whole(file)) if file.is_file() else None
 
 
 def apart(folder: Path, others: list[Path]) -> Path:
@@ -174,12 +180,13 @@ def solve(journal: bytes) -> dict:
     return found
 
 
-class Chain:
+class Chain(Tail):
     """A file of rows that only grows. Here alone a row gets its number and its link to the line before."""
 
     def __init__(self, path: Path, data: bytes = b"") -> None:
         """A new file, or the one that holds this."""
-        self.path, self.size, self.whole, self.n = path, len(data), hashlib.sha256(data), data.count(b"\n") - 1
+        super().__init__(path, len(data), Damaged("somebody else wrote to the private record"), sync=False)
+        self.whole, self.n = hashlib.sha256(data), data.count(b"\n") - 1
         self.last = sha(data.split(b"\n")[-2]) if data else ""
 
     def put(self, body: dict) -> None:
@@ -188,19 +195,17 @@ class Chain:
     def add(self, row: dict) -> None:
         line = canonical(row) + b"\n"
         if len(line) > LINE or self.size + len(line) > WHOLE:
-            raise Damaged("the private record has no room for a row")
-        with open(self.path, "ab" if self.size else "xb", buffering=0) as file:
-            if file.tell() != self.size:
-                raise Damaged("somebody else wrote to the private record")
-            if file.write(line) != len(line):
-                raise Damaged("a row of the private record was cut off")
-        self.size, self.n, self.last = self.size + len(line), self.n + 1, sha(line[:-1])
+            raise Broken("the private record has no room for a row")
+        self.append(line)
+        self.n, self.last = self.n + 1, sha(line[:-1])
         self.whole.update(line)
 
     def seal(self) -> list:
         """The size and the digest of all that was written here, once it is on the disk."""
-        with open(self.path, "rb+") as file:
-            os.fsync(file.fileno())
+        def sync() -> None:
+            with open(self.path, "rb+") as file:
+                os.fsync(file.fileno())
+        retry_busy(sync)
         return [self.size, self.whole.hexdigest()]
 
 
@@ -234,6 +239,50 @@ class Line:
             os.close(self.end)
 
 
+UNHANDED = "not handed"  # to the screen, as far as the program has said
+
+
+class Results:
+    """What the program's rows say of its commits as they come: whether one is under way, or has a result that does not stand on the screen
+    yet. The rows that prove a result are those that the judge asks for (`Pending` in the judge's evidence.rs). A copy has commits of its own."""
+
+    def __init__(self) -> None:
+        self.busy: set[tuple] = set()  # the dispatches that go on
+        self.last: dict[int, dict] = {}  # of each program, the last commit whose result has not stood
+
+    def row(self, body: dict) -> None:
+        owner, kind, number = body.get("launch"), body.get("kind"), body.get("id")
+        if kind in ("begin", "end") and body.get("work") == "dispatch":
+            (self.busy.add if kind == "begin" else self.busy.discard)((owner, number))
+        elif kind == "action":
+            self.last[owner] = {"order": body.get("order"), "revision": None, "adopted": False, "frames": set()}
+        elif kind == "stop":
+            self.last.pop(owner, None)
+            self.busy = {one for one in self.busy if one[0] != owner}
+        elif one := self.last.get(owner):
+            frame = tuple(body.get(name) for name in ("epoch", "id", "row", "frame"))
+            if kind == "handed" and body.get("order") == one["order"]:
+                one |= {"revision": number, "adopted": False}
+            elif kind == "done" and number == one["revision"]:
+                one["adopted"] = True
+            elif kind == "frame" and one["adopted"] and body.get("order") == one["revision"] and body.get("actions", 0) & 1:
+                one["frames"].add(frame)
+            elif kind == "delivery" and frame in one["frames"]:
+                del self.last[owner]
+
+    def waits(self) -> str | None:
+        """What a next action has to wait for, or None. A commit that changes nothing on the screen is never handed to it, so for one that is
+        UNHANDED only time tells. That time begins when nothing is under way any more: the row of a commit comes before that of its result."""
+        if self.busy:
+            return "under way"
+        return next((UNHANDED if one["revision"] is None else "not shown" for one in sorted(
+            self.last.values(), key=lambda one: one["revision"] is None)), None)
+
+    def forget(self) -> None:
+        """Nobody waits for these any longer. A commit that lands after this one is a new one."""
+        self.busy, self.last = set(), {}
+
+
 class Record:
     """The record of the attempt `name`, as one driver keeps it. `evidence` is the folder of the unit's evidence, where the ends lie, apart
     from the rows; `header` holds build, fixture and unit, and `pins` what `replay` has to be told of every solve. The unit tells `begin`,
@@ -242,32 +291,36 @@ class Record:
     def __init__(self, root: Path, name: str, evidence: Path, header: dict, pins: dict, world: Path, ticks: Callable[[], int] = time.perf_counter_ns) -> None:
         self.root, self.name, self.evidence, self.header, self.pins, self.world, self.ticks = root, name, evidence, header, pins, world, ticks
         self.segment, self.lock, self.lost, self.said, self.begun, self.over = 0, threading.RLock(), None, False, False, False
+        self.goes_on, self.passing = False, False  # whether the unit does (`Unit`), and whether that goes past which keeps this driver from its record
         self.stream = self.choices = self.line = self.word = None
         self.copies: dict[int, dict] = {}
         self.copy_seen: set[int] = set()
+        self.results = Results()
         self.launches, self.given, self.starts, self.numbers = [], {}, {}, {}
         self.looked, self.frame, self.carried, self.answering, self.received = 0, None, False, False, 0
 
     def safe(self, step: Callable, *given: object):
-        """Whatever goes wrong with a step, the record is lost. The unit asks for that itself (`Unit.proven`): this may be the pipe's thread."""
+        """Whatever goes wrong with a step, the record is lost. The unit asks for that itself (`Unit.proven`): this may be the pipe's thread.
+        Where a unit goes on, a disk or a program that did not do its part takes nothing from the record: this segment stays open, as after a
+        driver that died, and the next driver begins another. A file that is gone, though rows stood in it, is no such fault: that contradicts them."""
         with self.lock:
             if self.lost is None:
                 try:
                     return step(*given)
                 except Exception as error:
-                    self.lost = fault(error)
+                    self.lost, self.passing = fault(error), self.goes_on and isinstance(error, OSError) and not isinstance(error, ANSWERS)
         return None
 
     def unkept(self) -> dict | None:
-        """What the evidence has to say once of a record that is lost."""
+        """What the evidence has to say once of a record that is lost, or of a segment that stays open."""
         if self.lost is None or self.said:
             return None
         self.said = True
-        return {"state": "lost", "segment": self.segment, "why": self.lost}
+        return {"state": "open" if self.passing else "lost", "segment": self.segment, "why": self.lost}
 
     def state(self) -> str:
         """For the unit's result: only one whole segment from its first launch to its last is a record of the attempt."""
-        return "lost" if self.lost else "kept" if self.over and self.segment == 1 else "open"
+        return "lost" if self.lost and not self.passing else "kept" if self.over and self.segment == 1 and not self.lost else "open"
 
     # -- its files --
 
@@ -281,8 +334,9 @@ class Record:
         """Every solve that lies in the world now, by its folder. Nobody asks while the program runs. A copy that the program keeps in a
         solve's folder is none: no row tells of its actions, and its first frame is that of the solve that it was made from. Who goes on in
         such a copy has no proof, because no journal goes on with that opening."""
-        folders = [path.parent for path in sorted(self.world.rglob(JOURNAL)) if path.is_file()]
-        return {folder.relative_to(self.world).as_posix(): solve((folder / JOURNAL).read_bytes()) for folder in folders
+        root = far(self.world)
+        folders = [path.parent for path in sorted(root.rglob(JOURNAL)) if path.is_file()]
+        return {folder.relative_to(root).as_posix(): solve(read_whole(folder / JOURNAL)) for folder in folders
                 if not (COPY.fullmatch(folder.name) and (folder.parent / JOURNAL).is_file())}
 
     def new(self) -> None:
@@ -301,7 +355,7 @@ class Record:
         left = {name: kept for name, kept in left.items() if same or name != "ends"}
         for folder in self.root.glob(f"{self.name}-{segment}-*"):
             paths = {name: path for name, path in self.files(folder, segment).items() if name in left}
-            found = {name: path.read_bytes() for name, path in paths.items() if path.is_file()}
+            found = {name: read_whole(path) for name, path in paths.items() if path.is_file()}
             then = {name: data if same else data[:left[name][0]] for name, data in found.items()}
             if {name: [len(data), sha(data)] for name, data in then.items()} == left:
                 return paths, found
@@ -336,13 +390,16 @@ class Record:
     def begin(self, rows: list[dict]) -> dict:
         """Goes on with the last segment, if it was closed and the program was not opened since, or begins another. `rows` is the evidence
         before this driver. The answer is what the evidence has to say of it."""
-        was = Before(rows)
+        was = Before(rows, goes_on=self.goes_on)  # it counts as the unit does, or the two would not agree at the end
         self.numbers, self.segment, self.starts, self.begun = was.numbers, was.segment, was.starts, True
         if was.resumes:
             self.safe(self.again, was.segments[was.segment][0])
         else:
             self.segment += 1
             self.safe(self.new)
+            if self.passing:  # it never began, and the next one has its number: this says nothing of the segment before it
+                self.segment -= 1
+                return self.unkept() | {"segment": 0}
         return self.unkept() or {"state": "goes on" if was.resumes else "began", "segment": self.segment, "starts": self.starts}
 
     def heard(self, kind: str, n: int, fields: dict) -> dict | None:
@@ -390,7 +447,7 @@ class Record:
     def closed(self, used: dict) -> dict:
         if (self.numbers["decisions"], self.numbers["presses"]) != (used["decisions"], used["actions"]):
             raise Damaged("the unit counted other decisions or actions than the private record")
-        solves, ends = self.write(), self.paths["ends"].read_bytes()
+        solves, ends = self.write(), read_whole(self.paths["ends"])
         return {"state": "kept", "segment": self.segment, "counts": self.numbers, "solves": solves,
                 "files": {"stream": self.stream.seal(), "choices": self.choices.seal(), "ends": [len(ends), sha(ends)]}}
 
@@ -410,6 +467,7 @@ class Record:
     def launched(self) -> Line:
         self.given, self.word, self.copies, self.copy_seen = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None, {}, set()
         self.launches.append({"nonce": secrets.token_hex(32), "overlay": customised(self.world)} | self.ended(None))
+        self.results = Results()
         self.put("stream", "launch", nonce=self.launches[-1]["nonce"])
         self.write()  # so a driver that dies has said that this launch was
         self.line = Line(len(self.launches), lambda line: self.safe(self.handed, line))
@@ -417,6 +475,8 @@ class Record:
 
     def handed(self, line: bytes) -> None:
         """A line of the program or its practice copy: a row, or last of all what it counted itself, which goes into the ends."""
+        if not line.endswith(b"\n") and len(line) < LINE:
+            raise Broken("the program ended in the middle of a row")
         body = json.loads(line)
         if canonical(body) + b"\n" != line:
             raise Damaged("the program handed over something else than a row")
@@ -455,6 +515,16 @@ class Record:
         else:
             raise Damaged("the program handed over a row that is not its own")
         self.stream.put(fit(body))
+        self.results.row(body)
+
+    def waits(self) -> str | None:
+        """What the program's last commits still wait for (`Results.waits`). A lost record asks for nothing."""
+        with self.lock:
+            return None if self.lost is not None else self.results.waits()
+
+    def forget(self) -> None:
+        with self.lock:
+            self.results.forget()
 
     def ended(self, code: int | None) -> dict:
         """The end of a launch, as far as anybody counted it. A program that was killed has said nothing of itself."""
@@ -477,7 +547,7 @@ class Record:
 
     def exited(self, code: int | None, waits: bool) -> None:
         if waits:
-            raise Damaged("the program has ended, and its line has not")
+            raise Broken("the program has ended, and its line has not")
         self.put("stream", "exit", code=code)
         self.launches[-1] |= self.ended(code)
         self.write()
