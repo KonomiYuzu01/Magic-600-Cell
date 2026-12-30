@@ -909,6 +909,10 @@ internal static class D03UiC
             Require(previews.Prepare("layout.plain", "Plain", "layout.6cs", arranged => arranged.Close("check.p")) == null, fault, "the third layout was not prepared");
             frame.Flush(); frame.OpenLayoutPreview();
             Require(Closes(sheet) == "x Closes: Check P" && Cells(sheet).All(cell => !(bool)cell.GetMeta("opens")) && frame.Model.IsOpen("check.p"), fault, "the pane the layout would close is not named with a cross: " + Closes(sheet));
+            // The buttons answer only once their row was drawn: a press before that is nobody's answer to this sheet.
+            sheet.ApplyButton.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(sheet.IsOpen && previews.Current != null && frame.Model.IsOpen("check.p"), fault, "Apply answered before its row was drawn");
+            sheet.ApplyButton.GetParent().SetMeta("drawn", true);
             sheet.ApplyButton.EmitSignal(BaseButton.SignalName.Pressed);
             Require(!frame.Model.IsOpen("check.p") && previews.Current == null && !sheet.IsOpen && frame.Message == "Applied the layout Plain", fault, "Apply does not close the pane the layout leaves out");
 
