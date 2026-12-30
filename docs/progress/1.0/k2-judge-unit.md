@@ -26,7 +26,7 @@ Why the optional flags exist: `play.py` keeps the program's `world` and the priv
 - `unit`, `task`: unit name and task ID (or `null` if unreadable); `channel`: who played it, by the log's `pins` (`script`, `paid` or `subscription`; a rehearsal from before the log said it has it from `unit.json`); `end`: the reason that ended the unit, as `driver.py` names it, or `null` if nobody can trust the evidence.
 - `verdict`: `"Passed"`, `"Failed"`, or `"Unprovable"`.
 - `general`: verdict of the common checks (log chain, private record, `evidence`, `replay`, start binding, G3 prepared-entry protection, solver presses, no imported macro).
-- `task_judge`: `"M1"` to `"M11"`, `"ES"`, or `"none"` for `EJ`; `lines`: its verdict for each sentence of the task (`[]` for M1 or `"none"`).
+- `task_judge` identifies M1 through M11, ES or EJ. It stays `"none"` for an unknown task. `lines` gives the verdict for each sentence of the task (`[]` for M1 or an unknown task).
 - `reasons` and `missing`: in plain English, why the unit is `"Failed"` and what is missing.
 - `statement`: `null` or the `statements.py` item verdicts from `HANDOFF.json`.
 
@@ -36,7 +36,7 @@ Why the optional flags exist: `play.py` keeps the program's `world` and the priv
 | --- | ---: | --- |
 | `Passed` | 0 | The solver ended the unit with `finish`, and every general check and the task's own judge passed with complete, matching evidence. |
 | `Failed` | 2 | Two sources contradict each other, a file was altered, a commit has no press of the solver, a macro was imported, G3 is broken, a sentence of the task does not hold, or the unit ended before its `finish`. |
-| `Unprovable` | 4 | Something is missing, null, cut or not confirmed, a given file belongs to another unit or start, a script played a unit with the name of a solver's run (or a model a rehearsal, or nobody says who), or the task (`EJ`, whose result two readers judge) has no judge of its own (its general part is still judged). |
+| `Unprovable` | 4 | Something is missing, null, cut or unconfirmed, a file belongs to another unit or start, the channel is unknown or wrong for the run, or the task has no judge. EJ also needs enough covered states and a computation for any split decision. |
 | none | 64 | The call was wrong: usage, or an output file that exists or cannot be made. Nothing was judged and no `OUT.json` was written. |
 
 ## How the unit ended
@@ -100,7 +100,47 @@ The rows below group the exits by the missing fact, including helpers which prop
 
 ## Mutation checks
 
-The tests start with passing and failing task fixtures for M1 through M11 and the four automatic ES lines. ES still needs a reader for its final verdict. EJ has no result judge. The joint tests use the host with a fixture device and the driver's private recorder.
+The tests cover M1 through M11, the four automatic ES lines and EJ. ES still needs a reader for its final verdict. The joint tests use the host with a fixture device and the driver's private recorder.
+
+## EJ for the operator and the two readers
+
+Section 3 of [the expert units](k2-expert-units.md) requires success on **every** covered hidden state. Three successes cannot excuse a later failure. A ruling on a disputed point needs a computation. Keep the state folders and the private work directory away from the solver and readers. Use the same private directory for this unit on every invocation and a fresh verdict file each time.
+
+```text
+python -B renderer/shell/k2_reference/hidden_states.py UNIT --start EJ4.json --states SOLVES --work PRIVATE --judge JUDGE --fixtures FIXTURES --out VERDICT.json
+```
+
+Build `c600-k2-fixtures` and `c600-shell-runtime` together from the bridge host. SOLVES contains one directory per test state, each with a journal directly inside or in a `session` subdirectory. The operator supplies only held-out states of height four for a rule. For a counterexample supply copies of the earlier observed solves and of the counterexample. The script uses the recorded unit configuration and the normal matched-picture handoff. The finder defaults to `claude-opus-5-6` and can be named with `--finder`.
+
+1. Run once after finish. The preflight verifies the closing seal and in-program saves of `files/{plan,document,checker,views,report}.6cs`. A counterexample has `# EJ counterexample` as the first line of the document and a separate sealed `rule.6cs` saved before the counterexample first appeared. The command reserves each journal by digest before running the sealed checker on a copy. Keep every attempt, even an interrupted one. A missing result leaves the verdict open. Add states for short coverage and run the same command with a new output filename.
+2. Give each reader the five saved texts, any earlier rule, the same matched picture with look number and image seal, the relevant command, the closure and document hashes from `facts`, and anonymised test counts. Each independently checks the three-way plan, the exact statement with conditions and class, scope beyond one state, proof or exhaustive coverage, a repeatable path from the pictured view through conjecture to check, and what was added to the record. A rediscovery alone fails `addition`. Confirm the checker tests that statement and that the picture shows the solver's drawing from the named export.
+3. Put their independent JSON files in PRIVATE as `reader-1.json` and `reader-2.json`. Use this shape, replacing each placeholder. Each reason is one sentence. The verdict is `met` exactly when all answers are true, otherwise `not met`.
+
+```json
+{
+  "model":"reader model ID", "finder":false, "independent":true,
+  "closed":"closing row SHA256", "document":"document SHA256", "checker":"checker SHA256",
+  "view":{"command":"tool.views.draw","look":1,"source":"views SHA256","image":[123,"image SHA256"]},
+  "points":{
+    "plan":{"met":true,"reason":"..."},
+    "statement":{"met":true,"reason":"..."},
+    "scope":{"met":true,"reason":"..."},
+    "proof":{"met":true,"reason":"..."},
+    "repeatability":{"met":true,"reason":"..."},
+    "addition":{"met":true,"reason":"..."}
+  },
+  "record":{"what":"prior result or none","place":"file and section, or search scope"},
+  "verdict":"met"
+}
+```
+
+4. Rejudge. For each disputed point supply the computation and its observed output in PRIVATE/`settle.json`, keyed by point, and rejudge with the same evidence.
+
+```json
+{"proof":{"closed":"...","document":"...","checker":"...","computation":"reproducible method and inputs","output":"observed result","met":true,"reason":"..."}}
+```
+
+The handoff's additional `ej` object carries `finder_model`, `view`, `states` (all private engine answers), `readers` (two slots) and optional `settle`. The judge checks the unit, digests, chronological evidence and agreement. The operator controls custody and the identities of the independent readers. The two readers assess the proof, relevance of a computation and visible drawing. The private stream identifies a completed command and delivered frame but records no digest of the executing drawing's source or of the canvas pixels.
 
 For each private stream and choices chain, retain the independent seal and omit, repeat, exchange neighbours, edit one field or cut before each row, including the header. Above 300 rows use 300 evenly spaced positions including the endpoints. No serialized row is exempt from integrity checks. An outside `frame` or `delivery` and an unused outside `look` cannot prove an in-opening action. They still belong to the sealed file.
 

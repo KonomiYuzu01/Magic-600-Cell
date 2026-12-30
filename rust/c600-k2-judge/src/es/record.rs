@@ -56,7 +56,7 @@ fn frame_key(row: &Value) -> Check<[u64; 4]> {
     Ok([n(row, "epoch")?, n(row, "id")?, n(row, "row")?, n(row, "frame")?])
 }
 
-pub(super) struct Record<'a> {
+pub(crate) struct Record<'a> {
     host: BTreeMap<u64, Launch<'a>>,
     driver: BTreeMap<u64, Launch<'a>>,
     sent: BTreeMap<u64, Sent<'a>>,
@@ -64,7 +64,7 @@ pub(super) struct Record<'a> {
 }
 
 /// An action of the journal with the command that did it.
-pub(super) struct Act<'a> {
+pub(crate) struct Act<'a> {
     pub launch: u64,
     pub action: &'a Value,
     opening: &'a Value,
@@ -72,13 +72,13 @@ pub(super) struct Act<'a> {
 }
 
 /// What the solver pressed for a command: where the program heard it, and the driver's own row.
-pub(super) struct Press<'a> {
+pub(crate) struct Press<'a> {
     seq: u64,
     pub row: &'a Value,
 }
 
 /// The picture that a commit followed.
-pub(super) struct Sight<'a> {
+pub(crate) struct Sight<'a> {
     pub look: u64,
     pub image: &'a Value,
     pub preview: u64,
@@ -244,6 +244,33 @@ impl<'a> Record<'a> {
         Ok(saves)
     }
 
+    /// A completed job of the named tool, followed in this launch by the picture delivered to the solver.
+    pub(crate) fn shown_job(&self, look: u64, command: &str, after: (u64, u64)) -> Check<()> {
+        let &&(_, ref image, key, _) = self.pictures.get(&look).ok_or(Unprovable)?;
+        let route = sha256_hex(command.as_bytes());
+        for (&launch, driver) in &self.driver {
+            let Some(seen) = driver.of("look", "", look).next() else { continue };
+            let host = self.host(launch)?;
+            let frame = host.frames.get(&key).ok_or(Unprovable)?;
+            let (seq, at) = (n(frame,"seq")?,n(seen,"at")?);
+            let shown = |r: &&Value| frame_key(r) == Ok(key) && n(r,"seq").is_ok_and(|s| s > seq);
+            let delivered = |r: &&Value| n(r,"look") == Ok(look) && n(r,"delivery").is_ok_and(|id| id > 0)
+                && n(r,"at").is_ok_and(|sent| sent >= at && driver.all("decision").iter()
+                    .any(|d| d.get("delivery") == r.get("delivery") && n(d,"at").is_ok_and(|t| t >= sent)));
+            if seen.get("frame") != Some(image) || !host.all("delivery").iter().any(shown)
+                || !driver.all("delivery").iter().any(delivered) { return Err(Unprovable) }
+            for job in host.all("begin").iter().filter(|r| s(r,"work") == Ok("job")) {
+                let Some(end) = host.of("end","job",n(job,"id")?).next() else { continue };
+                if s(end,"fate")? != "completed" || n(end,"seq")? >= n(frame,"seq")? { continue }
+                let sent = self.route(launch, job)?;
+                if s(sent,"row")? == route && (launch,n(sent,"at")?) > after && self.pressed(launch,sent).is_ok() {
+                    return Ok(())
+                }
+            }
+        }
+        Err(Unprovable)
+    }
+
     pub fn previews(&self) -> u64 {
         self.host.values().map(|host| host.all("previews").len() as u64).sum()
     }
@@ -258,7 +285,7 @@ impl<'a> Record<'a> {
     }
 }
 
-pub(super) struct Save {
+pub(crate) struct Save {
     pub launch: u64,
     pub at: u64,
     /// Whether a practice copy saved it, among texts of its own.

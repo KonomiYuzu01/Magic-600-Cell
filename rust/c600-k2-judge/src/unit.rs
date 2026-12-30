@@ -495,6 +495,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let task = parts[1].to_owned();
         known(task == start_task || (task == "EJ" && start_task.starts_with("EJ")), "the start facts are those of another task")?;
         v.task = Some(task.clone());
+        if task == "EJ" { v.task_judge = "EJ"; }
         let cfg = unit_folder.join("unit.json").is_file().then(|| read_json(&unit_folder.join("unit.json"), 1 << 20, "unit.json").ok()).flatten();
         channel(v, parts[0], field(began, "pins")?, cfg.as_ref())?;
         let (end, early) = ended(&log, &unit_name)?;
@@ -613,6 +614,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
 
         let main_idx = rels.iter().position(|&r| r == "session").or_else(|| rels.iter().position(|r| r.ends_with("/session"))).unwrap_or(0);
         let (mut main_rep, pid, mut research) = (Value::Null, std::process::id(), Vec::new());
+        let mut others = Vec::new();
         for (i, (folder, seal)) in folders.iter().zip(end_solves.iter()).enumerate() {
             if task == "M6" && m6::is_practice(folder)? { continue }
             let first = input::frame(&mut BufReader::new(File::open(folder.join("journal"))?))?;
@@ -638,6 +640,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             let rep = json::parse(&rb.ok_or_else(|| missing("missing temporary replay output"))?).map_err(|_| bad("unreadable replay output"))?;
             check_imported(&rep)?;
             if i == main_idx { main_rep = rep; }
+            else if task == "EJ" { others.push(rep); }
         }
 
         let entries = list(&main_rep, "entries")?;
@@ -647,12 +650,13 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         check_targets(entries, prepared, history)?;
         check_origins(entries, prepared)?;
 
-        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES");
-        let (mut pictures, mut unm) = (Vec::new(), Vec::new());
+        let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES" | "EJ");
+        let (mut pictures, mut unm, mut extra) = (Vec::new(), Vec::new(), Value::Null);
         if let Some(hp) = opts.handoff {
             let ho = read_json(hp, 32 << 20, "handoff file")?;
             known(string(&ho, "format")? == "c600-k2-handoff-1" && string(&ho, "unit")? == unit_name, "the handoff is that of another unit")?;
             v.statement = ho.get("statement").cloned().unwrap_or(Value::Null);
+            if task == "EJ" { extra = ho.get("ej").cloned().unwrap_or(Value::Null); }
             let pmap = prefix_map(&read_capped(&folders[main_idx].join("journal"), 256 << 20, "solve journal")?)?;
             for pic in list(&ho, "pictures")? {
                 let (look, img) = (nat(pic, "look")?, field(pic, "image")?);
@@ -670,7 +674,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                     pictures.push((look, img.clone(), [nat(f, "device")?, nat(f, "surface")?, nat(f, "generation")?, nat(f, "sequence")?], pref));
                 }
             }
-        } else if judged { return Err(missing("no handoff of matched pictures was given")); }
+        } else if judged && task != "EJ" { return Err(missing("no handoff of matched pictures was given")); }
 
         // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
         let ends = || general_ends(&sbodies, &cbodies);
@@ -715,6 +719,14 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 v.task_judge = name;
                 let (o, l) = judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), &kept);
                 (o, l.to_vec())
+            }
+            "EJ" => {
+                general()?;
+                let said = ej::judge(ej::Played { world: &world, sealed: sealed_f,
+                    closed: &sha256_hex(sealed_row.canonical().as_bytes()), extra: &extra, start: &start, prepared,
+                    main: entries, others: &others, rows: &sbodies, choices: &cbodies, log: &log, pictures: &pictures });
+                (v.facts, v.reasons, v.missing) = (said.facts, said.failed, said.open);
+                (said.outcome, said.lines.to_vec())
             }
             "ES" => {
                 v.task_judge = "ES";
