@@ -941,7 +941,8 @@ struct PoseFrames {
     }
     // ABI 8: a composite frame of the panes at the engine revision; the frame input names the first pane.
     std::vector<uint32_t> draw_panes(uint64_t revision, const std::vector<sa2_pane>& panes,
-                                     const uint64_t* references = nullptr, const std::function<void()>& submitted = {}) {
+                                     const uint64_t* references = nullptr, const std::function<void()>& submitted = {},
+                                     uint64_t preview = 0) {
         auto* ctx = harness.ctx;
         const uint64_t expected = ++frame;
         const auto slot = uint32_t(expected % SA2_RING_SLOTS);
@@ -952,6 +953,12 @@ struct PoseFrames {
         input.surface = 1; input.surface_generation = 1; input.sequence = ++sequence;
         input.engine_revision = revision;
         input.view = panes[0].view; input.view_generation = panes[0].view_generation; input.publication_generation = 1;
+        if (preview) {
+            input.flags = SA2_FRAME_PREVIEW;
+            input.preview = preview;
+            input.preview_base = revision;
+            input.preview_literal_digest[5] = 9;
+        }
         input.camera = sequence;
         input.viewport_width = harness.width; input.viewport_height = harness.height;
         input.visibility = 1; input.interaction = 1; input.resource_set = panes[0].resource_set;
@@ -1755,6 +1762,7 @@ void product_panes(const Options& options) {
         "an all-live ABI 12 submission changed the ABI 11 picture");
     // Two panes, each matching its one-view frame; outside them the clear colour.
     const auto two = frames.draw_panes(1, {make(1, set1, 10, 30, Side, Side, Q1), make(2, set2, 330, 30, Side, Side, Q2)});
+    std::cout << "panes: pair RGBA SHA-256 " << sb::sha256(std::span(reinterpret_cast<const uint8_t*>(two.data()), two.size() * 4)) << std::endl;
     const auto composite = frames.frame;
     const auto background = a1[0];
     uint64_t covered = 0, differing = 0, outside = 0;
@@ -3280,6 +3288,17 @@ void run_view_stages(Suite& suite, const Options& options) {
         return row;
     };
     const auto d = std::bit_cast<uint32_t>(SA2_SHAPE_DEFAULT_D4);
+    // Read the actual frame stamp and the three reusable resources. The first call enables
+    // two extra test timestamps around just the evaluation dispatch.
+    const auto sample = [](sa2_context* ctx, uint64_t frame) {
+        using Inspect = int32_t (*)(sa2_context*, uint64_t, uint64_t*);
+        const auto inspect = reinterpret_cast<Inspect>(reinterpret_cast<void*>(
+            GetProcAddress(GetModuleHandleW(L"sa2_interop.dll"), "sa2_test_view_buffers")));
+        expect(inspect != nullptr, "missing view resource probe");
+        std::array<uint64_t, 5> result{};
+        api(ctx, inspect(ctx, frame, result.data()));
+        return result;
+    };
     suite.check("view stages product", [&] {
         Harness h(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false, nullptr, 120000);
         load(h, 640, 360);
@@ -3305,21 +3324,13 @@ void run_view_stages(Suite& suite, const Options& options) {
             "a failed compile lost the built-in picture");
         expect(sa2_view_stages_set(ctx, 1, v, 0, 100, nullptr, 0, nullptr, 0) == SA2_E_INVALID_ARGUMENT,
             "missing declared vertex array accepted");
+        const std::vector<sa2_pane> repeated{make(1, set, 0, 0, 320, 360, q), make(1, set, 320, 0, 320, 360, q)};
+        const auto twice = frames.draw_panes(1, repeated);
         api(ctx, attach(1, v, 0, 4096, d));
         expect(attach(2, 0, f) == SA2_E_WRONG_STATE, "second view accepted");
-        const sa2_pane repeated[]{make(1, set, 0, 0, 320, 360, q), make(1, set, 320, 0, 320, 360, q)};
-        sa2_frame_input duplicate{sizeof(sa2_frame_input)};
-        duplicate.sequence = frames.sequence + 1;
-        duplicate.target = uint32_t((frames.frame + 1) % SA2_RING_SLOTS);
-        duplicate.surface = duplicate.surface_generation = duplicate.engine_revision = duplicate.device_epoch = 1;
-        duplicate.view = duplicate.view_generation = duplicate.publication_generation = duplicate.camera = 1;
-        duplicate.viewport_width = 640; duplicate.viewport_height = 360;
-        duplicate.visibility = duplicate.interaction = 1;
-        duplicate.resource_set = set;
-        std::copy_n(repeated[0].camera_matrix, 16, duplicate.camera_matrix);
-        uint64_t rejected = 0;
-        expect(sa2_frame_submit_panes(ctx, &duplicate, repeated, 2, &rejected) == SA2_E_INVALID_ARGUMENT && !rejected,
-            "a duplicate staged pane reached submission");
+        expect(frames.draw_panes(1, repeated) == twice && report(ctx, frames.frame).status == SA2_VIEW_STAGE_REPEATED
+            && report(ctx, frames.frame).draw.stopped, "duplicate view did not draw both built-in panes");
+        sample(ctx, frames.frame);
         const sa2_view_focus raw{sizeof(sa2_view_focus), SA2_PROJECTION_STEREOGRAPHIC, 0, 0, 1, 0};
         expect(sa2_view_focus_set(ctx, 1, &raw) != SA2_OK, "two competing projections accepted");
         const auto projected = draw();
@@ -3428,12 +3439,38 @@ void run_view_stages(Suite& suite, const Options& options) {
         auto preview = make(1, 0, 0, 0, 640, 360, q);
         preview.flags = SA2_PANE_PREVIEW;
         preview.style = 1;
-        const auto outlined = frames.draw_panes(1, {preview});
+        const auto outlined = frames.draw_panes(1, {preview}, nullptr, {}, 123);
         expect(std::count(outlined.begin(), outlined.end(), 0xffff00ffu) > 100 && !pick(h, frames.frame, 320, 180).instance
-            && report(ctx, frames.frame).status == SA2_VIEW_STAGE_RAN, "preview outline or pick rule lost");
+            && report(ctx, frames.frame).status == SA2_VIEW_STAGE_RAN && !sample(ctx, frames.frame)[4],
+            "staged preview lost outline or became pickable or committable");
+        preview.view = 2;
+        preview.width = 320;
+        const auto beside = frames.draw_panes(1, {preview, pair[1]}, nullptr, {}, 123);
+        expect(std::count(beside.begin(), beside.end(), 0xffff00ffu) > 100 && report(ctx, frames.frame).pane == 1
+            && sample(ctx, frames.frame)[4] == 123, "a preview beside a stage lost its identity");
         api(ctx, sa2_preview_poses_set(ctx, 1, nullptr, 0, nullptr, nullptr, 0, nullptr));
         api(ctx, sa2_view_style_set(ctx, 1, nullptr));
         v = compile(ctx, SA2_STAGE_VERTEX, vertex);
+        for (uint32_t count : {1u, 600u, 10000u}) {
+            const auto vs = count == 1 ? v : compile(ctx, SA2_STAGE_VERTEX, file_text(dir / ("table" + std::to_string(count) + ".hlsl")));
+            std::vector<uint32_t> table_words(count, d);
+            const auto bind = [&] { api(ctx, sa2_view_stages_set(ctx, 1, vs, 0, 4096, table_words.data(), count, nullptr, 0)); };
+            bind();
+            std::array<uint64_t, 3> ns{};
+            for (auto& elapsed : ns) {
+                expect(draw() == projected && report(ctx, frames.frame).status == SA2_VIEW_STAGE_RAN, "table changed the picture");
+                elapsed = sample(ctx, frames.frame)[3];
+                expect(elapsed != 0, "missing eval timestamp");
+            }
+            std::sort(ns.begin(), ns.end());
+            std::cout << "vertex table words=" << count << " median eval ms=" << double(ns[1]) / 1e6 << std::endl;
+            if (count == 10000) {
+                table_words.back() = 0x7f800000u; // the stage reads only element zero
+                bind();
+                expect(draw() == std::vector<uint32_t>(base.size(), base[0]) && !report(ctx, frames.frame).draw.bound,
+                    "unused nonfinite word did not exclude every vertex");
+            }
+        }
         api(ctx, attach(1, v, 0, 1, 0x7fc00000u));
         const auto empty = draw();
         expect(std::count(empty.begin(), empty.end(), base[0]) == int64_t(base.size()) && !report(ctx, frames.frame).draw.bound
@@ -3445,6 +3482,35 @@ void run_view_stages(Suite& suite, const Options& options) {
         api(ctx, attach(1, 0, costly));
         expect(draw() != base && report(ctx, frames.frame).draw.user_pixel_invocations, "256-op draw missing");
         std::cout << "256 ops (8 x 8) compile ms: " << ms.count() << std::endl;
+        api(ctx, attach(1, v, 0, 4096, d));
+        const auto memory = [&] {
+            const auto info = sample(ctx, frames.frame);
+            const auto bytes = uint64_t((h.width * 4 + 255) & ~255u) * h.height + 256 + 512;
+            expect(info[0] == 3 && info[1] == bytes, "unexpected live staged buffer count or bytes");
+            std::cout << "view buffers frame=" << frames.frame << " live=" << info[0] << " bytes=" << info[1]
+                      << " allocations=" << info[2] << std::endl;
+            return info[2];
+        };
+        const auto allocations = memory();
+        const auto old = frames.frame;
+        for (int i = 0; i < 200; ++i) {
+            expect(draw() == projected && report(ctx, frames.frame).status == SA2_VIEW_STAGE_RAN, "staged reuse changed the draw");
+        }
+        expect(memory() == allocations, "steady-state staged allocations");
+        expect(sa2_pick_request(ctx, old, pixel % 640, pixel / 640, &ticket) == SA2_E_UNAVAILABLE && !ticket,
+            "old staged pick reused another frame's pixels");
+        const auto newest = pick(h, frames.frame, pixel % 640, pixel / 640);
+        expect(newest.state == SA2_PICK_READY && newest.instance && newest.instance == live.instance, "newest cached pick lost");
+        std::cout << "old pick unavailable, latest instance=" << newest.instance << std::endl;
+        for (UINT i = 1; i <= 20; ++i) {
+            api(ctx, sa2_drain(ctx, h.wait));
+            h.clear_ring();
+            h.make_ring(640 + (i % 2) * 64, 360 + (i % 2) * 32);
+            api(ctx, sa2_resize(ctx, h.width, h.height));
+            frames.draw_panes(1, {make(1, set, 0, 0, h.width, h.height, q)});
+            expect(report(ctx, frames.frame).status == SA2_VIEW_STAGE_RAN, "resize lost stages");
+        }
+        expect(memory() == allocations + 20, "resize allocated more than one ID buffer per change");
         api(ctx, attach(1, v, f, 4096, d));
         for (const auto& size : {std::pair{640u,360u}, std::pair{960u,600u}, std::pair{1280u,720u}}) {
             const auto [w, height] = size;
@@ -3482,7 +3548,8 @@ void run_view_stages(Suite& suite, const Options& options) {
         h.finish(options.debug);
     });
     suite.check("view stages WARP removal and recovery", [&] {
-        std::cout << "WARP recovery: creating the owned device" << std::endl;
+      for (int point = 0; point != 3; ++point) {
+        std::cout << "WARP recovery: " << std::array{"before submit", "in flight", "after completion"}[point] << std::endl;
         Device warp(options);
         uint64_t luid = 0;
         api(nullptr, sa2_adapter_luid(handle(warp.adapter.Get()), &luid));
@@ -3518,12 +3585,25 @@ void run_view_stages(Suite& suite, const Options& options) {
         input.viewport_width = 320; input.viewport_height = 180;
         input.visibility = input.interaction = 1;
         for (int i = 0; i < 4; ++i) input.camera_matrix[5 * i] = 1;
-        api(ctx, sa2_frame_submit(ctx, &input, &id));
-        std::cout << "WARP recovery: removing after submitted stage frame " << id << std::endl;
+        if (point) {
+            api(ctx, sa2_frame_submit(ctx, &input, &id));
+            if (point == 1) {
+                sa2_view_stage_frame pending{sizeof(sa2_view_stage_frame)};
+                expect(sa2_view_stage_report(ctx, id, &pending) == SA2_E_UNAVAILABLE, "loss missed the pending stage");
+            } else {
+                api(ctx, sa2_drain(ctx, 60000));
+                expect(report(ctx, id).status == SA2_VIEW_STAGE_RAN, "loss preceded completion");
+            }
+        }
         api(ctx, sa2_remove_device(ctx));
+        int32_t reason = 0;
+        expect(sa2_device_status(ctx, &reason) == SA2_E_DEVICE_REMOVED && reason < 0, "loss not observed");
+        uint64_t refused = 0;
+        expect(sa2_frame_submit(ctx, &input, &refused) == SA2_E_DEVICE_REMOVED && !refused, "retired device submitted work");
         char answer[4096]{};
         uint32_t bytes = 0;
         api(ctx, sa2_recover(ctx, answer, sizeof(answer), &bytes));
+        expect(sa2_view_stages_set(ctx, 1, 0, f, 4096, nullptr, 0, nullptr, 0) != SA2_OK, "retired handle survived recovery");
         std::cout << "WARP recovery: device restored" << std::endl;
         ++input.sequence; ++input.device_epoch; ++input.surface_generation;
         api(ctx, sa2_frame_submit(ctx, &input, &id));
@@ -3538,6 +3618,7 @@ void run_view_stages(Suite& suite, const Options& options) {
         api(ctx, sa2_surface_detach(ctx));
         api(ctx, sa2_detach(ctx));
         DestroyWindow(window);
+      }
     });
 }
 

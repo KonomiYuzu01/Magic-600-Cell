@@ -1283,8 +1283,19 @@ void run_cpu(Suite& suite, const Options& options) {
             && !shown.flags && !shown.preview && !shown.preview_base && !shown.preview_literal_digest[5],
             "staged pane kept a presented-preview identity or charged another pane");
         expect(!product.stage_visible(first, sa2::FramePlan{}), "hidden stage ran");
+        mixed.panes[0].pane.flags = SA2_PANE_PREVIEW;
+        product.stage_plan(display, mixed, 3, {});
+        const auto& beside = mixed.stage->display;
+        expect(beside.flags == SA2_FRAME_PREVIEW && beside.preview == 123 && beside.preview_base == 1
+            && beside.preview_literal_digest[5] == 9, "a separate preview lost its identity");
+        mixed.panes[0].pane.flags |= SA2_PANE_PREVIEW_BEFORE;
+        mixed.panes[1].pane.flags = SA2_PANE_PREVIEW;
+        product.stage_plan(display, mixed, 4, {});
+        expect(!mixed.stage->display.preview, "a before-only neighbour vouched for a staged preview");
         mixed.panes[0].pane.view = 2;
-        expect(rejects([&] { product.stage_plan(display, mixed, 3, {}); }), "staged view appeared twice");
+        product.stage_plan(display, mixed, 5, {});
+        expect(mixed.stage->report.status == SA2_VIEW_STAGE_REPEATED && mixed.stage->report.draw.stopped
+            && !mixed.stage->display.preview, "duplicate staged view did not fall back");
         sa2::Quarantine stopped;
         product.stage_lost(stopped);
         expect(stopped.contains("vertex") && stopped.contains("fragment"), "lost chain escaped quarantine");
@@ -2054,6 +2065,15 @@ void run_cpu(Suite& suite, const Options& options) {
         auto admitted = [&](const char* body) {
             return st::generated_stage(SA2_STAGE_VERTEX, generated + body, words, stage_digest);
         };
+        const std::string scan = "StructuredBuffer<float> m600_vertex_arrays : register(t20);\n\n"
+            "    for (uint m600_j = 0u; m600_j < 10000u; ++m600_j)\n    {\n"
+            "        if (m600_cov == 0u && !isfinite(m600_vertex_arrays[m600_j])) m600_cov = 2u;\n    }\n";
+        const auto optimized = st::compose(SA2_STAGE_VERTEX, generated + scan, core);
+        expect(admitted(scan.c_str()) && words == 10000 && optimized.find("m600_j") == std::string::npos
+            && optimized.find("m600_vertex_arrays[10000u]") != std::string::npos, "array validation survived composition");
+        auto changed = scan;
+        changed[changed.find("2u;")] = '1';
+        expect(!admitted(changed.c_str()), "an altered array scan was admitted");
         expect(admitted("precise float m600_v0 = log2(exp2(sin(cos(sqrt(abs(x))))));\n") && !words
             && !admitted("float m600_v0 = slotCharts[0];\n") && !admitted("float m600_v0 = m600_vertex_arrays[0];\n")
             && !admitted("while (true) {}\n") && !admitted("[unroll] for (uint m600_i0 = 0u; m600_i0 < 9u; ++m600_i0)\n"),

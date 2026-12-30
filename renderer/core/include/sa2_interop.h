@@ -255,8 +255,7 @@ SA2_API int32_t sa2_debug_counts(sa2_context* ctx, sa2_debug_counts* out);
 SA2_API int32_t sa2_debug_messages(sa2_context* ctx, char* buffer, uint32_t buffer_size);
 
 /* Device-loss probe: calls ID3D12Device5::RemoveDevice on Godot's device; on
- * a sa2_create context (ABI 5), on the core's own device only. This probe
- * waits for pending view-stage commands before injecting the loss. */
+ * a sa2_create context (ABI 5), on the core's own device only. No drain. */
 SA2_API int32_t sa2_remove_device(sa2_context* ctx);
 
 /* GetDeviceRemovedReason of Godot's device (S_OK while the device is alive). */
@@ -994,6 +993,9 @@ SA2_API int32_t sa2_surface_detach(sa2_context* ctx);
  * sources that begins m600 or M600 (such as m600FrameOut) other than the two
  * entries and the two array buffers.
  *
+ * For generated /1 stages only, composition replaces the exact array scan with a
+ * private trailing word computed once on attachment. Supply exactly the declared
+ * count. stage_sha256 covers the original text, source_sha256 the folded pass.
  * sa2_stage_compile composes the pass source (the kind's define, the stage
  * text, the guards, then the core's geometry.hlsl, draw.hlsl and stages.hlsl,
  * embedded in the DLL at build time) and compiles every pass of the kind with
@@ -1080,14 +1082,15 @@ SA2_API int32_t sa2_stage_release(sa2_context* ctx, uint64_t handle);
 
 /* ABI 12 additive. The trusted host supplies ONLY checker-admitted m600-stage-hlsl/1 handles, immutable
  * arrays in generator order and its admitted allowance. Never name Global or Local. No support ceiling
- * is advertised until the combined gate passes. One solver view, at most once per frame. Two zero
+ * is advertised until the combined gate passes. Repeated solver views draw built-in. Two zero
  * handles clear that view. Replace or detach before release. Submitted frames retain their own binding.
  * A vertex replaces the ordinary 4D projection after poses, turns and focus rotation. Raw and Hopf
  * layouts conflict with it. A fragment replaces base sticker RGB before styling and host statuses.
- * No staged pane can identify a committable preview, even on fallback. A stopped digest cannot be
+ * Only a different view showing the preview (not BEFORE) preserves its identity. A stopped digest cannot be
  * attached again in this context. Unload clears the binding. Recovery keeps a visible fallback.
  * Query completed retained frames by ID (pending: SA2_E_UNAVAILABLE). pane is zero-based, also 0
  * for a single view. The bound and user invocation count include the ID pass for a pickable pane.
+ * A staged pick whose ID pixels have been reused returns SA2_E_UNAVAILABLE.
  * OVER means EV3:resource_limit.stage_work_exceeded. Display the stopped status on the pane. */
 #define SA2_VIEW_STAGE_NONE 0u
 #define SA2_VIEW_STAGE_RAN 1u
@@ -1095,6 +1098,7 @@ SA2_API int32_t sa2_stage_release(sa2_context* ctx, uint64_t handle);
 #define SA2_VIEW_STAGE_QUARANTINED 3u
 #define SA2_VIEW_STAGE_DEVICE_LOST 4u
 #define SA2_VIEW_STAGE_UNAVAILABLE 5u /* could not prepare this frame's GPU resources, built-in draw */
+#define SA2_VIEW_STAGE_REPEATED 6u /* all occurrences draw built-in, pane names the first */
 typedef struct sa2_view_stage_frame {
     uint32_t struct_size, status;
     uint64_t view;

@@ -1556,11 +1556,6 @@ int32_t sa2_remove_device(sa2_context* ctx) {
             if (hr != E_NOINTERFACE || removed(ctx)) check_hr(ctx->device.Get(), hr, "QueryInterface(ID3D12Device5)");
             throw Failure(SA2_E_UNSUPPORTED, hr_text("QueryInterface(ID3D12Device5)", hr));
         }
-        // Synthetic loss only. WARP workers may still dereference stage
-        // buffers after RemoveDevice has invalidated all completion fences.
-        // Keep the frame unharvested so recovery sees its active digests.
-        if (ctx->scene && ctx->scene->product.stage_pending)
-            wait_fence(ctx, ctx->ready.Get(), ctx->scene->product.stage_pending, deadline(ctx->config.wait_timeout_ms));
         device5->RemoveDevice();
         return SA2_OK;
     });
@@ -2462,6 +2457,15 @@ int32_t sa2_preview_transform_set(sa2_context* ctx, uint64_t revision, const flo
 // ADR-D02 B20: the self-test's reading of the newest harvested product frame's pipeline statistics: its frame, vertex
 // evaluations, clipped triangles and pixel-shader invocations. Not declared in sa2_interop.h and not part of the ABI;
 // the self-test finds it with GetProcAddress, and nothing on the product path calls it.
+extern "C" __declspec(dllexport) int32_t sa2_test_view_buffers(sa2_context* ctx, uint64_t frame, uint64_t* out) {
+    return invoke(ctx, "sa2_test_view_buffers", [&] {
+        require(out != nullptr, "missing stage test output");
+        auto& scene = product_scene(ctx);
+        live(ctx);
+        scene.test_view_buffers(frame, out);
+        return SA2_OK;
+    });
+}
 extern "C" __declspec(dllexport) void sa2_test_frame_statistics(uint64_t* out) {
     if (!out) return;
     const auto s = sa2::newest_frame_statistics();

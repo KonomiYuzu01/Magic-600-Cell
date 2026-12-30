@@ -983,21 +983,31 @@ void Product::stage_plan(const sa2_frame_input& input, FramePlan& plan, uint64_t
     draw.stopped = row.status != 0;
     draw.allowance = uint64_t(input.viewport_width) * input.viewport_height * b.overdraw;
     run->pickable = plan.set_ticket != 0;
-    bool found = false;
+    bool found = false, shown_elsewhere = false;
     for (size_t i = 0; i < plan.panes.size(); ++i) {
         const auto& p = plan.panes[i];
-        if (p.pane.view != b.view) continue;
-        argument(!found, "a staged view can appear only once in a frame");
+        if (p.pane.view != b.view) {
+            // All preview panes draw the same uploaded preview. BEFORE draws only the adopted poses.
+            if ((p.pane.flags & (SA2_PANE_PREVIEW | SA2_PANE_PREVIEW_BEFORE)) == SA2_PANE_PREVIEW)
+                shown_elsewhere = true;
+            continue;
+        }
+        if (found) {
+            row.status = SA2_VIEW_STAGE_REPEATED;
+            draw.stopped = 1;
+            continue;
+        }
         found = true;
         row.pane = uint32_t(i);
         draw.allowance = uint64_t(p.pane.width) * p.pane.height * b.overdraw;
         run->pickable = !(p.pane.flags & SA2_PANE_PREVIEW) && (p.source.slot || p.set_ticket);
     }
-    // Presented identities are frame-wide. A mixed frame cannot attest to which pane showed a preview.
     run->display = input;
-    run->display.flags &= ~SA2_FRAME_PREVIEW;
-    run->display.preview = run->display.preview_base = 0;
-    std::memset(run->display.preview_literal_digest, 0, 32);
+    if (!shown_elsewhere) {
+        run->display.flags &= ~SA2_FRAME_PREVIEW;
+        run->display.preview = run->display.preview_base = 0;
+        std::memset(run->display.preview_literal_digest, 0, 32);
+    }
     plan.stage = std::move(run);
 }
 sa2_view_stage_frame Product::stage_report(uint64_t id) const {

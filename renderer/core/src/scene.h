@@ -86,6 +86,7 @@ public:
     void view_attach(std::shared_ptr<const stages::Chain> chain);
     void view_prepare(const FramePlan& plan, uint32_t width, uint32_t height);
     void view_completed(Quarantine& stopped, uint32_t ring);
+    void test_view_buffers(uint64_t frame, uint64_t* out);
     bool stages_use(uint64_t handle) const; // the attached chain names the handle
     // After record_draw drew ring's frame with the chain: the frame's number, for its report row.
     void stage_frame(uint32_t ring, uint64_t frame);

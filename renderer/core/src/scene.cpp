@@ -210,14 +210,16 @@ static_assert(StageStatistics + 2 * StageStatisticsBytes <= StageRowBytes);
 constexpr size_t StageWaitingRows = 4096; // sa2_interop.h: completed rows kept for sa2_stage_report
 }
 
-// Queue order protects shared eval and predicate scratch. Only the small report and the pane's IDs
-// outlive the draw. Keep the exact PSOs, descriptors and array bytes until its ready fence completes.
+// One slot per scene. prepare_view settles the previous staged submission before reuse.
+// Picks copy on that same queue and hold their source through completion even on a size change.
 struct ViewBuffers {
     std::shared_ptr<StageAttach> attach;
     Buffer constants, read, ids;
     uint8_t* mapped = nullptr;
     UINT pitch = 0;
     bool surface = false;
+    uint64_t frame = 0, allocations = 0, eval_ns = 0;
+    ComPtr<ID3D12QueryHeap> test_times;
 };
 
 struct Scene::Impl {
@@ -263,6 +265,7 @@ struct Scene::Impl {
     std::unique_ptr<ProductGpu> product; // ABI 4; null until product_ready
     std::unique_ptr<StageGpu> user; // C9 U5's user stages; null until the first sa2_scene_stages attach
     std::shared_ptr<StageAttach> view_attach;
+    ViewBuffers view_buffers;
     std::shared_ptr<ViewRun> view_pending;
 
     Impl(ID3D12Device* attached, const SceneRecord& record) : device(attached) {
@@ -579,16 +582,28 @@ struct Scene::Impl {
         auto attach = std::make_shared<StageAttach>();
         attach->chain = chain;
         attach->start = now;
-        const uint64_t vertex = std::max<uint64_t>(1, chain->vertex_arrays.size());
-        const uint64_t fragment = std::max<uint64_t>(1, chain->fragment_arrays.size());
+        // The generated scan becomes one load of this private word. Preserve the descriptor
+        // lengths of hand-written C9 fixtures and the public array offsets and lengths.
+        const uint64_t vertex = std::max<size_t>(1, chain->vertex_arrays.size() + !chain->digests[0].empty());
+        const uint64_t fragment = std::max<size_t>(1, chain->fragment_arrays.size() + !chain->digests[1].empty());
         const uint64_t fragment_first = (vertex + 63) / 64 * 64;
         attach->arrays = buffer((fragment_first + fragment) * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         name(attach->arrays.resource.Get(), L"SA2 stage arrays");
         auto* data = map(attach->arrays);
         std::memset(data, 0, size_t(attach->arrays.size));
-        if (!chain->vertex_arrays.empty()) std::memcpy(data, chain->vertex_arrays.data(), chain->vertex_arrays.size() * 4);
-        if (!chain->fragment_arrays.empty())
-            std::memcpy(data + fragment_first * 4, chain->fragment_arrays.data(), chain->fragment_arrays.size() * 4);
+        const auto upload_words = [&](const auto& words, size_t kind, uint64_t first) {
+            if (words.empty()) return;
+            auto* dst = data + first * 4;
+            std::memcpy(dst, words.data(), words.size() * 4);
+            if (!chain->digests[kind].empty()) {
+                const float bad = std::any_of(words.begin(), words.end(), [](uint32_t bits) {
+                    return (bits & 0x7f800000u) == 0x7f800000u;
+                }) ? 1.0f : 0.0f;
+                std::memcpy(dst + words.size() * 4, &bad, 4);
+            }
+        };
+        upload_words(chain->vertex_arrays, 0, 0);
+        upload_words(chain->fragment_arrays, 1, fragment_first);
         attach->arrays.resource->Unmap(0, nullptr);
         D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
         hr(device, device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&attach->heap)), "CreateDescriptorHeap(stage arrays)");
@@ -1087,7 +1102,7 @@ struct Scene::Impl {
         // Use exactly the same bindings for compute, pass-through, fallback and the ordinary product draw.
         auto bind_product = [&](bool compute, bool custom) {
             const bool styled = style || custom;
-            auto* root_sig = custom ? staged->gpu->attach->chain->root.Get() : styled ? p.styled_root.Get() : p.root.Get();
+            auto* root_sig = custom ? view_buffers.attach->chain->root.Get() : styled ? p.styled_root.Get() : p.root.Get();
             if (compute) list->SetComputeRootSignature(root_sig); else list->SetGraphicsRootSignature(root_sig);
             auto set_srv = [&](UINT index, D3D12_GPU_VIRTUAL_ADDRESS address) {
                 if (compute) list->SetComputeRootShaderResourceView(index, address);
@@ -1142,7 +1157,7 @@ struct Scene::Impl {
             list->DrawInstanced(sb::Vertices, sb::Cells, 0, 0);
             return;
         }
-        auto& b = *staged->gpu;
+        auto& b = view_buffers;
         auto& s = *user;
         const auto& chain = *b.attach->chain;
         const auto allowance = staged->report.draw.allowance;
@@ -1156,8 +1171,6 @@ struct Scene::Impl {
                  staged->pickable ? 2u : 1u, UINT(rect.left), UINT(rect.top), viewport.TopLeftX - float(rect.left),
                  viewport.TopLeftY - float(rect.top), viewport.Width, viewport.Height};
         std::memcpy(b.mapped, &params, sizeof(params));
-        b.constants.resource->Unmap(0, nullptr);
-        b.mapped = nullptr;
         const auto cb_address = b.constants.resource->GetGPUVirtualAddress();
         const auto table = b.attach->heap->GetGPUDescriptorHandleForHeapStart();
         const auto eval = s.eval.resource->GetGPUVirtualAddress();
@@ -1175,7 +1188,9 @@ struct Scene::Impl {
         transition(list, s.frame, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         transition(list, s.eval, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->SetPipelineState(chain.eval.Get());
+        if (b.test_times) list->EndQuery(b.test_times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
         list->Dispatch((stages::Vertices + 63) / 64, stages::Cells, 1);
+        if (b.test_times) list->EndQuery(b.test_times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
         transition(list, s.eval, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         list->SetPipelineState(chain.bound.Get());
         list->Dispatch((stages::Triangles + 63) / 64, stages::Cells, 1);
@@ -1187,6 +1202,8 @@ struct Scene::Impl {
         list->Dispatch(1, 1, 1);
         transition(list, s.frame, D3D12_RESOURCE_STATE_PREDICATION | D3D12_RESOURCE_STATE_COPY_SOURCE);
         list->CopyBufferRegion(b.read.resource.Get(), 0, s.frame.resource.Get(), 0, 64);
+        if (b.test_times)
+            list->ResolveQueryData(b.test_times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, b.read.resource.Get(), 40);
         // Both colour and ID use the same decision and depth convention. Only this pane's depth is
         // cleared between passes. Issue no second draw for a preview or a pane without instances.
         const auto query = D3D12_QUERY_TYPE_PIPELINE_STATISTICS;
@@ -1721,7 +1738,7 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
     p.pane_count[ring] = 0; // ABI 8: a one-view frame
     p.view_stats[ring].reset();
     auto* staged = plan.stage && plan.stage->gpu ? plan.stage.get() : nullptr;
-    if (staged) staged->gpu->surface = format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (staged) g.view_buffers.surface = format == DXGI_FORMAT_B8G8R8A8_UNORM;
     g.begin_status_capture(list, ring, 1, plan.status);
     std::array<float, 16> camera; std::copy(std::begin(input.camera_matrix), std::end(input.camera_matrix), camera.begin());
     // ABI 11: the view's pan places the picture in the whole target (placement; a zero pan changes nothing).
@@ -1854,7 +1871,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         const D3D12_RECT area{LONG(pane.pane.x), LONG(pane.pane.y), LONG(pane.pane.x + int64_t(pane.pane.width)), LONG(pane.pane.y + int64_t(pane.pane.height))};
         auto* staged = plan.stage && plan.stage->gpu && plan.stage->report.pane == i ? plan.stage.get() : nullptr;
         if (staged) {
-            staged->gpu->surface = surface;
+            g.view_buffers.surface = surface;
             if (!style) write_style(p.pane_style_cb_data[slot], ViewStyle{}, nullptr, nullptr, product.scene_look().background);
         } else list->BeginQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
         g.product_draw(list, pso, p.pane_cb[slot], copy, preview_pane ? 0 : pane.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
@@ -1876,7 +1893,9 @@ uint64_t Scene::product_pick(uint64_t ticket, const PassInput& input, ID3D12Comm
         && input.x < input.width && input.y < input.height, "the ID pass does not match the scene's size", SA2_E_WRONG_STATE);
     scene_require(p.picks.find(ticket) == p.picks.end(), "the pick already has GPU resources", SA2_E_WRONG_STATE);
     if (input.stage) {
-        const auto& b = *input.stage->gpu;
+        const auto& b = g.view_buffers;
+        scene_require(b.frame == input.stage->report.draw.frame && b.ids.resource,
+            "staged ID pixels no longer retained", SA2_E_UNAVAILABLE);
         ProductGpu::Pick pick;
         std::tie(pick.allocator, pick.list) = g.product_list(L"SA2 cached ID read");
         pick.cached_ids = b.ids.resource;
@@ -2118,7 +2137,9 @@ void Scene::product_collect() {
             set.staging = {}; set.list.Reset(); set.allocator.Reset();
         }
     for (auto& [ticket, pick] : g.product->picks)
-        if (pick.fence && completed >= pick.fence) { pick.constants = {}; pick.list.Reset(); pick.allocator.Reset(); }
+        if (pick.fence && completed >= pick.fence) {
+            pick.constants = {}; pick.list.Reset(); pick.allocator.Reset(); pick.cached_ids.Reset();
+        }
 }
 uint64_t Scene::product_completed() const {
     if (!gpu->product) return 0;
@@ -2132,6 +2153,8 @@ void Scene::resize(uint32_t width, uint32_t height) {
     g.depth = std::move(depth);
     record.width = width; record.height = height;
     if (g.product) { g.product->id_target.Reset(); g.product->id_heap.Reset(); }
+    g.view_buffers.ids = {};
+    g.view_buffers.frame = 0;
 }
 void Scene::view_attach(std::shared_ptr<const stages::Chain> chain) {
     gpu->user_attach(std::move(chain), scene_qpc(), true);
@@ -2142,10 +2165,16 @@ void Scene::view_prepare(const FramePlan& plan, uint32_t width, uint32_t height)
     if (run->report.draw.stopped) return;
     scene_require(g.view_attach != nullptr, "no stages for this device", SA2_E_WRONG_STATE);
     g.styled_root_create();
-    auto b = std::make_shared<ViewBuffers>();
-    b->attach = g.view_attach;
-    b->read = g.buffer(2 * StageRowBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-    b->constants = g.buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto& b = g.view_buffers;
+    if (!b.read.resource) {
+        b.read = g.buffer(2 * StageRowBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        ++b.allocations;
+    }
+    if (!b.constants.resource) {
+        b.constants = g.buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        ++b.allocations;
+    }
+    if (!b.mapped) b.mapped = g.map(b.constants);
     if (run->pickable) {
         g.make_id_target(width, height);
         g.styled_id_pipeline();
@@ -2154,17 +2183,23 @@ void Scene::view_prepare(const FramePlan& plan, uint32_t width, uint32_t height)
             width = pane.width;
             height = pane.height;
         }
-        b->pitch = (width * 4 + 255) & ~255u;
-        b->ids = g.buffer(uint64_t(b->pitch) * height, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+        const UINT pitch = (width * 4 + 255) & ~255u;
+        const uint64_t bytes = uint64_t(pitch) * height;
+        if (b.ids.size < bytes) {
+            b.ids = g.buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+            ++b.allocations;
+        }
+        b.pitch = pitch;
     }
-    b->mapped = g.map(b->constants);
-    run->gpu = std::move(b);
+    b.attach = g.view_attach;
+    b.frame = run->report.draw.frame;
+    run->gpu = true;
     g.view_pending = run; // also protects a submission whose close, Signal or Present fails
 }
 void Scene::view_completed(Quarantine& stopped, uint32_t ring) {
     auto& g = *gpu;
     auto& run = *g.view_pending;
-    auto& b = *run.gpu;
+    auto& b = g.view_buffers;
     auto& row = run.report;
     auto& draw = row.draw;
     std::array<uint8_t, 2 * StageRowBytes> bytes{};
@@ -2196,11 +2231,29 @@ void Scene::view_completed(Quarantine& stopped, uint32_t ring) {
             g.product_gpu().view_stats[ring] = std::make_pair(row.pane, measured);
         }
     }
-    b.read = {};
-    b.constants = {};
+    if (b.test_times) {
+        uint64_t times[2];
+        std::memcpy(times, bytes.data() + 40, sizeof(times));
+        b.eval_ns = uint64_t(double(times[1] - times[0]) * 1e9 / double(g.product_gpu().frequency));
+    }
     b.attach.reset();
     g.view_pending.reset();
     product.stage_pending = 0;
+}
+void Scene::test_view_buffers(uint64_t frame, uint64_t* out) {
+    auto& b = gpu->view_buffers;
+    if (!b.test_times) {
+        const D3D12_QUERY_HEAP_DESC desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+        hr(gpu->device, gpu->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&b.test_times)), "stage test timestamps");
+    }
+    out[0] = out[1] = 0;
+    for (const auto* buffer : {&b.constants, &b.read, &b.ids}) if (buffer->resource) {
+        ++out[0];
+        out[1] += buffer->size;
+    }
+    out[2] = b.allocations;
+    out[3] = b.eval_ns;
+    out[4] = product.test_preview(frame);
 }
 void Scene::stages_attach(std::shared_ptr<const stages::Chain> chain, int64_t qpc) {
     scene_require(!chain || !gpu->jumble, "user stages draw W1..W4 only", SA2_E_WRONG_STATE);

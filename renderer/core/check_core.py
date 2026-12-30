@@ -115,7 +115,13 @@ export fn main(class: Approx<P24>, scale: List<Approx<P24>>) -> record { b: Appr
                     g = approx_div(approx_sub(class, ~24"200"), d), r = approx_div(class, d) };
 }
 ''', encoding="utf-8", newline="\n")
-    for source in (examples / "vertex.6cs", examples / "fragment.6cs", heavy, identify):
+    tables = []
+    for words in (600, 10000):
+        table = build / f"table{words}.6cs"
+        table.write_text((examples / "vertex.6cs").read_text(encoding="utf-8").replace(
+            "inputs [d4: 1]", f"inputs [d4: {words}]"), encoding="utf-8", newline="\n")
+        tables.append(table)
+    for source in (examples / "vertex.6cs", examples / "fragment.6cs", heavy, identify, *tables):
         run_bounded([str(target / "debug" / "c600-stage-hlsl.exe"), "--source", str(source),
                      "--limits", str(examples / "limits.json"), "--out", str(build)], 60)
 
@@ -139,6 +145,8 @@ def check_result(executable, build, mode, vectors, stages=False, poses=False, wa
     elif mode != "cpu":
         arguments.append("--debug")
     timeout = 300 if mode == "cpu" else 900 if stages or poses or warp_mode else 7200
+    if warp_mode == "view-stages":
+        timeout = 3600  # Includes 220 full-profile WARP frames for the reuse check.
     stdout, _ = run_bounded(arguments, timeout, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     print(stdout, end="", flush=True)
     if not stdout.splitlines() or stdout.splitlines()[-1] != "selftest: ok":
@@ -242,8 +250,6 @@ def main():
     # Application Control can refuse unsigned executables in system temp. Build
     # inside the repository's ignored work tree.
     parent = root / "work" / "build"
-    if options.view_stages:
-        parent = source
     # NMake's compiler probe adds a long suffix to this path in nested worktrees.
     name = f"rc-{os.getpid()}"
     build = parent / name

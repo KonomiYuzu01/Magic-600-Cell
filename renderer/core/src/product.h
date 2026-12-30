@@ -201,7 +201,6 @@ struct PreviewImage {
 // set, after a CPU wait for upload_wait, the frame that last read the copy's
 // staging), the pose path and the resource set (0: every slot drawn, no
 // instance IDs).
-struct ViewBuffers;
 struct ViewBinding {
     uint64_t view, vertex, fragment;
     uint32_t overdraw;
@@ -212,7 +211,7 @@ using Quarantine = std::set<std::string>;
 struct ViewRun {
     sa2_view_stage_frame report{};
     std::array<std::string, 2> digests;
-    std::shared_ptr<ViewBuffers> gpu;
+    bool gpu = false; // this frame used the scene's reusable stage buffers
     bool pickable = false;
     sa2_frame_input display{};
 };
@@ -371,6 +370,10 @@ public:
     bool stage_visible(const sa2_frame_input& input, const FramePlan& plan) const;
     void stage_plan(const sa2_frame_input& input, FramePlan& plan, uint64_t frame, const Quarantine& stopped) const;
     sa2_view_stage_frame stage_report(uint64_t id) const;
+    uint64_t test_preview(uint64_t id) const {
+        const auto* f = frame(id);
+        return f && (f->input.flags & SA2_FRAME_PREVIEW) ? f->input.preview : 0;
+    }
     void stage_lost(Quarantine& stopped);
     PresentLedger& presents() { return presents_; }
 

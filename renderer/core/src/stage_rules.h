@@ -37,7 +37,8 @@ struct CoreSources {
     std::string_view product{}, styled{};
 };
 // Returns the declared input length for the generator's tier-1 dialect. The host still owns admission.
-bool generated_stage(uint32_t kind, std::string_view source, uint32_t& words, std::string& digest);
+bool generated_stage(uint32_t kind, std::string_view source, uint32_t& words, std::string& digest,
+                     std::string* composed = nullptr);
 // Why the stage text could change the core's code it is composed with (C9, 1 Dec 2026), or an empty string. The text
 // may add only declarations: it is refused for a line splice (a backslash that ends a line, also in a comment), the
 // trigraph for # or for a backslash, a /* comment that does not end, and, outside comments (a line comment ends at

@@ -187,7 +187,8 @@ std::string isolation_refusal(std::string_view stage, const CoreSources& core) {
 // Product attachment is narrower than the C9 fixture interface. Only the checked generator uses this
 // header and vocabulary. Keep the sole resource declaration and bounded loop headers literal. This
 // defends composition, it does not replace checker admission or authenticate an untrusted native caller.
-bool generated_stage(uint32_t kind, std::string_view source, uint32_t& words, std::string& digest) {
+bool generated_stage(uint32_t kind, std::string_view source, uint32_t& words, std::string& digest, std::string* composed) {
+    const auto original = source;
     const bool vertex = kind == SA2_STAGE_VERTEX;
     const std::string header = vertex ? "// m600-stage-hlsl/1 vertex " : "// m600-stage-hlsl/1 fragment ";
     if (!source.starts_with(header)) return false;
@@ -198,6 +199,8 @@ bool generated_stage(uint32_t kind, std::string_view source, uint32_t& words, st
     const std::string array = vertex ? "m600_vertex_arrays" : "m600_fragment_arrays";
     const std::string decl = "StructuredBuffer<float> " + array + " : register(" + (vertex ? "t20" : "t21") + ");\n";
     words = 0;
+    size_t scan_at = 0;
+    std::string scan;
     if (source.starts_with(decl)) {
         source.remove_prefix(decl.size());
         constexpr std::string_view start = "for (uint m600_j = 0u; m600_j < ";
@@ -209,41 +212,33 @@ bool generated_stage(uint32_t kind, std::string_view source, uint32_t& words, st
             if (words > SA2_STAGE_ARRAY_MAX) return false;
             n.remove_prefix(1);
         }
-        if (!words || !n.starts_with("u; ++m600_j)")) return false;
+        if (!words) return false;
+        scan = std::string(start) + std::to_string(words) + "u; ++m600_j)\n    {\n"
+            "        if (m600_cov == 0u && !isfinite(" + array + "[m600_j])) m600_cov = 2u;\n    }\n";
+        if (!source.substr(at).starts_with(scan)) return false;
+        scan_at = at;
     }
-    // No loop other than the generated scan and the literal unrolled repeats. A loop index is
-    // local to its header. The only body use is the generated input scan's read.
+    // Apart from this exact scan only literal unrolled repeats are allowed.
     std::string body(source);
-    size_t scan = 0;
+    if (words) body.replace(scan_at, scan.size(), "\n");
     for (size_t at = 0; at < body.size();) {
         const auto end = body.find('\n', at);
         if (end == body.npos) return false;
         auto line = std::string_view(body).substr(at, end - at);
         line.remove_prefix(std::min(line.size(), line.find_first_not_of(' ')));
-        if (line.starts_with("for (uint m600_j") || line.starts_with("[unroll] for (uint m600_i")) {
-            if (line.starts_with("for")) {
-                if (!words || ++scan != 1 || line != "for (uint m600_j = 0u; m600_j < " + std::to_string(words) + "u; ++m600_j)") return false;
-            } else {
-                line.remove_prefix(sizeof("[unroll] for (uint ") - 1);
-                const auto space = line.find(' ');
-                if (space == line.npos || space < 7 || space > 16) return false;
-                const std::string name(line.substr(0, space));
-                if (name.find_first_not_of("0123456789", 6) != name.npos) return false;
-                const auto start = name + " = 0u; " + name + " < ";
-                if (!line.starts_with(start)) return false;
-                line.remove_prefix(start.size());
-                if (line.empty() || line[0] < '1' || line[0] > '8' || line.substr(1) != "u; ++" + name + ")") return false;
-            }
+        if (line.starts_with("[unroll] for (uint m600_i")) {
+            line.remove_prefix(sizeof("[unroll] for (uint ") - 1);
+            const auto space = line.find(' ');
+            if (space == line.npos || space < 7 || space > 16) return false;
+            const std::string name(line.substr(0, space));
+            if (name.find_first_not_of("0123456789", 6) != name.npos) return false;
+            const auto start = name + " = 0u; " + name + " < ";
+            if (!line.starts_with(start)) return false;
+            line.remove_prefix(start.size());
+            if (line.empty() || line[0] < '1' || line[0] > '8' || line.substr(1) != "u; ++" + name + ")") return false;
             std::fill(body.begin() + at, body.begin() + end, ' ');
         }
         at = end + 1;
-    }
-    if (words) {
-        if (!scan) return false;
-        const auto read = array + "[m600_j]";
-        const auto at = body.find(read);
-        if (at == body.npos) return false;
-        body.replace(at, read.size(), " ");
     }
     static const std::set<std::string_view> vocabulary{"struct", "precise", "float", "float3", "bool", "uint",
         "void", "if", "else", "inout", "out", "return", "true", "false", "isfinite", "asfloat", "abs",
@@ -255,6 +250,13 @@ bool generated_stage(uint32_t kind, std::string_view source, uint32_t& words, st
         if (!name.starts_with("m600_") || (name.ends_with("_arrays") && (name != array || !words))) valid = false;
     });
     if (valid) digest = id;
+    if (valid && words && composed) {
+        // Keep the generator bytes and digest. Only DXC's composed source folds this exact
+        // loop into the immutable attachment's trailing flag, before any user operation.
+        *composed = original;
+        composed->replace(original.size() - source.size() + scan_at, scan.size(),
+            "if (m600_cov == 0u && " + array + "[" + std::to_string(words) + "u] != 0.0f) m600_cov = 2u;\n");
+    }
     return valid;
 }
 
@@ -266,7 +268,10 @@ std::string compose(uint32_t kind, std::string_view stage, const CoreSources& co
     if (kind != CoreKind) {
         if (const auto refusal = isolation_refusal(stage, core); !refusal.empty()) throw std::invalid_argument(refusal);
         const auto code = *without_comments(stage); // a name in a comment declares no buffer
-        append(out, "stage.hlsl", stage);
+        uint32_t words = 0;
+        std::string digest, folded;
+        generated_stage(kind, stage, words, digest, &folded);
+        append(out, "stage.hlsl", folded.empty() ? stage : std::string_view(folded));
         constexpr std::pair<const char*, const char*> guards[] = {
             {"m600_vertex_arrays", "M600_VERTEX_ARRAYS_DECLARED"},
             {"m600_fragment_arrays", "M600_FRAGMENT_ARRAYS_DECLARED"}};

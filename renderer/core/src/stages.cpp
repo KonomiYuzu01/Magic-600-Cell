@@ -450,6 +450,9 @@ std::shared_ptr<const Chain> Registry::chain(uint64_t vertex, uint64_t fragment,
     chain->fragment = fragment;
     if (vertex) chain->digests[0] = stages.at(vertex).digest;
     if (fragment) chain->digests[1] = stages.at(fragment).digest;
+    scene_require((chain->digests[0].empty() || vertex_arrays.size() == stages.at(vertex).words)
+        && (chain->digests[1].empty() || fragment_arrays.size() == stages.at(fragment).words),
+        "array length differs from the stage declaration", SA2_E_INVALID_ARGUMENT);
     chain->overdraw = overdraw;
     chain->vertex_arrays = std::move(vertex_arrays);
     chain->fragment_arrays = std::move(fragment_arrays);
