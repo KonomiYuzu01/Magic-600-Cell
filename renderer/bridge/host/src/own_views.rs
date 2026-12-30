@@ -68,8 +68,8 @@ use crate::results::{JobRow, M6H_JOB_VIEW};
 use crate::turns::Turns;
 use crate::view::{Record as ViewRecord, RECORDS as VIEW_RECORDS, SUPERSEDED};
 use crate::{
-    utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_VIEW_KIND_RUN,
-    M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
+    utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE,
+    M6H_VIEW_KIND_RUN, M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
 };
 
 /// The row ID of the built-in pose-tree view.
@@ -1114,8 +1114,6 @@ pub unsafe extern "C" fn m6h_own_view_leave(handle: *mut ShellHost, number: u64,
     }
 }
 
-/// Optional test hook called inside a pose-tree worker job before computing.
-pub type PoseTreeWatch = Arc<dyn Fn() + Send + Sync>;
 
 struct BuiltTree {
     opening: String,
@@ -1132,7 +1130,7 @@ pub(crate) struct PoseTrees {
     built: HashMap<u64, Arc<Mutex<Option<BuiltTree>>>>,
     records: BTreeMap<u64, ViewRecord>,
     names: Arc<OnceLock<Result<Names, String>>>,
-    pub(crate) watch: Option<PoseTreeWatch>,
+    pub(crate) watch: Option<WorkerWatch>,
 }
 
 impl PoseTrees {

@@ -26,7 +26,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Instant, SystemTime};
 
 use c600_digest::sha256_hex;
 use c600_platform::{open_lock_file, sync_directory};
@@ -694,6 +695,23 @@ impl FolderLock {
         file.try_lock().map_err(|error| io::Error::new(ErrorKind::WouldBlock, error.to_string()))?;
         Ok(FolderLock { file })
     }
+}
+
+/// The folders of which a test holds a lock ([`watch_patience`]).
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Test hook: while `held`, no wait for a lock of `folder` is given up for its length. A call that waits is then seen to
+/// wait, and does not come back because the patience was over.
+#[doc(hidden)]
+pub fn watch_patience(folder: &Path, held: bool) {
+    let mut folders = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    folders.retain(|other| other != folder);
+    folders.extend(held.then(|| folder.to_owned()));
+}
+
+/// Whether a wait for a lock of `folder` that was to end at `deadline` is over.
+pub(crate) fn over(folder: &Path, deadline: Instant) -> bool {
+    Instant::now() >= deadline && !HELD.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|held| held == folder)
 }
 
 /// A unique temporary file created exclusively in `folder`; removes only itself on drop if not persisted.

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -3838,18 +3838,22 @@ mod copies {
                 .collect();
             archive.keep(&line).unwrap();
         }
-        let told = run.call(&request("list", &[])).unwrap();
-        let number = told.get("number").and_then(Value::as_i64).expect("the list returned synchronously");
-        let (of, shown) = clock::wait_until("512-file overlay list", || run.take().ok_or("pending"));
+        let (gate, pass) = clock::Gate::new();
+        // SAFETY: a live handle between two calls.
+        unsafe { &mut *run.host }.watch_copies(Some(Arc::new(move || pass.block())));
+        let told = gate.check_call("the frame that asked waited for the list", || run.call(&request("list", &[])));
+        let number = told.unwrap().get("number").and_then(Value::as_i64).expect("a job beside the frame");
+        gate.wait_arrived("the list reads its first file");
+        for _ in 0..5 {
+            let taken = gate.check_call("a frame waited for the list", || run.take());
+            assert!(taken.is_none(), "answered before the files were read");
+            gate.check_call("the question for the imports waited for the list", || {
+                run.call(&request("stands", &[])).unwrap()
+            });
+        }
+        gate.release("a frame waited for the list");
+        let (of, shown) = clock::wait_until("the list of 512 files", || run.take().ok_or("pending"));
         assert_eq!((of, list(&shown.unwrap(), "copies").len()), (number, 512));
-        clock::assert_cheaper_than(
-            "a frame poll must be far cheaper than listing 512 files",
-            2,
-            200,
-            10,
-            || assert!(run.take().is_none()),
-            || assert_eq!(list(&run.list(), "copies").len(), 512),
-        );
     }
 
     #[test]
@@ -3938,7 +3942,8 @@ mod copies {
             let run = start("c3b-end");
             let copy = run.copy("words");
             let (user, had) = (run.user(), tree(&run.user()));
-            let lock = locked(&user, name);
+            // Without the end's own word the job waits as long as the lock is held.
+            let (_patient, (gate, there)) = (clock::Patient::with(&user), held_lock(&user, name));
             // The first one runs into the lock, and the other two wait for it.
             for _ in 0..2 {
                 run.call(&request("copy", &[("module", "trees")])).unwrap();
@@ -3946,12 +3951,8 @@ mod copies {
             run.call(&request("list", &[])).unwrap();
             assert!(run.take().is_none());
             std::thread::sleep(Duration::from_millis(50));
-            let at = Instant::now();
-            drop(run);
-            let took = at.elapsed();
-            assert!(took < Duration::from_secs(1), "the end waited {took:?} for {what} lock");
-            lock.unlock().unwrap();
-            drop(lock);
+            gate.check_call(&format!("the end waited for {what} lock"), || drop(run));
+            there.release(&format!("the end waited for {what} lock"));
             std::thread::sleep(Duration::from_millis(300));
             let now = tree(&user);
             let modules = |tree: &BTreeMap<PathBuf, Vec<u8>>| {

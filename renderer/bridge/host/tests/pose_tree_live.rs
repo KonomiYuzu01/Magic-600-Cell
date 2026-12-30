@@ -10,8 +10,8 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
-use std::{ptr, slice, thread};
+use std::time::Instant;
+use std::{ptr, slice};
 
 use c600_check::{Grant, Policy};
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
@@ -408,15 +408,10 @@ impl HostRun {
             "operation.preview status: {:?}",
             prev_rec.status
         );
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let pending = loop {
+        let pending = clock::wait_until("the word's preview", || {
             turns.run_jobs().expect("preview job");
-            if let Some(p) = turns.pending() {
-                break p;
-            }
-            assert!(Instant::now() < deadline, "preview did not finish");
-            thread::sleep(Duration::from_millis(5));
-        };
+            turns.pending().ok_or("computing")
+        });
         *seq += 1;
         let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
         let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: *seq };
@@ -488,20 +483,15 @@ impl HostRun {
     }
 
     fn wait_pose_tree(&self, job: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
+        clock::wait_until(&format!("the end of the pose tree job {job}"), || {
             let _ = self.own_view_status();
             let read = self.own_view_read();
-            if let Some(run) = read.get("run").and_then(Value::as_object) {
-                if run.get("job").and_then(Value::as_i64) == Some(job as i64)
+            let ended = read.get("run").and_then(Value::as_object).is_some_and(|run| {
+                run.get("job").and_then(Value::as_i64) == Some(job as i64)
                     && run.get("status").and_then(Value::as_str) != Some("running")
-                {
-                    return read;
-                }
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        panic!("pose tree job {job} did not finish");
+            });
+            if ended { Ok(read) } else { Err(read.canonical()) }
+        })
     }
 
     fn open_durable(name: &str) -> HostRun {
@@ -630,9 +620,11 @@ fn never_wrong_solve_piece_side_or_state() {
 #[test]
 fn never_answer_after_solve_switch_in_next() {
     let mut run = HostRun::open_durable("never2-a");
-    let (gate, pass) = clock::Gate::new();
+    let ((gate, pass), ends) = (clock::Gate::new(), clock::ThreadEnds::new());
+    let mark = ends.mark();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            mark();
             pass.block();
         })));
     }
@@ -643,6 +635,9 @@ fn never_answer_after_solve_switch_in_next() {
     gate.did_not_wait("solve switch waited for pose tree worker", || {
         run.switch_to_fresh_jumbled("never2-b");
     });
+    // Only now is there an answer of solve 1 that could come into solve 2.
+    ends.wait("job1's worker ends");
+    unsafe { run.ok(m6h_pump(run.host)) };
 
     let _ = run.own_view_status();
     let read2 = run.own_view_read();
@@ -656,16 +651,9 @@ fn never_answer_after_solve_switch_in_next() {
     );
 
     // Also verify an already-completed (unpolled) answer from solve 2 never leaks into solve 3.
-    unsafe { (*run.host).watch_pose_trees(None) };
     let _job2 = run.ask_pose_tree("0", false).expect("job2 starts");
-    clock::wait_until("job2 finished unpolled", || {
-        let live = run.jobs().get("jobs").and_then(Value::as_array).unwrap().len();
-        if live == 0 {
-            Ok(())
-        } else {
-            Err(live)
-        }
-    });
+    // No call of the host's comes between: each one would take the answer.
+    ends.wait("job2's worker ends");
     run.switch_to_fresh_jumbled("never2-c");
     let _ = run.own_view_status();
     let read3 = run.own_view_read();
@@ -1102,13 +1090,10 @@ fn commit_retained_letters(run: &HostRun, letters: &[i32], seq: &mut u64) {
     let turns = run.turns();
     let r = turns.invoke("operation.preview", json::object([("draft", draft)])).expect("retained preview");
     assert!(matches!(r.status.name(), "accepted" | "completed" | "running"), "retained preview status: {:?}", r.status);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let pending = loop {
+    let pending = clock::wait_until("the retained preview", || {
         turns.run_jobs().unwrap();
-        if let Some(p) = turns.pending() { break p; }
-        assert!(Instant::now() < deadline, "retained preview timed out");
-        thread::sleep(Duration::from_millis(2));
-    };
+        turns.pending().ok_or("computing")
+    });
     *seq += 1;
     let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
     let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: *seq };
@@ -1227,22 +1212,20 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
     // Stop the running script so the panel is free, then start a watched pose tree.
     let mut ended = 0u32;
     unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, script_job1, &mut ended)) };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    clock::wait_until("the end of the cancelled script", || {
         unsafe { run.ok(m6h_pump(run.host)) };
         let jobs = run.jobs();
         let live = jobs.get("jobs").and_then(Value::as_array).unwrap();
         let read = run.own_view_read();
-        if live.is_empty() && read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str) != Some("running") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "cancelled script did not stop");
-        thread::sleep(Duration::from_millis(20));
-    }
+        let runs = read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str) == Some("running");
+        if live.is_empty() && !runs { Ok(()) } else { Err(read.canonical()) }
+    });
 
-    let (gate, pass) = clock::Gate::new();
+    let ((gate, pass), ends) = (clock::Gate::new(), clock::ThreadEnds::new());
+    let mark = ends.mark();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            mark();
             pass.block();
         })));
     }
@@ -1254,11 +1237,11 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
     let script_job2 = r2.job.expect("script job 2");
     run.turns().run_jobs().unwrap();
     unsafe { run.ok(m6h_pump(run.host)) };
-    gate.open();
-    let (rec, err_json) = clock::wait_until("ended tree reported view result", || {
-        unsafe { run.ok(m6h_pump(run.host)) };
-        view_result(run.host, tree_job)
-    });
+    gate.release("the script waited for the tree");
+    // Only now is the tree there that comes too late.
+    ends.wait("the tree's worker ends");
+    unsafe { run.ok(m6h_pump(run.host)) };
+    let (rec, err_json) = view_result(run.host, tree_job).expect("an ended tree has its view result");
 
     let read = run.own_view_read();
     assert_eq!(

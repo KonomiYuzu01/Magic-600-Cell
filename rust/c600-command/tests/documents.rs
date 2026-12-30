@@ -500,7 +500,7 @@ fn an_import_stops_every_playback_and_empties_its_action_map() {
 
 /// The worker's handle of the fake service: an export waits for the test's word, then writes unless its job was stopped.
 /// With `writes`, it says there that it is about to write and waits for a second word. When it `tells`, it tells its answer
-/// once it wrote and waits for another word before it ends.
+/// once it wrote, says so there too, and waits for another word before it ends.
 struct Slow {
     fake: Fake,
     go: Receiver<()>,
@@ -556,6 +556,9 @@ impl Documents for Slow {
         drop(reserved.take());
         if self.tells {
             self.end.tell(answer.clone());
+            if let Some(writes) = &self.writes {
+                writes.send(()).expect("the test listens");
+            }
             self.go.recv().expect("the test's word");
         }
         Ok(answer)
@@ -574,9 +577,29 @@ impl Documents for Slow {
     }
 }
 
+/// How long a wait lasts that only a broken job needs whole.
+const GUARD: Duration = Duration::from_secs(300);
+
+/// `call` comes back while the worker waits for `word`. Without it the worker goes on after a minute, and that is the failure:
+/// how fast the computer is does not count.
+#[track_caller]
+fn beside_the_worker(word: &Sender<()>, what: &str, call: impl FnOnce()) {
+    let ((back, waits), word) = (channel(), word.clone());
+    let guard = std::thread::spawn(move || {
+        let late = waits.recv_timeout(Duration::from_secs(60)).is_err();
+        if late {
+            let _ = (word.send(()), word.send(()));
+        }
+        late
+    });
+    call();
+    let _ = back.send(());
+    assert!(!guard.join().unwrap(), "{what}");
+}
+
 /// The outcome of `started`, once the layer's `run_jobs`, called again and again as a host's frames do, settled it.
 fn settled(f: &mut Fixture, started: &Receipt) -> Receipt {
-    let end = Instant::now() + Duration::from_secs(30);
+    let end = Instant::now() + GUARD;
     loop {
         f.layer.run_jobs();
         let receipt = f.layer.kernel_outcome(&Caller::Shell, &started.command, &started.request);
@@ -725,13 +748,14 @@ fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
             let ((word, go), (writes, begun)) = (channel(), channel());
             let end = Arc::new(JobEnd::default());
             let slow = Slow { fake: f.fake.clone(), go, writes: Some(writes), end: end.clone(), tells: writing == 3 };
-            f.layer.set_document_worker(Box::new(slow), end);
+            f.layer.set_document_worker(Box::new(slow), end.clone());
+            let idle = Arc::strong_count(&end);
             let export = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
             assert!(matches!(export.status, Status::Running(_)), "{:?}", export.status);
             f.layer.run_jobs();
             let did = |f: &Fixture, what: &str| f.fake.asked().iter().any(|asked| asked == what);
             let until = |f: &Fixture, what: &[&str]| {
-                let end = Instant::now() + Duration::from_secs(30);
+                let end = Instant::now() + GUARD;
                 while !what.iter().any(|what| did(f, what)) {
                     assert!(Instant::now() < end, "the job does not end");
                     std::thread::sleep(Duration::from_millis(1));
@@ -744,14 +768,20 @@ fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
             if writing % 2 == 1 {
                 word.send(()).unwrap();
                 until(&f, &["export"]);
-                std::thread::sleep(Duration::from_millis(50));
+                if writing == 3 {
+                    begun.recv().unwrap();
+                }
+                // A run's thread holds the end until its answer is told.
+                let limit = Instant::now() + GUARD;
+                while writing == 1 && Arc::strong_count(&end) > idle {
+                    assert!(Instant::now() < limit, "the thread does not end");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
-            let started = Instant::now();
-            match restart {
+            beside_the_worker(&word, "the end waited for the thread", || match restart {
                 true => f.layer.restart(Secret::fixed([7; 32])),
                 false => f.layer.end_document_jobs(),
-            }
-            assert!(started.elapsed() < Duration::from_secs(1), "the end waited for the thread");
+            });
             assert!(f.layer.live_jobs().is_empty());
             let ended = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
             match writing {
@@ -771,7 +801,7 @@ fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
                     assert_eq!(ended.status, Status::UnknownOutcome);
                     word.send(()).unwrap();
                     until(&f, &["export"]);
-                    let end = Instant::now() + Duration::from_secs(5);
+                    let end = Instant::now() + GUARD;
                     loop {
                         let late = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
                         if matches!(late.status, Status::Completed(_)) {
@@ -807,7 +837,7 @@ fn a_document_job_that_breaks_frees_its_destination_before_it_is_told() {
         }
         assert_eq!(f.fake.calls().owned, 1);
         drop(word);
-        let limit = Instant::now() + Duration::from_secs(30);
+        let limit = Instant::now() + GUARD;
         let failed = loop {
             f.layer.run_jobs();
             let receipt = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
@@ -836,14 +866,8 @@ fn a_layer_goes_without_waiting_for_its_document_job() {
             word.send(()).unwrap();
             begun.recv().unwrap();
         }
-        let later = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(2));
-            let _ = (word.send(()), word.send(()));
-        });
-        let started = Instant::now();
-        drop(f);
-        assert!(started.elapsed() < Duration::from_secs(1), "the layer waited for the thread (writing: {writing})");
-        later.join().unwrap();
+        beside_the_worker(&word, &format!("the layer waited for the thread (writing: {writing})"), || drop(f));
+        let _ = (word.send(()), word.send(()));
     }
 }
 

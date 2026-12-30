@@ -194,20 +194,10 @@ fn copied(program: &Path, name: &str) -> String {
     place.to_str().expect("a UTF-8 path").to_owned()
 }
 
-/// Waits until a process of the program at `path` runs: on Windows a running executable cannot be opened for write.
+/// Waits until a process of the program at `path` runs.
+#[track_caller]
 fn started(path: &str) {
-    let name = Path::new(path).file_name().and_then(|name| name.to_str()).expect("the program's name");
-    if !cfg!(windows) {
-        std::thread::sleep(Duration::from_millis(200));
-        return;
-    }
-    clock::wait_until(&format!("process {name} starts"), || {
-        if std::fs::OpenOptions::new().write(true).open(path).is_err() {
-            Ok(())
-        } else {
-            Err("executable still writable")
-        }
-    });
+    clock::process_runs(Path::new(path));
 }
 
 /// Whether no process of the program at `path` runs within `wait`: Windows keeps a running program's file.
@@ -1438,6 +1428,9 @@ fn the_hosts_end_leaves_no_process_of_a_run() {
 #[test]
 fn a_cancel_and_a_session_switch_do_not_wait_for_a_run() {
     let (host, editor) = (Host::open("switching"), Editor::new());
+    // Nothing but the cancel and the end of the session stops these runs in the time that the test waits.
+    // SAFETY: a live handle, used on this thread only and between calls.
+    unsafe { &mut *host.host }.watch_run_deadline(2 * clock::GUARD);
     if let Some(program) = silent() {
         let path = copied(&program, "silent");
         let (document, program) = editor.program(TRY);

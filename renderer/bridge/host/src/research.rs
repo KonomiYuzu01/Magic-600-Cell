@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{
     atomic::{AtomicU64, AtomicU8, Ordering},
-    Arc, Mutex, MutexGuard, OnceLock,
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError,
 };
 use std::thread::JoinHandle;
 
@@ -46,7 +46,8 @@ use c600_session::{Built, Fresh, JournalStore, NotOpen, Rules};
 
 use crate::results::{JobRow, Refusal, ResultRow, M6H_JOB_RESEARCH, RESULTS, RESULTS_VERSION, VALUES};
 use crate::{
-    lifecycle, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION,
+    lifecycle, overlay, utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_HOST, M6H_E_INVALID_ARGUMENT,
+    M6H_E_SESSION,
 };
 
 const RESEARCH_SUBDIR: &str = "research";
@@ -681,6 +682,7 @@ struct Session {
     to: Option<Sender<(Ticket, Work)>>,
     from: Receiver<Snapshot>,
     thread: Option<JoinHandle<()>>,
+    watch: Arc<Mutex<Option<WorkerWatch>>>,
     opening: Ticket,
     failure: Option<Failure>,
     opened: Option<Opened>,
@@ -741,6 +743,8 @@ impl Session {
         let ticket = opening.clone();
         let (send, inbox) = channel();
         let (out, from) = channel();
+        let watch: Arc<Mutex<Option<WorkerWatch>>> = Arc::default();
+        let watched = Arc::clone(&watch);
         let thread = std::thread::Builder::new()
             .name("c600-shell-research".into())
             .spawn(move || {
@@ -760,6 +764,8 @@ impl Session {
                     return;
                 }
                 while let Ok((ticket, work)) = inbox.recv() {
+                    let watch = watched.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    watch.iter().for_each(|watch| watch());
                     if out.send(process(&mut host, &layer, &mut control, ticket, work)).is_err() {
                         break;
                     }
@@ -787,6 +793,7 @@ impl Session {
             to: Some(send),
             from,
             thread: Some(thread),
+            watch,
             opening,
             failure: None,
             opened: None,
@@ -1107,6 +1114,11 @@ pub struct Research {
 }
 
 impl Research {
+    pub(crate) fn watch(&mut self, watch: Option<WorkerWatch>) {
+        let session = self.session.as_ref().expect("a research session");
+        *session.watch.lock().unwrap_or_else(PoisonError::into_inner) = watch;
+    }
+
     fn session_mut(&mut self) -> Result<&mut Session, Failure> {
         let session = self.session.as_mut().ok_or_else(unavailable)?;
         session.pump().map_err(|e| (M6H_E_HOST, e.message))?;
