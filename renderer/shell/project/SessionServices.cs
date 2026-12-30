@@ -41,8 +41,10 @@ internal interface IServiceHost
 internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "")
 {
     public const string Lost = "This would be lost:", Kept = "This would be saved:";
-    /// <summary>Whether it is a text of the solver's or a recording, and not a job, a preview or a setting of the window.</summary>
-    public bool Text => SaveAs != null || Copies || Saved || Of.Length > 0;
+    /// <summary>Whether it is a text that the solver wrote or a file takes, so that a unit that closes over it ends as unsaved. A word
+    /// that only stands typed, a record's words and a recording are asked for in the window and change no exit code: the judge takes a
+    /// unit's end for whole only at 0.</summary>
+    public bool Text => SaveAs != null || Copies || Saved;
 
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>

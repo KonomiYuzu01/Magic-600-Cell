@@ -433,8 +433,9 @@ internal static partial class Program
     {
         int? After(Action close) { UnitEnd.Begins(_ => "file"); try { close(); return UnitEnd.Code; } finally { UnitEnd.Clear(); } }
         int? Leaving(Loss loss) => After(() => Check(new K2P3Host().Services.Leave(UserEvent.Click("window close"), new[] { loss }).Goes, "a unit asks"));
-        Equal(Leaving(new Loss("A word of the draft", Of: "U R")), 4, "a typed word is lost without a word");
-        foreach (var none in new[] { new Loss("A preview that is not committed"), new Loss("A running job: Check") }) Equal(Leaving(none), null, none.Words);
+        Equal(Leaving(new Loss("a.6cs", SaveAs: "7")), 4, "an unsaved text is lost without a word");
+        // A word that only stands typed leaves the end of a unit whole: at any other code the judge can prove nothing of it.
+        foreach (var none in new[] { new Loss("A word of the draft", Of: "U R"), new Loss("A preview that is not committed"), new Loss("A running job: Check") }) Equal(Leaving(none), null, none.Words);
         // whole; refused over unsaved texts, with and without one that the window has; any other failure.
         Equal(After(() => UnitEnd.Closed(true, false, new[] { "x" })), null);
         Equal(After(() => UnitEnd.Closed(false, true, new[] { "x" })), 4);
