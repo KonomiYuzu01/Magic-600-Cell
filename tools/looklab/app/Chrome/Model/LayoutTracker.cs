@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 
 namespace Magic600.Chrome;
 
@@ -24,6 +25,7 @@ public sealed class LayoutTracker
     // A step was put back or a named run recorded: the host draws its History panel again.
     public event Action? Restored;
     public Func<LayoutStep, bool>? Journal { get; set; }
+    public Func<string, string>? Title { get; set; }
     public LayoutStep Current => Layout.Steps[Layout.Cursor];
     public string Capture() => string.Join(Cut, state!());
 
@@ -51,9 +53,9 @@ public sealed class LayoutTracker
 
     // workspaceName: a workspace's shown name; flush: the host lays out what a restored step changed. The host calls
     // Record after each rebuild of its frame (FrameLayout.Attach).
-    public LayoutTracker(Func<string, string> workspaceName, Action flush, LayoutHistory? layout = null)
+    public LayoutTracker(Func<string, string> workspaceName, Action flush, LayoutHistory? layout = null, Func<string, string>? title = null)
     {
-        this.workspaceName = workspaceName; this.flush = flush; Layout = layout ?? new LayoutHistory();
+        this.workspaceName = workspaceName; this.flush = flush; Layout = layout ?? new LayoutHistory(); Title = title;
     }
 
     public static bool Handles(string command) => command is "layout.undo" or "layout.redo" or "layout.roll";
@@ -80,7 +82,111 @@ public sealed class LayoutTracker
         else if (now[1] != before[1]) name = "Workspace: " + workspaceName(now[1]);
         else if (now.Count > 4 && before.Length > 4 && now[4] != before[4]) name = "Key bindings";
         else if (now.Count > 5 && before.Length > 5 && now[5] != before[5] && now[2] == before[2]) name = now[5] == Maximised ? MaximiseStep : RestoreStep;
+        else if (now.Count > 3 && before.Length > 3 && now[3] != before[3] && now[2] == before[2]) name = LayoutChanges.LabelsKind + ": " + now[3];
+        else if (now[2] != before[2]) name = PaneStep(before[2], now[2]);
         Add(name, string.Join(Cut, now), merge);
+    }
+
+    private string PaneStep(string beforeJson, string nowJson)
+    {
+        try
+        {
+            using JsonDocument bDoc = JsonDocument.Parse(beforeJson), nDoc = JsonDocument.Parse(nowJson);
+            JsonElement b = bDoc.RootElement, n = nDoc.RootElement;
+            if (b.ValueKind != JsonValueKind.Object || n.ValueKind != JsonValueKind.Object) return "Arrange panes";
+            string Name(string id) => Title?.Invoke(id) ?? id;
+            if (b.TryGetProperty("focus", out JsonElement bf) && n.TryGetProperty("focus", out JsonElement nf) && bf.GetBoolean() != nf.GetBoolean())
+                return LayoutChanges.FocusKind + ": " + LayoutChanges.OnOff(nf.GetBoolean());
+            if (b.TryGetProperty("docks", out JsonElement bd) && n.TryGetProperty("docks", out JsonElement nd))
+            {
+                foreach (string side in new[] { "left", "right", "bottom" })
+                {
+                    string? was = bd.TryGetProperty(side, out JsonElement bv) && bv.ValueKind == JsonValueKind.String ? bv.GetString() : null;
+                    string? isNow = nd.TryGetProperty(side, out JsonElement nv) && nv.ValueKind == JsonValueKind.String ? nv.GetString() : null;
+                    if (was == isNow) continue;
+                    return isNow != null ? "Open " + Name(isNow) : "Close " + Name(was!);
+                }
+            }
+            if (b.TryGetProperty("centre", out JsonElement bc) && n.TryGetProperty("centre", out JsonElement nc))
+            {
+                string bRaw = bc.GetRawText(), nRaw = nc.GetRawText();
+                if (bRaw != nRaw)
+                {
+                    var was = new List<string>(); var shown = new List<string>();
+                    Panes(bc, was); Panes(nc, shown);
+                    string[] opened = shown.Except(was).ToArray(), closed = was.Except(shown).ToArray();
+                    if (opened.Length > 0) return "Open " + string.Join(", ", opened.Select(Name));
+                    if (closed.Length > 0) return "Close " + string.Join(", ", closed.Select(Name));
+                    if (ActiveChanged(bc, nc) is { } shownTab) return "Show " + Name(shownTab);
+                    if (SameShape(bc, nc))
+                        return ResizedPane(bc, nc) is { } sized ? "Resize " + Name(sized) : "Resize panes";
+                    string? moved = shown.FirstOrDefault(p => p != FrameModel.Pair && PathOf(bc, p) != PathOf(nc, p))
+                        ?? shown.FirstOrDefault(p => p != FrameModel.Pair);
+                    return moved != null ? "Move " + Name(moved) : "Arrange panes";
+                }
+            }
+            if (Title != null && b.TryGetProperty("pair", out JsonElement bp) && n.TryGetProperty("pair", out JsonElement np))
+            {
+                string? bArr = bp.TryGetProperty("arrangement", out JsonElement ba) ? ba.GetString() : null;
+                string? nArr = np.TryGetProperty("arrangement", out JsonElement na) ? na.GetString() : null;
+                if (bArr != nArr && nArr != null) return nArr == "side" ? "Views side by side" : "Views stacked";
+                if (bp.TryGetProperty("ratio", out JsonElement br) && np.TryGetProperty("ratio", out JsonElement nr) && Math.Abs(br.GetDouble() - nr.GetDouble()) > 1e-9)
+                    return "Resize views";
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException) { }
+        return "Arrange panes";
+    }
+
+    private static void Panes(JsonElement node, List<string> into)
+    {
+        if (node.TryGetProperty("tabs", out JsonElement tabs)) { foreach (JsonElement t in tabs.EnumerateArray()) if (t.GetString() is { } s) into.Add(s); return; }
+        Panes(node.GetProperty("a"), into); Panes(node.GetProperty("b"), into);
+    }
+
+    private static string? ActiveChanged(JsonElement a, JsonElement b)
+    {
+        if (a.TryGetProperty("tabs", out JsonElement at) && b.TryGetProperty("tabs", out JsonElement bt))
+        {
+            string[] ta = at.EnumerateArray().Select(x => x.GetString() ?? "").ToArray(), tb = bt.EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
+            int ai = a.GetProperty("active").GetInt32(), bi = b.GetProperty("active").GetInt32();
+            return ta.SequenceEqual(tb) && ai != bi && bi >= 0 && bi < tb.Length ? tb[bi] : null;
+        }
+        if (a.TryGetProperty("split", out _) && b.TryGetProperty("split", out _))
+            return ActiveChanged(a.GetProperty("a"), b.GetProperty("a")) ?? ActiveChanged(a.GetProperty("b"), b.GetProperty("b"));
+        return null;
+    }
+
+    private static bool SameShape(JsonElement a, JsonElement b)
+    {
+        if (a.TryGetProperty("tabs", out JsonElement at) && b.TryGetProperty("tabs", out JsonElement bt))
+            return at.EnumerateArray().Select(x => x.GetString()).SequenceEqual(bt.EnumerateArray().Select(x => x.GetString()));
+        if (a.TryGetProperty("split", out JsonElement sa) && b.TryGetProperty("split", out JsonElement sb))
+            return sa.GetString() == sb.GetString() && SameShape(a.GetProperty("a"), b.GetProperty("a")) && SameShape(a.GetProperty("b"), b.GetProperty("b"));
+        return false;
+    }
+
+    private static string? ResizedPane(JsonElement a, JsonElement b)
+    {
+        if (!a.TryGetProperty("split", out _)) return null;
+        if (Math.Abs(a.GetProperty("ratio").GetDouble() - b.GetProperty("ratio").GetDouble()) > 1e-9)
+        {
+            var left = new List<string>(); var right = new List<string>();
+            Panes(b.GetProperty("a"), left); Panes(b.GetProperty("b"), right);
+            string[] free = left.Contains(FrameModel.Pair) ? right.Where(p => p != FrameModel.Pair).ToArray() : left.Where(p => p != FrameModel.Pair).ToArray();
+            return free.Length == 1 ? free[0] : null;
+        }
+        return ResizedPane(a.GetProperty("a"), b.GetProperty("a")) ?? ResizedPane(a.GetProperty("b"), b.GetProperty("b"));
+    }
+
+    private static string? PathOf(JsonElement node, string pane)
+    {
+        if (node.TryGetProperty("tabs", out JsonElement tabs))
+            return tabs.EnumerateArray().Any(x => x.GetString() == pane) ? "T" : null;
+        string s = node.GetProperty("split").GetString() ?? "";
+        if (PathOf(node.GetProperty("a"), pane) is { } a) return s + "A/" + a;
+        if (PathOf(node.GetProperty("b"), pane) is { } b) return s + "B/" + b;
+        return null;
     }
 
     public bool Restore(LayoutStep? step)

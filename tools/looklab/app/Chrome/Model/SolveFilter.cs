@@ -160,7 +160,7 @@ public sealed record FilterMarks(string Of, string Set, string Basis, ulong Revi
 /// <summary>The rules of the filter's panel.</summary>
 public sealed class SolveFilter
 {
-    public const int PieceCount = 177_120, OrbitCount = 35, Layers = 16, Page = 200;
+    public const int PieceCount = 177_120, OrbitCount = 35, Layers = 16, Page = 200, Patience = 600;
     public const string Late = "The state changed meanwhile. Count again.", Other = "These are not the pieces that were counted. Count again.",
         OnItsWay = "The picture of this state is on its way.", Earlier = "This is of an earlier state.";
 
@@ -185,8 +185,9 @@ public sealed class SolveFilter
         // It is applied as soon as it is there: "Show everything" was pressed.
         public bool Everything;
         public Doing Doing;
-        public ulong? Job;
+        public ulong? Job, SentSerial;
         public string? Command;
+        public int Pending;
         public (string Name, string Predicate)? Saving;
         public (string Name, string Predicate, string Existing)? Replaces;
         public string? Problem, Done;
@@ -197,6 +198,7 @@ public sealed class SolveFilter
         public (int Cell, int Depth)? Layer;
         public int? Told;
         public bool WasTold;
+        public int ContextWait, ContextFailed;
     }
 
     private Solve s = new();
@@ -239,11 +241,12 @@ public sealed class SolveFilter
 
     /// <summary>One step of the window. It asks for one number; only another one is read further, and a picture that is not there
     /// yet is asked for again less and less often. True when the panel shows something else.</summary>
-    public bool Follow(IFilterHost host, ulong adopted)
+    public bool Follow(IFilterHost host, ulong adopted, bool now = false)
     {
         bool changed = false;
         if (s.Coming is { } coming && coming.Revision <= adopted) { (s.Drawn, s.Coming, s.Before) = (coming, null, false); Version++; changed = true; }
         if (!host.Serial(out ulong serial)) return changed;
+        if (now) s.Rest = 0;
         if (serial != s.Serial)
         {
             changed |= s.Current; s.Current = false;
@@ -252,6 +255,12 @@ public sealed class SolveFilter
             changed = true;
         }
         if (s.Wanted && --s.Wait <= 0) changed |= TakePicture(host, serial, adopted);
+        if (s.Doing is Doing.Staging or Doing.Counting or Doing.Applying or Doing.Saving)
+        {
+            bool counted = s.Doing == Doing.Counting && s.Current && s.Now!.Counts.Any(one => one.Predicate == s.Asked && one.Fresh);
+            if (counted && s.Serial != s.SentSerial) { End(true, null, null); changed = true; }
+            else if (++s.Pending >= Patience) { if (counted) End(true, null, null); else Stop("Nobody knows how it ended."); changed = true; }
+        }
         return Next(host) || changed;
     }
 
@@ -261,7 +270,8 @@ public sealed class SolveFilter
     {
         // Another state, or another solve than the window's, came between: the next frame asks again.
         if (host.Filters() is not { } answer || FilterState.Read(answer) is not { } now || !Same(host, serial) || host.Opening.Length > 0 && host.Opening != now.Opening) return false;
-        (s.Now, s.Serial, s.Current, s.Failed, s.Coming) = (now, serial, true, 0, null);
+        (s.Now, s.Serial, s.Current, s.Failed, s.Coming, s.ContextWait) = (now, serial, true, 0, null, 0);
+        if (s.Replaces is { } rep && now.Filter?.Predicate != rep.Predicate) s.Replaces = null;
         if (s.Drawn is { } drawn && (drawn.Opening != now.Opening || drawn.Key != now.Key || now.Shown is not ("counting" or "ready"))) { s.Drawn = null; Version++; }
         (s.Before, s.Wanted, s.Wait, s.Missed) = (s.Drawn != null, now.Shown == "ready", 0, 0);
         Release();
@@ -318,7 +328,7 @@ public sealed class SolveFilter
     // The solver changed what is to be counted: the count on the panel is not of it any more.
     private void Edited()
     {
-        if (s.Doing is Doing.Counting or Doing.Staging or Doing.Staged) (s.Doing, s.Job, s.Command) = (Doing.Nothing, null, null);
+        if (s.Doing is Doing.Counting or Doing.Staging or Doing.Staged) (s.Doing, s.Job, s.Command, s.Pending) = (Doing.Nothing, null, null, 0);
         (s.Asked, s.AskedText, s.Again, s.Everything, s.Problem, s.Done, s.Layer) = (null, null, null, false, null, null, null);
         Release();
     }
@@ -417,7 +427,7 @@ public sealed class SolveFilter
     private void Stage(IFilterHost host, string row, string args, Action<IFilterHost> again) { if (Begin(again)) Send(host, Doing.Staging, row, args); }
 
     /// <summary>Whether what was asked for last can be counted once more: it is of an earlier state, or did not come.</summary>
-    public bool Repeats => s.Again != null && !Busy && Applicable == null;
+    public bool Repeats => s.Again != null && !Busy && (Applicable == null || s.Problem != null);
     /// <summary>Counts once more what was counted for an earlier state. Only the solver asks for it.</summary>
     public void Again(IFilterHost host) => s.Again?.Invoke(host);
 
@@ -433,7 +443,7 @@ public sealed class SolveFilter
         if (Busy) return;
         if (Not() is { } no) { s.Problem = no; return; }
         if (Applicable != shown) { s.Problem = Late; return; }
-        (s.Problem, s.Done) = (null, null);
+        (s.Problem, s.Done, s.Replaces) = (null, null, null);
         Send(host, Doing.Applying, SolveFilterRows.Apply, "{\"preview\":" + shown + "}");
     }
 
@@ -469,7 +479,7 @@ public sealed class SolveFilter
     {
         SentCall sent = host.Send(row, args, expect ?? Expect.Opening(s.Now!.Opening));
         if (sent.State == SentState.NotSent) { Stop(sent.Why); return; }
-        (s.Doing, s.Job, s.Command) = (doing, sent.Job, sent.Answer is { } answer ? CommandReceipt.CommandOf(answer) : null);
+        (s.Doing, s.Job, s.Command, s.SentSerial, s.Pending) = (doing, sent.Job, sent.Answer is { } answer ? CommandReceipt.CommandOf(answer) : null, s.Serial, 0);
         if (Refusal(sent.Answer) is { } refused) End(false, refused.Why, refused.Existing);
         else if (sent.Receipt is { } receipt) Ended(receipt);
         else if (s.Job == null && s.Command == null) Stop("Nobody knows how it ended.");
@@ -493,12 +503,12 @@ public sealed class SolveFilter
         {
             (string Name, string Predicate)? saving = s.Saving;
             // A count that is no longer fresh stays on the panel with its reason; one that never came does not.
-            if (was == Doing.Applying) { (s.Doing, s.Job, s.Command, s.Problem) = (Doing.Nothing, null, null, Words(why)); Release(); return; }
+            if (was == Doing.Applying) { (s.Doing, s.Job, s.Command, s.Pending, s.Problem) = (Doing.Nothing, null, null, 0, Words(why)); Release(); return; }
             Stop(why);
             if (was == Doing.Saving && existing != null && saving is { } save) (s.Problem, s.Replaces) = (null, (save.Name, save.Predicate, existing));
             return;
         }
-        (s.Doing, s.Job, s.Command) = (was == Doing.Staging ? Doing.Staged : Doing.Nothing, null, null);
+        (s.Doing, s.Job, s.Command, s.Pending) = (was == Doing.Staging ? Doing.Staged : Doing.Nothing, null, null, 0);
         if (was == Doing.Applying) (s.Asked, s.AskedText, s.Again, s.Done) = (null, null, null, "Applied.");
         if (was == Doing.Saving) (s.Saving, s.Done) = (null, "Saved as " + s.Saving!.Value.Name + ".");
         Release();
@@ -508,7 +518,7 @@ public sealed class SolveFilter
     private void Stop(string? why)
     {
         bool saving = s.Doing == Doing.Saving || s.Saving != null;
-        (s.Doing, s.Job, s.Command, s.Everything, s.Saving, s.Problem) = (Doing.Nothing, null, null, false, null, Words(why));
+        (s.Doing, s.Job, s.Command, s.Pending, s.Everything, s.Saving, s.Problem) = (Doing.Nothing, null, null, 0, false, null, Words(why));
         if (!saving) (s.Asked, s.AskedText) = (null, null);
         Release();
     }
@@ -616,14 +626,17 @@ public sealed class SolveFilter
     }
 
     /// <summary>Says the selected piece to the host when it is another one. The filter is not the working orbit: neither changes
-    /// the other.</summary>
-    public void Select(IFilterHost host, int? piece)
+    /// the other. True when the host was asked.</summary>
+    public bool Select(IFilterHost host, int? piece)
     {
-        if (!s.Current || s.Now is not { } now) return;
-        if (now.SelectedPiece == piece) { s.WasTold = false; return; }
-        if (s.WasTold && s.Told == piece) return;
-        (s.Told, s.WasTold) = (piece, true);
-        Tell(host, "selected_piece", piece);
+        if (!s.Current || s.Now is not { } now) return false;
+        if (now.SelectedPiece == piece) { (s.WasTold, s.ContextWait, s.ContextFailed) = (false, 0, 0); return false; }
+        if (s.WasTold && s.Told == piece) return false;
+        if (s.Told != piece) (s.Told, s.ContextWait, s.ContextFailed) = (piece, 0, 0);
+        if (s.ContextWait > 0) { s.ContextWait--; return false; }
+        if (Tell(host, "selected_piece", piece)) { (s.WasTold, s.ContextWait, s.ContextFailed) = (true, 0, 0); return true; }
+        s.ContextWait = 1 << Math.Min(6, s.ContextFailed++);
+        return true;
     }
 
     /// <summary>Whether the host was told that this piece, or none, is the selected one. A run that reads the solver's choices holds only
@@ -641,12 +654,13 @@ public sealed class SolveFilter
     /// <summary>Says the working orbit to the host, for whoever sets it.</summary>
     public void Work(IFilterHost host, int? orbit) { if (s.Now?.WorkingOrbit != orbit) Tell(host, "working_orbit", orbit); }
 
-    private void Tell(IFilterHost host, string name, int? id)
+    private bool Tell(IFilterHost host, string name, int? id)
     {
         (string? answer, string? why) = host.Context("{\"" + name + "\":" + (id?.ToString(CultureInfo.InvariantCulture) ?? "null") + "}");
-        if (answer == null) { s.Problem = Words(why); return; }
+        if (answer == null) { s.Problem = Words(why); return false; }
         using JsonDocument document = J.Parse(answer);
-        if (Refused(document.RootElement) is { } refused) s.Problem = Words(refused);
+        if (Refused(document.RootElement) is { } refused) { s.Problem = Words(refused); return false; }
+        return true;
     }
 
     /// <summary>What both views say of the applied filter, and in which colour, or null while every piece shows.</summary>

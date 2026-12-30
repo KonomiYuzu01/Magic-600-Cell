@@ -14,6 +14,7 @@ public static class FrameLayout
     public static LayoutTracker Tracker(ChromeFrame frame, LayoutHistory? layout = null)
     {
         var tracker = new LayoutTracker(frame.WorkspaceName, frame.Flush, layout);
+        tracker.Title = frame.LayoutTitle;
         Attach(frame, tracker);
         return tracker;
     }

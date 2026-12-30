@@ -223,7 +223,12 @@ internal sealed partial class ShellOwnView : PanelContainer
             }
             (int first, int last) = view.TableRows;
             for (int i = first; i <= last; i++)
-                if (view.BoxOf(i) is { } box) Row(table.Cells[i], (float)box.Top, t.C(table.Marks[i].Hollow ? "text.dim" : "text.primary"));
+                if (view.BoxOf(i) is { } box)
+                {
+                    bool hollow = table.Marks[i].Hollow;
+                    if (hollow) DrawLine(new Vector2(1, (float)box.Top + 2), new Vector2(1, (float)box.Bottom - 2), t.C("text.dim"), 2);
+                    Row(table.Cells[i], (float)box.Top, t.C(hollow ? "text.dim" : "text.primary"));
+                }
             // The head is last, over the row that is half behind it.
             DrawRect(new Rect2(0, 0, Size.X, high), t.C("panel.background")); Row(table.Columns, 0, t.C("text.dim"));
             DrawLine(new Vector2(0, high), new Vector2(Size.X, high), t.C("border.strong"));

@@ -122,8 +122,9 @@ public sealed class SolveHistory
     public const long LongWay = 100_000;
     public const int ShownFrames = 4;
     internal const string TakesLong = " That takes a while.";
-    public const string Again = "the history is being read again", NeedsEntry = "choose an entry in History", NoEntry = "the history has no such entry",
+    public const string Again = "the history is being read again", Shut = "History was closed", NeedsEntry = "choose an entry in History", NoEntry = "the history has no such entry",
         NotAsked = "look at the question again", NoCount = "how many steps it takes is not known", NoText = "this word cannot be written as text";
+    public const int Patience = 240;
     private static readonly Regex Named = new(@"\Ahistory:([0-9]{1,18})(?::([0-9]{1,18}))?\z", RegexOptions.CultureInvariant);
 
     public SolveHistory(int limit = PageSize) { Moves = new SolveList(false, limit); Layout = new SolveList(true, limit); }
@@ -148,7 +149,11 @@ public sealed class SolveHistory
     public string? Going => way?.Words;
     private (SolvePress Press, string Words, int Frames)? way;
     private bool unread;
+    private bool watched = true;
+    private (string Row, string? Argument, Action<string?> Then, int Left)? held;
     public event Action? Changed;
+
+    public void Watch(bool seen) => watched = seen;
 
     public static string Of(long entry) => HistoryWord.Prefix + entry.ToString(CultureInfo.InvariantCulture);
     public static string Counted(long n, string what) => n.ToString(CultureInfo.InvariantCulture) + " " + what + (n == 1 ? "" : "s");
@@ -171,21 +176,24 @@ public sealed class SolveHistory
     public void Take(CommandReceipt receipt)
     {
         // The host works out each way at every reading. A solve without a mark is read once, and again when one is made.
-        unread |= receipt.Moment?.Opening != Present?.Opening || Marks.Count > 0 || Unmarked != null || receipt.Row == MarkRow;
-        if (receipt.Moment?.Opening != Present?.Opening) Forget();
+        bool other = receipt.Moment?.Opening != Present?.Opening;
+        Action<string?>? waited = other ? held?.Then : null;
+        unread |= other || Marks.Count > 0 || Unmarked != null || receipt.Row == MarkRow;
+        if (other) Forget();
         Naming &= receipt is not { Row: MarkRow, Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect };
-        bool same = Showing.Shown != null && Asked == null && Refused == null && way == null;
+        bool same = watched && Showing.Shown != null && Asked == null && Refused == null && way == null;
         (Present, Asked, Refused, way) = (receipt.Moment, null, way == null ? null : (0, false, SessionGate.Changed), null);
         Moves.Due(); Layout.Due();
         if (Present == null) { Moves.Fail(); Layout.Fail(); }
         if (!same || Present == null) Safe.Raise(Changed);
+        waited?.Invoke(SessionRows.OtherSession);
     }
 
     public void Close() { Forget(); Safe.Raise(Changed); }
 
     private void Forget()
     {
-        (Present, Asked, Refused, Opened, Marked, way) = (null, null, null, null, null, null);
+        (Present, Asked, Refused, Opened, Marked, way, held) = (null, null, null, null, null, null, null);
         (Marks, Unmarked, Naming) = (Array.Empty<SolveMark>(), null, false);
         Moves.Forget(); Layout.Forget();
     }
@@ -193,19 +201,33 @@ public sealed class SolveHistory
     // Once a frame, after it was drawn: at most one page is read, and none while a turn moves or a key is on its way (waits).
     public void Step(ISolveReader reader, bool waits)
     {
-        if (Asked is { Drawn: false } asked) Asked = asked with { Drawn = true };
-        if (waits || Present is not { } present) return;
-        if (Showing.Wants) { if (!Showing.Step(reader, present)) return; }
-        else
+        if (!waits && watched && Asked is { Drawn: false } asked) Asked = asked with { Drawn = true };
+        bool changed = false;
+        if (!waits && Present is { } present)
         {
-            if (!unread) return;
-            unread = false;
-            SolveAnswer<SolveMark[]> told = reader.Read(SolveRequests.Marks, present);
-            // A key that ended under the reading changed the solve: the marks are read once more.
-            if (unread |= Present != present) return;
-            (Marks, Unmarked) = ((told as SolveTold<SolveMark[]>)?.Value ?? Array.Empty<SolveMark>(), (told as SolveUntold<SolveMark[]>)?.Reason.Why);
+            if (Showing.Wants) changed = Showing.Step(reader, present);
+            else if (unread)
+            {
+                unread = false;
+                SolveAnswer<SolveMark[]> told = reader.Read(SolveRequests.Marks, present);
+                // A key that ended under the reading changed the solve: the marks are read once more.
+                if (!(unread |= Present != present))
+                {
+                    (Marks, Unmarked) = ((told as SolveTold<SolveMark[]>)?.Value ?? Array.Empty<SolveMark>(), (told as SolveUntold<SolveMark[]>)?.Reason.Why);
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                if (Asked != null && Asked.Reading != Showing.Shown?.Reading) Asked = null;
+                Safe.Raise(Changed);
+            }
         }
-        if (Asked != null && Asked.Reading != Showing.Shown?.Reading) Asked = null;
+        if (held is not var (row, argument, then, left)) return;
+        string? why = watched ? Reason(row, argument) : Shut; bool waiting = why == Again;
+        if (watched && (waits || waiting && left > 0)) { if (!waits) held = (row, argument, then, left - 1); return; }
+        held = null;
+        then(watched && !waiting ? null : why);
         Safe.Raise(Changed);
     }
 
@@ -250,8 +272,20 @@ public sealed class SolveHistory
     private static (long Entry, long? Agreed)? Read(string? argument) => argument != null && Named.Match(argument.Trim()) is { Success: true } m
         ? (long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), m.Groups[2].Success ? long.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : null) : null;
 
-    // Why a row of the history cannot run now, in words, or null.
-    public string? Why(string row, string? argument)
+    // Whether History has to open before this row: while the dock is out of sight nothing is read, and a question must be seen.
+    public bool Opens(string row, string? argument) => !watched && held == null && row is not (OpenRow or ShowRow or ToggleRow)
+        && Reason(row, argument) is var why && (why == Again || why == null && row is MarkRow or ReturnRow or RollRow);
+
+    // The row runs once, as soon as History is read with the dock in sight.
+    public void Hold(string row, string? argument, Action<string?> then)
+    {
+        if (held != null) then(Again); else held = (row, argument, then, Patience);
+    }
+
+    // Why a row of the history cannot run now, in words, or null. That History is closed is no reason.
+    public string? Why(string row, string? argument) => row is OpenRow or ShowRow ? Reason(row, argument) : held != null ? Again : Opens(row, argument) ? null : Reason(row, argument);
+
+    private string? Reason(string row, string? argument)
     {
         if (row == OpenRow) return null;
         if (row == ShowRow) return argument is null or "moves" or "layout" ? null : NoEntry;

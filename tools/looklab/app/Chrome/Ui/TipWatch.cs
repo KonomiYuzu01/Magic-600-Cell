@@ -51,6 +51,7 @@ public static class TipWatch
         if (tip.GetChildren().OfType<Label>().FirstOrDefault() is not { } words) return;
         Control? targetHovered = hovered;
         Vector2 localPointer = pointer;
+        Vector2 applyPointer = pointer;
         if (tip.GetParent() is Control owner && owner.GetWindow() is { } ownerWin && owner.GetTree().Root is { } root
             && ownerWin != root && (hovered == null || hovered.GetWindow() != ownerWin))
         {
@@ -59,16 +60,22 @@ public static class TipWatch
             if (!ownerWin.GetVisibleRect().HasPoint(ownMouse)) return;
             targetHovered = ownerWin.GuiGetHoveredControl();
             localPointer = ownMouse;
+            Vector2 ownerOrg = ScreenOrigin(ownerWin), rootOrg = ScreenOrigin(root);
+            TipPoint inRoot = TipPlace.SubwindowPointer(new TipPoint(ownMouse.X, ownMouse.Y), new TipPoint(ownerOrg.X, ownerOrg.Y), new TipPoint(rootOrg.X, rootOrg.Y));
+            applyPointer = new Vector2((float)inRoot.X, (float)inRoot.Y);
         }
+        var followPt = new TipPoint(applyPointer.X, applyPointer.Y);
         string now = Now(targetHovered, localPointer);
-        TipFollowAction action = session.Follow(tip.GetInstanceId(), now, pt, words.Text);
+        TipFollowAction action = session.Follow(tip.GetInstanceId(), now, followPt, words.Text);
         if (action is TipFollowAction.Keep or TipFollowAction.Ignore) return;
         if (action == TipFollowAction.Close) { tip.Free(); return; }
         words.AutowrapMode = TextServer.AutowrapMode.Off;
         words.CustomMinimumSize = Vector2.Zero;
+        words.MaxLinesVisible = -1;
+        words.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
         words.Text = now;
         tip.ResetSize();
-        Apply(tip, targetHovered, pointer);
+        Apply(tip, targetHovered, applyPointer);
     }
 
     // The tooltip as the engine looks for it: the control's own, or that of the first one around it that has one.
@@ -175,17 +182,36 @@ public static class TipWatch
         TipRect? part = owner is ITipPart parts && parts.TipPartAt(owner.GetGlobalTransform().AffineInverse() * pointerInOwner) is { Size.X: > 0, Size.Y: > 0 } local
             ? ToTipRect(new Rect2(owner.GlobalPosition + local.Position + ownerOffset, local.Size)) : null;
         TipRect window = ToTipRect(winRect);
-        TipLayout layout = TipPlace.Place(control, new TipSize(tip.Size.X, tip.Size.Y), window, ptr, part);
+        if (words != null) { words.MaxLinesVisible = -1; words.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming; }
+        TipSize desired = new(tip.Size.X, tip.Size.Y);
+        TipLayout layout = TipPlace.Place(control, desired, window, ptr, part);
+        bool sized = false;
         if (layout.WrapWidth > 0 && words != null)
         {
             (float innerW, TipSize wrapped) = MeasureWrapped(tip, words, layout.WrapWidth);
             words.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             words.CustomMinimumSize = new Vector2(innerW, 0);
             layout = TipPlace.Place(control, wrapped, window, ptr, part);
-            tip.Size = new Vector2I((int)Math.Ceiling(wrapped.Width), (int)Math.Ceiling(wrapped.Height));
+            desired = wrapped;
+            sized = true;
         }
-        tip.Position = new Vector2I((int)Math.Round(layout.Box.Left), (int)Math.Round(layout.Box.Top));
-        session.Placed(tip.GetInstanceId(), words?.Text ?? "", layout.Box);
+        if (words != null && (!layout.Fits || desired.Height > layout.Box.Height + 0.5))
+        {
+            Vector2 chrome = tip.GetThemeStylebox("panel").GetMinimumSize() + words.GetThemeStylebox("normal").GetMinimumSize();
+            float chromeY = Math.Max(chrome.Y, Math.Max(0, tip.Size.Y - words.Size.Y));
+            Font font = words.GetThemeFont("font");
+            int fontSize = words.GetThemeFontSize("font_size");
+            int spacing = words.GetThemeConstant("line_spacing");
+            words.MaxLinesVisible = TipPlace.FitLines(layout.Box.Height, chromeY, font.GetHeight(fontSize), spacing);
+            words.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            desired = new TipSize(Math.Min(desired.Width, layout.Box.Width), Math.Min(desired.Height, layout.Box.Height));
+            sized = true;
+        }
+        TipRect seated = TipPlace.SeatInWindow(layout.Box, desired, window);
+        if (sized || desired.Width > window.Width + 0.5 || desired.Height > window.Height + 0.5)
+            tip.Size = new Vector2I((int)Math.Ceiling(seated.Width), (int)Math.Ceiling(seated.Height));
+        tip.Position = new Vector2I((int)Math.Round(seated.Left), (int)Math.Round(seated.Top));
+        session.Placed(tip.GetInstanceId(), words?.Text ?? "", seated);
     }
 
     private static (float InnerWidth, TipSize Outer) MeasureWrapped(Window tip, Label words, double wrapWidth)
