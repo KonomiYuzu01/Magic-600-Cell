@@ -473,19 +473,23 @@ fn field_or_none(value: &Value, key: &str) -> Option<String> {
 #[test]
 fn a_locked_record_and_an_end_before_its_write() {
     let place = Place::new("locked");
-    let lock_path = place.0.join("account").join(RECORD_LOCK);
+    let account = place.0.join("account");
+    let lock_path = account.join(RECORD_LOCK);
     let (gate, pass) = clock::Gate::new();
     let held_lock = gate.hold_resource(pass, "the record lock is held", move || Place::lock_at(&lock_path));
     {
         let program = place.start();
         let id = program.new_script();
         program.types(&id, TRY);
+        // No write gives up meanwhile, so who waits for one waits until the lock is free.
+        let patient = clock::Patient::with(&account);
         gate.check_call("save_as or class waited for the locked record", || {
             program.save_as(&id, "mine.6cs");
             assert_eq!(program.class("mine.6cs"), "own");
         });
-        // The program ends while the lock is held.
-        gate.check_call("program end waited for the locked record", || drop(program));
+        drop(patient);
+        // The program ends while the lock is held: its end gives the write a moment, and gives it up then.
+        gate.check_call("the program's end waits until the record is free", || drop(program));
     }
     assert_eq!((place.record(), fs::read(place.script("mine.6cs")).unwrap()), (None, TRY.as_bytes().to_vec()));
     {
@@ -493,6 +497,7 @@ fn a_locked_record_and_an_end_before_its_write() {
         assert_eq!(program.class("mine.6cs"), "imported");
         let id = program.new_script();
         program.types(&id, &variant(1));
+        let _patient = clock::Patient::with(&account);
         gate.check_call("later save_as waited for the locked record", || program.save_as(&id, "later.6cs"));
         held_lock.release("a call waited for the locked record");
     }

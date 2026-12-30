@@ -1,6 +1,7 @@
 //! Independent audit tests for P8-01..P8-15 and adversarial attacks on the C bridge (c600-shell-host).
 //! Uses a synthetic PS1.38 manifest from files in `research/` so all tests run offline without `work/`.
 
+mod clock;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 #[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
@@ -12,7 +13,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -289,15 +290,14 @@ impl Run {
     }
 
     fn await_open(&self) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(90);
-        loop {
+        clock::wait_until("the opening", || {
             let st = self.research_status();
             if field(&st, "state") != s("loading") {
-                return st;
+                Ok(st)
+            } else {
+                Err(st.canonical())
             }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(5));
-        }
+        })
     }
 
     fn research_close(&self) {
@@ -328,17 +328,16 @@ impl Run {
 
     fn research_grant_read(&self, name: &str, path: &Path) -> Value {
         let accepted = self.research_grant_read_async(name, path);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
+        clock::wait_until(name, || {
             let st = self.research_status();
             let entry = st.get("grants").unwrap().get(name).unwrap();
             if field(entry, "state") != s("loading") {
                 assert_eq!(field(entry, "job"), field(&accepted, "job"));
-                return entry.clone();
+                Ok(entry.clone())
+            } else {
+                Err(entry.canonical())
             }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(5));
-        }
+        })
     }
 
     fn research_grant_write_raw(&self, name: &str, path: &Path) -> i32 {
@@ -414,16 +413,15 @@ impl Run {
     }
 
     fn settled_row(&self, receipt: &Value) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
+        clock::wait_until("the end of the row", || {
             self.ok(self.pump());
             let r = self.research_read(receipt);
             if field(&r, "state") != s("loading") {
-                return r;
+                Ok(r)
+            } else {
+                Err(r.canonical())
             }
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(5));
-        }
+        })
     }
 
     fn research_run(&self, row: &str, args: Value) -> (Value, Value) {
@@ -849,10 +847,10 @@ fn audit_cancel_edge_cases_and_half_written_open() {
         }
         cancelled += 1;
         assert_eq!(again(&run, chk_job), not_live);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while field(&run.research_status(), "live_jobs") != Value::Int(0) {
-            assert!(Instant::now() < deadline);
-        }
+        clock::wait_until("the end of the cancelled check", || match field(&run.research_status(), "live_jobs") {
+            Value::Int(0) => Ok(()),
+            live => Err(live.canonical()),
+        });
         let (next, next_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
         assert_ne!(next_job, 0, "the lane is not free: {}", next.canonical());
         assert_eq!(field(&run.settled_row(&next), "state"), s("current"));
@@ -970,18 +968,22 @@ fn audit_p8_05_06_14_polling_close_and_same_handle_reopen() {
     let (imp_r, imp_read) = run.research_run(panel::rows::IMPORT, four_members_args());
     assert_eq!(field(&imp_read, "state"), s("current"));
 
+    let (gate, pass) = clock::Gate::new();
+    unsafe { &mut *run.host }.watch_research(Some(Arc::new(move || pass.block())));
     // P8-05: concurrent check + claims -> shared results report stale=true on revision mismatch alone
     let (chk1, chk1_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(true));
     let (clm, _) = run.research_invoke(panel::rows::CLAIMS, json::object([("group", s(R01_GROUP))]));
 
     // Frame-thread polling while worker is busy: pump, frame, status, read, jobs must return promptly!
-    let t0 = Instant::now();
-    run.ok(run.pump());
-    let _ = run.frame();
-    let _ = run.research_status();
-    let _ = run.research_read(&chk1);
-    let _ = run.jobs();
-    assert!(t0.elapsed() < Duration::from_secs(2), "frame-thread polling stalled: {:?}", t0.elapsed());
+    gate.wait_arrived("the worker takes the check");
+    gate.check_call("frame-thread polling waited for the worker", || {
+        run.ok(run.pump());
+        let _ = run.frame();
+        let _ = run.research_status();
+        assert_eq!(field(&run.research_read(&chk1), "state"), s("loading"));
+        let _ = run.jobs();
+    });
+    gate.release("frame-thread polling waited for the worker");
 
     assert_eq!(field(&run.settled_row(&chk1), "state"), s("current"));
     let clm_read = run.settled_row(&clm);

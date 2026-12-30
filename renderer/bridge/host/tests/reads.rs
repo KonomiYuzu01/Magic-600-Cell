@@ -449,6 +449,13 @@ struct Hand {
     go: Sender<()>,
     left: Receiver<()>,
     steps: Arc<Mutex<Vec<(ReadStep, String)>>>,
+    ran_out: Arc<AtomicBool>,
+}
+
+impl Drop for Hand {
+    fn drop(&mut self) {
+        clock::assert_held(&self.ran_out);
+    }
 }
 
 impl Hand {
@@ -461,19 +468,20 @@ impl Hand {
         let ((arrive, reached), (go, wait), (leave, left)) = (channel(), channel(), channel());
         let (armed, wait, steps) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait), Arc::default());
         let (arms, seen): (_, Arc<Mutex<Vec<_>>>) = (Arc::clone(&armed), Arc::clone(&steps));
+        let ran_out = Arc::new(AtomicBool::new(false));
+        let late = Arc::clone(&ran_out);
         let watch = move |step: ReadStep| {
             LEAVES.with_borrow_mut(|leaves| _ = leaves.get_or_insert_with(|| Leaves(leave.clone())));
             seen.lock().unwrap().push((step, std::thread::current().name().unwrap_or_default().to_owned()));
             if holds(step) && arms.swap(false, Ordering::SeqCst) {
                 let _ = arrive.send(());
-                // Bounded so a failing test or waiting call cannot leave the worker thread blocked forever.
-                let _ = wait.lock().map(|wait| wait.recv_timeout(clock::GUARD));
+                let _ = wait.lock().map(|wait| clock::hold(&wait, &late));
                 then();
             }
         };
         // SAFETY: a live handle between two calls.
         unsafe { &mut *run.host }.watch_reads(Arc::new(watch));
-        Hand { armed, reached, go, left, steps }
+        Hand { armed, reached, go, left, steps, ran_out }
     }
 
     fn arm(&self) {
@@ -494,6 +502,7 @@ impl Hand {
     }
 
     fn go(&self) {
+        clock::assert_held(&self.ran_out);
         self.go.send(()).expect("the worker waits");
     }
 

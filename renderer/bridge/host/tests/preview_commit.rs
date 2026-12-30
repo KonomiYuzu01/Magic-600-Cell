@@ -1422,6 +1422,13 @@ struct Hand {
     reached: Receiver<()>,
     go: Sender<()>,
     left: Receiver<()>,
+    ran_out: Arc<AtomicBool>,
+}
+
+impl Drop for Hand {
+    fn drop(&mut self) {
+        clock::assert_held(&self.ran_out);
+    }
 }
 
 impl Hand {
@@ -1433,19 +1440,19 @@ impl Hand {
     fn with(run: &Run, holds: fn(PreviewStep) -> bool, then: fn()) -> Hand {
         let ((arrive, reached), (go, wait), (leave, left)) = (channel(), channel(), channel());
         let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
-        let arms = Arc::clone(&armed);
+        let (arms, ran_out) = (Arc::clone(&armed), Arc::new(AtomicBool::new(false)));
+        let late = Arc::clone(&ran_out);
         let watch = move |step: PreviewStep| {
             LEAVES.with_borrow_mut(|leaves| _ = leaves.get_or_insert_with(|| Leaves(leave.clone())));
             if holds(step) && arms.swap(false, Ordering::SeqCst) {
                 let _ = arrive.send(());
-                // Bounded so a failing test or waiting call cannot leave the worker thread blocked forever.
-                let _ = wait.lock().map(|wait| wait.recv_timeout(clock::GUARD));
+                let _ = wait.lock().map(|wait| clock::hold(&wait, &late));
                 then();
             }
         };
         // SAFETY: a live handle between two calls.
         unsafe { &mut *run.host }.watch_previews(Arc::new(watch));
-        Hand { armed, reached, go, left }
+        Hand { armed, reached, go, left, ran_out }
     }
 
     /// Starts the preview of `draft`, whose word is long, and returns once the worker is held; the preview's number.
@@ -1459,6 +1466,7 @@ impl Hand {
     }
 
     fn go(&self) {
+        clock::assert_held(&self.ran_out);
         self.go.send(()).expect("the worker waits");
     }
 
