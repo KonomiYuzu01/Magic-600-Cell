@@ -16,7 +16,7 @@ internal interface IMacrosAdapter : IShellAdapter
     SolveMacro? Macro(string record);
     void Redraw();
     /// <summary>What a recording that still runs is called in the question before a close or another solve, or null.</summary>
-    string? Recording { get; }
+    (string Name, string Of)? Recording { get; }
     /// <summary>Asks for the name of a macro from entries of the history: the args and the turns that the host gave.</summary>
     void Name(string args, long letters);
     (System.Collections.Generic.IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets();
@@ -102,7 +102,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
         (_seat, _panel) = (null, null);
     }
 
-    public string? Recording => _macros.Recordings.Running;
+    public (string Name, string Of)? Recording => _macros.Recordings.Running;
 
     public bool Handles(string command, string? argument) =>
         SolveMacros.Handles(command, argument) || (command == SolveCrossing.OnRow && _macros.Recordings.Capturing != null);

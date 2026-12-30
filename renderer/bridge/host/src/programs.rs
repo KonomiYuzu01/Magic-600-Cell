@@ -92,6 +92,7 @@ use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
 use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
+use crate::services::script_with;
 use crate::turns::{row_id, Turns};
 use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
@@ -166,7 +167,7 @@ fn puzzle_name(identity: &Identity) -> &'static str {
 }
 
 /// The open session's host-owned check identity and profile, without cloning poses.
-fn session_context(turns: &Turns) -> Result<(Identity, Profile), LayerError> {
+pub(crate) fn session_context(turns: &Turns) -> Result<(Identity, Profile), LayerError> {
     let session = turns.session().ok_or_else(|| LayerError::new(RUNTIME_LOST, "the session is closed"))?;
     let identity = match session.layer.jumbled() {
         Some(jumbled) => module_identity(jumbled.identity())?,
@@ -178,6 +179,14 @@ fn session_context(turns: &Turns) -> Result<(Identity, Profile), LayerError> {
         SessionProfile::Research => Profile::Research,
     };
     Ok((identity, profile))
+}
+
+impl ShellHost {
+    /// The open script that the editor shows, as far as the host can tell it, for a test.
+    #[doc(hidden)]
+    pub fn script_shown(&self) -> Option<String> {
+        self.bench.lock().document.script.clone()
+    }
 }
 
 /// What outlives a session: the editor's document, what the host knows of texts, and the threads of the programs' runs.
@@ -2236,7 +2245,9 @@ pub unsafe extern "C" fn m6h_set_program(
             if let Some(easel) = easel {
                 turns.programs.views.set_easel(easel);
             }
-            let document = turns.services().script_with(&sha256_hex(named("text").as_bytes()));
+            let documents = turns.services().documents().ok();
+            let document =
+                documents.and_then(|(_, documents)| script_with(documents, &sha256_hex(named("text").as_bytes())));
             let (session_identity, session_profile) =
                 session_context(turns).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
             let (answer, reference) =
@@ -2294,20 +2305,17 @@ pub unsafe extern "C" fn m6h_program_text(
                 let malformed = || (M6H_E_INVALID_ARGUMENT, "the lineage is no JSON array of names".to_owned());
                 json::parse(lineage.as_bytes()).ok().and_then(names).ok_or_else(malformed)?
             };
-            let script = digest.filter(|_| route == "opened").and_then(|digest| {
-                let turns = shell.turns.as_mut()?;
-                turns.services().script_with(digest)
-            });
+            let known = shell.known();
+            let script = digest
+                .filter(|_| route == "opened")
+                .and_then(|digest| script_with(known.as_ref()?.documents.as_ref()?, digest));
             let mut held = shell.bench.lock();
             held.tell(digest, route, lineage, script);
             let (document, texts) = held.texts();
             let notice = digest.and_then(|_| texts.take_line()).map_or(Json::Null, Json::String);
             let lineage = texts::lineage(&document.came).iter().cloned().map(Json::String).collect();
-            let (identity, profile) = shell
-                .turns
-                .as_ref()
-                .and_then(|turns| session_context(turns).ok())
-                .unwrap_or((Identity::full(), Profile::Solving));
+            let context = known.and_then(|known| known.context);
+            let (identity, profile) = context.unwrap_or((Identity::full(), Profile::Solving));
             shell.answer = json::object([
                 ("version", Json::Int(PROGRAMS_VERSION)),
                 ("author", self::text(texts::author(&document.came).name())),

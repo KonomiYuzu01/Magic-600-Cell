@@ -112,6 +112,8 @@ public sealed class SolveMix
     private double? began, waits, drawPolled;
     // Whether the scramble stands staged (in the draft or jumble/scramble record).
     private bool staged, previewing;
+    // The commit takes long and runs on beside the frame. Nothing stops it, and its receipt says what the solve is then.
+    private bool committing;
     // How the newest job that gave nothing ended.
     private (ulong Job, string? Why) refused;
 
@@ -130,7 +132,7 @@ public sealed class SolveMix
     public bool UsesDraft => way.UsesDraft;
     /// <summary>The scramble as the host recorded it, once it has: the only numbers that are shown for it.</summary>
     public MixMade? Made { get; private set; }
-    /// <summary>How far the host says the running draw job is, or null.</summary>
+    /// <summary>How far the host says the running draw or preview is, or null.</summary>
     public (ulong Done, ulong Total)? Progress { get; private set; }
     /// <summary>Why it did not end mixed, or null.</summary>
     public string? Why { get; private set; }
@@ -141,10 +143,11 @@ public sealed class SolveMix
     public string Words => Made?.Words ?? way.Words(wish.Turns ?? MixWish.Usual, wish.Seed);
     public string? Status => At == MixAt.Draw
         ? Progress is { } p ? FormattableString.Invariant($"Drawing: {p.Done:N0} of {p.Total:N0}") : "Drawing scramble"
-        : !way.UsesDraft && previewing ? "Preparing preview" : null;
+        : committing ? "Committing; this ends by itself"
+        : !way.UsesDraft && previewing ? Progress is { } made ? FormattableString.Invariant($"Preparing preview: {made.Done:N0} of {made.Total:N0}") : "Preparing preview" : null;
 
     // What the solver is told.
-    private (MixAt?, MixMade?, (ulong, ulong)?, bool, string?, string?) Told => (Live ? null : At, Made, Progress, previewing, Held, Left);
+    private (MixAt?, MixMade?, (ulong, ulong)?, bool, bool, string?, string?) Told => (Live ? null : At, Made, Progress, previewing, committing, Held, Left);
 
     /// <summary>One frame of the window. No step waits: the host works the draw and preview out beside the frames.</summary>
     public void Step()
@@ -214,7 +217,16 @@ public sealed class SolveMix
     private void Show()
     {
         HostPreview? now = host.Preview();
+        if (committing)
+        {
+            // The receipt comes within some frames once the host can be asked again. Without one nobody knows how the commit ended.
+            waits = now == null ? null : waits ?? host.Now;
+            if (host.Now - waits > Patience) Ends(new SentCall(SentState.Ended));
+            return;
+        }
         previewing = !way.UsesDraft && now?.Working != null;
+        if (!previewing) Progress = null;
+        else if (drawPolled is null || host.Now - drawPolled >= ProgressEvery) (drawPolled, Progress) = (host.Now, now!.Turned);
         string? held = HostPreview.Refusal(now, preview);
         if (held is Presses.Gone or Presses.Replaced or HostPreview.OutOfDate) { Fail(refused.Job == preview && refused.Why is { } why ? why : held); return; }
         if (held == HostPreview.Committed) { Whole(); return; }
@@ -229,6 +241,12 @@ public sealed class SolveMix
         if (args == null) { Fail(HostPreview.Unread); return; }
         SentCall sent = Send(way.CommitRow, args);
         Held = null;
+        if (sent.State == SentState.Running) (committing, waits) = (true, null); else Ends(sent);
+    }
+
+    private void Ends(SentCall sent)
+    {
+        committing = false;
         if (sent is { State: SentState.Ended, Receipt: { Outcome: CommandOutcome.Committed, Moved: true } } || Lost(sent) && Landed) Whole();
         else if (Lost(sent)) (At, Why) = (MixAt.Unknown, Reason(sent));
         else Fail(Reason(sent));
@@ -282,7 +300,7 @@ public sealed class SolveMix
     /// <summary>The solver's stop. False where there is nothing to stop any more, or only a double click was heard.</summary>
     public bool Stop()
     {
-        if (!Live || began is not { } since || host.Now - since < Early) return false;
+        if (!Live || committing || began is not { } since || host.Now - since < Early) return false;
         Leave();
         return true;
     }
@@ -290,7 +308,7 @@ public sealed class SolveMix
     /// <summary>Ends a mix that still runs, whoever wants it: the window closes, or the solver stopped it.</summary>
     public void Leave()
     {
-        if (!Live) return;
+        if (!Live || committing) return;
         if (Landed) Whole();
         else
         {
@@ -312,9 +330,11 @@ public sealed class SolveMix
         host.Tell();
     }
 
-    /// <summary>Each receipt of the session: a draw job's end and a refused preview's reason arrive here.</summary>
+    /// <summary>Each receipt of the session: a draw job's end, a refused preview's reason and what became of a long commit arrive
+    /// here.</summary>
     public void Take(CommandReceipt receipt)
     {
+        if (committing && receipt.Row == way.CommitRow) { Ends(new SentCall(SentState.Ended) { Receipt = receipt }); host.Tell(); return; }
         if (receipt.Job is not { } job) return;
         if (job == draw && draw != 0)
         {

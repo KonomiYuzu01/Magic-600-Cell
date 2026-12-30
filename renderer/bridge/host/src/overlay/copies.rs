@@ -211,7 +211,7 @@ impl Jobs {
 /// The finished answer that is the oldest, or that none is there ([`super::m6h_overlay_copies`]).
 fn take(shell: &mut ShellHost) -> Result<Value, Failure> {
     // While keys are answered on their own thread, the session is with them.
-    let settled = shell.settle_keys(false)?;
+    let settled = shell.settle_keys(crate::keys::Wait::No)?;
     let now = layer(shell).map(|layer| Arc::clone(layer.instance()));
     let jobs = &mut held(shell)?.jobs;
     jobs.turn();

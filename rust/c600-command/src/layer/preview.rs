@@ -468,7 +468,8 @@ impl<S: Store> CommandLayer<S> {
     /// that run, the settle interval and what is left of it, its origin; and in `end` how the last preview ended,
     /// `dropped`, `stale` with its code or `committed` with its event, until the next one. A pending preview whose
     /// protection or draft changed is stale while it still stands there. `computing` is the preview that a worker computes
-    /// now, `{"preview", "letters"}`, or null: until it is there, the pending one stays, and neither commits.
+    /// now, `{"preview", "letters", "done"}` with the letters that it has turned, or null: until it is there, the pending
+    /// one stays, and neither commits.
     pub fn preview_status(&self) -> Value {
         let slot = self.slot.as_ref();
         let first = match (&self.run, slot) {
@@ -481,7 +482,7 @@ impl<S: Store> CommandLayer<S> {
             None => self.ends.last.clone().unwrap_or(Value::Null),
         };
         let computing = self.computing().map_or(Value::Null, |(id, letters)| {
-            json::object([("preview", count(id)), ("letters", count(letters as u64))])
+            json::object([("preview", count(id)), ("letters", count(letters as u64)), ("done", count(self.computed()))])
         });
         let millis = |time: Duration| count(time.as_nanos().div_ceil(1_000_000) as u64);
         let status = json::object([

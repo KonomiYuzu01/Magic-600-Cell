@@ -113,8 +113,8 @@ internal static partial class Program
         // The press stops the host's job and follows the host, and the next look at the job hears of it.
         host.Refuses = "KN7:cancelled.by_user: the opening was stopped"; Equal((life.Follow(), life.Opening), (null, (9ul, "0123abcd")));
         Equal(K2LastSteps(life), new SolveCall(SolveEnd.Listed, "The last solve did not open: the opening was stopped"));
-        string line = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split(" line.Pressed += () =>")[1].Split("};")[0];
-        K2P4InOrder(line, "a press of the line", "CancelJob(seat.Host, HostLibrary.JobOpening, opening.Job, out _);", "lifecycle.Follow();");
+        Check(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Contains(" line.Pressed += lifecycle.StopOpening;", StringComparison.Ordinal), "a press of the line stops nothing");
+        K2P4InOrder(Repo(K2P2Source + "SessionLifecycle.cs").Split("public void StopOpening()")[1], "a press of the line", "host?.Drop(now.Job);", "Follow();");
         (host, life) = K2LastStart(); life.Step(); life.LetGo(); Equal((K2LastSteps(life), host.Looks, life.Opening), (null, 0, null), "the host that ended is asked");
         (host, life) = K2LastStart(); life.LetGo(); Equal((K2LastSteps(life), host.Asked.Count), (null, 0));
     }

@@ -691,7 +691,7 @@ fn nothing_commits_while_a_preview_is_computed() {
         let (sent, job) = f.long(f.short_draft(LONG));
         let id = running(&sent);
         let status = f.layer.preview_status();
-        let said = json::object([("letters", int(LONG)), ("preview", int(id))]);
+        let said = json::object([("done", int(0)), ("letters", int(LONG)), ("preview", int(id))]);
         assert_eq!(at(&status, &["computing"]), &said);
         assert_eq!(
             (at(&status, &["preview"]), at(&status, &["end"])),

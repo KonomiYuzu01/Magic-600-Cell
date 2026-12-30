@@ -22,6 +22,8 @@ public enum PreviewFollow { Keep, Show, Old, Drop, Done }
 /// </summary>
 public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, PreviewEnd? End, WordAtWork? Working)
 {
+    /// <summary>How many letters of the word at work are turned, and of how many, or null.</summary>
+    public (ulong Done, ulong Total)? Turned { get; init; }
     public const string NotShown = "the whole preview has not been on the screen yet, so nothing was committed; press again once it stands there";
     public const string Unread = "the session does not say which preview it holds, so nothing can be committed";
     public const string KeysFirst = "a key on its way goes first";
@@ -42,7 +44,10 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
         JsonElement root = document.RootElement, id = root.GetProperty("preview"), end = root.GetProperty("end"), work = root.GetProperty("computing");
         return new HostPreview(id.ValueKind == JsonValueKind.Null ? null : id.GetUInt64(), root.GetProperty("presented").GetBoolean(), root.GetProperty("remaining_ms").GetDouble(),
             end.ValueKind == JsonValueKind.Null ? null : new PreviewEnd(end.GetProperty("preview").GetUInt64(), end.GetProperty("state").GetString()!),
-            work.ValueKind == JsonValueKind.Null ? null : new WordAtWork(work.GetProperty("preview").GetUInt64(), work.GetProperty("letters").GetInt32()));
+            work.ValueKind == JsonValueKind.Null ? null : new WordAtWork(work.GetProperty("preview").GetUInt64(), work.GetProperty("letters").GetInt32()))
+        {
+            Turned = work.ValueKind != JsonValueKind.Null && work.TryGetProperty("done", out JsonElement done) ? (done.GetUInt64(), work.GetProperty("letters").GetUInt64()) : null,
+        };
     });
 
     private bool Is(ulong shown, string state) => End is { } end && end.Id == shown && end.State == state;

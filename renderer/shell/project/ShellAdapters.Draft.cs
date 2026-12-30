@@ -27,7 +27,7 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
 
     public string? Missing => null;
     /// <summary>What a close of the window or a switch of the solve would lose here, by name.</summary>
-    public IReadOnlyList<string> Unentered => _model?.Unentered ?? Array.Empty<string>();
+    public IReadOnlyList<(string Name, string Of)> Unentered => _model?.Unentered ?? Array.Empty<(string, string)>();
     public IReadOnlyList<string>? Steps(HostWord word) => _model?.Steps(word);
 
     public Control? Part(ChromeFrame frame, CommandRegistry registry)

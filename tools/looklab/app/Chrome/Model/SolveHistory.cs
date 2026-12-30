@@ -93,7 +93,7 @@ public sealed record HistoryQuestion(string Reading, bool Layout, long Entry, st
     {
         "undo" => $"Undo entry {Number(Entry)}?", "redo" => $"Redo entry {Number(Entry)}?",
         "return" => $"Return to \u201c{Mark!.Name}\u201d: {SolveHistory.Counted(Steps, "turn")}." + Orbits("More", Mark.Better) + Orbits("Fewer", Mark.Worse)
-            + " Roles, filters, layout and locks stay as they are now. One undo takes it back." + (Steps < SolveHistory.LongWay ? "" : SolveHistory.StandsStill),
+            + " Roles, filters, layout and locks stay as they are now. One undo takes it back." + (Steps < SolveHistory.LongWay ? "" : SolveHistory.TakesLong),
         "mark" => $"\u201c{Mark!.Name}\u201d is the place at entry {Number(Entry)}. Give the name to this place? The older place stays.",
         _ => Go + (Entry == 0 ? " to the start?" : $" to entry {Number(Entry)}?"),
     }) + (Lets ? " It lets go of protected orbits." : "");
@@ -117,11 +117,11 @@ public sealed class SolveHistory
     public const string OpenRow = "session.history", ShowRow = "history.show", ToggleRow = "history.entry.toggle", RollRow = "session.rollback", PartialRow = "session.undo.partial", MarkRow = "session.checkpoint.save", ReturnRow = "session.checkpoint.restore";
     // Before a name that the solver was asked about. No name has it, so the first press on a taken one agrees to nothing.
     internal const string Agreed = "\n", NeedsMark = "choose a marked place in History";
-    // A return is one call to the host, and no frame comes before it ends: 14 s for the longest one (3,000,000 turns). From so
-    // many turns on, about half a second, it is said first, and sent when its words have stood on the screen for some frames.
+    // A return is one act of the host, which it does beside the frame when it takes long: 14 s for the longest one (3,000,000
+    // turns). From so many turns on it is said first, and sent when its words have stood on the screen for some frames.
     public const long LongWay = 100_000;
     public const int ShownFrames = 4;
-    internal const string StandsStill = " The window stands still until it is done.";
+    internal const string TakesLong = " That takes a while.";
     public const string Again = "the history is being read again", NeedsEntry = "choose an entry in History", NoEntry = "the history has no such entry",
         NotAsked = "look at the question again", NoCount = "how many steps it takes is not known", NoText = "this word cannot be written as text";
     private static readonly Regex Named = new(@"\Ahistory:([0-9]{1,18})(?::([0-9]{1,18}))?\z", RegexOptions.CultureInvariant);
@@ -324,7 +324,7 @@ public sealed class SolveHistory
         string args = row == ReturnRow ? $"{{\"checkpoint\":{mark!.Reference}}}" : $"{{\"name\":{JsonSerializer.Serialize(mark?.Name ?? argument)},\"revision\":{Present!.Revision()}}}";
         var press = new SolvePress(0, false, row, agreed ? Confirmed(args) : args, agreed);
         if (mark?.Turns >= LongWay && row == ReturnRow)
-            (way, press) = ((press, $"Returning to \u201c{mark.Name}\u201d: {Counted(mark.Turns, "turn")}.{StandsStill}", ShownFrames), new SolvePress(0, false));
+            (way, press) = ((press, $"Returning to \u201c{mark.Name}\u201d: {Counted(mark.Turns, "turn")}.{TakesLong}", ShownFrames), new SolvePress(0, false));
         Safe.Raise(Changed);
         return press;
     }

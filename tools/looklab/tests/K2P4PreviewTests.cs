@@ -137,7 +137,7 @@ internal static partial class Program
         Equal(System.Text.RegularExpressions.Regex.Matches(panels, @"model\.Refusing \+= ").Count, 2, "the commit bar and the preview's panel do not both say it");
         Check(panels.Contains("Commit.Disabled = refusal != null && refusal != HostPreview.KeysFirst;", StringComparison.Ordinal), "a click beside a key on its way is lost without a word");
         string route = chrome.Split("void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)")[1].Split("// The console's echo of a call")[0];
-        K2P4InOrder(route, "a refused press", "if (presses.Old(press) is { } old)", "preview?.Refused(command, old);", "if (gated(command, argument) is { } why)", "preview?.Refused(command, why);");
+        K2P4InOrder(route, "a refused press", "if ((turns?.Held(command) ?? presses.Old(press)) is { } old)", "preview?.Refused(command, old);", "if (gated(command, argument) is { } why)", "preview?.Refused(command, why);");
         Check(preview.Contains("case ScrubRow when asked != null: if (preview.Scrub(argument, asked) is { } still) Refuse(ScrubRow, still); break;", StringComparison.Ordinal), "a scrub that does nothing is silent");
         K2P4InOrder(K2P4Method("private void Changed()"), "a cancel that the host refuses", "!leaves && !Clear()", "Refuse(CancelRow,");
         Check(K2P4Method("internal void Tick()").Contains("Model.MarkStale(RowWords.Plain(library.LastError(host)) ?? HostPreview.OutOfDate);", StringComparison.Ordinal), "a scrub that the host refuses is silent");

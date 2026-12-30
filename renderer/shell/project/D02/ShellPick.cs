@@ -189,6 +189,7 @@ public static class ShellPick
             if (library.PickPoll(host, t, out var pick) != HostLibrary.Ok)
             {
                 Pending.RemoveAt(i);
+                if (isClick && !retired) ClickLost?.Invoke(clicked);
                 continue;
             }
             if (pick.State == HostLibrary.PickPending)

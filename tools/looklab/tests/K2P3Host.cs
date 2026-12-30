@@ -161,10 +161,14 @@ internal static partial class Program
         public readonly Queue<(string Name, Action Does)> Posted = new();
         public void Key(string solve) => Posted.Enqueue((solve, () => Opens(solve)));
         private void Drain() { while (Posted.TryDequeue(out var one)) one.Does(); }
+        // A long act that runs beside the calls (keys.rs, long): no call waits for it, and each that needs the session is refused.
+        public string? Act;
+        public bool Waits => Act != null;
         public string? Prepare()
         {
             Calls.Add("prepare");
             if (Failing("prepare") is { } why) return why;
+            if (Act != null) return "KN7:busy.lane_full: the session is still busy with " + Act;
             Drain(); Take(); Then("prepare"); return null;
         }
         public void SettleKeys() => Prepare();
@@ -576,7 +580,7 @@ internal static partial class Program
             string id = JsonDocument.Parse(expect).RootElement.GetProperty("document").GetProperty("document").GetString()!;
             return Give("edit " + id, "documents", () =>
             {
-                if (Posted.Count > 0) return new { code = "KN7:busy.lane_full", opening = Opening };
+                if (Posted.Count > 0 || Act != null) return new { code = "KN7:busy.lane_full", opening = Opening };
                 if (Refused()) throw K2P3Refusal.Form("refused once");
                 if (NoEdit is { } why) throw K2P3Refusal.Form(why);
                 if (Stale(expect, null) is { } stale) return JsonNode.Parse(stale);

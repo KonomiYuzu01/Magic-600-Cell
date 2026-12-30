@@ -115,7 +115,7 @@ internal static partial class Program
     // Never 1: the solve keeps its unsaved texts. The solver is not asked about them, since nothing is lost.
     private static void K2PracticeAnUnsavedTextStaysWithTheSolve()
     {
-        using var desk = new K2PracticeDesk(); var window = new K2P2Window(desk.Solve); window.Text("let u = 1;"); window.Life.Beside = desk.Beside; window.Life.Drops = () => new[] { "a typed word" };
+        using var desk = new K2PracticeDesk(); var window = new K2P2Window(desk.Solve); window.Text("let u = 1;"); window.Life.Beside = desk.Beside; window.Life.Drops = () => new[] { new Loss("a typed word") };
         Equal(window.Asks(SessionLifecycle.Practice, null).End, SolveEnd.Asked); Equal((window.Life.Question!.Asks, window.Life.Question.Texts.Count, window.Life.Question.Lines.Count), (SolveAsks.Copy, 0, 1), "the solver is asked about a text that stays");
         int closes = window.Closes; Equal(window.Yes(SessionLifecycle.Practice).End, SolveEnd.Beside); desk.Steps(); Equal((desk.Beside.At, window.Closes, window.Docs.Docs.Values.Count(doc => doc.Dirty)), (CopyAt.Open, closes, 1), "the copy took a text of the solve");
     }

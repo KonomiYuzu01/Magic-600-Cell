@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
+using Magic600.Shell;
 
 // K2 gap package 11w: the window of a solve's record. Each case that the brief says must never happen has its test here. The first
 // one reads the host's own answer (solve-readings.json, case record); the others have a host of their own, whose receipts are those
@@ -44,6 +45,7 @@ internal static partial class Program
         public readonly Dictionary<string, object?> Value = new();
         public long Number, Seen;
         public string? Refuses; public bool There, Fails, Unknown; public ulong? Job;
+        public Unsent Unsent { get; } = new();
         public SolveMoment? At;
 
         public K2RecHost(string session = "s1", long order = 30, TimeZoneInfo? zone = null)
@@ -82,7 +84,7 @@ internal static partial class Program
         public SentCall Send(string row, string args, string expect)
         {
             Sent.Add((row, args, expect));
-            if (Refuses != null) return new SentCall(SentState.NotSent, Why: Refuses);
+            if (Refuses != null) return new SentCall(SentState.NotSent, Why: Refuses) { Busy = Refuses.StartsWith(ServiceAnswers.Busy, StringComparison.Ordinal) };
             if (Unknown) return new SentCall(SentState.Ended);
             if (row == SolveRecord.Export) return There ? new SentCall(SentState.NotSent, Why: "that file is there already") : new SentCall(SentState.Running, Job ?? 4);
             JsonNode all = JsonNode.Parse(args)!; string text = (string)all["text"]!; object? words = text.Length == 0 ? null : new { text, version = 2, earlier = (object?)null };
@@ -242,10 +244,10 @@ internal static partial class Program
     // Never 5, at the close of the window or of the solve.
     private static void K2RecordWordsAreAskedAboutAtTheClose()
     {
-        var host = new K2RecHost(); host.Model.Type("Mine,\nfor good, and more than a line of a question can hold in its whole length"); Sequence(host.Model.Unsaved, new[] { "Words of the record: \u201cMine, for good, and more than a line of…\u201d" });
-        host.Model.Choose(host.Of(20)); Equal(host.Model.Unsaved.Count, 0); host.Refuses = "no"; host.Model.Type("a"); host.Model.Choose(host.Of(30)); host.Model.Type("b"); Sequence(host.Model.Unsaved, new[] { "Words of the record: \u201ca\u201d", "Words of the record: \u201cb\u201d" });
-        Check(Repo(K2RecShell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Record.Unsaved.Select(words => new Loss(words)));", StringComparison.Ordinal), "the close is silent about them");
-        Check(Repo(K2RecShell + "ShellAdapters.Lifecycle.cs").Contains("Drops = () => ShellAdapters.Draft.Unentered.Concat(ShellAdapters.Record.Unsaved).Concat(ShellAdapters.Macros.Recording is { } recording", StringComparison.Ordinal), "a change of the solve is silent about them");
+        var host = new K2RecHost(); host.Model.Type("Mine,\nfor good, and more than a line of a question can hold in its whole length"); Sequence(host.Model.Unsaved.Select(one => one.Name), new[] { "Words of the record: \u201cMine, for good, and more than a line of…\u201d" });
+        host.Model.Choose(host.Of(20)); Equal(host.Model.Unsaved.Count, 0); host.Refuses = "no"; host.Model.Type("a"); host.Model.Choose(host.Of(30)); host.Model.Type("b"); Sequence(host.Model.Unsaved.Select(one => one.Name), new[] { "Words of the record: \u201ca\u201d", "Words of the record: \u201cb\u201d" });
+        Check(Repo(K2RecShell + "ShellAdapters.Services.cs").Contains("Draft.Unentered.Concat(Record.Unsaved).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording", StringComparison.Ordinal), "the close is silent about them");
+        Check(Repo(K2RecShell + "ShellAdapters.Lifecycle.cs").Contains("Drops = ShellAdapters.Typed,", StringComparison.Ordinal), "a change of the solve is silent about them");
         string view = Repo("tools/looklab/app/Chrome/Ui/RecordView.cs"); foreach (string saves in new[] { "field.FocusExited += model.Save;", "save.Pressed += model.Save;", "TreeExiting += model.Save;" }) Check(view.Contains(saves, StringComparison.Ordinal), "the field does not save: " + saves);
     }
 

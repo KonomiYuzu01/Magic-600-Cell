@@ -85,6 +85,9 @@ public sealed class EditorPanel : IShellModule
     private readonly TextChecks _checks;
     private readonly HFlowContainer _offers = new() { Visible = false };
     private bool _dirty = true;
+    // Whether the last check was made while a key or an act had the session.
+    private bool _again;
+    private bool Away => Context.Root is Shell { KeysWaiting: true };
     private bool _focused;
     private readonly OfferedWords _offered = new();
     /// <summary>How often the status line was told something, the same words again included.</summary>
@@ -536,6 +539,8 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _dirty = false;
+        // While the session is away nobody can say whose text this is with all that it imports, so it is checked once more after that.
+        _again = Away;
         var text = _code.Text;
         var digest = ServiceAnswers.Hash(text);
         var (author, lineage, puzzle) = (_ask?.Author, _ask?.Lineage ?? "[]", _puzzle);
@@ -1185,6 +1190,7 @@ public sealed class EditorPanel : IShellModule
         {
             SweepRows();
         }
+        _dirty |= _again && !Away;
         // Asked before the answers are taken: a library that is free now has given them all.
         var (before, free) = (_ask, !_checks.Busy);
         Sync();
@@ -1208,7 +1214,7 @@ public sealed class EditorPanel : IShellModule
         Whole();
         // The question for a run's end first answers every key on its way, in this thread: it waits until there is none, so
         // that a turn holds no frame.
-        if (Context.Root is Shell { KeysWaiting: true })
+        if (Away)
         {
             return;
         }

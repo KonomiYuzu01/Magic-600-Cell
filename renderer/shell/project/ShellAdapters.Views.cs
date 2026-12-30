@@ -138,8 +138,9 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _view.Clicked(D02.ShellPick.Pressed.Count, D02.ShellPick.Pressed.Found is { } chosen ? (chosen.Piece, chosen.Revision) : null);
         Dress(seat);
         // What the solver chose before a run is the run's: a click that has not come back, a piece that is being found, and the
-        // host's word of either, which would void a run that reads the solver's choices.
-        if (seat.Waits() || D02.ShellPick.Picking || ShellAdapters.Find.Seeks || !ShellAdapters.Filters.Told)
+        // host's word of either, which would void a run that reads the solver's choices. Behind a long act nothing waits: what comes
+        // then is refused.
+        if (seat.Busy() == null && (seat.Waits() || D02.ShellPick.Picking || ShellAdapters.Find.Seeks || !ShellAdapters.Filters.Told))
         {
             return;
         }
@@ -154,7 +155,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         {
             return;
         }
-        if (ShellAdapters.Services.Held() is { } no)
+        if ((seat.Busy() ?? ShellAdapters.Services.Held()) is { } no)
         {
             _view.Took();
             seat.Frame.Say(RowWords.Plain(no), true);
@@ -202,7 +203,11 @@ internal sealed class ViewsAdapter : IViewsAdapter
         {
             return false;
         }
-        library.OwnViewLeave(seat.Host, asks.Number, false);
+        // A refusal leaves the script to wait for its click.
+        if (library.OwnViewLeave(seat.Host, asks.Number, false) != HostLibrary.Ok)
+        {
+            seat.Frame.Say(RowWords.Plain(library.LastError(seat.Host)), true);
+        }
         return true;
     }
 

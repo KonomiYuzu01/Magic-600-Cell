@@ -1439,6 +1439,12 @@ fn arm(shell: &mut ShellHost, target: u64, ready: Option<Box<Ready>>) -> Result<
     Ok(Switch { ready, epoch, outcome })
 }
 
+/// Whether an undo at the head as it is now would cross the start of the open solve.
+pub(super) fn undo_crosses(shell: &ShellHost) -> bool {
+    let target = shell.turns.as_ref().and_then(|turns| turns.position().moves.undo_target);
+    shell.lifecycle.active.as_ref().zip(target).is_some_and(|(place, target)| place.undoes_start(target))
+}
+
 fn undo_available(shell: &mut ShellHost) -> bool {
     shell.turns.as_mut().and_then(|t| t.layer().ok()).is_some_and(|layer| layer.availability("session.undo").is_ok())
 }

@@ -101,6 +101,8 @@ public interface IRecordHost : ISolveReader
     bool IsThere(SentCall sent);
     void Ask(RecordFile file, string destination);
     void Say(string words, bool warns);
+    // Where words wait while a long act has the session.
+    Unsent Unsent { get; }
 }
 
 /// <summary>The record of the open solve, the place that the solver chose in it, and their words for each place until the host has
@@ -115,7 +117,11 @@ public sealed class RecordModel
     private readonly Dictionary<RecordPlace, Draft> drafts = new();
     private SolveMoment? present, of; private string? session, untold; private long? solve; private bool due; private (ulong Job, string Name)? writes;
 
-    public RecordModel(IRecordHost host, TimeZoneInfo? zone = null) => (this.host, this.zone) = (host, zone ?? TimeZoneInfo.Local);
+    public RecordModel(IRecordHost host, TimeZoneInfo? zone = null)
+    {
+        (this.host, this.zone) = (host, zone ?? TimeZoneInfo.Local);
+        host.Unsent.Went += Redraw;
+    }
     public event Action? Changed;
     public SolveMoment? Present => present;
     public SolveRecord? Shown { get; private set; }
@@ -135,15 +141,16 @@ public sealed class RecordModel
     public bool Writes => Shown != null && Place.Entry != Place.Solve && (drafts.ContainsKey(Place) || Place.Entry == null || Chosen != null);
     public bool Files => Place == new RecordPlace(Shown?.Solve ?? -1, null) || Place.Entry != Place.Solve && Chosen is { Orbits.Count: > 0 };
     public string Text => drafts.TryGetValue(Place, out Draft? typed) ? typed.Text : Stands;
-    public string? Why => drafts.TryGetValue(Place, out Draft? typed) ? typed.Why ?? (typed.Later ? untold : null) : null;
+    public string? Why => drafts.TryGetValue(Place, out Draft? typed) ? typed.Why ?? (typed.Later ? untold : host.Unsent.Of(Place) != null ? host.Unsent.Why : null) : null;
     // Words without a step of this solve to press for them: the host's own, and those that are typed here.
     public IReadOnlyList<RecordPlace> Loose => Shown is not { } r ? Array.Empty<RecordPlace>() : r.Elsewhere.Select(step => new RecordPlace(r.Solve, step.Entry))
         .Concat(drafts.Keys.Where(place => place.Solve != r.Solve || place.Entry != null && r.Step(place.Entry) == null)).Distinct().ToArray();
-    public IReadOnlyList<string> Unsaved => drafts.Values.Where(typed => !typed.Sent).Select(typed => RecordText.Short(typed.Text)).ToArray();
+    // By their beginning, and what exactly they are.
+    public IReadOnlyList<(string Name, string Of)> Unsaved => drafts.Where(one => !one.Value.Sent).Select(one => (RecordText.Short(one.Value.Text), $"{one.Key}: {one.Value.Text}")).ToArray();
 
     private void Redraw() => Safe.Raise(Changed);
     public void Close() { Forget(); Redraw(); }
-    private void Forget() { drafts.Clear(); (present, of, Shown, session, untold, solve, due, writes, Place, WithWords) = (null, null, null, null, null, null, false, null, default, false); }
+    private void Forget() { foreach (RecordPlace place in drafts.Keys) host.Unsent.Let(place); drafts.Clear(); (present, of, Shown, session, untold, solve, due, writes, Place, WithWords) = (null, null, null, null, null, null, false, null, default, false); }
 
     public void Take(CommandReceipt receipt)
     {
@@ -163,7 +170,8 @@ public sealed class RecordModel
     // At most one reading, after a change alone. First which solve is open, which a reset or its undo changes, then its record.
     public void Step(bool seen, bool waits)
     {
-        if (!seen || waits || !due || present is not { } at) return;
+        // Words that were typed before the state changed go once it is read, whether the record is in sight or not.
+        if (!seen && !drafts.Values.Any(typed => typed.Later) || waits || !due || present is not { } at) return;
         due = false; SolveRefusal? why = null; SolveRecord? record = null;
         if (solve is { } number)
         {
@@ -196,6 +204,8 @@ public sealed class RecordModel
     public void Type(string text)
     {
         if (!Writes || text == Text) return;
+        // Words that waited go again when the solver leaves them.
+        host.Unsent.Let(Place);
         if (text == Stands) drafts.Remove(Place); else drafts[Place] = new Draft(text);
         Redraw();
     }
@@ -205,17 +215,24 @@ public sealed class RecordModel
 
     private void Save(RecordPlace place)
     {
-        if (!drafts.TryGetValue(place, out Draft? typed) || typed.Sent || present is not { } at) return;
-        int length = typed.Text.EnumerateRunes().Count(); bool sent = false, later = false;
+        if (drafts.TryGetValue(place, out Draft? typed) && !typed.Sent && present != null) host.Unsent.Give(place, RecordText.Short(typed.Text), typed.Text, _ => Goes(place));
+    }
+
+    // Why the words wait for the session, or null: they went, or they stand here with the reason why not.
+    private string? Goes(RecordPlace place)
+    {
+        if (!drafts.TryGetValue(place, out Draft? typed) || typed.Sent || present is not { } at) return null;
+        bool busy = false; int length = typed.Text.EnumerateRunes().Count(); bool sent = false, later = false;
         string? why = length > Most ? $"{RecordText.Number(length)} characters: at most {RecordText.Number(Most)} can be kept" : (later = of != present) ? null
             : place.Solve != Shown!.Solve ? RecordText.OtherWords : place.Entry != null && Shown.Step(place.Entry) == null ? RecordText.GoneStep : null;
         if (why == null && !later)
         {
             SentCall call = host.Send(SolveRecord.Note, $"{{{RecordFile.Record(place)},\"text\":{JsonSerializer.Serialize(typed.Text)}}}", Expect.Opening(at.Opening));
-            sent = call.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; why = sent ? null : RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown;
+            busy = call.Busy; sent = call.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; why = sent ? null : RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown;
         }
         // The send may have gone over to another session, whose words these are not.
         if (drafts.TryGetValue(place, out Draft? still) && still == typed) drafts[place] = new Draft(typed.Text, why, sent, later);
+        return busy ? why : null;
     }
 
     // A press on "Save as file", which turns the switch off. Null: nothing to save, or the words for it could not be saved first.

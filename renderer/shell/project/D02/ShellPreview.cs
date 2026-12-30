@@ -552,6 +552,8 @@ namespace Magic600.Shell.D02
             var pending = Model.Pending!;
             // D02-01: the whole word in one call of the word commit, every twist or none; never a twist at a time.
             string? error = CommitWord(preview.CommitArgs(), asked);
+            // A long word is committed beside the frame, and the host's own answer ends its preview then (Take).
+            if (error == WordCommit.Runs) return;
             int done = error == null ? pending.Moves.Count : 0;
             ulong revision = 0;
             if (error == null)

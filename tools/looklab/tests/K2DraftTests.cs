@@ -670,16 +670,16 @@ internal static partial class Program
     // Never 4: a close or a switch asks although nothing would be lost, or loses a typed word without a word.
     private static void K2DraftACloseNamesATypedWordAndNothingElse()
     {
-        var host = new K2DraftHost(); void Names(string what, params string[] phases) => Sequence(host.Line.Unentered, phases.Select(phase => phase + ": a typed word that is not entered").ToArray(), what);
+        var host = new K2DraftHost(); void Names(string what, params string[] phases) => Sequence(host.Line.Unentered.Select(one => one.Name), phases.Select(phase => phase + ": a typed word that is not entered").ToArray(), what);
         Names("nothing typed"); host.Line.Press(SolveDraft.PhaseRow, "open:Core"); Names("an open field"); host.Types("Core", "word[1]"); Names("a typed word", "Core"); host.Types("Prepare", "wo"); Names("two", "Prepare", "Core");
         host.Types("Prepare", ""); host.Types("Prepare", "  "); Names("spaces", "Core"); host.Enters("Core"); host.Settle(); Names("entered"); host.Types("Core", "word[1, 2]"); host.Types("Core", "word[+1]"); Names("typed back to what the phase has");
         host.Types("Core", ""); Names("an emptied field"); host.Types("Core", "word[1, x]"); host.Enters("Core"); Names("a word that the host refused", "Core"); host.Line.Press(SolveDraft.EditRow, "drop:Core"); Names("thrown away"); host.Types("Core", "word[5]"); host.Line.Close(); Names("another solve");
         // The close of the window names each in its own question.
-        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));", StringComparison.Ordinal), "the close is silent about a typed word");
+        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Typed());", StringComparison.Ordinal), "the close is silent about a typed word");
         // A switch of the solve has one question, with a line for each; a yes to it is enough, and nothing typed asks nothing more.
-        IReadOnlyList<string> typed = Array.Empty<string>(); const string two = @"C:\solves\two", line = "This would be lost: Core: a typed word that is not entered";
+        IReadOnlyList<Loss> typed = Array.Empty<Loss>(); const string two = @"C:\solves\two", line = "This would be lost: Core: a typed word that is not entered";
         K2P2Window Begin() { var one = new K2P2Window(); one.Life.Drops = () => typed; return one; }
-        K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { "Core: a typed word that is not entered" };
+        K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { new Loss("Core: a typed word that is not entered", Of: "word[1]") };
         foreach (var (row, argument, does) in new[] { (SessionLifecycle.Resume, two, two), (SessionLifecycle.New, SessionLifecycle.Standard, "Puzzle: Standard"), (SessionLifecycle.Practice, @"C:\f\fixture.json", @"C:\f\fixture.json") })
         {
             window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines.Where(said => said != K2FaultsKept(window.Life)), new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
@@ -687,7 +687,7 @@ internal static partial class Program
             window = Begin(); window.Text("let a = 1;"); window.Asks(row, argument); Equal((window.Life.Question!.Texts.Count, window.Life.Question.Lines[^1]), (1, line), "with an unsaved text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice with a text");
         }
         window = Begin(); window.Asks(SessionLifecycle.Reset, null); Check(!window.Life.Question!.Lines.Contains(line), "a reset leaves the typed word where it is");
-        Check(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Contains("Drops = () => ShellAdapters.Draft.Unentered", StringComparison.Ordinal), "the switch does not know of typed words");
+        Check(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Contains("Drops = ShellAdapters.Typed,", StringComparison.Ordinal), "the switch does not know of typed words");
     }
 
     // Never 5: the field of a long word gives a key to the window, and Ctrl+Z there undoes a turn. Its keys run in Godot (K2DraftUi).

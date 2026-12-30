@@ -333,7 +333,7 @@ impl ShellHost {
     }
 
     fn opening_receipt(&mut self, job: u64, row: String, why: Option<(&str, bool)>) {
-        let open = self.turns.as_ref().map(|turns| turns.position().clone());
+        let open = self.known().map(|known| known.position);
         let at = open.or_else(|| self.retired.clone()).unwrap_or_else(|| nowhere(&self.kernel));
         let mut step = Step::session(Some(at.clone()), at);
         (step.source, step.row, step.job) = (Source::Job, Some(row), Some(job));

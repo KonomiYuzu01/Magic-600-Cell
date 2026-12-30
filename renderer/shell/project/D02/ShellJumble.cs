@@ -655,7 +655,8 @@ public static class ShellJumble
             ShellPick.SelectionChanged += InspectPicked;
             ShellPick.PlacesChanged += InspectPicked;
             // K2 P4-02: a click that came too late says so at the edge of the view that was clicked.
-            Action<ulong?> lost = view => frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, Presses.ClickMoved, true);
+            // K2: and one that a long act keeps away says that.
+            Action<ulong?> lost = view => frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, (parent as Shell)?.Busy ?? Presses.ClickMoved, true);
             ShellPick.ClickLost += lost;
             frame.TreeExiting += () =>
             {

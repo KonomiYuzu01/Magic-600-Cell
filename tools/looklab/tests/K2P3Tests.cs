@@ -314,7 +314,8 @@ internal static partial class Program
         }
         // Keys on their way are answered once, and the same edit goes again; while more of them come, the session is busy.
         var (last, field) = K2P3Script(); last.Posted.Enqueue(("nothing", () => { })); field.Type("typed"); Equal((last.Texts, last.Count("edit " + a)), ("typed", 2), "an edit over a key");
-        last.Posted.Enqueue(("nothing", () => { })); last.After("prepare", () => last.Posted.Enqueue(("nothing", () => { }))); field.Type("typed on"); Check(last.Texts == "typed" && field.View!.Unavailable!.Contains(SessionServices.BusyWords, StringComparison.Ordinal), "a busy session: " + field.View!.Unavailable);
+        last.Posted.Enqueue(("nothing", () => { })); last.After("prepare", () => last.Posted.Enqueue(("nothing", () => { }))); field.Type("typed on"); Equal((last.Texts, field.Editable, last.Services.Field.Held()), ("typed", true, SessionServices.BusyWords), "a busy session");
+        last.Prepare(); last.Services.Settle(); Equal((last.Texts, field.Text, last.Services.Field.Held()), ("typed on", "typed on", null), "after it");
     }
 
     // P3-28: while the session does not have what was typed, nothing runs that would leave it behind or go without it: the rows of the
@@ -737,7 +738,7 @@ internal static partial class Program
         string ends = Body(shell, "private void CloseSession()"); InOrder(ends, "a quit of the shell's own", "EndKeys(library);", "library.CloseSession("); InOrder(Body(shell, "private void EndKeys(HostLibrary library)"), "the keys at a quit", "library.KeyDrain(_host)"); Check(!ends.Contains("Services", StringComparison.Ordinal) && Regex.Matches(services + shell + results + adapter, "\"app\\.exit\"").Count == 1, "the exit is asked for in another place");
         InOrder(Body(shell, "private void SendTurn("), "a key of the history or of a macro", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord)", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)", "chord == Editor.EditorPanel.Key", "ShellAdapters.Services.Held() is { } held", "return;", ".KeyPost(");
         InOrder(Body(results, "private void AttachResults("), "the rows of the window", "ShellAdapters.Services.Follows(Gate, Losses);", "Prepare = ((ISessionHost)this).Prepare", "adapter.Attach(seat)"); InOrder(Body(adapter, "public void Follows("), "the guard", "gate.Guard = Held;");
-        InOrder(Body(adapter, "ISessionHost.InvokeOn("), "a call for what the solver saw", "library.InvokeOn(_host, expect, row, args, out var job) != HostLibrary.Ok", "_answer = library.Answer(_host);", "ServiceAnswers.IsStale(_answer)", "return (false, 0, SessionGate.Changed);", "CommandReceipt.CommandOf(_answer)"); Check(adapter.Contains("string? ISessionHost.Answer => _answer;", StringComparison.Ordinal), "the gate does not get the answer");
+        InOrder(Body(adapter, "ISessionHost.InvokeOn("), "a call for what the solver saw", "library.Act(_host, expect, row, args, out var job, out var ticket) != HostLibrary.Ok", "_answer = library.Answer(_host);", "ServiceAnswers.IsStale(_answer)", "return (false, 0, SessionGate.Changed);", "CommandReceipt.CommandOf(_answer)"); Check(adapter.Contains("string? ISessionHost.Answer => _answer;", StringComparison.Ordinal), "the gate does not get the answer");
         InOrder(Body(editor, "private void RunAtCaret()"), "a run at the cursor", "Held() is { } held", "return;", "SyncNow();", "Invoke("); InOrder(Body(editor, "private void Invoke(string row)"), "a macro's row", "Held() is { } held", "return;", "ShellAdapters.Services.Invoke(row)"); InOrder(Body(editor, "private void Check()"), "a check of the macro", "Held() is { } held", "return;", "SyncNow();", "_checks.Ask("); InOrder(Body(editor, "private void Activate()"), "an activation", "Held() is { } held", "return;", "_library.Activate(");
         foreach (string row in new[] { "private void Complete()", "private void Sync(string route = Typed)" }) Check(Body(editor, row).Contains("_unavailable != null", StringComparison.Ordinal), row + " reads a field that has no text to edit");
         // P3-25, P3-31: without the services the field is empty and takes nothing, and what was checked goes with its script.
@@ -764,7 +765,7 @@ internal static partial class Program
 
     private static void K2P3TheHostIsCalledInOnePlace()
     {
-        string[] calls = { "_library.Services(_host)", "_library.OpenFolder(_host", "_library.Documents(_host)", "_library.Document(_host", "_library.EditDocumentOn(_host", "_library.Views(_host)", "_library.JobResult(_host", "ibrary.InvokeOn(_host" };
+        string[] calls = { "_library.Services(_host)", "_library.OpenFolder(_host", "_library.Documents(_host)", "_library.Document(_host", "_library.EditDocumentOn(_host", "_library.Views(_host)", "_library.JobResult(_host", "ibrary.Act(_host" };
         foreach (string file in Directory.EnumerateFiles(Path.Combine(Root, "renderer", "shell", "project"), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
         {
             string text = File.ReadAllText(file), name = Path.GetFileName(file); bool adapter = name == "ShellAdapters.Services.cs";

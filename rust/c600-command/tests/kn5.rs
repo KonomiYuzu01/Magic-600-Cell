@@ -823,6 +823,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("take_jumble_scramble_job", false),
         ("finish_jumble_scramble_job", false),
     ];
+    // K2: who hears how far a long action is. It changes nothing of the action (`src/layer/effort.rs`).
+    let effort = [("watch_effort", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("check.rs", &check),
@@ -830,6 +832,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("computing.rs", &computing),
         ("documents.rs", &documents),
         ("earlier.rs", &earlier),
+        ("effort.rs", &effort),
         ("filter_check.rs", &[]),
         ("filter_eval.rs", &[]),
         ("filter_preview.rs", &filter_preview),

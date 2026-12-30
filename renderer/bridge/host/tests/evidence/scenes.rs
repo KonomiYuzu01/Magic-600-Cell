@@ -6,6 +6,7 @@ use super::*;
 use c600_command::digest;
 use c600_render::FakeCore;
 use c600_session::disk::{Disk, FsDisk};
+use c600_shell_host::acts::{m6h_act, ActStep};
 use c600_shell_host::filters::m6h_filter_prepare;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep};
 use c600_shell_host::preload::load_exact;
@@ -42,6 +43,7 @@ pub fn play(name: &str, root: &Path) {
         "m1" => m1(root),
         "m2-start" => m2::start(root),
         "rollback" => rollback(root),
+        "act" => act(root),
         "playback" => playback(root),
         "openings" => openings(root),
         "panics" => panics(root),
@@ -995,6 +997,47 @@ fn rollback(root: &Path) {
     run.key("KeyJ");
     left.store(i64::MAX, Ordering::SeqCst);
     run.key("KeyJ");
+    run.say_receipts();
+}
+
+/// A return over many entries that the press 101 begins, and the press 102 while it runs; that one's own undo comes after.
+fn act(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_ON);
+    let last = || run.receipts().pop().expect("a receipt");
+    for turn in 0..14 {
+        let revision = at(&last(), "after").clone();
+        let letter = [("cap", Value::Int(turn % 2 * 5)), ("letter", Value::Int(1)), ("revision", revision)];
+        run.invoke("jumble.twist.menu", json::object(letter));
+    }
+    let (goes, waits) = std::sync::mpsc::channel::<()>();
+    let waits = std::sync::Mutex::new(waits);
+    let watch = move |step| {
+        if step == ActStep::Turned(0) {
+            // It is told more than once; the end of the channel lets each go on.
+            let _ = waits.lock().expect("one worker").recv();
+        }
+    };
+    let expect = json::object([("opening", at(&last(), "opening").clone())]).canonical();
+    let order = number(&last(), "history/mechanical/undo/order");
+    let (row, args, mut job, mut ticket) = ("session.rollback", hint(order, 3).canonical(), 0, 0);
+    let (e, r, a) = (expect.as_bytes(), row.as_bytes(), args.as_bytes());
+    // SAFETY: a live handle, readable bytes and writable numbers.
+    unsafe {
+        (*run.host).watch_acts(Arc::new(watch));
+        m6h_evidence(1, 101, 0);
+        let act = m6h_act(run.host, e.as_ptr(), e.len(), r.as_ptr(), r.len(), a.as_ptr(), a.len(), &mut job, &mut ticket);
+        run.ok(act);
+        assert_ne!(ticket, 0, "it runs on");
+        m6h_evidence(1, 102, 0);
+        drop(goes);
+        let mut answer = M6hKeyAnswer::default();
+        while answer.ticket != ticket {
+            run.ok(m6h_key_poll(run.host, &mut answer));
+        }
+    }
+    let undo = at(&last(), "history/mechanical/undo").clone();
+    run.invoke("session.undo", json::object([("hint", undo)]));
     run.say_receipts();
 }
 

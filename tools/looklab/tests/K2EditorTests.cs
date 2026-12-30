@@ -279,7 +279,7 @@ internal static partial class Program
         Check(!Regex.IsMatch(read, @"Context\.|_code|_status|Say\("), "the worker touches the window or the host");
         // The editor is in every frame now, and its question for a run's end routes each waiting key in the frame's own thread (m6h_program_result,
         // ShellHost::turns): it is asked only while no key is on its way, so a turn never holds a frame.
-        InOrder(Body(panel, "public void OnFrame("), "a run's end is asked for between the keys", "Sync();", "Take();", "KeysWaiting: true", "return;", "Pump();");
+        InOrder(Body(panel, "public void OnFrame("), "a run's end is asked for between the keys", "Sync();", "Take();", "if (Away)", "return;", "Pump();");
         // Never 2: the library read the bytes whose digest the host knows, or the read fails.
         InOrder(read, "the bytes that are read", "_library.SetText(_editor, ask.Text)", "!= ask.Digest", "throw", "_library.SetAuthor(_editor, ", "_library.Diagnose(_editor)", "_library.Check(_editor)");
         InOrder(Body(panel, "private void Activate()"), "an activation is of the shown text", "SyncNow();", "_press.Step(", "ask, _checked?.Of, _checks.Busy)", "step != ActivateStep.Switch", "return;", "_library.Activate(");

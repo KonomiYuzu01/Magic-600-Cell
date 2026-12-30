@@ -78,7 +78,7 @@ internal static partial class Program
         string chrome = Repo(K2P4Shell + "ShellChrome.cs"), shell = Repo(K2P4Shell + "Shell.cs"), seen = Repo(K2P4Shell + "Shell.Presses.cs");
         Check(chrome.Contains("var presses = new Presses(gated, ", StringComparison.Ordinal), "the presses do not ask the one reason");
         string run = chrome.Split("void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)")[1].Split("// The console's echo of a call")[0];
-        K2P4InOrder(run, "a row", "RowPress press = presses.Take(command, argument, asked?.Saw);", "FlushMotion();", "turns?.FollowSolve() == true", "if (presses.Old(press) is { } old)", "if (gated(command, argument) is { } why)", "switch (command)", "SendRow(command, argument, asked)", "preview.Execute(command, argument, asked);");
+        K2P4InOrder(run, "a row", "RowPress press = presses.Take(command, argument, asked?.Saw);", "FlushMotion();", "turns?.FollowSolve() == true", "if ((turns?.Held(command) ?? presses.Old(press)) is { } old)", "if (gated(command, argument) is { } why)", "switch (command)", "SendRow(command, argument, asked)", "preview.Execute(command, argument, asked);");
         Check(run.Contains("asked is not { Queued: true } && (registry.Commands[command].Kind == \"commit\"", StringComparison.Ordinal), "a key that had its turn sends the keys behind it first");
         Check(chrome.Contains("gate.Run(command, argument, asked, gated)", StringComparison.Ordinal), "a row of the session is not judged at the state that it meets");
         // What is seen is the drawn revision and the preview of a presented frame; what stands is read after the keys ended.
@@ -176,7 +176,7 @@ internal static partial class Program
         Check(pick.Contains("public static event Action<ulong?>? ClickLost;", StringComparison.Ordinal), "nobody hears of a click that was too late");
         string step = pick.Split("public static bool Step(HostLibrary library, IntPtr host)")[1].Split("\n    }\n")[0];
         K2P4InOrder(step, "a click on an old picture", "_stale++;", "ClickLost?.Invoke(clicked);", "_dropped++;", "ClickLost?.Invoke(view);");
-        Check(jumble.Contains("ShellPick.ClickLost += lost;", StringComparison.Ordinal) && jumble.Contains("ShellPick.ClickLost -= lost;", StringComparison.Ordinal) && jumble.Contains("frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, Presses.ClickMoved, true);", StringComparison.Ordinal), "the click's view does not say that it was too late");
+        Check(jumble.Contains("ShellPick.ClickLost += lost;", StringComparison.Ordinal) && jumble.Contains("ShellPick.ClickLost -= lost;", StringComparison.Ordinal) && jumble.Contains("frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, (parent as Shell)?.Busy ?? Presses.ClickMoved, true);", StringComparison.Ordinal), "the click's view does not say that it was too late");
         // Ctrl+click on the held cap turns it, for what the solver saw at the click; its release follows in the same row.
         string click = K2P4Body(shell, "private bool GripClick(InputEventMouseButton up, (uint X, uint Y) at)\n    {");
         K2P4InOrder(click, "a turn by a click", "library.KeyFacts(_host, out var facts)", "D02.ShellPick.GripClick(", "Magic600.Chrome.Presses.GripMoved", "revision != _adoptedRevision", "Magic600.Chrome.Presses.TurnMoved", "ClickHits(pick, revision)", "Pressed = true }, qpc, facts);", "Pressed = false }, qpc);");

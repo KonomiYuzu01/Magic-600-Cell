@@ -19,6 +19,8 @@ public sealed class SolveRecordings
 
     private readonly HashSet<(string Name, long? Steps, string? Digest)> discarded = new();
 
+    // How many recordings have started: two of one name are not the same.
+    private long starts;
     public string? Capturing { get; private set; }
     public long CapturedSteps { get; private set; }
     public IReadOnlyList<SolveRecording> Items { get; private set; } = Array.Empty<SolveRecording>();
@@ -44,8 +46,9 @@ public sealed class SolveRecordings
     public const string StartNamed = RecPrefix;
     private string Starts(string name) => name.Length == 0 ? EffectiveName : name.Trim();
 
-    /// <summary>What a close, a new solve or another one would lose: the engine keeps a recording only once it has stopped.</summary>
-    public string? Running => Capturing is { } name ? $"The recording {name} that still runs, {SolveHistory.Counted(CapturedSteps, "step")}" : null;
+    /// <summary>What a close, a new solve or another one would lose, and how far it is: the engine keeps a recording only once it has
+    /// stopped.</summary>
+    public (string Name, string Of)? Running => Capturing is { } name ? ($"The recording {name} that still runs, {SolveHistory.Counted(CapturedSteps, "step")}", FormattableString.Invariant($"{starts}: {CapturedSteps}")) : null;
 
     public SolveRecording? Shown
     {
@@ -94,7 +97,7 @@ public sealed class SolveRecordings
         if (now.Mode != "jumble_off") { (Capturing, CapturedSteps) = (null, 0); return false; }
         bool ran = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
         if (ran && receipt.Row == "session.reset") { (Capturing, CapturedSteps) = (null, 0); return true; }
-        if (ran && receipt.Row == RecordingCall.Start) { (Capturing, CapturedSteps) = (Arg(receipt.Args, "name") ?? Capturing, 0); return true; }
+        if (ran && receipt.Row == RecordingCall.Start) { starts++; (Capturing, CapturedSteps) = (Arg(receipt.Args, "name") ?? Capturing, 0); return true; }
         if (ran && receipt.Row == RecordingCall.Stop)
         {
             string? stopped = Arg(receipt.Args, "recording") ?? Capturing;
