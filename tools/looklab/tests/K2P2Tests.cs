@@ -1073,12 +1073,14 @@ internal static partial class Program
         string Body(string text, string head) => text.Split(head)[1].Split("\n    }")[0];
         var quits = Directory.EnumerateFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(".godot", StringComparison.Ordinal))
             .Select(file => (Name: Path.GetFileName(file), Count: Regex.Matches(File.ReadAllText(file), @"\bQuit\([\w.]*\)|Environment\.Exit\(").Count)).Where(file => file.Count > 0).OrderBy(file => file.Name, StringComparer.Ordinal).ToArray();
-        Sequence(quits, new[] { ("Shell.cs", 6), ("ShellAdapters.Lifecycle.cs", 1), ("ShellJumble.cs", 3) }, "a new way out of the window: ask about unsaved text first (IServicesAdapter.Leaves), then name it here");
+        Sequence(quits, new[] { ("Shell.cs", 7), ("ShellAdapters.Lifecycle.cs", 1), ("ShellJumble.cs", 3) }, "a new way out of the window: ask about unsaved text first (IServicesAdapter.Leaves), then name it here");
         Check(shell.Contains("if (_exitAtFirstFrame)\n                    {\n                        GetTree().Quit();", StringComparison.Ordinal) && shell.Contains("_exitAtFirstFrame = System.Environment.GetEnvironmentVariable(\"M600_EXIT_AT_FIRST_FRAME\") == \"1\";", StringComparison.Ordinal), "a quit at the first frame needs no flag of a test");
         Check(driver.Contains("if (RunFile(\"d02-quit\") is { } quit && File.Exists(quit))\n        {\n            GetTree().Quit();", StringComparison.Ordinal), "a run's quit needs no file of its test");
         Check(Regex.IsMatch(Body(adapter, "private static void Leave(AdapterSeat seat)"), @"PropagateNotification\(\(int\)Node\.NotificationWMCloseRequest\);\s*if \(tree\.AutoAcceptQuit\)"), "the exit row goes round the window's own close");
         string failed = Body(shell, "public override void _Ready()").Split("the core did not open")[1];
         Check(Regex.IsMatch(failed, @"if \(!ShellAdapters\.Services\.Leaves\(BeginClose\)\)\s*\{\s*GetTree\(\)\.AutoAcceptQuit = false;\s*\}\s*else\s*\{\s*CloseCore\(\);"), "a failed start ends its session without the question");
+        // A unit's copy without its solve would stand in the record as one that the solver used and closed.
+        Check(Regex.IsMatch(failed, @"CloseCore\(\);\s*if \(PracticeWindow\.MustOpen\)\s*\{\s*GetTree\(\)\.Quit\(SessionLifecycle\.UnopenedExit\);\s*return;"), "a copy that did not open stays");
         // Before the frame stands there is nothing that a question could be about, and no sheet.
         string leaves = Body(Repo(K2P2Source + "ShellAdapters.Services.cs"), "public bool Leaves(Action again)");
         Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.Matches(leaves, "return true;").Count == 2 && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\)\);\s*return false;\s*\z"), "a window that asks goes on all the same");

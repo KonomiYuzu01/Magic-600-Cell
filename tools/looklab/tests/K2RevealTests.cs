@@ -218,8 +218,8 @@ internal static partial class Program
     // The private record: a key in an open list is told as any other, once, and the picture that the finder moves is no step of the solver's.
     private static void K2RevealTheRecordKeepsToTheSolver()
     {
-        string evidence = Repo(K2P4Shell + "Shell.Evidence.cs"); K2P4InOrder(evidence, "what is heard", "private void Heard(InputEvent input)", "is Popup { Visible: true, Unfocusable: false });", "if (_heard) Received(input);", "private void Received(InputEvent input)", "InputEventKey key => (long)key.PhysicalKeycode", "input is InputEventKey { Pressed: true, Echo: false }", "Evidence(1, _received);");
-        Check(Repo(K2P4Shell + "Shell.cs").Contains("if (_evidence != null && !_heard) Received(@event);", StringComparison.Ordinal), "a key is told twice");
+        string evidence = Repo(K2P4Shell + "Shell.Evidence.cs"); K2P4InOrder(evidence, "what is heard", "GetWindow().WindowInput += Received;", "private void Received(InputEvent input)", "InputEventKey key => (long)key.PhysicalKeycode", "input is InputEventKey { Pressed: true, Echo: false }", "Evidence(1, _received);");
+        Check(!Regex.IsMatch(Repo(K2P4Shell + "Shell.cs"), @"\bReceived\("), "a key is told twice");
         string pan = Repo(K2P4Shell + "D02/ShellPan.cs"); Equal(Regex.Matches(pan, @"\bSteps\+\+;").Count, 1); Check(pan.Contains("if (Dragging) Steps++;", StringComparison.Ordinal), "every move is counted");
         Check(Repo(K2P4Shell + "D03/RowsC.cs").Contains("[\"pan_steps\"] = ShellJumble.Pan.Steps", StringComparison.Ordinal) && Repo(K2FindOwn).Contains("pan.Move(HostLibrary.View,", StringComparison.Ordinal), "the count or the finder's move is another one");
     }

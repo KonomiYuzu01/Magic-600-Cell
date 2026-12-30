@@ -14,6 +14,9 @@ internal interface IPracticeAdapter : IShellAdapter
 
     /// <summary>This window closes, and asks the copy's to close too.</summary>
     void Leaves();
+
+    /// <summary>Whether the end of this window waits for a copy that still closes (<see cref="PracticeWindow.Holds"/>).</summary>
+    bool Holds();
 }
 
 internal static partial class ShellAdapters
@@ -36,6 +39,7 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     public string? Missing => null;
     public PracticeWindow? For(bool measured) => measured || D02.ShellJumble.Watched || PracticeWindow.Own ? null : _window;
     public void Leaves() => _window.Leaves();
+    public bool Holds() => _window.Holds();
 
     public void Attach(AdapterSeat seat)
     {
@@ -43,6 +47,7 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         _seat = seat;
         _window.Host = this;
         _window.Says = words => seat.Frame.Say(words, true);
+        _window.Tells = (launch, fate, code) => seat.Library?.Evidence(16, (long)launch, (ulong)fate | (ulong)code << 8);
         seat.Frame.Rebuilt += Redress;
         seat.Frame.Recoloured += Redress;
         Redress();
@@ -51,13 +56,13 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     public void Detach()
     {
         Leaves();
-        PracticeWindow.CloseEvidence();
+        _window.Goes();
         if (_seat is { } seat)
         {
             seat.Frame.Rebuilt -= Redress;
             seat.Frame.Recoloured -= Redress;
         }
-        (_window.Host, _window.Says, _seat) = (null, _ => { }, null);
+        (_window.Host, _window.Says, _window.Tells, _seat) = (null, _ => { }, (_, _, _) => { }, null);
     }
 
     public void Step(ulong adopted)
@@ -111,10 +116,12 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         var events = PracticeWindow.Events(System.Environment.GetEnvironmentVariable("M600_EVENTS_DIR") is { Length: > 0 } run ? run : null);
         var at = PracticeWindow.Beside(Place(new(window.Position, window.Size)), Place(DisplayServer.ScreenGetUsableRect(window.CurrentScreen)), window.Position.Y - window.GetPositionWithDecorations().Y,
             System.Environment.GetEnvironmentVariable(UnitSignals.Variable) == "1");
+        var arguments = PracticeWindow.Arguments(OS.HasFeature("template") ? null : ProjectSettings.GlobalizePath("res://"), events, at);
+        var variables = PracticeWindow.Variables(System.Environment.GetEnvironmentVariables().Keys.Cast<string>(), folder, events, ShellAdapters.Overlay.Session.SafeMode);
+        // The record is told of the copy last: its end is told from here on, whatever becomes of its start.
         var evidence = PracticeWindow.NextEvidence();
         if (evidence is { } ev) _seat?.Library?.Evidence(12, (long)ev.Launch);
-        return new(OS.GetExecutablePath(), PracticeWindow.Arguments(OS.HasFeature("template") ? null : ProjectSettings.GlobalizePath("res://"), events, at),
-            PracticeWindow.Variables(System.Environment.GetEnvironmentVariables().Keys.Cast<string>(), folder, events, ShellAdapters.Overlay.Session.SafeMode), evidence);
+        return new(OS.GetExecutablePath(), arguments, variables, evidence);
     }
 
     private static CopyPlace Place(Rect2I of) => new(of.Position.X, of.Position.Y, of.Size.X, of.Size.Y);

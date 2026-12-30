@@ -205,6 +205,11 @@ public partial class Shell : Control
             else
             {
                 CloseCore();
+                if (PracticeWindow.MustOpen)
+                {
+                    GetTree().Quit(SessionLifecycle.UnopenedExit);
+                    return;
+                }
             }
         }
         OpenChrome();
@@ -794,7 +799,6 @@ public partial class Shell : Control
             }
             let = true;
         }
-        if (_evidence != null && !_heard) Received(@event);
         _chrome?.SawInput(@event);
         // K2 P2: a letter or a digit with no view chosen is nobody's, and a held one acts once (Shell.Input.cs).
         if (@event is InputEventKey previewKey && (_chrome?.NobodyTakes(previewKey) == true
@@ -2193,7 +2197,10 @@ public partial class Shell : Control
             {
                 return;
             }
-            if (closing.IsCompleted || System.Diagnostics.Stopwatch.GetElapsedTime(Began) > CloseControlLimit)
+            // In a unit the practice copy, which was asked to close before, has a little time for it.
+            var waited = System.Diagnostics.Stopwatch.GetElapsedTime(Began);
+            if (waited < PracticeWindow.CloseLimit && ShellAdapters.Practice.Holds()) return;
+            if (closing.IsCompleted || waited > CloseControlLimit)
             {
                 SetProcess(false);
                 shell.FinishClose(closing.IsCompleted);
