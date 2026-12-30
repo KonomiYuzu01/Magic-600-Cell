@@ -185,7 +185,7 @@ internal static partial class Program
             && chrome.Contains("Routes.Place() == InputPlace.View && Frame.KeyCapture == null && Frame.OpenOverlay == null", StringComparison.Ordinal),
             "ShellChrome lacks keyboard-guarded TakeSeatKey");
         string shellSlice = Repo(K2P4Shell + "D02/ShellSlice.cs");
-        Check(shellSlice.Contains("CanEnter", StringComparison.Ordinal)
+        Check(shellSlice.Contains("SliceKeys.Of(Model, Now(revision)", StringComparison.Ordinal)
             && chrome.Contains("Routes.Place() is InputPlace.View or InputPlace.Nowhere", StringComparison.Ordinal),
             "ShellSlice lacks focus/overlay CanEnter guard");
     }
