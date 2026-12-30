@@ -333,7 +333,7 @@ public sealed partial class CommitBar : PanelContainer
                 var box = new SpinBox { Name = "Parameter" + i, MinValue = q.Min, MaxValue = q.Max, Step = 1, Value = q.Value, Prefix = q.Name, SizeFlagsVertical = SizeFlags.ShrinkCenter,
                     TooltipText = $"{q.Name}: {q.Min} to {q.Max}. A change rebuilds the preview." };
                 box.ValueChanged += v => { if ((int)v != q.Value) Safe.Raise(Parameter, index, (int)v); };
-                ParameterRow.AddChild(box);
+                PlainField.Keep(box.GetLineEdit()); ParameterRow.AddChild(box);
             }
             if (Parameters.Count > InlineParameters.Shown) ParameterRow.AddChild(ChromeWidgets.Text($"+{Parameters.Count - InlineParameters.Shown}", "DimLabel"));
             position = ChromeWidgets.Text("", "DimLabel"); row.AddChild(position);

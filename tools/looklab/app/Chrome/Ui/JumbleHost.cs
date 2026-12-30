@@ -827,7 +827,7 @@ public sealed partial class JumbleHost
         if (row == null)
         {
             row = new HBoxContainer { Name = "JumbleThreshold" };
-            var field = new LineEdit { Name = "Field", CustomMinimumSize = new Vector2(180, 0), TooltipText = "The cap map's threshold; Enter sets it, an empty field clears it" };
+            var field = new PlainField { Name = "Field", CustomMinimumSize = new Vector2(180, 0), TooltipText = "The cap map's threshold; Enter sets it, an empty field clears it" };
             field.TextSubmitted += text => SetThreshold(text);
             row.AddChild(field);
             row.AddChild(ChromeWidgets.Text("", "MicroLabel"));

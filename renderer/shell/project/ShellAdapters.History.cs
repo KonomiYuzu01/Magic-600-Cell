@@ -138,9 +138,12 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         }
         if (command == SolveHistory.MarkRow && argument is null && _panel is { } panel)
         {
-            _history.Show(false);
-            _history.Name();
-            seat.Frame.RevealAndFocus(DockSide.Right, "history", panel.PlaceName);
+            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () =>
+            {
+                _history.Show(false);
+                _history.Name();
+                ShellAdapters.Focus(panel.PlaceName);
+            });
             return;
         }
         _by = asked;
@@ -155,10 +158,10 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             seat.Frame.Say(SolveHistoryWords.Stands);
             return;
         }
-        // Focus mode shows the two views alone.
-        if (seat.Frame.Model.FocusMode) seat.Frame.Model.SetFocusMode(false);
-        seat.Frame.Reveal(DockSide.Right, "history");
+        ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _panel, OpenPanel, () => { });
     }
+
+    private static void OpenPanel(ChromeFrame frame) => frame.Reveal(DockSide.Right, "history");
 
     private void Send(AdapterSeat seat, string command, SolvePress press, UserEvent? asked)
     {

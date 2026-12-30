@@ -503,7 +503,7 @@ internal static partial class Program
         Check(SolveHistory.Handles(row, null) && !Instead.Rows.Contains(row), "nothing answers the row"); Equal((history.Why(row, null), new SolveHistory().Why(row, null)), ((string?)null, (string?)null), "it is refused");
         string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
         K2P4InOrder(adapter[adapter.IndexOf("public void Execute(", StringComparison.Ordinal)..], "the row", "if (command == SolveHistory.OpenRow)", "Open(seat);", "seat.Prepare()");
-        K2P4InOrder(adapter[adapter.IndexOf("private void Open(AdapterSeat seat)", StringComparison.Ordinal)..], "the panel", "_panel?.IsVisibleInTree() == true", "seat.Frame.Say(SolveHistoryWords.Stands)", "SetFocusMode(false)", "seat.Frame.Reveal(DockSide.Right, \"history\")");
+        K2P4InOrder(adapter[adapter.IndexOf("private void Open(AdapterSeat seat)", StringComparison.Ordinal)..], "the panel", "_panel?.IsVisibleInTree() == true", "seat.Frame.Say(SolveHistoryWords.Stands)", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _panel, OpenPanel, () => { });", "OpenPanel(ChromeFrame frame) => frame.Reveal(DockSide.Right, \"history\")");
     }
 
     private static void K2HistTheShellSendsWhatTheSolverAgreedTo()

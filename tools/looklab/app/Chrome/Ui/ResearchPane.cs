@@ -207,7 +207,7 @@ public sealed partial class ResearchPane : VBoxContainer
     // be made anew at any time; changed is what else of the form a stroke changes.
     private LineEdit Box(TokenSet t, ResearchModel model, ResearchLine line, ResearchControl control, string name, int width, string tip, Button set, Action? changed = null)
     {
-        var box = new LineEdit { Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
+        var box = new PlainField { OwnWords = name == "ResearchNameBox", Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
         box.SetMeta("research_box", ResearchModel.BoxOf(line, control));
         // The inputs that nobody has named yet stand last, and a box shows where its caret is.
         if (control.Argument == LiveResearch.InputsField) box.CaretColumn = box.Text.Length;

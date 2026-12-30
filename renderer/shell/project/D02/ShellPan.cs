@@ -123,7 +123,7 @@ public sealed class ShellPan
             return false;
         }
         _offsets[view] = after;
-        Steps++;
+        if (Dragging) Steps++; // The finder moves the picture too, and that is no step of the solver's.
         return true;
     }
 

@@ -68,7 +68,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (_seat is not { } seat) return;
         if (seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette) palette.Model.Forms = LiveArguments.Form;
         if (_field != null || seat.Frame.FindChild("InspectorStrip", true, false) is not InspectorStrip strip) return;
-        var field = _field = new LineEdit { Name = "FindField", PlaceholderText = "Find a piece or a place", TooltipText = $"The name of {Found.Form} (Enter)", CustomMinimumSize = new Vector2(220, 0) };
+        var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find a piece or a place", TooltipText = $"The name of {Found.Form} (Enter)", CustomMinimumSize = new Vector2(220, 0) };
         field.TextSubmitted += name => seat.Run(Found.Row, name, UserEvent.Click("find field"));
         strip.Model.Changed += () => field.Visible = strip.Model.Piece == null;
         // The strip keeps the field's height without it, so the views below do not move with a selection.
@@ -139,7 +139,9 @@ internal sealed class FindAdapter : IShellAdapter
     {
         if (seat.Library is not { } library) return;
         SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment at) where T : class => library.SolveRead(seat.Host, request, at) is var answer && seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer;
-        if (_find.StepNext(Read, piece => Show(seat, library, new Found("piece", piece, "", [], null, null, null), null)) is { } next) Say(seat, next.Text, next.Refused, NextRow);
+        bool selected = false;
+        if (_find.StepNext(Read, piece => selected = Show(seat, library, new Found("piece", piece, "", [], null, null, null), null)) is { } next) Say(seat, next.Text, next.Refused, NextRow);
+        if (selected) Back(seat);
         string? turn = null;
         var said = _find.Step(Read, (found, view) =>
         {
@@ -148,8 +150,21 @@ internal sealed class FindAdapter : IShellAdapter
             return true;
         });
         if (said is not { } end) return;
-        Say(seat, end.Refused || !Turn(seat, turn) ? end.Text : end.Text + ". It is outside Global's picture; zoom out to see it", end.Refused);
-        if (!end.Refused && _field is { } field && GodotObject.IsInstanceValid(field)) { field.Clear(); field.ReleaseFocus(); }
+        // What a view does not show is said in one sentence: which piece or place it is, also under the name that was typed, and its cell.
+        Say(seat, end.Refused || !Turn(seat, turn) ? end.Text : Outside(end.Text[..end.Text.IndexOf(':')], (D02.ShellPick.Selection?.Cell ?? Cell)!.Value), end.Refused);
+        if (end.Refused) return;
+        if (_field is { } field && GodotObject.IsInstanceValid(field)) { field.Clear(); field.ReleaseFocus(); }
+        Back(seat);
+    }
+
+    private static string Outside(string what, int cell) => $"{what}{(what.Contains(' ') ? "," : " is")} on {CapNaming.Cell(cell)}, outside Global's picture";
+
+    // What was found is there for the keys of a view, so the view that was chosen last has the keyboard again, unless the solver went on
+    // to another text or panel meanwhile.
+    private void Back(AdapterSeat seat)
+    {
+        var owner = seat.Frame.GetViewport()?.GuiGetFocusOwner();
+        if (seat.Frame.Choice?.Back(owner != null && owner != _field || seat.Frame.OpenOverlay != null, seat.Frame.LocalHide.Hidden) is { } view) seat.Frame.Choose(view);
     }
 
     private static void Say(AdapterSeat seat, string text, bool warning, string row = Found.Row) =>

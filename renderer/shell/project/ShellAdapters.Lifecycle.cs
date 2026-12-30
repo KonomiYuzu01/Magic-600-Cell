@@ -883,7 +883,7 @@ internal sealed partial class SolveStartView : VBoxContainer
         return button;
     }
 
-    private static LineEdit Field(string name, string empty) => new() { Name = name, PlaceholderText = empty, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private static LineEdit Field(string name, string empty) => new PlainField { Name = name, PlaceholderText = empty, SizeFlagsHorizontal = SizeFlags.ExpandFill };
 }
 
 /// <summary>One of the two bodies on the question of a new solve (SM-07): a drag of the pointer turns it, Left and Right take it to

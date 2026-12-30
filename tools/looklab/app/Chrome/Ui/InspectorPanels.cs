@@ -115,7 +115,7 @@ public sealed partial class ValueField : HBoxContainer
     public void BeginEdit(string? start = null)
     {
         if (Editor != null || Field.IsFact) return;
-        Editor = new LineEdit { Text = start ?? Field.Display, CustomMinimumSize = Value.CustomMinimumSize, SelectAllOnFocus = start == null };
+        Editor = new PlainField { Text = start ?? Field.Display, CustomMinimumSize = Value.CustomMinimumSize, SelectAllOnFocus = start == null };
         Value.Visible = false; AddChild(Editor); Editor.GrabFocus();
         if (start != null) Editor.CaretColumn = start.Length;
         Editor.TextSubmitted += text => Type(text);

@@ -65,6 +65,10 @@ public sealed class ViewChoice
         Chosen = null; Safe.Raise(Changed);
     }
 
+    // The view that has the keyboard again after a find that selected something, for its name was typed and that gave the view up: the
+    // one that was chosen last. Null where a view is chosen, or where the solver went on to another text or panel (elsewhere).
+    public string? Back(bool elsewhere, bool localHidden) => Kept || Chosen != null || elsewhere ? null : Last == Local && localHidden ? Global : Last;
+
     public static string? Context(string? view) => view == null ? null : view == Local ? "local-view" : "global-view";
 
     // What is said where a key needs a view and none is chosen. The keys are those of the key map in force.
