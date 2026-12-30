@@ -69,37 +69,81 @@ fn nonempty<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 
 struct Documents {
     hashes: Value,
-    times: BTreeMap<&'static str, Time>,
+    files: Value,
+    rule: Option<Time>,
     views: String,
     counter: bool,
 }
 
+const PARTS: [(&str, usize); 6] = [("plan", 1), ("document", 2), ("checker", 3), ("report", 3), ("views", 3), ("rule", 2)];
+
+fn saved<'a>(saves: &'a [Save], file: &str) -> impl DoubleEndedIterator<Item = &'a Save> {
+    let path = sha256_hex(file.as_bytes());
+    saves.iter().filter(move |s| !s.copy && s.row > 0 && s.file.as_ref() == Some(&path) && s.wrote.as_deref().is_some_and(digest))
+}
+
+impl Documents {
+    // Record::saves is chronological. The last text saved before a press can differ from the closing text.
+    fn changed(&self, part: &str, saves: &[Save], before: Time) -> Option<bool> {
+        let file = self.files.get(part)?.as_str()?;
+        let prior = saved(saves, file).rfind(|s| (s.launch, s.at) < before)?;
+        Some(prior.wrote.as_deref()? != self.hashes.get(part)?.as_str()?)
+    }
+}
+
 impl Played<'_> {
-    fn document(&self, name: &str, saves: &[Save]) -> Result<(String, Time, String)> {
-        let file = format!("files/{name}.6cs");
-        let data = read_capped(&self.world.join(&file), 16 << 20, &file)?;
-        check_seal(&data, field(self.sealed, &file)?, &file)?;
-        let (path, sha) = (sha256_hex(file.as_bytes()), sha256_hex(&data));
+    fn parts(&self) -> Result<BTreeMap<&str, String>> {
+        let mut names = BTreeMap::new();
+        if self.extra.get("parts").is_some() {
+            for pair in list(self.extra, "parts")? {
+                let Some([Value::String(part), Value::String(file)]) = pair.as_array() else {
+                    return Err(missing("expected [part, file] in parts.json"));
+                };
+                known(PARTS.iter().any(|&(name, _)| name == part), "unknown EJ part")?;
+                known(names.insert(part.as_str(), file.clone()).is_none(), "EJ part named twice")?;
+            }
+        }
+        for file in names.values() {
+            known(file.strip_prefix("files/").is_some_and(|leaf| !matches!(leaf, "" | "." | "..")
+                && !leaf.contains(['/', '\\', ':', '\0'])), "invalid EJ document name")?;
+        }
+        Ok(names)
+    }
+
+    fn document(&self, file: &str, saves: &[Save]) -> Result<(String, Time, String)> {
+        let seal = field(self.sealed, file)?;
+        let data = read_capped(&self.world.join(file), 16 << 20, file)?;
+        check_seal(&data, seal, file)?;
+        let sha = sha256_hex(&data);
         let body = String::from_utf8(data).map_err(|_| missing(format!("unreadable {file}")))?;
         known(!body.trim().is_empty(), &format!("empty {file}"))?;
-        let saved = saves
-            .iter()
-            .filter(|s| !s.copy && s.row > 0 && s.file.as_ref() == Some(&path) && s.wrote.as_ref() == Some(&sha))
+        let saved = saved(saves, file)
+            .find(|s| s.wrote.as_ref() == Some(&sha))
             .map(|s| (s.launch, s.at))
-            .min()
             .ok_or_else(|| missing(format!("no recorded save of {file}")))?;
         Ok((sha, saved, body))
     }
 
     fn documents(&self, saves: &[Save], said: &mut Findings) -> Documents {
-        let mut docs = Documents { hashes: object([]), times: BTreeMap::new(), views: String::new(), counter: false };
-        for (name, line) in [("plan", 1), ("document", 2), ("checker", 3), ("report", 3), ("views", 3), ("rule", 2)] {
-            if name == "rule" && !docs.counter {
+        let empty = || Documents { hashes: object([]), files: object([]), rule: None, views: String::new(), counter: false };
+        let mut docs = empty();
+        let Some(names) = said.check(2, self.parts()) else { return docs };
+        let mut used = BTreeSet::new();
+        for (name, line) in PARTS {
+            if name == "rule" && !docs.counter && !names.contains_key(name) {
                 continue;
             }
-            if let Some((sha, time, body)) = said.check(line, self.document(name, saves)) {
+            let file = names.get(name).cloned().unwrap_or_else(|| format!("files/{name}.6cs"));
+            if !used.insert(file.clone()) {
+                said.add(line, missing("one document named for two EJ parts"));
+                return empty();
+            }
+            if let Some((sha, time, body)) = said.check(line, self.document(&file, saves)) {
                 docs.hashes = extend(docs.hashes, [(name, text(&sha))]);
-                docs.times.insert(name, time);
+                docs.files = extend(docs.files, [(name, text(&file))]);
+                if name == "rule" {
+                    docs.rule = Some(time)
+                }
                 if name == "document" {
                     docs.counter = body.lines().next() == Some("# EJ counterexample")
                 }
@@ -111,7 +155,7 @@ impl Played<'_> {
         docs
     }
 
-    fn view(&self, record: &Record, docs: &Documents) -> Result<()> {
+    fn view(&self, record: &Record, docs: &Documents, saves: &[Save]) -> Result<bool> {
         let view = field(self.extra, "view")?;
         let (look, command) = (nat(view, "look")?, string(view, "command")?);
         let entry = command.strip_prefix("tool.views.").unwrap_or("");
@@ -127,11 +171,11 @@ impl Played<'_> {
             source.split(|c: char| c.is_whitespace() || matches!(c, '(' | ';')).filter(|s| !s.is_empty()).collect();
         known(
             words.windows(2).any(|w| w == ["module", "views"]) && words.windows(3).any(|w| w == ["export", "view", entry]),
-            "view entry missing from views.6cs",
+            "view entry missing from the saved script",
         )?;
         known(self.pictures.iter().any(|p| p.0 == look && Some(&p.1) == view.get("image")), "missing matched view picture")?;
-        let time = docs.times.get("views").ok_or_else(|| missing("missing views.6cs"))?;
-        record.shown_job(look, command, *time).map_err(|_| missing("no delivered picture following the saved view's run"))
+        let time = record.shown_job(look, command).map_err(|_| missing("no delivered picture following the view's run"))?;
+        docs.changed("views", saves, time).ok_or_else(|| missing("no save of the views file before its run"))
     }
 
     fn history(&self, record: &Record) -> Result<History> {
@@ -143,6 +187,8 @@ impl Played<'_> {
         };
         let others = self.others.iter().map(|rep| list(rep, "entries")).collect::<Result<Vec<_>>>()?;
         for (entries, skip) in std::iter::once((self.main, self.prepared)).chain(others.into_iter().map(|e| (e, 0))) {
+            let mut creating = skip == 0;
+            let mut previous = "";
             for e in entries {
                 for key in ["before", "after"] {
                     if let Some(state) = e.get(key).and_then(Value::as_str) {
@@ -152,11 +198,30 @@ impl Played<'_> {
                 if !nat(e, "number").is_ok_and(|n| n > skip) || string(e, "history")? != "moves" {
                     continue;
                 }
-                let act = record.act(e).map_err(|_| missing("unmatched action on the puzzle"))?;
-                let press = record.press(&act).map_err(|_| missing("no input for the action on the puzzle"))?;
-                history.first = history.first.min((act.launch, nat(press.row, "at")?));
+                // Held::stand publishes the start/ commands in epoch 1. SolveMix runs
+                // after reopening. An epoch boundary alone never starts another mix.
+                let row = string(e, "row")?;
+                let pair = (previous, row);
+                if creating && ((nat(e, "epoch")? == 1 && string(e, "command")?.starts_with("start/"))
+                    || matches!(pair, ("session.new", "session.scramble") | ("jumble.on", "jumble.scramble")))
+                {
+                    previous = row;
+                    continue;
+                }
+                let setup = creating
+                    && matches!(pair, ("session.scramble", "operation.execute") | ("jumble.scramble", "jumble.word.commit"))
+                    && e.get("origin").and_then(|o| o.get("kind")) == Some(&text("scramble"));
+                creating = false;
+                let time = if setup {
+                    let (launch, action, _) = record.action(e).map_err(|_| missing("unmatched initial mix"))?;
+                    (launch, nat(action, "at")?)
+                } else {
+                    let act = record.act(e).map_err(|_| missing("unmatched action on the puzzle"))?;
+                    let press = record.press(&act).map_err(|_| missing("no input for the action on the puzzle"))?;
+                    history.first = history.first.min((act.launch, nat(press.row, "at")?));
+                    (act.launch, nat(act.action, "at")?)
+                };
                 if string(e, "after_domain")? == "jumble" {
-                    let time = (act.launch, nat(act.action, "at")?);
                     history
                         .seen
                         .entry(string(e, "after")?.to_owned())
@@ -263,7 +328,7 @@ fn states(unit: &Played, docs: &Documents, history: &History, said: &mut Finding
     if docs.counter {
         if let Some(time) = counter {
             proofs.retain(|t| *t < time);
-            if docs.times.get("rule").is_some_and(|rule| *rule >= time) {
+            if docs.rule.is_some_and(|rule| rule >= time) {
                 said.add(2, bad("rule written after its counterexample"));
             }
         } else {
@@ -347,10 +412,12 @@ pub(crate) fn judge(unit: Played) -> es::Judged {
     let saves = record.as_ref().and_then(|r| r.saves(unit.log).ok()).unwrap_or_default();
     let docs = unit.documents(&saves, &mut said);
     let mut needed = 3;
+    let (mut plan_changed, mut views_changed) = (None, None);
     if let Some(record) = record {
-        said.check(3, unit.view(&record, &docs));
+        views_changed = said.check(3, unit.view(&record, &docs, &saves));
         if let Some(history) = said.check(1, unit.history(&record)) {
-            if docs.times.get("plan").is_some_and(|time| *time >= history.first) {
+            plan_changed = docs.changed("plan", &saves, history.first);
+            if docs.hashes.get("plan").is_some() && plan_changed.is_none() {
                 said.add(1, bad("plan saved after the first action on the puzzle"));
             }
             needed = states(&unit, &docs, &history, &mut said);
@@ -368,6 +435,9 @@ pub(crate) fn judge(unit: Played) -> es::Judged {
     said.0.facts = object([
         ("closed", text(unit.closed)),
         ("documents", docs.hashes),
+        ("files", docs.files),
+        ("plan_changed", plan_changed.map_or(Value::Null, Value::Bool)),
+        ("views_changed", views_changed.map_or(Value::Null, Value::Bool)),
         ("counterexample", Value::Bool(docs.counter)),
         ("needed", int(needed as u64)),
     ]);

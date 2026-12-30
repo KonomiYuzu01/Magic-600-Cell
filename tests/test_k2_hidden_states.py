@@ -24,8 +24,15 @@ class Check(unittest.TestCase):
         self.runs = []
         self.success = True
         self.docs = {key: key for key in ("checker", "document", "plan", "report", "views")}
-        self.facts = {"closed": "seal", "documents": self.docs}
+        self.facts = {"closed": "seal", "documents": self.docs, "files": {"checker": "files/checker.6cs"}}
         self.packet = {"pictures": []}
+        suffix = ".exe" if sys.platform == "win32" else ""
+        self.judge, self.fixtures, self.runtime = [
+            self.root / (name + suffix) for name in ("judge", "fixtures", "c600-shell-runtime")
+        ]
+        for program in (self.judge, self.fixtures, self.runtime):
+            program.touch()
+            program.chmod(0o755)
 
     def stub(self, args, *, capture_output, **kwargs):
         self.assertTrue(capture_output)
@@ -49,7 +56,7 @@ class Check(unittest.TestCase):
 
     def call(self, filename):
         args = [str(self.unit), "--states", str(self.states), "--work", str(self.work), "--start", "fixture",
-                "--judge", "judge", "--fixtures", "fixtures", "--out", str(self.root / filename)]
+                "--judge", str(self.judge), "--fixtures", str(self.fixtures), "--out", str(self.root / filename)]
         with (patch.object(ej.handoff, "build_handoff", return_value=self.packet),
               patch.object(ej.subprocess, "run", side_effect=self.stub), contextlib.redirect_stdout(io.StringIO()) as output):
             code = ej.main(args)
@@ -88,6 +95,29 @@ class Check(unittest.TestCase):
         del self.docs["document"]
         self.assertEqual(self.call("one")[0], 4)
         self.assertFalse(self.runs)
+
+    def test_missing_program_does_not_reserve_a_journal(self):
+        self.solve(1)
+        for program in (self.judge, self.fixtures, self.runtime):
+            with self.subTest(program=program.name):
+                program.unlink()
+                self.assertEqual(self.call(program.name + ".json")[0], 4)
+                self.assertFalse(list(self.work.glob("checks/*")))
+                self.assertFalse(self.runs)
+                program.touch()
+                program.chmod(0o755)
+        self.call("fixed")
+        self.assertEqual(len(self.runs), 1)
+
+    def test_judge_resolves_the_checker_in_parts(self):
+        self.solve(1)
+        parts = [["checker", "files/my check.6cs"]]
+        (self.work / "parts.json").write_text(json.dumps(parts))
+        self.facts["files"] = {"checker": parts[0][1]}
+        self.call("with-parts")
+        self.assertEqual(self.packet["ej"]["parts"], parts)
+        args, = self.runs
+        self.assertEqual(args[args.index("--checker") + 1], self.unit / "world" / parts[0][1])
 
     def test_edited_answer_is_incomplete_and_not_replaced(self):
         self.solve(1)

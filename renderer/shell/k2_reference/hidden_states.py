@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -64,6 +66,17 @@ def judge(args, packet, temp, stage):
 
 
 def run(args):
+    # Resolve the same sibling runtime that the fixtures program starts, before reserving any journal.
+    for key in ("judge", "fixtures"):
+        program = shutil.which(str(getattr(args, key)))
+        if not program:
+            print(f"Unprovable. Cannot find the --{key} executable.")
+            return 4
+        setattr(args, key, Path(program).resolve())
+    runtime = "c600-shell-runtime.exe" if sys.platform == "win32" else "c600-shell-runtime"
+    if not shutil.which(str(args.fixtures.with_name(runtime))):
+        print("Unprovable. Cannot find c600-shell-runtime beside the fixtures executable.")
+        return 4
     cfg = load(args.unit / "unit.json") or {}
     world = Path(cfg.get("world", args.unit / "world"))
     for path in [args.work, args.out]:
@@ -75,6 +88,9 @@ def run(args):
     view = next((r["view"] for r in readers if isinstance(r, dict) and "view" in r), None)
     packet["ej"] = {"finder_model": args.finder, "view": view, "readers": readers, "states": [],
                     "settle": load(args.work / "settle.json")}
+    parts = args.work / "parts.json"
+    if parts.exists():
+        packet["ej"]["parts"] = load(parts)
     with tempfile.TemporaryDirectory(dir=args.work) as folder:
         temp = Path(folder)
         code, result = judge(args, packet, temp, "before.json")
@@ -82,11 +98,15 @@ def run(args):
         facts = before.get("facts") or {}
         docs = facts.get("documents", {})
         required = {"plan", "checker", "document", "views", "report"}
+        for pair in packet["ej"].get("parts") or []:
+            if isinstance(pair, list) and pair and pair[0] == "rule":
+                required.add("rule")
         if facts.get("counterexample"):
             required.add("rule")
         if (before.get("task_judge") == "EJ" and before["end"] == "finish" and before["general"] == "Passed"
                 and required <= docs.keys()):
-            packet["ej"]["states"] = collect(args.states, args.work, args.fixtures, world / "files/checker.6cs", facts)
+            checker = world / facts["files"]["checker"]
+            packet["ej"]["states"] = collect(args.states, args.work, args.fixtures, checker, facts)
             code, result = judge(args, packet, temp, "after.json")
         with args.out.open("xb") as out:
             out.write(result.read_bytes())

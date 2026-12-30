@@ -379,7 +379,7 @@ fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -
 
 /// G5: every commit has one press of the solver of its own. What contradicts that is found first, also behind a commit of which
 /// something is missing.
-fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64) -> Result<()> {
+fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64, task: &str) -> Result<()> {
     let (mut used, mut rollback, mut open) = (BTreeSet::new(), None::<(String, u64)>, None);
     // The rows of each launch: the program's, the driver's and its inputs.
     let mut launches = BTreeMap::new();
@@ -397,10 +397,14 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
         let launch = nat(opened, "launch")?;
         let (own, mine, sent) = launches.get(&launch).ok_or_else(|| gone("launch"))?;
         let find = |test: &dyn Fn(&Value) -> bool| own.iter().copied().find(|r| test(r));
-        let act = find(&|r| is(r, "action") && nat(r, "order").ok() == Some(order)).ok_or_else(|| gone("action row"))?;
+        // EJ can leave a second solve and resume the first in this same launch. Each has its own order.
+        let began = |act: &Value| find(&|r| is(r, "begin") && r.get("work") == act.get("work") && r.get("id") == act.get("id"));
+        let act = find(&|r| is(r, "action") && nat(r, "order").ok() == Some(order)
+            && (task != "EJ" || began(r).is_some_and(|b| b.get("opening") == opened.get("opening"))))
+            .ok_or_else(|| gone("action row"))?;
         ensure(act.get("state") == e.get("after"), "another state than the replay's")?;
         if e.get("before") == e.get("after") && !matches!(string(e, "kind")?, "turn"|"word"|"undo"|"redo"|"partial_undo"|"rollback_step"|"jumble_on"|"jumble_off"|"protection"|"layout_change") { return Ok(()); }
-        let begun = find(&|r| is(r, "begin") && r.get("work") == act.get("work") && r.get("id") == act.get("id")).ok_or_else(|| gone("begin row"))?;
+        let begun = began(act).ok_or_else(|| gone("begin row"))?;
         let begun = find(&|r| is(r, "begin") && string(r, "work").ok() == Some("dispatch")
             && if string(act, "work").ok() == Some("dispatch") { r.get("id") == act.get("id") } else { r.get("command") == begun.get("command") })
             .ok_or_else(|| gone("begin row"))?;
@@ -678,7 +682,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
 
         // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
         let ends = || general_ends(&sbodies, &cbodies);
-        let general = || ends().and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared));
+        let general = || ends().and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared, &task));
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
             general()?;
@@ -804,6 +808,30 @@ pub fn unit(unit_folder: &Path, start: &Path, out: &Path, opts: UnitOptions<'_>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ej_same_order_in_two_solves_after_resume() {
+        let row = |kind: &str, fields: &[(&str, Value)]| {
+            let all = [("kind", text(kind)), ("launch", int(2))].into_iter().chain(fields.iter().cloned());
+            Value::Object(all.map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let mut rows = vec![];
+        for (id, epoch, state) in [(1, 12, "other"), (2, 13, "main")] {
+            rows.push(row("opening", &[("opening", int(id)), ("epoch", int(epoch))]));
+            rows.push(row("press", &[("id", int(id)), ("at", int(id))]));
+            rows.push(row("begin", &[("id", int(id)), ("work", text("dispatch")), ("opening", int(id))]));
+            rows.push(row("dispatch", &[("id", int(id)), ("row", text(&sha256_hex(b"jumble.twist.menu"))),
+                ("press", int(id)), ("events", int(0))]));
+            rows.push(row("action", &[("id", int(id)), ("work", text("dispatch")), ("order", int(502)), ("state", text(state))]));
+            rows.push(row("closing", &[("opening", int(id))]));
+        }
+        let choices = [row("press", &[("press", int(2)), ("at", int(2))]),
+                       row("pressed", &[("press", int(2)), ("at", int(3)), ("events", int(1)), ("outcome", text("done"))])];
+        let turn = row("turn", &[("number", int(502)), ("epoch", int(13)), ("caller", text("shell")),
+            ("row", text("jumble.twist.menu")), ("after", text("main"))]);
+        let report = object([("entries", Value::Array(vec![turn]))]);
+        general_commits(&report, &rows, &choices, 501, "EJ").unwrap();
+    }
 
     #[test]
     fn a_key_is_down_until_it_is_let_go() {

@@ -108,7 +108,8 @@ impl<'a> Record<'a> {
         self.host.get(&launch).ok_or(Unprovable)
     }
 
-    pub fn act(&self, entry: &Value) -> Check<Act<'a>> {
+    // A journal action can belong to setup work without a routed input.
+    pub(crate) fn action(&self, entry: &Value) -> Check<(u64, &'a Value, &'a Value)> {
         let opened = self.host.values().flat_map(|l| l.all("opening")).copied().filter(|r| r.get("epoch") == entry.get("epoch"));
         let opened = one(opened)?;
         let (launch, opening) = (n(opened, "launch")?, opened.get("opening").ok_or(Unprovable)?);
@@ -116,7 +117,13 @@ impl<'a> Record<'a> {
         let begun = |r: &Value| host.of("begin", s(r, "work").unwrap_or(""), n(r, "id").unwrap_or(0)).next();
         let action = one(host.of("action", "", n(entry, "number")?).filter(|r| begun(r).is_some_and(|b| b.get("opening") == Some(opening))))?;
         if action.get("state") != entry.get("after") { return Err(Contradiction) }
-        let route = self.route(launch, begun(action).ok_or(Unprovable)?)?;
+        Ok((launch, action, begun(action).ok_or(Unprovable)?))
+    }
+
+    pub fn act(&self, entry: &Value) -> Check<Act<'a>> {
+        let (launch, action, begun) = self.action(entry)?;
+        let opening = begun.get("opening").ok_or(Unprovable)?;
+        let route = self.route(launch, begun)?;
         if s(route, "row")? != sha256_hex(s(entry, "row")?.as_bytes()) { return Err(Contradiction) }
         Ok(Act { launch, action, opening, route })
     }
@@ -245,7 +252,7 @@ impl<'a> Record<'a> {
     }
 
     /// A completed job of the named tool, followed in this launch by the picture delivered to the solver.
-    pub(crate) fn shown_job(&self, look: u64, command: &str, after: (u64, u64)) -> Check<()> {
+    pub(crate) fn shown_job(&self, look: u64, command: &str) -> Check<(u64, u64)> {
         let &&(_, ref image, key, _) = self.pictures.get(&look).ok_or(Unprovable)?;
         let route = sha256_hex(command.as_bytes());
         for (&launch, driver) in &self.driver {
@@ -259,12 +266,13 @@ impl<'a> Record<'a> {
                     .any(|d| d.get("delivery") == r.get("delivery") && n(d,"at").is_ok_and(|t| t >= sent)));
             if seen.get("frame") != Some(image) || !host.all("delivery").iter().any(shown)
                 || !driver.all("delivery").iter().any(delivered) { return Err(Unprovable) }
-            for job in host.all("begin").iter().filter(|r| s(r,"work") == Ok("job")) {
+            for job in host.all("begin").iter().rev().filter(|r| s(r,"work") == Ok("job")) {
                 let Some(end) = host.of("end","job",n(job,"id")?).next() else { continue };
                 if s(end,"fate")? != "completed" || n(end,"seq")? >= n(frame,"seq")? { continue }
-                let sent = self.route(launch, job)?;
-                if s(sent,"row")? == route && (launch,n(sent,"at")?) > after && self.pressed(launch,sent).is_ok() {
-                    return Ok(())
+                // An opening job has no dispatch. Only a routed, pressed job can prove the view.
+                let Ok(sent) = self.route(launch, job) else { continue };
+                if s(sent,"row")? == route && self.pressed(launch,sent).is_ok() {
+                    return Ok((launch,n(sent,"at")?))
                 }
             }
         }

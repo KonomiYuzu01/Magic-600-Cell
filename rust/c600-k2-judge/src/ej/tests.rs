@@ -60,10 +60,12 @@ fn reader(model: &str, view: &Value) -> Value {
 }
 struct Scene {
     world: PathBuf,
+    launch: u64,
     sealed: Value,
     rows: Vec<Value>,
     choices: Vec<Value>,
     entries: Vec<Value>,
+    others: Vec<Value>,
     start: Value,
     extra: Value,
     pictures: Vec<m1::Picture>,
@@ -76,6 +78,9 @@ impl Drop for Scene {
 
 impl Scene {
     fn new() -> Self {
+        Self::on_launch(1)
+    }
+    fn on_launch(launch: u64) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let world = std::env::temp_dir().join(format!("ej-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&world).unwrap();
@@ -89,10 +94,12 @@ impl Scene {
         ]);
         let mut s = Self {
             world,
+            launch,
             sealed: object([]),
             rows: vec![],
             choices: vec![],
             entries: vec![],
+            others: vec![],
             start: object([
                 ("task", text("EJ4")),
                 ("heights", layers()),
@@ -140,12 +147,12 @@ impl Scene {
     fn host<const N: usize>(&mut self, t: u64, k: &str, fields: [(&str, Value); N]) {
         self.rows.push(extend(
             object(fields),
-            [("kind", text(k)), ("at", int(t)), ("seq", int(t)), ("launch", int(1)), ("from", text("host"))],
+            [("kind", text(k)), ("at", int(t)), ("seq", int(t)), ("launch", int(self.launch)), ("from", text("host"))],
         ));
     }
     fn driver<const N: usize>(&mut self, t: u64, k: &str, fields: [(&str, Value); N]) {
         self.choices
-            .push(extend(object(fields), [("kind", text(k)), ("at", int(t)), ("launch", int(1)), ("from", text("driver"))]));
+            .push(extend(object(fields), [("kind", text(k)), ("at", int(t)), ("launch", int(self.launch)), ("from", text("driver"))]));
     }
     fn begin(&mut self, t: u64, name: &str) {
         self.driver(t, "press", [("press", int(t)), ("keys", int(1)), ("row", int(t))]);
@@ -185,7 +192,7 @@ impl Scene {
             start: &self.start,
             prepared: 0,
             main: &self.entries,
-            others: &[],
+            others: &self.others,
             rows: &self.rows,
             choices: &self.choices,
             log: &[],
@@ -423,4 +430,209 @@ fn an_extra_solve_precludes_a_hidden_state() {
     });
     assert_eq!(result.outcome, Unprovable);
     assert_eq!(result.facts.get("needed"), Some(&int(2)));
+}
+
+// Held::stand publishes a whole opening without routes. SolveMix then stages a
+// scramble, previews it and commits it on the newly opened solve, all on one press.
+fn new_solve(mixed: bool, turned: bool) -> Scene {
+    let mut s = Scene::on_launch(2);
+    s.launch = 1;
+    let boundary = |kind, epoch, state| object([
+        ("kind", text(kind)), ("epoch", int(epoch)), ("before", hash(state)), ("after", hash(state)),
+    ]);
+    let action = |order, epoch, command: &str, row, before, after, origin| object([
+        ("number", int(order)), ("epoch", int(epoch)), ("command", text(command)), ("row", text(row)),
+        ("history", text("moves")), ("before", hash(before)), ("after", hash(after)),
+        ("after_domain", text(if order == 1 { "full" } else { "jumble" })), ("origin", origin),
+    ]);
+    let mut entries = vec![boundary("genesis", 1, "full")];
+    s.host(1, "opening", [("epoch", int(1)), ("opening", int(1)), ("genesis", hash("new"))]);
+    for (id, command, row, after) in [(1, "start/1", "session.new", "full"), (2, "start/2", "jumble.on", "home")] {
+        entries.push(action(id, 1, command, row, "full", after, object([("kind", text("workspace"))])));
+        s.host(3 * id, "begin", [("work", text("dispatch")), ("opening", int(1)), ("id", int(id)), ("command", hash(command))]);
+        s.host(3 * id + 1, "action", [("work", text("dispatch")), ("id", int(id)), ("order", int(id)), ("state", hash(after))]);
+        s.host(3 * id + 2, "end", [("work", text("dispatch")), ("id", int(id)), ("fate", text("committed"))]);
+    }
+    s.host(9, "closing", [("opening", int(1))]);
+    entries.push(boundary("epoch", 12, "home"));
+    s.host(10, "opening", [("epoch", int(12)), ("opening", int(2)), ("genesis", hash("new"))]);
+    if mixed {
+        s.driver(11, "press", [("press", int(3)), ("keys", int(1)), ("row", int(3))]);
+        s.host(11, "press", [("id", int(3))]);
+        s.driver(12, "pressed", [("press", int(3)), ("events", int(1)), ("outcome", text("done"))]);
+        for (id, row) in [(3, "jumble.scramble"), (4, "operation.preview"), (5, "jumble.word.commit")] {
+            let command = format!("shell/12/{}", id - 2);
+            let at = 10 * id;
+            s.host(at, "begin", [("work", text("dispatch")), ("opening", int(2)), ("id", int(id)), ("command", hash(&command))]);
+            s.host(at + 1, "dispatch", [("row", hash(row)), ("press", int(3)), ("events", int(0)), ("id", int(id))]);
+            let job = id != 5;
+            let (work, key) = if job { ("job", id - 2) } else { ("dispatch", id) };
+            if job {
+                s.host(at + 2, "end", [("work", text("dispatch")), ("id", int(id)), ("fate", text("running"))]);
+                s.host(at + 3, "begin", [("work", text(work)), ("opening", int(2)), ("id", int(key)), ("command", hash(&command))]);
+            }
+            if id != 4 {
+                let order = if job { 3 } else { 4 };
+                let after = if job { "home" } else { "mixed" };
+                let origin = if job { object([("kind", text("workspace"))]) } else {
+                    object([("kind", text("scramble")), ("generator", text("c600-jumble-scramble-10000-1")),
+                            ("lattice_length", int(10000)), ("length", int(6)), ("seed", int(7))])
+                };
+                entries.push(action(order, 12, &command, row, "home", after, origin));
+                s.host(at + 4, "action", [("work", text(work)), ("id", int(key)), ("order", int(order)), ("state", hash(after))]);
+            }
+            s.host(at + 5, "end", [("work", text(work)), ("id", int(key)), ("fate", text(if id == 4 { "completed" } else { "committed" }))]);
+        }
+    }
+    s.host(60, "closing", [("opening", int(2))]);
+    if turned {
+        s.launch = 3;
+        entries.push(boundary("epoch", 13, "mixed"));
+        s.host(1, "opening", [("epoch", int(13)), ("opening", int(1)), ("genesis", hash("new"))]);
+        s.begin(5, "jumble.twist.menu");
+        let begun = s.rows.iter_mut().rev().find(|r| is(r, "begin")).unwrap();
+        put(begun, "command", hash("shell/13/1"));
+        entries.push(action(5, 13, "shell/13/1", "jumble.twist.menu", "mixed", "turned", object([("kind", text("turn"))])));
+        s.host(8, "action", [("work", text("dispatch")), ("id", int(5)), ("order", int(5)), ("state", hash("turned"))]);
+        s.host(9, "end", [("work", text("dispatch")), ("id", int(5)), ("fate", text("committed"))]);
+    }
+    s.launch = 2;
+    s.rows.sort_by_key(|r| nat(r, "launch").unwrap());
+    s.choices.sort_by_key(|r| nat(r, "launch").unwrap());
+    s.others.push(object([("entries", Value::Array(entries))]));
+    s
+}
+
+#[test]
+fn opened_without_a_turn() {
+    new_solve(false, false).want(Passed);
+}
+
+#[test]
+fn mixed_before_the_plan_is_not_a_turn_but_never_hidden() {
+    let mut s = new_solve(true, false);
+    s.want(Passed);
+    for state in ["home", "mixed"] {
+        put(s.state(0), "state_digest", hash(state));
+        let result = s.judge();
+        assert_eq!(result.outcome, Unprovable);
+        assert_eq!(result.facts.get("needed"), Some(&int(1)));
+        assert!(result.open.iter().any(|reason| reason.contains("given or reached")));
+    }
+}
+
+#[test]
+fn resumed_new_solve_turn_still_needs_its_press() {
+    let mut s = new_solve(true, true);
+    s.want(Passed);
+    put(s.state(0), "state_digest", hash("turned"));
+    s.want(Unprovable);
+    put(s.state(0), "state_digest", hash("A"));
+    s.choices.retain(|r| r.get("launch") != Some(&int(3)));
+    s.want(Unprovable);
+}
+
+#[test]
+fn the_first_real_turn_in_another_solve_sets_the_plan_deadline() {
+    let mut s = new_solve(true, true);
+    for row in s.rows.iter_mut().chain(&mut s.choices) {
+        if row.get("launch") == Some(&int(2)) {
+            put(row, "launch", int(4));
+        }
+    }
+    assert_eq!(s.judge().lines, [Failed, Passed, Passed, Passed]);
+}
+
+#[test]
+fn the_mix_is_an_earlier_observation_for_a_counterexample() {
+    let mut s = new_solve(true, false);
+    s.save(81, "rule", "the rule");
+    s.save(86, "document", "# EJ counterexample\nstatement");
+    s.turn(100, "seen", "counter");
+    for i in 0..2 {
+        put(s.reader(i), "document", hash("# EJ counterexample\nstatement"));
+    }
+    let mut broken = answer("counter");
+    put(&mut broken, "holds", Value::Bool(false));
+    put(&mut s.extra, "states", Value::Array(vec![broken, answer("given"), answer("seen"), answer("mixed")]));
+    s.want(Passed);
+}
+
+#[test]
+fn an_opening_job_before_the_view_has_no_route() {
+    let mut s = Scene::new();
+    s.host(5, "begin", [("work", text("job")), ("opening", int(0)), ("id", int(1)), ("command", hash("opening/1"))]);
+    s.host(6, "end", [("work", text("job")), ("id", int(1)), ("fate", text("completed"))]);
+    s.rows.sort_by_key(|row| nat(row, "seq").unwrap());
+    s.want(Passed);
+    s.rows.retain(|r| !is(r, "dispatch") || r.get("id") != Some(&int(70)));
+    s.want(Unprovable);
+}
+
+#[test]
+fn the_first_plan_save_counts_but_the_final_text_needs_its_own_save() {
+    let mut s = Scene::new();
+    s.save(90, "plan", "revised plan");
+    s.want(Passed);
+    assert_eq!(s.judge().facts.get("plan_changed"), Some(&Value::Bool(true)));
+    s.rows.retain(|r| !is(r, "saved") || r.get("id") != Some(&int(10)));
+    assert_eq!(s.judge().lines[0], Failed);
+    let mut s = Scene::new();
+    s.save(90, "plan", "revised plan");
+    s.rows.retain(|r| !is(r, "saved") || r.get("id") != Some(&int(90)));
+    s.want(Unprovable);
+}
+
+#[test]
+fn a_later_comment_keeps_the_picture_but_a_first_save_after_the_run_does_not() {
+    let mut s = Scene::new();
+    let final_text = format!("{VIEWS}\n# question");
+    s.save(90, "views", &final_text);
+    put(get(&mut s.extra, "view"), "source", hash(&final_text));
+    for i in 0..2 {
+        put(get(s.reader(i), "view"), "source", hash(&final_text));
+    }
+    s.want(Passed);
+    assert_eq!(s.judge().facts.get("views_changed"), Some(&Value::Bool(true)));
+    s.rows.retain(|r| !is(r, "saved") || r.get("id") != Some(&int(20)));
+    assert_eq!(s.judge().lines[2], Unprovable);
+}
+
+#[test]
+fn operator_names_roles_not_digests() {
+    let mut s = Scene::new();
+    let mut parts = Vec::new();
+    for (role, alias) in [("plan", "outline"), ("checker", "test"), ("document", "claim"), ("views", "charts"), ("report", "notes")] {
+        let (from, to) = (format!("files/{role}.6cs"), format!("files/{alias}.6cs"));
+        fs::rename(s.world.join(&from), s.world.join(&to)).unwrap();
+        let Value::Object(sealed) = &mut s.sealed else { panic!() };
+        let seal = sealed.remove(&from).unwrap();
+        sealed.insert(to.clone(), seal);
+        let saved = s.rows.iter_mut().find(|r| r.get("row") == Some(&hash(&from))).unwrap();
+        put(saved, "row", hash(&to));
+        parts.push(Value::Array(vec![text(role), text(&to)]));
+    }
+    s.want(Unprovable);
+    put(&mut s.extra, "parts", Value::Array(parts.clone()));
+    s.want(Passed);
+    assert_eq!(s.judge().facts.get("files").unwrap().get("checker"), Some(&text("files/test.6cs")));
+    parts.push(parts[0].clone());
+    put(&mut s.extra, "parts", Value::Array(parts.clone()));
+    s.want(Unprovable);
+    parts.pop();
+    put(&mut s.extra, "parts", Value::Array(parts.clone()));
+    put(&mut s.sealed, "files/test.6cs", Value::Null);
+    s.want(Unprovable);
+}
+
+#[test]
+fn duplicate_or_shared_part_is_not_evidence_even_with_default_files() {
+    let mut s = Scene::new();
+    let plan = Value::Array(vec![text("plan"), text("files/plan.6cs")]);
+    put(&mut s.extra, "parts", Value::Array(vec![plan.clone(), plan]));
+    s.want(Unprovable);
+    put(&mut s.extra, "parts", Value::Array(vec![Value::Array(vec![text("report"), text("files/views.6cs")])]));
+    s.want(Unprovable);
+    put(&mut s.extra, "parts", Value::Array(vec![Value::Array(vec![text("plan"), text("files/document.6cs")])]));
+    s.want(Unprovable);
 }
