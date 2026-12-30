@@ -3499,6 +3499,16 @@ class Private(Case):
                     self.assertEqual(result["record"], "kept")
                     self.assertEqual(self.read(), 0)
 
+    def test_every_word_that_the_program_can_write_is_known_here(self):
+        """One word more in the program's rows, and the first of them would end the record of a unit."""
+        source = (ROOT / "renderer/bridge/host/src/evidence.rs").read_text(encoding="utf-8")
+        rows = source[source.index("fn body(&self, launch: u64)"):source.index("pub(crate) struct Record {")]
+        said = set(re.findall(r'\(\s*"([a-z_]+)"', rows))
+        for name in ("KINDS", "FATES"):
+            said |= set(re.findall(r'"([a-z_]+)"', re.search(rf"const {name}: .*?=\s*\[(.*?)\];", source, re.DOTALL)[1]))
+        self.assertLessEqual({"layout_press", "dispatch", "density", "superseded"}, said)
+        self.assertEqual(said - private_record.WORDS, set())
+
     def test_r5_a_wait_that_is_given_up_is_given_up_once(self):
         """A program that never says that a result stands costs its ten seconds once and not before each action."""
         self.straight()
