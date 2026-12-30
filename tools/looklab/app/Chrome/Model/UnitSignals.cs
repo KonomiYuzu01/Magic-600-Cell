@@ -21,18 +21,21 @@ public sealed class UnitSignals : IDisposable
     private readonly string _directory;
     private readonly HashSet<ulong> _recorded = new();
     private readonly Action<bool>? _onFlush;
+    private readonly Func<string, Stream> _creates;
     private FileStream? _previews;
     private bool _systemClose, _externalClose;
 
-    private UnitSignals(string directory, string? siblingFiles, FileStream previews, Action<bool>? onFlush)
+    private UnitSignals(string directory, string? siblingFiles, FileStream previews, Action<bool>? onFlush, Func<string, Stream>? creates)
     {
         (_directory, SiblingFiles, _previews, _onFlush) = (directory, siblingFiles, previews, onFlush);
+        _creates = creates ?? (path => new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
     }
 
     public string? SiblingFiles { get; }
     public bool ReadyWritten { get; private set; }
 
-    public static UnitSignals? TryOpen(Func<string, string?> env, Action<bool>? onFlush = null)
+    // creates: makes the file of a kept text, which must not be there yet. A test gives a disk that is full.
+    public static UnitSignals? TryOpen(Func<string, string?> env, Action<bool>? onFlush = null, Func<string, Stream>? creates = null)
     {
         if (env(Variable) != "1") return null;
         string? dir = env("M600_EVENTS_DIR");
@@ -40,7 +43,7 @@ public sealed class UnitSignals : IDisposable
         if (env("M600_PRACTICE") == "1" && Path.GetFileName(dir)?.StartsWith("practice-", StringComparison.Ordinal) != true) return null;
         if (string.IsNullOrEmpty(dir) || !Path.IsPathFullyQualified(dir) || !Directory.Exists(dir)) return null;
         var stream = new FileStream(Path.Combine(dir, PreviewsFile), FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete, 4096, FileOptions.None);
-        return new UnitSignals(dir, SiblingFilesFolder(env("M600_SESSION_DIR")), stream, onFlush);
+        return new UnitSignals(dir, SiblingFilesFolder(env("M600_SESSION_DIR")), stream, onFlush, creates);
     }
 
     public static ulong? WholePreview(bool done, bool working, PreviewStatus? status, ulong hostId, bool hasRefusal, ulong headRevision, ulong shownRevision, int sentPrefix, int movesCount, float sentPhase, string? wholeCommitRefusal) =>
@@ -80,7 +83,6 @@ public sealed class UnitSignals : IDisposable
         string.IsNullOrWhiteSpace(overlayDir) ? null : overlayDir.TrimEnd('/', '\\') + "-files.txt";
 
     public static bool ShouldSkipCloseQuestion(bool unitMode, bool externalClose) => unitMode && externalClose;
-    public static bool CloseRefused(bool stays, string error) => stays;
     public static long StripResizeStyles(long style) => style & ~(0x00040000L | 0x00010000L);
     public static bool IsBlockedSystemCommand(ulong wParam) => (wParam & 0xFFF0UL) is 0xF030UL or 0xF000UL;
     public static bool NeedsWindowRelock(bool minimized, bool windowed, int width, int height) => !minimized && (!windowed || width != Width || height != Height);
@@ -109,19 +111,26 @@ public sealed class UnitSignals : IDisposable
         return external;
     }
 
+    // Keeps a text that the session did not take in a file of its own, for a person. Its path, or null where it could not be kept: a
+    // file that is there is passed by, any other failure ends it, and none stays that has only a part of the text.
     public string? SaveUnsaved(string text)
     {
         for (int n = 1; n < 100000; n++)
         {
             string path = Path.Combine(_directory, $"unsaved-{n}.txt");
+            if (File.Exists(path)) continue;
+            Stream? made = null;
             try
             {
-                using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-                byte[] bytes = Utf8NoBom.GetBytes(text);
-                fs.Write(bytes, 0, bytes.Length);
+                using (made = _creates(path)) made.Write(Utf8NoBom.GetBytes(text));
                 return path;
             }
-            catch (IOException) when (File.Exists(path)) { }
+            catch (IOException) when (made == null && File.Exists(path)) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (made != null) try { File.Delete(path); } catch (Exception still) when (still is IOException or UnauthorizedAccessException) { }
+                return null;
+            }
         }
         return null;
     }

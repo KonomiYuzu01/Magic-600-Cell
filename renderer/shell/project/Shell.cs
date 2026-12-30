@@ -214,6 +214,8 @@ public partial class Shell : Control
         }
         OpenChrome();
         NoteSolve();
+        // A copy that the host refused to open throws nothing. In the record it did not open all the same.
+        if (PracticeWindow.MustOpen && !ShellAdapters.Lifecycle.Open.IsOpen) GetTree().Quit(SessionLifecycle.UnopenedExit);
     }
 
     /// <summary>K2 P2: the solve that the window's start named opens with the frame, and the run's logs take its opening and
@@ -2043,10 +2045,11 @@ public partial class Shell : Control
         {
             if (!ShellAdapters.Services.Leaves(BeginClose))
             {
+                Rises();
                 return;
             }
         }
-        finally { FinishUnitLeave(); }
+        finally { UnitEnd.Asks(); }
         _closeBegun = true;
         FileDialogs.Files.Drop();
         // Without a control to run, the quit closes the session (CloseSession).
@@ -2125,8 +2128,13 @@ public partial class Shell : Control
     /// quits. A session that the host kept open runs on behind the sheet. A measured run is not told: it ends.</summary>
     private bool TellClose(ClosedSession closed)
     {
-        if (_unitClose) { NoteUnitCloseResult(closed.Code == HostLibrary.SessionRefused, closed.Error); return false; }
         var stays = closed.Code == HostLibrary.SessionRefused;
+        if (_unitClose)
+        {
+            UnitEnd.Closed(closed.Code == HostLibrary.Ok && closed.Pass, stays && closed.Error.StartsWith(ServiceAnswers.Confirm, StringComparison.Ordinal),
+                ShellAdapters.Services.Set.Documents.Where(document => document.Dirty).Select(document => document.Text));
+            return false;
+        }
         try
         {
             if (!ShellAdapters.Lifecycle.Tells(closed.Code == HostLibrary.Ok, stays, closed.Error, closed.Check, QuitNow))
@@ -2156,8 +2164,16 @@ public partial class Shell : Control
                 WindowHook.Install(window, _modules);
             }
             ShowWindow(window, 5);
+            Rises();
         }
         return true;
+    }
+
+    // A question of the close is seen, also in a window that was minimized: a practice copy is asked to close by its solve's window.
+    private static void Rises()
+    {
+        var window = (IntPtr)DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle);
+        if (window != IntPtr.Zero && DisplayServer.WindowGetMode() == DisplayServer.WindowMode.Minimized) ShowWindow(window, 9);
     }
 
     private void QuitNow()

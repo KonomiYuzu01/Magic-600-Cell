@@ -76,7 +76,9 @@ public sealed class FileChoice
     public const int Patience = 20;
 
     // Whether the window can go now. The engine does not end well over a dialog or its thread, so a dialog that stands is asked to
-    // close first, once (`close` says whether it was up), and `again` runs once, a step after its answer or when its time is over.
+    // close first (`close` says whether it was up), and `again` runs once, a step after its answer or when its time is over. A
+    // question of the dialog's own may take the first request, so one that still stands in the middle of its time is asked once more.
+    // Each later close asks it anew.
     public bool Leaves(Action again, Func<bool> close, Action<Action> later)
     {
         void Wait(int left, bool asked)
@@ -87,10 +89,10 @@ public sealed class FileChoice
                 again();
                 return;
             }
-            asked = asked || standing != null && close();
+            if (standing != null && (!asked || left == Patience / 2)) asked = close();
             later(() => Wait(Math.Min(left - 1, standing != null ? left : 1), asked));
         }
-        if (!leaving && (standing == null || waited)) return true;
+        if (!leaving && (standing == null || waited)) { waited = false; return true; }
         if (!leaving) { leaving = true; Wait(Patience, false); }
         return false;
     }

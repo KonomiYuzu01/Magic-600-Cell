@@ -1,6 +1,9 @@
 //! A solve that opens beside the frame ([`m6h_lifecycle_start`], [`m6h_lifecycle_take`]): what must never happen. The
 //! worker stands still at a step that the test names until the test lets it go on, so nothing here depends on how fast
 //! either side is: a call of the host's that waited for the worker would never return.
+//!
+//! Nor do these: a close that fails takes the opening with it, although the open solve stays; an opening that ended without
+//! its solve stands in the checker's lines as a command.
 
 mod practice;
 
@@ -8,7 +11,7 @@ use super::*;
 use c600_command::code::{BY_USER, CONFIRMATION_REQUIRED, LANE_FULL};
 use c600_session::command_store::SessionDisk;
 use c600_shell_host::lifecycle::{m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep};
-use c600_shell_host::results::{m6h_job_cancel, m6h_receipts, M6H_JOB_OPENING};
+use c600_shell_host::results::{m6h_job_cancel, m6h_receipts, m6h_record, m6h_record_lines, M6H_JOB_OPENING};
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Condvar, Mutex};
@@ -557,6 +560,51 @@ fn the_end_of_the_session_or_of_the_host_ends_an_opening() {
             drop(SessionDisk::existing(&folder).expect("its lock is let go"));
         }
     }
+}
+
+/// Never: a close that fails ends the opening all the same, so that the solver, whose solve is still open, has lost the
+/// other one without a word.
+#[test]
+fn a_close_that_fails_leaves_the_opening() {
+    let tmp = Temp::new("close-fails");
+    let run = Run::new();
+    let request = ways(&tmp, &run, Way::Resume);
+    let hand = Hand::on(&run);
+    let job = hand.hold(&run, &request, OpeningStep::Replayed(2));
+    let (inventory, before) = (tmp.0.join("other/workspace.json"), run.status());
+    let whole = fs::read(&inventory).unwrap();
+    fs::write(&inventory, b"{").unwrap();
+    assert!(run.stays().contains("inventory"), "{}", run.error());
+    fs::write(&inventory, whole).unwrap();
+    same(&before, &run.status());
+    assert_eq!(at(&run.opening().expect("the opening goes on"), "state"), &text("running"));
+    assert!(run.receipts(job).is_empty());
+    hand.go();
+    run.stands();
+    run.ok(run.take(job));
+    assert_eq!(at(&run.answer(), "folder"), &path(&target(&tmp, Way::Resume)));
+    run.close();
+}
+
+/// Never: the checker has a line of an opening that ended without its solve, as of a command that has no number.
+#[test]
+fn an_ended_opening_is_no_command() {
+    let tmp = Temp::new("no-command");
+    let run = Run::new();
+    let request = ways(&tmp, &run, Way::Resume);
+    run.ok(unsafe { m6h_record(run.0, 1) });
+    let hand = Hand::on(&run);
+    let job = hand.hold(&run, &request, OpeningStep::Replayed(1));
+    assert!(run.stop(job));
+    hand.go();
+    assert_eq!(at(&run.ends(job), "outcome"), &text("cancelled"));
+    run.key();
+    run.close();
+    run.ok(unsafe { m6h_record_lines(run.0, ptr::null_mut()) });
+    let lines = run.answer();
+    let commands = lines.as_array().unwrap().iter().map(|line| at(line, "receipt/command"));
+    let commands: Vec<_> = commands.collect();
+    assert!(!commands.is_empty() && commands.iter().all(|command| command.as_str().is_some()), "{commands:?}");
 }
 
 /// Never 6: an opening that got a number has no receipt, or more than one, or its failure leaves the host unusable.
