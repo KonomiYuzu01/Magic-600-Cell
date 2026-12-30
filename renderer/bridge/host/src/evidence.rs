@@ -712,6 +712,11 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
     state.tell(row);
 }
 
+/// The input of the solver's that the window is at now, or 0 ([`Work::route`]).
+pub(crate) fn pressed() -> u64 {
+    record().map_or(0, |record| record.state().press)
+}
+
 fn key(s: &c600_display::pick::FrameStamp) -> [u64; 4] {
     [s.device_epoch, s.surface, s.surface_generation, s.sequence]
 }
@@ -783,7 +788,8 @@ impl Host {
 }
 
 impl Work {
-    pub(crate) fn route(&self, input: Option<&crate::results::KeyInput>, row: &str, args: &Value) {
+    /// `pressed`: the input that began a row that the window handed over, where that was not just now.
+    pub(crate) fn route(&self, input: Option<&crate::results::KeyInput>, pressed: Option<u64>, row: &str, args: &Value) {
         let Some((r, (_, id))) = self.0 else { return };
         let number = |k| args.get(k).and_then(Value::as_i64).unwrap_or(0).max(0) as u64;
         let (cap, item) = if row == "jumble.repair.list" {
@@ -799,7 +805,7 @@ impl Work {
         let (preview, row) = (number("preview"), sha256(row.as_bytes()));
         let ticket = input.and_then(|key| key.ticket).unwrap_or(0);
         let mut state = r.state();
-        let press = if ticket != 0 || input.is_some_and(|key| key.repeat) { 0 } else { state.press };
+        let press = if ticket != 0 || input.is_some_and(|key| key.repeat) { 0 } else { pressed.unwrap_or(state.press) };
         state.tell(Row::Route { id, press, ticket, row, preview, cap, item });
     }
 

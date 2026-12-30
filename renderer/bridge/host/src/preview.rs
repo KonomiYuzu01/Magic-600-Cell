@@ -17,6 +17,7 @@ use c600_jumble::rotation;
 use c600_jumble::state::Status;
 use c600_render::abi::{PANE_PREVIEW, PANE_PREVIEW_BEFORE, PIECES, RING_SLOTS};
 
+use crate::keys::Wait;
 use crate::turns::{binding, Head, Turns};
 use crate::view::FRAME_NOTES;
 use crate::{
@@ -690,7 +691,7 @@ pub unsafe extern "C" fn m6h_preview_build(handle: *mut ShellHost, letters: *con
 pub unsafe extern "C" fn m6h_preview_scrub(handle: *mut ShellHost, id: u64, step: u32, phase: f32) -> i32 {
     unsafe {
         with_host(handle, |shell| {
-            shell.settle_keys(true)?;
+            shell.settle_keys(Wait::Short)?;
             let drawing = &mut shell.preview;
             if !drawing.current(shell.revision, shell.assigned) {
                 return Err(invalid("the preview is absent or stale"));

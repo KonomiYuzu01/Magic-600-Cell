@@ -56,6 +56,12 @@ impl Marks {
     pub(crate) fn of(&self, node: u64) -> Option<&Mark> {
         self.kept.get(self.returns.get(&node)?)
     }
+
+    /// The node of the mark that the `CheckpointRef` `named` names.
+    pub(super) fn place(&self, named: &Value) -> Option<u64> {
+        let named = reference(named)?;
+        self.kept.values().find(|mark| (&*mark.record, mark.version) == named).map(|mark| mark.entry)
+    }
 }
 
 fn nameable(name: &str) -> bool {

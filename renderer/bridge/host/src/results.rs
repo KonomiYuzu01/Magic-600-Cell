@@ -53,6 +53,7 @@ use c600_command::{
 };
 use c600_kernel::json::{self, Value};
 
+use crate::keys::{Input, Wait};
 use crate::turns::{letters, twists, Head, Turns};
 use crate::{hex_bytes, utf8, with_host, Failure, M6hFrame, M6hPresented, ShellHost, VIEW};
 use crate::{M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_VIEW_KIND_RUN, M6H_VIEW_STATUS_PUBLISHED};
@@ -828,10 +829,13 @@ impl ShellHost {
         }
     }
 
-    /// The live jobs of every owner.
+    /// The live jobs of every owner. Those of a session that a long act has are the ones that went on when it began.
     fn jobs(&mut self) -> Result<Vec<JobRow>, Failure> {
-        self.settle_keys(true)?;
-        let mut jobs: Vec<JobRow> = self.turns.as_ref().map(|turns| turns.live_jobs()).unwrap_or_default();
+        let settled = self.settle_keys(Wait::Short);
+        if self.keys.long().is_none() {
+            settled?;
+        }
+        let mut jobs = self.turns.as_ref().map_or_else(|| self.keys.jobs.clone(), |turns| turns.live_jobs());
         if let Some(run) = &self.views.run {
             jobs.push(JobRow {
                 owner: M6H_JOB_VIEW,
@@ -914,6 +918,10 @@ impl ShellHost {
             return Ok((false, Some(Refusal::new("m6h:job.not_live", format!("the {name} job {job} is not live")))));
         }
         match owner {
+            M6H_JOB_SESSION if self.keys.long().is_some() => {
+                let (row, args) = (c600_command::JOB_STOP_ROW.to_owned(), json::object([("job", number(job))]));
+                self.keys.post(Input::Act { row, args, press: crate::evidence::pressed() });
+            }
             M6H_JOB_SESSION => {
                 let args = json::object([("job", number(job))]);
                 let answer = self.turns()?.invoke(c600_command::JOB_STOP_ROW, args).map_err(|e| (M6H_E_HOST, e))?;
@@ -1002,6 +1010,8 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             crate::research::pump(&mut shell.research).map_err(refused)?;
+            // The results are judged against the session, which a long act has.
+            shell.settle_keys(Wait::Short)?;
             let jobs = shell.jobs()?;
             let results = shell.finished()?;
             let results = results.iter().map(|row| row.json(&shell.now(), false)).collect();
@@ -1047,7 +1057,7 @@ pub unsafe extern "C" fn m6h_job_result(
             let command = utf8(command, command_len, "command ID")?;
             let request = text(request, request_len, "request digest")?;
             let digest = text(digest, digest_len, "result digest")?;
-            shell.settle_keys(true)?;
+            shell.settle_keys(Wait::Short)?;
             crate::research::pump(&mut shell.research).map_err(refused)?;
             let found = shell.finished()?.into_iter().rev().find(|row| row.named(command, request, digest));
             shell.answer = found.map_or_else(
@@ -1074,7 +1084,8 @@ pub unsafe extern "C" fn m6h_job_result(
 /// research job that has published its result answers `m6h:job.too_late`, and one that is being published just now
 /// `m6h:job.publishing`: its status or receipt then tells the outcome. The opening of a new research session of which
 /// nobody can say whether it was made answers `m6h:job.uncertain`. One that was cancelled before, or failed, answers
-/// `m6h:job.not_live`, as an unknown one does.
+/// `m6h:job.not_live`, as an unknown one does. A job of the session that a long act has ([`crate::acts`]) is cancelled as
+/// soon as that act has ended.
 ///
 /// # Safety
 ///

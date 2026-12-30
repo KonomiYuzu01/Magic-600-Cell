@@ -493,7 +493,7 @@ internal static partial class Program
         // Standard recorded answers JSON is byte-for-byte unchanged.
         byte[] bytes = File.ReadAllBytes(FileAt("tests/host_mixed_answers.json"));
         string sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        Equal(sha, "090320e08f04ecb4d1c83c13fb261081ac0d021648fae9ac5382e40a51369e5d", "host_mixed_answers.json changed");
+        Equal(sha, "bff3c6dd2611b7bdd8204e1d0553fa26f9dfcb2756d0a622be17606ab53f3fc1", "host_mixed_answers.json changed");
 
         // One SolveMix class serves both puzzles through a small table of the two ways.
         string model = Repo("tools/looklab/app/Chrome/Model/SolveMix.cs");

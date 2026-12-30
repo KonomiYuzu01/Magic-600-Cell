@@ -19,7 +19,7 @@
 //!   its computation ends with its run, and the preview takes the slot by the rules of a run's word
 //!   ([`super::run_preview`]), which are asked again when the result comes.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use c600_jumble::state::{State, Status as TurnStatus};
 
@@ -31,10 +31,18 @@ use super::*;
 /// The layer's half of a preview that is computed elsewhere.
 pub(super) struct Held {
     stop: Stop,
-    letters: usize,
+    pub(super) letters: usize,
+    /// How many of them the worker has turned.
+    turned: Arc<AtomicU64>,
     basis: Basis,
     /// The job of the run that ended with the word, when a run did.
     pub(super) run: Option<u64>,
+}
+
+impl Held {
+    pub(super) fn turned(&self) -> u64 {
+        self.turned.load(Ordering::Relaxed).min(self.letters as u64)
+    }
 }
 
 /// Stops the computation when the layer lets go of its job.
@@ -61,6 +69,7 @@ pub(super) struct Basis {
 /// The computation of one preview: it reads nothing but itself.
 pub struct PreviewJob {
     stopped: Arc<AtomicBool>,
+    turned: Arc<AtomicU64>,
     work: Work,
 }
 
@@ -139,10 +148,13 @@ impl PreviewJob {
     #[doc(hidden)]
     pub fn run_with(self, step: &mut dyn FnMut(usize)) -> BuiltPreview {
         let lost = self.lost("the preview was given up");
-        let PreviewJob { stopped, work } = self;
+        let PreviewJob { stopped, turned, work } = self;
         let stop = Arc::clone(&stopped);
         let mut go_on = |letter: Option<usize>| {
-            letter.into_iter().for_each(&mut *step);
+            if let Some(letter) = letter {
+                turned.store(letter as u64, Ordering::Relaxed);
+                step(letter);
+            }
             !stop.load(Ordering::Relaxed)
         };
         match work.compute(&mut go_on) {
@@ -324,13 +336,13 @@ impl Work {
                     Ok(Some((error, reason))) => Some(Made::Refused(error, reason)),
                     Ok(None) => {
                         if let Some(head) = head_value.filter(|_| preview.conflicts.is_empty()) {
-                            if !go_on(None) {
-                                return None;
-                            }
                             let locked = preview.protected.as_slice();
-                            preview.derived = match derived_after(&twists, &head, policy, locked, &preview.word) {
-                                Ok(value) if value.digest == preview.post => Some(Box::new(value)),
-                                Ok(_) => return Some(Made::Failed(engine("the word's two ends differ"))),
+                            let mut turns = |at| go_on(Some(at));
+                            let derived = derived_after(&twists, &head, policy, locked, &preview.word, &mut turns);
+                            preview.derived = match derived {
+                                Ok(None) => return None,
+                                Ok(Some(value)) if value.digest == preview.post => Some(Box::new(value)),
+                                Ok(Some(_)) => return Some(Made::Failed(engine("the word's two ends differ"))),
                                 Err(error) => return Some(Made::Failed(error)),
                             };
                         }
@@ -425,6 +437,15 @@ impl<S: Store> CommandLayer<S> {
         })
     }
 
+    /// How many of its letters that worker has turned.
+    pub(super) fn computed(&self) -> u64 {
+        let held = self.jobs.iter().find_map(|job| match &job.kind {
+            JobKind::Computing(held) => Some(held.turned()),
+            _ => None,
+        });
+        held.unwrap_or(0)
+    }
+
     /// Hands out the queued preview when its word has more than `longer_than` letters, for the host to run it on a
     /// worker and to report it with [`CommandLayer::finish_preview_job`]. A shorter one stays for
     /// [`CommandLayer::run_jobs`], and so does a repair, which has three letters at most: the host answers with it in the
@@ -450,10 +471,11 @@ impl<S: Store> CommandLayer<S> {
         self.generation += 1;
         let Job { id, command, scope, lane, kind } = job;
         let work = self.preview_work(id, &command, kind)?;
-        let stopped = Arc::new(AtomicBool::new(false));
-        let held = Held { stop: Stop(Arc::clone(&stopped)), letters: work.letters(), basis: work.basis(), run };
+        let (stopped, turned) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let stop = Stop(Arc::clone(&stopped));
+        let held = Held { stop, letters: work.letters(), turned: Arc::clone(&turned), basis: work.basis(), run };
         self.jobs.insert(at, Job { id, command, scope, lane, kind: JobKind::Computing(Box::new(held)) });
-        Ok(PreviewJob { stopped, work })
+        Ok(PreviewJob { stopped, turned, work })
     }
 
     /// Takes in what a worker computed and settles the preview's receipt, which is the answer. The result of a job that

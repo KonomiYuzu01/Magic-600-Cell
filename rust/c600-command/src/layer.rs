@@ -175,6 +175,7 @@ pub mod completion;
 pub mod computing;
 mod documents;
 mod earlier;
+pub mod effort;
 mod filter_check;
 pub(crate) mod filter_eval;
 mod filter_preview;
@@ -817,18 +818,20 @@ fn derived_after(
     policy: ProtectionMode,
     locked: &[usize],
     word: &[Twist],
-) -> Result<Jumbled, Error> {
+    go_on: &mut dyn FnMut(usize) -> bool,
+) -> Result<Option<Jumbled>, Error> {
     let ctx = &*twists.context;
     let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
     let protect = jumble::protected_pieces(twists, locked);
-    let derivation = levels::derive_flat(ctx, base, identity, word, policy, &protect);
+    let derivation = levels::derive_flat_while(ctx, base, identity, word, policy, &protect, go_on);
     let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
-    match derivation.map_err(engine)? {
+    let Some(derivation) = derivation.map_err(engine)? else { return Ok(None) };
+    match derivation {
         Err(refusal) => Err(refusal.into()),
         Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
         Ok(levels::Derivation::Derived(derived)) => {
             let digest = derived.digest(ctx);
-            Ok(Jumbled { derived, digest })
+            Ok(Some(Jumbled { derived, digest }))
         }
     }
 }
@@ -1261,6 +1264,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     docs: documents::Docs,
     /// The change of the customisations that waits for the solver, and the last one made ([`crate::customisation`]).
     desk: customisation::Desk,
+    /// What a host hears of the action that runs now ([`effort`]).
+    told: effort::Told,
     /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
     names: names::NamesState,
     /// The macro `macro.select` marked (P4-04; [`library`]). It is view state: a reopen keeps none.
@@ -1370,6 +1375,7 @@ impl<S: Store> CommandLayer<S> {
             rec: playback::Rec::default(),
             docs: documents::Docs::default(),
             desk: customisation::Desk::default(),
+            told: effort::Told::default(),
             names: names::NamesState::default(),
             selected: None,
             values,
@@ -2155,10 +2161,14 @@ impl<S: Store> CommandLayer<S> {
         recipe: &Recipe,
         protected: &ProtectedSet,
     ) -> Result<Derivation, c600_kernel::Error> {
-        match self.policy {
-            ProtectionMode::Net => self.kernel.derive(base, recipe, protected),
-            ProtectionMode::Strict => self.kernel.derive_strict(base, recipe, protected),
-        }
+        let mut done = self.told.done();
+        let mut next = || {
+            self.told.reach(done);
+            done += 1;
+            true
+        };
+        let derivation = self.kernel.derive_while(self.policy, base, recipe, protected, &mut next)?;
+        Ok(derivation.expect("nothing stops it"))
     }
 
     /// The pending preview of a retained word; a menu word's is [`CommandLayer::word_preview`].
@@ -2516,6 +2526,7 @@ impl<S: Store> CommandLayer<S> {
                 JobKind::Listing(list) => list.progress(),
                 JobKind::Scrambling(scrambling) => scrambling.progress(),
                 JobKind::Check(check) => Some((check.turned.load(Ordering::Relaxed), check.letters as u64)),
+                JobKind::Computing(held) => Some((held.turned(), held.letters as u64)),
                 _ => None,
             };
             LiveJob { progress, ..live(job.id, (job.scope.clone(), job.command.clone()), row, running) }
@@ -3450,6 +3461,7 @@ impl<S: Store> CommandLayer<S> {
         // A manual step's pending entry is dispatched now (EV4.20); capture reads the invocation before it runs.
         self.rec.awaiting.remove(&key);
         let captured = self.capture_begin(caller, &invocation, &request);
+        self.tell_effort(&invocation);
         let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs, approved) {
             Ok(answer) => answer,
             Err(error) => (None, Status::Refused(error)),
@@ -5156,8 +5168,10 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::COMMAND_ID_REUSED, "the gesture ID names an earlier gesture's steps");
         }
         self.gestures.insert((scope.clone(), invocation.command.clone()), of);
+        let span: Vec<_> = self.stack(History::Moves, direction).iter().rev().copied().collect();
         let (mut landed, mut last, mut stop) = (0, None, None);
-        for step in &steps {
+        for (step, order) in steps.iter().zip(span) {
+            let turned = self.told.done() + self.step_effort(order).turns;
             let request = self.request(caller, step, &[]);
             let protected = self.protected.clone();
             let meta = Meta::of(caller, step, &request);
@@ -5174,6 +5188,7 @@ impl<S: Store> CommandLayer<S> {
             }
             landed += 1;
             last = Some((job, status));
+            self.told.reach(turned);
         }
         let gesture = invocation.command.clone();
         self.rollback = Some(Rollback { gesture, target: hint.target, direction, of, landed, stop: stop.clone() });
@@ -6762,7 +6777,13 @@ impl<S: Store> CommandLayer<S> {
             let detail = "a pose move needs Jumble on under the pinned twist menu";
             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         };
-        derived_after(twists, head, self.policy, self.protected.orbits(), word)
+        let from = self.told.done();
+        let mut next = |at: usize| {
+            self.told.reach(from + at as u64);
+            true
+        };
+        let derived = derived_after(twists, head, self.policy, self.protected.orbits(), word, &mut next)?;
+        Ok(derived.expect("nothing stops it"))
     }
 
     /// The jumbling engine's value at node `to` for an undo whose exact inverse the menu does not hold (draft): the

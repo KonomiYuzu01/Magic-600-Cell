@@ -69,9 +69,9 @@ use std::time::{Duration, SystemTime};
 use c600_command::keys::{Place, Pressed, Resolution, Route};
 use c600_command::receipt::{code, Revision};
 use c600_command::{
-    CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
-    Receipt, Registration, Reopen, ResolvedDraft, RunEnd, RunWord, Secret, Shell, Status, Table, JUMBLE_ON_ROW,
-    JUMBLE_TWIST_ROW, TWIST_ROW,
+    CommandLayer, EffortWatch, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState,
+    ProgramJob, Receipt, Registration, Reopen, ResolvedDraft, RunEnd, RunWord, Secret, Shell, Status, Table,
+    JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_display::jumble::transform as certified_transform;
@@ -312,6 +312,8 @@ pub struct Turns {
     played: u64,
     /// The program job just reported to the layer and the value it returned, for the reconciliation that follows.
     reported: Option<(u64, Value)>,
+    /// The input that began the row at work, where that was not just now ([`Turns::invoke_pressed`]).
+    pressed: Option<u64>,
     /// The steps the host has not taken yet; `None` until a host follows the session ([`Turns::follow`]).
     steps: Option<Vec<Step>>,
     services: Services,
@@ -1050,6 +1052,7 @@ impl Turns {
             open: Vec::new(),
             played: 0,
             reported: None,
+            pressed: None,
             steps: None,
             services: services.unwrap_or_default(),
             programs,
@@ -1205,7 +1208,7 @@ impl Turns {
         let mut steps = Vec::new();
         if let Some(Sent { source, input, row, args, answer, work }) = sent {
             let after = played.first().map_or(&now, |child| &child.before).clone();
-            work.route(input.as_ref(), &row, &args);
+            work.route(input.as_ref(), self.pressed.take(), &row, &args);
             let paused = work.paused(layer, &at, &after);
             work.refusal(answer.as_ref(), paused.as_ref().unwrap_or(&at), &after);
             let work = self.solve.answer(layer, work, answer.as_ref().ok(), paused.as_ref(), after.order);
@@ -1824,6 +1827,24 @@ impl Turns {
     /// ([`Turns::take_job`]).
     pub fn invoke(&mut self, row: &str, args: Value) -> Result<Receipt, String> {
         self.send(row, args)?.map_err(|error| format!("{}: {}", error.code, error.detail))
+    }
+
+    /// [`Turns::invoke`] of a row that the solver's input `press` began, whatever they pressed since.
+    pub(crate) fn invoke_pressed(&mut self, row: &str, args: Value, press: u64) -> Result<Receipt, String> {
+        self.pressed = Some(press);
+        let answer = self.invoke(row, args);
+        self.pressed = None;
+        answer
+    }
+
+    /// Whether the row is going to take long ([`c600_command::CommandLayer::effort_of`]).
+    pub(crate) fn takes_long(&self, row: &str, args: &Value) -> bool {
+        self.layer.as_deref().is_some_and(|layer| layer.effort_of(row, args).is_long())
+    }
+
+    /// Hears of every input that takes long ([`c600_command::Far`]).
+    pub(crate) fn watch_effort(&mut self, watch: Option<EffortWatch>) {
+        self.layer.iter_mut().for_each(|layer| layer.watch_effort(watch.clone()));
     }
 
     /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
