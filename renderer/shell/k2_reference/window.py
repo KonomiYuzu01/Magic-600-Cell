@@ -21,8 +21,10 @@ import re
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Callable
 
@@ -223,15 +225,17 @@ class Window:
         if self.api.exists(window) and not (folder / "previews").exists():
             raise Stop("incomplete evidence", "the practice copy does not say when it puts up a preview")
 
-    def shot(self) -> bytes:
+    def shot(self, deadline: float) -> bytes:
         """The picture of the window in front. A practice copy that is closing answers no more and still stands for a moment: that is no fault,
         and the picture is then that of the unit's own window. A copy that stays and does not answer is one."""
         self.alive()
+        if self.clock.monotonic() >= deadline:
+            raise Stop("no answer from the program", "its window does not stay responsive")
         self.follow()
         if self.handle != self.home:
             copy = self.handle
             try:
-                return self.taken()
+                return self.taken(deadline)
             except Stop:
                 if not self.until(CLOSE, lambda: self.alive() or not self.api.exists(copy)):
                     raise
@@ -239,23 +243,41 @@ class Window:
         if self.api.exists(self.handle) and not self.api.answers(self.handle):
             # A solve with a long history is played through when somebody goes back to it, and the window answers nobody until that is done.
             # So it has the time that an opening has, and only then it hangs. The picture says how long that took (`answer`).
-            self.until(OPEN, lambda: self.process.poll() is not None or not self.api.exists(self.handle) or self.api.answers(self.handle))
+            self.until(min(OPEN, deadline - self.clock.monotonic()),
+                       lambda: self.process.poll() is not None or not self.api.exists(self.handle) or self.api.answers(self.handle))
             self.held = self.clock.monotonic()
             self.alive()
         if not self.api.exists(self.handle):  # it closed its window, and has to end by itself now
             self.until(CLOSE, lambda: self.process.poll() is not None)
             self.alive()
             raise Stop("no answer from the program", "it closed its window and still runs")
-        return self.taken()
+        return self.taken(deadline)
 
-    def taken(self) -> bytes:
+    def taken(self, deadline: float) -> bytes:
         if not self.api.answers(self.handle):
             raise Stop("no answer from the program", "its window does not answer")
         if self.api.size(self.handle) != SIZE:
             raise Stop("wrong size", "the window has another size")
-        before = self.clock.perf_counter_ns()
-        pixels = self.api.draw(self.handle, *SIZE)
-        self.capture = [before, self.clock.perf_counter_ns()]  # the clock of the program's private record (pictures.py)
+        # PrintWindow is synchronous even if the window hung just after
+        # answering. Keep all its GDI resources on the drawing thread.
+        result, handle = Future(), self.handle
+
+        def draw() -> None:
+            try:
+                before = self.clock.perf_counter_ns()
+                pixels = self.api.draw(handle, *SIZE)
+                result.set_result((pixels, [before, self.clock.perf_counter_ns()]))
+            except BaseException as error:
+                result.set_exception(error)
+        remaining = deadline - self.clock.monotonic()
+        if remaining <= 0:
+            raise Stop("no answer from the program", "its window does not stay responsive")
+        threading.Thread(target=draw, daemon=True).start()
+        try:
+            pixels, self.capture = result.result(timeout=remaining)
+        except TimeoutError:
+            self.alive()
+            raise Stop("no answer from the program", "its window did not draw in time") from None
         if pixels is None:
             self.alive()
             raise Stop("no answer from the program", "its window does not draw itself")
@@ -268,11 +290,12 @@ class Window:
         looks was taken, from and to: it shows what the large picture shows. `copy` stands there only if the window is a practice copy's."""
         began = changed = self.clock.monotonic()
         before = count = self.previews()
-        first = self.shot()
+        deadline = began + OPEN + REST  # one opening allowance for the whole look, including repeated hangs
+        first = self.shot(deadline)
         steps = [(self.clock.monotonic(), first)]  # each look that differs from the one before, and when it was there
         while (now := self.clock.monotonic()) < (start := max(began, self.held)) + REST and now < max(start + FIRST, changed + STILL):
             self.clock.sleep(NEXT)
-            before, count, pixels = count, self.previews(), self.shot()
+            before, count, pixels = count, self.previews(), self.shot(deadline)
             if pixels != steps[-1][1] or count != before:
                 changed = self.clock.monotonic()
             if pixels != steps[-1][1]:
