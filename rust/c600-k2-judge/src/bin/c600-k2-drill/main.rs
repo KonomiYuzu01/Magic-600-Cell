@@ -235,14 +235,34 @@ impl Expect {
                 let early = s(original, "end").is_some_and(|end| end != "finish");
                 s(v, "general") == Some("Unprovable") && verdict == Some(if early { "Failed" } else { "Unprovable" })
             }
+            // The reading ends where the evidence of the untouched unit has its gap. A fault behind that gap is not reached, and nothing passes.
+            Self::Failed if s(original, "general") == Some("Unprovable") => {
+                matches!(verdict, Some("Failed" | "Unprovable")) && s(v, "general") == verdict
+            }
             Self::Failed => verdict == Some("Failed") && s(v, "general") == verdict,
             Self::TaskOpen => verdict == Some("Unprovable") && s(v, "general") == Some("Passed"),
+            // Each other line stands as it stood or loses its evidence with the same file. So a unit that failed by one of them may fail still.
             Self::Line(i, answer) => {
-                verdict == Some(answer)
-                    && v.get("lines").and_then(Value::as_array).and_then(|a| a.get(i - 1)).and_then(Value::as_str) == Some(answer)
+                let (was, now) = (lines(original), lines(v));
+                now.get(i - 1) == Some(&answer)
+                    && was.len() == now.len()
+                    && (0..now.len()).all(|n| n == i - 1 || now[n] == was[n] || now[n] == "Unprovable")
+                    && s(v, "general") == s(original, "general")
+                    && verdict
+                        == Some(if s(original, "end") != Some("finish") || now.contains(&"Failed") {
+                            "Failed"
+                        } else if now.contains(&"Unprovable") {
+                            "Unprovable"
+                        } else {
+                            "Passed"
+                        })
             }
         }
     }
+}
+
+fn lines(v: &Value) -> Vec<&str> {
+    v.get("lines").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
 }
 
 struct Run {
@@ -300,7 +320,8 @@ impl Run {
         } else {
             self.bad += 1;
             let got = answer.as_ref().ok().and_then(|v| s(v, "verdict")).unwrap_or("invalid or missing verdict");
-            println!("outside case={i} group={group} expected={want:?} got={got}");
+            let now = answer.as_ref().map(lines).unwrap_or_default();
+            println!("outside case={i} group={group} expected={want:?} got={got} lines={now:?} of {:?}", lines(&self.base));
         }
         Ok(())
     }

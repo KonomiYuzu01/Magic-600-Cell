@@ -635,7 +635,10 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let sealed_f = field(sealed_row, "files")?;
         // An object can support a task even when it is not read by the mechanical replay.
         for (name,seal) in sealed_f.as_object().ok_or_else(|| missing("unreadable closing file seals"))? {
-            if name.ends_with("/journal") || name.ends_with("/notes") { continue }
+            // The journal and the notes of each solve are read below. Those in the copy that a solve keeps of itself are files like any other.
+            if name.rsplit_once('/').is_some_and(|(folder, leaf)| {
+                matches!(leaf, "journal" | "notes") && solve_names.iter().any(|solve| solve.as_str() == Some(folder))
+            }) { continue }
             let path = world.join(safe_rel(name)?);
             check_file(&path, seal, "file of the world")?;
         }
