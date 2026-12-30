@@ -44,7 +44,12 @@ public sealed class RowsSettings : IShellRows
         SceneTree tree = frame.GetTree();
         void Rests() { if (waits && !Held()) Kept?.Invoke(); }
         tree.ProcessFrame += Rests;
-        frame.TreeExiting += () => tree.ProcessFrame -= Rests;
+        frame.TreeExiting += () =>
+        {
+            tree.ProcessFrame -= Rests;
+            // The last moment for what a held slider or a file that could not be written still owes.
+            if ((waits || own.Why != null) && own.Keep(appearance.Look) is { } line) feed.Console.Log(line);
+        };
         return own;
     }
 

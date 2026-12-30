@@ -385,6 +385,8 @@ internal sealed class FiltersAdapter : IFiltersAdapter
 
         public string Opening => _seat.Feed.Last?.Opening ?? "";
 
+        public long Now => (long)Time.GetTicksMsec();
+
         public bool Serial(out ulong serial) => _library.FilterSerial(_seat.Host, out serial) == HostLibrary.Ok;
 
         public string? Filters() => Read(_library.Filters(_seat.Host)).Answer;

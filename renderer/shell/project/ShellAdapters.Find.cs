@@ -24,6 +24,8 @@ internal sealed class FindAdapter : IShellAdapter
     private LineEdit? _field;
     private int _clicks;
     private ulong _adopted;
+    // The solver was typing in the editor when they opened the palette for this find.
+    private bool _typing;
 
     public string? Missing => null;
 
@@ -62,11 +64,13 @@ internal sealed class FindAdapter : IShellAdapter
         (_seat, _ring, _field) = (null, null, null);
     }
 
+    private static CommandPalette? Palette(AdapterSeat seat) => seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault();
+
     // The palette asks for the name, and the inspector's strip has the field beside its words.
     private void Entries()
     {
         if (_seat is not { } seat) return;
-        if (seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette) palette.Model.Forms = LiveArguments.Form;
+        if (Palette(seat) is { } palette) palette.Model.Forms = LiveArguments.Form;
         if (_field != null || seat.Frame.FindChild("InspectorStrip", true, false) is not InspectorStrip strip) return;
         var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find a piece or a place", TooltipText = $"The name of {Found.Form} (Enter)", CustomMinimumSize = new Vector2(220, 0) };
         field.TextSubmitted += name => seat.Run(Found.Row, name, UserEvent.Click("find field"));
@@ -91,6 +95,7 @@ internal sealed class FindAdapter : IShellAdapter
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (_seat is not { } seat) return;
+        _typing = asked is { Input: "command palette" } && Palette(seat)?.Model.From?.Contains(Editor.EditorPlace.Pane) == true;
         if (command == NextRow)
         {
             if ((seat.Prepare() ?? Orbit(argument, out _)) is { } no) { Say(seat, no, true, NextRow); return; }
@@ -161,11 +166,11 @@ internal sealed class FindAdapter : IShellAdapter
     private static string Outside(string what, int cell) => $"{what}{(what.Contains(' ') ? "," : " is")} on {CapNaming.Cell(cell)}, outside Global's picture";
 
     // What was found is there for the keys of a view, so the view that was chosen last has the keyboard again, unless the solver went on
-    // to another text or panel meanwhile.
+    // to another text or panel meanwhile, or wrote in the editor: the next letters would turn the puzzle.
     private void Back(AdapterSeat seat)
     {
         var owner = seat.Frame.GetViewport()?.GuiGetFocusOwner();
-        if (seat.Frame.Choice?.Back(owner != null && owner != _field || seat.Frame.OpenOverlay != null, seat.Frame.LocalHide.Hidden) is { } view) seat.Frame.Choose(view);
+        if (seat.Frame.Choice?.Back(_typing || owner != null && owner != _field || seat.Frame.OpenOverlay != null, seat.Frame.LocalHide.Hidden) is { } view) seat.Frame.Choose(view);
     }
 
     private static void Say(AdapterSeat seat, string text, bool warning, string row = Found.Row) =>

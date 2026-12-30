@@ -111,8 +111,9 @@ public sealed class RecordModel
 {
     // As many characters as the host keeps.
     public const int Most = 2000;
-    // Typed words. Later: they go once the present state is read. Sent: the host took them, and they stand here until it is.
-    private sealed record Draft(string Text, string? Why = null, bool Sent = false, bool Later = false);
+    // Typed words. Later: they go once the present state is read. Sent: the host took them, and they stand here until it is. Given: what
+    // it took before these were typed, so that is what stands, until it is read.
+    private sealed record Draft(string Text, string? Why = null, bool Sent = false, bool Later = false, string? Given = null);
     private readonly IRecordHost host; private readonly TimeZoneInfo zone;
     private readonly Dictionary<RecordPlace, Draft> drafts = new();
     private SolveMoment? present, of; private string? session, untold; private long? solve; private bool due;
@@ -203,7 +204,12 @@ public sealed class RecordModel
         bool first = Shown == null; (Shown, of) = (record, at);
         // What the host has now is typed no more, and what waited for this reading goes.
         foreach ((RecordPlace place, Draft typed) in drafts.ToArray())
-            if (typed.Sent || place.Solve == record.Solve && (place.Entry == null ? record.Words : record.Step(place.Entry)?.Words) == typed.Text) drafts.Remove(place); else if (typed.Later) Save(place);
+            if (typed.Sent || place.Solve == record.Solve && (place.Entry == null ? record.Words : record.Step(place.Entry)?.Words) == typed.Text) drafts.Remove(place);
+            else
+            {
+                if (typed.Given != null && place.Solve == record.Solve) drafts[place] = typed with { Given = null };
+                if (typed.Later) Save(place);
+            }
         if (Shown == record && (first || !drafts.ContainsKey(Place) && !(Place.Solve == record.Solve && (Place.Entry == null || Chosen != null)))) (Place, WithWords) = (new(record.Solve, null), false);
     }
 
@@ -214,7 +220,10 @@ public sealed class RecordModel
         if (!Writes || text == Text) return;
         // Words that waited go again when the solver leaves them.
         host.Unsent.Let(Place);
-        if (text == Stands && !(drafts.TryGetValue(Place, out Draft? had) && had.Sent)) drafts.Remove(Place); else drafts[Place] = new Draft(text);
+        string? given = !drafts.TryGetValue(Place, out Draft? had) ? null : had.Sent ? had.Text : had.Given;
+        if (text != (given ?? Stands)) drafts[Place] = new Draft(text, Given: given);
+        else if (given != null) drafts[Place] = new Draft(text, Sent: true);
+        else drafts.Remove(Place);
         Redraw();
     }
 
@@ -239,7 +248,7 @@ public sealed class RecordModel
             busy = call.Busy; sent = call.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; why = sent ? null : RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown;
         }
         // The send may have gone over to another session, whose words these are not.
-        if (drafts.TryGetValue(place, out Draft? still) && still == typed) drafts[place] = new Draft(typed.Text, why, sent, later);
+        if (drafts.TryGetValue(place, out Draft? still) && still == typed) drafts[place] = typed with { Why = why, Sent = sent, Later = later };
         return busy ? why : null;
     }
 

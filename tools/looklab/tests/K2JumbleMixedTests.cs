@@ -276,7 +276,7 @@ internal static partial class Program
         host.Run(mix);
         Equal(mix.At, MixAt.Unknown);
         Equal(life.Mixing!.Title, "It is not known whether the solve is mixed");
-        Sequence(life.Mixing!.Answers, new[] { "[" + SessionLifecycle.Exit + "]", SessionLifecycle.CloseWord });
+        Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.CloseWord, "[" + SessionLifecycle.Exit + "]" });
         calls = host.Calls.Count; mix.Again(K2P2Press); mix.Step();
         Equal(host.Calls.Count, calls, "unknown outcome offered second mix");
 

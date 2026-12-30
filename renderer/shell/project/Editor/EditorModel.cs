@@ -69,7 +69,8 @@ internal static class EditorWords
         LeftUnchecked = "not activated: another script was shown before the check ended; press Activate again",
         ClosedUnchecked = "not activated: the script was closed before the check ended; press Activate again",
         ChangedUnchecked = "not activated: the text changed before the check ended; press Activate again",
-        OtherSolve = "not activated: another solve or puzzle is open; press Activate again";
+        OtherSolve = "not activated: another solve or puzzle is open; press Activate again",
+        OtherUses = "not activated: its imports or its author changed before the check ended; press Activate again";
     private static readonly Regex Code = new(@"\b[A-Z]{2,3}\d*:[a-z0-9_]+(?:\.[a-z0-9_]+)+(?::\s*)?", RegexOptions.CultureInvariant),
         Comments = new(@"\A(?:[ \t\r\n]|#[^\n]*)*\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
@@ -358,6 +359,11 @@ internal sealed class ActivatePress
 
     /// <summary>Whether the waiting press is still for <paramref name="shown"/>.</summary>
     public bool For(TextAsk? shown) => _for != null && _for.Same(shown);
+
+    /// <summary>Why the press that waits does not go on: it is <paramref name="on"/> another place, the solver typed, or what the same
+    /// text imports or whose it is changed.</summary>
+    public string Why(object on, TextAsk shown) => _on != null && !_on.Equals(on) ? EditorWords.OtherSolve
+        : _for?.Digest != shown.Digest ? EditorWords.ChangedUnchecked : EditorWords.OtherUses;
 
     /// <param name="on">Where the press is made, compared by value: the script, the opening of the solve and the puzzle.</param>
     /// <param name="shown">The text that the field shows.</param>

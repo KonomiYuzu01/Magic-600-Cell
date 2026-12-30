@@ -35,6 +35,8 @@ public sealed class LayoutKeeps
     // A saved layout's name is one name in any case, so a layout's id is too: "user:Blocks" saved over as "blocks" is
     // the same layout, with the same working arrangement. No two presets' ids differ by case alone.
     private readonly Dictionary<string, string> working = new(StringComparer.OrdinalIgnoreCase);
+    // Those of them that differ from the layout's own by the window's panes alone: they come back so, and nobody rearranged them.
+    private readonly HashSet<string> untouched = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> session = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> opened = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> names = new();
@@ -50,13 +52,14 @@ public sealed class LayoutKeeps
 
     public string? Working(string id) => working.TryGetValue(id, out string? kept) ? kept : null;
 
-    public void LeaveSolve() { working.Clear(); opened.Clear(); }
+    public void LeaveSolve() { working.Clear(); untouched.Clear(); opened.Clear(); }
 
     // Leaving a layout: the arrangement it had is kept when it is not the layout's own.
     public void Keep(string id, string arrangement, string own)
     {
         opened.Add(id);
         if (arrangement == own) working.Remove(id); else working[id] = arrangement;
+        if (arrangement != own && FrameModel.ArrangedIn(arrangement) == own) untouched.Add(id); else untouched.Remove(id);
     }
 
     // Reset: the working arrangement goes, and the session's layout does not come back in its place.
@@ -298,14 +301,17 @@ public sealed class LayoutKeeps
 
     // The reset row's argument ("layout:solve", or none for the layout in use) and why it would do nothing.
     public const string ResetWords = "it takes a layout, as layout:solve, or none for the layout in use";
-    public string? ResetReason(string? argument, string inUse, bool rearranged, Func<string, bool> known, Func<string, string> name, Func<string, bool> preset)
+    public string? ResetReason(string? argument, string inUse, bool rearranged, Func<string, bool> known, Func<string, string> name, Func<string, bool> preset, bool brought = false)
     {
         string? id = argument == null ? inUse : argument.StartsWith("layout:", StringComparison.Ordinal) && argument.Length > 7 ? argument.Substring(7) : null;
         if (id == null) return ResetWords;
         if (!known(id)) return "no layout is named " + id;
+        if (id == inUse ? !rearranged && brought : Working(id) != null && untouched.Contains(id)) return name(id) + NothingOfYours;
         if (id == inUse ? !rearranged : Working(id) == null) return name(id) + " is " + (preset(id) ? "at its preset" : "as it was saved") + " already";
         return null;
     }
+    // `brought`: the window's own panes stand in it, so it is not at its preset, and no Reset is owed for them.
+    public const string NothingOfYours = " has no change of yours to reset";
     public static string? ResetLayout(string? argument) => argument != null && argument.StartsWith("layout:", StringComparison.Ordinal) ? argument.Substring(7) : null;
 
     // ----- sample data (ADR-D03 runs on sample data only) -----

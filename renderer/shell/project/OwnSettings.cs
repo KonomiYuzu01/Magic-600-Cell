@@ -37,7 +37,7 @@ internal sealed class OwnSettings
     private readonly (string Path, JsonNode? Value)[] _start = Array.Empty<(string, JsonNode?)>();
     // The values that the file has, as far as this window knows. Null until they are laid.
     private Dictionary<string, string>? _kept;
-    private string? _said;
+    private string? _said, _aside;
 
     public OwnSettings(string folder)
     {
@@ -87,11 +87,18 @@ internal sealed class OwnSettings
         if (_kept == null) return null;
         Dictionary<string, string> now = Values(look, rests);
         string[] changed = now.Keys.Union(_kept.Keys).Where(path => now.GetValueOrDefault(path) != _kept.GetValueOrDefault(path)).ToArray();
-        Why = changed.Length == 0 ? null : Write(now, changed);
-        if (Why == null) _kept = now;
-        string? said = Why == _said ? null : Why;
-        _said = Why;
-        return said == null ? null : OwnChanges.NotKept + ": " + said;
+        var left = new List<string>();
+        Why = changed.Length == 0 ? null : Write(now, changed, left);
+        if (Why is null or Later)
+        {
+            // Only what the file did not take is still as it was: anything else that goes back has to be written again.
+            foreach (string path in left) if (_kept.TryGetValue(path, out string? stays)) now[path] = stays; else now.Remove(path);
+            _kept = now;
+        }
+        // A file that was damaged while the program ran is said once, whether the new one was written or not.
+        string? said = string.Join(" ", new[] { _aside, Why == null || Why == _said ? null : OwnChanges.NotKept + ": " + Why }.OfType<string>());
+        (_said, _aside) = (Why, null);
+        return said.Length == 0 ? null : said;
     }
 
     // ----- the values -----
@@ -205,12 +212,17 @@ internal sealed class OwnSettings
     }
 
     // Why it is not written, or null.
-    private string? Write(IReadOnlyDictionary<string, string> now, IReadOnlyList<string> changed)
+    // left: the places that a later version keeps in another form.
+    private string? Write(IReadOnlyDictionary<string, string> now, IReadOnlyList<string> changed, List<string> left)
     {
         Found found = Read(out JsonObject root);
         if (found == Found.Held) return Held;
-        if (found == Found.Damaged && PutAside() == null) return Damaged;
-        bool another = found != Found.Good, left = false;
+        if (found == Found.Damaged)
+        {
+            if (PutAside() is not { } name) return Damaged;
+            _aside = $"{Damaged}. It was kept as {name}.";
+        }
+        bool another = found != Found.Good;
         foreach (string path in another ? now.Keys.ToArray() : changed)
         {
             string[] names = path.Split('/'); JsonObject? group = root;
@@ -219,7 +231,7 @@ internal sealed class OwnSettings
                 if (!group.ContainsKey(name)) group[name] = new JsonObject();
                 if ((group = group[name] as JsonObject) == null) break;
             }
-            if (group == null || group.TryGetPropertyValue(names[^1], out JsonNode? old) && !Fits(path, old)) { left = true; continue; }
+            if (group == null || group.TryGetPropertyValue(names[^1], out JsonNode? old) && !Fits(path, old)) { left.Add(path); continue; }
             JsonNode? value = now.TryGetValue(path, out string? text) ? JsonNode.Parse(text) : null;
             if (text == null) another |= group.Remove(names[^1]);
             else if (!group.ContainsKey(names[^1]) || !JsonNode.DeepEquals(group[names[^1]], value)) { group[names[^1]] = value; another = true; }
@@ -239,7 +251,7 @@ internal sealed class OwnSettings
             }
         }
         catch (Exception e) when (Storage(e)) { return Unwritten; }
-        return left ? Later : null;
+        return left.Count > 0 ? Later : null;
     }
 }
 

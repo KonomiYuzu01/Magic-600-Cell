@@ -102,8 +102,8 @@ internal interface ISolveHost
 /// solve, or a practice copy in a window of its own.</summary>
 internal enum SolveAsks { Row, Ended, Mix, Copy }
 
-/// <summary>A question to the solver: its title, its lines and its answers. The last answer is the one that changes nothing
-/// more: leaving the question gives it.</summary>
+/// <summary>A question to the solver: its title, its lines and its answers. The first one has the keyboard. The last answer is the one
+/// that changes nothing more, unless <see cref="Stays"/> names it: leaving the question gives it.</summary>
 internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, IReadOnlyList<string> Lines, IReadOnlyList<string> Answers)
 {
     /// <summary>The unsaved documents that a yes gives up, each at the text that the solver was shown. With any of them it is the
@@ -112,6 +112,10 @@ internal sealed record SolveQuestion(SolveAsks Asks, string Row, string Title, I
 
     /// <summary>What else a yes gives up, as it was when the question named it (<see cref="SessionLifecycle.Drops"/>).</summary>
     public IReadOnlyList<Loss> Drops { get; init; } = Array.Empty<Loss>();
+
+    /// <summary>The answer that leaving the question gives.</summary>
+    public string Stays { get => _stays ?? Answers[^1]; init => _stays = value; }
+    private readonly string? _stays;
 
     /// <summary>The puzzle that a yes makes, by the host's name of it, where the question of a new solve asks for it
     /// (<see cref="SessionLifecycle.Choose"/>), or null.</summary>
@@ -638,7 +642,7 @@ internal sealed class SessionLifecycle
         {
             if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
             string? why = mix.Why is { } said ? Plain(said) : null, still = mix.UsesDraft ? "The scramble still stands in the draft" : "The staged scramble could not be cleared",
-                left = mix.Left is not { } kept ? null : kept.Length == 0 ? still + "." : still + ": " + Plain(kept);
+                left = mix.Left is not { } kept ? mix.Staged ? "A scramble is staged." : null : kept.Length == 0 ? still + "." : still + ": " + Plain(kept);
             var (title, lines, answers) = mix.At switch
             {
                 MixAt.Mixed => ("The solve is mixed", new[] { left }, new[] { ClearWord, CloseWord }),
@@ -647,8 +651,9 @@ internal sealed class SessionLifecycle
                 _ => ("Mixing", new[] { mix.Words, mix.Status, mix.Held }, new[] { StopWord }),
             };
             // The host only reads this solve until it is opened again, which its own window cannot do. The next start opens it.
-            if (!mix.Live && mix.Shut) (lines, answers) = (lines.Append(Reopens).ToArray(), answers.SkipLast(1).Append(Label(Exit)).Append(CloseWord).ToArray());
-            return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers);
+            // Enter on the question as it opens closes no window: the first answer is never Exit.
+            if (!mix.Live && mix.Shut) (lines, answers) = (lines.Append(Reopens).ToArray(), answers.Length == 1 ? new[] { CloseWord, Label(Exit) } : new[] { answers[0], Label(Exit), CloseWord });
+            return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers) { Stays = mix.Live ? StopWord : CloseWord };
         }
     }
 
@@ -662,7 +667,8 @@ internal sealed class SessionLifecycle
         if (Mix == null && looks is { } due && Mixer is { } window && window.Now >= due)
         {
             looks = window.Now + SolveMix.Patience;
-            if (window.Head() is { } head) (looks, Mix) = (null, SolveMix.Found(window, head));
+            // While the host takes no step for now, it is looked at again.
+            if (window.Head() is { } head && !SolveMix.Paused(head)) (looks, Mix) = (null, SolveMix.Found(window, head));
         }
         Mix?.Step();
     }

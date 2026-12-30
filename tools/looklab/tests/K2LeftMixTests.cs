@@ -95,7 +95,7 @@ internal static partial class Program
         foreach (bool stops in new[] { false, true })
         {
             (_, SessionLifecycle life) = K2P2Open(); var host = new K2JMixHost(stops ? "stopped at preview" : "mixed") { Heads = () => K2LeftHead(K2JScramble, state: 1) }; host.Staged(); life.Mixer = host; life.StepMix(); SolveMix mix = life.Mix!; host.Mix = mix;
-            Equal(life.Mixing!.Title, K2LeftSolved); Equal((life.Mixing!.Lines.Count, host.Calls.Count), (0, 0)); mix.Again(K2P2Press);
+            Equal(life.Mixing!.Title, K2LeftSolved); Sequence(life.Mixing!.Lines, new[] { "A scramble is staged." }, "what stands"); Equal(host.Calls.Count, 0); mix.Again(K2P2Press);
             if (!stops) { host.Run(mix); Equal((mix.At, mix.Words, life.Mixing), (MixAt.Mixed, "10,000 turns, then 6 jumble steps, seed 7", null), mix.Why ?? ""); Sequence(host.Calls, new[] { K2MixPreview, K2JCommit }, "the rest of the act"); continue; }
             mix.Step(); host.Now = 9; Check(mix.Stop(), "it cannot be stopped"); Sequence(host.Calls, new[] { K2MixPreview, K2MixCancel, K2JUndo }, "the stop leaves the record"); Check(JsonNode.DeepEquals(JsonNode.Parse(host.Args[^1]), JsonNode.Parse("""{"hint":{"order":3,"target":3}}""")), host.Args[^1]);
         }
@@ -135,8 +135,8 @@ internal static partial class Program
     private static void K2LeftASolveThatIsShutHasAWayOut()
     {
         string exit = "[" + SessionLifecycle.Exit + "]", again = "[" + SessionLifecycle.Resume + @"] opens it again from C:\solves\new."; const string shut = "KN5:unknown_outcome.read_only_recovery: the solve can only be read now";
-        (K2MixHost host, SessionLifecycle life, SolveMix mix, _) = K2MixBegin(); host.Refuses[K2MixCommit] = "KN5:unknown_outcome.commit_fate: the commit's end is not known"; host.Run(mix);
-        Sequence(life.Mixing!.Answers, new[] { exit, SessionLifecycle.CloseWord }, "an unknown end"); Equal(life.Mixing!.Lines[^1], again);
+        (K2MixHost host, SessionLifecycle life, SolveMix mix, _) = K2MixBegin(); host.Heads = () => K2LeftHead(K2MixScramble, undo: false); host.Refuses[K2MixCommit] = "KN5:unknown_outcome.commit_fate: the commit's end is not known"; host.Run(mix); host.Now += SolveMix.Patience; life.StepMix();
+        Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.CloseWord, exit }, "an unknown end"); Equal(life.Mixing!.Lines[^1], again);
         // The same where the scramble's or the draft's step is the unknown one.
         (host, life, mix, _) = K2MixBegin(); host.Refuses[K2MixScramble] = "KN5:unknown_outcome.commit_fate: the step's end is not known"; host.Refuses[K2MixClear] = shut; host.Run(mix);
         Equal(life.Mixing!.Title, K2LeftSolved); Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.MixWord, exit, SessionLifecycle.CloseWord }, "an unknown scramble"); Equal(life.Mixing!.Lines[^1], again);

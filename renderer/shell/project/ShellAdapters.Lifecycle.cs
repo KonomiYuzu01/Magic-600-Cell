@@ -835,7 +835,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         }
         _question = null;
         Close();
-        Safe.Raise(Answered, question, (word ?? question.Answers[^1], pressed));
+        Safe.Raise(Answered, question, (word ?? question.Stays, pressed));
     }
 }
 

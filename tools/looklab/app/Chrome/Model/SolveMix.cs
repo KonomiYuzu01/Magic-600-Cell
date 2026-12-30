@@ -31,7 +31,13 @@ public sealed record MixWay(string StageRow, string? Phase, string Draft, string
     /// <summary>What the newest step of a solve's history says of a mix: the scramble stands staged and nothing was turned
     /// (<see cref="MixAt.Stopped"/>), or it is the last turn (<see cref="MixAt.Mixed"/>). Null for any other step, and while the host
     /// takes no step back: then it does not know how the last one ended.</summary>
-    public MixAt? Stands(SolveTold<SolveHistoryPage> head) => !head.Value.Undo.Can || head.Value.Entries.FirstOrDefault(one => one.Entry == head.Value.At) is not { } last ? null
+    public MixAt? Stands(SolveTold<SolveHistoryPage> head) => head.Value.Undo.Can ? Newest(head) : null;
+
+    /// <summary>Whether that stays open only for now: the newest step is a mix's, and the host takes none back until something else has
+    /// ended.</summary>
+    public bool Paused(SolveTold<SolveHistoryPage> head) => head.Value.Undo.Refusal is { Code: "KN5:capability.commits_paused" or "KN5:busy.commit_in_flight" } && Newest(head) != null;
+
+    private MixAt? Newest(SolveTold<SolveHistoryPage> head) => head.Value.Entries.FirstOrDefault(one => one.Entry == head.Value.At) is not { } last ? null
         : last.Row == StageRow && head.Of.State <= Fresh ? MixAt.Stopped : last.Row == CommitRow && last.Origin?.Kind == "scramble" ? MixAt.Mixed : null;
 }
 
@@ -153,6 +159,9 @@ public sealed class SolveMix
         return new[] { MixWay.Standard, MixWay.Jumbling }.FirstOrDefault(one => one.Stands(head) == MixAt.Stopped) is { } way ? new SolveMix(host, way, MixAt.Stopped, head.Value, null) : null;
     }
 
+    /// <summary>Whether this head says later what another window left (<see cref="MixWay.Paused"/>).</summary>
+    public static bool Paused(SolveTold<SolveHistoryPage> head) => MixWay.Standard.Paused(head) || MixWay.Jumbling.Paused(head);
+
     public MixAt At { get; private set; }
     public bool Live => At <= MixAt.Show;
     public bool UsesDraft => way.UsesDraft;
@@ -164,6 +173,8 @@ public sealed class SolveMix
     public string? Why { get; private set; }
     /// <summary>Why the staged scramble could not be cleared after the mix ended, or null: none stands. Empty where nobody tried.</summary>
     public string? Left { get; private set; }
+    /// <summary>Whether another window's scramble stands staged, and nothing was done with it yet.</summary>
+    public bool Staged => found && At == MixAt.Stopped;
     /// <summary>What keeps the preview from the screen, or null.</summary>
     public string? Held { get; private set; }
     /// <summary>Whether the host does nothing more for this solve before it is opened again: it does not know how a step ended.</summary>
@@ -295,7 +306,9 @@ public sealed class SolveMix
     {
         if (host.Now - waits < Patience) return;
         waits = host.Now;
-        MixAt? stands = host.Head() is { } head ? way.Stands(head) : null;
+        // A host that cannot be asked now, or takes no step for now, says nothing of the solve.
+        if (host.Head() is not { } head || way.Paused(head)) return;
+        MixAt? stands = way.Stands(head);
         if (stands == MixAt.Mixed) Whole(); else if (stands == MixAt.Stopped) Fail(null); else Shut = true;
     }
 

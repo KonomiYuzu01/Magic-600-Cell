@@ -227,7 +227,7 @@ internal static partial class Program
         // Case 2: apply receipt never arrives and nothing completes it: wait is bounded.
         string shown = panel.Applicable!; host.Answers = _ => K2P5Answered("apply, sent");
         panel.Apply(host, shown); Check(panel.Busy, "apply did not start");
-        for (int i = 0; i < 650; i++) panel.Follow(host, 2);
+        for (int i = 0; i < 650; i++) { host.Now += 16; panel.Follow(host, 2); }
         Check(!panel.Busy && panel.Problem != null, "lost apply receipt locked the filter panel forever");
     }
 
@@ -277,6 +277,7 @@ internal static partial class Program
         public List<string> Told => inner.Told;
         public bool Serial(out ulong serial) => inner.Serial(out serial);
         public string Opening => inner.Opening;
+        public long Now => inner.Now;
         public string? Filters() => inner.Filters();
         public (string? Answer, string? Why) Prepare(string request) => inner.Prepare(request);
         public (string? Answer, string? Why) Members(string request) => inner.Members(request);

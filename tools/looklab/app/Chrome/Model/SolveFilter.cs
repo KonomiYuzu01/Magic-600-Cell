@@ -18,6 +18,8 @@ public interface IFilterHost
     bool Serial(out ulong serial);
     // The opening of the solve that the window shows, or "" before its first receipt.
     string Opening { get; }
+    // The window's clock, in milliseconds.
+    long Now { get; }
     string? Filters();
     (string? Answer, string? Why) Prepare(string request);
     (string? Answer, string? Why) Members(string request);
@@ -69,6 +71,8 @@ public sealed record FilterState(string Opening, string Revision, bool Jumble, i
     public IReadOnlyDictionary<string, FilterPair> Pairs { get; init; } = new Dictionary<string, FilterPair>();
     public string ShownOf { get; init; } = "";
     public string MarksOf { get; init; } = "";
+    // The jobs of the counts that wait or run.
+    public IReadOnlyList<ulong> Counting { get; init; } = Array.Empty<ulong>();
     public string? Key => Applied == "active" && Filter is { } filter ? filter.Predicate ?? filter.Text : null;
 
     internal static string? Raw(JsonElement of, string name) => of.GetProperty(name) is { ValueKind: not JsonValueKind.Null } value ? value.GetRawText() : null;
@@ -99,6 +103,7 @@ public sealed record FilterState(string Opening, string Revision, bool Jumble, i
                 Why = applied.GetProperty("message").GetString() ?? applied.GetProperty("code").GetString(),
                 Layer = all.GetProperty("layer") is { ValueKind: JsonValueKind.Object } of ? (Raw(of, "predicate")!, of.GetProperty("cell").GetInt32(), of.GetProperty("layer").GetInt32()) : null,
                 Filter = FilterWords.Read(applied.GetProperty("filter")), Pairs = pairs, ShownOf = shownOf, MarksOf = marksOf,
+                Counting = all.GetProperty("counting").EnumerateArray().Select(one => one.GetProperty("job").GetUInt64()).ToArray(),
             };
         }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { return null; }
@@ -160,7 +165,10 @@ public sealed record FilterMarks(string Of, string Set, string Basis, ulong Revi
 /// <summary>The rules of the filter's panel.</summary>
 public sealed class SolveFilter
 {
-    public const int PieceCount = 177_120, OrbitCount = 35, Layers = 16, Page = 200, Patience = 600;
+    public const int PieceCount = 177_120, OrbitCount = 35, Layers = 16, Page = 200;
+    // How long a press waits for its end without a sign of it, and how much of that one step of the window counts at most: a window
+    // that stood still has not waited.
+    public const long Patience = 10_000, StepAtMost = 100;
     public const string Late = "The state changed meanwhile. Count again.", Other = "These are not the pieces that were counted. Count again.",
         OnItsWay = "The picture of this state is on its way.", Earlier = "This is of an earlier state.";
 
@@ -187,7 +195,8 @@ public sealed class SolveFilter
         public Doing Doing;
         public ulong? Job, SentSerial;
         public string? Command;
-        public int Pending;
+        // How long nothing was heard of Job, and when that was looked at last.
+        public long Pending, Looked;
         public (string Name, string Predicate)? Saving;
         public (string Name, string Predicate, string Existing)? Replaces;
         public string? Problem, Done;
@@ -199,6 +208,9 @@ public sealed class SolveFilter
         public int? Told;
         public bool WasTold;
         public int ContextWait, ContextFailed;
+        // What the panel says of a selected piece that the host did not take, and the state in which the host refused it.
+        public string? ContextSaid;
+        public ulong? ContextRefused;
     }
 
     private Solve s = new();
@@ -259,7 +271,10 @@ public sealed class SolveFilter
         {
             bool counted = s.Doing == Doing.Counting && s.Current && s.Now!.Counts.Any(one => one.Predicate == s.Asked && one.Fresh);
             if (counted && s.Serial != s.SentSerial) { End(true, null, null); changed = true; }
-            else if (++s.Pending >= Patience) { if (counted) End(true, null, null); else Stop("Nobody knows how it ended."); changed = true; }
+            // The host lists the counts that wait or run: such a one is on its way, however long it takes.
+            else if (s.Current && s.Job is { } job && s.Now!.Counting.Contains(job)) s.Pending = 0;
+            else if ((s.Pending += Math.Clamp(host.Now - s.Looked, 0, StepAtMost)) >= Patience) { if (counted) End(true, null, null); else Stop("Nobody knows how it ended."); changed = true; }
+            s.Looked = host.Now;
         }
         return Next(host) || changed;
     }
@@ -347,7 +362,7 @@ public sealed class SolveFilter
     // Why nothing can be asked of the host now, or null. A count that still runs gives way to the next one.
     private string? Not() => s.Now == null ? SessionRows.NoSession : s.Now.Jumble ? SolveRail.JumbleOff : !s.Current ? Earlier : s.Doing is Doing.Applying or Doing.Saving ? "It still works on the last press." : null;
 
-    private bool Begin(Action<IFilterHost> again)
+    private bool Begin(Action<IFilterHost>? again)
     {
         if (Not() is { } no) { s.Problem = no; return false; }
         Edited(); s.Replaces = null; s.Again = again;
@@ -392,11 +407,12 @@ public sealed class SolveFilter
     {
         if (Not() is { } no) { s.Problem = no; return; }
         if (NoEverything != null) return;
-        Prepare(host, """{"text":"all"}""", Everything);
+        // "Count again" only counts, so this is no count that it repeats: the button of this press does it once more.
+        Prepare(host, """{"text":"all"}""", null);
         s.Everything = s.Asked != null;
     }
 
-    private void Prepare(IFilterHost host, string request, Action<IFilterHost> again)
+    private void Prepare(IFilterHost host, string request, Action<IFilterHost>? again)
     {
         if (!Begin(again)) return;
         (string? answer, string? why) = host.Prepare(request);
@@ -630,14 +646,21 @@ public sealed class SolveFilter
     public bool Select(IFilterHost host, int? piece)
     {
         if (!s.Current || s.Now is not { } now) return false;
-        if (now.SelectedPiece == piece) { (s.WasTold, s.ContextWait, s.ContextFailed) = (false, 0, 0); return false; }
+        if (now.SelectedPiece == piece) { (s.WasTold, s.ContextWait, s.ContextFailed) = (false, 0, 0); Heard(); return false; }
         if (s.WasTold && s.Told == piece) return false;
-        if (s.Told != piece) (s.Told, s.ContextWait, s.ContextFailed) = (piece, 0, 0);
+        if (s.Told != piece) (s.Told, s.ContextWait, s.ContextFailed, s.ContextRefused) = (piece, 0, 0, null);
+        // The host refused this piece in this state, and would again. A call that failed is made once more, less and less often.
+        if (s.ContextRefused == s.Serial) return false;
         if (s.ContextWait > 0) { s.ContextWait--; return false; }
-        if (Tell(host, "selected_piece", piece)) { (s.WasTold, s.ContextWait, s.ContextFailed) = (true, 0, 0); return true; }
-        s.ContextWait = 1 << Math.Min(6, s.ContextFailed++);
+        if (Tell(host, "selected_piece", piece, out bool refused) is not { } why) { (s.WasTold, s.ContextWait, s.ContextFailed, s.ContextRefused) = (true, 0, 0, null); Heard(); return true; }
+        if (refused) s.ContextRefused = s.Serial; else s.ContextWait = 1 << Math.Min(6, s.ContextFailed++);
+        // It is said once, and beside nothing that a press of the solver was told.
+        if (s.Problem == null && s.ContextSaid != why) s.Problem = s.ContextSaid = why;
         return true;
     }
+
+    // The host has the piece: what was said of it goes, and nothing else.
+    private void Heard() { if (s.ContextSaid != null && s.Problem == s.ContextSaid) s.Problem = null; s.ContextSaid = null; }
 
     /// <summary>Whether the host was told that this piece, or none, is the selected one. A run that reads the solver's choices holds only
     /// when they stay as they were at its start.</summary>
@@ -652,15 +675,18 @@ public sealed class SolveFilter
     }
 
     /// <summary>Says the working orbit to the host, for whoever sets it.</summary>
-    public void Work(IFilterHost host, int? orbit) { if (s.Now?.WorkingOrbit != orbit) Tell(host, "working_orbit", orbit); }
+    public void Work(IFilterHost host, int? orbit) { if (s.Now?.WorkingOrbit != orbit && Tell(host, "working_orbit", orbit, out _) is { } why) s.Problem = why; }
 
-    private bool Tell(IFilterHost host, string name, int? id)
+    // Why the host did not take it, or null. Refused: it answered, and says no.
+    private static string? Tell(IFilterHost host, string name, int? id, out bool refused)
     {
         (string? answer, string? why) = host.Context("{\"" + name + "\":" + (id?.ToString(CultureInfo.InvariantCulture) ?? "null") + "}");
-        if (answer == null) { s.Problem = Words(why); return false; }
+        refused = false;
+        if (answer == null) return Words(why);
         using JsonDocument document = J.Parse(answer);
-        if (Refused(document.RootElement) is { } refused) { s.Problem = Words(refused); return false; }
-        return true;
+        if (Refused(document.RootElement) is not { } said) return null;
+        refused = true;
+        return Words(said);
     }
 
     /// <summary>What both views say of the applied filter, and in which colour, or null while every piece shows.</summary>

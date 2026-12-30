@@ -585,8 +585,8 @@ public sealed class EditorPanel : IShellModule
         Unread(ask);
         if (_press.Waits && !_press.For(ask))
         {
+            Say(_press.Why(Here, ask));
             _press.Ends();
-            Say(EditorWords.ChangedUnchecked);
         }
         _checks.Ask(ask);
     }
@@ -939,6 +939,9 @@ public sealed class EditorPanel : IShellModule
         Say($"checked: {_checked.Names} is a candidate ({_checked.Candidate[..12]}); Activate makes it the active version{_checked.Uses}");
     }
 
+    /// <summary>Where a press is made: the script, the opening of the solve and the puzzle.</summary>
+    private object Here => (_script, Open, ShellAdapters.Lifecycle.Open.Puzzle);
+
     /// <summary>The solver's press, and once more in each frame in which the library is free, for as long as the press waits for the check of the
     /// text (<see cref="ActivatePress"/>).</summary>
     private void Activate()
@@ -953,10 +956,11 @@ public sealed class EditorPanel : IShellModule
         // The field has a text here, so the library is asked about one.
         var ask = _ask!;
         // The library's handle is the worker's until it has no text left.
-        var step = _press.Step((_script, Open, ShellAdapters.Lifecycle.Open.Puzzle), ask, _checked?.Of, _checks.Busy);
+        var over = _press.Why(Here, ask);
+        var step = _press.Step(Here, ask, _checked?.Of, _checks.Busy);
         if (step is ActivateStep.Gone or ActivateStep.Changed)
         {
-            Say(step == ActivateStep.Changed ? EditorWords.ChangedUnchecked : EditorWords.OtherSolve);
+            Say(over);
             return;
         }
         if (step == ActivateStep.Check)
@@ -1225,7 +1229,12 @@ public sealed class EditorPanel : IShellModule
         Take();
         if (free && _press.Waits && !_checks.Busy)
         {
-            Activate();
+            // Where the field has another text by now, the press ends with its reason, and the frame makes no new one of it.
+            SyncNow();
+            if (_press.Waits)
+            {
+                Activate();
+            }
         }
         if (!_read && !_late && _ask != null && ReferenceEquals(before, _ask))
         {

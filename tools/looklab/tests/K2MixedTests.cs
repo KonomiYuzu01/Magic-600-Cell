@@ -192,7 +192,7 @@ internal static partial class Program
     private static void K2MixedACommitThatIsNotKnownIsNotSaid()
     {
         (K2MixHost host, SessionLifecycle life, SolveMix mix, _) = K2MixBegin(); host.Refuses[K2MixCommit] = "KN5:unknown_outcome.commit_fate: the commit's end is not known"; host.Run(mix);
-        Equal(mix.At, MixAt.Unknown); Equal(life.Mixing!.Title, "It is not known whether the solve is mixed"); Sequence(life.Mixing!.Answers, new[] { "[" + SessionLifecycle.Exit + "]", SessionLifecycle.CloseWord }, "an unknown end offers a second mix");
+        Equal(mix.At, MixAt.Unknown); Equal(life.Mixing!.Title, "It is not known whether the solve is mixed"); Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.CloseWord, "[" + SessionLifecycle.Exit + "]" }, "an unknown end offers a second mix");
         int calls = host.Calls.Count; mix.Again(K2P2Press); mix.Step(); Equal(host.Calls.Count, calls, "an unknown end is mixed again");
         // The receipt is lost, and the preview says committed.
         (host, life, mix, _) = K2MixBegin(); host.Bends = (row, step) => { if (row == K2MixCommit) step["receipts"]!["receipts"] = new JsonArray(); return step; }; host.Run(mix);

@@ -116,6 +116,8 @@ public sealed partial class RadialEditor : ChromeOverlay
 
     private void BuildRows()
     {
+        // The palette's rule: an alias is found by the solver's own words.
+        ((PlainField)Filter).OwnWords = PaletteModel.TakesOwnWords(Filter.Text, false, false);
         foreach (Node child in list.GetChildren()) { list.RemoveChild(child); child.QueueFree(); }
         rowButtons.Clear();
         foreach (PaletteRow row in rows.Rows(Filter.Text).Take(RowsShown))

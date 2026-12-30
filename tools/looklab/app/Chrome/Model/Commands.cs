@@ -548,7 +548,7 @@ public sealed class PaletteModel
         string head = trimmed[..split], rest = trimmed[(split + 1)..];
         if (head.StartsWith("macro.", StringComparison.Ordinal) || head.StartsWith("recording.", StringComparison.Ordinal)) return true;
         if (head == "operation.preview") return rest.Contains(LibraryModel.PreviewArgument, StringComparison.OrdinalIgnoreCase);
-        if (head is "filter.save" or "filter.load" or "file.document.open" or "file.document.save_as" or "file.solve.record.export"
+        if (head is ResearchDesk.OpenRow or ResearchDesk.FilesRow or ResearchDesk.Import or "filter.save" or "filter.load" or "file.document.open" or "file.document.save_as" or "file.solve.record.export"
             || head.StartsWith("file.log.", StringComparison.Ordinal) || head.StartsWith("file.macro.", StringComparison.Ordinal)) return true;
         return head == "workspace.set" && rest.Contains("save:", StringComparison.OrdinalIgnoreCase);
     }
