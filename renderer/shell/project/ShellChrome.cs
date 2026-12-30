@@ -1016,7 +1016,7 @@ public sealed class ShellChrome
         var preset = SessionWidgets.RowTool("theme.select", $"Next of the six presets ({keymap.KeysFor("theme.select", "preset.next")})", frame.Tokens, (_, _) => NextPreset(), "preset.next", "preset.next");
         preset.Name = "PresetButton";
         HelpTopics.Mark(preset, "theme.select");
-        _revision = new Readout("RevisionReadout", "readout.revision", "Engine revision the core last showed", () => frame.Tokens);
+        _revision = new Readout("RevisionReadout", "readout.revision", "Engine revision, counted since this opening", () => frame.Tokens);
         _position = new Readout("PositionReadout", "readout.position", "History position: the entry in view, of the entries of the solve", () => frame.Tokens);
         foreach (Control tool in new Control[] { _revision, _position, preset, find, help })
         {

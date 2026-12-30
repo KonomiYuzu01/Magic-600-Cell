@@ -177,7 +177,7 @@ internal static partial class Program
         foreach (PreviewPlace place in new[] { whole, whole with { Shown = PreviewSide.Both }, whole with { Flipped = true } }) { Equal(Said(place), HostPreview.NotShown, "the next frame shows it"); Check(PreviewWords.Settles(Said(place)), "it settles"); }
         var reasons = new[]
         {
-            (whole with { At = 2 }, "letter 2 of 4", "slider to the end"), (whole with { At = 0 }, "letter 0 of 4", "slider to the end"), (whole with { Shown = PreviewSide.Before }, "before the word", "switch it to After"),
+            (whole with { At = 2 }, "turn 2 of 4", "slider to the end"), (whole with { At = 0 }, "turn 0 of 4", "slider to the end"), (whole with { Shown = PreviewSide.Before }, "before the word", "switch it to After"),
             (whole with { Shown = PreviewSide.Before, Flipped = true }, "flip is held", "let go"), (whole with { Visible = false }, "not on the screen", "open the preview view"), (whole with { Fits = false }, "does not fit", "make room"),
         };
         foreach (var (place, why, back) in reasons)
