@@ -1,19 +1,15 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Magic600.Chrome;
-using Microsoft.Win32.SafeHandles;
 
 namespace Magic600.Shell;
 
@@ -44,9 +40,15 @@ internal interface ICopyProcess
     int? Ended { get; }
     /// <summary>Brings its window to the front. False where it shows none now.</summary>
     bool Forward();
-    /// <summary>Asks its window to close as its own close button does: it asks about its unsaved texts first.</summary>
-    void AskToClose();
+    /// <summary>Asks its window to close as its own close button does: it asks about its unsaved texts first. False where it shows
+    /// none to ask now.</summary>
+    bool AskToClose();
 }
+
+/// <summary>How a copy ended, in the host's numbers (evidence.rs, Fate): closed, not started, died or did not open its solve, closed once
+/// the program had asked it to, or still there when the program went. The code of a close is 0, or <see cref="SessionLifecycle.UnsavedExit"/>
+/// where its unsaved text was kept aside.</summary>
+internal enum CopyFate { Completed = 2, Refused = 3, Failed = 4, Cancelled = 5, Unknown = 7 }
 
 /// <summary>The private-record pipe and launch ID for a practice copy started inside a unit.</summary>
 internal readonly record struct CopyEvidence(ulong Launch, IntPtr Pipe);
@@ -65,9 +67,13 @@ internal sealed class PracticeWindow
     public const string TryWords = "Try it on a practice copy", LeaveWords = "Leave the practice copy", MakingWords = "The practice copy is being made",
         OpenWords = "The practice copy is open: show its window", CopyWords = "This is a practice copy.", OwnWords = CopyWords + " Close this window to return to your solve.",
         NoWindowYet = "the practice copy's window is just opening or closing", Gone = "that practice copy is not there any more", Unlike = "the host made another folder than the one it was asked for",
-        LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ";
+        LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ",
+        KeptWords = "The practice copy closed. Its unsaved text was kept in a file of its own.";
     private const string TitleHead = "Practice copy - ", FolderTail = "-practice-", Journal = "journal";
     private const int Width = 1000, Height = 700, Every = 10;
+    internal const string NoRecord = "its record cannot be kept";
+    /// <summary>How long the end of a unit's program waits for its copy. The driver gives the whole program 60 seconds.</summary>
+    internal static readonly TimeSpan CloseLimit = TimeSpan.FromSeconds(30);
 
     // What makes the copy's window the same program with the same settings (launch.py). Every other M600_ variable is this window's own.
     private static readonly HashSet<string> Shared = new(StringComparer.OrdinalIgnoreCase)
@@ -80,23 +86,29 @@ internal sealed class PracticeWindow
     private ICopyProcess? process;
     private (ulong Job, string Folder) making;
     private int steps;
-    private bool asked;
+    private bool asked, leaving;
+    // The launch of the copy whose end the record does not have yet, or 0.
+    private ulong launch;
 
-    private static readonly StrongBox<(ulong Launch, IntPtr Pipe, uint Sequence)> evidence = new();
+    private static readonly StrongBox<(bool Wanted, ulong Launch, IntPtr Pipe, uint Sequence)> evidence = new();
 
     static PracticeWindow()
     {
         Own = System.Environment.GetEnvironmentVariable(Variable) == "1";
-        if (Own || !OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows()) return;
         uint need = GetEnvironmentVariableW(EvidenceVariable, null, 0);
-        if (need == 0) return;
+        MustOpen = Own && need != 0;
+        if (Own || need == 0) return;
         char[] buffer = new char[need];
         uint got = GetEnvironmentVariableW(EvidenceVariable, buffer, need);
-        if (got > 0 && got < need)
-        {
-            var (launch, pipe) = CaptureEvidence(new string(buffer, 0, (int)got));
-            evidence.Value = (launch, pipe, 0);
-        }
+        TakeEvidence(got < need ? new string(buffer, 0, (int)got) : "");
+    }
+
+    /// <summary>Keeps what a copy's record needs of <paramref name="raw"/>, the variable that asks for one, or null without it.</summary>
+    internal static void TakeEvidence(string? raw)
+    {
+        var (launch, pipe) = CaptureEvidence(raw);
+        lock (evidence) evidence.Value = (raw != null, launch, pipe, 0);
     }
 
     /// <param name="prepares">What a copy in this folder is started with.</param>
@@ -105,11 +117,15 @@ internal sealed class PracticeWindow
 
     /// <summary>Whether this process is a practice copy's window.</summary>
     public static bool Own { get; }
+    /// <summary>Whether it is one that a private record tells of. Where its solve does not open, it ends at once with
+    /// <see cref="SessionLifecycle.UnopenedExit"/>: closed later, it would stand there as a copy that was used.</summary>
+    public static bool MustOpen { get; }
 
     /// <summary>Launch ID of practice copy <paramref name="copy"/> started by launch <paramref name="parent"/>.</summary>
     public static ulong CopyLaunch(ulong parent, uint copy) => (parent << 32) | copy;
 
-    /// <summary>Duplicates the inherited evidence pipe handle as non-inheritable before the host consumes it.</summary>
+    /// <summary>Duplicates the inherited evidence pipe handle as non-inheritable before the host consumes it. It stays until this process
+    /// ends: a copy fetches it by its number, which must not come to mean another thing.</summary>
     internal static (ulong Launch, IntPtr Pipe) CaptureEvidence(string? raw)
     {
         if (!OperatingSystem.IsWindows() || string.IsNullOrEmpty(raw)) return (0, IntPtr.Zero);
@@ -123,35 +139,24 @@ internal sealed class PracticeWindow
         return DuplicateHandle(self, (IntPtr)(long)handle, self, out IntPtr dup, 0, false, DuplicateSameAccess) ? (launch, dup) : (0, IntPtr.Zero);
     }
 
-    /// <summary>Next copy launch ID and non-inheritable pipe handle, or null when no private record is active.</summary>
+    /// <summary>Next copy launch ID and non-inheritable pipe handle, or null when nobody asked for a private record. Where one was asked
+    /// for and cannot be kept, no copy opens.</summary>
     internal static CopyEvidence? NextEvidence()
     {
         lock (evidence)
         {
-            var (launch, pipe, seq) = evidence.Value;
-            if (pipe == IntPtr.Zero || launch == 0) return null;
-            evidence.Value = (launch, pipe, ++seq);
+            var (wanted, launch, pipe, seq) = evidence.Value;
+            if (!wanted) return null;
+            if (pipe == IntPtr.Zero || launch == 0) throw new IOException(NoRecord);
+            evidence.Value = (wanted, launch, pipe, ++seq);
             return new CopyEvidence(CopyLaunch(launch, seq), pipe);
         }
-    }
-
-    /// <summary>Closes the parent's non-inheritable copy of the evidence pipe handle.</summary>
-    internal static void CloseEvidence()
-    {
-        IntPtr pipe;
-        lock (evidence)
-        {
-            pipe = evidence.Value.Pipe;
-            evidence.Value = (evidence.Value.Launch, IntPtr.Zero, evidence.Value.Sequence);
-        }
-        if (pipe != IntPtr.Zero && OperatingSystem.IsWindows()) CloseHandle(pipe);
     }
 
     private const uint DuplicateSameAccess = 2;
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern uint GetEnvironmentVariableW(string name, char[]? buffer, uint size);
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DuplicateHandle(IntPtr srcProcess, IntPtr srcHandle, IntPtr dstProcess, out IntPtr dstHandle, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
     /// <summary>The host that this window holds, or null.</summary>
     public ICopyHost? Host { get; set; }
     public CopyAt At { get; private set; }
@@ -159,6 +164,8 @@ internal sealed class PracticeWindow
     public bool Stands => At is CopyAt.Making or CopyAt.Open;
     /// <summary>What the solver must be told of the copy.</summary>
     public Action<string> Says { get; set; } = _ => { };
+    /// <summary>Tells the private record how the copy of a launch ended, and with which code: once for each copy that it was told of.</summary>
+    public Action<ulong, CopyFate, uint> Tells { get; set; } = (_, _, _) => { };
 
     /// <summary>Opens the copy in <paramref name="folder"/> in a window of its own. With <paramref name="request"/> the host makes it
     /// first. Why not, or null.</summary>
@@ -184,8 +191,29 @@ internal sealed class PracticeWindow
             if (folder != null) why = Path.GetFullPath(folder) == Path.GetFullPath(making.Folder) ? Starts(making.Folder) : Unlike;
             if (why != null) Ends(CopyAt.Refused, NotOpened + SessionLifecycle.Plain(why));
         }
-        else if (process?.Refused is { } refused) Ends(CopyAt.Refused, NotOpened + refused);
-        else if (process?.Ended is { } code) Ends(code == 0 ? CopyAt.Closed : CopyAt.Lost, code == 0 ? null : LostWords);
+        else Look();
+    }
+
+    private void Look()
+    {
+        if (process?.Refused is { } refused)
+        {
+            Tell(CopyFate.Refused);
+            Ends(CopyAt.Refused, NotOpened + refused);
+        }
+        else if (process?.Ended is { } code)
+        {
+            // A close that kept unsaved text aside is a close too.
+            bool kept = code == SessionLifecycle.UnsavedExit, closed = code == 0 || kept;
+            Tell(!closed ? CopyFate.Failed : leaving ? CopyFate.Cancelled : CopyFate.Completed, unchecked((uint)code));
+            Ends(closed ? CopyAt.Closed : CopyAt.Lost, kept ? KeptWords : closed ? null : LostWords);
+        }
+    }
+
+    private void Tell(CopyFate fate, uint code = 0)
+    {
+        if (launch != 0) Tells(launch, fate, code);
+        launch = 0;
     }
 
     /// <summary>Brings the copy's window to the front. Why not, or null.</summary>
@@ -194,14 +222,39 @@ internal sealed class PracticeWindow
     /// <summary>The solve's window goes and asks the copy's to close too. Nobody waits: it stays until its own question is answered.</summary>
     public void Leaves()
     {
-        if (!asked) process?.AskToClose();
-        asked = true;
+        if (!asked && process != null) leaving |= asked = process.AskToClose();
+    }
+
+    /// <summary>In a unit, whether the copy that was asked to close still stands. The program's end looks here at each frame, for
+    /// <see cref="CloseLimit"/> at most, so that the record gets the copy's own end. Outside a unit it goes at once.</summary>
+    public bool Holds()
+    {
+        if (launch == 0) return false;
+        Leaves();
+        Look();
+        return launch != 0;
+    }
+
+    /// <summary>The program goes: a copy that still stands has an end that nobody here will know.</summary>
+    public void Goes()
+    {
+        Look();
+        Tell(CopyFate.Unknown);
     }
 
     private string? Starts(string folder)
     {
-        try { process = starts(prepares(folder)); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return error.Message; }
+        try
+        {
+            CopyStart start = prepares(folder);
+            (launch, asked, leaving) = (start.Evidence?.Launch ?? 0, false, false);
+            process = starts(start);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Tell(CopyFate.Refused);
+            return error.Message;
+        }
         At = CopyAt.Open;
         return null;
     }
@@ -286,11 +339,10 @@ internal sealed class PracticeWindow
 internal sealed class CopyProcess : ICopyProcess
 {
     private const int SwRestore = 9;
-    private readonly Task<(Process Process, SafeProcessHandle? Handle)> made;
+    private readonly Task<Process> made;
 
-    public CopyProcess(CopyStart start) => made = Task.Run<(Process, SafeProcessHandle?)>(() =>
+    public CopyProcess(CopyStart start) => made = Task.Run(() =>
     {
-        if (start.Evidence is { } evidence && OperatingSystem.IsWindows()) return StartWithEvidence(start, evidence);
         var info = new ProcessStartInfo(start.Program) { UseShellExecute = false };
         foreach (string argument in start.Arguments) info.ArgumentList.Add(argument);
         foreach (var (name, value) in start.Variables)
@@ -298,116 +350,15 @@ internal sealed class CopyProcess : ICopyProcess
             if (value == null) info.Environment.Remove(name);
             else info.Environment[name] = value;
         }
-        return (Process.Start(info) ?? throw new InvalidOperationException("the system started no process"), null);
+        // The copy fetches the pipe from this process (evidence.rs, begin). A handle to inherit would go to any other child too that starts
+        // at that moment, and the record would not end while that one runs.
+        if (start.Evidence is { } evidence) info.Environment[PracticeWindow.EvidenceVariable] = FormattableString.Invariant($"{evidence.Launch} {(ulong)evidence.Pipe.ToInt64()} {System.Environment.ProcessId}");
+        return Process.Start(info) ?? throw new InvalidOperationException("the system started no process");
     });
 
-    private static (Process, SafeProcessHandle) StartWithEvidence(CopyStart start, CopyEvidence evidence)
-    {
-        IntPtr self = GetCurrentProcess();
-        if (!DuplicateHandle(self, evidence.Pipe, self, out IntPtr childHandle, 0, true, DuplicateSameAccess))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "the evidence pipe could not be handed over");
-        IntPtr attrList = IntPtr.Zero, handleBuf = IntPtr.Zero, envBlock = IntPtr.Zero;
-        bool attrInit = false;
-        try
-        {
-            handleBuf = Marshal.AllocHGlobal(IntPtr.Size);
-            Marshal.WriteIntPtr(handleBuf, childHandle);
-            IntPtr size = IntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
-            attrList = Marshal.AllocHGlobal(size);
-            if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref size)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            attrInit = true;
-            if (!UpdateProcThreadAttribute(attrList, 0, (IntPtr)0x00020002, handleBuf, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
-                if (entry.Key is string k && entry.Value is string v) env[k] = v;
-            foreach (var (name, value) in start.Variables)
-            {
-                if (value == null) env.Remove(name);
-                else env[name] = value;
-            }
-            env[PracticeWindow.EvidenceVariable] = FormattableString.Invariant($"{evidence.Launch} {(ulong)childHandle.ToInt64()}");
-            var block = new StringBuilder();
-            foreach (var (k, v) in env) block.Append(k).Append('=').Append(v).Append('\0');
-            block.Append('\0');
-            char[] chars = block.ToString().ToCharArray();
-            envBlock = Marshal.AllocHGlobal(chars.Length * 2);
-            Marshal.Copy(chars, 0, envBlock, chars.Length);
-            var cmd = new StringBuilder(Quote(start.Program));
-            foreach (string arg in start.Arguments) cmd.Append(' ').Append(Quote(arg));
-            var si = new StartupInfoEx { StartupInfo = new StartupInfo { Cb = Marshal.SizeOf<StartupInfoEx>() }, AttributeList = attrList };
-            if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x00080404u, envBlock, null, ref si, out ProcessInformation pi))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            try
-            {
-                Process proc = Process.GetProcessById((int)pi.ProcessId);
-                var handle = new SafeProcessHandle(pi.Process, ownsHandle: true);
-                pi.Process = IntPtr.Zero;
-                ResumeThread(pi.Thread);
-                return (proc, handle);
-            }
-            finally
-            {
-                CloseHandle(pi.Thread);
-                if (pi.Process != IntPtr.Zero) CloseHandle(pi.Process);
-            }
-        }
-        finally
-        {
-            if (attrInit) DeleteProcThreadAttributeList(attrList);
-            if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
-            if (handleBuf != IntPtr.Zero) Marshal.FreeHGlobal(handleBuf);
-            if (envBlock != IntPtr.Zero) Marshal.FreeHGlobal(envBlock);
-            CloseHandle(childHandle);
-        }
-    }
-
-    private static string Quote(string arg)
-    {
-        if (arg.Length > 0 && !arg.Any(c => c is ' ' or '\t' or '"')) return arg;
-        var sb = new StringBuilder("\"");
-        int slashes = 0;
-        foreach (char c in arg)
-        {
-            if (c == '\\') slashes++;
-            else if (c == '"') { sb.Append('\\', slashes * 2 + 1).Append('"'); slashes = 0; }
-            else { sb.Append('\\', slashes).Append(c); slashes = 0; }
-        }
-        return sb.Append('\\', slashes * 2).Append('"').ToString();
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct StartupInfo { public int Cb; public IntPtr Reserved, Desktop, Title; public int X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags; public short ShowWindow, Reserved2; public IntPtr Reserved3, StdInput, StdOutput, StdError; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct StartupInfoEx { public StartupInfo StartupInfo; public IntPtr AttributeList; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ProcessInformation { public IntPtr Process, Thread; public uint ProcessId, ThreadId; }
-
-    private const uint DuplicateSameAccess = 2;
-    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DuplicateHandle(IntPtr srcProcess, IntPtr srcHandle, IntPtr dstProcess, out IntPtr dstHandle, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returnSize);
-    [DllImport("kernel32.dll")] private static extern void DeleteProcThreadAttributeList(IntPtr list);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CreateProcessW(string? app, StringBuilder cmd, IntPtr procAttr, IntPtr threadAttr, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint flags, IntPtr env, string? cwd, ref StartupInfoEx si, out ProcessInformation pi);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(IntPtr thread);
-    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
-
-    private (Process Process, SafeProcessHandle? Handle)? Ready => made.IsCompletedSuccessfully ? made.Result : null;
-    private Process? Now => Ready?.Process;
+    private Process? Now => made.IsCompletedSuccessfully ? made.Result : null;
     public string? Refused => made.IsFaulted ? made.Exception!.GetBaseException().Message : null;
-    public int? Ended
-    {
-        get
-        {
-            if (Ready is not { } ready) return null;
-            if (ready.Handle is { IsInvalid: false, IsClosed: false } h)
-                return GetExitCodeProcess(h.DangerousGetHandle(), out uint code) && code != 259u ? unchecked((int)code) : null;
-            return ready.Process.HasExited ? ready.Process.ExitCode : null;
-        }
-    }
+    public int? Ended => Now is { HasExited: true } ended ? ended.ExitCode : null;
 
     public bool Forward()
     {
@@ -419,7 +370,7 @@ internal sealed class CopyProcess : ICopyProcess
     }
 
     // The system puts the request into the window's queue and returns.
-    public void AskToClose() { if (Window() != IntPtr.Zero) Now!.CloseMainWindow(); }
+    public bool AskToClose() => Window() != IntPtr.Zero && Now!.CloseMainWindow();
 
     private IntPtr Window()
     {

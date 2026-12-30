@@ -31,6 +31,9 @@ internal static partial class Program
         (nameof(K2PracticeTheWindowsStandSideBySide), K2PracticeTheWindowsStandSideBySide),
         (nameof(K2PracticeALevelsFixtureKeepsItsWay), K2PracticeALevelsFixtureKeepsItsWay),
         (nameof(K2PracticeEvidencePipeForCopyOnly), K2PracticeEvidencePipeForCopyOnly),
+        (nameof(K2PracticeNoCopyStartsWithoutTheRecordItShouldKeep), K2PracticeNoCopyStartsWithoutTheRecordItShouldKeep),
+        (nameof(K2PracticeTheRecordHasTheEndOfEachCopy), K2PracticeTheRecordHasTheEndOfEachCopy),
+        (nameof(K2PracticeTheProgramWaitsALittleForACopyOfARecord), K2PracticeTheProgramWaitsALittleForACopyOfARecord),
     };
 
     // The host's worker: it makes the folder that a request names, once Busy looks are over.
@@ -63,7 +66,7 @@ internal static partial class Program
         public int? Ended { get; set; }
         public bool Shows = true; public int Forwards, Asked;
         public bool Forward() { Forwards++; return Shows; }
-        public void AskToClose() => Asked++;
+        public bool AskToClose() { Asked++; return Shows; }
         public string? Of(string name) => Start.Variables.TryGetValue(name, out string? value) ? value : "(not said)";
     }
 
@@ -71,13 +74,15 @@ internal static partial class Program
     private sealed class K2PracticeDesk : IDisposable
     {
         public readonly TestFolder Temp = new(); public readonly string Solve; public readonly K2P2Host Host; public readonly SessionLifecycle Life;
+        // The launch that the next copy of a unit gets, or 0 outside one, and what the record was told.
+        public ulong Launch; public readonly List<(ulong Launch, CopyFate Fate, uint Code)> Told = new();
         public readonly K2PracticeHost Copies = new(); public readonly PracticeWindow Beside; public readonly List<K2PracticeProcess> Started = new(); public readonly List<string> Said = new();
         public K2PracticeDesk()
         {
             Solve = Directory.CreateDirectory(Path.Combine(Temp.Path, "one")).FullName; File.WriteAllText(Path.Combine(Solve, "journal"), "solve");
             (Host, Life) = K2P2Open(Solve);
-            Beside = new PracticeWindow(folder => new CopyStart("program", Array.Empty<string>(), PracticeWindow.Variables(new[] { "M600_SESSION_DIR", "M600_EVENTS_DIR" }, folder, null, false)),
-                start => { Started.Add(new K2PracticeProcess(start)); return Started[^1]; }) { Host = Copies, Says = Said.Add };
+            Beside = new PracticeWindow(folder => new CopyStart("program", Array.Empty<string>(), PracticeWindow.Variables(new[] { "M600_SESSION_DIR", "M600_EVENTS_DIR" }, folder, null, false), Launch == 0 ? null : new CopyEvidence(Launch++, 1)),
+                start => { Started.Add(new K2PracticeProcess(start)); return Started[^1]; }) { Host = Copies, Says = Said.Add, Tells = (launch, fate, code) => Told.Add((launch, fate, code)) };
             Life.Beside = Beside;
         }
         public string Copy(int n) => Solve + "-practice-" + n;
@@ -86,6 +91,8 @@ internal static partial class Program
         public void Steps(int n = 40) { for (int i = 0; i < n; i++) Beside.Step(); }
         // From the press to a copy whose process runs.
         public K2PracticeProcess Opens() { Equal(Press(), new SolveCall(SolveEnd.Asked)); Equal(Yes(), new SolveCall(SolveEnd.Beside)); Steps(); Equal(Beside.At, CopyAt.Open); return Started[^1]; }
+        // The copy that was made first, opened again.
+        public K2PracticeProcess Again() { Equal(Beside.Begin(Copy(1), null), null); return Started[^1]; }
         public void Dispose() => Temp.Dispose();
     }
 
@@ -144,13 +151,13 @@ internal static partial class Program
     // Never 2: whatever the copy's process does, the solve's window goes on: it hangs, it ends by itself, it is closed, it never starts.
     private static void K2PracticeTheSolveNeverWaitsForTheCopy()
     {
-        foreach (string row in new[] { "hangs", "crashes", "closed", "refused" })
+        foreach (string row in new[] { "hangs", "crashes", "closed", "kept", "refused" })
         {
             using var desk = new K2PracticeDesk(); K2PracticeProcess copy = desk.Opens(); int said = desk.Said.Count;
-            copy.Shows = row != "hangs"; copy.Ended = row == "crashes" ? unchecked((int)0xC0000005) : row == "closed" ? 0 : null; copy.Refused = row == "refused" ? "the file is not there" : null;
-            desk.Steps(); CopyAt at = row switch { "hangs" => CopyAt.Open, "crashes" => CopyAt.Lost, "closed" => CopyAt.Closed, _ => CopyAt.Refused };
+            copy.Shows = row != "hangs"; copy.Ended = row == "crashes" ? unchecked((int)0xC0000005) : row == "closed" ? 0 : row == "kept" ? SessionLifecycle.UnsavedExit : null; copy.Refused = row == "refused" ? "the file is not there" : null;
+            desk.Steps(); CopyAt at = row switch { "hangs" => CopyAt.Open, "crashes" => CopyAt.Lost, "closed" or "kept" => CopyAt.Closed, _ => CopyAt.Refused };
             Equal((desk.Beside.At, desk.Beside.Stands), (at, row == "hangs"), row);
-            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "refused" => new[] { "The practice copy did not open: the file is not there" }, _ => Array.Empty<string>() });
+            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "kept" => new[] { PracticeWindow.KeptWords }, "refused" => new[] { "The practice copy did not open: the file is not there" }, _ => Array.Empty<string>() });
             // Every row of the solve is as it was.
             Equal((desk.Life.Open.Folder, desk.Life.Question), (desk.Solve, null)); foreach (string other in new[] { SessionLifecycle.New, SessionLifecycle.Reset, SessionLifecycle.Practice, SessionLifecycle.Exit }) Equal(desk.Life.Reason(other, null), null, row + ": " + other);
             Equal(desk.Life.Reason(SessionLifecycle.Resume, @"C:\solves\two"), null);
@@ -330,13 +337,80 @@ internal static partial class Program
         Directory.CreateDirectory(Path.Combine(desk.Temp.Path, "practice-1")); File.WriteAllText(Path.Combine(desk.Temp.Path, "practice-1", "journal"), ""); Equal(PracticeWindow.Last(desk.Solve), null);
     }
 
-    // Part 1 never 4, 5, 6: the copy inherits only the evidence pipe via handle list when M600_EVIDENCE is set,
-    // non-copy children never inherit it, without M600_EVIDENCE nothing is computed/allocated/sent, and outside a unit nothing changes.
+    // Never: a copy opens and nobody knows that it has no record. The window says why none opens, and nothing starts.
+    private static void K2PracticeNoCopyStartsWithoutTheRecordItShouldKeep()
+    {
+        try
+        {
+            foreach (string broken in new[] { "", "7", "7 x", "x 7", "7 0", "0 7", "7 -1" })
+            {
+                PracticeWindow.TakeEvidence(broken); bool refused = false;
+                try { PracticeWindow.NextEvidence(); } catch (IOException error) { refused = error.Message == PracticeWindow.NoRecord; }
+                Check(refused, "a copy opens without its record: '" + broken + "'");
+            }
+            using var folder = new TestFolder(); File.WriteAllText(Path.Combine(folder.Path, "journal"), "copy"); int started = 0;
+            var beside = new PracticeWindow(_ => new CopyStart("program", Array.Empty<string>(), new Dictionary<string, string?>(), PracticeWindow.NextEvidence()), start => { started++; return new K2PracticeProcess(start); });
+            Equal((beside.Begin(folder.Path, null), started, beside.At), (PracticeWindow.NoRecord, 0, CopyAt.None));
+        }
+        finally { PracticeWindow.TakeEvidence(null); }
+        Equal(PracticeWindow.NextEvidence(), null, "a program without a record wants one");
+        // The adapter tells of a copy last, when nothing can stop its start any more.
+        string prepared = Repo(K2P2Source + "ShellAdapters.Practice.cs").Split("private CopyStart Prepared(string folder)")[1].Split("\n    }")[0];
+        Check(prepared.IndexOf("PracticeWindow.NextEvidence()", StringComparison.Ordinal) > prepared.IndexOf("PracticeWindow.Variables(", StringComparison.Ordinal), "a copy is told that never started");
+    }
+
+    // Never: a copy that died, that the system did not start or that the program closed stands in the record as one that the solver closed,
+    // or has no end there, or two.
+    private static void K2PracticeTheRecordHasTheEndOfEachCopy()
+    {
+        using var desk = new K2PracticeDesk { Launch = 71 };
+        K2PracticeProcess Next() { K2PracticeProcess copy = desk.Started.Count == 0 ? desk.Opens() : desk.Again(); Equal(desk.Told.Count, 0, "a copy that runs has an end"); return copy; }
+        void Ends(CopyFate fate, uint code, string why) { desk.Steps(); desk.Beside.Goes(); Sequence(desk.Told, new[] { (desk.Launch - 1, fate, code) }, why); desk.Told.Clear(); }
+        Next().Ended = 0; Ends(CopyFate.Completed, 0, "the solver closed it");
+        Next().Ended = unchecked((int)0xC0000005); Ends(CopyFate.Failed, 0xC0000005, "it died");
+        Next().Refused = "no such file"; Ends(CopyFate.Refused, 0, "the system started none");
+        K2PracticeProcess asked = Next(); desk.Beside.Leaves(); asked.Ended = 0; Ends(CopyFate.Cancelled, 0, "the program closed it");
+        K2PracticeProcess dies = Next(); desk.Beside.Leaves(); dies.Ended = 3; Ends(CopyFate.Failed, 3, "it died while it closed");
+        // A close that kept unsaved text aside is a close, whoever asked for it.
+        Next().Ended = SessionLifecycle.UnsavedExit; Ends(CopyFate.Completed, 4, "it was closed over unsaved text");
+        K2PracticeProcess kept = Next(); desk.Beside.Leaves(); kept.Ended = SessionLifecycle.UnsavedExit; Ends(CopyFate.Cancelled, 4, "the program closed it over unsaved text");
+        Next().Ended = SessionLifecycle.UnopenedExit; Ends(CopyFate.Failed, 5, "it did not open");
+        // The program goes and the copy is still there; one that ended since the last look is told as what it was.
+        Next(); desk.Beside.Goes(); desk.Beside.Goes(); Sequence(desk.Told, new[] { (desk.Launch - 1, CopyFate.Unknown, 0u) }); desk.Told.Clear();
+        using var late = new K2PracticeDesk { Launch = 5 }; late.Opens().Ended = 0; late.Beside.Goes(); Sequence(late.Told, new[] { (5ul, CopyFate.Completed, 0u) });
+        // Outside a unit there is no record.
+        using var none = new K2PracticeDesk(); none.Opens().Ended = 4; none.Steps(); none.Beside.Goes(); Equal(none.Told.Count, 0);
+        // The numbers are the host's own, and the row goes before the pipe.
+        string[] fates = Regex.Match(Repo("renderer/bridge/host/src/evidence.rs"), @"enum Fate \{([^}]*)\}").Groups[1].Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        foreach (CopyFate fate in Enum.GetValues<CopyFate>()) Equal(fates[(int)fate], fate.ToString());
+        string own = Repo(K2P2Source + "ShellAdapters.Practice.cs"); Check(own.Contains("Evidence(16, (long)launch, (ulong)fate | (ulong)code << 8)", StringComparison.Ordinal), "the host is not told");
+        K2P4InOrder(own.Split("public void Detach()")[1].Split("\n    }")[0], "the program's end", "Leaves();", "_window.Goes();", "_window.Tells"); Check(!Repo(K2P2Source + "PracticeWindow.cs").Contains("CloseHandle", StringComparison.Ordinal), "the number that a copy is given comes to mean another thing");
+    }
+
+    // Never: the program of a unit goes while its copy still closes, so that the copy is killed or its end unknown; nor does it wait without
+    // an end, or on the window's thread, or outside a unit.
+    private static void K2PracticeTheProgramWaitsALittleForACopyOfARecord()
+    {
+        using var desk = new K2PracticeDesk { Launch = 1 }; Check(!desk.Beside.Holds(), "without a copy the program waits"); K2PracticeProcess copy = desk.Opens();
+        // Its window is only coming up: it is asked again once there is one, and then no more.
+        copy.Shows = false; desk.Beside.Leaves(); Check(desk.Beside.Holds() && desk.Beside.Holds(), "the program goes before its copy"); int before = copy.Asked; Check(before >= 3, "a copy without a window is asked only once");
+        copy.Shows = true; Check(desk.Beside.Holds() && desk.Beside.Holds(), "the program goes before its copy"); Equal(copy.Asked, before + 1); copy.Ended = 0; Check(!desk.Beside.Holds(), "the program waits for a copy that ended");
+        Sequence(desk.Told, new[] { (1ul, CopyFate.Cancelled, 0u) });
+        using var plain = new K2PracticeDesk(); plain.Opens(); plain.Beside.Leaves(); Check(!plain.Beside.Holds(), "outside a unit the program waits for its copy");
+        string watch = Repo(K2P2Source + "Shell.cs").Split("private sealed partial class CloseWatch : Node")[1].Split("\n    }\n")[0];
+        K2P4InOrder(watch, "the window's end", "var waited = System.Diagnostics.Stopwatch.GetElapsedTime(Began);", "waited < PracticeWindow.CloseLimit && ShellAdapters.Practice.Holds()", "waited > CloseControlLimit", "shell.FinishClose(");
+        // The driver gives the whole program 60 seconds.
+        Check(PracticeWindow.CloseLimit <= TimeSpan.FromSeconds(30), "the driver ends the program before the program does");
+    }
+
+    // Part 1 never 4, 5, 6: the copy alone gets the evidence pipe when M600_EVIDENCE is set, which it fetches from this process by itself:
+    // no child inherits it, without M600_EVIDENCE nothing is computed/allocated/sent, and outside a unit nothing changes.
     private static void K2PracticeEvidencePipeForCopyOnly()
     {
         string window = Repo(K2P2Source + "PracticeWindow.cs"), adapter = Repo(K2P2Source + "ShellAdapters.Practice.cs");
-        Check(window.Contains("M600_EVIDENCE", StringComparison.Ordinal) && window.Contains("0x00020002", StringComparison.Ordinal),
-            "PracticeWindow.cs does not pass M600_EVIDENCE via PROC_THREAD_ATTRIBUTE_HANDLE_LIST");
+        // No handle that a child inherits: another one that starts at the same moment would hold the pipe open.
+        Equal(Regex.Matches(window, @"\bDuplicateHandle\(self,").Count, 1); Check(window.Contains("out IntPtr dup, 0, false, DuplicateSameAccess)", StringComparison.Ordinal) && !window.Contains("CreateProcessW", StringComparison.Ordinal),
+            "a child of the program can inherit the pipe");
         Check(adapter.Contains("Evidence(12,", StringComparison.Ordinal),
             "ShellAdapters.Practice.cs does not record the opened copy launch");
         Equal(PracticeWindow.NextEvidence(), null, "without M600_EVIDENCE NextEvidence must be null");
@@ -372,7 +446,9 @@ internal static partial class Program
         server.DisposeLocalCopyOfClientHandle(); // close original; only nonInheritableDup remains
         ulong copyLaunch = PracticeWindow.CopyLaunch(parentLaunch, 1);
         string python = Environment.GetEnvironmentVariable("LOOKLAB_PYTHON") ?? "python";
-        string script = "import msvcrt, os; l, h = map(int, os.environ['M600_EVIDENCE'].split()); fd = msvcrt.open_osfhandle(h, os.O_WRONLY); os.write(fd, f'{l}\\n'.encode()); os.close(fd)";
+        // As the host of the copy does (renderer/bridge/host/src/evidence.rs, os::fetched).
+        string script = "import ctypes as c, msvcrt, os; k = c.WinDLL('kernel32'); v = c.c_void_p; k.OpenProcess.restype = k.GetCurrentProcess.restype = v; l, h, p = map(int, os.environ['M600_EVIDENCE'].split()); o = v(); "
+            + "assert k.DuplicateHandle(v(k.OpenProcess(0x40, 0, p)), v(h), v(k.GetCurrentProcess()), c.byref(o), 0, 0, 2); fd = msvcrt.open_osfhandle(o.value, os.O_WRONLY); os.write(fd, f'{l}\\n'.encode()); os.close(fd)";
         var copyProc = new CopyProcess(new CopyStart(python, new[] { "-B", "-c", script }, new Dictionary<string, string?>(), new CopyEvidence(copyLaunch, nonInheritableDup)));
         var clock = Stopwatch.StartNew();
         while (copyProc.Ended == null && copyProc.Refused == null && clock.Elapsed.TotalSeconds < 30) Thread.Sleep(20);

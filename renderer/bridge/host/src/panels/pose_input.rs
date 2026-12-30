@@ -1386,6 +1386,11 @@ impl PoseTreeJobs {
         s.running.as_ref().is_some_and(|r| r.job == job) || s.waiting.as_ref().is_some_and(|w| w.job == job)
     }
 
+    /// Whether `job` is running or waiting, or has an answer that nobody took yet.
+    pub fn holds(&self, job: u64) -> bool {
+        lock(&self.state).holds(job)
+    }
+
     /// Cancels the request `job` and says whether that ended it: [`PoseTreeJobs::take_answer`] then gives
     /// [`PoseTreeAnswer::Cancelled`], for a running one when its computation has stopped. A request that has its
     /// answer, or was cancelled before, is not live.

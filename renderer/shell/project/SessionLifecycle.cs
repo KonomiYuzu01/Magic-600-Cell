@@ -209,6 +209,8 @@ internal sealed class SessionLifecycle
     /// <summary>The exit code of a measured run that ended over unsaved text. The others are 0, 1 for a script that stopped
     /// (ShellJumble.cs) and 3 for a close that did not answer (Shell.cs); 2 is a wrong launch (launch.py).</summary>
     public const int UnsavedExit = 4;
+    /// <summary>The exit code of a unit's practice copy that did not open (<see cref="PracticeWindow.MustOpen"/>).</summary>
+    public const int UnopenedExit = 5;
     private const string UnknownOutcome = "unknown_outcome", CopyWords = ", recovery folder ";
     private static readonly Regex Code = new(@"\A(?:KN\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
     private static readonly Regex SystemNumber = new(@"\s*\(os error \d+\)", RegexOptions.CultureInvariant);
