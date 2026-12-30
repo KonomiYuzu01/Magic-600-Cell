@@ -151,13 +151,13 @@ internal static partial class Program
     // Never 2: whatever the copy's process does, the solve's window goes on: it hangs, it ends by itself, it is closed, it never starts.
     private static void K2PracticeTheSolveNeverWaitsForTheCopy()
     {
-        foreach (string row in new[] { "hangs", "crashes", "closed", "refused" })
+        foreach (string row in new[] { "hangs", "crashes", "closed", "kept", "refused" })
         {
             using var desk = new K2PracticeDesk(); K2PracticeProcess copy = desk.Opens(); int said = desk.Said.Count;
-            copy.Shows = row != "hangs"; copy.Ended = row == "crashes" ? unchecked((int)0xC0000005) : row == "closed" ? 0 : null; copy.Refused = row == "refused" ? "the file is not there" : null;
-            desk.Steps(); CopyAt at = row switch { "hangs" => CopyAt.Open, "crashes" => CopyAt.Lost, "closed" => CopyAt.Closed, _ => CopyAt.Refused };
+            copy.Shows = row != "hangs"; copy.Ended = row == "crashes" ? unchecked((int)0xC0000005) : row == "closed" ? 0 : row == "kept" ? SessionLifecycle.UnsavedExit : null; copy.Refused = row == "refused" ? "the file is not there" : null;
+            desk.Steps(); CopyAt at = row switch { "hangs" => CopyAt.Open, "crashes" => CopyAt.Lost, "closed" or "kept" => CopyAt.Closed, _ => CopyAt.Refused };
             Equal((desk.Beside.At, desk.Beside.Stands), (at, row == "hangs"), row);
-            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "refused" => new[] { "The practice copy did not open: the file is not there" }, _ => Array.Empty<string>() });
+            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "kept" => new[] { PracticeWindow.KeptWords }, "refused" => new[] { "The practice copy did not open: the file is not there" }, _ => Array.Empty<string>() });
             // Every row of the solve is as it was.
             Equal((desk.Life.Open.Folder, desk.Life.Question), (desk.Solve, null)); foreach (string other in new[] { SessionLifecycle.New, SessionLifecycle.Reset, SessionLifecycle.Practice, SessionLifecycle.Exit }) Equal(desk.Life.Reason(other, null), null, row + ": " + other);
             Equal(desk.Life.Reason(SessionLifecycle.Resume, @"C:\solves\two"), null);
@@ -371,6 +371,10 @@ internal static partial class Program
         Next().Refused = "no such file"; Ends(CopyFate.Refused, 0, "the system started none");
         K2PracticeProcess asked = Next(); desk.Beside.Leaves(); asked.Ended = 0; Ends(CopyFate.Cancelled, 0, "the program closed it");
         K2PracticeProcess dies = Next(); desk.Beside.Leaves(); dies.Ended = 3; Ends(CopyFate.Failed, 3, "it died while it closed");
+        // A close that kept unsaved text aside is a close, whoever asked for it.
+        Next().Ended = SessionLifecycle.UnsavedExit; Ends(CopyFate.Completed, 4, "it was closed over unsaved text");
+        K2PracticeProcess kept = Next(); desk.Beside.Leaves(); kept.Ended = SessionLifecycle.UnsavedExit; Ends(CopyFate.Cancelled, 4, "the program closed it over unsaved text");
+        Next().Ended = SessionLifecycle.UnopenedExit; Ends(CopyFate.Failed, 5, "it did not open");
         // The program goes and the copy is still there; one that ended since the last look is told as what it was.
         Next(); desk.Beside.Goes(); desk.Beside.Goes(); Sequence(desk.Told, new[] { (desk.Launch - 1, CopyFate.Unknown, 0u) }); desk.Told.Clear();
         using var late = new K2PracticeDesk { Launch = 5 }; late.Opens().Ended = 0; late.Beside.Goes(); Sequence(late.Told, new[] { (5ul, CopyFate.Completed, 0u) });

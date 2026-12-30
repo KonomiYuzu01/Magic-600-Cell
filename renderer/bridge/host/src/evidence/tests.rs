@@ -340,9 +340,12 @@ fn no_host_stands_without_the_record_that_it_was_told_to_keep() {
     {
         use std::os::windows::io::AsRawHandle;
         // A number that means another thing by now: the rows would go into that file.
-        let file = File::open(std::env::current_exe().unwrap()).unwrap();
-        let given = format!("7 {} {}", file.as_raw_handle() as usize, std::process::id());
-        assert!(begin(&given).is_none(), "a file is taken for the pipe");
+        let mut file = File::open(std::env::current_exe().unwrap()).unwrap();
+        let number = file.as_raw_handle() as usize;
+        for given in [format!("7 {number} {}", std::process::id()), format!("7 {number}")] {
+            assert!(begin(&given).is_none(), "{given:?}: a file is taken for the pipe");
+            assert_eq!(file.read(&mut [0; 2]).ok(), Some(2), "{given:?}: a file that is not the record's was closed");
+        }
     }
     let (record, reader) = recorded();
     let first = Host::over(Some(record)).expect("the first host");

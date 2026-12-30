@@ -205,6 +205,11 @@ public partial class Shell : Control
             else
             {
                 CloseCore();
+                if (PracticeWindow.MustOpen)
+                {
+                    GetTree().Quit(SessionLifecycle.UnopenedExit);
+                    return;
+                }
             }
         }
         OpenChrome();

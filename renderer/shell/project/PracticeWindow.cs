@@ -45,8 +45,9 @@ internal interface ICopyProcess
     bool AskToClose();
 }
 
-/// <summary>How a copy ended, in the host's numbers (evidence.rs, Fate): closed whole, not started, died, closed whole once the program
-/// had asked it to, or still there when the program went.</summary>
+/// <summary>How a copy ended, in the host's numbers (evidence.rs, Fate): closed, not started, died or did not open its solve, closed once
+/// the program had asked it to, or still there when the program went. The code of a close is 0, or <see cref="SessionLifecycle.UnsavedExit"/>
+/// where its unsaved text was kept aside.</summary>
 internal enum CopyFate { Completed = 2, Refused = 3, Failed = 4, Cancelled = 5, Unknown = 7 }
 
 /// <summary>The private-record pipe and launch ID for a practice copy started inside a unit.</summary>
@@ -66,7 +67,8 @@ internal sealed class PracticeWindow
     public const string TryWords = "Try it on a practice copy", LeaveWords = "Leave the practice copy", MakingWords = "The practice copy is being made",
         OpenWords = "The practice copy is open: show its window", CopyWords = "This is a practice copy.", OwnWords = CopyWords + " Close this window to return to your solve.",
         NoWindowYet = "the practice copy's window is just opening or closing", Gone = "that practice copy is not there any more", Unlike = "the host made another folder than the one it was asked for",
-        LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ";
+        LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ",
+        KeptWords = "The practice copy closed. Its unsaved text was kept in a file of its own.";
     private const string TitleHead = "Practice copy - ", FolderTail = "-practice-", Journal = "journal";
     private const int Width = 1000, Height = 700, Every = 10;
     internal const string NoRecord = "its record cannot be kept";
@@ -93,9 +95,10 @@ internal sealed class PracticeWindow
     static PracticeWindow()
     {
         Own = System.Environment.GetEnvironmentVariable(Variable) == "1";
-        if (Own || !OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows()) return;
         uint need = GetEnvironmentVariableW(EvidenceVariable, null, 0);
-        if (need == 0) return;
+        MustOpen = Own && need != 0;
+        if (Own || need == 0) return;
         char[] buffer = new char[need];
         uint got = GetEnvironmentVariableW(EvidenceVariable, buffer, need);
         TakeEvidence(got < need ? new string(buffer, 0, (int)got) : "");
@@ -114,6 +117,9 @@ internal sealed class PracticeWindow
 
     /// <summary>Whether this process is a practice copy's window.</summary>
     public static bool Own { get; }
+    /// <summary>Whether it is one that a private record tells of. Where its solve does not open, it ends at once with
+    /// <see cref="SessionLifecycle.UnopenedExit"/>: closed later, it would stand there as a copy that was used.</summary>
+    public static bool MustOpen { get; }
 
     /// <summary>Launch ID of practice copy <paramref name="copy"/> started by launch <paramref name="parent"/>.</summary>
     public static ulong CopyLaunch(ulong parent, uint copy) => (parent << 32) | copy;
@@ -197,8 +203,10 @@ internal sealed class PracticeWindow
         }
         else if (process?.Ended is { } code)
         {
-            Tell(code != 0 ? CopyFate.Failed : leaving ? CopyFate.Cancelled : CopyFate.Completed, unchecked((uint)code));
-            Ends(code == 0 ? CopyAt.Closed : CopyAt.Lost, code == 0 ? null : LostWords);
+            // A close that kept unsaved text aside is a close too.
+            bool kept = code == SessionLifecycle.UnsavedExit, closed = code == 0 || kept;
+            Tell(!closed ? CopyFate.Failed : leaving ? CopyFate.Cancelled : CopyFate.Completed, unchecked((uint)code));
+            Ends(closed ? CopyAt.Closed : CopyAt.Lost, kept ? KeptWords : closed ? null : LostWords);
         }
     }
 

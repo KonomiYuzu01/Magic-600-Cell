@@ -80,8 +80,8 @@ pub(crate) enum Fate {
 const FATES: [&str; 8] =
     ["running", "committed", "completed", "refused", "failed", "cancelled", "superseded", "unknown_outcome"];
 
-/// How a practice copy ends: closed by the solver, never started, died, closed with the program that asked it to, or still there when
-/// that program went.
+/// How a practice copy ends: closed by the solver, never started, died or did not open its solve, closed with the program that
+/// asked it to, or still there when that program went.
 const ENDS: [Fate; 5] = [Fate::Completed, Fate::Refused, Fate::Failed, Fate::Cancelled, Fate::Unknown];
 
 impl Fate {
@@ -468,7 +468,7 @@ fn begin(given: &str) -> Option<Record> {
     // All of it is read before a handle is taken over, since that closes the one that came.
     let numbers = given.split(' ').map(|part| part.parse().ok()).collect::<Option<Vec<u64>>>()?;
     let (launch, pipe) = match numbers[..] {
-        [launch, pipe] => (launch, usize::try_from(pipe).ok()?),
+        [launch, pipe] => (launch, usize::try_from(pipe).ok().filter(|pipe| os::is_pipe(*pipe))?),
         [launch, pipe, parent] => (launch, os::fetched(u32::try_from(parent).ok()?, usize::try_from(pipe).ok()?)?),
         _ => return None,
     };
@@ -1293,12 +1293,17 @@ mod os {
         fn GetFileType(handle: *mut c_void) -> u32;
     }
 
-    /// This process's own handle, which no child of it inherits, to the pipe that the process `parent` holds as `number`. Nothing else is
-    /// taken: rows never go into a file.
+    /// Whether `number` is a pipe that this process holds. Nothing else is taken over: rows never go into a file.
+    pub(super) fn is_pipe(number: usize) -> bool {
+        const FILE_TYPE_PIPE: u32 = 3;
+        // SAFETY: the call takes a number, and one that is no handle has no type.
+        unsafe { GetFileType(number as *mut c_void) == FILE_TYPE_PIPE }
+    }
+
+    /// This process's own handle, which no child of it inherits, to the pipe that the process `parent` holds as `number`.
     pub(super) fn fetched(parent: u32, number: usize) -> Option<usize> {
         const PROCESS_DUP_HANDLE: u32 = 0x40;
         const DUPLICATE_SAME_ACCESS: u32 = 2;
-        const FILE_TYPE_PIPE: u32 = 3;
         let mut made = std::ptr::null_mut();
         // SAFETY: the calls take numbers and one place to write; the opened process is closed once.
         let done = unsafe {
@@ -1308,7 +1313,7 @@ mod os {
             }
             let done = DuplicateHandle(from, number as *mut c_void, GetCurrentProcess(), &mut made, 0, 0, DUPLICATE_SAME_ACCESS);
             CloseHandle(from);
-            if done != 0 && GetFileType(made) != FILE_TYPE_PIPE {
+            if done != 0 && !is_pipe(made as usize) {
                 CloseHandle(made);
                 return None;
             }
@@ -1346,6 +1351,10 @@ mod os {
 
     pub(super) fn fetched(_: u32, _: usize) -> Option<usize> {
         None
+    }
+
+    pub(super) fn is_pipe(_: usize) -> bool {
+        false
     }
 }
 
