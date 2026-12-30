@@ -1658,6 +1658,30 @@ fn attack_edited_origin() {
     assert_ne!(code, 0, "{said}");
 }
 
+/// A solve keeps the last state before a reset beside itself. Nothing reads that copy, but the driver sealed it.
+#[test]
+fn drill_kept_copy_is_held_against_its_seal() {
+    let p = Played::new("kept-copy", "run1/M1/1", "M1", "m1");
+    let copy = p.world_dir.join("session/previous");
+    fs::create_dir_all(&copy).unwrap();
+    let files = [("journal", b"an older journal".as_slice()), ("notes", b"{}\n")];
+    for (name, bytes) in files { fs::write(copy.join(name), bytes).unwrap(); }
+    p.edit(|_, _, log| {
+        let seal = log.iter_mut().find(|r| is(r, "sealed")).unwrap();
+        for (name, bytes) in files {
+            set(change(seal, "files"), &format!("session/previous/{name}"), Value::Array(vec![int(bytes.len()), text(&sha256_hex(bytes))]));
+        }
+    });
+    assert_eq!(p.verdict("whole.json").0, 0);
+    for (name, bytes) in files {
+        fs::write(copy.join(name), b"another").unwrap();
+        assert_ne!(p.verdict(&format!("{name}-changed.json")).0, 0, "{name}");
+        fs::remove_file(copy.join(name)).unwrap();
+        assert_eq!(p.verdict(&format!("{name}-absent.json")).0, 4, "{name}");
+        fs::write(copy.join(name), bytes).unwrap();
+    }
+}
+
 #[test]
 fn attack_ignored_notes() {
     let p = Played::new("ignored-notes", "run1/M1/1", "M1", "m1");

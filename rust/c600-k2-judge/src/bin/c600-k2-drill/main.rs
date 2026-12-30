@@ -241,12 +241,12 @@ impl Expect {
             }
             Self::Failed => verdict == Some("Failed") && s(v, "general") == verdict,
             Self::TaskOpen => verdict == Some("Unprovable") && s(v, "general") == Some("Passed"),
-            // The other lines stand as they stood, so a unit that failed by one of them fails still.
+            // Each other line stands as it stood or loses its evidence with the same file. So a unit that failed by one of them may fail still.
             Self::Line(i, answer) => {
                 let (was, now) = (lines(original), lines(v));
                 now.get(i - 1) == Some(&answer)
                     && was.len() == now.len()
-                    && (0..now.len()).all(|n| n == i - 1 || now[n] == was[n])
+                    && (0..now.len()).all(|n| n == i - 1 || now[n] == was[n] || now[n] == "Unprovable")
                     && s(v, "general") == s(original, "general")
                     && verdict
                         == Some(if s(original, "end") != Some("finish") || now.contains(&"Failed") {
