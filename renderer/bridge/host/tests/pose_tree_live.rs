@@ -719,6 +719,21 @@ fn never_cut_history_drawn_as_whole() {
     assert!(matches!(tree.height_record_value(), Err(PoseInputRefusal::HistoryCut { .. })));
 }
 
+/// Never: a tree that was refused is told as cancelled, because the solve closed before anybody had asked for the answer.
+#[test]
+fn never_a_refused_tree_told_as_cancelled_when_its_solve_closes() {
+    let mut run = HostRun::open_durable("refused-a");
+    unsafe { (*run.host).watch_pose_trees(Some(Arc::new(|| panic!("on purpose")))) };
+    let job = run.ask_pose_tree("0", false).expect("the job starts");
+    // Nothing that is asked of the host here may take the answer.
+    thread::sleep(Duration::from_millis(500));
+    run.switch_to_fresh_jumbled("refused-b");
+    let (record, why) = view_result(run.host, job).expect("the end of the job");
+    assert_eq!(record.status, M6H_VIEW_STATUS_REFUSED);
+    let code = json::parse(why.as_bytes()).unwrap().get("code").and_then(Value::as_str).unwrap().to_owned();
+    assert_eq!(code, "pose_input:engine_error", "{why}");
+}
+
 /// Never 4: a request without an answer, or with two.
 #[test]
 fn never_zero_or_two_answers_per_request() {

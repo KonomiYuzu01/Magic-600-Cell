@@ -1,4 +1,3 @@
-using System.Linq;
 using Godot;
 using Magic600.Chrome;
 
@@ -28,7 +27,7 @@ public partial class Shell
                 if (fact.Kind == SolveKind.PreviewShown && fact.Preview is ulong id)
                     library.Evidence(3, (long)id);
         });
-        GetWindow().WindowInput += Heard;
+        GetWindow().WindowInput += Received;
         if (_chrome is not { } chrome) return;
         // The first layout was chosen before anybody listened, so it is told here.
         void Shown() => library.EvidenceNamed(2, chrome.Frame.OwnHolds(ResearchPane.PaneId) ? 1 : 0, chrome.Frame.Workspace);
@@ -38,15 +37,7 @@ public partial class Shell
         chrome.DensityChanged = (was, now) => library.Evidence(15, was, (ulong)now);
     }
 
-    // An open list is a window inside this one that takes its events before _Input has them, so they are heard where every event comes in.
-    private bool _heard;
-
-    private void Heard(InputEvent input)
-    {
-        _heard = GetWindow().GetEmbeddedSubwindows().Any(list => list is Popup { Visible: true, Unfocusable: false });
-        if (_heard) Received(input);
-    }
-
+    // Every event is heard where it comes in, before _Input: an open list takes its events there, and the editor the keys of its own rows.
     private void Received(InputEvent input)
     {
         var code = input switch
