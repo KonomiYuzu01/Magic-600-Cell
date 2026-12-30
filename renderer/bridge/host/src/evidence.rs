@@ -571,6 +571,11 @@ impl Record {
 
     /// The last row, and the end of the writer. A reader that does not read is given up.
     fn stop(&self) {
+        self.stop_by(Instant::now, std::thread::sleep);
+    }
+
+    /// [`Record::stop`] by the clock `now` and with the pause `rest`, which a test turns itself.
+    fn stop_by(&self, now: impl Fn() -> Instant, rest: impl Fn(Duration)) {
         let mut state = self.state();
         for opening in state.open.clone().into_iter().chain([0]) {
             state.close(opening);
@@ -583,23 +588,23 @@ impl Record {
         let row = Row::Stop { lost: state.lost, works: state.begun, research: state.research_begun };
         let mut last = Line { seq: state.seq + 1, at: state.at.max(os::now()), row };
         drop(state);
-        let asked = Instant::now();
+        let asked = now();
         while let Err(TrySendError::Full(line)) = rows.try_send(last) {
-            if asked.elapsed() > PATIENCE[0] {
+            if now() - asked > PATIENCE[0] {
                 break;
             }
             last = line;
-            std::thread::sleep(REST);
+            rest(REST);
         }
         drop(rows);
         // The second patience begins with the first cancel, so that a machine that lets this thread rest skips none.
         let mut cancelled: Option<Instant> = None;
-        while !writer.is_finished() && cancelled.is_none_or(|since| since.elapsed() < PATIENCE[1]) {
-            if asked.elapsed() > PATIENCE[0] {
+        while !writer.is_finished() && cancelled.is_none_or(|since| now() - since < PATIENCE[1]) {
+            if now() - asked > PATIENCE[0] {
                 os::cancel(&writer);
-                cancelled.get_or_insert_with(Instant::now);
+                cancelled.get_or_insert_with(&now);
             }
-            std::thread::sleep(Duration::from_millis(1));
+            rest(Duration::from_millis(1));
         }
         if writer.is_finished() {
             let _ = writer.join();

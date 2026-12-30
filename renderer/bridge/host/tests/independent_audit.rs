@@ -793,14 +793,24 @@ fn audit_cancel_edge_cases_and_half_written_open() {
     let mut run = Run::new();
     let folder = fresh("cancel-open");
     run.temp_dirs.push(folder.clone());
+    // The worker is held, so every cancel here comes before the job's end.
+    let hold = |run: &Run| {
+        let (gate, pass) = clock::Gate::new();
+        // SAFETY: a live handle between two calls.
+        unsafe { &mut *run.host }.watch_research(Some(Arc::new(move || pass.block())));
+        gate
+    };
+    let gate = hold(&run);
     run.ok(run.research_open_raw(&folder, 0));
     let open_job = field(&run.answer(), "job").as_i64().unwrap() as u64;
+    gate.wait_arrived("the worker takes the opening");
     let (won, _) = run.cancel(M6H_JOB_RESEARCH, open_job);
     assert_eq!(won, 1);
     let st = run.research_status();
     assert_eq!(field(&st, "state"), s("cancelled"));
     assert_eq!(field(&st, "open"), Value::Bool(false));
     assert_eq!(field(&st, "live_jobs"), Value::Int(0));
+    gate.release("a call waited for the opening");
 
     let not_live = (0, s("m6h:job.not_live"));
     let too_late = (0, s("m6h:job.too_late"));
@@ -837,37 +847,37 @@ fn audit_cancel_edge_cases_and_half_written_open() {
     assert_eq!(again(&run, bad_job), not_live);
 
     // A cancelled check stays in the list until its lane is free, and from then on another check is accepted.
-    let mut cancelled = 0;
-    for _ in 0..20 {
-        let (chk_rcpt, chk_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
-        assert_ne!(chk_job, 0, "{}", run.answer().canonical());
-        if run.cancel(M6H_JOB_RESEARCH, chk_job).0 == 0 {
-            run.settled_row(&chk_rcpt);
-            continue;
-        }
-        cancelled += 1;
-        assert_eq!(again(&run, chk_job), not_live);
-        clock::wait_until("the end of the cancelled check", || match field(&run.research_status(), "live_jobs") {
-            Value::Int(0) => Ok(()),
-            live => Err(live.canonical()),
-        });
-        let (next, next_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
-        assert_ne!(next_job, 0, "the lane is not free: {}", next.canonical());
-        assert_eq!(field(&run.settled_row(&next), "state"), s("current"));
-        assert_eq!(again(&run, next_job), too_late);
-        assert_eq!(field(&run.research_read(&chk_rcpt), "code"), s("KN7:cancelled.by_user"));
-        assert_eq!(again(&run, chk_job), not_live);
-    }
-    assert!(cancelled > 0, "no cancel came in time");
+    let gate = hold(&run);
+    let (chk_rcpt, chk_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+    assert_ne!(chk_job, 0, "{}", run.answer().canonical());
+    gate.wait_arrived("the worker takes the check");
+    assert_eq!(run.cancel(M6H_JOB_RESEARCH, chk_job).0, 1);
+    assert_eq!(again(&run, chk_job), not_live);
+    assert_eq!(field(&run.research_status(), "live_jobs"), Value::Int(1), "its lane is free before the worker is");
+    let (early, early_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+    assert_eq!(early_job, 0, "a second check in the lane: {}", early.canonical());
+    gate.release("a call waited for the check");
+    clock::wait_until("the end of the cancelled check", || match field(&run.research_status(), "live_jobs") {
+        Value::Int(0) => Ok(()),
+        live => Err(live.canonical()),
+    });
+    let (next, next_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+    assert_ne!(next_job, 0, "the lane is not free: {}", next.canonical());
+    assert_eq!(field(&run.settled_row(&next), "state"), s("current"));
+    assert_eq!(again(&run, next_job), too_late);
+    assert_eq!(field(&run.research_read(&chk_rcpt), "code"), s("KN7:cancelled.by_user"));
+    assert_eq!(again(&run, chk_job), not_live);
 
     // A grant that waits behind a check can be cancelled once.
+    let gate = hold(&run);
     let (_, _) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+    gate.wait_arrived("the worker takes the check before the grant");
     let g = run.research_grant_read_async("extra", &_scratch.join("menu.json"));
     let gjob = field(&g, "job").as_i64().unwrap() as u64;
     let (gw, _) = run.cancel(M6H_JOB_RESEARCH, gjob);
-    if gw == 1 {
-        assert_eq!(again(&run, gjob), not_live);
-    }
+    assert_eq!(gw, 1);
+    assert_eq!(again(&run, gjob), not_live);
+    gate.release("a call waited for the check before the grant");
 }
 
 /// NEW-2: an opening that is cancelled at any moment leaves an empty folder empty and an existing journal byte for byte

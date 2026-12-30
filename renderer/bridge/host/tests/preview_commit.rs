@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -1415,13 +1415,16 @@ thread_local! {
 }
 
 /// The test's hold on the worker of a session's long previews. Once armed, the worker stops at the next step that
-/// `holds` names, and does nothing until the test lets it go on. So nothing here depends on how fast either side is:
-/// a call of the host's that waited for the worker would never return.
+/// `holds` names, and does nothing until the test lets it go on, or until the session's end waits for it and has told
+/// it to stop. So nothing here depends on how fast either side is: a call of the host's that waited for the worker
+/// would never return.
 struct Hand {
     armed: Arc<AtomicBool>,
     reached: Receiver<()>,
     go: Sender<()>,
     left: Receiver<()>,
+    /// How many letters and pictures the worker has begun since it was held.
+    more: Arc<AtomicUsize>,
     ran_out: Arc<AtomicBool>,
 }
 
@@ -1441,18 +1444,27 @@ impl Hand {
         let ((arrive, reached), (go, wait), (leave, left)) = (channel(), channel(), channel());
         let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
         let (arms, ran_out) = (Arc::clone(&armed), Arc::new(AtomicBool::new(false)));
-        let late = Arc::clone(&ran_out);
+        let (late, lets) = (Arc::clone(&ran_out), go.clone());
+        let more = Arc::new(AtomicUsize::new(0));
+        let begun = Arc::clone(&more);
         let watch = move |step: PreviewStep| {
+            if step == PreviewStep::Ends {
+                let _ = lets.send(());
+                return;
+            }
             LEAVES.with_borrow_mut(|leaves| _ = leaves.get_or_insert_with(|| Leaves(leave.clone())));
             if holds(step) && arms.swap(false, Ordering::SeqCst) {
+                begun.store(0, Ordering::SeqCst);
                 let _ = arrive.send(());
                 let _ = wait.lock().map(|wait| clock::hold(&wait, &late));
                 then();
+            } else if !matches!(step, PreviewStep::Done(_)) {
+                begun.fetch_add(1, Ordering::SeqCst);
             }
         };
         // SAFETY: a live handle between two calls.
         unsafe { &mut *run.host }.watch_previews(Arc::new(watch));
-        Hand { armed, reached, go, left, ran_out }
+        Hand { armed, reached, go, left, more, ran_out }
     }
 
     /// Starts the preview of `draft`, whose word is long, and returns once the worker is held; the preview's number.
@@ -1473,6 +1485,12 @@ impl Hand {
     /// How many threads of the worker's have ended since the last call.
     fn left(&self) -> usize {
         self.left.try_iter().count()
+    }
+
+    /// The session has ended with the worker held: its thread is gone, and it did nothing of what was left of its job.
+    #[track_caller]
+    fn stopped(&self) {
+        assert_eq!((self.left(), self.more.load(Ordering::SeqCst)), (1, 0), "a thread or a word goes on");
     }
 }
 
@@ -1792,18 +1810,16 @@ fn a_session_that_ends_takes_the_computation_with_it() {
                 let id = hand.hold(&run, long(jumble, LONG));
                 let head = run.head();
                 assert_eq!(hand.left(), 0);
-                // The end of a session waits for its thread, so the thread has to go on now.
-                hand.go();
                 if closes {
                     let mut pass = 0;
                     // SAFETY: a live handle and a writable flag.
                     run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
-                    assert_eq!(hand.left(), 1, "the close leaves no thread");
+                    hand.stopped();
                     continue;
                 }
                 // SAFETY: a live handle between two calls.
                 unsafe { &mut *run.host }.retire_session().expect("the session ends");
-                assert_eq!(hand.left(), 1, "the switch leaves no thread");
+                hand.stopped();
                 assert_eq!(member(&run.receipt_of(id), &["status"]).as_str(), Some("cancelled"));
                 run.next_session(puzzle);
                 assert_eq!((run.head(), run.computing()), (head, None));
@@ -2123,13 +2139,11 @@ fn a_check_stops_and_ends_with_its_session() {
     run.checks();
     clock::recv_before(&hand.reached, "the next check takes the worker over");
     assert_eq!(run.checking().map(|(state, ..)| state).as_deref(), Some("running"));
-    // The end of a session waits for its thread, so the thread has to go on now.
-    hand.go();
     assert_eq!(hand.left(), 0);
     let mut pass = 0;
     // SAFETY: a live handle and a writable flag.
     run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
-    assert_eq!(hand.left(), 1, "the close leaves no thread");
+    hand.stopped();
 }
 
 /// A worker that panics fails that check alone, with the reason, and the next one is computed.

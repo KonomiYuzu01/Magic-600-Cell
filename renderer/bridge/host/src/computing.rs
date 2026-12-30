@@ -53,9 +53,11 @@ pub enum PreviewStep {
     Done(u64),
     /// Before this letter of a check turns.
     Check(usize),
+    /// On the thread of the session, which ends: the workers were told to stop, and it waits for them next.
+    Ends,
 }
 
-/// What a test does at each [`PreviewStep`], on the worker's thread.
+/// What a test does at each [`PreviewStep`], on the worker's thread but for [`PreviewStep::Ends`].
 #[doc(hidden)]
 pub type Watch = Arc<dyn Fn(PreviewStep) + Send + Sync>;
 
@@ -148,6 +150,12 @@ pub(crate) struct Computing {
     /// The picture of the pending preview, by its number, until the view draws it.
     picture: Option<(u64, Picture)>,
     watch: Option<Watch>,
+}
+
+impl Drop for Computing {
+    fn drop(&mut self) {
+        self.watch.iter().for_each(|watch| watch(PreviewStep::Ends));
+    }
 }
 
 impl Computing {

@@ -1473,7 +1473,8 @@ impl ShellHost {
         self.solves.watch = watch;
     }
 
-    /// [`ShellHost::watch_pose_trees`] for the worker of the open research session, before each of its jobs.
+    /// [`ShellHost::watch_pose_trees`] for the worker of a research session, before it opens and before each of its
+    /// jobs.
     #[doc(hidden)]
     pub fn watch_research(&mut self, watch: Option<WorkerWatch>) {
         self.research.watch(watch);

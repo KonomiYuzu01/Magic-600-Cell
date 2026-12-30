@@ -2,6 +2,7 @@
 //! count and its members, and the applied filter as the display has it. First what must never happen. Every picture is the
 //! fake core's: no GPU run and no input evidence.
 
+mod clock;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
@@ -577,6 +578,65 @@ fn a_filter_hides_no_protected_or_blocked_piece_unsaid() {
     assert_eq!(mask.iter().filter(|&&byte| byte & MASK_PREVIEW != 0).count(), moved, "every piece that the word moves");
 }
 
+/// Never: a mark is of a preview that can no longer be committed. While a longer word takes the place of the shown one,
+/// neither is open, so nothing is marked or counted for a preview, and the protected and the selected pieces keep
+/// theirs. The new word brings its own marks, and a word that is given up gives the older one's back.
+#[test]
+fn no_mark_is_of_a_preview_that_waits_for_another() {
+    let run = Run::open("replaced");
+    run.done("protection.orbit.set", &parsed(r#"{"orbits":[30,34]}"#));
+    run.call(m6h_filter_context, r#"{"selected_piece":0}"#);
+    run.apply(r#"{"text":"O30 & cell(C3)"}"#);
+    let host = run.host;
+    let marks = |of: u8| {
+        run.shown();
+        let mask = run.mask(APPLIED).expect("a mask").0;
+        (0..PIECES).filter(|&piece| mask[piece] & of != 0).collect::<Vec<_>>()
+    };
+    let hidden = || at(&run.shown(), "shown/hidden_marks");
+    let word = |letters: &[i64]| {
+        let moves = Value::Array(letters.iter().copied().map(Value::Int).collect());
+        let step = json::object([("kind", Value::String("word".into())), ("moves", moves)]);
+        json::object([("draft", json::object([("recipe", Value::Array(vec![step]))]))])
+    };
+    let moves = |letters: &[i64]| kernel().effect(&kernel().word(letters).unwrap()).unwrap().moved_pieces;
+    let kept = [marks(MASK_PROTECTED), marks(MASK_SELECTED)];
+    run.done("operation.preview", &word(&[3]));
+    let (older, shown) = (marks(MASK_PREVIEW), hidden());
+    assert_eq!(older.len(), moves(&[3]));
+
+    for given_up in [true, false] {
+        let (gate, pass) = clock::Gate::new();
+        // SAFETY: a live handle between two calls.
+        unsafe { &mut *host }.watch_previews(Arc::new(move |_| pass.block()));
+        let sent = run.send("operation.preview", &word(&[1, -2, 7]));
+        assert_eq!(at(&sent, "status/name"), Value::String("running".into()), "{}", sent.canonical());
+        gate.wait_arrived("the worker takes the longer word");
+        let waiting = hidden();
+        for none in ["preview/pieces", "preview/slots", "blocked/pieces", "blocked/slots"] {
+            assert_eq!(count(&waiting, none), 0, "{none}");
+        }
+        assert_eq!(at(&waiting, "preview/preview"), Value::Null);
+        for same in ["protected", "selected"] {
+            assert_eq!(at(&waiting, same), at(&shown, same));
+        }
+        assert_eq!([marks(MASK_PREVIEW), marks(MASK_BLOCKED)], [vec![], vec![]]);
+        assert_eq!([marks(MASK_PROTECTED), marks(MASK_SELECTED)], kept);
+        if given_up {
+            run.done("operation.preview.cancel", &json::object([("preview", at(&sent, "job"))]));
+            assert_eq!((marks(MASK_PREVIEW), hidden()), (older.clone(), shown.clone()), "the older one is back");
+        }
+        gate.release("a call waited for the longer word");
+        if !given_up {
+            run.ended(&sent);
+            let now = hidden();
+            assert_eq!(at(&now, "preview/preview"), at(&sent, "job"));
+            assert_eq!(marks(MASK_PREVIEW).len(), moves(&[1, -2, 7]));
+            assert_ne!(marks(MASK_PREVIEW), older);
+        }
+    }
+}
+
 /// A preset waits for the orbit that the solver names, and neither a list nor an answer proposes an orbit, a number for one, a
 /// target or an order of merit.
 #[test]
@@ -745,6 +805,53 @@ fn the_structure_rows_answer() {
     });
     let steps = kernel().compare_cells(2, 599).expect("two cells").steps;
     assert_eq!(at(&run.answer(), "value"), parsed(&format!(r#"{{"cells":[2,599],"steps":{steps}}}"#)));
+}
+
+/// Never: a structure row that names no cell or layer of the puzzle does something: the standing layer changes, a
+/// comparison answers, or its job stays and no other row runs.
+#[test]
+fn a_structure_row_without_its_object_does_nothing() {
+    let run = Run::open("broken");
+    let steps = |cells: [i64; 2]| kernel().compare_cells(cells[0], cells[1]).expect("two cells").steps;
+    let compared = |receipt: &Value| {
+        let command = word(receipt, "command");
+        // SAFETY: a live handle and readable bytes; an absent text has the length 0.
+        run.ok(unsafe {
+            results::m6h_job_result(run.host, command.as_ptr(), command.len(), ptr::null(), 0, ptr::null(), 0)
+        });
+        at(&run.answer(), "value")
+    };
+    for standing in [None, Some([2, 1])] {
+        if let Some([cell, layer]) = standing {
+            let args = [("cell", Value::Int(cell)), ("layer", Value::Int(layer))];
+            run.done("structure.layer", &json::object(args));
+        }
+        let before = [at(&run.filters(), "layer"), at(&run.filters(), "revision")];
+        assert_eq!(before[0] == Value::Null, standing.is_none());
+        for (row, args) in [
+            ("structure.layer", r#"{"cell":600,"layer":1}"#),
+            ("structure.layer", r#"{"cell":-1,"layer":1}"#),
+            ("structure.layer", r#"{"cell":2,"layer":99}"#),
+            ("structure.layer", r#"{"cell":2,"layer":-1}"#),
+            ("structure.layer", r#"{"cell":2}"#),
+            ("structure.layer", r#"{"layer":1}"#),
+            ("structure.layer", r#"{"cell":"C3","layer":1}"#),
+            ("structure.compare", r#"{"cells":[2,600]}"#),
+            ("structure.compare", r#"{"cells":[-1,2]}"#),
+            ("structure.compare", r#"{"cells":[2]}"#),
+            ("structure.compare", r#"{"cells":[2,3,4]}"#),
+            ("structure.compare", r#"{"cells":["C3","C4"]}"#),
+            ("structure.compare", r#"{}"#),
+        ] {
+            let ended = run.invoke(row, &parsed(args));
+            assert_ne!(at(&ended, "code"), Value::Null, "{row} {args}: {}", ended.canonical());
+            assert_eq!([at(&run.filters(), "layer"), at(&run.filters(), "revision")], before, "{row} {args}");
+        }
+        let cells = [2, 599];
+        let args = json::object([("cells", Value::Array(cells.map(Value::Int).to_vec()))]);
+        let receipt = run.done("structure.compare", &args);
+        assert_eq!(at(&compared(&receipt), "steps"), Value::Int(steps(cells) as i64), "the next row is served");
+    }
 }
 
 /// Never: a saved layer around a cell counts the state that it was saved in, or showing it makes a turn. (Each row of a

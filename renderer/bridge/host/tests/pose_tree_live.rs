@@ -373,6 +373,19 @@ impl HostRun {
         unsafe { self.ok(m6h_pump(self.host)) };
     }
 
+    /// One step back or forth: `way` is `undo` or `redo`.
+    fn step(&self, way: &str) {
+        let mut latest = 0;
+        self.ok(unsafe { m6h_receipts(self.host, 0, &mut latest) });
+        let receipts = self.answer();
+        let newest = receipts.get("receipts").and_then(Value::as_array).and_then(|all| all.last()).expect("a receipt");
+        let hint = newest.get("history").and_then(|all| all.get("mechanical")?.get(way)).expect("a hint").clone();
+        let (row, args) = (format!("session.{way}"), json::object([("hint", hint)]));
+        let receipt = self.turns().invoke(&row, args).expect(way);
+        assert!(matches!(receipt.status, c600_command::Status::Committed(_)), "{way}: {:?}", receipt.status);
+        unsafe { self.ok(m6h_pump(self.host)) };
+    }
+
     fn commit_word(&self, pairs: &[(u32, u64)], post: &str, seq: &mut u64) {
         let turns = self.turns();
         let pin = turns.pinned_menu().unwrap();
@@ -614,6 +627,55 @@ fn never_wrong_solve_piece_side_or_state() {
     let stale_read = run.own_view_read();
     let stale_msg = stale_read.get("drawing").unwrap().get("stale").and_then(Value::as_str);
     assert!(stale_msg.is_some(), "drawing must be marked stale after state changes: {}", stale_read.canonical());
+}
+
+/// Never 1 again: a tree with a turn that the solve went back from. A solve with undone and redone turns, one of them
+/// on a branch that it left, has the tree of the turns that stand, as another solve that made those alone and as the
+/// independent computation from the solved puzzle have it. All turns are of one cap, where a wrong tree would come out
+/// too: any of them may follow any other.
+#[test]
+fn never_an_undone_turn_in_the_tree() {
+    let (_, exact, menu, _) = models();
+    let items = menu.for_cap(exact, 0).unwrap();
+    let first = first_jumble_item(0).0;
+    let others = (1..items.len()).filter(|&i| i != first && *items[i].matrix != identity4());
+    let [left, second, third, undone] = others.take(4).collect::<Vec<_>>().try_into().unwrap();
+
+    let run = HostRun::open("back-and-forth", M6H_PUZZLE_JUMBLE_ON);
+    let turn = |item: usize| run.twist(0, item as u64);
+    turn(first);
+    turn(left);
+    ["undo", "undo", "redo"].iter().for_each(|way| run.step(way));
+    [second, third, undone].into_iter().for_each(turn);
+    ["undo", "redo", "undo"].iter().for_each(|way| run.step(way));
+
+    let stand = [first, second, third];
+    let straight = HostRun::open("straight", M6H_PUZZLE_JUMBLE_ON);
+    stand.iter().for_each(|&item| straight.twist(0, item as u64));
+
+    let (piece, solved) = (piece_in_cap(0), State::new(Some(menu.clone())));
+    let oracle = |turns: &[usize], factor| {
+        let word: Vec<Twist> = turns.iter().map(|&item| items[item].clone()).collect();
+        let trace = collect_poses(exact, piece, &word, &solved, PoseBudget::unlimited()).unwrap();
+        let tree = tree_rows(exact, &trace, factor, PoseBudget::unlimited()).unwrap();
+        (tree.drawing().0.len(), tree.drawing().1.to_vec())
+    };
+    for (right, factor) in [(false, TreeFactor::Left), (true, TreeFactor::Right)] {
+        let [drawn, wanted] = [&run, &straight].map(|run| {
+            let read = run.wait_pose_tree(run.ask_pose_tree(&piece.to_string(), right).expect("a tree's job"));
+            let drawing = read.get("drawing").and_then(|drawing| drawing.get("generation")).and_then(Value::as_i64);
+            run.own_view_drawing(drawing.unwrap_or_else(|| panic!("no tree: {}", read.canonical())) as u64).unwrap()
+        });
+        for part in ["entry", "layout", "rows", "marks", "edges", "unplaced_rows", "unplaced_edges", "coverage"] {
+            assert_eq!(drawn.get(part).expect(part), wanted.get(part).expect(part), "{part}, right: {right}");
+        }
+        assert_eq!(drawn.get("coverage"), Some(&Value::Null), "the whole history");
+        let (rows, edges) = oracle(&stand, factor);
+        assert_eq!(drawn.get("rows").and_then(Value::as_i64), Some(rows as i64));
+        let pair = |edge: &Value| [0, 1].map(|at| edge.as_array().unwrap()[at].as_i64().unwrap() as usize);
+        assert_eq!(drawn.get("edges").and_then(Value::as_array).unwrap().iter().map(pair).collect::<Vec<_>>(), edges);
+        assert_ne!(oracle(&[first, left, second, third], factor), (rows, edges), "the left turn would be seen");
+    }
 }
 
 /// Never 2: an answer after a switch of the solve that is drawn in the next one.
