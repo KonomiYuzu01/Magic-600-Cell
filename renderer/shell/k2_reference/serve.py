@@ -34,18 +34,18 @@ sys.path.insert(0, str(HERE))
 
 import check  # noqa: E402
 import spend  # noqa: E402
-from driver import MESSAGES, PREPARE, Stop, Unit, fault  # noqa: E402
+from driver import MESSAGES, PREFIX, PREPARE, SERVER, Stop, Unit, fault  # noqa: E402
 from paid import EFFORT, MODEL, blocks  # noqa: E402
 from window import Job  # noqa: E402
 
-SERVER = "k2"
-PREFIX = f"mcp__{SERVER}__"  # what the client puts before a tool's name
 MODERN, LEGACY = "2026-07-28", ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 META = "io.modelcontextprotocol/"
 CALL = "claudecode/toolUseId"  # where the client's call names the block that it comes from
 INFO = {"name": SERVER, "version": "1"}
 PATIENCE = 120  # seconds without a word until the client has to show its tools, a reply for a call, or a call for a reply
-STILL = 600  # seconds without any word in the middle of a turn: a client that lives says something every half minute, also while the solver thinks
+# Seconds without any word in the middle of a turn: a client that lives says something every half minute, also while the solver thinks. In a unit that
+# goes on it has as long to show its tools and to make a call, and then the unit rests: a client that is silent is the same, wherever it falls silent.
+STILL = 600
 GRACE = 5  # seconds without a word after the notice of a used-up quota; the reply that such a notice may come with begins sooner
 # Beside the unit's tools a client may have this one, which only ends its own conversation.
 HARMLESS = "EndConversation"
@@ -116,6 +116,7 @@ class Talk:
         self.thrown = {}  # the calls that nobody serves any more, and what a request is told that still comes for one
         self.reply, self.parts, self.whole = None, "", set()  # the reply that is on its way, the input of its last call as text, and all that were whole
         self.quota = None  # the reason of a rejection, and until when a word of the solver's may still come (`limited`, `until`)
+        self.goes_on = any(tool["name"] == "note" for tool in tools)  # a unit that does: a long one, which alone has this tool, or its entry (`play`)
 
     # -- what the client reports --
 
@@ -359,10 +360,10 @@ class Talk:
                 raise Stop("no reply", self.quota[0])
             if not (self.asked or port.waiting or self.turning and not self.proven or waiting):
                 since = self.clock.monotonic()
-            elif self.clock.monotonic() - since >= PATIENCE:
+            elif self.clock.monotonic() - since >= (STILL if (silent := self.goes_on and not (self.quota or waiting or self.asked)) else PATIENCE):
                 if self.quota or waiting:
                     raise Stop("no reply", self.quota[0] if self.quota else "the client kept waiting")
-                raise Stop("channel failure", "the client does not show its tools, a reply for its call, or a call for its reply")
+                raise Stop("no reply" if silent else "channel failure", "the client does not show its tools, a reply for its call, or a call for its reply")
 
 
 @contextmanager
@@ -455,6 +456,8 @@ def prove(command: list[str], environment: dict[str, str], folder: Path, tools: 
 def play(unit: Unit, command: list[str], environment: dict[str, str], folder: Path, trial: list[dict]) -> dict:
     """Plays the unit, and answers how it ended. `trial` is what `prove` answered."""
     with client(command, environment, folder, unit.tools, unit.prompt, unit.note, unit.clock) as talk:
+        talk.goes_on = unit.goes_on
+
         def plays() -> None:
             unit.note("trial", reports=trial)
             words = Words(unit.in_time, set())

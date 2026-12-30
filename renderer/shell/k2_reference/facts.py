@@ -86,7 +86,7 @@ def read(program: Path) -> dict:
     try:
         parts = {name: sha(spend.data(path)) for name, path in build_product.part_paths(build).items()}
         library, (full, jumble) = spend.data(hosts[0]), spend.retry_busy(lambda: models(build))
-    except OSError as error:
+    except spend.ANSWERS as error:  # another error of the disk says nothing of what the folder holds, and passes through
         raise Stop("fixture", f"the program's folder holds no whole product build: {type(error).__name__}") from None
     overlay = program / OVERLAY
     return {"build": build_product.identity(parts), "kernel": kernel(library), "tables": tables(library), "identity": full, "jumble": jumble,

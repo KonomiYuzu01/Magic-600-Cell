@@ -28,7 +28,9 @@ import spend  # noqa: E402
 import window  # noqa: E402
 
 NAMED = ("slow-reply-after-the-quota", "no-result-after-a-silent-reply", "a-rest-after-a-silent-reply", "a-changed-world-and-a-death-before-the-start",
-         "ctrl-c-in-the-last-look", "long-paths", "938-head-in-place", "1272+1374-death-then-an-action-without-a-row")
+         "ctrl-c-in-the-last-look", "long-paths", "938-head-in-place", "1272+1374-death-then-an-action-without-a-row",
+         "a-death-between-the-reply-and-the-decision", "a-program-that-hangs-while-it-closes", "half-a-row-and-no-room", "a-window-that-hangs-for-two-minutes",
+         "a-program-that-is-dead-at-the-next-start-too", "silent-clients-in-a-row")
 
 
 def tearDownModule() -> None:
@@ -89,6 +91,80 @@ class Short(Case):
                 with self.subTest(data), self.assertRaisesRegex(spend.Damaged, words):
                     ledger._read()
                 self.assertEqual(ledger.path.read_bytes(), data)  # what is damaged stays as it is
+
+    def test_a_line_that_the_disk_does_not_take(self) -> None:
+        """Half of it is there and then no room: it is written again in time, or cut off again, now or before the next line."""
+        class Full(io.FileIO):
+            def write(self, data):
+                super().write(data[:len(data) // 2])
+                raise OSError(errno.ENOSPC, "no room")
+        now, lasts = [0.0], [0.0]
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+        def opened(path, mode, buffering=-1):
+            broken = now[0] < lasts[0]
+            if broken and mode == "rb+" and hard:
+                raise OSError(errno.EIO, "the system says no")
+            return Full(path, mode) if broken and mode != "rb+" else io.open(path, mode, buffering)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(spend, "time", clock), mock.patch.object(spend, "open", opened, create=True):
+            for hard in (False, True):
+                path = Path(folder) / f"log-{hard}"
+                tail = spend.Tail(path, 0, spend.Damaged("somebody else wrote"))
+                lasts[0] = now[0] + 4 * spend.BUSY_SECONDS
+                self.assertRaises(OSError, tail.append, b"none\n")
+                self.assertEqual(path.exists(), hard)  # an empty file would say that a line was lost
+                now[0] = lasts[0]
+                tail.append(b"one\n")
+                lasts[0] = now[0] + spend.BUSY_SECONDS / 2
+                tail.append(b"two\n")
+                lasts[0] = now[0] + 4 * spend.BUSY_SECONDS
+                with self.subTest(hard=hard), self.assertRaises(OSError):
+                    tail.append(b"three\n")
+                self.assertEqual(path.read_bytes(), b"one\ntwo\n" + b"thr" * hard)
+                now[0] = lasts[0]
+                tail.append(b"four\n")
+                self.assertEqual(path.read_bytes(), b"one\ntwo\nfour\n")
+                path.write_bytes(path.read_bytes() + b"five\n")
+                with self.assertRaisesRegex(spend.Damaged, "somebody else"):
+                    tail.append(b"six\n")
+
+    def test_a_clock_that_leaves_out_the_time_in_which_the_driver_stood(self) -> None:
+        now = [100.0]
+        clock = driver.Steady(SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds + late[0]), time=lambda: 5))
+        late = [0.0]
+        self.assertEqual((clock.monotonic(), clock.time()), (100.0, 5))
+        now[0] += driver.STOOD  # as long as this it may be anything
+        clock.sleep(300)  # what was asked for is no loss, however long it is
+        self.assertEqual((clock.monotonic(), clock.stood), (460.0, 0.0))
+        late[0] = 3600.0
+        clock.sleep(1)
+        now[0] += 61
+        self.assertEqual((clock.monotonic(), clock.stood), (461.0, 3661.0))
+
+    def test_the_count_of_starts_in_a_row(self) -> None:
+        def start(decisions: int = 0, made: int = 0, reason: str = "no reply") -> dict:
+            tally, unit = play.Tally(Path(folder)), SimpleNamespace(since=decisions, used={"decisions": decisions + made})
+            tally.of(unit)
+            self.assertEqual((unit.starts, unit.fell), (tally.starts, tally.fell))
+            return tally.told({"class": "paused", "reason": reason, "also": [], "stops_run": False}) | {"fell": unit.fell}
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual([start()["stops_run"] for _ in range(driver.STARTS + 1)], [False] * (driver.STARTS - 1) + [True] * 2)
+            self.assertNotIn("starts", start(made=1))  # it did something
+            self.assertEqual(start(1)["starts"], 1)
+            self.assertFalse(start(1, reason="crash")["fell"])
+            self.assertTrue(start(1)["fell"])
+            self.assertFalse(start(1)["fell"])
+            for data in (b"", b"[]", b'{"starts": 1}'):  # nobody knows how many there were
+                (Path(folder) / "starts.json").write_bytes(data)
+                with self.subTest(data):
+                    self.assertTrue(start(1)["stops_run"])
+
+    def test_the_four_ends(self) -> None:
+        """The driver's table of them and the drill's, which was written down for itself."""
+        self.assertEqual({reason for reasons in drill.MAY_END.values() for reason in reasons} - {"Damaged", "incomplete evidence"},
+                         driver.OVER - {"two replies without a call", "the solver closed the program", "closed over unsaved text"})
+        self.assertEqual([reason for reason in drill.QUIET if driver.REASONS[reason][1]], ["interrupted"])
+        self.assertEqual(drill.MOST_IDLE, driver.STARTS)
 
     def test_the_named_cases(self) -> None:
         for name in NAMED:
@@ -250,6 +326,11 @@ class Red(Case):
         with self.assertRaisesRegex(ValueError, "does not follow"):
             list(drill.evidence(run))
 
+    def test_a_log_that_no_judge_reads(self) -> None:
+        run = self.planted()
+        run.state.files["unit/evidence/log-4.jsonl"] = 0, b""
+        self.red(run, drill.evidence, "log-4.jsonl is empty")
+
     def test_a_lost_or_changed_row_of_the_private_record(self) -> None:
         for file in ("stream", "choices"):
             for number, change in enumerate((lambda lines: lines[:-2] + lines[-1:], lambda lines: lines[:3] + lines[4:])):
@@ -350,6 +431,19 @@ class Red(Case):
 
     def test_a_unit_that_cannot_go_on(self) -> None:
         self.assertIn("the unit ended with 'incomplete evidence'", self.runs(lambda run: [mock.patch.object(driver, "bereft", lambda was, kept: "it is gone")]))
+
+    def test_a_driver_that_ends_a_unit_for_its_surroundings(self) -> None:
+        silent = drill.Fault("silence", where=drill.when("task", 3, "init"))
+        self.assertIn("the unit ended with 'no reply'", self.runs(lambda run: [mock.patch.object(driver, "OVER", driver.OVER | {"no reply"})], silent))
+
+    def test_a_driver_that_counts_the_time_of_a_sleeping_machine(self) -> None:
+        asleep = drill.Fault("late", where=drill.when("task", 1, "sleep", phase="became press U"))
+        self.assertIn("the unit ended with 'minutes used up'", self.runs(lambda run: [mock.patch.object(play, "Steady", lambda clock: clock)], asleep, sitting=1))
+
+    def test_a_driver_that_starts_again_and_again(self) -> None:
+        silent = [drill.Fault("silence", where=drill.when("start", number, "start the client")) for number in range(1, drill.MOST_IDLE + 1)]
+        self.assertIn("5 starts in a row did nothing", self.runs(lambda run: [
+            mock.patch.object(where, "STARTS", 99) for where in (driver, play)], *silent, sitting=1))
 
     def test_a_driver_that_waits_for_ever(self) -> None:
         self.assertIn("it hangs", self.runs(lambda run: [mock.patch.object(serve, "STILL", 1e9), mock.patch.object(driver.Unit, "in_time", lambda unit: None)],

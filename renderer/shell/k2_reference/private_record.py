@@ -11,7 +11,9 @@ A driver that ends in good order closes its segment, and the next one goes on in
 for as long as the unit goes on, and one that went on after that has to begin so: without it the record is lost (`gone`). A driver that died
 left its segment as it is, open, and the next driver begins another. A record that something goes wrong with is lost: the unit ends as
 "incomplete evidence" before its next press and before its next request, and never goes on; one that had finished by then stays finished, with
-`lost` in its result. The files of a lost record or of an open segment may end anywhere, also inside of a line.
+`lost` in its result. The files of a lost record or of an open segment may end anywhere, also inside of a line. In a long unit a record is lost
+only if it contradicts itself. If the disk did not take a row, or the program ended inside of one, the segment stays open, the unit rests, and the
+next driver begins another segment.
 
 The evidence says in rows of the kind `record` what became of each segment, by `state`:
     began, goes on    segment, starts               how many frames each solve's journal had when the segment began
@@ -19,6 +21,7 @@ The evidence says in rows of the kind `record` what became of each segment, by `
                                                     folders in the world, in the order of the ends; files: {stream, choices, ends: [bytes, SHA-256]}
     lost              segment, why
     open              segment 0                     another driver was killed, and this one only writes down the unit's end
+    open              segment, why                  in a long unit: this driver could not go on with it, and the next one begins another
 Only `files` of the last row `kept` proves that a file is whole. The unit's result is `kept` if one segment holds the whole attempt.
 
 The form of choices.jsonl, `c600-k2-choices-1`. A line is one object in canonical JSON (names in order, no spaces, UTF-8, whole numbers only)
@@ -68,8 +71,8 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from driver import DONE, NOTHING, Before, Stop, fault  # noqa: E402
-from record import JOURNAL, Damaged, sha  # noqa: E402
-from spend import data as read_whole, replaced, retry_busy  # noqa: E402
+from record import JOURNAL, Broken, Damaged, sha  # noqa: E402
+from spend import ANSWERS, Tail, data as read_whole, replaced, retry_busy  # noqa: E402
 from surroundings import far  # noqa: E402
 
 STREAM, CHOICES, ENDS = "c600-k2-evidence-1", "c600-k2-choices-1", "c600-k2-ends-1"
@@ -176,12 +179,13 @@ def solve(journal: bytes) -> dict:
     return found
 
 
-class Chain:
+class Chain(Tail):
     """A file of rows that only grows. Here alone a row gets its number and its link to the line before."""
 
     def __init__(self, path: Path, data: bytes = b"") -> None:
         """A new file, or the one that holds this."""
-        self.path, self.size, self.whole, self.n = path, len(data), hashlib.sha256(data), data.count(b"\n") - 1
+        super().__init__(path, len(data), Damaged("somebody else wrote to the private record"), sync=False)
+        self.whole, self.n = hashlib.sha256(data), data.count(b"\n") - 1
         self.last = sha(data.split(b"\n")[-2]) if data else ""
 
     def put(self, body: dict) -> None:
@@ -190,19 +194,17 @@ class Chain:
     def add(self, row: dict) -> None:
         line = canonical(row) + b"\n"
         if len(line) > LINE or self.size + len(line) > WHOLE:
-            raise Damaged("the private record has no room for a row")
-        with retry_busy(lambda: open(self.path, "ab" if self.size else "xb", buffering=0)) as file:
-            if file.tell() != self.size:
-                raise Damaged("somebody else wrote to the private record")
-            if file.write(line) != len(line):
-                raise Damaged("a row of the private record was cut off")
-        self.size, self.n, self.last = self.size + len(line), self.n + 1, sha(line[:-1])
+            raise Broken("the private record has no room for a row")
+        self.append(line)
+        self.n, self.last = self.n + 1, sha(line[:-1])
         self.whole.update(line)
 
     def seal(self) -> list:
         """The size and the digest of all that was written here, once it is on the disk."""
-        with retry_busy(lambda: open(self.path, "rb+")) as file:
-            retry_busy(lambda: os.fsync(file.fileno()))
+        def sync() -> None:
+            with open(self.path, "rb+") as file:
+                os.fsync(file.fileno())
+        retry_busy(sync)
         return [self.size, self.whole.hexdigest()]
 
 
@@ -244,6 +246,7 @@ class Record:
     def __init__(self, root: Path, name: str, evidence: Path, header: dict, pins: dict, world: Path, ticks: Callable[[], int] = time.perf_counter_ns) -> None:
         self.root, self.name, self.evidence, self.header, self.pins, self.world, self.ticks = root, name, evidence, header, pins, world, ticks
         self.segment, self.lock, self.lost, self.said, self.begun, self.over = 0, threading.RLock(), None, False, False, False
+        self.goes_on, self.passing = False, False  # whether the unit does (`Unit`), and whether that goes past which keeps this driver from its record
         self.stream = self.choices = self.line = self.word = None
         self.copies: dict[int, dict] = {}
         self.copy_seen: set[int] = set()
@@ -251,25 +254,27 @@ class Record:
         self.looked, self.frame, self.carried, self.answering, self.received = 0, None, False, False, 0
 
     def safe(self, step: Callable, *given: object):
-        """Whatever goes wrong with a step, the record is lost. The unit asks for that itself (`Unit.proven`): this may be the pipe's thread."""
+        """Whatever goes wrong with a step, the record is lost. The unit asks for that itself (`Unit.proven`): this may be the pipe's thread.
+        Where a unit goes on, a disk or a program that did not do its part takes nothing from the record: this segment stays open, as after a
+        driver that died, and the next driver begins another. A file that is gone, though rows stood in it, is no such fault: that contradicts them."""
         with self.lock:
             if self.lost is None:
                 try:
                     return step(*given)
                 except Exception as error:
-                    self.lost = fault(error)
+                    self.lost, self.passing = fault(error), self.goes_on and isinstance(error, OSError) and not isinstance(error, ANSWERS)
         return None
 
     def unkept(self) -> dict | None:
-        """What the evidence has to say once of a record that is lost."""
+        """What the evidence has to say once of a record that is lost, or of a segment that stays open."""
         if self.lost is None or self.said:
             return None
         self.said = True
-        return {"state": "lost", "segment": self.segment, "why": self.lost}
+        return {"state": "open" if self.passing else "lost", "segment": self.segment, "why": self.lost}
 
     def state(self) -> str:
         """For the unit's result: only one whole segment from its first launch to its last is a record of the attempt."""
-        return "lost" if self.lost else "kept" if self.over and self.segment == 1 else "open"
+        return "lost" if self.lost and not self.passing else "kept" if self.over and self.segment == 1 and not self.lost else "open"
 
     # -- its files --
 
@@ -346,6 +351,7 @@ class Record:
         else:
             self.segment += 1
             self.safe(self.new)
+            self.segment -= self.passing  # it never began, and the next one has its number
         return self.unkept() or {"state": "goes on" if was.resumes else "began", "segment": self.segment, "starts": self.starts}
 
     def heard(self, kind: str, n: int, fields: dict) -> dict | None:
@@ -420,6 +426,8 @@ class Record:
 
     def handed(self, line: bytes) -> None:
         """A line of the program or its practice copy: a row, or last of all what it counted itself, which goes into the ends."""
+        if not line.endswith(b"\n") and len(line) < LINE:
+            raise Broken("the program ended in the middle of a row")
         body = json.loads(line)
         if canonical(body) + b"\n" != line:
             raise Damaged("the program handed over something else than a row")
@@ -480,7 +488,7 @@ class Record:
 
     def exited(self, code: int | None, waits: bool) -> None:
         if waits:
-            raise Damaged("the program has ended, and its line has not")
+            raise Broken("the program has ended, and its line has not")
         self.put("stream", "exit", code=code)
         self.launches[-1] |= self.ended(code)
         self.write()

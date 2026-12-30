@@ -6,8 +6,8 @@ there: that is a place. Then the same unit is played once for each place and eac
 as a person does it with play.py, until it ends. At last PAIRS pairs, whose second fault falls into the taking up.
 
 After each run `Run` holds what happened, told twice: by the files that lie on the disk in the end, and by the fakes, which wrote down for
-themselves what they saw. The checks at the end of this file hold the one against the other. MAY_END is the one table of the cases after which
-a unit may end without `finish`.
+themselves what they saw. The checks at the end of this file hold the one against the other. MAY_END is the one table of
+how a unit may end: by its `finish`, or by one of three other ends that a named case has to name. All else is a pause, after which the unit goes on.
 
     python -B tests/k2_drill.py                   everything: singles, named cases, pairs; one line for each fault that is found
     python -B tests/k2_drill.py --shard 1/2       the first of two halves, for two processes
@@ -181,9 +181,10 @@ def same(place: Place, fault: str) -> tuple | None:
                 segment nobody goes on in after a death.
     truncated   What was written before is as after a death; of the cut-off rest only its length and digest are kept. So once for each file, part and
                 sitting. Each reply of the client is cut off in its middle, and one of each kind before its last event.
-    os_error    What follows is the driver's own doing, which depends on the kind of row that it is about, at the evidence's own log on the
-                row, and at a read on the line of code that wanted the file.
-    disk_full   As os_error, but half of the data is there, for whoever reads the file later. No code asks which error it is.
+    os_error    The system refuses this file for LASTS seconds, longer than the driver tries again. What follows is the driver's own doing, which
+                depends on the kind of row that it is about, at the evidence's own log on the row, and at a read on the line of code that wanted
+                the file. A call that is no file's fails once.
+    disk_full   As long, half of what is written to this file gets there, and then the system says no. No code asks which error it is.
     disk_busy   The call is made again until it goes, and answers the same. So once for each line of code that makes it and each file.
     silence, signal   What the driver waits for is the same after the same row in the same conversation.
     lost        Each event of the task, a drag's moves as above.
@@ -242,13 +243,15 @@ class Fault:
     where: Callable[[Place], bool] | None = None
     nth: int = 0
     pick: int = 0
+    lasts: float = 0  # how many seconds, if not as long as such a fault lasts otherwise
     place: Place | None = None  # where it fell
 
     def __str__(self) -> str:
         return f"{self.kind} at {self.place}" if self.place else f"{self.kind or 'the second fault'} never reached its place"
 
 
-HELPERS = ("retry_busy", "data", "write_fresh", "replaced")  # of spend.py
+HELPERS = ("retry_busy", "data", "write_fresh", "replaced", "append", "cut", "write")  # of spend.py
+LASTS, BUSY = 20.0, 2.5  # seconds that a disk is broken or full, and that another program holds a file; the driver tries for 5
 
 
 class Probe:
@@ -257,7 +260,10 @@ class Probe:
     def __init__(self, faults: list[Fault], clock: Clock) -> None:
         self.faults, self.clock, self.places, self.keep = faults, clock, [], False
         self.number, self.sitting, self.folder, self.phase, self.inside = 0, 0, "", "the start", False
-        self.dead, self.quiet, self.alike, self.met, self.busy, self.doing, self.opened = False, 0, Counter(), set(), {}, "", ""
+        self.dead, self.quiet, self.alike, self.met, self.doing, self.opened = False, 0, Counter(), set(), "", ""
+        self.refused: dict[str, tuple[float, type[OSError]]] = {}  # until when the system refuses a file, and with which error
+        self.full: dict[str, float] = {}  # until when there is no room for more in it
+        self.lasts = 0.0  # of the last fault that fell
 
     def begin(self) -> None:
         self.sitting, self.folder, self.phase, self.inside, self.dead = self.sitting + 1, "", "the start", False, False
@@ -307,10 +313,11 @@ class Probe:
         self.alive()
         if self.quiet:
             return None
-        if path in self.busy:
-            if self.clock.now < self.busy[path]:
-                raise PermissionError(errno.EACCES, "used by another program", path)
-            del self.busy[path]
+        if path in self.refused:
+            until, error = self.refused[path]
+            if self.clock.now < until:
+                raise error(errno.EACCES if error is PermissionError else errno.EIO, "the system refuses it", path)
+            del self.refused[path]
         self.number += 1
         alike = (self.sitting, self.part, self.phase, self.inside, kind, op, target)
         self.alike[alike] += 1
@@ -324,11 +331,14 @@ class Probe:
             self.places.append(place)
         fault = next((one for one in self.faults if not one.place and self.falls(one, place)), None)
         if fault is None:
-            return None
-        fault.place = place
-        if kind.startswith("file_") and fault.kind == "disk_busy":
-            self.busy[path] = self.clock.now + 2.5
-            raise PermissionError(errno.EACCES, "used by another program", path)
+            return "disk_full" if kind == "file_write" and op != "open rb+" and self.clock.now < self.full.get(path, 0) else None
+        fault.place, self.lasts = place, fault.lasts
+        if kind.startswith("file_") and fault.kind in ("disk_busy", "os_error"):
+            error = PermissionError if fault.kind == "disk_busy" else OSError
+            self.refused[path] = self.clock.now + (fault.lasts or (BUSY if fault.kind == "disk_busy" else LASTS)), error
+            raise error(errno.EACCES if error is PermissionError else errno.EIO, "the system refuses it", path)
+        if fault.kind == "disk_full":
+            self.full[path] = self.clock.now + (fault.lasts or LASTS)
         if fault.kind == "os_error" and not kind.startswith("client_"):
             raise OSError(errno.EIO, "the system says no")
         return fault.kind
@@ -385,7 +395,7 @@ class Clock:
 
 FILES = [(re.compile(form), name) for form, name in (
     (r"unit/(evidence|entry-\d+)/log-\d+\.jsonl", "log"), (r"unit/[^/]+/frames/.*", "frame"), (r"unit/[^/]+/ends-\d+\..*", "ends"),
-    (r"unit/unit\.json", "the unit's file"), (r"spend/units/[^/]*\.program\..*|spend/programs/.*", "seal"), (r"spend/units/.*", "mark"),
+    (r"unit/unit\.json", "the unit's file"), (r"unit/starts\..*", "the starts"), (r"spend/units/[^/]*\.program\..*|spend/programs/.*", "seal"), (r"spend/units/.*", "mark"),
     (r"spend/ledger\.jsonl", "ledger"), (r"spend/head\..*", "head"), (r"rec/.*/stream\.jsonl", "stream"), (r"rec/.*/choices\.jsonl", "choices"),
     (r"worlds/[^/]*-client-\d+/(.*)", None), (r"worlds/.*/journal", "journal"), (r"worlds/.*/(ready\.json|previews|godot\.log)", None),
     (r"worlds/.*", "a file of the world"), (r"program/.*", "a file of the program"), (r"made/.*", "the start state"), (r".*", "other"))]
@@ -459,7 +469,7 @@ def disk(probe: Probe, roots: list[Path]) -> list:
             probe.die()
 
     def synced(number: int) -> None:
-        probe.at("file_sync", "sync", probe.opened, f"sync {number}")
+        probe.at("file_sync", "sync", probe.opened, f"sync {probe.opened}")
 
     def copied(of, to, *more):
         name = named(os.fspath(to))
@@ -565,18 +575,19 @@ class Windows:
         self.run, self.probe, self.clock, self.pid = run, run.probe, run.clock, 77
         self.probe.crash = self.crash
         self.exit, self.focus, self.down, self.place, self.world, self.host = 1, self.OTHER, set(), (0, 0), None, None
-        self.tag, self.starts, self.up, self.committed, self.silent = 1, 0, 0, 0, set()
+        self.tag, self.starts, self.up, self.committed = 1, 0, 0, 0
+        self.silent: dict[str, float] = {}  # which calls it does not answer, and until when
 
     def at(self, kind: str, op: str, target: str = "") -> bool:
-        """A call of the driver. It answers whether the program is silent there, from now on until its next start."""
+        """A call of the driver. It answers whether the program is silent there, from now on until its next start, or as long as the fault lasts."""
         fault = self.probe.at(kind, op, target)
         if fault == "crash":
             self.crash()
         elif fault == "silence":
-            self.silent.add(op)
+            self.silent[op] = self.clock.now + (self.probe.lasts or math.inf)
         elif fault == "die_after":
             self.dying = True
-        return op in self.silent
+        return self.clock.now < self.silent.get(op, 0)
 
     dying = False
 
@@ -598,7 +609,7 @@ class Windows:
     def start(self, command: list[str], environment: dict[str, str], folder: Path, given: dict | None = None):
         silent = self.at("program_start", "start")
         with self.probe.unseen():
-            self.world, self.exit, self.focus, self.up, self.committed, self.silent = folder, None, self.OTHER, 0, 0, set()
+            self.world, self.exit, self.focus, self.up, self.committed, self.silent = folder, None, self.OTHER, 0, 0, {}
             self.starts, self.tag, self.events = self.starts + 1, self.tag + 1, Path(environment["M600_EVENTS_DIR"])
             self.run.saw("start", folder.name)
             line = (given or {}).get("line")
@@ -623,7 +634,8 @@ class Windows:
             self.exit, self.host = code, None
 
     def killed(self) -> None:
-        """The system ends the job of a driver that died. The keys stay as they are."""
+        """The system ends the job of a driver that died. The keys stay as they are. What else hung is over until the next start."""
+        self.silent = {}
         self.exit, self.host, self.focus = 1 if self.exit is None else self.exit, None, self.OTHER
 
     def end_job(self) -> None:
@@ -684,7 +696,7 @@ class Windows:
 
     def draw(self, handle: int, width: int, height: int) -> bytes | None:
         if self.at("window_draw", "draw"):
-            self.clock.pass_(window.OPEN + window.REST + 1)
+            self.clock.pass_(window.OPEN + window.REST + 1)  # a call that hangs, and not one look at the clock meanwhile
             raise TimeoutError
         return pixels(self.tag) if self.exit is None else None
 
@@ -832,6 +844,7 @@ class Client:
         self.after = turn
         events = [("report", {"type": "stream_event", "event": event, "parent_tool_use_id": None}) for event in fakes.stream(whole, spend.MODEL)]
         self.words += [("", turn["think"])] if "think" in turn else []
+        self.words += [("sleep", turn["sleep"])] if "sleep" in turn else []
         self.words.append(("begin", events[:len(events) // 2]))
         self.words += [("quota", self.quota("rejected"))] if "slow" in turn else []
         for event in events[len(events) // 2:-1]:
@@ -860,6 +873,10 @@ class Client:
             return False
         op, how = self.words[0]
         if how is None:
+            return False
+        if op == "sleep":  # not the solver: the whole machine, and the driver with it
+            self.words.pop(0)
+            self.run.clock.pass_(how)
             return False
         if isinstance(how, (int, float)):  # so many seconds without a word
             self.wait = self.run.clock.now + how if self.wait is None else self.wait
@@ -970,11 +987,11 @@ class Saved:
 
 
 class Run:
-    """The unit, once, with these faults. `leaves` are files that the program leaves in its world, `may` the ends that this run may have beside those of
-    MAY_END, `plant` is a fault that somebody put into the driver, for the tests of the checks, and `between` is called after each sitting."""
+    """The unit, once, with these faults. `leaves` are files that the program leaves in its world, `may` which of the ends of MAY_END it may have
+    beside its `finish`, `plant` is a fault that somebody put into the driver, for the tests of the checks, and `between` is called after each sitting."""
 
     def __init__(self, *faults: Fault, turns: list[dict] | None = None, limits: dict | None = None, since: Saved | None = None, talk: tuple = (TALK, NEAR),
-                 leaves: tuple[str, ...] = (), may: tuple[str, ...] = (), plant: Callable | None = None, between: Callable[[Run], None] | None = None, keep: bool = False,
+                 leaves: tuple[str, ...] = (), may: str = "", plant: Callable | None = None, between: Callable[[Run], None] | None = None, keep: bool = False,
                  save: dict[int, Saved] | None = None) -> None:
         self.faults, self.turns, self.limits, self.talk, self.leaves = list(faults), turns or TURNS, limits or LIMITS, talk, leaves
         self.state, self.save, self.between = copy.deepcopy(since.state) if since else State(), save, between
@@ -1063,7 +1080,7 @@ class Run:
 
     def plays(self) -> None:
         """Starts play.py again and again, as a person does it who reads its answer: after a death, a pause and a start that was refused, until it
-        answers with the unit's end, or two starts one after the other are refused and nothing has come of them."""
+        answers with the unit's end, or two starts one after the other are refused, nothing has come of them, and no fault fell into the second."""
         before = None
         while len(self.state.sittings) < MOST_STARTS:
             sitting = Sitting()
@@ -1096,7 +1113,8 @@ class Run:
                     self.save[len(self.state.sittings)] = Saved(folder, copy.deepcopy(self.state))
                 if self.between:
                     self.between(self)
-            if not sitting.died and sitting.answer["class"] != "paused" and (sitting.answer["class"] != "not begun" or now == before):
+            fell = any(fault.place and fault.place.sitting == len(self.state.sittings) for fault in self.faults)
+            if not sitting.died and sitting.answer["class"] != "paused" and (sitting.answer["class"] != "not begun" or now == before and not fell):
                 return
             before = now
         self.error = f"it has no end after {MOST_STARTS} starts"
@@ -1160,12 +1178,12 @@ class Run:
 
     def slices(self, part: str) -> Iterator[tuple[int, Sitting, list[dict], bool]]:
         """Each sitting in which anything of this part happened: its number, what the fakes saw, its rows, and whether it was cut off: its driver
-        died, or could not write down a row."""
+        died, or could not write down a row, after which it writes none."""
         for number, sitting in enumerate(self.state.sittings, 1):
             of, to = sitting.rows.get(part, (0, 0))
             if to > of or any(where == part for _, where, _ in sitting.seen):
                 rows = self.rows[part][of:to]
-                yield number, sitting, rows, sitting.died or not rows or rows[-1]["kind"] != "result" or rows[-1]["reason"] == "damaged evidence"
+                yield number, sitting, rows, sitting.died or not rows or rows[-1]["kind"] != "result"
 
     def end(self) -> str:
         """The reason of the unit's end, as play.py told it at last."""
@@ -1173,60 +1191,21 @@ class Run:
         return answer.get("named", answer["reason"])
 
 
-# ---- after which case a unit may end without `finish` ------------------------------------------------------------------
+# ---- how a unit may end ------------------------------------------------------------------------------------------------
 
-
-@dataclass(frozen=True)
-class May:
-    """After one of these `faults`, at a place that `where` says yes to, the unit may end for one of these `reasons`. `why` says why it may."""
-    faults: tuple[str, ...]
-    where: Callable[[Place], bool]
-    reasons: tuple[str, ...]
-    why: str
-    used: list = field(default_factory=list, compare=False)
-
-
-def of(*names: str) -> Callable[[Place], bool]:
-    """Places whose kind, call or file (the fresh one of a file too) is one of these."""
-    return lambda place: bool({place.kind, place.op, place.target.removesuffix(" (new)")} & {*names})
-
-
-# Nothing else may keep a unit from `finish`: neither a death, a quota or a rest, nor a file that another program holds for a moment, nor an event
-# that Windows does not take. A row here is a rule of the unit, and no repair of the driver.
-MAY_END: list[May] = [
-    May(("os_error", "disk_full"), of("log", "mark", "frame", "journal"), ("damaged evidence",),
-        "The evidence may have a gap now, and nobody can trust it after that: a person has to look (Unit.kept)."),
-    May(("os_error",), lambda place: place.kind == "file_read" and place.phase == "closed", ("damaged evidence",),
-        "The evidence would lack the digest of this file, and the next start could not show that nobody has changed it (Unit.seal)."),
-    May(("os_error", "disk_full"), of("stream", "choices", "ends", "journal"), ("incomplete evidence",),
-        "The private record has lost a row, and nobody could prove what comes after it (Unit.proven)."),
-    May(("os_error", "disk_full"), lambda place: of("ledger", "head", "mark", "seal")(place) and place.phase.startswith("result"), ("damaged evidence",),
-        "The unit has its end, and the ledger could not take it: a person has to look. A pause is none, and goes on."),
-    May(("os_error",), lambda place: place.kind == "file_read" and place.part != "start" or of("a file of the program", "the start state")(place),
-        ("private text in reach",), "What cannot be read may hold a private text (Search.files)."),
-    May(("os_error",), of("previews"), ("incomplete evidence",), "Without its count of previews nobody knows what the solver has not seen (Window.previews)."),
-    May(("os_error",), of("a file of the program", "seal", "ledger", "head", "mark"), ("wrong identity",), "Nobody could show that the program is still the one that was sealed."),
-    May(("os_error",), of("window_send", "window_draw", "program_start", "program_look", "program_close"), ("driver error",),
-        "Windows broke off a call that has no such answer, and nobody knows what came of it."),
-    May(("os_error",), of("program_close", "windows"), ("program still runs",), "Nobody could end the program, and it must not play on by itself."),
-    May(("silence",), of("init", "call", "client_start"), ("channel failure",),
-        "The rule of 120 seconds: a client that does not show its tools, or does not make the call of a reply, is broken (Talk.until)."),
-    May(("silence",), of("windows", "answers", "draw", "start"), ("no answer from the program",), "The program hangs, and that is its own fault."),
-    May(("silence",), of("empty clipboard"), ("private text in reach",), "What stands on the clipboard may be a private text, and a paste would show it."),
-    May(("silence",), of("program_close"), ("crash", "program still runs"), "A program that has to be ended has crashed (Unit.close)."),
-    May(("crash",), lambda place: True, ("crash", "no answer from the program"), "The program died, and that is its own fault."),
-    May(("late",), lambda place: True, ("minutes used up", "no answer from the program"),
-        "An hour went by between two looks: the unit's time was over, or the program had no more of its own to answer."),
-    May(("duplicate",), of("client_reply"), ("channel failure",), "A client that says the same twice is broken; nothing is done twice for it."),
-]
+# The one rule for a unit of 100 hours, written down here and not asked of driver.ENDS: these four end it, and nothing else does. What the client, the
+# network, the disk, the clock, the program or the machine do, and what kills the driver, is a pause, and the next start goes on. So no fault that the
+# drill makes at a place may end the unit without `finish`. A named case that uses up a limit says itself which of the other ends it may have (`Run.may`).
+MAY_END = {"its own finish": ("finish",), "a used-up limit": ("decisions used up", "actions used up", "minutes used up"),
+           "evidence that contradicts itself": ("damaged evidence", "Damaged", "incomplete evidence"),  # the last one is a private record's
+           "another program or start state": ("wrong identity", "sample data")}
+MOST_IDLE = 5  # so many starts in a row without a new decision, and a person is told
+QUIET = {"finish", "decisions used up", "actions used up", "minutes used up", "paused", "no reply", "lost focus", "interrupted", "no answer from the program",
+         "incomplete evidence", "driver error", "wrong size", "wrong keyboard"}  # after these none is
 
 
 def excused(run: Run, reason: str) -> bool:
-    for one in MAY_END:
-        if reason in one.reasons and any(fault.place and fault.kind in one.faults and one.where(fault.place) for fault in run.faults):
-            one.used.append(reason)
-            return True
-    return reason in run.may
+    return reason in MAY_END.get(run.may, ())
 
 
 # ---- the checks --------------------------------------------------------------------------------------------------------
@@ -1244,16 +1223,27 @@ def words(name: str) -> str:
 
 
 def ended(run: Run) -> Iterator[str]:
-    """The unit came to `finish`, or MAY_END says why it may not. Nothing hangs, and no error of Python comes out bare."""
+    """The unit came to `finish`, or the case names another of the four ends in MAY_END. Nothing hangs, and no error of Python comes out bare. Each
+    start before the last one was killed, was refused, or was a pause, and a pause tells a person if it has to."""
     if run.error:
         yield run.error
     yield from (f"an error of Python came out: {what}" for what in run.bare)
+    if run.error == "it hangs":  # nobody looked at what this start has left
+        return
     answer = run.state.sittings[-1].answer or {}
-    last = [row for row in run.rows.get("evidence", [])[slice(*run.state.sittings[-1].rows.get("evidence", (0, 0)))] if row["kind"] == "result"]
-    paused = last and last[-1]["class"] == "paused" and answer.get("head")  # a pause that was wholly written down goes on, whatever came after it
-    also = [reason for reason, _ in answer.get("also", [])]  # of two that are as strong the first is the end
-    if (reason := run.end()) != "finish" and (paused or not any(excused(run, one) for one in [reason, *also])):
+    if (reason := run.end()) != "finish" and not excused(run, reason):
         yield f"the unit ended with {reason!r}: {answer}"
+    idle = 0  # starts in a row without a new decision of the task
+    for number, sitting in enumerate(run.state.sittings, 1):
+        idle, answer = idle + 1, sitting.answer or {"class": ""}
+        if any(at_ == number for at_, _, _ in in_play(run, "evidence")):
+            idle = 0
+        if answer["class"] == "paused":
+            met = {answer["reason"], *(reason for reason, _ in answer["also"])}
+            if answer["stops_run"] != (idle >= MOST_IDLE or not met <= QUIET):
+                yield f"sitting {number}: {idle} starts in a row did nothing, it rests for {sorted(met)}, and a person is {'' if answer['stops_run'] else 'not '}told"
+        elif number < len(run.state.sittings) and not sitting.died and answer["class"] != "not begun":
+            yield f"sitting {number} ended the unit, and it was started again"
 
 
 def answers(run: Run) -> Iterator[str]:
@@ -1262,7 +1252,8 @@ def answers(run: Run) -> Iterator[str]:
         answer, fell = sitting.answer, any(fault.place and fault.place.sitting == number for fault in run.faults)
         if sitting.died:
             continue
-        if sitting.left and any(what == "start" for what, _, _ in sitting.seen) and not excused(run, "program still runs"):
+        met = {answer["reason"], *(reason for reason, _ in [*answer.get("also", ()), *answer.get("beside", ())])} if answer else set()
+        if sitting.left and any(what == "start" for what, _, _ in sitting.seen) and not (fell and met & {"program still runs", "keys still down"} and answer["stops_run"]):
             yield f"sitting {number}: afterwards {', '.join(sitting.left)}"
         if answer is None or answer["class"] == "not begun" or "head" not in answer:
             if not fell and not (answer and excused(run, answer.get("named", answer["reason"]))):
@@ -1274,13 +1265,13 @@ def answers(run: Run) -> Iterator[str]:
                 yield f"sitting {number} was told as {answer['reason']!r}, and nothing says so"
             continue
         last = run.rows[part][sitting.rows[part][1] - 1]
-        if answer["head"] is None:
-            if not fell or not excused(run, answer["reason"]):
+        if answer["head"] is None:  # then it is no end yet, and the next start goes on or writes it down
+            if not fell or answer["class"] != "paused" or "incomplete evidence" not in met:
                 yield f"sitting {number}: nobody could write down the end {answer['reason']}"
         elif last["kind"] != "result":
             yield f"sitting {number} ended with {answer['reason']}, and {part} has no result of it"
-        elif any(last[name] != answer[name] for name in ("reason", "note", "used", *("class", "stops_run") * (part == "evidence"))) and not (
-                fell and excused(run, answer["reason"])):
+        elif any(last[name] != answer[name] for name in ("reason", "note", "used", *("class", "stops_run") * (part == "evidence" and "ledger" not in answer))) and not (
+                fell and part != "evidence" and answer["class"] == "paused"):  # an entry that ended, and something beside it that keeps the task from beginning
             yield f"sitting {number} was told as {answer['class']} with {answer['reason']!r}, and {part} says {last['class']} with {last['reason']!r}"
 
 
@@ -1300,8 +1291,7 @@ def decisions(run: Run) -> Iterator[str]:
         steps = [reply["step"] for _, _, reply in found]
         if steps != list(range(len(steps))):
             yield f"{part}: the solver's replies were its decisions {steps}"
-        again = sum(sitting.died for sitting in run.state.sittings)  # who said `finish` when the driver died has to say it once more
-        if run.end() == "finish" and part == "evidence" and not len(turns) <= len(steps) <= len(turns) + again:
+        if run.end() == "finish" and part == "evidence" and len(steps) != len(turns):  # nobody has to say `finish` twice
             yield f"the solver planned {len(turns)} decisions and made {len(steps)}"
         rows = run.rows[part]
         done = [row for row in rows if row["kind"] == "decision"]
@@ -1319,8 +1309,8 @@ def decisions(run: Run) -> Iterator[str]:
         used = {"decisions": len(steps), "actions": sum(row["kind"] == "input" for row in rows)}
         limits = run.limits if part == "evidence" else ENTRY_LIMITS
         for row in rows[-1:]:
-            if row["kind"] == "result":  # a reply that came after a limit, or with whose row the disk broke off, is none
-                none = row["reason"].endswith("used up") or row["reason"] == "damaged evidence"
+            if row["kind"] == "result":  # a reply that came after a limit is none
+                none = row["reason"].endswith("used up")
                 if row["used"]["actions"] != used["actions"] or not used["decisions"] - none <= row["used"]["decisions"] <= used["decisions"]:
                     yield f"{part}: it counted {row['used']}, and there were {used}"
         yield from (f"{part}: {used[name]} {name} of {limits[name]}" for name in used if used[name] > limits[name])
@@ -1334,7 +1324,6 @@ def actions(run: Run) -> Iterator[str]:
         turns, open_ = run.turns if part == "evidence" else ENTRY, None  # the last input whose fate no row says
         for number, sitting, rows, cut in run.slices(part):
             where, went, at_, asked, left, done = f"{part}, sitting {number}", run.seen("event", sitting, part), 0, None, [], []
-            gap = bool(rows) and rows[-1]["kind"] == "result" and rows[-1]["reason"] == "damaged evidence" and excused(run, "damaged evidence")
             for row in rows:
                 kind = row["kind"]
                 if kind == "began" and row["unknown"] != open_:
@@ -1355,8 +1344,6 @@ def actions(run: Run) -> Iterator[str]:
                 elif kind in ("became", "let go"):
                     sure = []
                     for *event, moment in row["events"]:
-                        if gap and tuple(event) in went[at_:]:  # the row before this one never got to the disk
-                            at_ = went.index(tuple(event), at_)
                         if went[at_:at_ + 1] == [tuple(event)]:
                             at_ += 1
                             sure.append(tuple(event))
@@ -1389,21 +1376,23 @@ def actions(run: Run) -> Iterator[str]:
 
 
 def minutes(run: Run) -> Iterator[str]:
-    """The time of the unit runs from the first picture of a conversation to its end, a break costs nothing, and a death one minute."""
+    """The time of the unit runs from the first picture of a conversation to its end, a break costs nothing, and a death one minute. Time in which the
+    machine slept or a look got no answer is none, and a row says how much it was."""
     base = 0.0
-    for number, sitting, rows, _ in run.slices("evidence"):
+    for number, sitting, rows, cut in run.slices("evidence"):
         first = next((at_ for at_, row in enumerate(rows) if row["kind"] == "told"), None)
-        end = next((row["at"] for row in rows if row["kind"] in ("end", "closed")), math.inf)
+        end, lost = next((row["at"] for row in rows if row["kind"] in ("end", "closed")), math.inf), 0.0
         for at_, row in enumerate(rows):
             least = most = base
             if first is not None and at_ >= first:
+                lost += row.get("stood", 0.0) * (at_ > first and row["at"] <= end)
                 look = next(row["at"] for row in reversed(rows[:first]) if row["kind"] == "seen")
-                least, most = (base + min(row["at"], end) - start for start in (rows[first]["at"], look))
+                least, most = (base + min(row["at"], end) - start - lost for start in (rows[first]["at"], look))
             if not least - 0.05 <= row["active"] <= most + 0.05:
                 yield f"sitting {number}: row {row['n']} says {row['active']} seconds, and there were {least:.3f}"
                 return
         if rows:
-            base = rows[-1]["active"] + 60 * (sitting.died and first is not None and end == math.inf)
+            base = rows[-1]["active"] + 60 * (cut and first is not None and end == math.inf)
 
 
 @functools.lru_cache(maxsize=None)
@@ -1483,7 +1472,8 @@ def texts(run: Run) -> Iterator[str]:
             told = [one for at_, one in enumerate(given) if one["text"] != OVER or at_ < len(want) - asks]
             got = [(one["how"], one["text"], hashlib.sha256(base64.b64decode(one["pictures"][0])).hexdigest() if one["pictures"] else None,
                     one["refused"]) for one in told]
-            lost = cut or any(row["kind"] == "no answer" for row in rows) or excused(run, run.end()) or any(
+            # The row stands before its message leaves. After a death, a broken client or a private record that the disk did not take, the last one never did.
+            lost = cut or any(row["kind"] == "no answer" or row["kind"] == "record" and "why" in row for row in rows) or any(
                 fault.kind == "os_error" and fault.place and (fault.place.kind, fault.place.sitting) == ("client_send", number) for fault in run.faults)
             if got != want[:len(got)] or len(want) - len(got) > lost:
                 other = next((pair for pair in itertools.zip_longest(got, want) if pair[0] != pair[1]), None)
@@ -1508,7 +1498,7 @@ def questions(run: Run) -> Iterator[str]:
                 yield f"{where}: asked again about {twice}"
             result = rows[-1] if rows else None
             if end and any(row["kind"] == "trial" for row in rows) and not cut and result["reason"] in ("finish", "paused") and not any(row["kind"] == "no answer" for row in rows) and not (
-                    any(fault.kind == "interrupt" for fault in run.faults) or any(row["kind"] == "record" and row["state"] == "lost" for row in run.rows[part])):
+                    any(fault.kind == "interrupt" for fault in run.faults) or any(row["kind"] == "record" and "why" in row for row in rows)):
                 due = [name for name in there if name not in asked]
                 if result["reason"] == "finish":
                     due += ["the task", "the end"] if part == "evidence" else ["the entry"]
@@ -1542,12 +1532,16 @@ def evidence(run: Run) -> Iterator[str]:
     files, last, held = run.files, run.state.sittings[-1], {}
     for line in files["spend/ledger.jsonl"].split(b"\n")[:-1]:
         held |= json.loads(line).get("marks", {})
-    broken = run.end() == "damaged evidence" and excused(run, run.end())  # the disk did not take a row, its mark or the ledger's line
+    # Whether the disk did not take the last mark or the ledger's line, and the answer says so.
+    broken = "ledger" in (last.answer or {}) and any(fault.place and fault.place.sitting == len(run.state.sittings) for fault in run.faults)
     for part, rows in run.rows.items():
         found, head, torn = chained(files, part)
         name, answer = f"trial.EJ.1.{part}", last.answer or {}
         if found != rows:
             yield f"{part}: record.py reads other rows than there are"
+        if not any(sitting.died for sitting in run.state.sittings):  # c600-k2-judge proves nothing of a unit with a log that is empty or ends inside of a row
+            yield from (f"{path} is empty or ends inside of a row, and no driver died" for path, data in files.items()
+                        if re.fullmatch(rf"unit/{part}/log-\d+\.jsonl", path) and not data.endswith(b"\n"))
         if part == "evidence" and answer.get("head") and len(set(last.rows.get(part, (0, 0)))) == 2 and (answer["head"] != head or torn):
             yield f"{part}: its last row is not the one that play.py named"
         mark = json.loads(files.get(f"spend/units/{name}.json", b'{"rows": 0, "head": ""}'))
@@ -1600,7 +1594,7 @@ def private(run: Run) -> Iterator[str]:
                 if at_ < len(got) and got[at_][0] == kind and got[at_][1] in (n, None):
                     at_ += 1
                 elif not (cut and count == len(some) - 1):
-                    if not any(row["kind"] == "record" and row["state"] == "lost" for row in rows):
+                    if not any(row["kind"] == "record" and "why" in row for row in rows):
                         yield f"{part}: the private record has no {kind} of row {n}"
                     return
         if at_ < len(got):
@@ -1611,7 +1605,7 @@ def private(run: Run) -> Iterator[str]:
         for body, died in told:
             if at_ < len(said) and said[at_] == body:
                 at_ += 1
-            elif not died and not any(row["kind"] == "record" and row["state"] == "lost" for row in rows):
+            elif not died and not any(row["kind"] == "record" and "why" in row for row in rows):
                 yield f"{part}: the private record lacks what the program said: {body['kind']} {body['seq']}"
                 return
         if at_ < len(said):
@@ -1684,8 +1678,7 @@ class Drill:
         """The pair with this number. Its first fault is one after which the unit has to go on, and the second falls at a place of the taking up. Which
         places there are is only known then: if there are fewer than the drawn number, it is drawn anew among those that there are."""
         dice = random.Random(SEED + index)
-        breaks = [case for case in self.cases if case[1] in ("die_after", "truncated", "silence", "signal") and not any(
-            case[1] in one.faults and one.where(case[0]) for one in MAY_END)]
+        breaks = [case for case in self.cases if case[1] in ("die_after", "truncated", "silence", "signal", "os_error", "disk_full", "crash")]
         while True:
             (place, kind), nth, pick = dice.choice(breaks), dice.randint(1, 200), dice.randrange(1000)
             for _ in range(2):
@@ -1706,6 +1699,24 @@ def expects(run: Run, end: str = "finish", sittings: int = 0) -> Run:
     if sittings and len(run.state.sittings) != sittings:
         run.found.append(f"expected: {sittings} sittings, and there were {len(run.state.sittings)}")
     return run
+
+
+def but(run: Run, words: str, holds: object) -> Run:
+    """Finds fault with a run for which something more does not hold."""
+    if not holds:
+        run.found.append(f"expected: {words}")
+    return run
+
+
+def told(run: Run, number: int) -> tuple:
+    """What a person reads of this sitting: the class, the reason and whether somebody has to look."""
+    answer = run.state.sittings[number - 1].answer or {}
+    return answer.get("class"), answer.get("reason"), answer.get("stops_run")
+
+
+def lost(run: Run) -> float:
+    """The seconds that rows of the task call none of the unit's."""
+    return sum(row.get("stood", 0) for row in run.rows["evidence"])
 
 
 def turned(at_: int, **more: object) -> list[dict]:
@@ -1731,6 +1742,44 @@ def tampered(drill: Drill, file: str, *faults: Fault, after: int = 1, end: bool 
     return run
 
 
+def beside(run: Run, reason: str, ended_: bool = False, stops: bool = False) -> Run:
+    """The unit has its `finish` in the sitting in which this went wrong after it, and says it in a field of its own."""
+    answer, closed = run.state.sittings[-1].answer, [row for row in run.rows["evidence"] if row["kind"] == "closed"]
+    but(run, f"{reason!r} beside the end", [one for one, _ in answer.get("beside", ())][:1] == [reason] and not answer["also"] and answer["stops_run"] == stops)
+    return expects(but(run, "a program that had to be ended", stops or closed[-1]["ended"] == ended_), sittings=3)
+
+
+def quiet(run: Run) -> Run:
+    """A client was silent for 600 seconds: a pause that tells nobody."""
+    return but(expects(run, sittings=4), "a pause for 'no reply'", told(run, 1) == ("paused", "no reply", False))
+
+
+def unproven(run: Run) -> bool:
+    """The first sitting is a pause for a disk that did not do its part, which tells nobody, and it is said once."""
+    answer = run.state.sittings[0].answer
+    return told(run, 1) == ("paused", "incomplete evidence", False) and len(answer["also"]) <= 1
+
+
+def bounded(run: Run) -> Run:
+    """So many starts did nothing. The last of them tells a person, and so does the next one, but the unit goes on."""
+    says = [told(run, number)[2] for number in range(1, MOST_IDLE + 2)]
+    return but(expects(run, sittings=MOST_IDLE + 4), "a person who is told from the fifth start on", says == [False] * (MOST_IDLE - 1) + [True] * 2)
+
+
+def left(run: Run) -> Run:
+    """A row did not get to the disk. The next driver says so, and goes on from the last whole one: the action was never sent, and nobody says that it was."""
+    began = [row for row in run.rows["evidence"] if row["kind"] == "began"]
+    but(run, "a driver that says what the last one left", began[1].get("left", "").startswith(f"after row {began[1]['n'] - 1}"))
+    but(run, "a pause that tells nobody and says once why", unproven(run))
+    return expects(but(run, "no row of the action", all(row["kind"] != "input" or row["action"] != press("R") for row in run.rows["evidence"])), sittings=3)
+
+
+def slept(run: Run, seconds: float) -> Run:
+    """The unit went on in the same conversation, and this time is lost and not the solver's."""
+    used = run.state.sittings[-1].answer["minutes"]
+    return but(expects(run, sittings=3), f"{seconds} seconds that are none of the unit's", seconds <= lost(run) < seconds + 20 and used < 3)
+
+
 DEATH = functools.partial(Fault, "die_after", where=when("task", 1, "write", "log", "input press R"))
 SILENT = when("task", 1, "result", nth=2)  # the end of the turn whose reply had no call
 
@@ -1744,18 +1793,51 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
     "a-new-conversation-after-a-silent-reply": lambda drill: expects(drill.run(talk=(2, 1))),
     # the limits
     "finish-is-the-last-decision": lambda drill: expects(drill.run(limits=LIMITS | {"decisions": 12})),
-    "one-decision-too-few": lambda drill: expects(drill.run(limits=LIMITS | {"decisions": 11}, may=("decisions used up",)), "decisions used up"),
+    "one-decision-too-few": lambda drill: expects(drill.run(limits=LIMITS | {"decisions": 11}, may="a used-up limit"), "decisions used up"),
     "one-action-is-left": lambda drill: expects(drill.run(limits=LIMITS | {"actions": 15})),
-    "the-last-action": lambda drill: expects(drill.run(limits=LIMITS | {"actions": 14}, may=("actions used up",)), "actions used up"),
+    "the-last-action": lambda drill: expects(drill.run(limits=LIMITS | {"actions": 14}, may="a used-up limit"), "actions used up"),
     "a-death-at-the-last-action": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 3, "write", "log", "input press L")), limits=LIMITS | {
-        "actions": 14}, may=("actions used up",)), "actions used up"),
+        "actions": 14}, may="a used-up limit"), "actions used up"),
     "three-deaths-in-four-minutes": lambda drill: expects(drill.run(*(Fault("die_after", where=when(
         "task", number, "write", "log", "decision act")) for number in (1, 2, 3)), limits=LIMITS | {"minutes": 4})),
     "three-deaths-in-three-minutes": lambda drill: expects(drill.run(*(Fault("die_after", where=when("task", number, "write", "log", "decision act")) for number in (
-        1, 2, 3)), limits=LIMITS | {"minutes": 3}, may=("minutes used up",)), "minutes used up"),
-    # On the list: who said `finish` with the last decision when the driver died can not say it once more.
+        1, 2, 3)), limits=LIMITS | {"minutes": 3}, may="a used-up limit"), "minutes used up"),
+    # `finish` is the solver's end from the moment that its reply is on the disk, whatever happens after it
     "a-death-after-finish-with-the-last-decision": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 3, "write", "log", "decision finish")), limits=LIMITS | {
-        "decisions": 12}, may=("decisions used up",)), "decisions used up"),
+        "decisions": 12}), sittings=4),
+    "a-death-between-the-reply-and-the-decision": lambda drill: expects(drill.run(Fault("die_after", where=when(
+        "task", 3, "write", "log", "reply with a call", nth=4)), limits=LIMITS | {"decisions": 12}), sittings=4),
+    "a-client-that-is-silent-after-finish": lambda drill: beside(drill.run(Fault("silence", where=when("task", 3, "call", phase="client assistant", nth=4))), "no reply"),
+    "a-crash-in-the-last-look": lambda drill: beside(drill.run(Fault("crash", where=when("task", 3, "windows", phase="client assistant"))), "no answer from the program"),
+    "a-program-that-hangs-while-it-closes": lambda drill: beside(drill.run(Fault("silence", where=when("task", 3, "ask to close"))), "no answer from the program", ended_=True),
+    "a-program-that-nobody-can-end": lambda drill: beside(drill.run(Fault("silence", where=when("task", 3, "ask to close")), Fault("silence", where=when(
+        "task", 3, "end the job"))), "program still runs", stops=True),
+    # a client that says nothing: 600 seconds wherever it falls silent, and then a pause; the reminder is not lost with it
+    "a-client-that-shows-no-tools": lambda drill: quiet(drill.run(Fault("silence", where=when("task", 1, "init")))),
+    "a-client-that-does-not-make-the-call": lambda drill: quiet(drill.run(Fault("silence", where=when("task", 1, "call", phase="client assistant")))),
+    "a-client-that-is-silent-in-its-trial": lambda drill: quiet(drill.run(Fault("silence", where=when("start", 1, "init")))),
+    "a-silent-client-after-a-silent-reply": lambda drill: expects(drill.run(Fault("silence", where=SILENT), Fault("silence", where=when("task", 2, "init"))), sittings=4),
+    "silent-clients-in-a-row": lambda drill: bounded(drill.run(*(Fault("silence", where=when("start", number, "start the client")) for number in range(1, MOST_IDLE + 2)))),
+    # the disk: half a row that is written again in time, one that is not, and all of that at the private record
+    "half-a-row-and-then-room-again": lambda drill: expects(drill.run(Fault("disk_full", where=when("task", 1, "write", "log", "input press R"), lasts=2)), sittings=3),
+    "half-a-row-and-no-room": lambda drill: left(drill.run(Fault("disk_full", where=when("task", 1, "write", "log", "input press R")))),
+    "a-row-that-is-there-and-not-safe": lambda drill: left(drill.run(Fault("os_error", where=when("task", 1, "sync", "log", "input press R")))),
+    "half-a-private-row-and-then-room-again": lambda drill: expects(drill.run(Fault("disk_full", where=when("task", 1, "write", "choices", "input press R"), lasts=2)), sittings=3),
+    "half-a-private-row-and-no-room": lambda drill: but(expects(run := drill.run(Fault("disk_full", where=when("task", 1, "write", "choices", "input press R"))), sittings=3),
+                                                        "a segment that stays open", run.state.sittings[0].answer["record"] == "open" and unproven(run)),
+    "no-disk-for-the-ledger-after-the-end": lambda drill: but(expects(run := drill.run(Fault("os_error", where=when(
+        "task", 3, "write", "head (new)", "result"))), sittings=3), "a person who is told of the ledger", told(run, 3) == ("finished", "finish", True)),
+    "no-disk-for-the-last-row": lambda drill: expects(drill.run(Fault("os_error", where=when("task", 3, "write", "log", "result"))), sittings=4),
+    # time that is nobody's: the machine sleeps, or the window hangs
+    "an-hour-of-sleep-while-the-solver-thinks": lambda drill: slept(drill.run(turns=turned(3, sleep=3600)), 3600),
+    "an-hour-of-sleep-in-a-look": lambda drill: slept(drill.run(Fault("late", where=when("task", 1, "sleep", phase="became press U"))), 3600),
+    "a-window-that-hangs-for-two-minutes": lambda drill: slept(drill.run(Fault("silence", where=when("task", 1, "answers", phase="became press U"), lasts=130)), 120),
+    "a-picture-that-hangs-once": lambda drill: slept(drill.run(Fault("silence", where=when("task", 1, "draw", phase="became press U"), lasts=1)), 120),
+    "a-window-that-hangs-for-good": lambda drill: but(expects(run := drill.run(Fault("silence", where=when("task", 1, "answers", phase="became press U"))), sittings=4),
+                                                      "a pause that tells nobody", told(run, 1) == ("paused", "no answer from the program", False)),
+    "a-program-that-is-dead-at-the-next-start-too": lambda drill: but(expects(run := drill.run(Fault("crash", where=when("task", 1, "draw", phase="became press U")), Fault(
+        "crash", where=when("entry", 2, "draw", nth=1))), sittings=5), "a crash at the second start alone", (told(run, 1), told(run, 2)) == (
+            ("paused", "no answer from the program", False), ("paused", "crash", True))),
     # what somebody changes during a break
     "a-changed-world": lambda drill: tampered(drill, r"worlds/world/session/journal"),
     "a-changed-picture": lambda drill: tampered(drill, r"unit/evidence/frames/.*"),
@@ -1778,8 +1860,8 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
     "1110+762-death-then-ledger-full": lambda drill: expects(drill.run(DEATH(), Fault("disk_full", where=when("task", 2, "write", "ledger")))),
     "1110+892-death-then-head": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=when("task", 2, "put in place", "head")))),
     "1272+1374-death-then-an-action-without-a-row": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=lambda place: when(
-        "task", 2, "write", "log")(place) and place.inside and place.phase.startswith("input"))), "damaged evidence"),
-    "1110+1306-death-then-no-answer-of-windows": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=when("task", 2, "front"))), "driver error"),
+        "task", 2, "write", "log")(place) and place.inside and place.phase.startswith("input")))),
+    "1110+1306-death-then-no-answer-of-windows": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=when("task", 2, "front")))),
     "1386+942-death-then-a-busy-disk": lambda drill: expects(drill.run(DEATH(), Fault("disk_busy", where=when("task", 2, "read", "previews")))),
 }
 
@@ -1848,9 +1930,6 @@ def main(argv: list[str]) -> int:
         kinds = {"--case": "single cases", "--named": "named cases", "--pair": "pairs"}
         print(f"{drill.counted()}; " + ", ".join(f"{number} {kinds[name]}" for name, number in count.items())
               + f"; {failed} failed; {time.monotonic() - began:.0f} s; ends: {dict(ends)}")
-        if len(jobs) > 1:
-            unused = [one for one in MAY_END if not one.used]
-            print("rows of MAY_END that no case of this shard used: " + ("; ".join(one.why for one in unused) or "none"))
         return bool(failed)
     finally:
         drill.close()

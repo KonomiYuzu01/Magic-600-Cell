@@ -61,7 +61,7 @@ import feel  # noqa: E402
 import record  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
-from driver import fault  # noqa: E402
+from driver import LASTING, fault  # noqa: E402
 
 LIST, SECOND, SHOWN = "m600-k2-feel-list/1", "m600-k2-feel-second/1", "m600-k2-feel-shown/1"
 READERS = {"solver": "s", "second reader": "r"}  # and the letter of their rows
@@ -215,7 +215,8 @@ def over(name: str, folder: Path) -> tuple[str, list[dict], str, str]:
         last = rows[-1] if rows else {"kind": ""}
         if last["kind"] == "result" and last.get("record") == "lost":  # as play.py says it then
             return part, rows, head, "infrastructure: incomplete evidence"
-        if last["kind"] == "result" and last["stops_run"] and not (name.split("/")[1] in LONG and last["reason"] in ("interrupted", "driver died")):
+        met = {last["reason"], *(one for one, _ in last.get("also", ()))} if last["kind"] == "result" else set()
+        if last["kind"] == "result" and last["stops_run"] and (name.split("/")[1] not in LONG or met & LASTING):  # a long unit goes on after the others
             return part, rows, head, f"{last['class']}: {last['reason']}"
     return "", [], "", "its task was not begun"
 

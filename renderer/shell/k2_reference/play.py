@@ -36,13 +36,19 @@ to be there for every unit, because it holds the marks of the evidence. The file
                   already and lies apart from the unit's folder, from the one that holds the world, and from program, start, login and
                   this checkout. What c600-k2-judge has to be told of the build comes from the seal. The result says in `record` whether
                   it was `kept`; a unit that loses it ends, also if a sealed part of it is gone when the unit wants to go on, and after
-                  an entry that lost it no task begins
+                  an entry that lost it no task begins. For a long unit it is lost only if it contradicts itself
 
 `{world}`, `{program}` and `{events}` stand in command and environment for the folders; each start of the program has a new folder
 {events}, into which the program writes `ready.json` (driver.READY) once it takes input. The program's window opens on this
 desktop and gets real input: nobody uses the machine while a unit plays.
 
-Exit 0 if the unit finished or rests, 1 if it ended otherwise or a private record that it has is not whole, 2 if the run stops with it.
+A long unit ends for four reasons alone (driver.ENDS). Everything else is a pause ("class": "paused"), and the same command goes on with it. The file
+`starts.json` beside the unit's file counts the starts in a row that brought no new decision (`starts` in the answer): from the fifth on a person has
+to look, and also after a fault that would stop a run of short units (`stops_run`). The unit can still go on. What went wrong beside an end stands in
+`beside`.
+
+Exit 0 if the unit finished or rests, 1 if it ended otherwise or a private record that it has is not whole, 2 if the run stops with it or a person
+has to look.
 Standard library only.
 """
 from __future__ import annotations
@@ -72,7 +78,7 @@ import serve  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
 import window  # noqa: E402
-from driver import ENTRY, REASONS, UNPROVEN, Before, Stop, Unit, bereft, fault  # noqa: E402
+from driver import ENTRY, LASTING, PROGRAM, STARTS, UNPROVEN, Before, Ended, Steady, Stop, Unit, bereft, fault  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
 PAID = "M3"  # the one task that costs money (owner, 28 December 2026)
@@ -233,7 +239,8 @@ class Parts:
     """The parts of one unit, each with a world, a window and an evidence of its own: the entries, and the task."""
 
     def __init__(self, path: Path, config: dict, task: dict, state: dict, api, clock) -> None:
-        self.folder, self.config, self.task, self.state, self.api, self.clock = path.parent, config, task, state, api, clock
+        self.folder, self.config, self.task, self.state, self.api = path.parent, config, task, state, api
+        self.clock = Steady(clock) if config["long"] else clock
         self.start, self.world, self.program = (Path(config[name]) for name in ("start", "world", "program"))
         texts = [*surroundings.private(Path(config["private"])), str(self.start)]  # nothing of the start state but the unit's copy
         texts += [config["record"]["folder"]] if "record" in config else []
@@ -269,7 +276,11 @@ class Parts:
         if self.ledger is None:
             return record.Evidence(self.folder / part, world, self.folder / f"{part}.mark.json", (0, ""))
         name = self.named(part)
-        return record.Evidence(self.folder / part, world, spend.LEDGER.with_name("units") / f"{name}.json", self.ledger.marked(name))
+        found = record.Evidence(self.folder / part, world, spend.LEDGER.with_name("units") / f"{name}.json", self.ledger.marked(name))
+        if self.config["long"] and found.unmarked:  # the last row of a driver may have been its result, after which no other moves the mark on
+            found.settle()
+            self.ledger.carry()
+        return found
 
     def recorder(self, world: Path, evidence: record.Evidence) -> private_record.Record | None:
         """The private record of the attempt with this evidence, if the unit's file asks for one."""
@@ -306,7 +317,8 @@ class Parts:
         seat = window.Window(started, self.api, self.clock)
         seat.record = self.recorder(world, evidence)
         unit = Unit(self.config["unit"], task, cards.known(self.task), self.known, seat, evidence, long=long, rest=rest, clock=self.clock,
-                    allow_restart=self.config["channel"] == "script", channel=self.config["channel"], recorder=seat.record)
+                    allow_restart=self.config["channel"] == "script", channel=self.config["channel"], recorder=seat.record,
+                    goes_on=self.config["long"])
         unit.back = unit.back if back is None else back
 
         def same_unsealed() -> None:
@@ -352,17 +364,57 @@ def channel(parts: Parts, tools: list[dict]) -> Callable[[Unit], dict]:
     return lambda unit: serve.play(unit, *places.pop(0), trial)
 
 
-def rested(end: dict) -> bool:
-    """Whether a long unit goes on after an entry with this end: nothing stopped the run but a person, or the driver's death."""
-    return all(reason in ("interrupted", "driver died") or not REASONS[reason][1] for reason in (end["reason"], *(one for one, _ in end["also"])))
+def reasons(end: dict) -> set[str]:
+    return {end["reason"], *(one for one, _ in [*end["also"], *end.get("beside", ())])}
 
 
-def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) -> dict:
+class Tally:
+    """How many starts in a row a long unit has had without a new decision, this one included, and whether the program failed the last one. A start
+    that was killed, or that rested before the task began, leaves no row of itself in the evidence, so each counts itself here before it does anything
+    else. If this file cannot be read or written, nobody knows how many there were, and that is as many as a person is told of."""
+
+    def __init__(self, folder: Path) -> None:
+        self.path, self.unit = folder / "starts.json", None
+        self.decisions, self.starts, self.fell = 0, 1, False
+        try:
+            kept = json.loads(spend.data(self.path))
+            self.decisions, self.starts, self.fell = int(kept["decisions"]), int(kept["starts"]) + 1, bool(kept["fell"])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            self.decisions, self.starts = None, STARTS
+        self.write(False)
+
+    def write(self, fell: bool) -> None:
+        try:
+            spend.replaced(self.path, {"decisions": self.decisions, "starts": self.starts, "fell": fell})
+        except OSError:
+            self.starts = max(self.starts, STARTS)
+
+    def of(self, unit: Unit) -> None:
+        """This unit is started now. It says in its evidence itself what stands here."""
+        self.unit = unit
+        if unit.since != self.decisions:
+            self.decisions, self.starts = unit.since, self.starts if self.decisions is None else 1
+            self.write(False)
+        unit.starts, unit.fell = self.starts, self.fell
+
+    def told(self, result: dict) -> dict:
+        """The answer of this start, with a word to the person if there were too many of them for nothing."""
+        self.write(result["class"] == "paused" and bool(reasons(result) & {*PROGRAM}))
+        if result["class"] != "paused" or self.unit and self.unit.used["decisions"] != self.unit.since:
+            return result
+        return result | {"starts": self.starts, "stops_run": result["stops_run"] or self.starts >= STARTS}
+
+
+def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock, tally: Tally | None) -> dict:
     """The entry and then the task. A unit that was killed in between, or in one of them, gets its end; a long one goes on, if nothing that
     any of its evidence tells of keeps it from that. All of this is asked before a client starts. An entry has its evidence folder, and so its
     number, before anything is copied for it: what a driver that died left half copied stays as it is, and the next entry has another number."""
     parts, long = Parts(path, config, task, state, api, clock), config["long"]
     whole = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world), long=long, rest=rest)
+    if tally:
+        tally.of(whole)
     asked, played = set(), False  # the moments about which an entry was asked already, and whether there was one
     for number in itertools.count(1):
         part, place = f"entry-{number}", parts.world.with_name(f"{parts.world.name}-entry-{number}")
@@ -376,27 +428,22 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
             continue
         played, end = True, parts.unit(ENTRY, place, kept).played(None) if was.died else was.rows[-1]
         asked |= {row["moment"] for row in was.rows if row["kind"] == "answer"}
-        stopped = end["stops_run"] and not (long and rested(end))
+        stopped = end["stops_run"] and not (long and not reasons(end) & LASTING)
         if not was.died and (stopped or was.lost):
-            raise Stop("incomplete evidence", "the unit has ended")
+            raise Ended("incomplete evidence", "the unit has ended")
         if stopped and long:
             return end
         if whole.dead:
             continue
         if was.lost or not long:
-            whole.dead = Stop("driver died", "in the entry or right after it")
+            whole.dead = Stop("driver died", "in the entry or right after it") if not long else Stop("incomplete evidence", f"{part}: {UNPROVEN}")
         elif why := bereft(was, parts.recorder(place, kept)):
             whole.dead = Stop("incomplete evidence", f"{part}: {why}")
+        whole.forfeit = whole.forfeit or bool(whole.dead)
     if whole.dead:
         return whole.played(None)
     whole.same()
-    try:
-        plays = channel(parts, whole.tools)
-    except Stop as stop:
-        if not long or stop.reason != "no reply":
-            raise
-        # The trial precedes the entry and earns no row in the task.
-        return {"unit": whole.name, "class": "paused", "reason": stop.reason, "note": stop.note, "also": [], "stops_run": False}
+    plays = channel(parts, whole.tools)  # a client that fails in its trial earns no row in the evidence (`play`)
     if number == 1:
         surroundings.empty(parts.world)  # from the first entry's number on, whatever is there is the copy of a driver that died
     kept = parts.evidence(part, place)
@@ -407,10 +454,16 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         if not played:  # before any entry is played, the unit's world is whole, and nobody has played in it since
             surroundings.prepare(parts.world, *made, again=number > 1)
         surroundings.prepare(place, *made)
-    first = plays(parts.unit(ENTRY, place, kept, whole.back))
-    lost = first.get("record") == "lost"
-    if long and first["reason"] in ("interrupted", "no reply") and not first["also"] and not lost:
-        return first | {"class": "paused", "stops_run": False}
+    trial = parts.unit(ENTRY, place, kept, whole.back)
+    trial.starts, trial.fell = whole.starts, whole.fell  # it is the first that this start does with the program
+    first = plays(trial)
+    lost, open_ = (first.get("record") == state for state in ("lost", "open"))
+    if long and first["class"] == "paused":
+        return first
+    if long and not lost and not reasons(first) & LASTING and (first["stops_run"] or open_):
+        # The entry has its end, and something beside it keeps the task from beginning. That is a pause of the unit too: the next start plays another entry.
+        reason, note = first.get("beside", [["incomplete evidence", "the private record of the entry stays open"]])[0]
+        return first | {"class": "paused", "reason": reason, "note": note}
     if first["stops_run"]:
         return first
     if lost:  # nobody could prove the unit, however its entry ended
@@ -428,16 +481,24 @@ def play(path: Path, rest=bool, api=None, clock=time) -> dict:
         import rehearse
         return rehearse.play_unit(path, api=api, clock=clock)
     with spend.locked(spend.LEDGER.with_name("driver"), 0):
-        spend.Ledger().carry()
-        result = both(path, *given, rest, api, clock)
+        tally = Tally(path.parent) if given[0]["long"] else None
+        try:
+            spend.Ledger().carry()
+            result = both(path, *given, rest, api, clock, tally)
+        except (Stop, OSError, spend.Refused) as error:
+            if not tally or isinstance(error, spend.Damaged) or isinstance(error, Stop) and not error.passing:
+                raise
+            stop = error if isinstance(error, Stop) else Stop("incomplete evidence", fault(error))
+            result = {"unit": given[0]["unit"], "class": "paused", "reason": stop.reason, "note": stop.note, "also": [], "stops_run": stop.stops_run}
         try:
             spend.Ledger().carry()
         except (spend.Refused, OSError) as error:
-            if result["class"] == "paused" and isinstance(error, OSError):  # the next start does it before anything else
-                return result | {"ledger": fault(error)}
-            result |= {"class": "infrastructure", "reason": "damaged evidence", "stops_run": True, "note": fault(error),
-                       "also": [*result["also"], [result["reason"], result["note"]]]}
-    return result
+            if tally and not isinstance(error, spend.Damaged):  # the next start does it before anything else, also if this one was the last
+                result |= {"ledger": fault(error), "stops_run": result["stops_run"] or result["class"] != "paused"}
+            else:
+                result |= {"class": "infrastructure", "reason": "damaged evidence", "stops_run": True, "note": fault(error),
+                           "also": [*result["also"], [result["reason"], result["note"]]]}
+        return tally.told(result) if tally else result
 
 
 def main(argv: list[str]) -> int:
@@ -465,7 +526,7 @@ def main(argv: list[str]) -> int:
     except Exception as error:
         result = {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True)}
     print(json.dumps(result, indent=1))
-    whole = all(part.get("record", "kept") == "kept" for part in (result, result.get("entry", {})))
+    whole = result["class"] == "paused" or all(part.get("record", "kept") == "kept" for part in (result, result.get("entry", {})))
     return 2 if result["stops_run"] else 0 if whole and result["class"] in ("finished", "paused", "sealed") else 1
 
 
