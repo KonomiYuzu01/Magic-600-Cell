@@ -207,7 +207,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         if (typed != null) { TryName(); return; }
         if (!seen) return;
         if (roles.Wants) { roles.Step(host, at); placed = roles is { Wants: false, Shown: not null }; }
-        else if (ways is { Wants: true }) ways.Step(host, at);
+        else if (ways is { Wants: true }) ReadWays(at);
         else if (Ways != null && draft.Wants) draft.Step(host, at);
         else return;
         Safe.Raise(Changed);
@@ -303,8 +303,9 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // The same piece to the same Target, for the puzzle as it is now: the solver's press, never the strip's.
     public void NameAgain()
     {
-        if (Settled(TargetRow) is not { } now) return;
-        if (now.Target is { Current: false } target) Send(TargetRow, TargetArgs(target.Wanted, target.Place.Position));
+        // The second press of a double click finds the Target named, and has nothing more to do or to say.
+        if (Settled(TargetRow) is not { } now || now.Target is { Current: true }) return;
+        if (now.Target is { } target) Send(TargetRow, TargetArgs(target.Wanted, target.Place.Position));
         else host.Say(TargetRow, SolveRail.Moved);
     }
 
@@ -369,11 +370,19 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         if (why != null) host.Say(asked.Row, why);
     }
 
+    // A list that the host has no more does not come back by itself, also where its place and its buffers do: only a press searches.
+    private void ReadWays(SolveMoment at)
+    {
+        bool listed = ways!.Shown is { Why: null };
+        ways.Step(host, at);
+        if (listed && ways?.Shown is { Why: { } why }) (ways, refused) = (null, why);
+    }
+
     // Whether the way is in the list of the solve as it stands now: one of a list that was overtaken does nothing.
     private bool Stands(string row, StripWay way)
     {
         if (Settled(row) == null) return false;
-        if (ways is { Wants: true } && present is { } at) { ways.Step(host, at); Safe.Raise(Changed); }
+        if (ways is { Wants: true } && present is { } at) { ReadWays(at); Safe.Raise(Changed); }
         if (ways is { Wants: false } && Ways?.Ways.Any(one => one.Row == way.Row) == true) return true;
         host.Say(row, SolveRail.Moved);
         return false;

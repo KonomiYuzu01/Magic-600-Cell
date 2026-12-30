@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 
 namespace Magic600.Chrome;
@@ -16,6 +17,8 @@ public sealed record MixWay(string StageRow, string? Phase, string Draft, string
     public static readonly MixWay Jumbling = new("jumble.scramble", null, "jumble/scramble", WordCommit.Row, "Jumble steps", "jumble step", "jumble steps", 10_000);
 
     public bool UsesDraft => Phase != null;
+    // Where a new solve stands before any turn: jumble.on is a change of its state.
+    private long Fresh => UsesDraft ? 0 : 1;
     public string BadLength => "a scramble has 1 to " + MixWish.Longest.ToString("N0", CultureInfo.InvariantCulture) + " " + Units;
 
     public string Words(long count, long? seed, long? lattice = null)
@@ -24,6 +27,12 @@ public sealed record MixWay(string StageRow, string? Phase, string Draft, string
         string lead = (lattice ?? Lattice) is { } turns ? turns.ToString("N0", CultureInfo.InvariantCulture) + " turns, then " : "";
         return lead + steps + (seed is { } from ? ", seed " + from.ToString(CultureInfo.InvariantCulture) : "");
     }
+
+    /// <summary>What the newest step of a solve's history says of a mix: the scramble stands staged and nothing was turned
+    /// (<see cref="MixAt.Stopped"/>), or it is the last turn (<see cref="MixAt.Mixed"/>). Null for any other step, and while the host
+    /// takes no step back: then it does not know how the last one ended.</summary>
+    public MixAt? Stands(SolveTold<SolveHistoryPage> head) => !head.Value.Undo.Can || head.Value.Entries.FirstOrDefault(one => one.Entry == head.Value.At) is not { } last ? null
+        : last.Row == StageRow && head.Of.State <= Fresh ? MixAt.Stopped : last.Row == CommitRow && last.Origin?.Kind == "scramble" ? MixAt.Mixed : null;
 }
 
 /// <summary>What the solver chose for a new solve that starts mixed. Null is what they did not say: the host then takes its usual
@@ -84,6 +93,8 @@ public interface IMixHost
     string? JobResult(string command, string request, string digest) => null;
     /// <summary>The host's pending preview result (m6h_preview_result), or null while it cannot be read.</summary>
     string? PreviewResult(ulong id) => null;
+    /// <summary>The newest step of the open solve's history (<see cref="MixWay.Stands"/>), or null while the host cannot be asked.</summary>
+    SolveTold<SolveHistoryPage>? Head() => null;
 }
 
 /// <summary>The mix of one new solve. A commit is the last thing that it can still fail to do: until then the solve is solved, and what the
@@ -104,8 +115,8 @@ public sealed class SolveMix
     private readonly IMixHost host;
     private readonly MixWay way;
     private readonly string? expect;
-    private readonly MixWish wish;
-    private UserEvent asked;
+    private MixWish wish;
+    private UserEvent? asked;
     private ulong draw, preview;
     private string? drawCommand, drawRequest, drawUndo;
     private CommandReceipt? drawReceipt;
@@ -116,6 +127,8 @@ public sealed class SolveMix
     private bool committing;
     // How the newest job that gave nothing ended.
     private (ulong Job, string? Why) refused;
+    // The scramble was staged before this window had the solve: only its preview says its numbers.
+    private bool found;
 
     /// <param name="host">The window.</param>
     /// <param name="way">The table row for this puzzle.</param>
@@ -127,6 +140,19 @@ public sealed class SolveMix
         expect = host.Opening is { } opening ? Expect.Opening(opening) : null;
     }
 
+    private SolveMix(IMixHost host, MixWay way, MixAt at, SolveHistoryPage page, MixMade? made) : this(host, way, new MixWish(made?.Turns, made?.Seed), null!) =>
+        (At, Made, staged, found, drawUndo, Left) = (at, made, true, at == MixAt.Stopped, Hint(page.Undo.Args), way.UsesDraft ? "" : null);
+
+    /// <summary>The mix that another window left in the middle, by the newest step of the solve that is open now, or null. It has ended:
+    /// the solve is still solved and the scramble stands staged, or the solve is mixed and the draft still holds the scramble. The
+    /// solver's press finishes it (<see cref="Again"/>), and nothing is sent before.</summary>
+    public static SolveMix? Found(IMixHost host, SolveTold<SolveHistoryPage> head)
+    {
+        if (MixWay.Standard.Stands(head) == MixAt.Mixed)
+            return head.Value.Entries.First(one => one.Entry == head.Value.At).Origin is { Length: { } turns, Seed: { } seed } ? new SolveMix(host, MixWay.Standard, MixAt.Mixed, head.Value, new MixMade(turns, seed)) : null;
+        return new[] { MixWay.Standard, MixWay.Jumbling }.FirstOrDefault(one => one.Stands(head) == MixAt.Stopped) is { } way ? new SolveMix(host, way, MixAt.Stopped, head.Value, null) : null;
+    }
+
     public MixAt At { get; private set; }
     public bool Live => At <= MixAt.Show;
     public bool UsesDraft => way.UsesDraft;
@@ -136,23 +162,26 @@ public sealed class SolveMix
     public (ulong Done, ulong Total)? Progress { get; private set; }
     /// <summary>Why it did not end mixed, or null.</summary>
     public string? Why { get; private set; }
-    /// <summary>Why the staged scramble could not be cleared after the mix ended, or null: none stands.</summary>
+    /// <summary>Why the staged scramble could not be cleared after the mix ended, or null: none stands. Empty where nobody tried.</summary>
     public string? Left { get; private set; }
     /// <summary>What keeps the preview from the screen, or null.</summary>
     public string? Held { get; private set; }
-    public string Words => Made?.Words ?? way.Words(wish.Turns ?? MixWish.Usual, wish.Seed);
+    /// <summary>Whether the host does nothing more for this solve before it is opened again: it does not know how a step ended.</summary>
+    public bool Shut { get; private set; }
+    /// <summary>The numbers of the scramble, or null while nobody knows them.</summary>
+    public string? Words => Made?.Words ?? (found ? null : way.Words(wish.Turns ?? MixWish.Usual, wish.Seed));
     public string? Status => At == MixAt.Draw
         ? Progress is { } p ? FormattableString.Invariant($"Drawing: {p.Done:N0} of {p.Total:N0}") : "Drawing scramble"
         : committing ? "Committing; this ends by itself"
         : !way.UsesDraft && previewing ? Progress is { } made ? FormattableString.Invariant($"Preparing preview: {made.Done:N0} of {made.Total:N0}") : "Preparing preview" : null;
 
     // What the solver is told.
-    private (MixAt?, MixMade?, (ulong, ulong)?, bool, bool, string?, string?) Told => (Live ? null : At, Made, Progress, previewing, committing, Held, Left);
+    private (MixAt?, MixMade?, (ulong, ulong)?, bool, bool, string?, string?, bool) Told => (Live ? null : At, Made, Progress, previewing, committing, Held, Left, Shut);
 
     /// <summary>One frame of the window. No step waits: the host works the draw and preview out beside the frames.</summary>
     public void Step()
     {
-        if (!Live) return;
+        if (!Live && At != MixAt.Unknown) return;
         var told = Told;
         began ??= host.Now;
         switch (At)
@@ -161,6 +190,7 @@ public sealed class SolveMix
             case MixAt.Draw: Draw(); break;
             case MixAt.Preview: Ask(); break;
             case MixAt.Show: Show(); break;
+            case MixAt.Unknown: Look(); break;
         }
         if (Told != told) host.Tell();
     }
@@ -237,6 +267,11 @@ public sealed class SolveMix
 
     private void Commit()
     {
+        if (found)
+        {
+            if ((Made = Previewed(host.PreviewResult(preview))) is not { } made) { Fail(HostPreview.Unread); return; }
+            (wish, found) = (new MixWish(made.Turns, made.Seed), false);
+        }
         string? args = way.UsesDraft ? PreviewWords.Named(preview) : CommitArgs(host.PreviewResult(preview), preview, way.Draft);
         if (args == null) { Fail(HostPreview.Unread); return; }
         SentCall sent = Send(way.CommitRow, args);
@@ -248,12 +283,21 @@ public sealed class SolveMix
     {
         committing = false;
         if (sent is { State: SentState.Ended, Receipt: { Outcome: CommandOutcome.Committed, Moved: true } } || Lost(sent) && Landed) Whole();
-        else if (Lost(sent)) (At, Why) = (MixAt.Unknown, Reason(sent));
+        else if (Lost(sent)) (At, Why, waits) = (MixAt.Unknown, Reason(sent), null);
         else Fail(Reason(sent));
     }
 
     // The host has committed this preview, whoever asked it to.
     private bool Landed => preview != 0 && HostPreview.Refusal(host.Preview(), preview) == HostPreview.Committed;
+
+    // Nobody told how the commit ended. The solve's own history does, as soon as the host takes a step again.
+    private void Look()
+    {
+        if (host.Now - waits < Patience) return;
+        waits = host.Now;
+        MixAt? stands = host.Head() is { } head ? way.Stands(head) : null;
+        if (stands == MixAt.Mixed) Whole(); else if (stands == MixAt.Stopped) Fail(null); else Shut = true;
+    }
 
     // It is mixed from here on, whatever becomes of the draft.
     private void Whole()
@@ -263,7 +307,7 @@ public sealed class SolveMix
         (At, Held, Progress, previewing) = (MixAt.Mixed, null, null, false);
     }
 
-    private void Fail(string why)
+    private void Fail(string? why)
     {
         Drop();
         (At, Why) = (MixAt.Failed, why);
@@ -278,7 +322,7 @@ public sealed class SolveMix
             draw = 0;
         }
         if (preview != 0 && (host.Preview() is not { } now || now.Id == preview || now.Working?.Id == preview)) Send(CancelRow, PreviewWords.Named(preview));
-        (preview, Held, waits, Progress, previewing) = (0, null, null, null, false);
+        (preview, Held, waits, Progress, previewing, found) = (0, null, null, null, false, false);
         Left = staged ? Clear() : null;
     }
 
@@ -318,15 +362,15 @@ public sealed class SolveMix
         host.Tell();
     }
 
-    /// <summary>The solver's press on the one button of a mix that has ended: it mixes a solve that is still solved, and clears the
-    /// draft of one that is mixed.</summary>
+    /// <summary>The solver's press on the one button of a mix that has ended: it mixes a solve that is still solved, with the scramble
+    /// that stands where another window left one, and clears the draft of one that is mixed.</summary>
     public void Again(UserEvent pressed)
     {
         if (Live || At == MixAt.Unknown || At == MixAt.Mixed && Left == null) return;
         asked = pressed;
         if (At == MixAt.Mixed) Left = Clear();
         else (At, Made, Why, Left, began, draw, drawCommand, drawRequest, drawReceipt, drawPolled, Progress, previewing) =
-            (MixAt.Stage, null, null, null, null, 0, null, null, null, null, null, false);
+            (found ? MixAt.Preview : MixAt.Stage, null, null, null, null, 0, null, null, null, null, null, false);
         host.Tell();
     }
 
@@ -357,7 +401,13 @@ public sealed class SolveMix
     }) is { } found ? (found.Item1, found.Item2) : null;
 
     // A row for another solve than this mix's is refused by the host itself.
-    private SentCall Send(string row, string args) => expect == null ? new SentCall(SentState.NotSent, Why: SessionRows.NoSession) : host.Send(row, args, asked, expect);
+    private SentCall Send(string row, string args)
+    {
+        if (expect == null || asked == null) return new SentCall(SentState.NotSent, Why: expect == null ? SessionRows.NoSession : SessionGate.SolverOnly);
+        SentCall sent = host.Send(row, args, asked, expect);
+        Shut = sent.State != SentState.Running && (Lost(sent) || sent.Receipt?.Code?.Contains(UnknownOutcome, StringComparison.Ordinal) == true);
+        return sent;
+    }
 
     private static bool Took(SentCall sent) => sent.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
 
@@ -379,6 +429,22 @@ public sealed class SolveMix
             return ReadScramble(root.GetProperty("value").GetProperty("scramble"), way.Lattice != null);
         });
     }
+
+    // The scramble that the pending preview is of, or null where the host tells of none.
+    private MixMade? Previewed(string? answer) => answer == null ? null : CommandReceipt.Tried(() =>
+    {
+        using JsonDocument document = JsonDocument.Parse(answer);
+        JsonElement root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || root.GetProperty("stale").GetBoolean() || root.GetProperty("preview").GetUInt64() != preview) return null;
+        JsonElement origin = root.GetProperty("effect").GetProperty("origin");
+        return origin.GetProperty("kind").GetString() == "scramble" ? ReadScramble(origin, way.Lattice != null) : null;
+    });
+
+    private static string? Hint(string? args) => args == null ? null : CommandReceipt.Tried(() =>
+    {
+        using JsonDocument document = JsonDocument.Parse(args);
+        return document.RootElement.GetProperty("hint").GetRawText();
+    });
 
     // What the host says that it staged (services.rs, "A scramble in an answer").
     private static MixMade? Read(string? answer, bool needsLattice) => answer == null ? null : CommandReceipt.Tried(() =>
