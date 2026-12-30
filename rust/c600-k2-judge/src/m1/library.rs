@@ -25,8 +25,10 @@ pub(crate) fn get<'a>(r:&'a Value, key:&str) -> Check<&'a Value> { r.get(key).ok
 pub(crate) fn list<'a>(r:&'a Value, key:&str) -> Check<&'a [Value]> { get(r,key)?.as_array().ok_or(Unprovable) }
 fn written<'a>(e:&'a Value,name:&str) -> Option<&'a Value> { e.get("records")?.get(name) }
 pub(crate) fn verdict(ok:bool) -> Outcome { if ok { Passed } else { Failed } }
+/// Whether the solver made it here. A note that does not know the origin of an action proves neither.
 fn own(e:&Value) -> Check<bool> {
     match get(e,"import")? {
+        Value::Null if get(e,"origin")? == &Value::Null => Err(Unprovable),
         Value::Null => Ok(true),
         Value::String(v) if v=="whole" || v=="parts" => Ok(false),
         _ => Err(Unprovable),

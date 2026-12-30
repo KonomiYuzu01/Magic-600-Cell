@@ -296,6 +296,16 @@ pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Res
     Ok(())
 }
 
+/// What the solver's part has that is new says where it came from. A note that does not know it proves no work of the solver's.
+fn check_origins(entries: &[Value], prepared: u64) -> Result<()> {
+    for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
+        let back = matches!(string(e, "kind")?, "undo" | "redo" | "rollback_step");
+        let from = e.get("origin").is_some_and(|origin| origin != &Value::Null);
+        known(back || from, &format!("nobody knows where action {} came from", nat(e, "number")?))?;
+    }
+    Ok(())
+}
+
 fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
     let (mut map, mut at, mut count, mut hasher) = (BTreeMap::from([((0u64, sha256_hex(b"")), 0u64)]), 0usize, 0u64, Sha256::new());
     while bytes.len() >= at + 40 {
@@ -636,6 +646,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             .ok_or_else(|| bad("start prepared entry missing in replay"))?;
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
         check_targets(entries, prepared, history)?;
+        check_origins(entries, prepared)?;
 
         let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES");
         let (mut pictures, mut unm) = (Vec::new(), Vec::new());

@@ -1501,6 +1501,27 @@ fn a_press_that_the_driver_did_not_put_in_is_nobodys() {
     assert_eq!(v(&val, "general"), &text("Unprovable"), "{}", val.canonical());
 }
 
+/// A note that does not know where a step came from is whole, and the seal is right. It proves no work of the solver's.
+#[test]
+fn a_step_of_unknown_origin_is_not_the_solvers() {
+    for (task, mode) in [("M1", "m1"), ("EJ", "m5_ok")] {
+        let p = Played::new(&format!("no-origin-{task}"), &format!("run1/{task}/1"), task, mode);
+        let notes = p.world_dir.join("session/notes");
+        let mut rows: Vec<_> = fs::read_to_string(&notes).unwrap().lines().map(|l| json::parse(l.as_bytes()).unwrap()).collect();
+        let own = rows.iter_mut().find(|r| r.get("origin").is_some_and(|o| o != &Value::Null)).unwrap();
+        set(own, "origin", Value::Null);
+        let bytes: String = rows.iter().map(|r| r.canonical() + "\n").collect();
+        fs::write(notes, &bytes).unwrap();
+        p.edit(|_, _, log| {
+            let seal = log.iter_mut().find(|r| is(r, "sealed")).unwrap();
+            set(change(seal, "files"), "session/notes", Value::Array(vec![int(bytes.len()), hash(&bytes)]));
+        });
+        let (code, said) = p.verdict("unknown.json");
+        assert_eq!(code, 4, "{task}: {said}");
+        assert!(said.contains("where action"), "{task}: {said}");
+    }
+}
+
 #[test]
 fn attack_closed_files() {
     use c600_session::journal::{scan,frame};
