@@ -472,6 +472,7 @@ public sealed class SolveMacros
     private MacroPress Copy(string argument)
     {
         CopyQuestion? agreed = Blocks.Asked?.Argument == argument ? Blocks.Asked : null; CopyQuestion copy = agreed ?? new(Phase(Draft.Shown!, Active), Named(argument).Macro!, Blocks.Muted, clock());
+        if (agreed == null && Blocks.JustOpened(copy.Macro, copy.Phase.Phase, clock(), Deliberate)) return new();
         if (agreed != null && clock() - agreed.At < Deliberate) return new(Why: Refused = NotAsked);
         Blocks.Asked = agreed != null || copy is { Empty: true, Muted: 0 } ? null : copy;
         return Blocks.Asked != null ? new() : new(MacroBlocks.CopyRow, $"{{\"macro\":{copy.Macro.Reference},\"phase\":\"{copy.Phase.Phase}\"}}", Copy: copy);
@@ -518,7 +519,7 @@ public sealed class SolveMacros
     {
         bool saves = press.Row == LibraryModel.SaveRow;
         if (saves && sent.Receipt?.Outcome == CommandOutcome.Committed) { Asked = null; Safe.Raise(Changed); return SolveMacroWords.Saved(press.Name!); }
-        if (press.Copy is { } copy && sent.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect) { Blocks.Begin(copy.Macro, copy.Phase.Phase); Safe.Raise(Changed); }
+        if (press.Copy is { } copy && sent.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect) { Blocks.Begin(copy.Macro, copy.Phase.Phase, clock()); Safe.Raise(Changed); }
         string? why = RecordingCall.Is(press.Row ?? "") ? SolveRecordings.PlainRefusal(sent.Receipt, SolveHistory.NotRun(sent))
             : SolveHistory.NotRun(sent) ?? (saves && sent.Receipt?.Outcome == CommandOutcome.NoEffect ? SessionFeed.OutcomeUnknown : null);
         if (RecordingCall.Is(press.Row ?? "") && why != null && Asked?.DraftDigest != null) Asked = null;
