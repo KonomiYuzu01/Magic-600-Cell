@@ -1,0 +1,64 @@
+edition "6cs-1";
+# Parallel shells of cells march from one cap on the right, swell across the equator, and taper to the antipodal cap on the left.
+# It teaches how the 600-cell layers around a cap by 4D spherical angle instead of folding the back hemisphere onto the front.
+# Four Newton steps give 4D radius within 1e-11 on the mesh; seven Newton steps and a cubic polynomial give spherical latitude within 0.001 rad.
+# Change axis_spread (try ~24"0" or ~24"2.25") to pack or stretch the shells, shell_radius (~24"1") to resize them, and shell_tilt (~24"0") for edge-on rings.
+stage vertex cap_shells ops 71 overdraw 108;
+
+fn clamp_signed(value: Approx<P24>) -> Approx<P24> effects [] {
+    let above_low = display_if(approx_less(value, ~24"-1"), ~24"-1", value);
+    let clamped = display_if(approx_less(~24"1", above_low), ~24"1", above_low);
+    return clamped;
+}
+
+export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {
+    let axis_spread = ~24"2.25";
+    let shell_radius = ~24"1.375";
+    let shell_tilt = ~24"0.375";
+    let x_sq = approx_mul(x, x);
+    let y_sq = approx_mul(y, y);
+    let z_sq = approx_mul(z, z);
+    let w_sq = approx_mul(w, w);
+    let xy_sq = approx_add(x_sq, y_sq);
+    let zw_sq = approx_add(z_sq, w_sq);
+    let norm_sq = approx_add(xy_sq, zw_sq);
+    let origin_guard = exclude(norm_sq, ~24"0.000244140625");
+    let norm = repeat(4, ~24"1", fn(guess: Approx<P24>) -> Approx<P24> {
+        let quotient = approx_div(norm_sq, guess);
+        let sum = approx_add(guess, quotient);
+        return approx_mul(~24"0.5", sum);
+    });
+    let unit_x = approx_div(x, norm);
+    let unit_y = approx_div(y, norm);
+    let unit_z = approx_div(z, norm);
+    let raw_w = approx_div(w, norm);
+    let unit_w = clamp_signed(raw_w);
+    let abs_w = approx_abs(unit_w);
+    let pole_gap = approx_sub(~24"1", abs_w);
+    let seed_term = approx_mul(~24"0.9375", pole_gap);
+    let gap_seed = approx_add(~24"0.0625", seed_term);
+    let root_gap = repeat(7, gap_seed, fn(step_guess: Approx<P24>) -> Approx<P24> {
+        let step_quot = approx_div(pole_gap, step_guess);
+        let step_sum = approx_add(step_guess, step_quot);
+        return approx_mul(~24"0.5", step_sum);
+    });
+    let half_pi = approx_div(~24"355", ~24"226");
+    let term_3 = approx_mul(~24"-0.0185546875", abs_w);
+    let sum_2 = approx_add(~24"0.07421875", term_3);
+    let term_2 = approx_mul(sum_2, abs_w);
+    let sum_1 = approx_add(~24"-0.2119140625", term_2);
+    let term_1 = approx_mul(sum_1, abs_w);
+    let arc_poly = approx_add(half_pi, term_1);
+    let pole_angle = approx_mul(root_gap, arc_poly);
+    let pos_lat = approx_sub(half_pi, pole_angle);
+    let neg_lat = approx_neg(pos_lat);
+    let is_south = approx_less(unit_w, ~24"0");
+    let latitude = display_if(is_south, neg_lat, pos_lat);
+    let spine_x = approx_mul(axis_spread, latitude);
+    let tilt_x = approx_mul(shell_tilt, unit_x);
+    let out_x = approx_add(spine_x, tilt_x);
+    let out_y = approx_mul(shell_radius, unit_y);
+    let ring_z = approx_mul(shell_radius, unit_z);
+    let out_z = approx_sub(ring_z, tilt_x);
+    return record { x = out_x, y = out_y, z = out_z };
+}

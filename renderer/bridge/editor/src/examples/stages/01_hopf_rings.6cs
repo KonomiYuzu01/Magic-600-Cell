@@ -1,0 +1,50 @@
+edition "6cs-1";
+# Concentric rings of braided thirty-cell fibres step outward and upward around an open central hole.
+# It teaches that the 600-cell fibres into Clifford tori of Hopf circles whose radii in (x, y) and (z, w) stay constant along each ring.
+# Five Newton steps give the (x, y) radius within 6e-7 outside the excluded 0.4% core axis; the Hopf latitude and 3-4-5 view tilt are exact rational.
+# Change hole_radius (~24"0" or ~24"1.5") to close or widen the hole, torus_spread (~24"0.75" or ~24"1.75") to step the tori, and tube_radius (~24"0.375").
+stage vertex hopf_rings ops 47 overdraw 108;
+
+export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {
+    let hole_radius = ~24"1.125";
+    let torus_spread = ~24"1.375";
+    let tube_radius = ~24"0.625";
+    let x_sq = approx_mul(x, x);
+    let y_sq = approx_mul(y, y);
+    let z_sq = approx_mul(z, z);
+    let w_sq = approx_mul(w, w);
+    let xy_sq = approx_add(x_sq, y_sq);
+    let zw_sq = approx_add(z_sq, w_sq);
+    let norm_sq = approx_add(xy_sq, zw_sq);
+    let axis_guard = exclude(xy_sq, ~24"0.00390625");
+    let seed_part = approx_mul(~24"0.875", xy_sq);
+    let xy_seed = approx_add(~24"0.125", seed_part);
+    let xy_rad = repeat(5, xy_seed, fn(guess: Approx<P24>) -> Approx<P24> {
+        let quotient = approx_div(xy_sq, guess);
+        let sum = approx_add(guess, quotient);
+        return approx_mul(~24"0.5", sum);
+    });
+    let cos_theta = approx_div(x, xy_rad);
+    let sin_theta = approx_div(y, xy_rad);
+    let lat_num = approx_sub(xy_sq, zw_sq);
+    let hopf_lat = approx_div(lat_num, norm_sq);
+    let radial_step = approx_mul(torus_spread, xy_rad);
+    let tube_z = approx_mul(tube_radius, z);
+    let ring_base = approx_add(hole_radius, radial_step);
+    let major = approx_add(ring_base, tube_z);
+    let tor_x = approx_mul(major, cos_theta);
+    let tor_y = approx_mul(major, sin_theta);
+    let tube_w = approx_mul(tube_radius, w);
+    let axial_gain = approx_mul(~24"0.75", torus_spread);
+    let axial_step = approx_mul(axial_gain, hopf_lat);
+    let tor_z = approx_add(tube_w, axial_step);
+    let cos_tilt = approx_div(~24"4", ~24"5");
+    let sin_tilt = approx_div(~24"3", ~24"5");
+    let y_cos = approx_mul(cos_tilt, tor_y);
+    let z_sin = approx_mul(sin_tilt, tor_z);
+    let out_y = approx_sub(y_cos, z_sin);
+    let y_sin = approx_mul(sin_tilt, tor_y);
+    let z_cos = approx_mul(cos_tilt, tor_z);
+    let out_z = approx_add(y_sin, z_cos);
+    return record { x = tor_x, y = out_y, z = out_z };
+}
