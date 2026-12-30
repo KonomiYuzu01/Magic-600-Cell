@@ -3,6 +3,7 @@
 //!
 //! A test holds the worker where it wants it, so nothing depends on how fast either side is: a call of the host's that
 //! waited for the worker would never return.
+mod clock;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
@@ -465,8 +466,8 @@ impl Hand {
             seen.lock().unwrap().push((step, std::thread::current().name().unwrap_or_default().to_owned()));
             if holds(step) && arms.swap(false, Ordering::SeqCst) {
                 let _ = arrive.send(());
-                // A test that failed let its end of the channel go.
-                let _ = wait.lock().map(|wait| wait.recv());
+                // Bounded so a failing test or waiting call cannot leave the worker thread blocked forever.
+                let _ = wait.lock().map(|wait| wait.recv_timeout(clock::GUARD));
                 then();
             }
         };
@@ -481,7 +482,7 @@ impl Hand {
 
     /// Waits until the worker is held.
     fn held(&self) {
-        self.reached.recv().expect("the worker comes to the step");
+        clock::recv_before(&self.reached, "the worker comes to the step");
     }
 
     /// Asks for the list at `cap` and returns once the worker is held in it; the ask's receipt.

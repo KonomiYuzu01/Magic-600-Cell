@@ -2,12 +2,14 @@
 //! host over the folder of the solves, and a start is its first request. The program that dies is a process of its own,
 //! which this one ends while it stands where the test wants it.
 
+#[path = "../clock/mod.rs"]
+mod clock;
+
 use super::*;
 use c600_shell_host::lifecycle::{m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep, Watch};
 use c600_shell_host::results::{m6h_job_cancel, M6H_JOB_OPENING};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
 
 const NOTE: &str = "last.json";
 /// More polls than a solve needs to have been shown.
@@ -84,20 +86,17 @@ impl Desk {
         fs::read_to_string(self.root.join(NOTE)).ok()
     }
 
-    /// Holds the worker of the next opening at `step` until the sender is dropped. The receiver hears that it stands.
-    fn holds(&self, step: OpeningStep) -> (Receiver<()>, Sender<()>) {
-        let ((stands, heard), (go, goes)) = (channel(), channel::<()>());
-        let held = Mutex::new((stands, goes));
+    /// Holds the worker of the next opening at `step` behind a bounded gate until the gate opens or drops.
+    fn holds(&self, step: OpeningStep) -> clock::Gate {
+        let (gate, pass) = clock::Gate::new();
         let watch: Watch = Arc::new(move |now| {
             if now == step {
-                let held = held.lock().unwrap();
-                let _ = held.0.send(());
-                let _ = held.1.recv();
+                pass.block();
             }
         });
         // SAFETY: a live handle between two calls.
         unsafe { &mut *self.host }.watch_openings(watch);
-        (heard, go)
+        gate
     }
 
     /// Every solve beside the notes of the last one, byte for byte.
@@ -140,9 +139,9 @@ fn a_program_that_is_ended() {
     let (host, shim) = window();
     let desk = Desk { host, shim, root: root(), looks: 0, _one: None };
     if at == "opening" {
-        let (stands, _go) = desk.holds(OpeningStep::Reading);
+        let gate = desk.holds(OpeningStep::Reading);
         desk.begins().unwrap().unwrap();
-        stands.recv().unwrap();
+        gate.wait_arrived("opening worker reached Reading");
         println!("it stands there");
         std::thread::sleep(Duration::from_secs(600));
     }
@@ -304,13 +303,14 @@ fn two_windows_that_start_at_once_share_no_solve() {
     drop(window);
 
     let (one, two) = (desk.window(), desk.window());
-    let (stands, go) = one.holds(OpeningStep::Reading);
+    let gate = one.holds(OpeningStep::Reading);
     let (job, named) = one.begins().unwrap().unwrap();
     assert_eq!(named, of(&solve));
-    stands.recv().unwrap();
-    let why = two.starts().expect_err("two windows open one solve");
+    gate.wait_arrived("opening worker reached Reading");
+    let why = gate.did_not_wait("second window waited for opening worker", || {
+        two.starts().expect_err("two windows open one solve")
+    });
     assert!(why.contains("another window"), "{why}");
-    drop(go);
     assert_eq!(one.takes(job), Ok(of(&solve)));
     one.pump(SHOWN);
     // It stands open now, and its own lock keeps the next window away.
@@ -429,19 +429,21 @@ fn no_frame_waits_for_the_last_solve_and_a_press_stops_it() {
     let before = desk.solves();
     for stops in [true, false] {
         let window = desk.window();
-        let (stands, go) = window.holds(OpeningStep::Reading);
-        // The worker goes no further before `go` is dropped, so a call that waited for it would not return.
+        let gate = window.holds(OpeningStep::Reading);
+        // The worker goes no further before the gate opens, so a call that waited for it hits the gate's guard.
         let (job, named) = window.begins().unwrap().unwrap();
         assert_eq!(named, of(&solve));
-        stands.recv().unwrap();
-        window.pump(100);
-        assert_eq!(unsafe { m6h_lifecycle_take(window.host, job) }, M6H_E_SESSION);
-        assert!(window.error().starts_with("KN7:busy.lane_full"), "{}", window.error());
-        if stops {
-            window.stops(job);
-            assert!(window.takes(job).unwrap_err().starts_with("KN7:cancelled.by_user"));
-        }
-        drop(go);
+        gate.wait_arrived("opening worker reached Reading");
+        gate.check_call("frame or take waited for opening worker", || {
+            window.pump(100);
+            assert_eq!(unsafe { m6h_lifecycle_take(window.host, job) }, M6H_E_SESSION);
+            assert!(window.error().starts_with("KN7:busy.lane_full"), "{}", window.error());
+            if stops {
+                window.stops(job);
+                assert!(window.takes(job).unwrap_err().starts_with("KN7:cancelled.by_user"));
+            }
+        });
+        gate.release("frame or take waited for opening worker");
         assert!(window.empty());
         drop(window);
         assert!(desk.solves() == before, "a start that was stopped changed the solve");

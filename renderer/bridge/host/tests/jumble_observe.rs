@@ -3,6 +3,8 @@
 //!
 //! Self-contained headless harness over `FakeCore` (no `#[path]`, no product window, no Windows-only code).
 
+mod clock;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_void};
 use std::mem::size_of;
@@ -829,22 +831,12 @@ fn never3_frame_thread_never_waits_stop_within_one_item_and_no_parallel_searches
     let active = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
     let hold_look = Arc::new(AtomicU64::new(3));
-    let held = Arc::new(AtomicBool::new(true));
     let last_look = Arc::new(AtomicU64::new(0));
-    let reached = Arc::new(AtomicBool::new(false));
-    let finished_first = Arc::new(AtomicBool::new(false));
     let first_kind_seen = Arc::new(AtomicBool::new(false));
+    let (gate, pass) = clock::Gate::new();
 
-    let (active_c, peak_c, hold_c, held_c, last_c, reached_c, fin_c, fk_c) = (
-        active.clone(),
-        peak.clone(),
-        hold_look.clone(),
-        held.clone(),
-        last_look.clone(),
-        reached.clone(),
-        finished_first.clone(),
-        first_kind_seen.clone(),
-    );
+    let (active_c, peak_c, hold_c, last_c, fk_c) =
+        (active.clone(), peak.clone(), hold_look.clone(), last_look.clone(), first_kind_seen.clone());
     let probe: Probe = Arc::new(move |_, kind, look, _flag| {
         if look == 0 {
             let cur = active_c.fetch_add(1, Ordering::SeqCst) + 1;
@@ -855,74 +847,76 @@ fn never3_frame_thread_never_waits_stop_within_one_item_and_no_parallel_searches
         }
         last_c.store(look, Ordering::SeqCst);
         if kind == "covers" && look == hold_c.load(Ordering::SeqCst) {
-            reached_c.store(true, Ordering::SeqCst);
-            let end = Instant::now() + Duration::from_secs(15);
-            while held_c.load(Ordering::SeqCst) && Instant::now() < end {
-                thread::sleep(Duration::from_millis(2));
-            }
+            pass.block();
         }
         Ok(())
     });
     // Track thread exit cleanly by also testing sequential concurrency via a second probe test below.
-    let _ = fin_c;
     h.host_mut().jumble.probe = Some(probe);
 
     // Hold covers at look 3.
     let req_covers = format!(r#"{{"kind":"covers","cap":{mis_cap}}}"#);
     let (_, ans) = h.observe(&req_covers);
     assert_eq!(field(&ans, "state").as_str(), Some("pending"));
-    wait_until(|| reached.load(Ordering::SeqCst), "covers reached look 3");
+    gate.wait_arrived("covers reached look 3");
 
     // 3a. Frame-thread calls return immediately while worker is held.
-    let t0 = Instant::now();
-    let (_, p) = h.observe(&req_covers);
-    assert_eq!(field(&p, "state").as_str(), Some("pending"));
-    // SAFETY: live handle.
-    unsafe {
-        assert_eq!(m6h_pump(h.host), M6H_OK);
-        let mut frame = M6hFrame::default();
-        assert_eq!(m6h_frame(h.host, &mut frame), M6H_OK);
-    }
-    assert!(t0.elapsed() < Duration::from_millis(250), "frame thread waited: {:?}", t0.elapsed());
+    gate.check_call("frame thread waited", || {
+        let (_, p) = h.observe(&req_covers);
+        assert_eq!(field(&p, "state").as_str(), Some("pending"));
+        // SAFETY: live handle.
+        unsafe {
+            assert_eq!(m6h_pump(h.host), M6H_OK);
+            let mut frame = M6hFrame::default();
+            assert_eq!(m6h_frame(h.host, &mut frame), M6H_OK);
+        }
+    });
 
     // 3b. Ask a second long search (straddlers) while covers is still held: must cancel covers and NOT
     // spawn a second worker until covers finishes (peak active workers == 1), AND covers must stop at look 3!
     let req_strad = format!(r#"{{"kind":"straddlers","cap":{blocked_cap}}}"#);
-    let (_, p2) = h.observe(&req_strad);
-    assert_eq!(field(&p2, "state").as_str(), Some("pending"));
+    gate.check_call("frame thread waited on overtaking search", || {
+        let (_, p2) = h.observe(&req_strad);
+        assert_eq!(field(&p2, "state").as_str(), Some("pending"));
+    });
     // While covers is still held, straddlers has NOT started a second thread.
     assert_eq!(active.load(Ordering::SeqCst), 1, "a second long search started while first was running");
 
     // Release hold: covers must hear stop at look 3 (no look 4 before ending) and then straddlers runs.
-    held.store(false, Ordering::SeqCst);
+    gate.release("frame thread waited");
     let (_, got_strad) = h.observe_settled(&req_strad);
     assert_eq!(field(&got_strad, "state").as_str(), Some("complete"));
     assert_eq!(field(&got_strad, "kind").as_str(), Some("straddlers"));
 
     // Explicit check of stop-within-one-item: hold covers at look 4, send explicit cancel, verify look stops at 4!
     let looks_covers = Arc::new(Mutex::new(Vec::<u64>::new()));
-    let hold2 = Arc::new(AtomicBool::new(true));
-    let at4 = Arc::new(AtomicBool::new(false));
-    let (lc, h2, a4) = (looks_covers.clone(), hold2.clone(), at4.clone());
-    h.host_mut().jumble.probe = Some(Arc::new(move |_, kind, look, _| {
+    let (gate2, pass2) = clock::Gate::new();
+    let lc = looks_covers.clone();
+    let probe2: Probe = Arc::new(move |_, kind, look, _| {
         if kind == "covers" {
             lc.lock().unwrap().push(look);
             if look == 4 {
-                a4.store(true, Ordering::SeqCst);
-                let end = Instant::now() + Duration::from_secs(15);
-                while h2.load(Ordering::SeqCst) && Instant::now() < end {
-                    thread::sleep(Duration::from_millis(2));
-                }
+                pass2.block();
             }
         }
         Ok(())
-    }));
+    });
+    h.host_mut().jumble.probe = Some(probe2.clone());
     let (_, _) = h.observe(&req_covers);
-    wait_until(|| at4.load(Ordering::SeqCst), "covers reached look 4");
-    let (_, can) = h.observe(&format!(r#"{{"kind":"covers","cap":{mis_cap},"cancel":true}}"#));
-    assert_eq!(field(&can, "state").as_str(), Some("cancelled"));
-    hold2.store(false, Ordering::SeqCst);
-    thread::sleep(Duration::from_millis(50));
+    gate2.wait_arrived("covers reached look 4");
+    h.host_mut().jumble.probe = None;
+    gate2.did_not_wait("cancel waited on covers worker", || {
+        let (_, can) = h.observe(&format!(r#"{{"kind":"covers","cap":{mis_cap},"cancel":true}}"#));
+        assert_eq!(field(&can, "state").as_str(), Some("cancelled"));
+    });
+    clock::wait_until("cancelled covers worker exited", || {
+        let refs = Arc::strong_count(&probe2);
+        if refs == 1 {
+            Ok(())
+        } else {
+            Err(refs)
+        }
+    });
     let recorded = looks_covers.lock().unwrap().clone();
     assert_eq!(recorded.last().copied(), Some(4), "stop heard later than one item: looks={recorded:?}");
     assert!(peak.load(Ordering::SeqCst) <= 2 && first_kind_seen.load(Ordering::SeqCst));
