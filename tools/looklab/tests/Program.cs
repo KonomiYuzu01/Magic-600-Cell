@@ -582,6 +582,8 @@ internal static partial class Program
         tests.AddRange(K2PoseTreeTests());
         // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
         tests.AddRange(K2SilentKeysTests());
+        // k2-truewords: six small untrue words (A-40 to A-45).
+        tests.AddRange(K2TrueWordsTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

@@ -103,8 +103,8 @@ public sealed class RepairPreview
     public HostWord? Foreign { get; private set; }
     // The staged letters are gone with their preview.
     public event Action? Left;
-    public const string Repairs = "Repair list", WholeRepair = "a repair commits only as a whole", NoPart = "a part is at least one letter and not the whole word",
-        OtherPart = "the preview stands at another letter now";
+    public const string Repairs = "Repair list", WholeRepair = "a repair commits only as a whole", NoPart = "a part is at least one turn and not the whole word",
+        OtherPart = "the preview stands at another turn now";
     public const string NoPreview = "no preview is staged", AtTheEnd = "the preview stands at its end", AtTheStart = "the preview stands at its start", AtThePlace = "the preview stands there already",
         NeedsSolver = "this needs the solver's action";
 
@@ -203,14 +203,27 @@ public sealed class RepairPreview
         Model.Work(null);
     }
 
+    // A-43: the count of moved pieces and which turns it is for come from the same Preview record, never from
+    // the scrub slider or a word still being worked out.
+    public static string? MovedSummary(Preview? preview)
+    {
+        if (preview is not { Status: PreviewStatus.Ready, MovedTotal: int total }) return null;
+        int turns = preview.Moves.Count;
+        string pieces = total == 1 ? "1 piece moved" : FormattableString.Invariant($"{total:N0} pieces moved");
+        string scope = preview.Source.StartsWith("First ", StringComparison.Ordinal)
+            ? FormattableString.Invariant($"through turn {turns:N0}")
+            : turns == 1 ? "1 turn" : FormattableString.Invariant($"all {turns:N0} turns");
+        return $"{pieces}, {scope}";
+    }
+
     // The preview that the host holds, of a word that is not the staged one: a program's draft, or any word a key previewed.
     // names: its turns by name, where the window knows them.
     public void Take(HostWord made, IReadOnlyList<string>? names = null)
     {
         Foreign = made; Facts = made.Facts;
         Letters = Array.Empty<Letter>();
-        string[] moves = names?.ToArray() ?? Enumerable.Range(1, made.Steps).Select(step => "letter " + step.ToString(CultureInfo.InvariantCulture)).ToArray();
-        Model.Show(Origin.Solver, "a word of " + moves.Length.ToString("N0", CultureInfo.InvariantCulture) + (moves.Length == 1 ? " letter" : " letters"), made.Source, moves,
+        string[] moves = names?.ToArray() ?? Enumerable.Range(1, made.Steps).Select(step => "turn " + step.ToString(CultureInfo.InvariantCulture)).ToArray();
+        Model.Show(Origin.Solver, "a word of " + moves.Length.ToString("N0", CultureInfo.InvariantCulture) + (moves.Length == 1 ? " turn" : " turns"), made.Source, moves,
             PreviewStatus.Ready, null, made.Facts.Effects, made.Facts.Protection, now(), wholeOnly: true, movedTotal: made.Facts.Moved);
     }
 

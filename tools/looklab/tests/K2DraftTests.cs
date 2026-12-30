@@ -717,7 +717,7 @@ internal static partial class Program
         foreach (int[] other in new[] { new[] { 1, -2, 3, -4 }, new[] { -2, 1, 3, 4 }, new[] { 1, -2, 3 }, Array.Empty<int>() }) { host.Writes("Prepare"); host.Writes("Cleanup"); host.Writes("Core", K2DraftHost.Turns(other)); host.Settle(); Equal(Named(word), null, string.Join(",", other)); }
         host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(Named(word with { Literal = null }), null, "an answer without the digest"); host.Mode = "jumble_on"; host.Line.Take(host.Receipt()); Equal(Named(word), null, "with Jumble on");
         // The pane shows the names that it is given, and else the numbers.
-        var run = new K2P4Preview(70); run.Preview.Take(word, new[] { "+1", "-2", "+3", "+4" }); Sequence(run.Preview.Model.Pending!.Moves, new[] { "+1", "-2", "+3", "+4" }); run.Preview.Take(word); Equal(run.Preview.Model.Pending!.Moves[1], "letter 2");
+        var run = new K2P4Preview(70); run.Preview.Take(word, new[] { "+1", "-2", "+3", "+4" }); Sequence(run.Preview.Model.Pending!.Moves, new[] { "+1", "-2", "+3", "+4" }); run.Preview.Take(word); Equal(run.Preview.Model.Pending!.Moves[1], "turn 2");
         Check(Repo(K2P4PreviewSource).Contains("preview.Take(word, ShellAdapters.Draft.Steps(word));", StringComparison.Ordinal), "the pane gets no names");
     }
 }
