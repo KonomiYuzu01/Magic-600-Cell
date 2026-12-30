@@ -38,7 +38,8 @@ internal static partial class Program
     // A staged repair as preview 7, over a host whose answer the test sets.
     private sealed class K2P4Preview
     {
-        public string Host;
+        // The session's state at which the host builds the staged word's preview.
+        public string Host, Layer = "null";
         public int Head = 300, Changes;
         public readonly PreviewModel Model;
         public readonly RepairPreview Preview;
@@ -51,7 +52,7 @@ internal static partial class Program
             var ledger = new BoundaryLedger(); var (list, steps) = RepairAt150(ledger);
             Stage = new RepairStage(ledger, () => true); Model = new PreviewModel { Head = () => Head };
             Preview = new RepairPreview(Stage, ledger, Model, () => 0, word => PreviewFacts(own, word.Count) with
-                { MenuLetters = word.Select(l => "{\"item\":" + l.Item + "}").ToArray() }, wordCommit: () => null);
+                { LayerRevision = Layer, MenuLetters = word.Select(l => "{\"item\":" + l.Item + "}").ToArray() }, wordCommit: () => null);
             Model.Truth = () => HostPreview.Refusal(HostPreview.Read(Host), Preview.Facts?.Id ?? 0);
             stage = () => Stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
             stage(); Model.Changed += () => Changes++;

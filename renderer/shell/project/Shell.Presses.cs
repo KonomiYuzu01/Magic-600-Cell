@@ -79,7 +79,8 @@ public partial class Shell
         if (!D02.ShellMotion.TryQueue(up, SendTurn)) SendTurn(up, false);
     }
 
-    /// <summary>A key that was a seat's and was let go alone, on which the solver's keyboard has a turn: one press and its release.</summary>
+    /// <summary>A key that was a seat's and was let go alone, on which the solver's keyboard has a turn: one press and its release.
+    /// In the private record both have the time at which the key went down, which is the press that the record knows.</summary>
     internal void Tap(InputEventKey key)
     {
         var qpc = _evidence == null ? EventLog.Now() : _received;
@@ -91,12 +92,8 @@ public partial class Shell
     internal bool BehindClick(OwnPress own) => _session && own.Seen.Clicking
         && D02.ShellMotion.TryQueue(new MotionKey(own.Key, own.Key, true, false, _evidence == null ? EventLog.Now() : _received) { Own = own with { Picks = true } }, SendTurn);
 
-    /// <summary>What waits behind a running turn was pressed before this, so it goes first, in its order. A press that has its turn
-    /// just now came from there itself, and what waits behind it stays behind it.</summary>
-    internal void WaitingFirst()
-    {
-        if (!D02.ShellMotion.Keys.Sending) FlushMotion();
-    }
+    /// <summary>What waits behind a running turn was pressed before this, so it goes first, in its order.</summary>
+    internal void WaitingFirst() => D02.ShellMotion.Keys.First(() => FlushMotion());
 
     /// <summary>Presses that left the waiting keys without being sent: the window says which and why.</summary>
     private void GivenBack(System.Collections.Generic.IReadOnlyList<MotionKey> presses, string why)

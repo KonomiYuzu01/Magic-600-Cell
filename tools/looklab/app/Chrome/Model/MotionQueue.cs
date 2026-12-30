@@ -158,6 +158,13 @@ public sealed class MotionQueue
         lastQueuedSeconds = null;
     }
 
+    /// <summary>What waits was pressed before a row that is asked for now, so the caller sends it first. A press that has its turn
+    /// just now asked for the row itself, and what waits behind it stays there.</summary>
+    public void First(Action send)
+    {
+        if (!Sending) send();
+    }
+
     private void Send(MotionKey key, Action<MotionKey> send)
     {
         bool before = Sending;

@@ -14,6 +14,7 @@ internal static partial class Program
         ("K2WaitingAPressThatTheHostCannotPlaceSaysSo", K2WaitingAPressThatTheHostCannotPlaceSaysSo),
         ("K2WaitingOneEscTakesOneWord", K2WaitingOneEscTakesOneWord),
         ("K2WaitingStagedLettersOutliveAnotherWordsCommit", K2WaitingStagedLettersOutliveAnotherWordsCommit),
+        ("K2WaitingLettersAtAnotherStateAreNoRepair", K2WaitingLettersAtAnotherStateAreNoRepair),
         ("K2WaitingTwoSeatKeysSayWhy", K2WaitingTwoSeatKeysSayWhy),
         ("K2WaitingASeatKeyKeepsTheSolversOwnTurn", K2WaitingASeatKeyKeepsTheSolversOwnTurn),
         ("K2WaitingASeatsTurnCutsNoTurn", K2WaitingASeatsTurnCutsNoTurn),
@@ -87,12 +88,34 @@ internal static partial class Program
 
     private static void K2WaitingStagedLettersOutliveAnotherWordsCommit()
     {
-        var run = new K2P4Preview(70); int letters = run.Stage.Word.Letters.Count;
-        run.Follow(K2P4Real("program", "state")); run.Preview.Take(HostWord.Read(K2P4Real("program", "result"), K2P4Number("program"))!); run.Model.MarkDone(); run.Preview.Close();
-        Equal((run.Preview.Foreign, run.Model.Pending?.Source, run.Stage.Word.Letters.Count, run.Model.Done), ((HostWord?)null, RepairPreview.Repairs, letters, false), "the program's commit took the staged letters along");
+        K2P4Preview run = WaitingBehindAProgram(); int letters = run.Stage.Word.Letters.Count; run.Model.MarkDone(); run.Layer = "2"; run.Preview.Close();
+        Equal((run.Preview.Foreign, run.Model.Pending?.Source, run.Stage.Word.Letters.Count, run.Model.Done), ((HostWord?)null, RepairPreview.Staged, letters, false), "the program's commit took the staged letters along");
+        // An Esc that was meant for the program's word comes before a frame has shown them.
+        run.Host = K2P4State(70); Equal(run.Preview.Cancel(), PreviewModel.JustChanged, "an Esc in the first instant"); Equal(run.Stage.Word.Letters.Count, letters, "letters that nobody saw again are dropped"); run.Host = K2P4State(70, true);
         // The letters' own commit ends them.
         run.Model.MarkDone(); run.Preview.Close(); Equal((run.Model.Pending, run.Stage.Word.Letters.Count), ((Preview?)null, 0), "a committed repair is staged again");
         Check(K2P4Method("internal void Follow()").Contains("preview.Close();", StringComparison.Ordinal), "the end of a commit");
+    }
+
+    // A program's preview stands over the staged letters.
+    private static K2P4Preview WaitingBehindAProgram(K2P4Preview? staged = null)
+    {
+        K2P4Preview run = staged ?? new K2P4Preview(70) { Layer = "1" }; if (staged == null) run.StageAgain();
+        run.Follow(K2P4Real("program", "state")); run.Preview.Take(HostWord.Read(K2P4Real("program", "result"), K2P4Number("program"))!); return run;
+    }
+
+    // The list found the repair for one state. Letters that come back at another one are a word, whole as before.
+    private static void K2WaitingLettersAtAnotherStateAreNoRepair()
+    {
+        static (string?, string?, bool?) Named(K2P4Preview run) => (run.Model.Pending?.Source, run.Preview.PartRefusal(1), run.Model.Pending?.WholeOnly);
+        var repair = ((string?)"Repair list", (string?)RepairPreview.WholeRepair, (bool?)true); var word = ((string?)"Staged word", (string?)"a staged word commits only as a whole", (bool?)true);
+        K2P4Preview run = WaitingBehindAProgram(); Equal(run.Preview.Cancel(), null); Equal(Named(run), repair, "a cancel at the state of the list");
+        WaitingBehindAProgram(run); run.Layer = "2"; Equal(run.Preview.Cancel(), null); Equal(Named(run), word, "a cancel after a turn");
+        WaitingBehindAProgram(run); run.Layer = "1"; Equal(run.Preview.Cancel(), null); Equal(Named(run), repair, "back at the state of the list");
+        WaitingBehindAProgram(run); run.Model.MarkDone(); run.Layer = "3"; run.Preview.Close(); Equal(Named(run), word, "after another word's commit");
+        run.StageAgain(); Equal(Named(run), repair, "a row that the solver picks at this state");
+        // The strip offers no first letters of either, and its commit names the word for what it is.
+        string strip = Read("app/Chrome/Ui/SessionPanels.cs"); K2P4InOrder(strip, "the strip", "p.Source == RepairPreview.Repairs ? \"repair\" : \"word\"", "else if (p.WholeOnly && p.Source != RepairPreview.Staged)", "part = ChromeWidgets.Tool(");
     }
 
     private static void K2WaitingTwoSeatKeysSayWhy()
@@ -116,6 +139,9 @@ internal static partial class Program
         Key(seat, true, false); Equal(Key(seat, false, false).Act, SeatAct.PlainRelease, "a seat key without a turn");
         string take = Repo(K2P4Shell + "ShellChrome.cs").Split("private bool TakeSeatKey(InputEventKey key)")[1].Split("\n    }\n")[0];
         K2P4InOrder(take, "a seat's key", "ShellTurn.ItemOf(place) != null);", "case SeatAct.PlainTurn:", "?.Tap(key);");
+        // The private record finds a posted key by the time of its press, so the turn has that time and not the one of the release.
+        K2P4InOrder(K2P4Body(Repo(K2P4Shell + "Shell.Evidence.cs"), "private void Received(InputEvent input)\n    {"), "the time of a release", "_downs![code] = _received = EventLog.Now();", "_downs.Remove(code, out _received);");
+        K2P4InOrder(K2P4Body(Repo(K2P4Shell + "Shell.Presses.cs"), "internal void Tap(InputEventKey key)\n    {"), "the seat key's own turn", "_evidence == null ? EventLog.Now() : _received;", "}, qpc);");
     }
 
     private static void K2WaitingASeatsTurnCutsNoTurn()
@@ -156,10 +182,11 @@ internal static partial class Program
     {
         string results = Repo(K2P4Shell + "Shell.Results.cs"), presses = Repo(K2P4Shell + "Shell.Presses.cs");
         K2P4InOrder(K2P4Body(results, "string? ISessionHost.Prepare()\n    {"), "a row of the solver's", "WaitingFirst();", "return SettlePosted();");
-        Check(K2P4Body(presses, "internal void WaitingFirst()\n    {").Contains("if (!D02.ShellMotion.Keys.Sending) FlushMotion();", StringComparison.Ordinal), "a press that has its turn takes the ones behind it along");
+        Check(presses.Contains("internal void WaitingFirst() => D02.ShellMotion.Keys.First(() => FlushMotion());", StringComparison.Ordinal), "the keys that wait before a row");
         // A row that a waiting press runs meets the state of its turn: what stands behind it is not sent from inside.
         MotionQueue queue = WaitingBehindATurn(); var order = new List<long>(); foreach (MotionKey key in K2P4Tap("KeyJ", 1).Concat(K2P4Tap("KeyK", 3))) queue.TryQueue(key, .11);
-        queue.Flush(key => { if (!queue.Sending) queue.Flush(_ => { }); order.Add(key.Qpc); }); Sequence(order, new long[] { 1, 2, 3, 4 }, "the order of the presses");
+        const long row = 99; void Prepare() => queue.First(() => queue.Flush(Sent)); void Sent(MotionKey key) { if (key.Qpc == 3) Prepare(); order.Add(key.Qpc); }
+        Prepare(); order.Add(row); Sequence(order, new long[] { 1, 2, 3, 4, row }, "the order of the presses"); Equal((queue.Count, queue.Sending), (0, false));
     }
 
     private static void K2WaitingEnterPressesTheFocusedButton()
