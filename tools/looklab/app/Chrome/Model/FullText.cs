@@ -29,29 +29,47 @@ public static class FullText
     private const string Loose = " \u00a0·|,;:.-–—_/\\([{“‘=≥≤+&";
     private static bool Letter(char sign) => char.IsLetterOrDigit(sign) || sign is '\'' or '’' || char.GetUnicodeCategory(sign) is UnicodeCategory.OtherNumber or UnicodeCategory.NonSpacingMark;
 
-    /// <summary>The part of a line that is drawn, without the words that its two ends go through: what is left ends after a whole word, and what
-    /// the left edge at <paramref name="left"/> cuts is not there. The first word of a line keeps its letters: without them the line would say nothing.</summary>
-    public static (int From, int To) Words(string text, int from, int to, Func<string, double> width, double left)
+    /// <summary>The part of a line that is drawn, without the words that its two ends go through: what is left of its first <paramref name="to"/>
+    /// signs ends after a whole word, and what the left edge at <paramref name="left"/> cuts is not there. A number is one word with its sign, its
+    /// separators and its unit (WholeNumbers.Of). The first word of a line keeps its letters, since the line would say nothing without them, but no
+    /// part of a number.</summary>
+    public static (int From, int To) Words(string text, int to, Func<string, double> width, double left)
     {
+        (int From, int To)[] numbers = WholeNumbers.Of(text).ToArray(); int from = 0;
+        // Where the word begins or ends that this place is within, or the place itself between two words.
+        int Edge(int at, int step)
+        {
+            while (true)
+            {
+                while (at > 0 && at < text.Length && Letter(text[at - 1]) && Letter(text[at])) at += step;
+                int within = Array.FindIndex(numbers, number => number.From < at && at < number.To);
+                if (within < 0) return at;
+                at = step < 0 ? numbers[within].From : numbers[within].To;
+            }
+        }
         if (to < text.Length)
         {
-            int at = to;
-            if (Letter(text[at])) while (at > 0 && Letter(text[at - 1])) at--;
+            int at = Edge(to, -1);
             if (text[..at].Any(Letter)) to = at;
-            while (to > 0 && Loose.Contains(text[to - 1])) to--;
+            else
+            {
+                foreach (var number in numbers) if (number.From < to && to < number.To) { to = number.From; break; }
+                // Digits alone would be read as a number, where a name goes on with letters.
+                if (to > at && Letter(text[to]) && !text[at..to].Any(char.IsLetter)) to = at;
+            }
+            while (to > 0 && (Loose.Contains(text[to - 1]) || char.IsWhiteSpace(text[to - 1])) && !numbers.Any(number => number.To == to)) to--;
         }
         if (left > 0)
         {
             int at = 0;
             for (int most = text.Length; at < most;) { int half = (at + most + 1) / 2; if (width(text[..half]) <= left + Slack) at = half; else most = half - 1; }
-            // The edge goes through this letter, or between two of a word.
-            if (at < text.Length && Letter(text[at]) && (width(text[..at]) < left - Slack || at > 0 && Letter(text[at - 1])))
+            // The edge goes through this sign, or between it and the one before it.
+            bool through = at < text.Length && width(text[..at]) < left - Slack; int end = Edge(through ? at + 1 : at, 1);
+            if (end > at && (end > at + 1 || Letter(text[at]) || numbers.Any(number => number.From <= at && at < number.To)))
             {
-                while (at < text.Length && Letter(text[at])) at++;
-                while (at + 1 < text.Length && Loose.Contains(text[at]) && Loose.Contains(text[at + 1])) at++;
+                while (end + 1 < text.Length && Loose.Contains(text[end]) && Loose.Contains(text[end + 1])) end++;
+                from = end;
             }
-            else at = 0;
-            from = Math.Max(from, at);
         }
         return (Math.Min(from, to), to);
     }

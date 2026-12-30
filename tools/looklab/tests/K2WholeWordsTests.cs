@@ -14,6 +14,7 @@ internal static partial class Program
         (nameof(K2WordsNoLineEndsWithinAWord), K2WordsNoLineEndsWithinAWord), (nameof(K2WordsAScrolledLineBeginsWithAWord), K2WordsAScrolledLineBeginsWithAWord),
         (nameof(K2WordsTheRailCountsInFives), K2WordsTheRailCountsInFives), (nameof(K2WordsTwoCapsDoNotReadAlike), K2WordsTwoCapsDoNotReadAlike),
         (nameof(K2WordsOneRuleForEveryPanel), K2WordsOneRuleForEveryPanel), (nameof(K2WordsWhatWasCutIsLookedAtAgain), K2WordsWhatWasCutIsLookedAtAgain),
+        (nameof(K2WordsANumberKeepsItsSignAndItsUnit), K2WordsANumberKeepsItsSignAndItsUnit),
     };
 
     // Ten pixels a sign, as in K2NumbersTests. The texts of the points.
@@ -40,6 +41,31 @@ internal static partial class Program
                 Check(whole || kept.Length < first.Length && !kept.Any(char.IsAsciiDigit), $"\"{line}\" in {room} ends within a word: \"{shown}\"");
             }
         }
+    }
+
+    // What is read of a number is all of it: "1…" stood for 1.25x, and "14.22m…" would be metres. Each text with its numbers, as one reads them.
+    private static void K2WordsANumberKeepsItsSignAndItsUnit()
+    {
+        var texts = new (string Line, string[] Numbers)[]
+        {
+            ("1.25x", new[] { "1.25x" }), ("14.22ms", new[] { "14.22ms" }), ("1,510th", new[] { "1,510th" }), ("-0.5", new[] { "-0.5" }), ("3/5", new[] { "3/5" }), ("c362.4+", new[] { "362.4+" }), ("12 moves", new[] { "12" }),
+            ("60%", new[] { "60%" }), ("2026-12-29 at 10:52", new[] { "2026-12-29", "10:52" }), ("3–5 turns", new[] { "3–5" }), ("1.5e-7", new[] { "1.5e-7" }), ("10^6 steps", new[] { "10^6" }), ("10⁶ steps", new[] { "10⁶" }),
+            ("0..600 of them", new[] { "0..600" }), ("12/s", new[] { "12/s" }), ("c362.4+ holds 14.22ms, 1.25x", new[] { "362.4+", "14.22ms", "1.25x" }), ("shrink 0.55, gap -0.30", new[] { "0.55", "-0.30" }),
+        };
+        foreach ((string line, string[] numbers) in texts)
+            for (int left = 0; left <= 10 * line.Length; left += 2)
+                for (int right = left; right <= 10 * line.Length + 10; right += 2)
+                {
+                    if (WholeNumbers.Line(line, K2NumbersWide, left, right) is not { } shown) continue;
+                    int from = shown.TakeWhile(sign => sign == '\u00a0').Count(), to = from + shown[from..].TrimEnd('…').Length; Check(line[from..to] == shown[from..].TrimEnd('…'), $"\"{line}\" from {left} to {right} is \"{shown}\"");
+                    int at = 0;
+                    foreach (string number in numbers)
+                    {
+                        int begin = line.IndexOf(number, at, StringComparison.Ordinal), end = at = begin + number.Length;
+                        Check(to <= begin || from >= end || from <= begin && end <= to, $"\"{line}\" from {left} to {right} is \"{shown}\": a part of {number}");
+                    }
+                }
+        Equal(WholeNumbers.Line("1.25x", K2NumbersWide, 0, 40), "…"); Equal(WholeNumbers.Line("14.22ms", K2NumbersWide, 0, 60), "…"); Equal(WholeNumbers.Line("c362.4+", K2NumbersWide, 0, 60), "c…"); Equal(WholeNumbers.Line("12 moves", K2NumbersWide, 0, 60), "12…");
     }
 
     // One who scrolled to the right sees whole words from there on, each where it stood.
@@ -97,7 +123,7 @@ internal static partial class Program
         K2P4InOrder(map, "the lines beside the cap map", "counts.AutowrapMode = status.AutowrapMode = TextServer.AutowrapMode.WordSmart;", "legend.AutowrapMode = TextServer.AutowrapMode.WordSmart;");
         K2P4InOrder(Read("app/Live/K2NumbersUi.cs"), "the panels are not looked at in the engine", "await K2WordsUi.Run(frame);"); Check(Repo("tools/looklab/lane_d03.py").Contains("LOOKLAB_K2_WORDS_PASS", StringComparison.Ordinal), "the lane does not ask for it");
         // One place has the rule: no panel shortens a text to a number of signs of its own.
-        K2P4InOrder(Read("app/Chrome/Model/WholeNumbers.cs"), "the numbers' rule has no words", "public static string? Line(", "FullText.Words(text, from, to, width, left)");
+        K2P4InOrder(Read("app/Chrome/Model/WholeNumbers.cs"), "the numbers' rule has no words", "public static string? Line(", "FullText.Words(text, to, width, left)");
     }
 
     private static void K2WordsWhatWasCutIsLookedAtAgain()

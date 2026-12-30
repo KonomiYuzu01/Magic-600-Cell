@@ -112,6 +112,31 @@ internal static class K2WordsUi
                 dock.RemoveChild(part); dock.Free();
             }
         foreach ((string _, Control part) in parts) part.Free();
+        // A number with what belongs to it, in every room from none to all of it.
+        string[] numbers = { "1.25x", "14.22ms", "1,510th", "-0.5", "3/5", "c362.4+", "12 moves", "2026-12-29 10:52", "10^6 steps", "gap 0.30x, shrink 0.55x" };
+        var narrow = new VBoxContainer { ZIndex = 100, Theme = frame.Theme, Position = new Vector2(300, 60) }; frame.AddChild(narrow);
+        foreach (string number in numbers)
+        {
+            narrow.AddChild(ChromeWidgets.Text(number, "", true)); narrow.AddChild(new Button { Text = number, ClipText = true, Alignment = HorizontalAlignment.Left });
+            narrow.AddChild(new Label { Text = number, AutowrapMode = TextServer.AutowrapMode.WordSmart }); var field = new LineEdit { Text = number }; field.AddThemeConstantOverride("minimum_character_width", 0); narrow.AddChild(field);
+        }
+        for (int wide = 6; wide < 190; wide += 4)
+        {
+            narrow.Size = new Vector2(wide, 0); await frames(3);
+            foreach (Control control in narrow.GetChildren().OfType<Control>()) foreach (string what in Numbers(Text(control), Drawn(control))) wrong($"a {control.GetClass()} of {wide} px: {Text(control)}", $"{what}, drawn \"{Drawn(control)}\"");
+        }
+        narrow.Free();
+        // A run without a blank that is wider than its lines goes on in the next one, with every sign of it.
+        foreach (string run in new[] { "二十四胞体の長い名前と覚え書き二十四胞体の長い名前と覚え書き", "sessions/solve-of-the-week/checkpoints/before_the_last_orbit.6cs", "3fa95c0be17724d1a8e6b2f40c9d5e7718a3b6c4d2e1f09587a6b5c4d3e2f1a0", "log 172,440 of sessions_without_any_blank_in_their_names_172,440_and_so_on" })
+            foreach (int wide in new[] { 81, 184 })
+            {
+                var note = new Label { Text = run, AutowrapMode = TextServer.AutowrapMode.WordSmart, ZIndex = 100, Theme = frame.Theme, Position = new Vector2(300, 60) }; frame.AddChild(note); note.Size = new Vector2(wide, 0); await frames(3);
+                if (string.Concat(Drawn(note).Where(sign => !char.IsWhiteSpace(sign))) != string.Concat(run.Where(sign => !char.IsWhiteSpace(sign))) || note.GetLineCount() < 2) wrong($"a run in a label of {wide} px: {run}", $"{note.GetLineCount()} lines, drawn \"{Drawn(note)}\"");
+                foreach (Match number in Regex.Matches(string.Concat(Drawn(note).Where(sign => sign != '\n')), "172,440"))
+                    if (Enumerable.Range(0, Drawn(note).Length).Where(i => Drawn(note)[i] != '\n').Skip(number.Index).Take(7).Select(i => note.GetCharacterBounds(i).Position.Y).Distinct().Count() > 1) wrong($"a number in a label of {wide} px: {run}", $"it stands on two lines: \"{Drawn(note)}\"");
+                if (Tip(note).Length > 0) wrong($"a run in a label of {wide} px: {run}", $"all of it stands there, and its tooltip says \"{Tip(note)}\"");
+                note.Free();
+            }
         // What a view says before a commit can be read to its end in the least view.
         foreach (string? words in new[] { HiddenEffect.Line(0, true), HiddenEffect.Line(3094, false), HiddenEffect.Line(3094, true) })
         {
@@ -139,6 +164,18 @@ internal static class K2WordsUi
             edge.Size = new Vector2(wide, 90); row.Size = new Vector2(600, 90); await frames(4);
             foreach (Control control in new Control[] { field, label, button }) if ((Drawn(control) == Long) != (wide == 700)) wrong($"{control.GetClass()} at an edge of {wide} px", $"drawn \"{Drawn(control)}\"");
             if (field.GetThemeColor("font_color") != (wide == 700 ? first : first with { A = 0 })) wrong($"a field at an edge of {wide} px", $"its ink is {field.GetThemeColor("font_color")}");
+        }
+        // The pointer stays where it is while the text changes, or its room.
+        foreach (Control control in new Control[] { field, label, button })
+        {
+            void Now(string text) { if (control is Label words) words.Text = text; else if (control is Button press) press.Text = text; else ((LineEdit)control).Text = text; }
+            void Says(string when, string has, string not) { string tip = control.GetTooltip(); if (has.Length > 0 && !tip.Contains(has, StringComparison.Ordinal) || not.Length > 0 && tip.Contains(not, StringComparison.Ordinal)) wrong($"{control.GetClass()} under the pointer, {when}", $"its tooltip is \"{tip}\""); }
+            const string Other = "Cap 151 of 600 turns with it, and more words"; control.TooltipText = "Its own."; edge.Size = new Vector2(700, 90); await frames(4);
+            control.EmitSignal(Control.SignalName.MouseEntered); Says("whole", "Its own.", Long);
+            edge.Size = new Vector2(120, 90); await frames(4); Says("cut there", Long, ""); Says("cut there", "Its own.", "");
+            Now(Other); await frames(4); Says("with another text", Other, Long); Says("with another text", "Its own.", "");
+            Now("in"); await frames(4); Says("with a short text", "Its own.", Other);
+            Now(Long); await frames(4); Says("cut again", Long, Other); control.EmitSignal(Control.SignalName.MouseExited); if (control.TooltipText != "Its own.") wrong($"{control.GetClass()} without the pointer", $"its tooltip is \"{control.TooltipText}\"");
         }
         edge.Size = new Vector2(120, 90); await frames(4); edge.Theme = Of(second); await frames(3);
         if (field.GetMeta("number_keeperfont_color", first).AsColor() != second || field.GetThemeColor("font_color").A != 0) wrong("a cut field in another theme", $"its ink is {field.GetMeta("number_keeperfont_color", first)}, the engine's {field.GetThemeColor("font_color")}");
@@ -194,22 +231,39 @@ internal static class K2WordsUi
                 shown += open; hidden += at.Size.X - open;
             }
             some |= shown > Hair; less |= hidden > Hair && shown <= Hair && box.Position.X + place(word.Index).Position.X > left;
-            if (broken) yield return $"\"{word.Value}\" stands on two lines";
+            // A name that is wider than its line goes on in the next one.
+            if (broken && shown + hidden <= box.Size.X) yield return $"\"{word.Value}\" stands on two lines";
             if (shown > Hair && hidden > Hair) cutAt ??= $"{word.Value} ({hidden:0.0} px of {hidden + shown:0.0}; {left:0} {right:0} of {box}; keeper {NumberKeeper.Window(control)}, first {Places(control, whole)(whole.IndexOf(word.Value, StringComparison.Ordinal) is var k and > 0 ? k : 0)}, now {place(word.Index)})";
         }
         if (cutAt != null) yield return $"\"{cutAt}\" is cut";
         if (!some) yield break;
-        bool shorter = Flat(drawn) != Flat(whole);
+        bool shorter = Bare(drawn) != Bare(whole);
         if (less && !drawn.Contains('…') && cutAt == null) yield return "words are out of sight without a sign";
         // What one scrolled away to the left has no sign.
         if (shorter && !drawn.Contains('…') && !Flat(whole).EndsWith(Flat(drawn), StringComparison.Ordinal)) yield return "a part is left out without a sign";
         // The first word of a line keeps its letters.
         foreach (Match end in Regex.Matches(drawn, @"[\w'’]+(?=…)")) if (!Words.Matches(whole).Any(word => word.Value == end.Value) && Words.Matches(drawn.Split('\n').First(line => line.Contains(end.Value + "…", StringComparison.Ordinal))).Count > 1) yield return $"\"{end.Value}…\" ends within a word";
+        foreach (string what in Numbers(whole, drawn)) yield return what;
         if ((shorter || less) && !Flat(Tip(control)).Contains(Flat(whole), StringComparison.Ordinal)) yield return "its tooltip has not the whole";
+    }
+
+    // A number is read up to the next blank, with its sign and its unit: before "…" and at the left end none stands in part.
+    private static IEnumerable<string> Numbers(string whole, string drawn)
+    {
+        int from = 0; string all = Flat(whole);
+        foreach (string row in drawn.Split('\n'))
+        {
+            string line = Flat(row), kept = line.Split('…')[0].TrimEnd(); int at = kept.Length == 0 ? -1 : all.IndexOf(kept, from, StringComparison.Ordinal);
+            if (at < 0) continue;
+            from = at + kept.Length; string last = Regex.Match(kept, @"\S+$").Value, first = Regex.Match(kept, @"^\S+").Value, rest = all[from..];
+            if (line.Contains('…') && last.Any(char.IsDigit) && Regex.IsMatch(rest, @"^([\w%°+×⁰-⁹]|[.,:/^×–−-]{1,2}\d)")) yield return $"\"{last}…\" is a part of a number";
+            if (row.StartsWith('\u00a0') && at > 0 && first.Any(char.IsDigit) && Regex.IsMatch(all[..at], @"([\d+−-]|\d[.,:/^×–−-]{1,2})$")) yield return $"\"{first}\" is the end of a number";
+        }
     }
 
     private static readonly Regex Words = new(@"[\w'’]+");
     private static string Flat(string text) => Regex.Replace(text, @"[\s\u00a0]+", " ").Trim();
+    private static string Bare(string text) => Regex.Replace(text, @"[\s\u00a0]+", "");
 
     // Where each letter of what is drawn stands, in the control's own pixels.
     private static Func<int, Rect2> Places(Control control, string text)

@@ -15,8 +15,8 @@ public sealed partial class NumberKeeper : Node
 {
     private const string Known = "number_keeper";
     private const string Listens = Known + "_listens", Inking = Known + "_inking";
-    // The own tooltip of the control under the pointer, and the one with the whole of its cut text before that.
-    private const string Own = Known + "_tip", Given = Known + "_tip_given";
+    // The control under the pointer; its own tooltip, and the one with the whole of its cut text before that.
+    private const string Under = Known + "_under", Own = Known + "_tip", Given = Known + "_tip_given";
     private static readonly HashSet<Control> Cut = new();
     private static readonly Dictionary<Control, (ulong Frame, (float Left, float Right) Seen)> Drawn = new();
     private static readonly Dictionary<Control, (float Was, float Held)> Widths = new();
@@ -64,23 +64,28 @@ public sealed partial class NumberKeeper : Node
             field.ThemeChanged += () => { if (!field.HasMeta(Inking) && field.HasMeta(Known + Inks[0])) Callable.From(() => Ink(field, true)).CallDeferred(); };
         }
         control.Draw += () => Look(control, true);
-        control.MouseEntered += () => Tell(control); control.MouseExited += () => Untell(control);
-        control.TreeExited += () => { Said.Remove(control); Told.Remove(control); Around.Remove(control); Untell(control); if (Cut.Remove(control)) Say(control, null); };
+        control.MouseEntered += () => { control.SetMeta(Under, true); Tell(control); }; control.MouseExited += () => Untell(control, true);
+        control.TreeExited += () => { Said.Remove(control); Told.Remove(control); Around.Remove(control); Untell(control, true); if (Cut.Remove(control)) Say(control, null); };
     }
 
     // The whole of a cut text is the first thing that its tooltip says, unless the tooltip has it already.
     private static void Tell(Control control)
     {
         string whole = control is LineEdit { Text.Length: > 0 } field ? Line(field) == null ? "" : field.Text : Cut.Contains(control) ? TextOf(control) : "", said = "";
-        if (whole.Length == 0 || control.HasMeta(Own)) return;
+        // One that only breaks its lines elsewhere shows all of its text.
+        if (whole.Length == 0 || control.HasMeta(Own) || whole == TextOf(control) && control.Atr(whole).Replace("\n", "") == whole.Replace("\n", "")) return;
         for (Control? at = control; at != null && said.Length == 0 && (at == control || at.MouseFilter != Control.MouseFilterEnum.Ignore); at = at.MouseFilter == Control.MouseFilterEnum.Stop ? null : at.GetParentControl()) said = at.TooltipText;
         if (FullText.OneLine(said).Contains(FullText.OneLine(whole), StringComparison.Ordinal)) return;
         control.SetMeta(Own, control.TooltipText); control.TooltipText = said.Length == 0 ? whole : whole + "\n" + said; control.SetMeta(Given, control.TooltipText);
     }
 
+    // What is drawn under the pointer is another text now, or cut elsewhere, or whole.
+    private static void Again(Control control) { if (control.HasMeta(Under)) { Untell(control); Tell(control); } }
+
     // A tooltip that its panel changed meanwhile stays the panel's.
-    private static void Untell(Control control)
+    private static void Untell(Control control, bool left = false)
     {
+        if (left) control.RemoveMeta(Under);
         if (!control.HasMeta(Own)) return;
         if (control.TooltipText == control.GetMeta(Given).AsString()) control.TooltipText = control.GetMeta(Own).AsString();
         control.RemoveMeta(Own); control.RemoveMeta(Given);
@@ -196,19 +201,29 @@ public sealed partial class NumberKeeper : Node
         double Of(string part) => Wide(font, size, part);
         string whole = text; bool ended = left <= 0 && right < room && right > Of(WholeNumbers.More) && side is HorizontalAlignment.Left or HorizontalAlignment.Fill;
         // Lines that an edge ends are as long as it lets them be. One who has scrolled sideways sees them as they are.
-        if (ended) room = right;
-        // A number or a word that is wider than the lines would be broken into two. No sign is wider than twice its size.
+        double own = room; if (ended) room = right;
+        // A number that is wider than the lines would be broken into two. A name that the label itself is too narrow for goes on in the next line,
+        // and a word that only the edge leaves no room for ends there. No sign is wider than twice its size.
         foreach ((int from, int to) in WholeNumbers.Of(text).Reverse()) if (Of(text[from..to]) > room + FullText.Slack) text = text[..from] + WholeNumbers.More + text[to..];
-        foreach (Match part in Parts.Matches(text).Reverse()) if (part.Length * size * 2 > room && Of(part.Value) > room + FullText.Slack) text = text[..part.Index] + WholeNumbers.Line(part.Value, Of, 0, room) + text[(part.Index + part.Length)..];
-        if (!ended && left <= 0 && right >= room && (most <= 0 || !text.Contains('\n') && Of(text) <= room)) return text == whole ? null : text;
-        using TextParagraph flow = Paragraph(font, size, text, room);
+        if (ended) foreach (Match part in Parts.Matches(text).Reverse()) if (part.Length * size * 2 > room && Of(part.Value) is var wide && wide > room + FullText.Slack && wide <= own + FullText.Slack) text = text[..part.Index] + WholeNumbers.Line(part.Value, Of, 0, room) + text[(part.Index + part.Length)..];
+        if (!ended && left <= 0 && right >= room && (most <= 0 && !text.Any(char.IsAsciiDigit) || !text.Contains('\n') && Of(text) <= room)) return text == whole ? null : text;
+        TextParagraph flow = Paragraph(font, size, text, room); var numbers = WholeNumbers.Of(text).ToArray(); var begun = new List<int>();
+        // Where a line would end within a number, the number begins the next one.
+        for (int i = 0; numbers.Length > 0 && i < flow.GetLineCount(); i++)
+        {
+            Vector2I row = flow.GetLineRange(i); int at = Array.FindIndex(numbers, number => number.From > row.X && number.From < row.Y && row.Y < number.To);
+            if (at < 0) continue;
+            begun.Add(numbers[at].From); text = text[..numbers[at].From] + "\n" + text[numbers[at].From..]; numbers = WholeNumbers.Of(text).ToArray();
+            flow.Dispose(); flow = Paragraph(font, size, text, room);
+        }
+        using TextParagraph rows = flow;
         int count = flow.GetLineCount(); bool over = most > 0 && count > most;
         if (!ended && !over && left <= 0 && right >= room) return text == whole ? null : text;
         var lines = new List<string>();
         for (int i = 0; i < (over ? most : count); i++)
         {
             Vector2I part = flow.GetLineRange(i);
-            string line = (over && i == most - 1 ? text[part.X..] : text[part.X..part.Y]).Trim().Replace('\n', ' ');
+            string line = (over && i == most - 1 ? string.Concat(text[part.X..].Where((_, sign) => !begun.Contains(part.X + sign))) : text[part.X..part.Y]).Trim().Replace('\n', ' ');
             double from = side switch { HorizontalAlignment.Center => Math.Max(0, room - Of(line)) / 2, HorizontalAlignment.Right => Math.Max(0, room - Of(line)), _ => 0 };
             lines.Add(WholeNumbers.Line(line, Of, left - from, Math.Min(room, right) - from, side != HorizontalAlignment.Left) ?? line);
         }
@@ -269,7 +284,7 @@ public sealed partial class NumberKeeper : Node
         if (said.Frame == frame && said.Times >= 4) { moved = true; return; }
         Said[control] = (frame, said.Frame == frame ? said.Times + 1 : 1);
         // Not while it is drawn: the engine would not draw it again. It is still the same frame.
-        Callable.From(() => { if (IsInstanceValid(control) && control.IsInsideTree() && TextOf(control) == text) { if (shown == null) Cut.Remove(control); else Cut.Add(control); Say(control, shown); } }).CallDeferred();
+        Callable.From(() => { if (IsInstanceValid(control) && control.IsInsideTree() && TextOf(control) == text) { if (shown == null) Cut.Remove(control); else Cut.Add(control); Say(control, shown); Again(control); } }).CallDeferred();
     }
 
     /// <summary>What a field shows where its text does not fit, or null: its text, as the engine draws it, and always while one types in it.</summary>
@@ -285,6 +300,7 @@ public sealed partial class NumberKeeper : Node
     private static void Field(LineEdit field)
     {
         string? shown = Line(field); bool clear = field.HasMeta(Known + Inks[0]);
+        if (field.HasMeta(Under)) Callable.From(() => { if (IsInstanceValid(field)) Again(field); }).CallDeferred();
         if (clear != (shown != null)) Callable.From(() => Ink(field)).CallDeferred();
         else if (shown != null)
         {
