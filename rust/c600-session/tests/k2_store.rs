@@ -326,7 +326,9 @@ fn d005_d008_d010_unreadable_or_junction_on_way_accepted_and_escaping_links_refu
 
     // 1. Unreadable folder/entry on the way: FsDisk opens the solve, and both SessionDisk::existing and Backup::write accept it.
     let gate = tmp.empty("restricted_gate");
-    let blocked_entry = gate.join("journal");
+    // Windows can hide that the entry is there. Elsewhere a folder that lets one through also shows what it holds, and one
+    // with a file called "journal" is a solve's: there the entry has another name, and only the folder's list is closed.
+    let blocked_entry = gate.join(if cfg!(windows) { "journal" } else { "entry" });
     fs::write(&blocked_entry, b"unreadable ancestor entry").unwrap();
     let inner = gate.join("child");
     fs::create_dir_all(&inner).unwrap();
