@@ -1428,10 +1428,11 @@ fn the_hosts_end_leaves_no_process_of_a_run() {
 #[test]
 fn a_cancel_and_a_session_switch_do_not_wait_for_a_run() {
     let (host, editor) = (Host::open("switching"), Editor::new());
-    // Nothing but the cancel and the end of the session stops these runs in the time that the test waits.
+    // Nothing but the cancel and the end of the session stops a run whose child is silent while the test waits.
     // SAFETY: a live handle, used on this thread only and between calls.
-    unsafe { &mut *host.host }.watch_run_deadline(2 * clock::GUARD);
+    let patient = || unsafe { &mut *host.host }.watch_run_deadline(2 * clock::GUARD);
     if let Some(program) = silent() {
+        patient();
         let path = copied(&program, "silent");
         let (document, program) = editor.program(TRY);
         host.text(&document);
@@ -1452,23 +1453,32 @@ fn a_cancel_and_a_session_switch_do_not_wait_for_a_run() {
             }
         });
     }
-    let path = copied(Path::new(RUNTIME), "switched");
-    let (document, program) = editor.program(SPIN);
-    host.text(&document);
-    assert_eq!(host.set_program_at(&program, &path), M6H_OK, "{}", host.error());
-    assert_eq!(host.register("slow", "forever", "Spin", ""), M6H_OK, "{}", host.error());
-    begin(&host, SPIN_ROW);
-    started(&path);
-    host.retire();
-    clock::wait_until("the run of the closed session is left", || {
-        if gone(&path, Duration::ZERO) {
-            return Ok(());
-        }
-        // SAFETY: a live handle.
-        assert_eq!(unsafe { m6h_pump(host.host) }, M6H_OK, "{}", host.error());
-        Err("closed session runtime still running")
-    });
-    host.switch("switched-next", Puzzle::JumbleOff);
+    let cases = [("left", silent(), TRY, TRY_ROW), ("switched", Some(RUNTIME.into()), SPIN, SPIN_ROW)];
+    for (name, program, source, row) in cases {
+        let Some(program) = program else { continue };
+        host.retire();
+        host.switch(name, Puzzle::JumbleOff);
+        patient();
+        let path = copied(&program, name);
+        let (document, active) = editor.program(source);
+        host.text(&document);
+        assert_eq!(host.set_program_at(&active, &path), M6H_OK, "{}", host.error());
+        let entry = row.rsplit('.').next().unwrap();
+        assert_eq!(host.register(field(&active, "module"), entry, entry, ""), M6H_OK, "{}", host.error());
+        start(&host, row);
+        host.present();
+        started(&path);
+        host.retire();
+        clock::wait_until(&format!("{name}: the run of the closed session is left"), || {
+            if gone(&path, Duration::ZERO) {
+                return Ok(());
+            }
+            // SAFETY: a live handle.
+            assert_eq!(unsafe { m6h_pump(host.host) }, M6H_OK, "{}", host.error());
+            Err("closed session runtime still running")
+        });
+        host.switch(&format!("{name}-next"), Puzzle::JumbleOff);
+    }
 }
 
 /// A runtime named while a run waits serves the next run, never the one that started on another: the first ends on its

@@ -16,6 +16,7 @@ internal static partial class Program
     {
         ("K2P4TheWindowReadsTheHostsAnswers", K2P4TheWindowReadsTheHostsAnswers),
         ("K2P4AProgramsWordIsShown", K2P4AProgramsWordIsShown),
+        ("K2P4TheWindowReadsWhatTheHostBuilt", K2P4TheWindowReadsWhatTheHostBuilt),
         ("K2P4EscEndsAWorkBesideAnUnseenPreview", K2P4EscEndsAWorkBesideAnUnseenPreview),
         ("K2P4TheRealReasonIsSaid", K2P4TheRealReasonIsSaid),
         ("K2P4TheCommitButtonSaysWhatItDoes", K2P4TheCommitButtonSaysWhatItDoes),
@@ -150,6 +151,43 @@ internal static partial class Program
         Check(K2P4Method("private void Dress()").Contains("Unshown ? NotReadMark : PreviewWords.Of(Model)", StringComparison.Ordinal), "the views say that there is no preview"); K2P4InOrder(take, "the next preview", "if (unread != 0 && now.Id != unread)", "unread = 0;", "id == unread");
     }
 
+    // A repair's preview is read from the answer of the host's build (ShellPreview.Build), so each field that the window names there
+    // is one that the host writes, of the kind that it is read as. One that is only tried may not be missing either: the window
+    // would go on without the letters, the locked orbits or the revision, and say nothing.
+    private static void K2P4TheWindowReadsWhatTheHostBuilt()
+    {
+        string window = Repo("renderer/shell/project/D02/ShellPreview.cs"), from = "private RepairPreviewFacts Build(", to = "private HostPreview? HostNow()";
+        window = window[window.IndexOf(from, StringComparison.Ordinal)..]; window = window[..window.IndexOf(to, StringComparison.Ordinal)];
+        using JsonDocument built = JsonDocument.Parse(K2P4Real("repair", "built"));
+        JsonElement root = built.RootElement;
+        MatchCollection reads = Regex.Matches(window, @"(\w+)\.(?:Try)?GetProperty\(""(\w+)""");
+        Equal(reads.Count, Regex.Matches(window, "GetProperty").Count, "a field is read in a form that this test does not know");
+        var wanted = new Dictionary<string, JsonValueKind>
+        {
+            ["root.before"] = JsonValueKind.String, ["root.after"] = JsonValueKind.String, ["root.protection"] = JsonValueKind.String, ["root.id"] = JsonValueKind.Number,
+            ["root.moved"] = JsonValueKind.Number, ["root.steps"] = JsonValueKind.Array, ["root.orbits"] = JsonValueKind.Array, ["root.protected_orbits"] = JsonValueKind.Array,
+            ["root.layer_revision"] = JsonValueKind.Object, ["step.digest"] = JsonValueKind.String, ["step.moved"] = JsonValueKind.Number, ["step.sweep"] = JsonValueKind.True,
+            ["step.letter"] = JsonValueKind.Object, ["orbit.orbit"] = JsonValueKind.Number, ["orbit.moved"] = JsonValueKind.Number, ["orbit.total"] = JsonValueKind.Number, ["orbit.net"] = JsonValueKind.Number,
+        };
+        Sequence(reads.Select(read => read.Groups[1].Value + "." + read.Groups[2].Value).Distinct().Order(StringComparer.Ordinal), wanted.Keys.Order(StringComparer.Ordinal));
+        foreach (var (name, kind) in wanted)
+        {
+            string[] at = name.Split('.');
+            JsonElement[] of = at[0] == "root" ? new[] { root } : root.GetProperty(at[0] + "s").EnumerateArray().ToArray();
+            Check(of.Length > 0, "the host built nothing to read " + name + " of");
+            foreach (JsonElement one in of)
+            {
+                Check(one.TryGetProperty(at[1], out JsonElement value), "the host writes no " + name);
+                Equal(value.ValueKind == JsonValueKind.False ? JsonValueKind.True : value.ValueKind, kind, name);
+            }
+        }
+        // What it says of the pending preview is what the session has.
+        JsonElement[] steps = root.GetProperty("steps").EnumerateArray().ToArray();
+        Equal(steps[^1].GetProperty("digest").GetString(), root.GetProperty("after").GetString(), "the end of the word");
+        Equal(HostPreview.Read(K2P4Real("repair", "state"))!.Id, root.GetProperty("id").GetUInt64(), "the preview that is pending");
+        Equal(steps.Length, HostWord.Read(K2P4Real("repair", "result"), root.GetProperty("id").GetUInt64())!.Steps, "its letters");
+    }
+
     // Finding 2: a word is worked out while the older preview is scrubbed, covered or not drawn yet. The solver saw the work.
     private static void K2P4EscEndsAWorkBesideAnUnseenPreview()
     {
@@ -160,6 +198,16 @@ internal static partial class Program
         host.Session = new Sight(10, 20, 7); Equal(presses.Refusal(presses.Take(cancel, null)), HostPreview.WorkEnded, "an Esc for a work that is over drops the older preview");
         host.Session = new Sight(10, 20, 7) { Working = 11 }; Equal(presses.Refusal(presses.Take(cancel, null)), HostPreview.WorkEnded, "an Esc for a work that is over ends the next one");
         host.Session = new Sight(10, 20, 8) { Working = 9 }; Equal(presses.Refusal(presses.Take(cancel, null)), null, "the older preview has nothing to do with it");
+        // With no preview and no work on the screen at the press, an Esc is for whatever is pending: a preview that no frame showed yet
+        // has no other way out, and dropping one changes nothing of the puzzle. Whether there is one is the row's own reason.
+        host.Screen = new Sight(10, 20, 0);
+        foreach (Sight held in new[] { new Sight(10, 20, 7), new Sight(10, 20, 0) { Working = 9 }, new Sight(10, 20, 7) { Working = 9 }, new Sight(10, 20, 0) })
+        {
+            host.Session = held; host.Reason = null; Equal(presses.Refusal(presses.Take(cancel, null)), null, "an Esc does not reach a preview that no frame showed: " + held);
+            host.Reason = "No preview is staged."; Equal(presses.Refusal(presses.Take(cancel, null)), "No preview is staged.", "an Esc for nothing says so: " + held);
+            host.Session = held with { Opening = 11 }; Equal(presses.Refusal(presses.Take(cancel, null)), SessionRows.OtherSession, "an Esc reaches another solve: " + held);
+        }
+        host.Reason = null;
         // A commit in that time says that the word is worked out, and never commits what came of it.
         host.Session = new Sight(10, 20, 7) { Working = 9 }; host.Reason = HostPreview.AtWork(500);
         foreach (string row in new[] { "operation.execute", "operation.preview.commit", WordCommit.Row })

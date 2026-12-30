@@ -49,9 +49,11 @@ pub enum ReadStep {
     Check(u64),
     /// Before a release check that came to its end goes back.
     Checked,
+    /// On the thread of the session, which ends: the workers were told to stop, and it waits for them next.
+    Ends,
 }
 
-/// What a test does at each [`ReadStep`], on the worker's thread.
+/// What a test does at each [`ReadStep`], on the worker's thread but for [`ReadStep::Ends`].
 #[doc(hidden)]
 pub type Watch = Arc<dyn Fn(ReadStep) + Send + Sync>;
 
@@ -256,6 +258,7 @@ impl Drop for Reads {
     fn drop(&mut self) {
         self.ended.store(true, Ordering::Relaxed);
         self.checks.newest = None;
+        self.watch.iter().for_each(|watch| watch(ReadStep::Ends));
     }
 }
 
