@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Magic600.Chrome;
 
@@ -156,6 +157,49 @@ public sealed class InputRoutes
 
     // The window lost the focus: no key and no button that was down has a receiver any more.
     public void LetGo() { keys.Clear(); drag = null; }
+}
+
+// The session's one group of two keys (rust/c600-command/src/keys/keymap.rs): its router waits for the second one with no time-out,
+// and any other key only ends the group. The window has meanings of its own for F and I, so while the group waits the next key is
+// the session's, whatever it is: a press that the window kept would leave the group open, and a later turn would end it unsaid.
+public sealed class KeyGroup
+{
+    public const string First = "Ctrl+KeyG", Waits = "Ctrl+G waits for its second key: F or I";
+    private string? second;
+    public bool Open { get; private set; }
+
+    // A press went the session's way, sent or among the keys that wait: it has them in the order of the presses.
+    public void Went(string chord) => Open = chord == First;
+    // The session never had it. The first key opens nothing then, and the group still waits for a second one.
+    public void Kept(bool second) => Open = second;
+    // The first key ran a row of the solver's own there: it opens no group.
+    public void Close() => Open = false;
+    public void Forget() { Open = false; second = null; }
+
+    // Whether the key is the group's second one, to its release. code: its place on the keyboard; a modifier is no key.
+    public bool Takes(string? code, bool pressed, bool echo)
+    {
+        if (code == null) return false;
+        if (!pressed) { bool mine = second == code; if (mine) second = null; return mine; }
+        if (echo) return second == code;
+        second = Open ? code : null;
+        Open = false;
+        return second != null;
+    }
+
+    // What came of a second key that ran nothing, or null where the solver meant that (Esc) or the session has said it.
+    public static string? Ended(string chord) => chord is "Escape" or "KeyF" or "KeyI" ? null
+        : $"Ctrl+G was waiting for F or I, so {Keymap.CapName(chord)} only ended that: press {Keymap.CapName(chord)} again";
+
+    // Ctrl, Alt or Meta was still down from the key before when a turning key went down: it is another chord, and turns nothing.
+    // bare: the chord without them. Null where the chord has none.
+    public static (string Bare, string Words)? Rolled(string chord)
+    {
+        string[] parts = chord.Split('+');
+        string[] extra = parts[..^1].Where(part => part != "Shift").ToArray();
+        string bare = string.Join("+", parts.Where(part => !extra.Contains(part)));
+        return extra.Length == 0 ? null : (bare, $"Press {Keymap.CapName(bare)} without {string.Join("+", extra)}");
+    }
 }
 
 // What one Esc does, from the inside out (B1.3): exactly one of these, the first that is there.

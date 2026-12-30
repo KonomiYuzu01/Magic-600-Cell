@@ -38,6 +38,10 @@ public static class ShellPick
     /// (<see cref="Choose"/>), is none: a script that waits for a click takes nothing else.</summary>
     public static (int Count, Picked? Found) Pressed { get; private set; }
 
+    /// <summary>Goes on by one at each click, and once more where that click picks nothing: as long as it stands, the piece that a
+    /// click picks is the one that a press after it was for.</summary>
+    public static int Count { get; private set; }
+
     /// <summary>K2: whether a click has not come back yet, so that the selection is not the one that the solver means.</summary>
     public static bool Picking => _click is not null || Pending.Exists(p => p.HoverAt is null && !p.Retired);
 
@@ -86,7 +90,13 @@ public static class ShellPick
     private static ulong? _askedTicket, _completedTicket;
 
     /// <summary>A click at a surface pixel: the next frame asks the ID pass there.</summary>
-    public static void Click(uint x, uint y, ulong? view = null) => _click = (x, y, null, view);
+    public static void Click(uint x, uint y, ulong? view = null) => Ask((x, y, null, view));
+
+    private static void Ask((uint X, uint Y, Func<Picked?, bool>? Take, ulong? View) click)
+    {
+        Count++;
+        _click = click;
+    }
 
     /// <summary>The pointer at a surface pixel, or off every view (null clears the hover).</summary>
     public static void Point((uint X, uint Y)? at)
@@ -128,6 +138,7 @@ public static class ShellPick
     /// switch of the solve asks for this, and a reset of the view may: its answers would be the earlier camera's.</summary>
     public static void DropClicks()
     {
+        if (Picking) Count++;
         _click = null;
         for (var i = 0; i < Pending.Count; i++)
         {
@@ -189,7 +200,11 @@ public static class ShellPick
             if (library.PickPoll(host, t, out var pick) != HostLibrary.Ok)
             {
                 Pending.RemoveAt(i);
-                if (isClick && !retired) ClickLost?.Invoke(clicked);
+                if (isClick && !retired)
+                {
+                    Count++;
+                    ClickLost?.Invoke(clicked);
+                }
                 continue;
             }
             if (pick.State == HostLibrary.PickPending)
@@ -206,6 +221,7 @@ public static class ShellPick
                 if (isClick)
                 {
                     _stale++;
+                    Count++;
                     ClickLost?.Invoke(clicked);
                 }
                 continue;
@@ -215,6 +231,7 @@ public static class ShellPick
             if (isClick && clicked is { } view && !Magic600.Chrome.ViewPanes.Takes(Name(view), Name(pick.View)))
             {
                 _dropped++;
+                Count++;
                 ClickLost?.Invoke(view);
                 continue;
             }
@@ -288,7 +305,7 @@ public static class ShellPick
     }
 
     /// <summary>A click whose confirmed hit can take the direct-twist route before selection.</summary>
-    public static void GripClick(uint x, uint y, Func<Picked?, bool> take, ulong? view = null) => _click = (x, y, take, view);
+    public static void GripClick(uint x, uint y, Func<Picked?, bool> take, ulong? view = null) => Ask((x, y, take, view));
 
     /// <summary>
     /// A D02 script's <c>click</c> step, <c>{"click": [fx, fy]}</c>: a left click at fractions fx, fy of the Global

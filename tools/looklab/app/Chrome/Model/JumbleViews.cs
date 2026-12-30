@@ -121,6 +121,8 @@ public sealed class CutSlice
     // it is checked once that lasts.
     public const long SaysAfter = 150;
     public const string NoCheck = "Twist check unavailable.";
+    // The check says yes, and the session names no state that Enter could hold it against.
+    public static string NoState(int item) => $"Twist {item} is clear, but the session named no state for it: hold {PreviewKey} again.";
     public LetGo? Checking { get; private set; }
     public NamedTwist? InAir => Previewing ?? Checking?.Twist;
     // K2 P7: the turn asked for at a cap that pieces block, while its key is held. It has no preview; its release asks the host
@@ -208,12 +210,13 @@ public sealed class CutSlice
     // K2 P2: another solve is open, in which no turn has been previewed, named or refused.
     public void Forget() { Cancel(); (Named, Refusal, told) = (null, null, null); }
 
-    // K2 P7: the named turn stays in the air as release `release` until the host has judged it.
+    // K2 P7: the named turn stays in the air as release `release` until the host has judged it. layerRevision: the session's state,
+    // empty where the session named none, and null in a window without a session, whose turns nobody commits.
     public void Check(ulong revision, long release, long now, string? layerRevision = null)
     {
         if (Named is not { } turn) return;
         Checking = new LetGo(turn, revision, release, now);
-        checkLayer = layerRevision is { Length: > 0 } ? (release, layerRevision) : null;
+        checkLayer = layerRevision != null ? (release, layerRevision) : null;
     }
 
     // Takes the standing clear offer once, only if the cap and revision on screen still match.
@@ -254,7 +257,8 @@ public sealed class CutSlice
             }
             else if (turn.Twist.Item > 0 && layerRev != null)
             {
-                Ready = new SliceOffer(turn.Twist.Cap, turn.Twist.Item, revision, layerRev);
+                if (layerRev.Length > 0) Ready = new SliceOffer(turn.Twist.Cap, turn.Twist.Item, revision, layerRev);
+                else Refuse(NoState(turn.Twist.Item), turn.Twist.Cap, revision);
             }
             return true;
         }

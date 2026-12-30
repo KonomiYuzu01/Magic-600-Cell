@@ -103,6 +103,8 @@ public sealed class RepairPreview
     public HostWord? Foreign { get; private set; }
     // The staged letters are gone with their preview.
     public event Action? Left;
+    // When the staged letters' own preview came back by a cancel, until it is built anew: no frame may have shown it yet.
+    private double? back;
     public const string Repairs = "Repair list", WholeRepair = "a repair commits only as a whole", NoPart = "a part is at least one turn and not the whole word",
         OtherPart = "the preview stands at another turn now";
     public const string NoPreview = "no preview is staged", AtTheEnd = "the preview stands at its end", AtTheStart = "the preview stands at its start", AtThePlace = "the preview stands there already",
@@ -159,7 +161,7 @@ public sealed class RepairPreview
             if (Foreign == null) Drop();
             return;
         }
-        Foreign = null;
+        Foreign = null; back = null;
         string[] moves = word.Letters.Select(letter => letter.ToString()).ToArray();
         Letters = word.Letters.ToArray();
         var facts = Facts = build(word.Letters);
@@ -179,11 +181,37 @@ public sealed class RepairPreview
         Model.Discard();
     }
 
-    // The preview is dropped. Staged letters that waited behind another word's preview have their own again: a build, and no commit.
-    public void Cancel()
+    // Whether staged letters wait behind the preview of another word.
+    public bool Behind => Foreign != null && word.Letters.Count > 0;
+
+    // The solver cancels: one press, one word. After another word's preview the staged letters have their own again, and only a press
+    // made once that one stands on the screen takes them away. The answer is why this one did not, or null.
+    public string? Cancel()
     {
-        if (Foreign == null || Model.Done || word.Letters.Count == 0) Leave();
-        else Rebuild();
+        if (back is { } since && Foreign == null && !Model.Done)
+        {
+            // The host counts the frames of a preview that it holds. One that it refused is in the window alone.
+            bool unseen = Model.Pending is { Status: PreviewStatus.Ready } ? Model.CommitRefusal(now()) is { } why && (PreviewWords.Settles(why) || why == HostPreview.KeysFirst)
+                : now() - since < PreviewModel.Settle;
+            if (unseen) return PreviewModel.JustChanged;
+        }
+        Dropped();
+        return null;
+    }
+
+    // The preview is dropped. Staged letters that waited behind another word's preview have their own again: a build, and no commit.
+    private void Dropped()
+    {
+        Close();
+        if (word.Letters.Count > 0) back = now();
+    }
+
+    // The shown preview goes. Staged letters behind another word's have their own again, also after that word's commit: the host
+    // checks them anew at the state that there is now.
+    public void Close()
+    {
+        if (Behind) Rebuild();
+        else Leave();
     }
 
     // The preview's state is gone, or its pane is closed: the staged letters go with it.
@@ -237,7 +265,7 @@ public sealed class RepairPreview
                 if (!Model.Done && Model.Pending is { Status: PreviewStatus.Ready }) Model.MarkStale(Presses.Replaced);
                 return true;
             case PreviewFollow.Old: Model.MarkStale(HostPreview.OutOfDate); break;
-            case PreviewFollow.Drop: Cancel(); break;
+            case PreviewFollow.Drop: Dropped(); break;
             case PreviewFollow.Done: Model.MarkDone(); break;
         }
         return false;

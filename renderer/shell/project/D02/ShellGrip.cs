@@ -27,15 +27,17 @@ public static partial class ShellGrip
     private static Func<bool> _canClick = () => false;
     private static Func<IEnumerable<GripPane>> _panes = () => Array.Empty<GripPane>();
     private static Func<bool> _follow = () => false;
+    private static Action _first = () => { };
     private static GripLayer? _layer;
     private static byte[]? _rings;
 
     /// <summary><paramref name="follow"/> makes the change to the solve that the host has open, where that is another one now
-    /// (Shell.FollowSolve): the host ends the keys on their way before it answers about the grip.</summary>
+    /// (Shell.FollowSolve): the host ends the keys on their way before it answers about the grip. <paramref name="first"/> sends the
+    /// turns that still wait behind a running one.</summary>
     internal static void Connect(HostLibrary library, IntPtr host, CorePlaces places, Func<ulong> adopted,
-        Func<bool> canClick, Func<IEnumerable<GripPane>> panes, Func<bool> follow)
+        Func<bool> canClick, Func<IEnumerable<GripPane>> panes, Func<bool> follow, Action first)
     {
-        (_library, _host, _places, _adopted, _canClick, _panes, _follow) = (library, host, places, adopted, canClick, panes, follow);
+        (_library, _host, _places, _adopted, _canClick, _panes, _follow, _first) = (library, host, places, adopted, canClick, panes, follow, first);
         var report = library.GripReport(host) == HostLibrary.Ok ? library.Answer(host) : null;
         // The change has dropped this grip (Drop), and the solve that is open now gets its own.
         if (follow()) return;
@@ -130,6 +132,8 @@ public static partial class ShellGrip
     /// for in, or not at all.</summary>
     private static (string Told, string? Refused) Report(HostLibrary library)
     {
+        // A turn that was pressed before this and still waits turns the cap that was held then.
+        _first();
         var read = library.GripReport(_host) == HostLibrary.Ok;
         var told = read ? library.Answer(_host) : library.LastError(_host);
         return (told, _follow() ? SessionRows.OtherSession : read ? null : told);
