@@ -2454,9 +2454,7 @@ int32_t sa2_preview_transform_set(sa2_context* ctx, uint64_t revision, const flo
 }
 }
 
-// ADR-D02 B20: the self-test's reading of the newest harvested product frame's pipeline statistics: its frame, vertex
-// evaluations, clipped triangles and pixel-shader invocations. Not declared in sa2_interop.h and not part of the ABI;
-// the self-test finds it with GetProcAddress, and nothing on the product path calls it.
+// For the self-test, as sa2_test_frame_statistics below: the staged view's reusable buffers and a frame's preview.
 extern "C" __declspec(dllexport) int32_t sa2_test_view_buffers(sa2_context* ctx, uint64_t frame, uint64_t* out) {
     return invoke(ctx, "sa2_test_view_buffers", [&] {
         require(out != nullptr, "missing stage test output");
@@ -2466,6 +2464,19 @@ extern "C" __declspec(dllexport) int32_t sa2_test_view_buffers(sa2_context* ctx,
         return SA2_OK;
     });
 }
+// The producing queue, with a reference for the caller: the self-test holds a submitted frame on it and follows its end.
+extern "C" __declspec(dllexport) int32_t sa2_test_queue(sa2_context* ctx, ID3D12CommandQueue** out) {
+    return invoke(ctx, "sa2_test_queue", [&] {
+        require(out != nullptr, "missing queue output");
+        live(ctx);
+        *out = ctx->producer();
+        (*out)->AddRef();
+        return SA2_OK;
+    });
+}
+// ADR-D02 B20: the self-test's reading of the newest harvested product frame's pipeline statistics: its frame, vertex
+// evaluations, clipped triangles and pixel-shader invocations. Not declared in sa2_interop.h and not part of the ABI;
+// the self-test finds it with GetProcAddress, and nothing on the product path calls it.
 extern "C" __declspec(dllexport) void sa2_test_frame_statistics(uint64_t* out) {
     if (!out) return;
     const auto s = sa2::newest_frame_statistics();

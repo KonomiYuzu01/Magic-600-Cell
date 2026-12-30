@@ -298,6 +298,8 @@ A trusted host admits a solver's `.6cs` through the stage checker, display sink 
 
 `check_core.py --view-stages DXC_DIR` runs the offline generator on both acceptance stages and two test modules. It uses only WARP, including an unseen native target for the owned-device recovery check. It measures the raster bound with the ID pass and times compilation of the 256-operation nested repeat. The equivalent projection uses the pose fixture's tolerance of at most 1% of covered pixels differing by more than two levels in a channel. Binary32 evaluation order and reconstructing the interpolated point from clip coordinates can change edge coverage and derivative shading. WARP timings give no hardware performance evidence.
 
+The recovery check loses the device at three places: before a staged frame's submission, between its submission and its end, and after its end. After each one `sa2_recover` must work and leave no object of the lost device. For the middle place the test holds the submitted frame on the queue. `RemoveDevice` completes every fence of the device, the hold's too, so WARP then runs the frame on the lost device, and the test recovers when the frame has ended. A recovery while the frame still runs is not checked, and the test prints this. WARP (`d3d10warp.dll` 10.0.26100.10248) reads and writes memory that was released after the removal and ends the process with `0xC0000005`. A program with D3D12 alone faults in the same way when it releases a predicate buffer at that time.
+
 ## Build and CPU check
 
 These need Windows, MSVC x64, the Windows SDK's `dxc` and the pinned `renderer-spike` CMake and Ninja. A worktree without `tools/.venv/renderer-spike` can set `M600_RENDERER_SPIKE_SCRIPTS` to another checkout's `Scripts` folder.

@@ -3269,6 +3269,62 @@ void product_pan(const Options& options) {
     harness.finish(options.debug);
 }
 
+// A sa2_create context's device and queue around a loss. hold keeps the next frame from running, and wait_end sees that
+// frame's end without a fence: a removal signals every fence of its device, the hold's too. After a recovery left() ends
+// the test's own objects and gives the references that remain on the lost device: 0 when the core released everything.
+struct LostDevice {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12Fence> hold;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList2> list;
+    ComPtr<ID3D12Resource> memory;
+    volatile uint32_t* end = nullptr;
+    LostDevice(sa2_context* ctx, bool held) {
+        using Get = int32_t (*)(sa2_context*, ID3D12CommandQueue**);
+        const auto get = reinterpret_cast<Get>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"sa2_interop.dll"), "sa2_test_queue")));
+        expect(get != nullptr, "sa2_interop.dll has no sa2_test_queue");
+        api(ctx, get(ctx, &queue));
+        check(queue->GetDevice(IID_PPV_ARGS(&device)), "GetDevice(lost queue)");
+        if (!held) return;
+        check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&hold)), "CreateFence(hold)");
+        check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "CreateCommandAllocator(end)");
+        check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "CreateCommandList(end)");
+        D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_READBACK};
+        const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, 256, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0},
+            D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+        check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(&memory)), "CreateCommittedResource(end)");
+        void* mapped = nullptr;
+        check(memory->Map(0, nullptr, &mapped), "Map(end)");
+        end = static_cast<volatile uint32_t*>(mapped);
+        *end = 0;
+        const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER word{memory->GetGPUVirtualAddress(), 1};
+        const auto mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT; // after all earlier work
+        list->WriteBufferImmediate(1, &word, &mode);
+        check(list->Close(), "Close(end)");
+        check(queue->Wait(hold.Get(), 1), "Wait(hold)");
+    }
+    ~LostDevice() { if (hold) hold->Signal(1); } // a check that failed before the removal leaves no held queue
+    void follow() { // call after the frame's submission
+        ID3D12CommandList* lists[]{list.Get()};
+        queue->ExecuteCommandLists(1, lists);
+    }
+    double wait_end() {
+        const auto start = std::chrono::steady_clock::now();
+        const auto elapsed = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+        while (!*end) {
+            expect(elapsed() < 60000, "WARP did not end the held frame");
+            Sleep(1);
+        }
+        return elapsed();
+    }
+    ULONG left() {
+        list.Reset(); allocator.Reset(); memory.Reset(); hold.Reset(); queue.Reset();
+        return device.Detach()->Release();
+    }
+};
+
 // An in-flight replacement must never release its old PSOs, arrays, or ID image. Neither recovery nor
 // recompilation may resurrect a stopped digest. Losing a view's stages must always leave a built-in picture.
 void run_view_stages(Suite& suite, const Options& options) {
@@ -3547,6 +3603,9 @@ void run_view_stages(Suite& suite, const Options& options) {
         expect(attach(1, 0, costly) == SA2_E_WRONG_STATE, "unloaded scene accepted stages");
         h.finish(options.debug);
     });
+    // Three places of loss. WARP goes on with the lists of a removed device although RemoveDevice completes every fence,
+    // and faults in d3d10warp.dll when an object that they use is released before their end (seen with D3D12 alone). So the
+    // middle place holds the frame until the removal, which lets it run, and recovers after its real end.
     suite.check("view stages WARP removal and recovery", [&] {
       for (int point = 0; point != 3; ++point) {
         std::cout << "WARP recovery: " << std::array{"before submit", "in flight", "after completion"}[point] << std::endl;
@@ -3585,17 +3644,25 @@ void run_view_stages(Suite& suite, const Options& options) {
         input.viewport_width = 320; input.viewport_height = 180;
         input.visibility = input.interaction = 1;
         for (int i = 0; i < 4; ++i) input.camera_matrix[5 * i] = 1;
-        if (point) {
-            api(ctx, sa2_frame_submit(ctx, &input, &id));
-            if (point == 1) {
-                sa2_view_stage_frame pending{sizeof(sa2_view_stage_frame)};
-                expect(sa2_view_stage_report(ctx, id, &pending) == SA2_E_UNAVAILABLE, "loss missed the pending stage");
-            } else {
-                api(ctx, sa2_drain(ctx, 60000));
-                expect(report(ctx, id).status == SA2_VIEW_STAGE_RAN, "loss preceded completion");
-            }
+        sa2_view_stage_frame lost{sizeof(sa2_view_stage_frame)};
+        LostDevice old(ctx, point == 1);
+        if (point) api(ctx, sa2_frame_submit(ctx, &input, &id));
+        if (point == 1) {
+            old.follow();
+            expect(sa2_view_stage_report(ctx, id, &lost) == SA2_E_UNAVAILABLE && !*old.end && !old.hold->GetCompletedValue(),
+                "loss missed the pending stage");
+        } else if (point) {
+            api(ctx, sa2_drain(ctx, 60000));
+            expect(report(ctx, id).status == SA2_VIEW_STAGE_RAN, "loss preceded completion");
         }
         api(ctx, sa2_remove_device(ctx));
+        if (point == 1) {
+            const auto ms = old.wait_end();
+            std::cout << "WARP recovery: the held frame ran on the removed device and ended after " << ms << " ms" << std::endl;
+            std::cout << "WARP recovery: NOT CHECKED: a recovery while the frame still runs (WARP itself faults there)" << std::endl;
+            expect(old.hold->GetCompletedValue() == UINT64_MAX && sa2_view_stage_report(ctx, id, &lost) == SA2_E_UNAVAILABLE,
+                "a frame of the removed device counted as complete");
+        }
         int32_t reason = 0;
         expect(sa2_device_status(ctx, &reason) == SA2_E_DEVICE_REMOVED && reason < 0, "loss not observed");
         uint64_t refused = 0;
@@ -3604,7 +3671,9 @@ void run_view_stages(Suite& suite, const Options& options) {
         uint32_t bytes = 0;
         api(ctx, sa2_recover(ctx, answer, sizeof(answer), &bytes));
         expect(sa2_view_stages_set(ctx, 1, 0, f, 4096, nullptr, 0, nullptr, 0) != SA2_OK, "retired handle survived recovery");
-        std::cout << "WARP recovery: device restored" << std::endl;
+        expect(!id || sa2_view_stage_report(ctx, id, &lost) != SA2_OK, "a lost frame's report survived recovery");
+        expect(old.left() == 0, "recovery kept an object of the lost device");
+        std::cout << "WARP recovery: device restored, nothing left of the lost one" << std::endl;
         ++input.sequence; ++input.device_epoch; ++input.surface_generation;
         api(ctx, sa2_frame_submit(ctx, &input, &id));
         api(ctx, sa2_drain(ctx, 60000));

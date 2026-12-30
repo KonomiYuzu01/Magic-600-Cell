@@ -1100,9 +1100,11 @@ SA2_API int32_t sa2_stage_release(sa2_context* ctx, uint64_t handle);
 #define SA2_VIEW_STAGE_UNAVAILABLE 5u /* could not prepare this frame's GPU resources, built-in draw */
 #define SA2_VIEW_STAGE_REPEATED 6u /* all occurrences draw built-in, pane names the first */
 typedef struct sa2_view_stage_frame {
-    uint32_t struct_size, status;
+    uint32_t struct_size;
+    uint32_t status;
     uint64_t view;
-    uint32_t pane, reserved;
+    uint32_t pane;
+    uint32_t reserved;
     sa2_stage_frame draw;
 } sa2_view_stage_frame;
 SA2_API int32_t sa2_view_stages_set(sa2_context* ctx, uint64_t view, uint64_t vertex_stage, uint64_t fragment_stage, uint32_t overdraw, const uint32_t* vertex_arrays, uint32_t vertex_count, const uint32_t* fragment_arrays, uint32_t fragment_count);
