@@ -41,8 +41,8 @@ internal interface IServiceHost
 internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "")
 {
     public const string Lost = "This would be lost:", Kept = "This would be saved:";
-    /// <summary>Whether it is a text of the solver's, and not a job, a preview or a setting of the window.</summary>
-    public bool Text => SaveAs != null || Copies || Saved;
+    /// <summary>Whether it is a text of the solver's or a recording, and not a job, a preview or a setting of the window.</summary>
+    public bool Text => SaveAs != null || Copies || Saved || Of.Length > 0;
 
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>
@@ -86,9 +86,6 @@ internal sealed class SessionServices
     private const int LongestPause = 64;
     /// <summary>The live session's name among the documents.</summary>
     public const string SessionId = "session";
-    internal static bool UnitClose { get; set; }
-    internal static bool UnitUnsaved { get; set; }
-    internal static Func<string, string?>? UnitSaveUnsaved { get; set; }
     internal static string? StartFolder { get; set; }
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
         NoStep = "a step is a whole number, counted from 0", BusyWords = Unsent.Busy,
@@ -156,6 +153,8 @@ internal sealed class SessionServices
     private HeldDocument? _wanted;
     // The files that are there and that a row of this opening did not write over, in the order of their questions (Asking).
     private readonly List<Replacing> _there = new();
+    // The one of them that the solver is being asked about.
+    private Replacing? _asked;
 
     public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null, Unsent? unsent = null)
     {
@@ -418,9 +417,16 @@ internal sealed class SessionServices
     /// <summary>The next file that the solver is asked about, once each, or null.</summary>
     public Replacing? TakeQuestion()
     {
-        var file = _there.FirstOrDefault();
-        _there.RemoveRange(0, file == null ? 0 : 1);
-        return file;
+        if (_there.Count == 0) return null;
+        _asked = _there[0];
+        _there.RemoveAt(0);
+        return _asked;
+    }
+
+    /// <summary>The question about the file ended, whatever the answer was.</summary>
+    public void Left(Replacing file)
+    {
+        if (ReferenceEquals(_asked, file)) _asked = null;
     }
 
     // The solver is asked about one document and one file once: a newer question takes the place of the one that waits, and with it
@@ -569,9 +575,10 @@ internal sealed class SessionServices
                 {
                     losses.AddRange(now.Documents.Select(mark => Find(mark.Document) is { } document ? new Loss(document.Name, document.Id, Saved: true) : new Loss(mark.Document, Saved: true)));
                     losses.AddRange(Rest(others));
+                    words.AddRange(Unwritten());
                     var retry = new Parting(words, losses, Mark(others), now);
-                    if (UnitClose && decided is null) return Leave(asked, others, retry);
-                    if (UnitClose) return UnitLeaveFallback(true, now.Documents.Count > 0 || shown.Documents.Count > 0, others);
+                    if (UnitEnd.Closes && decided is null) return Leave(asked, others, retry);
+                    if (UnitEnd.Closes) return UnitLeaveFallback(true, now.Documents.Count > 0 || shown.Documents.Count > 0, others);
                     return retry;
                 }
                 if (_failed is { } failed)
@@ -588,28 +595,29 @@ internal sealed class SessionServices
                     words.Add($"`{file}` was not written: {told.Why}");
                     unitExitFailed = true;
                 }
-                // The session has kept every text, and the solver decided on the rest.
-                if (decided?.Next != null && decided.Mark == Mark(others))
+                // The session has kept every text, and the solver decided on the rest. With anything new they are asked about all of it.
+                if (decided?.Next != null && decided.Mark == Mark(others) && words.Count == 0)
                 {
-                    return UnitClose ? UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others) : new Parting(words, losses, State(others));
+                    return UnitEnd.Closes ? UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others) : new Parting(words, losses, State(others));
                 }
             }
-            if (UnitClose) return UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others);
+            if (UnitEnd.Closes) return UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others);
         }
         losses.AddRange(Rest(others));
-        return UnitClose ? UnitLeaveFallback(false, false, others) : new Parting(words, losses, State(others));
+        words.AddRange(Unwritten());
+        return UnitEnd.Closes ? UnitLeaveFallback(false, false, others) : new Parting(words, losses, State(others));
     }
 
     private Parting UnitLeaveFallback(bool exitFailed, bool hadUnsaved, IReadOnlyList<Loss> others)
     {
         if (exitFailed)
         {
-            var dirty = Set.Documents.Where(d => d.Dirty).ToArray();
-            foreach (var doc in dirty) UnitSaveUnsaved?.Invoke(doc.Text);
-            if (dirty.Length > 0 || hadUnsaved) UnitUnsaved = true;
+            foreach (var doc in Set.Documents.Where(d => d.Dirty)) UnitEnd.Keeps(doc.Text);
+            // The session has texts that nobody here can read.
+            if (hadUnsaved && _failed != null) UnitEnd.Loses();
         }
-        if (Field.Kept is { } kept) { UnitSaveUnsaved?.Invoke(kept.Text); UnitUnsaved = true; }
-        if (others.Any(l => l.Text)) UnitUnsaved = true;
+        if (Field.Kept is { } kept) UnitEnd.Keeps(kept.Text);
+        if (others.Any(l => l.Text)) UnitEnd.Unentered();
         return new Parting(Array.Empty<string>(), Array.Empty<Loss>(), null);
     }
 
@@ -617,7 +625,12 @@ internal sealed class SessionServices
     private IEnumerable<Loss> Rest(IReadOnlyList<Loss> others) =>
         (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true) } : Array.Empty<Loss>()).Concat(others);
 
-    private string Mark(IReadOnlyList<Loss> others) => JsonSerializer.Serialize(new { text = Field.Kept?.Text, others });
+    // The files that wait for the solver's yes, such as one that they chose while the window was closing. The question of the close takes
+    // the place of the one about a file.
+    private IEnumerable<string> Unwritten() =>
+        (_asked is { } asked ? _there.Prepend(asked) : _there).Select(file => $"`{file.File}` was not written: it is there already").Distinct();
+
+    private string Mark(IReadOnlyList<Loss> others) => JsonSerializer.Serialize(new { text = Field.Kept?.Text, there = _there.Select(file => file.File), others });
 
     // What a question is about: the documents as the window shows them, whether it knows of a change that it has not read, and the
     // rest.
@@ -732,6 +745,7 @@ internal sealed class SessionServices
         _awaited.Clear();
         _logs.Clear();
         _there.Clear();
+        _asked = null;
         _views.Clear();
         Question.Forget();
         Macros.Forget();

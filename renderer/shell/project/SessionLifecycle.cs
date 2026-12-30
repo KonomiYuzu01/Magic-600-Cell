@@ -211,6 +211,8 @@ internal sealed class SessionLifecycle
     public const int UnsavedExit = 4;
     /// <summary>The exit code of a unit's practice copy that did not open (<see cref="PracticeWindow.MustOpen"/>).</summary>
     public const int UnopenedExit = 5;
+    /// <summary>The exit code of a unit that lost something with its close, or whose solve did not close whole (<see cref="UnitEnd"/>).</summary>
+    public const int LostExit = 6;
     private const string UnknownOutcome = "unknown_outcome", CopyWords = ", recovery folder ";
     private static readonly Regex Code = new(@"\A(?:KN\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
     private static readonly Regex SystemNumber = new(@"\s*\(os error \d+\)", RegexOptions.CultureInvariant);
@@ -241,9 +243,8 @@ internal sealed class SessionLifecycle
     public string? Runs { get; set; }
     public bool Measured => Runs != null;
     private int _exitCode;
-    internal static bool UnitUnsaved { get; set; }
-    /// <summary>What the window exits with: 0, or <see cref="UnsavedExit"/>.</summary>
-    public int ExitCode => UnitUnsaved ? UnsavedExit : _exitCode;
+    /// <summary>What the window exits with: 0, <see cref="UnsavedExit"/> or <see cref="LostExit"/>.</summary>
+    public int ExitCode => UnitEnd.Code ?? _exitCode;
     /// <summary>Why the window has no solve although the host went over to one: that one could not be read. Null at any other
     /// time. <see cref="Follows"/> asks for it again.</summary>
     public string? Unread { get; private set; }
@@ -734,8 +735,9 @@ internal sealed class SessionLifecycle
             reason = OpenSolve.Text(record.RootElement, "reason") ?? "";
         }
         bool unknown = !answered && (!stays || error.Contains(UnknownOutcome, StringComparison.Ordinal));
-        string title = unknown ? "It is not known whether the solve closed whole" : answered ? "The solve did not close whole" : "The solve did not close";
-        string where = Recovery is { } made ? "Recovery copy: " + made : Open.IsOpen ? "Solve folder: " + Open.Folder : "";
+        string what = InCopy ? "practice copy" : "solve";
+        string title = unknown ? $"It is not known whether the {what} closed whole" : answered ? $"The {what} did not close whole" : $"The {what} did not close";
+        string where = Recovery is { } made ? "Recovery copy: " + made : Open.IsOpen ? (InCopy ? "Copy folder: " : "Solve folder: ") + Open.Folder : "";
         if (!stays) Adopt(OpenSolve.None);
         return new SolveQuestion(SolveAsks.Ended, Exit, title, new[] { reason.Length == 0 ? "" : Plain(reason), where }.Where(line => line.Length > 0).ToArray(),
             stays ? new[] { CloseWord, CancelWord } : new[] { CloseWord });

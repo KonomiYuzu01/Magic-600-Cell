@@ -1,11 +1,15 @@
 //! Solver actions at a session boundary. The host owns folders and their locks. A switch
 //! is authorized on the source, then journalled only on the staged destination.
+use super::scramble::menu_rotation_json;
 use super::*;
 use c600_jumble::q5::Mat4;
-use c600_kernel::request::{menu_request, Binding as Rotation, MenuPin, Operation};
+use std::collections::hash_map::{Entry, HashMap};
 
 /// An opening's range holds 2^32 job IDs.
 const RANGE_BITS: u32 = 32;
+
+/// What the rotation records of one way back may take: a journal frame (16 MiB), with room for the rest of the entry.
+const WAY_BYTES: usize = (1 << 24) - (1 << 16);
 
 fn no_job_range() -> Error {
     Error::new(code::ARGUMENT_FORM, "no job ID range remains for this opening")
@@ -249,7 +253,8 @@ impl<S: Store> CommandLayer<S> {
             // Including the return from practice. Never put a step on the source's stacks.
             return Ok((None, Status::Accepted));
         }
-        if row.id == "session.reset" {
+        if row.id == "session.reset" && self.timer_open() {
+            self.may_reset(meta.confirm)?;
             self.pause_timer()?;
         }
         let plan = self.plan_lifecycle(meta)?;
@@ -404,11 +409,43 @@ impl<S: Store> CommandLayer<S> {
         Ok(moves)
     }
 
+    /// Whether a reset may take place now, and why not: a locked orbit stands in its way, it is not confirmed, or no entry
+    /// holds its way. Asked before anything is done for it, so that a refused one leaves the solve its time. With Jumble
+    /// on only a lock can refuse the turns themselves, so without one they are not derived twice.
+    pub fn may_reset(&self, confirm: bool) -> Result<(), Error> {
+        let solving = confirm && self.profile == Profile::Solving;
+        if solving && self.jumbled.is_some() && self.protected.orbits().is_empty() {
+            return self.way_to_solved_poses().map(drop);
+        }
+        let (caller, command, row, request) = (Caller::Shell, String::new(), "session.reset".to_owned(), String::new());
+        self.plan_lifecycle(Meta { caller, command, row, request, confirm }).map(drop)
+    }
+
+    fn reset_poses(&self, meta: Meta, solved_poses: &str) -> Result<Adoption, Error> {
+        let (word, rotations) = self.way_to_solved_poses()?;
+        if word.is_empty() {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved poses"));
+        }
+        // The engine is fast on the lattice only at the head of a word, and the way back from a scramble has its lattice
+        // turns behind the others: they are a word of their own. Under a lock the way is judged whole.
+        let off = word.iter().rposition(|turn| turn.kidx.is_none()).map_or(0, |last| last + 1);
+        let parts = if self.protected.orbits().is_empty() { word.split_at(off) } else { (&word[..], &word[..0]) };
+        let mut derived = None;
+        for part in [parts.0, parts.1].into_iter().filter(|part| !part.is_empty()) {
+            derived = Some(self.pose_word_after(derived.as_ref().or(self.jumbled.as_ref()), part)?);
+        }
+        let plan = self.plan_poses(meta, word, None, rotations, derived)?;
+        if plan.transaction.post != solved_poses {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "the inverse did not reach solved poses"));
+        }
+        Ok(plan)
+    }
+
     /// Walk back only to the most recent solved head (pose or label), inverting each step in reverse
     /// order so repeated resets stay linear rather than growing exponentially.
-    fn reset_poses(&self, meta: Meta, solved_poses: &str) -> Result<Adoption, Error> {
+    fn way_to_solved_poses(&self) -> Result<(Vec<Twist>, Vec<Value>), Error> {
         let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
-        let solved = self.kernel.solved();
+        let (solved_poses, solved) = (jumble::replay_poses(twists, &[])?.1, self.kernel.solved());
         let solved_labels = solved.digest();
         let mut letters = Vec::new();
         let mut key = self.head;
@@ -427,39 +464,36 @@ impl<S: Store> CommandLayer<S> {
             }
             key = node.parent;
         }
-        let (word, rotations) = self.pinned(letters.iter().map(|letter| (letter.grip, transpose(&letter.matrix))))?;
-        if word.is_empty() {
-            return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved poses"));
+        let way = self.pinned(letters.iter().map(|letter| (letter.grip, transpose(&letter.matrix))))?;
+        if way.1.iter().map(|turn| turn.canonical().len() + 1).sum::<usize>() > WAY_BYTES {
+            let detail = "reset exceeds the single-recipe limit";
+            return Err(Error::new(c600_kernel::codes::PRIMITIVE_CEILING, detail));
         }
-        let plan = self.plan_word(meta, word, rotations)?;
-        if plan.transaction.post != solved_poses {
-            return Err(Error::new(code::STATE_HASH_MISMATCH, "the inverse did not reach solved poses"));
-        }
-        Ok(plan)
+        Ok(way)
     }
 
     /// The items of the pinned menu that turn each cap by its matrix, as exact twists with their rotation records.
     pub(super) fn pinned(&self, turns: impl Iterator<Item = (usize, Mat4)>) -> Result<(Vec<Twist>, Vec<Value>), Error> {
         let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
-        let menu = &twists.menu;
+        let (ctx, menu) = (&*twists.context, &*twists.menu);
         let (mut word, mut rotations) = (Vec::new(), Vec::new());
+        // A long way takes the same items of the same caps again and again.
+        let mut known: HashMap<(usize, usize), (Twist, Value)> = HashMap::new();
         for (grip, matrix) in turns {
-            let at_cap = menu
-                .for_cap(&twists.context, grip)
-                .map_err(|e| Error::new(code::STATE_HASH_MISMATCH, e.to_string()))?;
-            let item = at_cap
-                .iter()
-                .position(|t| *t.matrix == matrix)
+            let item = menu
+                .index_of_matrix(ctx, grip, &matrix)
                 .ok_or_else(|| Error::new(code::STATE_HASH_MISMATCH, "the menu has no exact inverse"))?;
-            let binding = Rotation {
-                request: menu_request(&menu.identity, &menu.order, item as u64),
-                cap: grip as u32,
-                operation: Operation::MenuDirect,
-                menu: Some(MenuPin { set: menu.identity.clone(), order: menu.order.clone() }),
+            let (twist, rotation) = match known.entry((grip, item)) {
+                Entry::Occupied(at) => at.into_mut(),
+                Entry::Vacant(at) => {
+                    let twist = menu.item_at(ctx, grip, item);
+                    let twist = twist.map_err(|e| Error::new(code::STATE_HASH_MISMATCH, e.to_string()))?;
+                    let rotation = menu_rotation_json(menu, grip, item, &twist);
+                    at.insert((twist, rotation))
+                }
             };
-            let resolved = rotation::resolve(&twists.context, Some(menu), &binding)?;
-            rotations.push(resolved.to_json());
-            word.push(resolved.twist);
+            word.push(twist.clone());
+            rotations.push(rotation.clone());
         }
         Ok((word, rotations))
     }

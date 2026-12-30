@@ -642,9 +642,9 @@ internal static partial class Program
         }
         // The file that the window asks about, and the solver's yes. A question about leaving comes over it, and any other answer is no.
         public Replacing? Asked { get; private set; }
-        public string? Asks() => (Asked = Question != null ? null : Asked ?? Services.TakeQuestion())?.File;
-        public void Yes() { Replacing file = Asked!; Asked = null; Services.Replace(file, K2P3Press); }
-        public void No() => Asked = null;
+        public string? Asks() { if (Question != null) No(); return (Asked = Question != null ? null : Asked ?? Services.TakeQuestion())?.File; }
+        public void Yes() { Replacing file = Asked!; No(); Services.Replace(file, K2P3Press); }
+        public void No() { if (Asked is { } file) Services.Left(file); Asked = null; }
         public int Count(string call) => Calls.Count(one => one == call);
         public int Rows(string row) => Sent.Count(one => one.StartsWith(row + " ", StringComparison.Ordinal));
         public string Texts => string.Join("|", Docs.Values.Select(doc => doc.Text));

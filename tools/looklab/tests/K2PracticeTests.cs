@@ -12,6 +12,12 @@ using Magic600.Shell;
 // K2 gap package 14: practice in a window of its own. Each "never" of its brief has its test here, against the lifecycle's own rules
 // (SessionLifecycle.cs), a host that makes copies (K2PracticeHost) and a process that the test holds (K2PracticeProcess). What only
 // a real window shows is not here. Program.cs registers this list once.
+// What the end of a copy adds to them. It never happens that:
+//   A. the copy of one solve is taken for the copy of another one, which the window has open now;
+//   B. a copy that was still starting when the program closed stays open, and nobody asked it to go;
+//   C. a second window starts on a copy that is open already, also in a program that was started again since;
+//   D. a copy that lost a text, or did not close whole, stands in the record as one that closed;
+//   E. a copy speaks of itself as the solve, when its own close failed.
 internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2PracticeTests() => new (string, Action)[]
@@ -29,6 +35,10 @@ internal static partial class Program
         (nameof(K2PracticeAMeasuredRunAndTheSampleStartNone), K2PracticeAMeasuredRunAndTheSampleStartNone),
         (nameof(K2PracticeTheCopyGetsOnlyWhatIsShared), K2PracticeTheCopyGetsOnlyWhatIsShared),
         (nameof(K2PracticeTheWindowsStandSideBySide), K2PracticeTheWindowsStandSideBySide),
+        (nameof(K2PracticeACopyIsOfItsOwnSolve), K2PracticeACopyIsOfItsOwnSolve),
+        (nameof(K2PracticeACopyThatStartsIsAskedToClose), K2PracticeACopyThatStartsIsAskedToClose),
+        (nameof(K2PracticeACopyThatIsOpenStartsNoSecondWindow), K2PracticeACopyThatIsOpenStartsNoSecondWindow),
+        (nameof(K2PracticeACopySpeaksOfItselfAsOne), K2PracticeACopySpeaksOfItselfAsOne),
         (nameof(K2PracticeALevelsFixtureKeepsItsWay), K2PracticeALevelsFixtureKeepsItsWay),
         (nameof(K2PracticeEvidencePipeForCopyOnly), K2PracticeEvidencePipeForCopyOnly),
         (nameof(K2PracticeNoCopyStartsWithoutTheRecordItShouldKeep), K2PracticeNoCopyStartsWithoutTheRecordItShouldKeep),
@@ -157,7 +167,7 @@ internal static partial class Program
             copy.Shows = row != "hangs"; copy.Ended = row == "crashes" ? unchecked((int)0xC0000005) : row == "closed" ? 0 : row == "kept" ? SessionLifecycle.UnsavedExit : null; copy.Refused = row == "refused" ? "the file is not there" : null;
             desk.Steps(); CopyAt at = row switch { "hangs" => CopyAt.Open, "crashes" => CopyAt.Lost, "closed" or "kept" => CopyAt.Closed, _ => CopyAt.Refused };
             Equal((desk.Beside.At, desk.Beside.Stands), (at, row == "hangs"), row);
-            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "kept" => new[] { PracticeWindow.KeptWords }, "refused" => new[] { "The practice copy did not open: the file is not there" }, _ => Array.Empty<string>() });
+            Sequence(desk.Said.Skip(said), row switch { "crashes" => new[] { PracticeWindow.LostWords }, "kept" => new[] { PracticeWindow.UnsavedWords }, "refused" => new[] { "The practice copy did not open: the file is not there" }, _ => Array.Empty<string>() });
             // Every row of the solve is as it was.
             Equal((desk.Life.Open.Folder, desk.Life.Question), (desk.Solve, null)); foreach (string other in new[] { SessionLifecycle.New, SessionLifecycle.Reset, SessionLifecycle.Practice, SessionLifecycle.Exit }) Equal(desk.Life.Reason(other, null), null, row + ": " + other);
             Equal(desk.Life.Reason(SessionLifecycle.Resume, @"C:\solves\two"), null);
@@ -319,6 +329,56 @@ internal static partial class Program
         Equal((PracticeWindow.Made("""{"folder":"C:\\solves\\one","made":{"folder":"C:\\solves\\one-practice-1","session":"s","fixture":"f"}}"""), PracticeWindow.Made("""{"folder":"C:\\solves\\one"}""")), (@"C:\solves\one-practice-1", null));
     }
 
+    // Never A: one copy's window stands at a time, also beside another solve. Its line says there whose it is.
+    private static void K2PracticeACopyIsOfItsOwnSolve()
+    {
+        using var desk = new K2PracticeDesk(); string Line() => desk.Beside.Line(desk.Life.Open, false)!.Value.Words;
+        desk.Copies.Busy = 1; desk.Press(); desk.Yes(); string two = Path.Combine(desk.Temp.Path, "two");
+        desk.Host.Opens(two, "s9"); Equal(desk.Life.Follow(), null); Equal(Line(), "The practice copy of one is being made");
+        desk.Steps(); Equal(Line(), "The practice copy of one is open: show its window");
+        desk.Host.Opens(desk.Solve, "s1"); Equal(desk.Life.Follow(), null); Equal(Line(), PracticeWindow.OpenWords, "at its own solve");
+        desk.Started[^1].Ended = 0; desk.Steps(); desk.Host.Opens(two, "s9"); Equal(desk.Life.Follow(), null); Equal(Line(), PracticeWindow.TryWords, "a copy that closed");
+        // The same of one that was opened again.
+        Equal(desk.Beside.Begin(desk.Copy(1), null), null); Equal(Line(), "The practice copy of one is open: show its window");
+    }
+
+    // Never B: the program's end waits for the window of a copy that is starting, to ask it, and for nothing more.
+    private static void K2PracticeACopyThatStartsIsAskedToClose()
+    {
+        using var desk = new K2PracticeDesk(); K2PracticeProcess copy = desk.Opens(); copy.Shows = false; desk.Beside.Leaves();
+        Check(desk.Beside.Holds() && desk.Beside.Holds(), "the program goes, and the copy comes up alone"); copy.Shows = true; Check(!desk.Beside.Holds(), "the program waits for a copy that was asked"); int asked = copy.Asked;
+        Check(!desk.Beside.Holds(), "it waits after all"); Equal(copy.Asked, asked, "the copy is asked twice"); Equal(desk.Told.Count, 0);
+        // One that never gets a window, and one that ended meanwhile, hold nothing.
+        using var none = new K2PracticeDesk(); copy = none.Opens(); copy.Shows = false; Check(none.Beside.Holds(), "the program goes"); copy.Ended = 0; Check(!none.Beside.Holds(), "the program waits for a copy that is gone");
+    }
+
+    // Never C: a program that was started again knows nothing of the copy that still runs, but its folder is locked.
+    private static void K2PracticeACopyThatIsOpenStartsNoSecondWindow()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var desk = new K2PracticeDesk(); Directory.CreateDirectory(desk.Copy(1)); File.WriteAllText(Path.Combine(desk.Copy(1), "journal"), "copy"); string at = Path.Combine(desk.Copy(1), "lock");
+        using (var held = new FileStream(at, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            held.Lock(0, long.MaxValue); desk.Press(); Equal(desk.Yes(SessionLifecycle.AgainArgument), new SolveCall(SolveEnd.Refused, PracticeWindow.Held)); Equal((desk.Started.Count, desk.Beside.At), (0, CopyAt.None));
+            // Another copy can be made beside it.
+            desk.Press(); Equal(desk.Yes().End, SolveEnd.Beside); desk.Steps(); Equal(desk.Started.Single().Of("M600_SESSION_DIR"), desk.Copy(2)); desk.Started[0].Ended = 0; desk.Steps(); held.Unlock(0, long.MaxValue);
+        }
+        // The file stays when its program ended, and says nothing then.
+        Directory.Delete(desk.Copy(2), true); desk.Press(); Equal(desk.Yes(SessionLifecycle.AgainArgument), new SolveCall(SolveEnd.Beside)); Equal(desk.Started[^1].Of("M600_SESSION_DIR"), desk.Copy(1));
+        Check(Repo("renderer/bridge/host/src/solves.rs").Contains("const LOCK_VIOLATION: i32 = 33;", StringComparison.Ordinal) && Repo("rust/c600-session/src/disk.rs").Contains("pub const LOCK: &str = \"lock\";", StringComparison.Ordinal), "the host tells an open solve another way");
+    }
+
+    // Never E: what the copy's own window says of a close that failed.
+    private static void K2PracticeACopySpeaksOfItselfAsOne()
+    {
+        const string folder = @"C:\solves\one-practice-1";
+        foreach (var (answered, stays, error, check, title) in new[] { (false, true, "the durable solve differs from the open solve", "", "The practice copy did not close"), (false, false, "a call panicked", "", "It is not known whether the practice copy closed whole"), (true, false, "", """{"whole":false,"reason":"r"}""", "The practice copy did not close whole") })
+        {
+            var life = new SessionLifecycle(new K2PracticeInspects(new K2P2Host(), "session.practice"), null) { CopyWindow = true }; life.Begins(false, folder); life.Start();
+            SolveQuestion told = life.Closed(answered, stays, error, check)!; Equal((told.Title, told.Lines[^1]), (title, "Copy folder: " + folder));
+        }
+    }
+
     private static void K2PracticeTheWindowsStandSideBySide()
     {
         var screen = new CopyPlace(0, 0, 2560, 1400); Equal(PracticeWindow.Beside(new(100, 80, 1280, 720), screen, 32), new CopyPlace(1380, 80, 1000, 700)); Equal(PracticeWindow.Beside(new(1200, 80, 1280, 720), screen, 32), new CopyPlace(200, 80, 1000, 700), "a copy that has no place on the right covers the solve");
@@ -375,6 +435,9 @@ internal static partial class Program
         Next().Ended = SessionLifecycle.UnsavedExit; Ends(CopyFate.Completed, 4, "it was closed over unsaved text");
         K2PracticeProcess kept = Next(); desk.Beside.Leaves(); kept.Ended = SessionLifecycle.UnsavedExit; Ends(CopyFate.Cancelled, 4, "the program closed it over unsaved text");
         Next().Ended = SessionLifecycle.UnopenedExit; Ends(CopyFate.Failed, 5, "it did not open");
+        // Never D: and one that could not keep a text is a fault, whoever closed it. The solver reads that it closed, and over what.
+        desk.Said.Clear(); K2PracticeProcess lost = Next(); desk.Beside.Leaves(); lost.Ended = SessionLifecycle.LostExit; Ends(CopyFate.Failed, 6, "it lost a text");
+        Equal((desk.Beside.At, desk.Said.Single()), (CopyAt.Closed, PracticeWindow.UnsavedWords));
         // The program goes and the copy is still there; one that ended since the last look is told as what it was.
         Next(); desk.Beside.Goes(); desk.Beside.Goes(); Sequence(desk.Told, new[] { (desk.Launch - 1, CopyFate.Unknown, 0u) }); desk.Told.Clear();
         using var late = new K2PracticeDesk { Launch = 5 }; late.Opens().Ended = 0; late.Beside.Goes(); Sequence(late.Told, new[] { (5ul, CopyFate.Completed, 0u) });

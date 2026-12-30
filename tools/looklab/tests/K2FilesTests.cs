@@ -10,6 +10,9 @@ using Magic600.Shell.Editor;
 // K2 P4-30: opening and saving files as a person does. A row of files without a file asks the system's file dialog (FileChoice),
 // a document has its file again after a restart, and one that has not says why. The rules are run against K2P3Host.cs; the host's
 // own half is rust/c600-session/tests/recovery.rs. Program.cs registers this list once.
+// What must never happen where a dialog stands at the close: the window goes over it at once, at the first close or at a later one; the
+// window cannot be closed, because the dialog does not answer; a hidden window is asked in the dialog's place; a file that the solver
+// chose meanwhile is not written, and nobody says so.
 internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2FilesTests() => new Action[]
@@ -19,7 +22,7 @@ internal static partial class Program
         K2FilesAFileThatChangedOutsideStays, K2FilesAnotherWindowsTextStays, K2FilesAChoiceIsForWhatIsShown, K2FilesAFileThatIsNoTextIsNotChosen,
         K2FilesAChoiceStandsInItsPane, K2FilesTheImportSaysWhatIsTrue, K2FilesNoPathIsShownOrSent,
         K2FilesTheWindowHasOneDialog, K2FilesSavedMeansInItsFile, K2FilesTheWindowGoesAfterItsDialog, K2FilesADialogThatDoesNotAnswerKeepsNoWindow,
-        K2FilesEveryWayOutWaitsForTheDialog, K2FilesTheIconIsTheOneDrawnForTheSize,
+        K2FilesEveryWayOutWaitsForTheDialog, K2FilesTheIconIsTheOneDrawnForTheSize, K2FilesAFileChosenInTheCloseIsWrittenOrSaid,
     }.Select(run => (run.Method.Name, run));
 
     // Windows asks for a size by the screen's scale (100 %: 16 and 32; 125 %: 20 and 40), and each was drawn for itself.
@@ -333,13 +336,35 @@ internal static partial class Program
     private static void K2FilesADialogThatDoesNotAnswerKeepsNoWindow()
     {
         var host = K2Left(); host.File("b.6cs", "b"); host.Picks(K2Open); string before = host.Picture; Check(!host.Shuts(), "it goes at once");
-        host.Tick(FileChoice.Patience - 1); Equal(host.Went, 0, "it goes too soon"); host.Tick(); Equal((host.Went, host.Closes), (1, 1), "after its time"); host.Tick(2 * FileChoice.Patience); Equal((host.Went, host.Closes), (1, 1), "twice");
+        // A question of the dialog's own over it may have taken the first request, so it gets one more in the middle of its time.
+        host.Tick(FileChoice.Patience / 2 - 1); Equal(host.Closes, 1, "it is asked again at once");
+        host.Tick(FileChoice.Patience / 2); Equal(host.Went, 0, "it goes too soon"); host.Tick(); Equal((host.Went, host.Closes), (1, 2), "after its time"); host.Tick(2 * FileChoice.Patience); Equal((host.Went, host.Closes), (1, 2), "twice");
         Check(host.Shuts(), "the close that follows waits once more"); Equal(host.Picks(K2SaveAs), FileChoice.Standing, "a second dialog over it");
         host.Picked(K2P3Path("b.6cs")); Check(host.Picture != before, "the file of the solver who stayed is lost"); Equal((host.Picks(K2Open), host.Dialogs, host.Shuts()), (null, 2, false), "the next dialog");
-        host.Tick(FileChoice.Patience); host.Files.Drop(); host.File("c.6cs", "c"); before = host.Picture; host.Picked(K2P3Path("c.6cs")); Equal((host.Picture, host.Went, host.Closes), (before, 2, 2), "an answer after the window went");
-        Equal((host.Picks(K2Open), host.Shuts(), host.Closes), (null, false, 3), "a window that came back");
+        host.Tick(FileChoice.Patience); host.Files.Drop(); host.File("c.6cs", "c"); before = host.Picture; host.Picked(K2P3Path("c.6cs")); Equal((host.Picture, host.Went, host.Closes), (before, 2, 4), "an answer after the window went");
+        Equal((host.Picks(K2Open), host.Shuts(), host.Closes), (null, false, 5), "a window that came back");
+        // The solver stayed, and the dialog still stands: the next close asks it anew, and does not go over it at once.
+        host = K2Left(); host.Picks(K2Open); host.Shuts(); host.Tick(FileChoice.Patience); Check(host.Shuts(), "the close that waited waits again"); int closes = host.Closes; Check(!host.Shuts(), "a later close goes over the dialog"); Equal(host.Closes, closes + 1); host.Picked(null); host.Tick(2); Equal(host.Went, 2);
         // Its window may not be up yet when the close comes: it is asked as soon as it is, once.
         host = K2Left(); host.DialogUp = false; host.Picks(K2Open); host.Shuts(); host.Tick(2); Equal(host.Closes, 0); host.DialogUp = true; host.Tick(3); Equal((host.Closes, host.Went), (1, 0), "a dialog that comes up late");
+    }
+
+    // Never: a file that the solver chose while the window was closing is not written, and nobody says so. One that is there needs their
+    // yes, which nobody asked for any more, since nothing else was unsaved.
+    private static void K2FilesAFileChosenInTheCloseIsWrittenOrSaid()
+    {
+        foreach (bool shown in new[] { false, true })
+        {
+            var host = K2Left(); host.File("there.6cs", "theirs"); host.Picks(K2SaveAs); host.Shuts(); host.Picked(K2P3Path("there.6cs"));
+            // The window's own question about the file may stand by now, or not yet.
+            if (shown) Check(host.Asks() != null, "the file's question"); host.Tick(2); Equal(host.Went, 1);
+            string asks = host.Leaves(); Check(asks.Contains("there.6cs` was not written: it is there already", StringComparison.Ordinal), "the close goes on without a word: " + asks);
+            // The question of the close takes the place of the other one. Their yes ends both, and the file is as it was.
+            Equal(host.Asks(), null); Equal(host.Decides(), "", "the solver is asked twice"); Equal(host.Disk[K2P3Path("there.6cs")], "theirs");
+        }
+        // One that they answered before is no matter of the close.
+        foreach (bool yes in new[] { false, true }) { var host = K2Left(); host.File("there.6cs", "theirs"); host.Picks(K2SaveAs); host.Picked(K2P3Path("there.6cs")); Check(host.Asks() != null, "no question"); if (yes) host.Yes(); else host.No(); Equal(host.Leaves(), "", "a question that was answered"); }
+        string adapter = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/ShellAdapters.Services.cs")).Split("private void AskFile()")[1].Split("\n    }\n")[0]; Check(adapter.Contains("() => services.Left(file)", StringComparison.Ordinal), "a question that was left stands on");
     }
 
     // In the window's source: the one way out lets the dialog go after the keys on their way, which may open one, and before the session
@@ -354,6 +379,8 @@ internal static partial class Program
         }
         Check(Part(At("ShellAdapters.Lifecycle.cs"), "private static void Leave(AdapterSeat seat)").Contains("NotificationWMCloseRequest"), "the row that exits goes another way");
         Check(dialogs.Contains("PostMessageW(") && !Regex.IsMatch(dialogs, "SendMessage|Sleep|WaitFor"), "the frame waits for the dialog");
+        // A hidden window of the same kind is none that could answer.
+        Check(Regex.IsMatch(dialogs, @"&& IsWindowVisible\(at\)\) there \|= PostMessageW\("), "a window that nobody sees counts as the dialog");
     }
 
     // Never 4 and never 5, in the window's source: one chooser, the engine's native dialog on its own thread, no dialog node of the

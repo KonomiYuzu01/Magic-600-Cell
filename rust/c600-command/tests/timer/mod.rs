@@ -1,5 +1,12 @@
 //! No doubled stretches or lost pauses, no implicit starts, no disturbance of
 //! play, no time across solves, no time in completion or its record.
+//!
+//! What must never happen where a step leaves the solve (K2):
+//!
+//! - The time stands still in a solve that a refused step did not leave: a reset that a locked orbit refuses, or a way
+//!   back that ends at a lock which goes only with the solver's word.
+//! - A refused step leaves anything else behind it: a journal entry, a turn, another place in the history, another lock.
+//! - A step that goes through leaves the time running, or gives one solve the other's seconds.
 use super::*;
 
 const START: &str = "session.timer.start";
@@ -144,4 +151,83 @@ fn missing_is_unknown_and_the_record_never_reports_time() {
     assert_eq!(f.layer.solve_record(solve).unwrap(), before);
     assert_eq!(f.layer.completion().facts, facts);
     check(&f, Some(0), false, false);
+}
+
+/// Everything that a refused step must leave alone, with the time as it is read.
+fn whole(f: &Solve) -> (String, Vec<Option<u64>>, Vec<usize>, u64, usize, Value) {
+    let steps = [Direction::Undo, Direction::Redo].map(|way| f.layer.undo_hint(way).map(|hint| hint.target));
+    let locks = f.layer.protected().orbits().to_vec();
+    (f.digest(), steps.to_vec(), locks, f.layer.completion().solve, f.layer.store().log.len(), f.layer.solve_time())
+}
+
+fn way_back(f: &mut Solve, target: u64, confirm: bool) -> Receipt {
+    let hint = f.layer.rollback_hint(target).expect("a place to go back to");
+    f.press("session.rollback", json::object([("confirm", Value::Bool(confirm)), ("hint", hint.to_json())]))
+}
+
+fn reset(f: &mut Solve) -> Receipt {
+    f.press("session.reset", json::object([("confirm", Value::Bool(true)), ("session", text("solve"))]))
+}
+
+/// The rows of the journal from the action `from` on.
+fn rows(f: &Solve, from: usize) -> Vec<&str> {
+    f.layer.store().log[from..].iter().map(|t| &*t.row).collect()
+}
+
+#[test]
+fn a_refused_reset_stops_no_time() {
+    let mut f = timed();
+    let first = f.layer.completion().solve;
+    f.turn(&star(20));
+    f.done(START, json::object([]));
+    SECONDS.set(9);
+    f.lock(&[20]);
+    let before = whole(&f);
+    assert_eq!(refusal(&reset(&mut f)).code, "KN2:protection.orbit_would_move");
+    assert_eq!(whole(&f), before);
+    check(&f, Some(9), true, false);
+    // The same reset goes through once nothing is locked, and stops the time of the solve that it ends.
+    f.undo();
+    SECONDS.set(11);
+    let from = f.layer.store().log.len();
+    assert!(landed(&reset(&mut f)));
+    assert_eq!(rows(&f, from), [PAUSE, "session.reset"]);
+    check(&f, Some(0), false, false);
+    f.undo();
+    assert_eq!(f.layer.completion().solve, first);
+    check(&f.reopened(), Some(11), false, false);
+}
+
+#[test]
+fn a_way_back_that_ends_before_the_solve_does_stops_no_time() {
+    let mut f = timed();
+    f.done(START, json::object([]));
+    SECONDS.set(8);
+    let (mixed, _) = f.scramble(58);
+    let begun = f.digest();
+    f.done(START, json::object([]));
+    SECONDS.set(13);
+    f.lock(&[20]);
+    let before = whole(&f);
+    // The first step lets the lock go, and nobody confirmed that.
+    assert_eq!(refusal(&way_back(&mut f, 0, false)).code, code::CONFIRMATION_REQUIRED);
+    assert_eq!(whole(&f), before);
+    // A turn that lands before the refused step is a turn of this solve still.
+    f.turn(&star(33));
+    let from = f.layer.store().log.len();
+    assert!(landed(&way_back(&mut f, 0, false)));
+    assert_eq!(f.layer.rollback().map(|gesture| gesture.landed), Some(1));
+    assert_eq!(rows(&f, from), ["session.rollback"]);
+    assert_eq!((f.digest(), f.layer.completion().solve), (begun, mixed));
+    check(&f, Some(5), true, false);
+    // With the solver's word the way back leaves the solve: one stop, in front of the whole gesture, and two totals.
+    let (from, of) = (f.layer.store().log.len(), f.layer.position().moves.undo as usize);
+    SECONDS.set(15);
+    assert!(landed(&way_back(&mut f, 0, true)));
+    assert_eq!(rows(&f, from), [vec![PAUSE], vec!["session.rollback"; of]].concat());
+    check(&f, Some(8), false, false);
+    let forward = f.layer.store().log.iter().filter(|t| t.kind == TransactionKind::Commit).map(|t| t.order).next();
+    assert_eq!(forward, Some(mixed));
+    assert!(landed(&way_back(&mut f, mixed, true)));
+    check(&f.reopened(), Some(7), false, false);
 }

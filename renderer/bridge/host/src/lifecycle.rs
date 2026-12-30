@@ -1650,7 +1650,11 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
             return Err(fail("another session is open"));
         }
         let recovery = place.folder.join(format!("recovery-{}", id()?));
-        pause(shell);
+        // The copy has the time as it stops. A reset that is refused below stops none.
+        let confirm = args.get("confirm") == Some(&Value::Bool(true));
+        if shell.turns()?.layer().map_err(fail)?.may_reset(confirm).is_ok() {
+            pause(shell);
+        }
         keep_copy(shell, &recovery, |shell, fresh| {
             checkpoint(&place.folder, fresh, "")?;
             // A copy that the ordinary opener would refuse, or would open as another solve, is no copy.
@@ -1786,6 +1790,15 @@ fn failed_exit(error: &Error, unsaved: Option<String>) -> Result<String, Failure
     }
 }
 
+/// The session goes, however its exit ended, and with it an opening that still runs. Nothing else ends that one: a close that
+/// fails leaves the solver both.
+fn gone(shell: &mut ShellHost) -> Result<(), Failure> {
+    shell.finish_opening();
+    shell.finish_retirement();
+    let _ = shell.sync_preview();
+    closing(&mut shell.lifecycle).map_err(fail)
+}
+
 /// Product close compares the live head and both histories with a second replay
 /// under the still-held lock. A session whose exit failed is still released and reports
 /// `pass: false, whole: false` and the reason, but never with unsaved documents
@@ -1801,9 +1814,7 @@ pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
     let receipt = match sent.map_err(fail)? {
         Ok(Receipt { status: Status::Failed(error) | Status::Refused(error), .. }) | Err(error) => {
             let reason = failed_exit(&error, unsaved(shell))?;
-            shell.finish_retirement();
-            let _ = shell.sync_preview();
-            closing(&mut shell.lifecycle).map_err(fail)?;
+            gone(shell)?;
             return Ok(json::object([
                 ("control", text(crate::turns::CONTROL)),
                 ("form", text("journal")),
@@ -1826,9 +1837,7 @@ pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
     if actual != expected || place.workspace != replay.place.workspace {
         return Err(fail("the durable solve differs from the open solve"));
     }
-    shell.finish_retirement();
-    let _ = shell.sync_preview();
-    closing(&mut shell.lifecycle).map_err(fail)?;
+    gone(shell)?;
     Ok(json::object([
         ("control", text(crate::turns::CONTROL)),
         ("form", text("journal")),
@@ -1950,7 +1959,7 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
 /// The open solve stays usable. Another opening, `session.new`, `session.reset`, an undo to the solve before, by its row
 /// or its key, and a measured session are refused with `KN7:busy.lane_full` until the opening has its receipt. The job is
 /// `waiting` once the solve stands: [`m6h_lifecycle_take`] switches to it, and [`crate::results::m6h_job_cancel`] drops
-/// it, running or waiting. [`crate::m6h_close_session`] stops an opening first, unless unsaved documents keep the session.
+/// it, running or waiting. [`crate::m6h_close_session`] stops an opening with the session, and leaves it when that stays.
 ///
 /// A practice copy of the open solve is one of the moment of this call, whatever the solver turns meanwhile. One with
 /// `"open": false` is taken over like every opening: until then its folder is not there.
