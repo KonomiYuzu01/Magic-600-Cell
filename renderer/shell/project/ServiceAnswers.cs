@@ -13,9 +13,9 @@ internal sealed record ToldRecording(string Name, long Steps, string? Why);
 
 /// <summary>The session's documents, all from one answer. Session is the live session's own log. Recordings is null while the
 /// session has no recorder. Back: the documents that came back from the last exit's log; Kept: the files beside it that keep
-/// what could not.</summary>
+/// what could not; Unread: why the last exit's texts were not read so far, or null.</summary>
 internal sealed record ToldInventory(HeldDocument Session, string? Active, IReadOnlyList<HeldDocument> Documents, IReadOnlyList<ToldRecording>? Recordings,
-    IReadOnlyList<string> Back, IReadOnlyList<string> Kept);
+    IReadOnlyList<string> Back, IReadOnlyList<string> Kept, string? Unread);
 
 /// <summary>What a row's own receipt says of the document that it was about: whether the row made it, and whether a close
 /// dropped an unsaved text.</summary>
@@ -46,6 +46,7 @@ internal sealed record ToldFinding(string Of, string Digest, long? Edit, string?
 internal static class ServiceAnswers
 {
     public const string Unreadable = SessionFeed.Unreadable, NoText = "its bytes are no text";
+    public const string Unconfirmed = ", but the disk did not confirm that it outlasts a power cut";
     public const string Stale = "KN5:stale.revision_changed", Busy = "KN7:busy.lane_full", Confirm = "KN5:input.confirmation_required";
     private const int Version = 1;
     // The code before a reason of the host, which is no word for the screen.
@@ -60,9 +61,11 @@ internal static class ServiceAnswers
     public static ToldRow? Row(CommandReceipt? receipt) => receipt?.Document is not { } json ? null
         : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded"), Without(of)));
 
-    /// <summary>What the line of a saved log says of the solver's own texts that it leaves out: nothing where it leaves none.</summary>
+    /// <summary>What the line of a saved file says beside its name: the solver's own texts that a log leaves out, and that the
+    /// folder did not confirm the file, which was written and read back. Nothing where neither is so.</summary>
     public static string Without(JsonElement of) =>
-        of.TryGetProperty("left_out", out var texts) && texts.ValueKind == JsonValueKind.Number && texts.TryGetInt64(out long count) && count > 0 ? $", without your words on solves and macros ({count})" : "";
+        (of.TryGetProperty("left_out", out var texts) && texts.ValueKind == JsonValueKind.Number && texts.TryGetInt64(out long count) && count > 0 ? $", without your words on solves and macros ({count})" : "")
+        + (of.TryGetProperty("unconfirmed", out var why) && why.ValueKind == JsonValueKind.String ? Unconfirmed : "");
 
     /// <summary>What an exit kept, by its own receipt, or null where that is not the answer of one.</summary>
     public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>
@@ -117,8 +120,10 @@ internal static class ServiceAnswers
         }
         var recordings = root.GetProperty("recordings") is { ValueKind: JsonValueKind.Array } rows ? rows.EnumerateArray().Select(row => new ToldRecording(row.GetProperty("name").GetString()!,
             row.GetProperty("steps").GetInt64(), row.GetProperty("playable").GetBoolean() ? null : Plain(row.GetProperty("why").GetProperty("message").GetString()))).ToArray() : null;
-        string[] Names(string of) => root.GetProperty("drafts").GetProperty(of).EnumerateArray().Select(name => name.GetString()!).ToArray();
-        return new ToldInventory(Session(opening, root.GetProperty("session_file").GetString()), root.GetProperty("active").GetString(), documents, recordings, Names("back"), Names("kept"));
+        var drafts = root.GetProperty("drafts");
+        string[] Names(string of) => drafts.GetProperty(of).EnumerateArray().Select(name => name.GetString()!).ToArray();
+        var unread = drafts.GetProperty("unread") is { ValueKind: JsonValueKind.Object } why ? Plain(why.GetProperty("message").GetString()) : null;
+        return new ToldInventory(Session(opening, root.GetProperty("session_file").GetString()), root.GetProperty("active").GetString(), documents, recordings, Names("back"), Names("kept"), unread);
     });
 
     /// <summary>The live session's own log, as a call about it names it.</summary>
