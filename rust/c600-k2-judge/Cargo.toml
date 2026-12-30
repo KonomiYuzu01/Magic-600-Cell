@@ -1,5 +1,6 @@
 [package]
 name = "c600-k2-judge"
+default-run = "c600-k2-judge"
 description = "K2 proof A: independent chronological replay of a closed solve"
 version.workspace = true
 edition.workspace = true

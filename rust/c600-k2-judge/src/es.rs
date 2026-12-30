@@ -358,7 +358,7 @@ fn share(unit: &Unit, commits: &[Commit], walk: &Walk) -> Share {
             Maker::Macro => {
                 // It counts by its factors and by the pieces that it brought home also where it was taken back.
                 let single = |work: &Work| work.factors.iter().filter(|orbits| !orbits.is_empty()).count() as u64;
-                let own = walk.work(commit.number).map_or(turns, |work| single(work).max(sum(&work.home)));
+                let own = walk.work(commit.number).map_or(turns, |work| single(work).max(work.brought));
                 let block = unit.made.get(&commit.number).and_then(|made| made.block.as_deref());
                 let origin = commit.entry.get("origin").map(|o| (o.get("record").map(Value::canonical), n(o, "version").ok()));
                 let typed = block.and_then(program).is_none() && macros.insert(origin);
@@ -378,8 +378,9 @@ fn factors(unit: &Unit, record: &Record, bar: &Bar, commits: &[Commit], walk: &W
     for (orbit, (all, right)) in walk.orbits.iter().filter(|(_, (all, right))| all != right) {
         told.add(3, Failed, format!("orbit {orbit} is not exactly solved: {right} of {all} pieces are right"));
     }
-    for commit in commits {
-        let shown = commit.act.as_ref().map_err(|&outcome| outcome).and_then(|act| record.shown(commit.entry, act));
+    for (i,commit) in commits.iter().enumerate() {
+        let next = commits.get(i+1).and_then(|c|c.act.as_ref().ok());
+        let shown = commit.act.as_ref().map_err(|&outcome| outcome).and_then(|act| record.shown(commit.entry, act,next));
         if commit.entry.get("origin").is_some_and(|o| is(o,"macro")) && !resolved(commit.entry) {
             told.add(3,Unprovable,"no version proves whose macro this was");
         }
@@ -507,6 +508,7 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
         }
     };
     facts.extend(reader::numbers(&commits, walk.as_ref().ok(), share.as_ref()));
+    facts.extend(reader::timeline(unit, &record, &commits));
     let saves = saves.unwrap_or_default();
     facts.push(("first_action", action.and_then(|e| e.get("number")).cloned().unwrap_or(Value::Null)));
     facts.push(("commits", reader::commits(unit, &commits, walk.as_ref().ok())));

@@ -36,6 +36,8 @@ fn right(slots: &[usize], labels: &[i32]) -> bool {
 /// What a commit did, step by step where it has steps.
 #[derive(Default)]
 pub(super) struct Work {
+    /// Pieces this application brought home, even if later work displaced them.
+    pub brought: u64,
     /// For each step the orbits of the bar on which it is one factor.
     pub factors: Vec<Vec<usize>>,
     /// The pieces of the bar's orbits that came home in it and stayed, by their orbit. Of a commit that was taken back it is those
@@ -171,6 +173,7 @@ impl Model {
             then(at, labels);
         }
         let moved: BTreeSet<_> = (0..SLOTS).filter(|&slot| labels[slot] != before[slot]).map(|slot| self.full.owner(slot)).collect();
+        work.brought = orbits.values().flatten().filter(|slots| !right(slots,&before) && right(slots,labels)).count() as u64;
         for (orbit, _) in moved.into_iter().filter(|(orbit, _)| *orbit < ORBITS) { *work.moved.entry(orbit).or_insert(0) += 1; }
         Ok(work)
     }

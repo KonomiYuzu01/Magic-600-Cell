@@ -78,11 +78,17 @@ const KINDS: [(&str, &str, &[&str]); 41] = [
     ("stop", "host", &["lost"]),
 ];
 
+// The window may name the press that actually dirtied the layout. Zero means automatic.
+fn layout_field(body: &Value) -> usize {
+    usize::from(body.get("layout_press").is_some() && string(body,"kind").ok()==Some("dispatch")
+        && string(body,"row").ok()==Some(&sha256_hex(b"work.layout.set")) && nat(body,"layout_press").is_ok())
+}
+
 /// The first kind among the bodies of a whole stream that this reader does not know, or not with these fields. A later program wrote it.
 pub(crate) fn foreign(rows: &[Value]) -> Option<String> {
     let strange = |row: &&Value| !row.as_object().is_some_and(|body| KINDS.iter().any(|(kind, from, own)| {
         body.get("kind") == Some(&text(kind)) && body.get("from") == Some(&text(from))
-            && body.len() == own.len() + 5 && own.iter().all(|k| body.contains_key(*k))
+            && body.len() == own.len() + 5 + layout_field(row) && own.iter().all(|k| body.contains_key(*k))
     }));
     let kind = rows.iter().find(strange)?.get("kind").and_then(Value::as_str).unwrap_or("");
     let plain = !kind.is_empty() && kind.len() < 32 && kind.bytes().all(|c| c.is_ascii_lowercase());
@@ -158,7 +164,7 @@ impl Rows {
         let (_, from, own) = KINDS[one_of(&KINDS.map(|kind| kind.0), body, "kind")?];
         let whole = ["at", "from", "kind", "launch", "seq"].iter().chain(own).all(|k| body.get(k).is_some());
         let fields = body.as_object().map_or(0, |body| body.len());
-        ensure(whole && fields == own.len() + 5 && string(body, "from")? == from, "the fields of a row")?;
+        ensure(whole && fields == own.len() + 5 + layout_field(body) && string(body, "from")? == from, "the fields of a row")?;
         Ok(Some(body.clone()))
     }
 }
@@ -256,6 +262,7 @@ pub(crate) struct Lost {
 }
 
 struct Sums {
+    judge: bool,
     /// The losses of that one kind, for a reader that takes them. For every other reader a lost row is a lost record.
     lost: Option<Vec<Lost>>,
     /// By kind of work: how many began, none when a launch had no count of its own, and how they ended.
@@ -367,8 +374,41 @@ fn research_opened(reopened: bool, genesis: &str, solves: &mut [Solve]) -> Resul
     Ok(fits[0])
 }
 
+/// One outstanding result per window. Only a live frame of the adopted revision,
+/// acknowledged before the next commit, proves that the result stood on screen.
+struct Pending {
+    opening: u64,
+    order: u64,
+    state: String,
+    revision: Option<u64>,
+    adopted: bool,
+    frames: BTreeSet<[u64; 4]>,
+}
+
+impl Pending {
+    fn shown(&mut self, kind: &str, row: &Value, key: [u64;4]) -> Result<bool> {
+        match kind {
+            "handed" if nat(row,"opening")? == self.opening && nat(row,"order")? == self.order => {
+                self.revision = Some(nat(row,"id")?);
+                self.adopted = false;
+            }
+            "done" if self.revision == Some(nat(row,"id")?) => {
+                ensure(string(row,"state")? == self.state, "the screen revision disagrees with the committed state")?;
+                self.adopted = true;
+            }
+            "frame" if self.adopted && self.revision == Some(nat(row,"order")?) && nat(row,"actions")? & 1 == 1 => {
+                self.frames.insert(key);
+            }
+            "delivery" => return Ok(self.frames.contains(&key)),
+            _ => {}
+        }
+        Ok(false)
+    }
+}
+
 #[derive(Default)]
 struct HostState {
+    pending: Option<Pending>,
     /// The `app.exit` that goes on, and whether the row before this one is its completed end.
     exiting: Option<u64>,
     left: bool,
@@ -448,7 +488,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 "launch" => confirm(hash(&row, "nonce")? == hash(end, "nonce")?, "a launch that the driver does not know")?,
                 "exit" => {
                     confirm(main.stopped, format!("launch {number} has no last row of the program"))?;
-                    let told = outcomes.is_empty() || outcomes.len() == copies.len();
+                    let told = outcomes.len() == copies.len();
                     confirm(told, format!("a practice copy of launch {number} has no end"))?;
                     for (&cl, copy) in copies.iter().filter(|&(cl, copy)| !absent(&outcomes, *cl, copy)) {
                         confirm(outcomes.get(&cl) != Some(&true), format!("copy {cl} of launch {number} never started, and it has rows"))?;
@@ -533,6 +573,12 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 let first = std::mem::take(&mut solves[at].fresh);
                 let fits = match solves[at].next()?.as_ref().and_then(|frame| frame.get("transaction")) {
                     Some(tx) => {
+                        if sums.judge && matches!(string(tx,"kind")?, "commit"|"jumble_move"|"jumble_word"|"crossing"|"exit")
+                            && !string(tx,"command")?.starts_with("start/") && string(tx,"row")? != "session.checkpoint.restore" {
+                            ensure(host.pending.is_none(), "the next commit came before the previous result stood on screen")?;
+                            host.pending = Some(Pending { opening: work.opening, order: nat(tx,"order")?,
+                                state: string(tx,"post")?.to_owned(), revision: None, adopted: false, frames: BTreeSet::new() });
+                        }
                         let own = command(tx)? == work.command;
                         let its = if paused(tx) { string(&row, "work")? == "dispatch" && !work.landed && (first || !own) } else { own };
                         its && nat(tx, "order")? == nat(&row, "order")? && string(tx, "post")? == hash(&row, "state")?
@@ -656,6 +702,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 ]));
             }
             "stop" => {
+                confirm(host.pending.is_none(), "the last commit has no confirmed result on screen")?;
                 confirm(nat(&row, "lost")? == missed, format!("the program lost rows of launch {row_launch}"))?;
                 confirm(host.works.is_empty() && host.open.is_empty(), format!("work without an end in launch {row_launch}"))?;
                 confirm(
@@ -701,6 +748,9 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     confirm(state.map(String::as_str)==Some(hash(&row,"state")?), "past differs from journal")?;
                     continue
                 }
+                if let Some(result) = &mut host.pending {
+                    if result.shown(kind,&row,key.1)? { host.pending = None; }
+                }
                 if kind == "handed" {
                     host.revisions.insert(nat(&row,"id")?,nat(&row,"opening")?);
                 }
@@ -738,7 +788,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
         let (count, rows) = (nat(kept, name)?, main.begun[i]);
         // A command that was lost with its rows has two of them at least, and the pause and the closing stand there too.
         let unseen = count.saturating_sub(rows);
-        if missed > 0 && WORKS[i] == "dispatch" && 2 * unseen + 2 <= missed {
+        if missed > 0 && WORKS[i] == "dispatch" && unseen < missed / 2 {
             sums.lost.iter_mut().for_each(|lost| lost.push(Lost { launch: number, rows: missed, commands: unseen }));
             sums.begun[i] = sums.begun[i].map(|sum| sum + count);
             continue;
@@ -784,16 +834,16 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
 /// order. Writes nothing. A source beside the stream confirms every number of the answer but those under `said`, the
 /// program's own word. A number that no source has is null. `unprovable` names what is not confirmed.
 pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value> {
-    Ok(read(stream, ends, folders, None)?.0)
+    Ok(read(stream, ends, folders, None, false)?.0)
 }
 
 /// [`evidence`], and what launches lost behind their completed `app.exit`, where the journal proves that only the pause of
 /// the running time came there. Every other loss refuses the stream, as it always does.
-pub(crate) fn evidence_to_exit(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<(Value, Vec<Lost>)> {
-    read(stream, ends, folders, Some(Vec::new()))
+pub(crate) fn for_unit(stream: &Path, ends: &Path, folders: &[PathBuf], expert: bool) -> Result<(Value, Vec<Lost>)> {
+    read(stream, ends, folders, expert.then(Vec::new), true)
 }
 
-fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>) -> Result<(Value, Vec<Lost>)> {
+fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>, judge: bool) -> Result<(Value, Vec<Lost>)> {
     let mut rows = Rows::open(stream)?;
     let mut wanted = BTreeSet::new();
     while let Some(r) = rows.next()? {
@@ -815,6 +865,7 @@ fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>
         solves.push(Solve::open(folder, seal, i + 1,wanted.clone())?);
     }
     let mut sums = Sums {
+        judge,
         lost,
         begun: [Some(0); WORKS.len()],
         fates: Default::default(),

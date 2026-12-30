@@ -185,6 +185,32 @@ impl Played<'_> {
             self.pictures.iter().any(|p| p.0 == look && Some(&p.1) == view.get("image")),
             "missing matched view picture",
         )?;
+        if !self.log.is_empty() {
+            let choice = self.choices.iter().find(|r| m1::is(r,"look") && nat(r,"look").ok()==Some(look))
+                .ok_or_else(|| missing("no driver look for the view"))?;
+            let seen = self.log.get((nat(choice,"row")? as usize).wrapping_sub(1)).ok_or_else(|| missing("missing capture"))?;
+            let [before,after] = list(seen,"capture")? else { return Err(missing("missing capture interval")) };
+            let (before,after) = (before.as_i64().unwrap_or(-1),after.as_i64().unwrap_or(-1));
+            let key = self.pictures.iter().find(|p|p.0==look).ok_or_else(|| missing("missing view picture"))?.2;
+            known(before>=0 && before<=after && nat(choice,"at")? >= after as u64
+                && m1::is(seen,"seen") && seen.get("frame")==view.get("image")
+                && ["device","surface"].iter().zip(key).all(|(k,v)| seen.get(k).is_none() || nat(seen,k).ok()==Some(v)),
+                "view picture does not match the capture interval or surface")?;
+            // Match the driver's 5 ms uncertainty in pictures.py. The handoff alone cannot choose an earlier frame.
+            let mut delivered = false;
+            for r in self.rows.iter().filter(|r|r.get("launch")==choice.get("launch")
+                && (m1::is(r,"frame") || m1::is(r,"delivery"))) {
+                if [nat(r,"epoch")?,nat(r,"id")?] != key[..2] { continue }
+                let stamp = [nat(r,"row")?,nat(r,"frame")?];
+                if m1::is(r,"delivery") && stamp == key[2..] {
+                    delivered = nat(r,"at")?.saturating_add(5_000_000) < before as u64;
+                }
+                if stamp.as_slice() > &key[2..] && m1::is(r,"frame") && nat(r,"at")? <= after as u64 + 5_000_000 {
+                    return Err(missing("another frame could be in the view picture"))
+                }
+            }
+            known(delivered, "view picture was not on screen before capture")?;
+        }
         let time =
             record.shown_job(look, command).map_err(|_| missing("no delivered picture following the view's run"))?;
         docs.changed("views", saves, time).ok_or_else(|| missing("no save of the views file before its run"))
@@ -214,19 +240,16 @@ impl Played<'_> {
                 // after reopening. An epoch boundary alone never starts another mix.
                 let row = string(e, "row")?;
                 let pair = (previous, row);
-                if creating
-                    && ((nat(e, "epoch")? == 1 && string(e, "command")?.starts_with("start/"))
-                        || matches!(pair, ("session.new", "session.scramble") | ("jumble.on", "jumble.scramble")))
-                {
+                if creating && nat(e, "epoch")? == 1 && string(e, "command")?.starts_with("start/") {
                     previous = row;
                     continue;
                 }
-                let setup = creating
-                    && matches!(
-                        pair,
-                        ("session.scramble", "operation.execute") | ("jumble.scramble", "jumble.word.commit")
-                    )
+                let staging = matches!(pair, ("session.new","session.scramble") | ("jumble.on","jumble.scramble"));
+                let mixing = matches!(pair, ("session.scramble","operation.execute") | ("jumble.scramble","jumble.word.commit"))
                     && e.get("origin").and_then(|o| o.get("kind")) == Some(&text("scramble"));
+                // SolveMix carries the confirmation that opened the new solve through all three commands.
+                let setup = creating && (staging || mixing) && record.creation_mix(e, mixing);
+                if setup && staging { previous = row; continue }
                 creating = false;
                 let time = if setup {
                     let (launch, action, _) = record.action(e).map_err(|_| missing("unmatched initial mix"))?;
@@ -434,10 +457,16 @@ pub(crate) fn judge(unit: Played) -> es::Judged {
     let (mut plan_changed, mut views_changed) = (None, None);
     if let Some(record) = record {
         views_changed = said.check(3, unit.view(&record, &docs, &saves));
+        if views_changed == Some(true) {
+            said.add(3, missing("the saved view source changed after the run shown in the picture"));
+        }
         if let Some(history) = said.check(1, unit.history(&record)) {
             plan_changed = docs.changed("plan", &saves, history.first);
             if docs.hashes.get("plan").is_some() && plan_changed.is_none() {
                 said.add(1, bad("plan saved after the first action on the puzzle"));
+            }
+            if plan_changed == Some(true) {
+                said.add(1, bad("the handed-in plan differs from the one saved before the first action"));
             }
             needed = states(&unit, &docs, &history, &mut said);
         }
