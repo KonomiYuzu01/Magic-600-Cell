@@ -21,7 +21,8 @@ The evidence says in rows of the kind `record` what became of each segment, by `
                                                     folders in the world, in the order of the ends; files: {stream, choices, ends: [bytes, SHA-256]}
     lost              segment, why
     open              segment 0                     another driver was killed, and this one only writes down the unit's end
-    open              segment, why                  in a long unit: this driver could not go on with it, and the next one begins another
+    open              segment, why                  in a long unit: this driver could not go on with it, and the next one begins another;
+                                                    segment 0 if it could not even begin its own
 Only `files` of the last row `kept` proves that a file is whole. The unit's result is `kept` if one segment holds the whole attempt.
 
 The form of choices.jsonl, `c600-k2-choices-1`. A line is one object in canonical JSON (names in order, no spaces, UTF-8, whole numbers only)
@@ -238,6 +239,9 @@ class Line:
             os.close(self.end)
 
 
+UNHANDED = "not handed"  # to the screen, as far as the program has said
+
+
 class Results:
     """What the program's rows say of its commits as they come: whether one is under way, or has a result that does not stand on the screen
     yet. The rows that prove a result are those that the judge asks for (`Pending` in the judge's evidence.rs). A copy has commits of its own."""
@@ -266,12 +270,17 @@ class Results:
             elif kind == "delivery" and frame in one["frames"]:
                 del self.last[owner]
 
-    def stand(self, soon: bool) -> bool:
-        """Whether nothing is under way and every result stands. A commit that changes nothing on the screen is handed to it never: `soon`
-        says that it may be too early to know that."""
-        if not soon:
-            self.last = {owner: one for owner, one in self.last.items() if one["revision"] is not None}
-        return not self.busy and not self.last
+    def waits(self) -> str | None:
+        """What a next action has to wait for, or None. A commit that changes nothing on the screen is never handed to it, so for one that is
+        UNHANDED only time tells. That time begins when nothing is under way any more: the row of a commit comes before that of its result."""
+        if self.busy:
+            return "under way"
+        return next((UNHANDED if one["revision"] is None else "not shown" for one in sorted(
+            self.last.values(), key=lambda one: one["revision"] is None)), None)
+
+    def forget(self) -> None:
+        """Nobody waits for these any longer. A commit that lands after this one is a new one."""
+        self.busy, self.last = set(), {}
 
 
 class Record:
@@ -381,14 +390,16 @@ class Record:
     def begin(self, rows: list[dict]) -> dict:
         """Goes on with the last segment, if it was closed and the program was not opened since, or begins another. `rows` is the evidence
         before this driver. The answer is what the evidence has to say of it."""
-        was = Before(rows)
+        was = Before(rows, goes_on=self.goes_on)  # it counts as the unit does, or the two would not agree at the end
         self.numbers, self.segment, self.starts, self.begun = was.numbers, was.segment, was.starts, True
         if was.resumes:
             self.safe(self.again, was.segments[was.segment][0])
         else:
             self.segment += 1
             self.safe(self.new)
-            self.segment -= self.passing  # it never began, and the next one has its number
+            if self.passing:  # it never began, and the next one has its number: this says nothing of the segment before it
+                self.segment -= 1
+                return self.unkept() | {"segment": 0}
         return self.unkept() or {"state": "goes on" if was.resumes else "began", "segment": self.segment, "starts": self.starts}
 
     def heard(self, kind: str, n: int, fields: dict) -> dict | None:
@@ -506,10 +517,14 @@ class Record:
         self.stream.put(fit(body))
         self.results.row(body)
 
-    def stand(self, soon: bool) -> bool:
-        """Whether every commit of the program has its result on the screen (`Results.stand`). A lost record asks for nothing."""
+    def waits(self) -> str | None:
+        """What the program's last commits still wait for (`Results.waits`). A lost record asks for nothing."""
         with self.lock:
-            return self.lost is not None or self.results.stand(soon)
+            return None if self.lost is not None else self.results.waits()
+
+    def forget(self) -> None:
+        with self.lock:
+            self.results.forget()
 
     def ended(self, code: int | None) -> dict:
         """The end of a launch, as far as anybody counted it. A program that was killed has said nothing of itself."""

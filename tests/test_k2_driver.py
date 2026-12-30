@@ -1225,6 +1225,12 @@ class Pauses(Case):
             self.setUp()
             self.ends(self.play(self.unit(), *[act(press("U"))] * 6, finish()), "finish", "finished")  # a short unit has one conversation
 
+    def test_the_four_ends_of_a_long_unit(self):
+        """Written out here, so that no reason comes to them or leaves them by itself."""
+        self.assertEqual(driver.OVER, {"finish", "two replies without a call", "the solver closed the program", "closed over unsaved text", "decisions used up",
+                                       "actions used up", "minutes used up", "damaged evidence", "wrong identity", "sample data"})
+        self.assertLessEqual(driver.OVER, set(driver.REASONS))
+
     def test_what_a_pause_may_follow(self):
         for reason in driver.REASONS:
             self.setUp()
@@ -3467,13 +3473,40 @@ class Private(Case):
 
     # -- 6 --
 
+    def test_r5_a_wait_that_is_given_up_is_given_up_once(self):
+        """A program that never says that a result stands costs its ten seconds once and not before each action."""
+        self.straight()
+        began = []
+
+        class Never(Recorded):
+            def do(self, action, until):
+                began.append(self.clock.now)
+                done = super().do(action, until)
+                if len(began) == 1:
+                    self.host.row("handed", id=1, opening=1, order=1)
+                return done
+        with mock.patch.object(sys.modules[__name__], "Recorded", Never):
+            self.play(self.recorded(), act(press("R"), click(1, 1), click(2, 2)), finish())
+        self.assertAlmostEqual(began[1] - began[0], driver.SETTLE + driver.RESULT, delta=0.1)
+        self.assertAlmostEqual(began[2] - began[1], driver.SETTLE, delta=0.1)
+
+    def test_6_a_segment_that_cannot_begin_says_nothing_of_the_one_before(self):
+        recorder = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {"build": "a" * 64}, {}, self.world)
+        recorder.goes_on = True
+        before = mock.Mock(numbers={}, segment=1, starts={}, resumes=False)  # the first segment was sealed, and the program was opened after it
+        with mock.patch.object(recorder, "new", side_effect=OSError(28, "full")), mock.patch.object(private_record, "Before", return_value=before) as read:
+            said = recorder.begin([])
+        self.assertEqual((said["state"], said["segment"], recorder.segment), ("open", 0, 1))
+        read.assert_called_once_with([], goes_on=True)  # it counts the rows as the unit does
+
     def test_r5_the_next_press_waits_until_the_last_result_stands(self):
         """Two turns in one list. The judge asks of every commit that its result stood on the screen before the next one came."""
         for shows, least, most in ((3.0, 3.0 - driver.SETTLE, 3.1 - driver.SETTLE), (0.0, 0.0, 0.1), (None, driver.SOON, driver.SOON + 0.1), (99.0, driver.RESULT, driver.RESULT + 0.1),
-                                         ("begun", driver.RESULT, driver.RESULT + 0.1), ("unkept", 0.0, 0.0)):
+                                         ("begun", driver.RESULT, driver.RESULT + 0.1), ("unkept", 0.0, 0.0),
+                                         ("slow", 3.1 - driver.SETTLE, 3.3 - driver.SETTLE)):  # its commit lands at 2 seconds, is handed over at 2.1 and stands at 3.1
             with self.subTest(shows=shows):
                 self.setUp()
-                pressed, due, clock = [], [], self.clock
+                pressed, due, later, clock = [], [], [], self.clock
 
                 class Late(Recorded):
                     def do(self, action, until):
@@ -3481,6 +3514,14 @@ class Private(Case):
                         return super().do(action, until)
 
                     def turn(self, name):
+                        if shows == "slow":
+                            done, number = self.solve.turn(name), {"id": self.host.works["dispatch"] + 1, "work": "dispatch"}
+                            self.host.works["dispatch"] += 1
+                            self.host.row("begin", **number, command=None, opening=1)
+                            later.extend([(clock.now + 2.0, "action", number | {"order": done["order"], "state": done["post"]}), (clock.now + 2.05, "end", number | {"fate": "committed"}),
+                                          (clock.now + 2.1, "handed", {"id": done["order"], "opening": 1, "order": done["order"]})])
+                            due.append((clock.now + 3.1, done["order"]))
+                            return
                         super().turn(name)
                         if shows == "begun":  # another commit goes on and nobody hears of its end
                             self.host.works["dispatch"] += 1
@@ -3492,6 +3533,9 @@ class Private(Case):
                             self.tick()
 
                     def tick(self):
+                        while later and later[0][0] <= clock.now and self.host:
+                            _, kind, fields = later.pop(0)
+                            self.host.row(kind, **fields)
                         while due and due[0][0] <= clock.now and self.host:
                             order = due.pop(0)[1]
                             place = {"epoch": 1, "id": 1, "row": order, "frame": order}
@@ -3519,7 +3563,10 @@ class Private(Case):
             results = private_record.Results()
             for row in rows:
                 results.row({"launch": 1, **row})
-            return results.stand(soon)
+            why = results.waits()
+            results.forget()
+            self.assertIsNone(results.waits())
+            return why is None or why == private_record.UNHANDED and not soon
         place = {"epoch": 1, "id": 1, "row": 5, "frame": 7}
         whole = [{"kind": "action", "order": 4}, {"kind": "handed", "id": 9, "order": 4}, {"kind": "done", "id": 9},
                  {"kind": "frame", **place, "actions": 3, "order": 9}, {"kind": "delivery", **place}]
@@ -3531,6 +3578,7 @@ class Private(Case):
         for at, wrong in ((2, {"id": 8}), (3, {"actions": 2}), (3, {"order": 8}), (4, {"frame": 6}), (4, {"launch": 2})):
             self.assertFalse(told(*whole[:at], whole[at] | wrong, *whole[at + 1:]), (at, wrong))
         self.assertFalse(told(*whole, {"kind": "begin", "work": "dispatch", "id": 2}))
+        self.assertFalse(told({"kind": "begin", "work": "dispatch", "id": 2}, *whole[:1]))  # too early to say that nothing will be handed over
         self.assertTrue(told(*whole, {"kind": "begin", "work": "job", "id": 2}))  # a long check: the solver may go on beside it
         self.assertTrue(told(*whole[:2], {"kind": "begin", "work": "dispatch", "id": 2}, {"kind": "stop"}))
         self.assertFalse(told(*whole[:2], {"kind": "stop", "launch": 2}))

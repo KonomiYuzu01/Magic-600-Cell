@@ -192,7 +192,10 @@ class Walk(fake.Case):
                     return head
                 unit.evidence.put = put
                 self.assertRaises(Died, self.play, unit, fake.act(fake.press("U")))
-                self.ends(self.play(self.unit(long=True), fake.finish()), "finish", "finished")
+                pressed = [call for call in self.program.calls if call == "do"]
+                result = self.play(self.unit(long=True), fake.finish())
+                self.ends(result, "finish", "finished")
+                self.assertEqual((result["used"]["actions"], len(pressed), self.program.calls.count("do")), (1, 1, 0))  # counted once, and never repeated
 
     def test_reused_message_id_in_a_new_conversation_is_a_new_reply(self):
         for step in range(2):

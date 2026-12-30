@@ -885,11 +885,15 @@ class Unit(Decisions):
         return self.window.previews() != self.given["previews"]
 
     def stands(self) -> None:
-        """Waits until the last commit's result stands on the screen, but not for ever: then the evidence says that it did not."""
-        waited = 0.0
-        while self.record and not self.record.stand(waited < SOON) and waited < RESULT and self.clock.monotonic() < self.until:
+        """Waits until the last commit's result stands on the screen, but not for ever, and for each commit once: then the evidence says that
+        it did not stand."""
+        waited = unhanded = 0.0
+        while self.record and (why := self.record.waits()) and self.clock.monotonic() < self.until:
+            if waited >= RESULT or why == "not handed" and unhanded >= SOON:
+                self.record.forget()
+                return
             self.clock.sleep(GLANCE)
-            waited += GLANCE
+            waited, unhanded = waited + GLANCE, unhanded + GLANCE * (why == "not handed")
 
     def press(self, action: dict) -> str:
         self.proven()  # the row of this action may be the one that the record has no place for
