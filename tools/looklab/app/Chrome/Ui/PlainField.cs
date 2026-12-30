@@ -7,8 +7,9 @@ namespace Magic600.Chrome;
 // is off here. A field for the solver's own words, such as the name of a macro, is a LineEdit and takes every language.
 public sealed partial class PlainField : LineEdit
 {
+    private bool ownWords;
     // Of several fields that are made at one place, the one for the solver's own words.
-    public bool OwnWords { get; init; }
+    public bool OwnWords { get => ownWords; set { if (ownWords == value) return; ownWords = value; QueueRedraw(); } }
 
     public PlainField() => Keep(this);
 

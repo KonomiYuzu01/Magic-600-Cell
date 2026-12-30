@@ -15,6 +15,7 @@ public sealed partial class RecordView : ScrollContainer
     private readonly TextEdit field = new() { Name = "RecordWords", WrapMode = TextEdit.LineWrappingMode.Boundary }; private readonly Button save, file, words; private readonly Button? window;
     // What the numbers and the tiles were made for.
     private (SolveRecord? Record, TokenSet? Tokens) made;
+    private (SolveRecord? Record, TokenSet? Tokens, RecordPlace[]? Places) madeLoose;
 
     // open: opens the window; null in the window itself.
     public RecordView(RecordModel model, ChromeFrame frame, Func<string, SolveMacro?> macro, Action export, Action? open)
@@ -39,13 +40,28 @@ public sealed partial class RecordView : ScrollContainer
         if (made != (r, t)) { made = (r, t); Make(r, t, zone); }
         head.Text = head.TooltipText = model.Head; counts.Text = r == null ? "" : RecordText.Counts(r); ends.Text = r == null ? "" : RecordText.Ends(r);
         foreach (Button one in orbits.GetChildren().OfType<Button>()) one.SetPressedNoSignal(one.HasMeta("entry") && model.Place == new RecordPlace(r!.Solve, one.GetMeta("entry").AsInt64()));
-        foreach (Node old in loose.GetChildren()) { loose.RemoveChild(old); old.QueueFree(); }
-        foreach (RecordPlace place in model.Loose) { Button other = ChromeWidgets.Tool("Other words", RecordText.Title(r!, place, zone), true); other.SetPressedNoSignal(place == model.Place); other.Pressed += () => Choose(place); loose.AddChild(other); }
+        RecordPlace[] places = model.Loose as RecordPlace[] ?? model.Loose.ToArray();
+        if (madeLoose.Record != r || madeLoose.Tokens != t || madeLoose.Places == null || !madeLoose.Places.SequenceEqual(places)) { madeLoose = (r, t, places); MakeLoose(r, places, zone); }
+        foreach (Button other in loose.GetChildren().OfType<Button>()) other.SetPressedNoSignal(other.HasMeta("solve") && model.Place == new RecordPlace(other.GetMeta("solve").AsInt64(), other.HasMeta("entry") ? other.GetMeta("entry").AsInt64() : null));
         title.Text = title.TooltipText = r == null ? "" : RecordText.Title(r, model.Place, zone); field.Visible = save.Visible = model.Writes; if (field.Text != model.Text) field.Text = model.Text;
         why.Text = why.TooltipText = model.Why ?? ""; why.Visible = model.Why != null; file.Visible = words.Visible = model.Files; words.SetPressedNoSignal(model.WithWords); if (window != null) window.Visible = model.Now && r!.Whole;
     }
 
     private void Choose(RecordPlace place) => model.Choose(place == model.Place ? new(place.Solve, null) : place);
+
+    private void MakeLoose(SolveRecord? r, RecordPlace[] places, TimeZoneInfo zone)
+    {
+        foreach (Node old in loose.GetChildren()) { loose.RemoveChild(old); old.QueueFree(); }
+        if (r == null) return;
+        foreach (RecordPlace place in places)
+        {
+            Button other = ChromeWidgets.Tool("Other words", RecordText.Title(r, place, zone), true);
+            other.SetMeta("solve", place.Solve);
+            if (place.Entry is { } entry) other.SetMeta("entry", entry);
+            other.Pressed += () => Choose(place);
+            loose.AddChild(other);
+        }
+    }
 
     private void Make(SolveRecord? r, TokenSet t, TimeZoneInfo zone)
     {

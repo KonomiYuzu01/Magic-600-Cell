@@ -199,7 +199,11 @@ public sealed class ResearchDesk
     internal string Digest(string name, string field)
     {
         if (Files.FirstOrDefault(f => f.Name == name && Readable(f)) is not { } file) return "";
-        if (!digests.TryGetValue((name, file.Sha256!, field), out string? found)) digests[(name, file.Sha256!, field)] = found = FileChoice.Digest(paths[name], field);
+        if (!digests.TryGetValue((name, file.Sha256!, field), out string? found))
+        {
+            if (!FileChoice.TryDigest(paths[name], field, out found)) return "";
+            digests[(name, file.Sha256!, field)] = found;
+        }
         return found;
     }
 

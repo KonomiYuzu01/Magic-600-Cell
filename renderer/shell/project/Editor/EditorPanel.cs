@@ -116,6 +116,7 @@ public sealed class EditorPanel : IShellModule
     private Problem? _goes;
     /// <summary>The ends of runs that the Console has, and how often the host could have been asked for the last result.</summary>
     private readonly RunEnds _ends = new();
+    private readonly VoidOnce _voided = new();
     private uint _asks;
     private readonly SolveRows _registered = new();
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
@@ -294,6 +295,7 @@ public sealed class EditorPanel : IShellModule
         ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
         ShellAdapters.Surfaces.Changed += Moved;
         ShellAdapters.Lifecycle.ModeChanged += Crossed;
+        ShellAdapters.Overlay.Session.Changed += ModulesChanged;
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -473,6 +475,15 @@ public sealed class EditorPanel : IShellModule
     // Jumble was put on or off: the text is read again for the puzzle that is there now, and a candidate for the other one goes.
     private void Crossed(string? was, string? now) => (_dirty, _checked) = (true, null);
 
+    // Customisations changed (such as putting an own copy in use or taking it back): refresh an importing script's diagnosis.
+    private void ModulesChanged()
+    {
+        if (_ask != null && ScriptImports.In(_ask.Text))
+        {
+            _dirty = true;
+        }
+    }
+
     // The field stands in another window: the host learns whose the main window's keys are now.
     private void Moved() => Focus(_focused);
 
@@ -543,7 +554,8 @@ public sealed class EditorPanel : IShellModule
         _again = Away;
         var text = _code.Text;
         var digest = ServiceAnswers.Hash(text);
-        var (author, lineage, puzzle) = (_ask?.Author, _ask?.Lineage ?? "[]", _puzzle);
+        string? author;
+        string lineage, puzzle = _puzzle;
         if (Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty) == HostLibrary.Ok)
         {
             using var told = JsonDocument.Parse(Context.Host.Answer(Context.HostHandle));
@@ -557,6 +569,12 @@ public sealed class EditorPanel : IShellModule
                 Tell(_record, notice);
             }
         }
+        else
+        {
+            (author, lineage) = ("unknown", "[]");
+            Tell(_whose, ScriptField.Whose(author, lineage));
+            _keep.Visible = false;
+        }
         var stands = ScriptImports.In(text) && Context.Host.OverlayCopies(Context.HostHandle, ScriptImports.Ask) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : string.Empty;
         var ask = new TextAsk(text, digest, author, lineage, Modules: ScriptImports.With(puzzle, stands));
         if (ask.Same(_ask))
@@ -565,6 +583,11 @@ public sealed class EditorPanel : IShellModule
         }
         // What was found in the text of before is not of this one.
         Unread(ask);
+        if (_press.Waits && !_press.For(ask))
+        {
+            _press.Ends();
+            Say(EditorWords.ChangedUnchecked);
+        }
         _checks.Ask(ask);
     }
 
@@ -931,9 +954,9 @@ public sealed class EditorPanel : IShellModule
         var ask = _ask!;
         // The library's handle is the worker's until it has no text left.
         var step = _press.Step((_script, Open, ShellAdapters.Lifecycle.Open.Puzzle), ask, _checked?.Of, _checks.Busy);
-        if (step == ActivateStep.Gone)
+        if (step is ActivateStep.Gone or ActivateStep.Changed)
         {
-            Say(EditorWords.OtherSolve);
+            Say(step == ActivateStep.Changed ? EditorWords.ChangedUnchecked : EditorWords.OtherSolve);
             return;
         }
         if (step == ActivateStep.Check)
@@ -1002,7 +1025,8 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Says how the host's newest run ended, and refuses a job whose program the host does not hold.</summary>
     private void Pump()
     {
-        if (_wait.Over(ShellAdapters.Views.Waits, _says))
+        var waitEnded = _wait.Over(ShellAdapters.Views.Waits, _says);
+        if (waitEnded)
         {
             Say(EditorWords.WaitsNoMore);
         }
@@ -1022,12 +1046,14 @@ public sealed class EditorPanel : IShellModule
             D03.DocumentProblems.Ran(RunLines.Of(null, row, job, null, $"{code}: {detail}", true));
         }
         // Each end is kept until the window has it, so a run that ended while nobody looked is told too.
+        var endedAny = false;
         if (host.ProgramEnds(Context.HostHandle, _ends.Session, _ends.Last) == HostLibrary.Ok)
         {
             var (last, ends) = (_ends.Last, host.Answer(Context.HostHandle));
             D03.DocumentProblems.Ran(_ends.Read(ends), _ends.Left);
+            endedAny = _ends.Last != last;
             // The newest run says more below. One that is not the newest any more ends its line here.
-            foreach (var (row, words) in _ends.Last == last ? [] : EditorWords.Ends(ends))
+            foreach (var (row, words) in !endedAny ? [] : EditorWords.Ends(ends))
             {
                 _lines.Ended(row, words);
                 if (_status.Text == EditorWords.Runs(row))
@@ -1037,8 +1063,8 @@ public sealed class EditorPanel : IShellModule
             }
         }
         // The host writes its whole answer anew for each question. A long one is asked for less often, so that what one run
-        // left holds no later frame back.
-        if (_asks++ % (1 + Math.Min(_shown.Length / 100_000, 60)) != 0)
+        // left holds no later frame back; when a wait or a run just ended, poll at once so "no longer waits" does not stand late.
+        if (!waitEnded && !endedAny && _asks++ % (1 + Math.Min(_shown.Length / 100_000, 60)) != 0)
         {
             return;
         }
@@ -1105,8 +1131,9 @@ public sealed class EditorPanel : IShellModule
         {
             var detail = ended.GetProperty("detail").GetString();
             Say(EditorWords.Ended(status, detail));
-            // The Console has a run's end since it ended. A later change that made its result void is an entry of its own.
-            if (status == "completed" && result.GetProperty("state").GetString() == "void")
+            // The Console has a run's end since it ended. A later change that made its result void is an entry of its own, once per job.
+            if (status == "completed" && result.GetProperty("state").GetString() == "void"
+                && _voided.Take(run.GetProperty("job").GetUInt64(), result.GetProperty("job").GetUInt64()))
             {
                 D03.DocumentProblems.Ran(RunLines.Of(null, $"tool.{result.GetProperty("module").GetString()}.{result.GetProperty("entry").GetString()}",
                     result.GetProperty("job").GetUInt64(), null, $"{code}: {detail}", true));
@@ -1168,6 +1195,7 @@ public sealed class EditorPanel : IShellModule
             _active.Clear();
             _runs.Clear();
             _lines.Forget();
+            _voided.Reset();
             _shown = string.Empty;
             _goes = null;
             // Why the field takes no change may be of the solve that is open now.
@@ -1274,7 +1302,7 @@ public sealed class EditorPanel : IShellModule
             Unread(null);
             Say(why);
         }
-        else if (anew || _ask == null)
+        else if (anew)
         {
             _dirty = true;
             Sync(Opened);
@@ -1283,16 +1311,28 @@ public sealed class EditorPanel : IShellModule
                 Back();
             }
         }
+        else if (_ask == null)
+        {
+            _dirty = true;
+            Sync();
+        }
         _aside = aside;
     }
 
     // The line goes with the script that it was said on. What a read said of the text is said again by the next one, so it does not stay.
     private void Leaves()
     {
-        var line = _press.Ends() ? new SaidLine(EditorWords.LeftUnchecked)
+        var waited = _press.Ends();
+        var open = ShellAdapters.Services.Set.Documents.Select(document => document.Id).ToArray();
+        var said = waited ? (_script != null && !open.Contains(_script) ? EditorWords.ClosedUnchecked : EditorWords.LeftUnchecked) : null;
+        var line = said != null ? new SaidLine(said)
             : _says == _found || _status.Text == StillRead ? SaidLine.None : new SaidLine(_status.Text, _value, _opens);
         _lines.Leaves(_script, _document, line);
-        _lines.Only(ShellAdapters.Services.Set.Documents.Select(document => document.Id));
+        _lines.Only(open);
+        if (said != null)
+        {
+            Tells?.Invoke(said, true);
+        }
     }
 
     // And it comes back with it, after the text was asked for: a line that is there then is no line of before (_before), and a read leaves it.
@@ -1324,6 +1364,7 @@ public sealed class EditorPanel : IShellModule
         ShellAdapters.Surfaces.Put(Surfaces.Editor, null);
         ShellAdapters.Surfaces.Changed -= Moved;
         ShellAdapters.Lifecycle.ModeChanged -= Crossed;
+        ShellAdapters.Overlay.Session.Changed -= ModulesChanged;
         ShellAdapters.Services.Edits(null);
         _checks?.End();
         if (_code is { } code)

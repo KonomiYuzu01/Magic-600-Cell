@@ -580,6 +580,15 @@ public sealed class DocumentSet
     /// <summary>K2 P3: the session's recorder started or stopped.</summary>
     public void Record(bool on) => opened[0].Records = on;
 
+    /// <summary>X-3: note for Save As when another open script already carries the same file name.</summary>
+    public string SameNameNote(HeldDocument of, string saved)
+    {
+        if (of.Kind != DocumentKind.Script) return "";
+        string name = Path.GetFileName(saved);
+        return opened.Any(other => other.Kind == DocumentKind.Script && !of.Is(other.Held) && string.Equals(other.Name, name, StringComparison.OrdinalIgnoreCase))
+            ? " · another open script also has this name" : "";
+    }
+
     /// <summary>K2 P3: takes the host's compile of a document at the text that it was asked for. Null when that document is
     /// closed, also where another has its name now, or has another text, though of the same bytes: the answer is then
     /// dropped.</summary>

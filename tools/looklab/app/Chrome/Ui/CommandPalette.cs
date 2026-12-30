@@ -330,8 +330,14 @@ public sealed partial class CommandPalette : ChromeOverlay
     // The acceptance run of 8 December 2026 (A15): the footer read "1 commands"; a count takes the plural only when not one.
     internal static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
 
+    private void SyncIme()
+    {
+        if (Query is PlainField plain) plain.OwnWords = PaletteModel.TakesOwnWords(Query.Text, AliasFor != null, Model.Waits(Query.Text));
+    }
+
     private void Refresh(bool search = true)
     {
+        SyncIme();
         if (search) Rows = Find();
         ShowOver();
         Selected = Rows.Count == 0 ? 0 : Math.Clamp(Selected, 0, Rows.Count - 1);

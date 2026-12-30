@@ -101,6 +101,7 @@ internal static partial class Program
         {
             ActivateStep step = Press.Step((Script, Solve), Shown, clean, Reads.Checks.Busy);
             if (step == ActivateStep.Gone) Said.Add("gone");
+            if (step == ActivateStep.Changed) Said.Add("changed");
             if (step == ActivateStep.Check) { Said.Add("checks"); Reads.Checks.Ask(Shown with { Candidate = true }); }
             if (step == ActivateStep.Switch) { Active.Add(clean!.Text); Said.Add("active"); }
         }
@@ -132,11 +133,12 @@ internal static partial class Program
     {
         // Changed after a clean check.
         var panel = new K2EditorPress(); panel.Checks(); panel.Reads.Began(); panel.Ends(); panel.Text = "two"; panel.Activate(); Equal(panel.Active.Count, 0, "a changed text is active unchecked"); panel.Reads.Began(); panel.Ends(); Sequence(panel.Active, new[] { "two" });
-        // Changed while the press waits: the answer is of the text of before, and the new one is checked in its turn.
-        panel = new K2EditorPress(); panel.Activate(); panel.Reads.Began(); panel.Text = "two"; panel.Ends(); Equal(panel.Active.Count, 0, "the check of another text counts"); Check(panel.Press.Waits, "the press is lost"); panel.Reads.Began(); panel.Ends();
-        Sequence(panel.Active, new[] { "two" }, "the text that was changed"); Sequence(panel.Reads.Read, new[] { "digest of one", "digest of two" });
-        // Changed after the answer and before the next frame.
-        panel = new K2EditorPress(); panel.Activate(); panel.Reads.Began(); panel.Reads.Go(); panel.Reads.Idle(); panel.Text = "two"; panel.Frame(); Equal(panel.Active.Count, 0); panel.Reads.Began(); panel.Ends(); Sequence(panel.Active, new[] { "two" });
+        // Changed while the press waits: the press held for the text that stood there and ends with a sentence; the newer text activates only on a new press.
+        panel = new K2EditorPress(); panel.Activate(); panel.Reads.Began(); panel.Text = "two"; panel.Ends(); Equal(panel.Active.Count, 0, "the check of another text counts"); Check(!panel.Press.Waits, "the press held on for edited text"); Sequence(panel.Said, new[] { "checks", "changed" }, "edited text end");
+        panel.Activate(); panel.Reads.Began(); panel.Ends(); Sequence(panel.Active, new[] { "two" }, "the text that was changed"); Sequence(panel.Reads.Read, new[] { "digest of one", "digest of two" });
+        // Changed after the answer and before the next frame: also ends the press instead of activating the edit.
+        panel = new K2EditorPress(); panel.Activate(); panel.Reads.Began(); panel.Reads.Go(); panel.Reads.Idle(); panel.Text = "two"; panel.Frame(); Equal(panel.Active.Count, 0); Check(!panel.Press.Waits, "the press held on after edit"); Sequence(panel.Said, new[] { "checks", "changed" }, "edited after check");
+        panel.Activate(); panel.Reads.Began(); panel.Ends(); Sequence(panel.Active, new[] { "two" });
         // The same bytes of another author, of other modules or for another puzzle are another text.
         TextAsk own = K2EditorText("one"); foreach (TextAsk other in new[] { K2EditorText("one", "imported"), own with { Modules = "pick_2" }, own with { Lineage = "[1]" } }) Equal(new ActivatePress().Step("here", other, own, false), ActivateStep.Check, "a check of another class counts");
     }
