@@ -1,13 +1,13 @@
 edition "6cs-1";
-# Compactified stereographic projection maps S^3 smoothly into a 3-ball around a one-number movable pole without spikes.
-# It teaches monotone stereographic unfolding r' = R*r_s/(1+r_s): sliding pole_turn turns caps inside out without fold-back.
-# In binary32, 4 Newton steps give 4D norm and 6 steps give 3D radius within 2e-7 past 0.05 (~0.015% of S^3 excluded at the pole).
-# Change pole_turn (~24"0" for +w, ~24"0.75", or ~24"1" for +x) to slide the pole, and ball_radius (~24"1.75" or ~24"2.5") to resize.
+# Pair with 06_fibre_colours and keep ball_radius the same. With built-in colours, follow a cap towards the rim.
+# Stereographic distance r fits into a ball of radius R by sending r to R*r/(1+r).
+# Points near the pole spread out most. A small cap around the pole (~0.015% of S^3) is left out.
+# Set pole_turn to ~24"0" for a pole at +w or ~24"1" for +x. Different caps now reach the edge.
 stage vertex movable_pole ops 68 overdraw 108;
 
 export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {
     let pole_turn = ~24"0.75";
-    let ball_radius = ~24"2.25";
+    let ball_radius = ~24"3.125";
     let x_sq = approx_mul(x, x);
     let y_sq = approx_mul(y, y);
     let z_sq = approx_mul(z, z);

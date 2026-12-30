@@ -56,21 +56,42 @@ The checker refuses rule violations with `LG2:type.stage_rule_violation` (and ba
 ## Beginning from an example
 
 Choose a map and a colour stage together. Change the named values at the top of `main`, update `ops` if you add
-or remove steps, and translate headless with `c600-stage-hlsl`.
+or remove steps, and translate headless with `c600-stage-hlsl`. The pictures use sticker shrink 0.82 and cell shrink
+0.76, except for the two views of the ball, which use cell shrink 0.46875.
 
-| Map | Colour | What to look for |
+| Map | Colour | View and what to look for |
 | --- | --- | --- |
-| [01 Hopf rings](../../renderer/bridge/editor/src/examples/stages/01_hopf_rings.6cs) | [06 Soft depth light](../../renderer/bridge/editor/src/examples/stages/06_soft_depth_light.6cs) | Start in the reference view. Count ten centre stickers around a small loop, then follow its row around the centre of the picture. |
-| [02 Cap shells](../../renderer/bridge/editor/src/examples/stages/02_cap_shells.6cs) | [04 Fourth contours](../../renderer/bridge/editor/src/examples/stages/04_fourth_contours.6cs) | To read the fourth coordinate, 04 needs 02 with the same `lobe_span`. The gold waist marks zero. |
-| 02 Cap shells | 06 Soft depth light | Set cell shrink to 0.5625 to open gaps between the caps. Follow either globe from its bright front to the cool rim. Set `tint` to zero to remove the change of hue with direction. |
-| [03 Movable pole](../../renderer/bridge/editor/src/examples/stages/03_movable_pole.6cs) | Built-in | Move the pole with `pole_turn` and watch which cap expands towards the edge. |
-| Built-in | [05 Cap shell colours](../../renderer/bridge/editor/src/examples/stages/05_cap_shell_colours.6cs) | The gold cap follows its home class. The shells stay centred on the chosen point in 3D. |
+| [01 Hopf rings](../../renderer/bridge/editor/src/examples/stages/01_hopf_rings.6cs) | Built-in | In the reference view, count ten centre stickers around a loop. Follow the gaps to find the next loop in its row. |
+| [02 Cap shells](../../renderer/bridge/editor/src/examples/stages/02_cap_shells.6cs) | Built-in | In the reference view the two hemispheres meet at a narrow waist. |
+| [03 Movable pole](../../renderer/bridge/editor/src/examples/stages/03_movable_pole.6cs) | Built-in | Start in the fivefold view below. Change `pole_turn` and watch which caps open out towards the rim. |
+| 02 Cap shells | [04 Fourth contours](../../renderer/bridge/editor/src/examples/stages/04_fourth_contours.6cs) | Keep the reference view and match `lobe_span` in both files. The gold waist marks zero in the fourth coordinate. |
+| Built-in | [05 Cap shell colours](../../renderer/bridge/editor/src/examples/stages/05_cap_shell_colours.6cs) | Turn cap 0 towards the front of the ball. Gold follows its home class while the shells stay centred on the chosen point in 3D. |
+| 03 Movable pole | [06 Fibre colours](../../renderer/bridge/editor/src/examples/stages/06_fibre_colours.6cs) | Keep the fivefold view and match `ball_radius` in both files. Look between the five outer caps for coloured bands winding around the central star. |
+
+### Counting fibres in 01
 
 01 is a diagram of the 600 cell centres. After a turn in the `y,z` plane by `atan(1/φ)`, write a unit centre as
 `(a,b) = (x+iy,z+iw)`. Turning both complex numbers through the same angle traces a closed Hopf fibre.
 The ten centres on each fibre share the same base point `(2a conjugate(b), |a|² − |b|²)`. Its last coordinate
 selects a torus. The seven rows contain 5, 10, 10, 10, 10, 10 and 5 fibres from the inside out.
 
-The map spreads the rows apart and uses depth to alternate their brightness. With cell shrink 0.76 and sticker
-shrink 0.82, only the centre sticker of each cell has area in this view. The other stickers project onto the axis.
-Turning the view moves the centres out of alignment with this choice of fibres.
+The map spreads the rows apart in a plane. Only the centre sticker of each cell has area in this view.
+The other stickers project to the origin. Turning the view moves the centres out of alignment with this choice of fibres.
+
+### Following fibres through the ball in 03 and 06
+
+To reproduce the fivefold view, start in the reference frame. Turn the `y,z` plane by `atan(1/φ)` so that
+`(0,1,φ,0)` points along +z, then turn +w to the pole of 03 in the `x,w` plane. Here φ is the golden ratio.
+For the default `pole_turn` of 0.75 the pole is `(0.96,0,0,0.28)`. Compare the same caps with and without 06.
+
+03 fits stereographic radius `r` into a ball of radius `R = 3.125` by sending it to `R r / (1 + r)`.
+06 reverses the map at each visible point `p = (x,y,z)`. Write `q = |p|` and `g = R − q`.
+The unit point in the pole frame is `(a,b,c,d) = (2g p, q² − g²) / (q² + g²)`. This also works at the centre
+and the rim. The Hopf base point is `(2(ac+bd), 2(bc−ad), a²+b²−c²−d²)`. It stays fixed as `a+ib` and
+`c+id` turn together, so each fibre keeps one colour before facet lighting.
+
+The outside of the ball covers much of the middle. To give the visible fibres more of the palette, `spread`
+magnifies the region near the south pole of the base sphere. The three dark lines mark heights −0.5, 0 and 0.5
+on that rescaled sphere. Each height picks out a torus. Set `ink` to zero to take the lines away, or `twist`
+to zero to stop the palette turning with height. The gaps reveal parts of the linked circles. A single view
+cannot show their full paths through the opaque pieces.

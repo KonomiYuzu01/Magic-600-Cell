@@ -1,9 +1,9 @@
 edition "6cs-1";
-# Use 06_soft_depth_light at cell shrink 0.76 and sticker shrink 0.82. Follow ten centre stickers around a loop.
-# Each loop is a Hopf fibre. The seven concentric rows stand for nested tori with 5, 10, 10, 10, 10, 10 and 5 fibres.
-# Start in the reference view. Turning breaks the alignment. Only each cell's centre sticker has area here.
-# Try ring_scale ~24"0.875" to bring the rows in or loop_radius ~24"0.125" to tighten the little loops.
-stage vertex hopf_rings ops 208 overdraw 108;
+# Use built-in colours in the reference view with cell shrink 0.76 and sticker shrink 0.82.
+# Follow ten centre stickers round one loop. Each loop stands for a Hopf fibre.
+# Seven rows stand for nested tori with 5, 10, 10, 10, 10, 10 and 5 fibres. Turning breaks this alignment.
+# Try loop_radius ~24"0.15625" to tighten each loop and leave wider gaps between loops.
+stage vertex hopf_rings ops 193 overdraw 108;
 
 fn ramp(v: Approx<P24>) -> Approx<P24> effects [] {
     let low = display_if(approx_less(v, ~24"0"), ~24"0", v);
@@ -36,8 +36,8 @@ fn fifths(east: Approx<P24>, north: Approx<P24>) -> Approx<P24> effects [] {
 }
 
 export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {
-    let ring_scale = ~24"1";
-    let loop_radius = ~24"0.15625";
+    let ring_scale = ~24"1.046875";
+    let loop_radius = ~24"0.203125";
 
     # The cell is tangent to the unit sphere. Squared distance from its centre is
     # |q|^2 - 1, unchanged by view turns. Taper to the axis in the gap after sticker 0.
@@ -71,14 +71,6 @@ export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -
     let steps = approx_add(first, approx_add(second, third));
     let level = display_if(south, approx_neg(steps), steps);
     let row = approx_add(~24"2", approx_mul(~24"0.5", level));
-    # Alternate light and dark rows so the eye can follow a torus across the gaps.
-    # Join the reference depths with the same ramps as the radii.
-    let bright = display_if(south, ~24"0.875", ~24"0.75");
-    let dark = display_if(south, ~24"0.375", ~24"0.4375");
-    let rim = display_if(south, ~24"0.6875", ~24"0.84375");
-    let mid = approx_add(~24"0.53125", approx_mul(first, approx_sub(bright, ~24"0.53125")));
-    let beyond = approx_add(mid, approx_mul(second, approx_sub(dark, bright)));
-    let depth = approx_add(beyond, approx_mul(third, approx_sub(rim, dark)));
 
     # Fold the five sectors about their midlines. Spread each pair towards the
     # quarter-sector marks so neighbouring loops have room. Keep the cyclic order.
@@ -117,10 +109,9 @@ export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -
     let px = approx_add(east, approx_mul(scale, u));
     let py = approx_add(north, approx_mul(scale, v));
 
-    # Carry the common phase around each loop and compensate for the camera at z=5.
+    # The common phase carries each centre round its loop in the plane of the diagram.
     let phase = approx_div(loop_radius, length_floor(aa));
-    let lens = approx_mul(focus, approx_sub(~24"1", approx_div(depth, ~24"5")));
-    let out_x = approx_mul(lens, approx_add(px, approx_mul(phase, x)));
-    let out_y = approx_mul(lens, approx_add(py, approx_mul(phase, ay)));
-    return record { x = out_x, y = out_y, z = depth };
+    let out_x = approx_mul(focus, approx_add(px, approx_mul(phase, x)));
+    let out_y = approx_mul(focus, approx_add(py, approx_mul(phase, ay)));
+    return record { x = out_x, y = out_y, z = ~24"0" };
 }
