@@ -741,6 +741,9 @@ class RehearseTest(unittest.TestCase):
         rep2 = self._run_rehearse(["M1"], out2, win_factory=lambda w, c: ScriptHostWindow(w, c, build=self.build_id))
         self.assertTrue(rep2["tasks"][0]["playable"])
         stream = next((out2 / "M1" / "records").rglob("stream.jsonl"))
+        # A folder that a driver left before the evidence knew of it is no segment, wherever its name stands in the order.
+        (stream.parent.parent / f"left-{stream.parent.name}").mkdir()
+        self.assertEqual(rehearse.verify_record(out2 / "M1" / "unit" / "evidence", out2 / "M1" / "records")[0], True)
         stream.write_bytes(stream.read_bytes()[:-10])
         ok, why = rehearse.verify_record(out2 / "M1" / "unit" / "evidence", out2 / "M1" / "records")
         self.assertFalse(ok)

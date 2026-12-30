@@ -83,7 +83,6 @@ public sealed partial class OverlaySession
         var tracker = _window!.Tracker;
         if (MarkOf(tracker.Current) != MarkOf(step)) return false;
         if (_input == null) return true;
-        LayoutChangesNow();
         long by = _by;
         _by = 0;
         if (_pending.Count > 0 && ReferenceEquals(_pending[^1].Press, _input))

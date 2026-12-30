@@ -82,12 +82,16 @@ internal static partial class Program
         Equal(w.Model.PairRatio, .6);
         w.Arrange(.72); w.Frame();
         Equal(string.Join(" ", told), "7 0 0", "the input of an undo was named");
+        // A change that no input made, and an input that has the frame laid out before its turn: it only records what stands there.
+        w.Model.SetPairArrangement(w.Model.PairArrangement, .45);
+        w.Overlay.LayoutInput(UserEvent.Click("e")); now = 12; w.Tracker.Record(); now = 0; w.Frame();
+        Equal(string.Join(" ", told), "7 0 0 0", "the input that recorded a change was named for it");
         // Two that wait keep their own, and a drag is one step under the press that began it.
         busy = true;
         Change(9, .5, "c"); w.Tracker.Record();
         Change(10, .55, "d"); w.Tracker.Record(); w.Arrange(.57);
         busy = false; w.Frame();
-        Equal(string.Join(" ", told), "7 0 0 9 10", "steps that waited");
+        Equal(string.Join(" ", told), "7 0 0 0 9 10", "steps that waited");
     }
 
     private static void HandSkipsWindowChanges()
