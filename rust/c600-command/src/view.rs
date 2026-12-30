@@ -14,7 +14,7 @@
 //! for either row: KN5.21 has no completion kind for them, and what follows (the view's first run, a close's cancelled
 //! lane work) is the view model's, under its own command IDs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use c600_kernel::json::Value;
 
@@ -52,7 +52,7 @@ impl FilmInputs {
     pub fn play<E>(
         &self,
         solve: u64,
-        mut keep: std::collections::BTreeSet<u64>,
+        finishes: BTreeSet<u64>,
         stop: &mut dyn FnMut() -> bool,
         mut emit: impl FnMut(u64, State, bool) -> Result<bool, E>,
         unread: impl Fn(u64) -> E,
@@ -78,13 +78,7 @@ impl FilmInputs {
             entries.push(t.order);
         }
         drop(layer);
-        // Reserve the opening, the last entry and all orbit finishes, then space the rest evenly.
-        keep.retain(|order| entries.binary_search(order).is_ok());
-        keep.insert(solve);
-        keep.extend(entries.last().copied());
-        entries.retain(|order| !keep.contains(order));
-        let slots = entries.len().min(MAX_POSITIONS.checked_sub(keep.len()).ok_or_else(|| unread(solve))?);
-        keep.extend((1..=slots).map(|i| entries[i * entries.len() / slots - 1]));
+        let keep = shown(solve, finishes, entries).ok_or_else(|| unread(solve))?;
 
         let (whole, mut layer) = (spans < MAX_POSITIONS, start()?);
         let state = |l: &CommandLayer| match l.jumbled() {
@@ -136,6 +130,19 @@ impl FilmInputs {
         }
         Ok(())
     }
+}
+
+/// The entries that a record of at most [`MAX_POSITIONS`] shows, of `entries` in order: the opening, the last one, all of
+/// them that finished an orbit, and of the rest as many as there is room for, evenly spaced.
+fn shown(solve: u64, finishes: BTreeSet<u64>, mut entries: Vec<u64>) -> Option<BTreeSet<u64>> {
+    let mut keep = finishes;
+    keep.retain(|order| entries.binary_search(order).is_ok());
+    keep.insert(solve);
+    keep.extend(entries.last().copied());
+    entries.retain(|order| !keep.contains(order));
+    let slots = entries.len().min(MAX_POSITIONS.checked_sub(keep.len())?);
+    keep.extend((1..=slots).map(|i| entries[i * entries.len() / slots - 1]));
+    Some(keep)
 }
 
 /// `view.open`.
@@ -191,4 +198,26 @@ pub trait Views: Send + Sync {
 
     /// Closes the further view `view`. Global, Local and an unknown view are `EV3:input.view_not_closable`.
     fn close(&mut self, command: &str, view: &str) -> Result<(), Error>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The edge of a record's budget: as many entries as it holds beside the opening are all shown, and from the next one on
+    /// some are left out, but never the opening, the last one or the finish of an orbit, however close these are together.
+    #[test]
+    fn a_record_past_its_budget_keeps_every_finish_and_the_last_entry() {
+        let (solve, last) = (7, MAX_POSITIONS as u64);
+        let finishes: BTreeSet<u64> = (9..40).chain(900..940).chain([last - 1, last]).collect();
+        for more in [0, 6, 7, 8, 5_000, 100_000] {
+            let entries: Vec<u64> = (solve + 1..=last + more).collect();
+            let kept = shown(solve, finishes.clone(), entries.clone()).unwrap();
+            assert_eq!(kept.len(), MAX_POSITIONS.min(entries.len() + 1), "{more}");
+            assert!(kept.is_superset(&finishes) && kept.first() == Some(&solve), "{more}");
+            assert_eq!(kept.last(), entries.last(), "{more}");
+        }
+        let elsewhere = shown(solve, [3, 5_000_000].into(), vec![8, 9]).unwrap();
+        assert_eq!(elsewhere, [7, 8, 9].into(), "a finish that is not in the record is not shown");
+    }
 }

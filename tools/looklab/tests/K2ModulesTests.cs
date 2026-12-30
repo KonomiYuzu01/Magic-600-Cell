@@ -305,5 +305,7 @@ internal static partial class Program
         string adapter = Repo("renderer/shell/project/ShellAdapters.Modules.cs"); K2P4InOrder(adapter.Split("string? IModulesWindow.Own(string text)")[1].Split("\n    }\n")[0], "an example", "Services.Fresh(text, () => ShellAdapters.Editor.Own(text))", "why == null", "Close()");
         Check(adapter.Split("string? IModulesWindow.Fresh(string text)")[1].Split("\n    }\n")[0].Contains("Services.Fresh(text);", StringComparison.Ordinal), "a text of the host is the solver's own");
         Check(Repo(K2ModulesPanel).Contains("internal void Own(string text) => Context.Host.ProgramText(Context.HostHandle, ServiceAnswers.Hash(text), Typed, string.Empty);", StringComparison.Ordinal), "the route of an example");
+        // Two scripts can have one text, so the host is told which of them the field shows.
+        Check(Repo(K2ModulesPanel).Contains("route == Opened && _script != null ? JsonSerializer.Serialize(new[] { _script }) : string.Empty", StringComparison.Ordinal), "the script that was opened");
     }
 }

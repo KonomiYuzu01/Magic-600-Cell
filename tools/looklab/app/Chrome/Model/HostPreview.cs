@@ -24,6 +24,9 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
 {
     /// <summary>How many letters of the word at work are turned, and of how many, or null.</summary>
     public (ulong Done, ulong Total)? Turned { get; init; }
+    /// <summary>Whether a script made its word that has another text by now. It still commits: it is the word that is shown.</summary>
+    public bool Older { get; init; }
+    public const string TextChanged = " \u00b7 its script has changed since";
     public const string NotShown = "the whole preview has not been on the screen yet, so nothing was committed; press again once it stands there";
     public const string Unread = "the session does not say which preview it holds, so nothing can be committed";
     public const string KeysFirst = "a key on its way goes first";
@@ -46,6 +49,7 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
             end.ValueKind == JsonValueKind.Null ? null : new PreviewEnd(end.GetProperty("preview").GetUInt64(), end.GetProperty("state").GetString()!),
             work.ValueKind == JsonValueKind.Null ? null : new WordAtWork(work.GetProperty("preview").GetUInt64(), work.GetProperty("letters").GetInt32()))
         {
+            Older = root.TryGetProperty("older", out JsonElement older) && older.GetBoolean(),
             Turned = work.ValueKind != JsonValueKind.Null && work.TryGetProperty("done", out JsonElement done) ? (done.GetUInt64(), work.GetProperty("letters").GetUInt64()) : null,
         };
     });

@@ -1054,6 +1054,39 @@ fn turns_read_from_a_programs_macro_stay_the_programs() {
     assert_eq!(turns(&page(&mut f, 2, 0).unwrap()), [turn(1, 0, "(ad)(bc)")]);
 }
 
+/// Never: letters that were read from a macro that somebody else than the solver had a part in are the solver's own once the
+/// session was opened again. The list is kept with the session, once for each macro, and a word of the solver's is not on it.
+#[test]
+fn turns_read_from_a_macro_stay_its_makers_after_a_reopen() {
+    let mut f = fixture();
+    let tool = program(Author::BuiltIn);
+    f.keep("tool", &[7, -8, 1200], &tool);
+    f.keep("mixed", &[7, 9], &manual(&[&tool]));
+    f.keep("mine", &[5, 6], &manual(&[]));
+    let read = |f: &mut Fixture, name: &str| {
+        let asked = [("macro", revision(name, 1)), ("after", Value::Int(0)), ("limit", Value::Int(8))];
+        f.layer.macro_word(&json::object(asked)).unwrap()
+    };
+    for name in ["tool", "mixed", "mine"] {
+        f.write(MACRO_SAVE_ROW, save(name, stored(name)));
+        read(&mut f, name);
+    }
+    let handed = f.layer.store().handed.clone();
+    assert!(!handed.is_empty(), "it is written down");
+    read(&mut f, "tool");
+    assert_eq!(f.layer.store().handed, handed, "and once");
+
+    let mut again = reopened(f.layer.store().clone());
+    let mut typed = |letters: &[i64]| {
+        again.look(json::object([("draft", recipe(letters))]));
+        (again.label(), again.layer.preview().unwrap().origin.clone())
+    };
+    let producer = |label: Option<Value>| label.and_then(|label| label.get("producer").cloned());
+    assert_eq!(producer(typed(&[7, -8, 1200]).0), Some(text("program")));
+    assert_eq!(typed(&[7, 9]).1, None, "whose the mixed one is, is not known, as before the reopen");
+    assert_eq!(typed(&[5, 6]), (None, Some(Origin::Typed)));
+}
+
 /// Never: letters that only the library knows as a program's are saved as the solver's own. Nothing was committed and no
 /// run of this opening gave them, so no other list has them.
 #[test]

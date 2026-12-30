@@ -390,7 +390,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
         self.assertIn("_code.TextChanged += Changed;", panel)
         sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
-        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty)"),
+        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, opened)"),
                         sync.index("_library.SetAuthor(_editor, "))
         show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
         self.assertIn("Sync(Opened);", show)

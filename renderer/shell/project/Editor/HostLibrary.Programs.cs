@@ -38,9 +38,9 @@ public sealed unsafe partial class HostLibrary
 
     /// <summary>
     /// Says that the editor's document changed: to the text with <paramref name="digest"/>, or empty when the digest is
-    /// not known yet, by the route <paramref name="route"/>: typed, imported or forked, the last with
-    /// <paramref name="lineage"/> (a JSON array of module names, the parent first; otherwise empty). A run in progress is
-    /// void from then on.
+    /// not known yet, by the route <paramref name="route"/>: typed, imported, forked or opened. <paramref name="lineage"/> is a
+    /// JSON array: for forked of module names, the parent first, and for opened of the id of the session's script alone; otherwise
+    /// it is empty. A run in progress is void from then on.
     /// </summary>
     public int ProgramText(IntPtr host, string digest, string route, string lineage)
     {
