@@ -8,7 +8,7 @@ use unit::{rested, ended_launch};
 
 mod mechanics;
 mod reader;
-mod record;
+pub(crate) mod record;
 pub use mechanics::Model;
 use mechanics::{word, Walk, Work};
 
