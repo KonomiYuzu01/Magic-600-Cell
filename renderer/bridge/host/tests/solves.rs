@@ -3,6 +3,7 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod clock;
 mod last;
 
 use std::collections::BTreeMap;
@@ -459,22 +460,35 @@ fn five_hundred(long: Option<u64>) {
     let mut expected: Vec<u64> = (0..500).collect();
     expected.sort_by_key(|&n| (copy(n), std::cmp::Reverse((n * 7919) % 500)));
 
-    let (mut names, mut slowest, mut asked, began) = (Vec::new(), Duration::ZERO, 0, Instant::now());
+    // The page that is asked for next is held before the folder is looked at, so a call that looked itself, or waited for
+    // the look, would wait until its gate runs out.
+    let held: Arc<Mutex<Option<clock::GatePass>>> = Arc::default();
+    let holds = Arc::clone(&held);
+    // SAFETY: a live handle between two calls.
+    unsafe { &mut *desk.host }.watch_solves(Some(Arc::new(move || {
+        let pass = holds.lock().unwrap().take();
+        pass.iter().for_each(clock::GatePass::block);
+    })));
+    let (mut names, began) = (Vec::new(), Instant::now());
     while names.len() < 500 {
         let request = format!(r#"{{"look":1,"from":{}}}"#, names.len());
-        let mut first = true;
-        let page = loop {
-            let at = Instant::now();
+        let ready = |answer: &Value| field(answer, "status").as_str() == Some("ready");
+        let (gate, pass) = clock::Gate::new();
+        *held.lock().unwrap() = Some(pass);
+        for call in 0..3 {
+            let answer = gate.check_call("a call waited for the look", || desk.ask(&request).unwrap());
+            assert!(!ready(&answer), "call {call} had the page before the folder was looked at");
+            gate.wait_arrived("the look at the folder");
+        }
+        gate.release("a call waited for the look");
+        let page = clock::wait_until("the page", || {
             let answer = desk.ask(&request).unwrap();
-            (slowest, asked) = (slowest.max(at.elapsed()), asked + 1);
-            let ready = field(&answer, "status").as_str() == Some("ready");
-            assert!(!(first && ready), "the call that asks waits for the folder");
-            if ready {
-                break answer;
+            if ready(&answer) {
+                Ok(answer)
+            } else {
+                Err(answer.canonical())
             }
-            first = false;
-            std::thread::sleep(Duration::from_millis(1));
-        };
+        });
         assert_eq!((field(&page, "total"), field(&page, "from")), (&Value::Int(500), &Value::Int(names.len() as i64)));
         let solves = field(&page, "solves").as_array().unwrap();
         assert_eq!(solves.len(), 50);
@@ -485,7 +499,6 @@ fn five_hundred(long: Option<u64>) {
             desk.put("late", &whole);
         }
     }
-    println!("500 solves in {:?}; {asked} calls, the slowest {slowest:?}", began.elapsed());
+    println!("500 solves in {:?}", began.elapsed());
     assert_eq!(names, expected.iter().map(|&n| named(n)).collect::<Vec<_>>());
-    assert!(slowest < Duration::from_millis(100), "{slowest:?}");
 }

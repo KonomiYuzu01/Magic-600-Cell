@@ -618,9 +618,12 @@ impl Record {
             std::thread::sleep(REST);
         }
         drop(rows);
-        while !writer.is_finished() && asked.elapsed() < PATIENCE[0] + PATIENCE[1] {
+        // The second patience begins with the first cancel, so that a machine that lets this thread rest skips none.
+        let mut cancelled: Option<Instant> = None;
+        while !writer.is_finished() && cancelled.is_none_or(|since| since.elapsed() < PATIENCE[1]) {
             if asked.elapsed() > PATIENCE[0] {
                 os::cancel(&writer);
+                cancelled.get_or_insert_with(Instant::now);
             }
             std::thread::sleep(Duration::from_millis(1));
         }

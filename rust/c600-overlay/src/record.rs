@@ -38,7 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 use c600_kernel::json::{self, Value};
 use c600_platform::sync_directory;
 
-use crate::file::{create_temp, read, set_aside_locked, write_and_sync, FolderLock, MAX_BYTES};
+use crate::file::{create_temp, over, read, set_aside_locked, write_and_sync, FolderLock, MAX_BYTES};
 use crate::form::is_sha256_hex;
 use crate::read::Reason;
 
@@ -362,7 +362,7 @@ fn write(
         hook(WriteStep::Lock).map_err(failed)?;
         match FolderLock::try_acquire(folder, RECORD_LOCK) {
             Ok(guard) => break guard,
-            Err(error) if Instant::now() >= deadline => {
+            Err(error) if over(folder, deadline) => {
                 let busy = error.kind() == ErrorKind::WouldBlock;
                 return Err(if busy { "another program window holds its lock".to_owned() } else { failed(error) });
             }
