@@ -63,6 +63,12 @@ public sealed class FrameModel
     public bool PairMaximised { get; private set; }
     // The last refusal, for the frame to show; cleared by the next accepted change.
     public string? Refusal { get; private set; }
+    // The side whose panel an act opened last. Where the window has no room for both side panels this one stays and the other gives
+    // way (FrameFit.SidePanels). It is the window's own, and no part of an arrangement.
+    public DockSide? Asked { get; private set; }
+    // How often a panel was asked for, so that the frame answers each time where even the panel alone has no room.
+    public int Asks { get; private set; }
+    private void Ask(DockSide side) { Asked = side; Asks++; }
     public event Action? Changed;
 
     private bool Refuse(string reason) { Refusal = reason; Safe.Raise(Changed); return false; }
@@ -140,19 +146,22 @@ public sealed class FrameModel
     public bool RevealDock(DockSide side, string id, bool folded)
     {
         if (!Docks[side].Panels.Contains(id)) return Refuse($"{id} is not a panel of the {side.ToString().ToLowerInvariant()} dock");
-        Docks[side].Revealed = folded ? id : null; Docks[side].Open = id;
+        Docks[side].Revealed = folded ? id : null; Docks[side].Open = id; Ask(side);
         return Accept(own => own.ShowDock(side, id));
     }
 
     // A press on a rail button: folded, it reveals the panel (the one open in the model included); otherwise, or once
-    // revealed, it toggles the panel as before.
-    public bool PressRail(DockSide side, string id, bool folded)
+    // revealed, it toggles the panel as before. `away`: the window has no room for this side's open panel beside the other
+    // one. It is not on the screen, so a press shows it and closes nothing; the arrangement stays as it is.
+    public bool PressRail(DockSide side, string id, bool folded, bool away = false)
     {
         DockState dock = Docks[side];
         if (!dock.Panels.Contains(id)) return Refuse($"{id} is not a panel of the {side.ToString().ToLowerInvariant()} dock");
         // K2: another layout can have opened another panel since: then this one is not shown, and the press shows it.
-        if (folded && dock.Shown(true) != id) { dock.Revealed = id; dock.Open = id; return Accept(own => own.ShowDock(side, id)); }
+        if (away && dock.Shown(folded) == id) { Ask(side); Refusal = null; Safe.Raise(Changed); return true; }
+        if (folded && dock.Shown(true) != id) { Ask(side); dock.Revealed = id; dock.Open = id; return Accept(own => own.ShowDock(side, id)); }
         dock.Revealed = null;
+        if (dock.Open != id) Ask(side);
         return ToggleDock(side, id);
     }
 

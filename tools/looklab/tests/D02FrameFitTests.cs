@@ -45,10 +45,10 @@ internal static partial class Program
     private static void D03HandOpenedSideDock()
     {
         Equal(FrameFit.SideDockWidth(184, 1920, 1080, .16, false), 184, "at the reference window a panel keeps its token width");
-        Equal(FrameFit.SideDockWidth(184, 1600, 900, .16, false), 127, "an automatic panel scales with the room");
+        Equal(FrameFit.SideDockWidth(184, 1600, 900, .16, false), 128, "an automatic panel rounds up after scaling with the room");
         Check(FrameFit.SideDockFolds(184, 1280, 720, 1440), "at 1280x720 the panel folds");
-        Equal(FrameFit.SideDockWidth(184, 1280, 720, .16, true), 81, "a hand-opened panel scales with the room too");
-        Equal(FrameFit.SideDockWidth(184, 1500, 1080, .16, true), 143, "below the dock's width a hand-opened panel scales by the room");
+        Equal(FrameFit.SideDockWidth(184, 1280, 720, .16, true), 82, "a hand-opened panel scales with the room too");
+        Equal(FrameFit.SideDockWidth(184, 1500, 1080, .16, true), 144, "below the dock's width a hand-opened panel scales by the room");
         Equal(FrameFit.SideDockWidth(184, 640, 360, .16, true), 46, "a hand-opened panel keeps its hand floor");
         Equal(FrameFit.SideDockWidth(184, 200, 360, .16, true), 32, "and never more than the dock's share of the window");
         Equal(FrameFit.SideDockContentLeast(184), 92, "the contents keep the least width an automatic panel has");

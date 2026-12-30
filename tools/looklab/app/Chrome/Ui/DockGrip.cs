@@ -31,6 +31,12 @@ internal sealed partial class DockGrip : Control
         }
         else if (input is InputEventMouseMotion move && held is { } from)
         {
+            if ((move.ButtonMask & MouseButtonMask.Left) == 0)
+            {
+                held = null;
+                if (from.Width != width()) ended();
+                return;
+            }
             int by = (int)Math.Round(move.GlobalPosition.X - from.At);
             drag(from.Width + (side == DockSide.Left ? by : -by)); AcceptEvent();
         }
