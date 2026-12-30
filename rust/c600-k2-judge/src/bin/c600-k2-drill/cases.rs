@@ -412,6 +412,8 @@ pub(super) fn exercise(r: &mut Run, files: &Files, other: Option<[Vec<u8>; 2]>) 
     if incidental > 0 {
         println!("unchanged ancillary files={incidental} outside the evidence read for this verdict");
     }
+    // A record of a program that wrote no row for a help says nothing about M11's first line. With one row it does, and that help is another one.
+    let help = if s(&r.base, "task") == Some("M11") && lines(&r.base).first() == Some(&"Unprovable") { Line(1, "Failed") } else { Same };
     for (case, want) in [
         ("restart", Same),
         ("refusal", Same),
@@ -421,7 +423,7 @@ pub(super) fn exercise(r: &mut Run, files: &Files, other: Option<[Vec<u8>; 2]>) 
         ("pause and resume", Same),
         ("refused key", Same),
         ("theme", Same),
-        ("tooltip", Same),
+        ("tooltip", help),
     ] {
         r.case(files, case, want, "", || launch(&log, files, &ends, case))?;
     }
