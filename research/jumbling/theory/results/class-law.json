@@ -1,0 +1,22 @@
+{
+ "positions": 321,
+ "products": 96300,
+ "heights": {
+  "0": 15,
+  "2": 70,
+  "4": 65,
+  "6": 49,
+  "8": 55,
+  "10": 38,
+  "12": 17,
+  "14": 10,
+  "16": 2
+ },
+ "position and cap class": {
+  "foreign": 1224,
+  "lattice": 75,
+  "own, 2": 70,
+  "own, 4+": 236
+ },
+ "result": "every statement held"
+}
