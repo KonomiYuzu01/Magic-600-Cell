@@ -232,6 +232,23 @@ fn keys(action: &Value) -> Option<Value> {
     }
 }
 
+/// The rows of the inputs that began while a key was down. A key is down from its `hold` to its `release`, or until the driver let go
+/// of everything after a reply (`let_go`, `driver.py`), which it writes down where anything was.
+fn held(log: &[Value]) -> BTreeSet<u64> {
+    let (mut down, mut held) = (BTreeSet::new(), BTreeSet::new());
+    for (r, row) in log.iter().zip(1..) {
+        if is(r, "let go") && r.get("outcome") == Some(&Value::Array(vec![])) { down.clear() }
+        let Some(action) = r.get("action").filter(|_| is(r, "input")) else { continue };
+        if !down.is_empty() { held.insert(row); }
+        match (string(action, "do"), string(action, "key")) {
+            (Ok("hold"), Ok(key)) => _ = down.insert(key),
+            (Ok("release"), Ok(key)) => _ = down.remove(key),
+            _ => (),
+        }
+    }
+    held
+}
+
 pub(crate) fn safe_rel(rel: &str) -> Result<&Path> {
     let p = Path::new(rel);
     ensure(!rel.is_empty() && !p.is_absolute() && !rel.contains(':') && !rel.starts_with(['/', '\\'])
@@ -351,24 +368,25 @@ fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -
     if overall == m1::Outcome::Passed && task != "ES" { ends() } else { Ok(()) }
 }
 
-/// Incidental storage needs only prior activity in this launch. It earns no credit for a solver step.
-fn sent(choices: &[&Value], at: u64) -> bool {
-    choices.iter().filter(|r| is(r,"press") && nat(r,"at").is_ok_and(|t| t<=at)).any(|p| {
-        m1::sent_press(std::iter::once(*p), choices.iter().copied().filter(|r| is(r,"pressed")), at).is_ok()
-    })
-}
-
 /// G5: every commit has one press of the solver of its own. What contradicts that is found first, also behind a commit of which
 /// something is missing.
 fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64) -> Result<()> {
     let (mut used, mut rollback, mut open) = (BTreeSet::new(), None::<(String, u64)>, None);
+    // The rows of each launch: the program's, the driver's and its inputs.
+    let mut launches = BTreeMap::new();
+    for r in rows { launches.entry(nat(r, "launch")?).or_insert_with(|| (Vec::new(), Vec::new())).0.push(r) }
+    for r in choices { if let Some(own) = launches.get_mut(&nat(r, "launch")?) { own.1.push(r) } }
+    let launches: BTreeMap<_, _> = launches.into_iter().map(|(id, (own, mine))| {
+        let sent = m1::Sent::new(mine.iter().copied());
+        (id, (own, mine, sent))
+    }).collect();
     let mut commit = |e: &Value| -> Result<()> {
         let (order, name) = (nat(e, "number")?, string(e, "row")?);
         ensure(string(e, "caller")? == "shell", "a caller other than the window")?;
         let gone = |what: &str| missing(format!("no {what}"));
         let opened = rows.iter().find(|r| is(r, "opening") && r.get("epoch") == e.get("epoch")).ok_or_else(|| gone("opening"))?;
         let launch = nat(opened, "launch")?;
-        let own: Vec<&Value> = rows.iter().filter(|r| nat(r, "launch").ok() == Some(launch)).collect();
+        let (own, mine, sent) = launches.get(&launch).ok_or_else(|| gone("launch"))?;
         let find = |test: &dyn Fn(&Value) -> bool| own.iter().copied().find(|r| test(r));
         let act = find(&|r| is(r, "action") && nat(r, "order").ok() == Some(order)).ok_or_else(|| gone("action row"))?;
         ensure(act.get("state") == e.get("after"), "another state than the replay's")?;
@@ -391,21 +409,22 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
         let stored = m1::stored(e);
         if press != 0 {
             ensure(stored || used.insert((launch, 0, press)), "a press that another commit has")?;
-            return known(find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).is_some(), "no row of its press");
+            let at = find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).and_then(|r| nat(r, "at").ok());
+            return known(at.is_some_and(|at| sent.behind(at).is_ok()), "a press that the driver did not put in");
         }
-        let mine: Vec<&Value> = choices.iter().filter(|r| nat(r, "launch").ok() == Some(launch)).collect();
         let at = nat(route, "at")?;
         let heard: Vec<u64> = own.iter().filter(|r| is(r, "press")).filter_map(|r| nat(r, "at").ok()).collect();
         if ticket == 0 && stored {
-            // Before either side has any input this is only the window's opening layout.
-            if !heard.iter().any(|&t| t<=at) && !mine.iter().any(|r| is(r,"press") && nat(r,"at").is_ok_and(|t| t<=at))
-                && !own.iter().any(|r| is(r,"action") && nat(r,"seq").ok()<nat(route,"seq").ok()) { return Ok(()) }
-            return known(heard.iter().any(|&t| t <= at && sent(&mine, t)), "a layout that was stored before any input of the solver");
+            // Before any input this is only the window's opening layout. A `wait` or a `move` puts down nothing that could change it.
+            let puts = |r: &Value| is(r, "press") && r.get("keys") != Some(&Value::Null) && nat(r, "at").is_ok_and(|t| t <= at);
+            if !heard.iter().any(|&t| t <= at) && !mine.iter().any(|r| puts(r)) { return Ok(()) }
+            return known(heard.iter().any(|&t| t <= at && sent.behind(t).is_ok()), "a layout that was stored before any input of the solver");
         }
         ensure(ticket == 0 && name == "operation.execute", "no press of the solver")?;
         // The code editor's own key.
         let lo = mine.iter().filter(|r| is(r, "look")).filter_map(|r| nat(r, "at").ok()).filter(|&t| t <= at).max().unwrap_or(0);
-        match m1::taken(mine.into_iter().filter(|r| is(r, "press")), &heard, lo, at) {
+        let receipts = mine.iter().copied().filter(|r| is(r, "pressed"));
+        match m1::taken(mine.iter().copied().filter(|r| is(r, "press")), receipts, &heard, lo, at) {
             Ok(press) => ensure(used.insert((launch, 1, nat(press, "press")?)), "a press that another commit has"),
             Err(m1::Outcome::Failed) => Err(bad("no press of the solver")),
             _ => Err(missing("the window named no press")),
@@ -536,15 +555,17 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         }
         known(log.iter().filter(|r| is(r,"input")).all(|r| nat(r,"n").is_ok_and(|n| inputs.contains(&n))),
             "a driver input without its press")?;
+        let held = held(&log);
         for press in cbodies.iter_mut().filter(|r| string(r, "kind").ok() == Some("press")) {
             let row = nat(press, "row").ok().and_then(|n| log.get((n as usize).wrapping_sub(1)));
             let input = row.filter(|r| is(r,"input")).and_then(|r| r.get("action")).ok_or_else(|| missing("no input for a driver press"))?;
-            let put = keys(input);
-            if let Value::Object(own) = press {
-                own.remove("keys");
-                own.remove("input");
-                if let Some(put) = put { own.insert("keys".into(), put); }
-                if let Some(action) = input.get("do") { own.insert("input".into(),action.clone()); }
+            let down = Some(Value::Bool(held.contains(&nat(press, "row")?)));
+            let own = [("keys", keys(input)), ("input", input.get("do").cloned()), ("key", input.get("key").cloned()), ("held", down)];
+            if let Value::Object(press) = press {
+                for (name, to) in own {
+                    press.remove(name);
+                    if let Some(to) = to { press.insert(name.into(), to); }
+                }
             }
         }
         for l in list(&ends, "launches")? {
@@ -761,6 +782,18 @@ pub fn unit(unit_folder: &Path, start: &Path, out: &Path, opts: UnitOptions<'_>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_down_until_it_is_let_go() {
+        let input = |what: &str, key: &str| object([("kind", text("input")), ("action", object([("do", text(what)), ("key", text(key))]))]);
+        let let_go = |still: &[&str]| object([("kind", text("let go")), ("outcome", Value::Array(still.iter().map(|key| text(key)).collect()))]);
+        let click = || input("click", "left");
+        let log = [
+            click(), input("hold", "Shift"), click(), let_go(&["Shift"]), click(), let_go(&[]), click(), // 7
+            input("hold", "Shift"), input("hold", "K"), input("release", "K"), click(), input("release", "Shift"), click(),
+        ];
+        assert_eq!(held(&log), BTreeSet::from([3, 5, 9, 10, 11, 12]));
+    }
 
     #[test]
     fn nothing_passes_over_an_end_that_nobody_knows() {

@@ -41,7 +41,7 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
             *change(r,"press")=int(0);
             check(name,line,Failed,report,&stream);
         }
-        // The window stored a layout without naming a press. Only a single unambiguous press can explain it.
+        // The window stored a layout without naming a press. Only the last press before it can explain it, and only alone.
         let (mut stored,mut stream) = (report.clone(),rows.to_vec());
         let Value::Array(entries) = change(&mut stored,"entries") else { unreachable!() };
         let hand = entries.iter_mut().find(|e| e.get("row")==Some(&text("density.preset.set"))).unwrap();
@@ -50,27 +50,7 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
         let r = stream.iter_mut().find(|r|is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"density.preset.set"))).unwrap();
         *change(r,"press")=int(0);
         *change(r,"row")=text(&sha256_hex(b"work.layout.set"));
-        check("a layout stored after its press",1,Passed,&stored,&stream);
-        let at = stream.iter().position(|r|is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"work.layout.set"))).unwrap();
-        let heard = stream[..at].iter().rposition(|r|is(r,"press")).unwrap();
-        let mut waiting = stream.clone();
-        let mut second = stream[heard].clone();
-        *change(&mut second,"id")=int(98765);
-        waiting.insert(heard,second);
-        check("two possible presses before storage",1,Unprovable,&stored,&waiting);
-        let mut held = choices.to_vec();
-        let Value::Object(first) = held.iter_mut().find(|r| is(r,"press")).unwrap() else { panic!() };
-        first.insert("input".into(),text("hold"));
-        assert_eq!(c600_k2_judge::m1::m2(&stored,&stream,&held,pictures,Ok(initial)).0,Unprovable);
-        let mut pending = choices.to_vec();
-        let receipt = pending.iter_mut().find(|r| is(r,"pressed")).unwrap();
-        *change(receipt,"at")=v(&stream[at],"at").clone();
-        assert_eq!(c600_k2_judge::m1::m2(&stored,&stream,&pending,pictures,Ok(initial)).0,Unprovable);
-        let mut unheard = stream.clone();
-        unheard.remove(heard);
-        check("a layout stored without a press",1,Unprovable,&stored,&unheard);
-        *change(&mut stream[heard],"at")=int(1);
-        check("a layout stored after a press that the driver did not send",1,Unprovable,&stored,&stream);
+        layouts(&stored,&stream,choices,pictures,initial,&mut wrong);
         let mut stream = rows.to_vec();
         stream.retain(|r| !is(r,"past"));
         check("missing past",2,Unprovable,report,&stream);
@@ -130,4 +110,106 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
     }
     assert!(errors.is_empty(),"{}",errors.join("\n"));
     assert_eq!(wrong,0,"{twin}: steps without a press of their own that failed nothing");
+}
+
+/// The first step of the task's layout, which the window stored after a click without naming it, and what can stand beside it.
+fn layouts(stored:&Value, stream:&[Value], choices:&[Value], pictures:&[Picture], initial:&Value, wrong:&mut usize) {
+    let put = |r:&mut Value,key:&str,to:Value| { let Value::Object(o) = r else { panic!() }; o.insert(key.into(),to); };
+    let time = |r:&Value| v(r,"at").as_i64().unwrap() as usize;
+    let at = stream.iter().position(|r|is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"work.layout.set"))).unwrap();
+    let launch = v(&stream[at],"launch").clone();
+    let heard = stream[..at].iter().rposition(|r|is(r,"press")).unwrap();
+    let mut clicked = choices.to_vec();
+    for r in clicked.iter_mut().filter(|r|is(r,"press")) { put(r,"input",text("click")); }
+    let by = clicked.iter().rposition(|r|is(r,"press") && v(r,"launch")==&launch && time(r)<=time(&stream[heard])).unwrap();
+    let sent = clicked.iter().position(|r|is(r,"pressed") && v(r,"press")==v(&clicked[by],"press")).unwrap();
+    // The real host answers at once, so the driver's receipt is moved to the press where it came after the storage.
+    let store = time(&stream[at]);
+    if time(&clicked[sent])>=store { put(&mut clicked[sent],"at",int(time(&stream[heard]))); }
+    let seqs = |rows:&mut Vec<Value>| {
+        let mut last = std::collections::BTreeMap::new();
+        for r in rows.iter_mut() {
+            let seq:&mut usize = last.entry((v(r,"launch").canonical(),v(r,"from").canonical())).or_default();
+            *seq += 1;
+            put(r,"seq",int(*seq));
+        }
+    };
+    let mut check = |name:&str,want:Outcome,edit:&dyn Fn(&mut Vec<Value>,&mut Vec<Value>)| {
+        let (mut rows,mut driver) = (stream.to_vec(),clicked.clone());
+        edit(&mut rows,&mut driver);
+        seqs(&mut rows);
+        let (all,lines) = c600_k2_judge::m1::m2(stored,&rows,&driver,pictures,Ok(initial));
+        if all!=want { eprintln!("M2 {name}: got {all:?} {lines:?}, wanted {want:?}"); *wrong += 1; }
+    };
+    let id = v(&stream[heard],"id").clone();
+    // One input more, which began at `from` and was over at `to`, with as many `events` as it put in.
+    let more = |driver:&mut Vec<Value>,from:usize,to:usize,events:usize| {
+        let (mut press,mut done) = (driver[by].clone(),driver[sent].clone());
+        for r in [&mut press,&mut done] { put(r,"press",int(98765)); }
+        put(&mut press,"at",int(from));
+        put(&mut done,"at",int(to));
+        put(&mut done,"events",int(events));
+        driver.extend([press,done]);
+    };
+    let (began,over) = (time(&clicked[by]),time(&clicked[sent]));
+    check("a layout stored after its click",Passed,&|_,_|());
+    check("a click with two presses",Passed,&|rows,_| {
+        let mut second = rows[heard].clone();
+        put(&mut second,"id",int(98765));
+        rows.insert(heard,second);
+    });
+    // Escape, a wait and a drag since the picture, and then the storage: run 1 has it.
+    check("a key before the click, and waits",Passed,&|rows,driver| {
+        let mut second = rows[heard].clone();
+        put(&mut second,"id",int(98765));
+        put(&mut second,"at",int(began-1));
+        rows.insert(heard,second);
+        more(driver,began-1,began-1,2);
+        put(driver.iter_mut().rfind(|r|is(r,"press")).unwrap(),"input",text("press"));
+    });
+    check("a wait before the storage",Passed,&|_,driver| more(driver,over,store+5,0));
+    // The driver lets everything go after each reply.
+    check("a key that was held for an earlier reply",Passed,&|_,driver| {
+        more(driver,1,2,1);
+        put(driver.iter_mut().rfind(|r|is(r,"press")).unwrap(),"input",text("hold"));
+    });
+    check("another input before the storage",Unprovable,&|_,driver| more(driver,over+1,store+5,1));
+    check("another input that was still on",Unprovable,&|_,driver| more(driver,began-1,began+1,1));
+    check("a click that was still on",Unprovable,&|_,driver| put(&mut driver[sent],"at",int(store+1)));
+    check("an input that nobody knows the end of",Unprovable,&|_,driver| put(&mut driver[sent],"outcome",text("unknown")));
+    check("a key was held",Unprovable,&|_,driver| put(&mut driver[by],"held",Value::Bool(true)));
+    check("no press",Unprovable,&|rows,_| { rows.remove(heard); });
+    check("a press that the driver did not put in",Unprovable,&|rows,_| put(&mut rows[heard],"at",int(began-1)));
+    check("an earlier press that the driver did not put in",Unprovable,&|rows,driver| {
+        let mut second = rows[heard].clone();
+        put(&mut second,"id",int(98765));
+        rows.insert(heard,second);
+        driver.retain(|r| !(is(r,"press") || is(r,"pressed")) || v(r,"launch")!=&launch || time(r)>=began);
+        put(&mut rows[heard],"at",int(began-1));
+    });
+    // A key is named, and Escape moves nothing. What the window stores by itself later can inherit the name.
+    let key = |driver:&mut Vec<Value>,key:&str| { put(&mut driver[by],"input",text("press")); put(&mut driver[by],"key",text(key)); };
+    check("Escape and the window's own storage",Unprovable,&|_,driver| key(driver,"Escape"));
+    check("Escape by its name",Unprovable,&|rows,driver| { key(driver,"Escape"); put(&mut rows[at],"press",id.clone()); });
+    check("a key without its name",Unprovable,&|_,driver| key(driver,"F2"));
+    check("a key by its name",Passed,&|rows,driver| { key(driver,"F2"); put(&mut rows[at],"press",id.clone()); });
+    for kind in ["type","scroll","move","hold"] {
+        check(kind,Unprovable,&|_,driver| put(&mut driver[by],"input",text(kind)));
+    }
+    // Other work that ended between them can have changed the layout.
+    check("a job that ended before the storage",Unprovable,&|rows,_| {
+        let end = rows[at..].iter().find(|r|is(r,"end")).unwrap().clone();
+        let begun = rows[..at].iter().rfind(|r|is(r,"begin")).unwrap().clone();
+        for (place,mut r) in [(heard+1,end),(heard,begun)] {
+            put(&mut r,"work",text("job"));
+            put(&mut r,"id",int(98765));
+            put(&mut r,"command",text(&sha256_hex(b"another job")));
+            rows.insert(place,r);
+        }
+    });
+    // Nobody waits so long for the storage of a click.
+    check("much later",Unprovable,&|rows,driver| {
+        for r in rows[at-1..].iter_mut() { let late = time(r)+2_000_000_000; put(r,"at",int(late)); }
+        for r in driver.iter_mut().filter(|r| time(r)>over) { let late = time(r)+2_000_000_000; put(r,"at",int(late)); }
+    });
 }

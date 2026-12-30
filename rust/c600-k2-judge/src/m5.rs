@@ -3,7 +3,7 @@
 use super::*;
 use c600_kernel::{Derivation, LayerMembers, Snapshot};
 use m1::{
-    by_press, is, launch,
+    by_press, by_solver, is, launch,
     library::{get, list, verdict, Proof},
     n, one, opening, s, Check,
     Outcome::{self, *},
@@ -117,8 +117,8 @@ impl Step<'_> {
     fn after(&self) -> Option<&Value> {
         self.entry.get("after")
     }
-    fn pressed(&self) -> bool {
-        by_press(&self.route)
+    fn pressed(&self, driver: &[Value]) -> Check<bool> {
+        by_solver(&self.route, &self.own, driver)
     }
 }
 
@@ -164,6 +164,15 @@ fn steps<'a>(entries: &'a [Value], openings: &Openings, prepared: u64) -> Check<
     Ok(found)
 }
 
+/// Whether one of them holds. One of which nobody knows leaves it open only where no other holds.
+fn any(mut all: impl Iterator<Item = Check<bool>>) -> Check<bool> {
+    let mut open = Ok(false);
+    match all.find_map(|one| match one { Ok(false) => None, Err(why) => { open = Err(why); None } sure => Some(sure) }) {
+        Some(sure) => sure,
+        None => open,
+    }
+}
+
 /// Where `piece` is in each state of the solve, by the kernel's own model from the solved state on.
 fn places(kernel: &Kernel, entries: &[Value], piece: u64) -> Check<BTreeMap<String, u64>> {
     let place = |state: &Snapshot| {
@@ -190,13 +199,13 @@ fn places(kernel: &Kernel, entries: &[Value], piece: u64) -> Check<BTreeMap<Stri
 
 /// Whether the solver made the commit behind `route`. The code editor takes the key of its own commit, so that row names no press.
 fn commits(route: &Value, rows: &[Value], driver: &[Value]) -> Check<bool> {
-    if by_press(route) { return Ok(true) }
+    if by_press(route) { return by_solver(route, rows, driver) }
     if s(route, "row")? != sha256_hex(b"operation.execute") { return Ok(false) }
     let (id, at) = (n(route, "launch")?, n(route, "at")?);
     let times = |rows: &[Value], kind| launch(rows, id).iter().filter(|r| is(r, kind)).map(|r| n(r, "at")).collect::<Check<Vec<_>>>();
     let looked = times(driver, "look")?.into_iter().filter(|&look| look <= at).max().unwrap_or(0);
     let presses = launch(driver, id);
-    match m1::taken(presses.iter().filter(|r| is(r, "press")), &times(rows, "press")?, looked, at) {
+    match m1::taken(presses.iter().filter(|r| is(r, "press")), presses.iter().filter(|r| is(r, "pressed")), &times(rows, "press")?, looked, at) {
         Err(Failed) => Ok(false),
         found => found.map(|_| true),
     }
@@ -257,19 +266,25 @@ impl M5<'_> {
         if found.is_empty() { Err(Unprovable) } else { Ok(found) }
     }
 
-    /// Whether a view showed the piece at its place in `state`, or in any state. Bit 0 of `look` is Global and bit 1 is Local.
-    fn views(&self, state: Option<&str>) -> Check<u64> {
-        let mut views = 0;
+    /// Whether the views in which the solver saw the piece at its place, in `state` or in any state, are those that are `wanted`. Bit 0
+    /// of `look` is Global and bit 1 is Local.
+    fn views(&self, state: Option<&str>, wanted: impl Fn(u64) -> bool) -> Check<bool> {
+        let (mut views, mut open) = (0, Ok(false));
         for row in self.told_rows("located")? {
             let at = s(row, "state")?;
             let right = n(row, "id")? == self.piece && self.places()?.get(at) == Some(&n(row, "order")?);
-            if right && by_press(row) && state.is_none_or(|state| state == at) { views |= n(row, "look")? & 3 }
+            if !right || state.is_some_and(|state| state != at) { continue }
+            match by_solver(row, self.rows, self.driver) {
+                Ok(true) => views |= n(row, "look")? & 3,
+                Ok(false) => (),
+                Err(why) => open = Err(why),
+            }
         }
-        Ok(views)
+        if wanted(views) { Ok(true) } else { open }
     }
 
     fn located(&self) -> Check<Outcome> {
-        Ok(verdict(self.views(None)? == 3))
+        self.views(None, |views| views == 3).map(verdict)
     }
 
     /// Whether the solver turned one cell, once. The letters 2c + 1 and 2c + 2 turn the cell c, and every word of the two is one of its turns.
@@ -333,11 +348,16 @@ impl M5<'_> {
         // Without a turn that moved the piece, the line still stands for the turn that there was.
         if turns.iter().any(|step| self.moves(step) == Ok(true)) { turns.retain(|step| self.moves(step) == Ok(true)) }
         let mut found = Ok(Failed);
-        for load in self.steps.iter().filter(|step| step.pressed()) {
+        for load in &self.steps {
             let Some(filter) = self.definition(load, "filter.load") else { continue };
-            let saved = |step: &&Step| step.pressed() && self.definition(step, "filter.save") == Some(filter) && step.after() != load.after();
-            let kept = self.steps.iter().filter(saved).any(|save| turns.iter().any(|t| save.number < t.number && t.number < load.number));
-            if !kept { continue }
+            let saved = |step: &&Step| self.definition(step, "filter.save") == Some(filter) && step.after() != load.after();
+            let before = |save: &&Step| turns.iter().any(|t| save.number < t.number && t.number < load.number);
+            let kept = any(self.steps.iter().filter(saved).filter(before).map(|save| save.pressed(self.driver)));
+            match kept.and_then(|kept| Ok(kept && load.pressed(self.driver)?)) {
+                Ok(true) => (),
+                Ok(false) => continue,
+                Err(why) => { found = Err(why); continue }
+            }
             match self.counted(load, filter) {
                 Ok(Passed) => return Ok(Passed),
                 Ok(_) => (),
@@ -385,7 +405,7 @@ impl M5<'_> {
             Err(why) => return (Err(why), "nobody can say where the piece is".into()),
         };
         let items = [format!("place {place}"), format!("in the layer: {}", if inside { "yes" } else { "no" })];
-        let shown = self.views(Some(end)).map(|views| verdict(views != 0));
+        let shown = self.views(Some(end), |views| views != 0).map(verdict);
         let mut lines: Vec<_> = items.iter().map(|item| said(statement, item)).collect();
         let mut open = Vec::new();
         if lines.contains(&Unprovable) { open.push(format!("the statement was not read for \"{}\" and \"{}\"", items[0], items[1])) }
@@ -446,29 +466,32 @@ fn said(statement: &Value, item: &str) -> Outcome {
 pub fn m11(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture], prepared: u64, named: &Value) -> Found {
     let Ok(entries) = list(report, "entries") else { return Found::of(vec![Err(Unprovable); 4], &M11_OPEN) };
     let lines = vec![
-        helped(rows, named),
-        denser(entries, rows, prepared),
+        helped(rows, driver, named),
+        denser(entries, rows, driver, prepared),
         beside(report, entries, rows, driver, pictures, prepared),
         unchanged(entries, prepared),
     ];
     Found::of(lines, &M11_OPEN)
 }
 
-fn helped(rows: &[Value], named: &Value) -> Check<Outcome> {
+fn helped(rows: &[Value], driver: &[Value], named: &Value) -> Check<Outcome> {
     let control = sha256_hex(s(named, "control")?.as_bytes());
     let mut told = rows.iter().filter(|r| is(r, "help")).peekable();
     told.peek().ok_or(Unprovable)?;
-    Ok(verdict(told.any(|r| s(r, "row") == Ok(&control) && by_press(r))))
+    any(told.filter(|r| s(r, "row") == Ok(&control)).map(|r| by_solver(r, rows, driver))).map(verdict)
 }
 
 /// The density at the end against the one at the start. 0 is the densest. Every change of it is stored as a step of the layout.
-fn denser(entries: &[Value], rows: &[Value], prepared: u64) -> Check<Outcome> {
+fn denser(entries: &[Value], rows: &[Value], driver: &[Value], prepared: u64) -> Check<Outcome> {
     let mut own = entries.iter().filter(|e| n(e, "number").is_ok_and(|number| number > prepared));
     if !own.any(|e| is_text(e, "history", "layout")) { return Ok(Failed) }
     let openings = openings(entries, rows)?;
     let told: Vec<_> = openings.iter().flat_map(|(_, own)| own.iter()).filter(|r| is(r, "density")).collect();
     let (first, last) = (told.first().ok_or(Unprovable)?, told.last().ok_or(Unprovable)?);
-    Ok(verdict(n(last, "now")? < n(first, "was")? && told.iter().all(|r| by_press(r))))
+    if n(last, "now")? >= n(first, "was")? { return Ok(Failed) }
+    let own = told.iter().map(|r| by_solver(r, rows, driver)).collect::<Vec<_>>();
+    if own.contains(&Ok(false)) { return Ok(Failed) }
+    own.into_iter().collect::<Check<Vec<_>>>().map(|_| Passed)
 }
 
 fn beside(report: &Value, entries: &[Value], rows: &[Value], driver: &[Value], pictures: &[Picture], prepared: u64) -> Check<Outcome> {

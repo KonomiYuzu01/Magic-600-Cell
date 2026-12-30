@@ -1385,7 +1385,26 @@ fn a_layout_that_the_window_stored_at_opening_or_beside_a_command() {
         rows.insert(at + 1, second);
     };
     type Change<'a> = &'a dyn Fn(&mut Vec<Value>, &mut Vec<Value>);
-    let cases: [(&str, Change, &str); 6] = [
+    // The driver's one input before it put nothing down.
+    let idle: Change = &|stream, choices| {
+        stream.retain(|r| !is(r, "press"));
+        set(choices.iter_mut().find(|r| is(r, "pressed")).unwrap(), "events", int(0));
+    };
+    let cases: [(&str, Change, &str); 11] = [
+        ("opening-wait", idle, "Passed"),
+        ("opening-move", idle, "Passed"),
+        ("opening-release", idle, "Passed"),
+        // Another program before it heard its own input. That says nothing of this one.
+        ("opening-again", &|stream, choices| {
+            idle(stream, choices);
+            stream.iter_mut().chain(choices.iter_mut()).for_each(|r| set(r, "launch", int(2)));
+            let row = |mut r: Value, at: usize| { set(&mut r, "at", int(at)); r };
+            let first = [drv(1, "launch", 1, [("nonce", hash("first"))]), row(host(1, "press", [("id", int(1))]), 20), row(host(1, "stop", [("lost", int(0))]), 40),
+                drv(1, "exit", 50, [("code", int(0))])];
+            stream.splice(0..0, first);
+        }, "Passed"),
+        // Nobody knows what a click could have done that the window did not hear.
+        ("opening-click", idle, "Unprovable"),
         ("opening", &|stream, choices| {
             stream.retain(|r| !is(r,"press"));
             choices.retain(|r| !is(r,"press") && !is(r,"pressed"));
@@ -1394,6 +1413,9 @@ fn a_layout_that_the_window_stored_at_opening_or_beside_a_command() {
         ("several", &|stream, choices| {
             twice(stream, "press", "id");
             for kind in ["press", "pressed"] { twice(choices, kind, "press"); }
+            // The driver puts in one after the other.
+            let first = v(choices.iter().find(|r| is(r, "press")).unwrap(), "at").clone();
+            set(choices.iter_mut().find(|r| is(r, "pressed")).unwrap(), "at", first);
         }, "Passed"),
         ("none", &|stream, _| stream.retain(|r| !is(r, "press")), "Unprovable"),
         // The window heard something before the driver put anything in.
@@ -1414,6 +1436,10 @@ fn a_layout_that_the_window_stored_at_opening_or_beside_a_command() {
                 log[at] = object([("kind",text("decision")),("what",text("silent")),("ids",Value::Array(vec![]))]);
                 set(choices.iter_mut().find(|r|is(r,"decision")).unwrap(),"row",int(at+1));
             }
+            if name.starts_with("opening-") {
+                let what = name.trim_start_matches("opening-").replace("again", "wait");
+                set(log.iter_mut().find(|r| is(r, "input")).unwrap(), "action", object([("do", text(&what))]));
+            }
             if name=="several" {
                 let at = log.iter().position(|r| is(r,"end")).unwrap();
                 log.insert(at,object([("kind",text("input")),("action",act("K",&[]))]));
@@ -1433,6 +1459,46 @@ fn a_layout_that_the_window_stored_at_opening_or_beside_a_command() {
         let (_, val, err) = p.run_unit("verdict.json");
         assert_eq!(v(&val, "general"), &text("Passed"), "beside: {err} {}", val.canonical());
     }
+}
+
+/// The commit names a press that the window heard. It is the solver's only if the driver put it in, and not long before.
+#[test]
+fn a_press_that_the_driver_did_not_put_in_is_nobodys() {
+    let heard = |stream: &[Value], id: &Value| stream.iter().position(|r| is(r, "press") && r.get("id") == Some(id)).unwrap();
+    let time = |r: &Value| v(r, "at").as_i64().unwrap() as usize;
+    // Everything from a row of the program on, so much later.
+    let later = |stream: &mut Vec<Value>, choices: &mut Vec<Value>, from: usize, by: usize| {
+        let over = time(&stream[from]);
+        stream[from..].iter_mut().for_each(|r| { let at = time(r) + by; set(r, "at", int(at)); });
+        choices.iter_mut().filter(|r| time(r) > over).for_each(|r| { let at = time(r) + by; set(r, "at", int(at)); });
+    };
+    for (task, mode, code, part) in [("EJ", "m5_ok", 4, "general"), ("M1", "m1", 0, "verdict")] {
+        let p = Played::new(&format!("nobodys-{task}"), &format!("run1/{task}/1"), task, mode);
+        let whole = (fs::read(p.record_dir.join("stream.jsonl")).unwrap(), fs::read(p.record_dir.join("choices.jsonl")).unwrap());
+        let check = |name: &str, wanted: &str, edit: &dyn Fn(&mut Vec<Value>, &mut Vec<Value>)| {
+            fs::write(p.record_dir.join("stream.jsonl"), &whole.0).unwrap();
+            fs::write(p.record_dir.join("choices.jsonl"), &whole.1).unwrap();
+            p.edit(|stream, choices, _| edit(stream, choices));
+            let (got, val, err) = p.run_unit(&format!("{name}.json"));
+            assert_eq!((got, v(&val, part)), (if wanted == "Passed" { code } else { 4 }, &text(wanted)), "{task} {name}: {err} {}", val.canonical());
+        };
+        check("right", "Passed", &|_, _| ());
+        // A window that draws hears it a little after the driver's receipt.
+        check("late", "Passed", &|stream, choices| later(stream, choices, heard(stream, &int(1)), 400_000_000));
+        check("much-later", "Unprovable", &|stream, choices| later(stream, choices, heard(stream, &int(1)), 3_000_000_000));
+        check("before", "Unprovable", &|stream, choices| {
+            let at = time(&stream[heard(stream, &int(1))]);
+            choices.iter_mut().filter(|r| time(r) <= at && !is(r, "look")).for_each(|r| set(r, "at", int(at + 1)));
+        });
+    }
+    // The key that the code editor took names nothing, and the commit comes no later than any other.
+    let p = Played::new("editor-late", "run1/EJ/1", "EJ", "m5_editor");
+    p.edit(|stream, choices, _| {
+        let from = stream.iter().position(|r| r.get("row") == Some(&hash("operation.execute"))).unwrap() - 1;
+        later(stream, choices, from, 3_000_000_000);
+    });
+    let (_, val, _) = p.run_unit("late.json");
+    assert_eq!(v(&val, "general"), &text("Unprovable"), "{}", val.canonical());
 }
 
 #[test]

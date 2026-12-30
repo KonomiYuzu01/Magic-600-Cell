@@ -472,6 +472,25 @@ fn line_2_finds_a_scramble_that_is_taken_back_turn_by_turn() {
     assert_eq!(played.judge().lines[1], Failed);
 }
 
+/// The window hears a key a little after the driver's receipt. What comes much later is nobody's.
+#[test]
+fn line_2_bears_a_key_that_the_window_heard_after_its_receipt() {
+    for (by, outcome) in [(9_000_000, Passed), (3_000_000_000, Unprovable)] {
+        let mut unit = Played::solved();
+        let row = unit.rows.iter().position(|r| r.get("row") == Some(&hash("operation.execute"))).unwrap();
+        let from = unit.rows[..row].iter().rposition(|r| is(r, "press")).unwrap();
+        let start = v(&unit.rows[from], "at").as_i64().unwrap();
+        // Its receipt stays where it was, right behind it.
+        for r in unit.rows.iter_mut().filter(|r| v_at(r) >= start) { let at = v_at(r) + by; set(r, "at", Value::Int(at)); }
+        for r in unit.choices.iter_mut().filter(|r| v_at(r) > start + 10) { let at = v_at(r) + by; set(r, "at", Value::Int(at)); }
+        assert_eq!(unit.judge().lines[1], outcome, "{by}");
+    }
+}
+
+fn v_at(row: &Value) -> i64 {
+    row.get("at").and_then(Value::as_i64).unwrap_or(0)
+}
+
 #[test]
 fn attack_unresolved_macro() {
     let mut played = Played::solved();

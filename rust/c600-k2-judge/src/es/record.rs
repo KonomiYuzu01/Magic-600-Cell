@@ -1,6 +1,7 @@
 //! One commit of a long unit against the rows of the program and the driver, found by index. `m1::opening` asks the same of a whole
 //! opening and answers once; a long unit needs the answer for each commit.
 use super::*;
+use m1::{parent, Sent};
 
 /// The rows of one launch by kind, in their order, and those that are asked for by a number.
 #[derive(Default)]
@@ -51,11 +52,6 @@ impl<'a> Launch<'a> {
     }
 }
 
-/// The launch of the driver that a launch belongs to. A practice copy has a number of its own, with its parent's in the upper half.
-fn parent(launch: u64) -> u64 {
-    if launch >> 32 == 0 { launch } else { launch >> 32 }
-}
-
 fn frame_key(row: &Value) -> Check<[u64; 4]> {
     Ok([n(row, "epoch")?, n(row, "id")?, n(row, "row")?, n(row, "frame")?])
 }
@@ -63,6 +59,7 @@ fn frame_key(row: &Value) -> Check<[u64; 4]> {
 pub(super) struct Record<'a> {
     host: BTreeMap<u64, Launch<'a>>,
     driver: BTreeMap<u64, Launch<'a>>,
+    sent: BTreeMap<u64, Sent<'a>>,
     pictures: BTreeMap<u64, &'a Picture>,
 }
 
@@ -89,12 +86,14 @@ pub(super) struct Sight<'a> {
 
 impl<'a> Record<'a> {
     pub fn new(rows: &'a [Value], choices: &'a [Value], pictures: &'a [Picture]) -> Check<Self> {
-        let mut record = Self { host: BTreeMap::new(), driver: BTreeMap::new(), pictures: BTreeMap::new() };
+        let mut record = Self { host: BTreeMap::new(), driver: BTreeMap::new(), sent: BTreeMap::new(), pictures: BTreeMap::new() };
         for (launches, rows) in [(&mut record.host, rows), (&mut record.driver, choices)] {
             for row in rows {
                 launches.entry(n(row, "launch")?).or_default().add(row)?;
             }
         }
+        let sent = |own: &Launch<'a>| Sent::new(own.all("press").iter().chain(own.all("pressed")).copied());
+        record.sent = record.driver.iter().map(|(&launch, own)| (launch, sent(own))).collect();
         for picture in pictures {
             if record.pictures.insert(picture.0, picture).is_some() { return Err(Unprovable) }
         }
@@ -135,7 +134,7 @@ impl<'a> Record<'a> {
         self.pressed(act.launch, act.route)
     }
 
-    /// The driver sends one input at a time, so the one behind a key that the program heard went in just before it and was still on.
+    /// The solver's input behind a command (`Sent::behind`), or behind the key that the code editor took for itself (`taken`).
     fn pressed(&self, launch: u64, route: &'a Value) -> Check<Press<'a>> {
         let (host, driver) = (self.host(launch)?, self.driver(launch)?);
         let event = m1::press_number(route, |id| n(one(host.of("pressed","",id))?,"press"))?;
@@ -147,14 +146,10 @@ impl<'a> Record<'a> {
             let from = driver.last("press", "at", at).filter(on).or_else(|| driver.last("look", "at", at));
             let from = from.map_or(Ok(0), |r| n(r, "at"))?;
             let heard: Vec<u64> = host.all("press").iter().filter_map(|r| n(r, "at").ok()).collect();
-            return Ok(Press { seq: n(route, "seq")?, row: taken(driver.all("press").iter().copied(), &heard, from, at)? });
+            return Ok(Press { seq: n(route, "seq")?, row: taken(driver.all("press").iter().copied(), driver.all("pressed").iter().copied(), &heard, from, at)? });
         }
         let heard = one(host.of("press", "", event))?;
-        let at = n(heard, "at")?;
-        let from = driver.last("look", "at", at).map_or(Ok(0), |r| n(r,"at"))?;
-        let possible = driver.all("press").iter().copied().filter(|p| n(p,"at").is_ok_and(|t| from <= t && t <= at));
-        let row = m1::sent_press(possible,driver.all("pressed").iter().copied(),at)?;
-        if n(sent(row)?, "at")? < at { return Err(Unprovable) }
+        let row = self.sent.get(&parent(launch)).ok_or(Unprovable)?.behind(n(heard, "at")?)?;
         Ok(Press { seq: n(heard, "seq")?, row })
     }
 
