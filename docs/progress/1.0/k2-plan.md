@@ -60,7 +60,7 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - The page gives very detailed options for the icons, the cut in words, colour and material feel, and light fog and shaders. The render
   core draws the light fog and the shaders that the owner picks, each held to the frame-rate gate.
 - The customisation layer is built together with wiring round 1, no longer after it.
-- The film's script (step 11) waits until K2 is nearly over.
+- The film's script (step 11) waits until K2 is nearly over. Since 29 December 2026 it waits until stage 4 has released the program ([decision](../../wiki/decisions/owner-decisions-2026-12-29-film-and-styles.md)).
 - The USD 100 of Claude credit pays only part of the solver agent and is spent sparingly: a fixed, cached prompt prefix, the batch price for
   judgements that need one answer, a higher effort only for units that failed, and one measured unit before the estimate.
 - The expert level of both runs is two long units of its own, one per puzzle ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md)):
@@ -164,6 +164,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 5. **Art and refinement** (the largest step).
    - First the delta wiring and its six-flow checks, then the art and refinement landing, then one full frame-rate
      gate. Each art candidate carries its measured look cost.
+   - Paper and Graphite each get three styles of the whole window: conservative (the first-round picks), expanded and bold. The further, the more each component has an art form of its own, held in balance by design. The owner picks the
+     directions on the second page of questions; no style is built before that (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-film-and-styles.md)).
    - It holds the former freeze rounds 3 and 4: two theme families with three scene looks each, the icon ADR, the
      H-03 motion table, the sound table after the G5 audition, signature moments, rewards, learning content and the
      text review (fewer words per screen).
@@ -231,10 +233,11 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 10. **Language revision window:** one owner card on the kernel-row, OV-5 and syntax or IR friction; whether `6cs-2`
     can sit beside `6cs-1`; renaming the identifiers that still end in `-draft`
     (`docs/wiki/decisions/owner-decisions-2026-12-06-d03-run-and-language.md`).
-11. **Promotion scripts and tool installs.** Blender and Audacity are pinned and approved in one batch.
+11. **Promotion scripts and tool installs.** No longer part of K2 or of stage 2 (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-film-and-styles.md)): the film becomes a
+    large production, and its complete script is set after stage 4 has packaged and released the program. Blender and Audacity are pinned and approved in one batch when the art round needs them.
     The film's concept script comes from the owner, and the film runs 3 to 10 minutes
     ([decision](../../wiki/decisions/owner-decisions-2026-12-10-promotion-film.md)).
-12. **Freeze 2.5 and stage 2.** UI/UX round 2 freezes ADR-D02's and ADR-D03's framework items and slot names. The
+12. **Freeze 2.5 and stage 2**, as soon as run 2 has passed (owner, 29 December 2026); step 10's card goes with it. UI/UX round 2 freezes ADR-D02's and ADR-D03's framework items and slot names. The
     owner signs off the twist menu.
 
 ## Less time for the frame-rate gate

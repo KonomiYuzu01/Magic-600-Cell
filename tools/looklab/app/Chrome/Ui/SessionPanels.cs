@@ -207,7 +207,7 @@ public sealed partial class CommitBar : PanelContainer
     private void FollowPosition()
     {
         if (Model.Pending is not { } p || position is null) return;
-        position.Text = $"{p.Source} · {Model.Scrub}/{p.Moves.Count} moves · #{p.Id}";
+        position.Text = $"{p.Source} · {Model.Scrub}/{p.Moves.Count} turns · #{p.Id}";
         Scrub?.SetValueNoSignal(Model.Scrub);
         if (part == null || !IsInstanceValid(part)) return;
         bool inside = Model.Scrub > 0 && Model.Scrub < p.Moves.Count && p.Status == PreviewStatus.Ready && Model.Working == null && !Model.Done;

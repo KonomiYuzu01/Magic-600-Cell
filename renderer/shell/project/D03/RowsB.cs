@@ -30,7 +30,7 @@ public sealed class RowsB : IShellRows
         {
             ["id"] = pending.Id, // the pane's title "Preview #<id>" and the commit bar's "#<id>"
             ["statement"] = pending.Statement, // the commit bar's statement
-            ["source"] = pending.Source, // the commit bar's position line "<source> · <scrub>/<moves> moves · #<id>"
+            ["source"] = pending.Source, // the commit bar's position line "<source> · <scrub>/<moves> turns · #<id>"
             ["status"] = pending.Status.ToString().ToLowerInvariant(), // the pane's status chip
             ["reason"] = pending.Reason, // the pane's stage note "Nothing to draw: <reason>"; null while ready
             ["moves"] = pending.Moves.Count, // the pane's "<scrub> of <moves>" and its list of moves

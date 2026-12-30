@@ -659,7 +659,7 @@ impl<S: Store> CommandLayer<S> {
     pub fn none_computing(&self) -> Result<(), Error> {
         match self.computing() {
             Some((_, letters)) => {
-                let detail = format!("the preview of {letters} letters is still being computed");
+                let detail = format!("the preview of {letters} turns is still being computed");
                 Err(Error::new(code::NO_FRESH_PREVIEW, detail))
             }
             None => Ok(()),
