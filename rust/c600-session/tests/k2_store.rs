@@ -14,13 +14,13 @@ use c600_kernel::{
 use c600_session::{
     admission,
     command_store::SessionDisk,
-    disk::FsDisk,
+    disk::{Disk, FsDisk},
     documents::{
         on_durable_step, on_points, on_sync_directory, DocumentStore, Folders, FsFiles, Places, Point, SharedDocuments,
     },
     fresh::{one_name, watch, Fresh, Rules, Step},
     persist::{
-        backup::{Backup, BackupDisk, Capacity, Folder, Fs, Meter, Publication, Snapshot, Stream, Tab},
+        backup::{Backup, BackupDisk, Capacity, Drafts, Folder, Fs, Meter, Publication, Snapshot, Stream, Tab},
         codec::Json,
     },
     JournalStore, NotOpen,
@@ -31,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::channel,
         Arc, Mutex,
     },
     time::Duration,
@@ -2310,4 +2311,465 @@ fn r2_walk_recover_damaged_recovery_json_and_damaged_selected_texts() {
             );
         }
     }
+}
+
+// ----- Round 3 -----
+
+const UNCONFIRMED: &str = "written and read back, but this place can not confirm that it is durable";
+const LIMIT: Duration = Duration::from_secs(30);
+
+fn unconfirmed(answer: &Value) -> bool {
+    answer.get("unconfirmed") == Some(&text(UNCONFIRMED))
+}
+fn share_error() -> io::Error {
+    io::Error::from_raw_os_error(if cfg!(windows) { 50 } else { 22 })
+}
+
+/// Until it is dropped, `dir` and the folders in it answer this thread's syncs as `answer` does; it runs between the
+/// rename and the look back.
+struct Syncs;
+impl Syncs {
+    fn of(dir: &Path, answer: impl Fn() -> io::Error + 'static) -> Self {
+        let dir = fs::canonicalize(dir).unwrap();
+        on_sync_directory(Some(Box::new(move |p| {
+            fs::canonicalize(p).is_ok_and(|p| p.starts_with(&dir)).then(|| Err(answer()))
+        })));
+        Syncs
+    }
+}
+impl Drop for Syncs {
+    fn drop(&mut self) {
+        on_sync_directory(None);
+    }
+}
+
+fn reopen(dir: &Path) -> (JournalStore, SharedDocuments) {
+    let store = JournalStore::open(Box::new(FsDisk::new(dir).unwrap())).unwrap();
+    let (d, _) = docs(dir, &store);
+    (store, d)
+}
+/// The open documents' contents, in order.
+fn contents(d: &SharedDocuments) -> Vec<String> {
+    d.with(|st| {
+        let of = |id: &str| st.document(id).unwrap().get("contents").unwrap().as_str().unwrap().to_owned();
+        let mut all: Vec<String> = st.open_documents().into_iter().map(of).collect();
+        all.sort();
+        all
+    })
+}
+fn names_in(d: &SharedDocuments, key: &str) -> Vec<String> {
+    let state = d.with(|st| st.drafts());
+    state.get(key).unwrap().as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_owned()).collect()
+}
+/// A session's log with these unsaved texts, `(id, kind, contents)`.
+fn log_of(d: &SharedDocuments, texts: &[(&str, &str, &str)]) -> Vec<u8> {
+    let mut log = d.session().unwrap();
+    let document = |(id, kind, contents): &(&str, &str, &str)| c600_log::OpenDocument {
+        identity: c600_log::DocumentIdentity::Untitled((*id).into()),
+        kind: (*kind).into(),
+        contents: contents.as_bytes().to_vec(),
+        dirty: true,
+        saved: None,
+    };
+    log.documents = texts.iter().map(document).collect();
+    c600_log::write(&log).unwrap()
+}
+
+/// A save to a file that the person chose, on a folder that can not confirm, was told as failed for ever.
+#[test]
+fn r3_1_a_chosen_file_on_a_share_is_saved_in_each_of_the_four_ways() {
+    let tmp = Temp::new("r3_1");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (mut d, files) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    let dir = tmp.empty("share");
+    let grant = files.grant(&dir).unwrap();
+    let on_disk = |name: &str| fs::read(dir.join(name)).unwrap();
+    let old = add_doc(&mut d, "v1");
+    d.save_as(&old, &format!("{grant}/deep/old.6cs")).unwrap();
+    let new = add_doc(&mut d, "new");
+
+    let share = Syncs::of(&dir, share_error);
+    d.with(|st| st.edit(&old, b"v2")).unwrap();
+    let mut failed = Vec::new();
+    let mut see = |way: &str, answer: Result<Value, CmdError>| {
+        if !answer.as_ref().is_ok_and(unconfirmed) {
+            failed.push(format!("{way}: {answer:?}"));
+        }
+    };
+    see("save", d.save(&old));
+    see("save_as", d.save_as(&new, &format!("{grant}/deep/new.6cs")));
+    let export = d.reserve(LogFormat::Log, &format!("{grant}/deep/export.c600log")).unwrap();
+    see("export", d.export_reserved(&export));
+    see("save_as of the session", d.save_as(SESSION_DOCUMENT, &format!("{grant}/deep/session.c600log")));
+    see("save of the session", d.save(SESSION_DOCUMENT));
+    let exit = d.exit();
+    assert_eq!(exit.as_ref().ok().and_then(|a| a.get("unwritten")), Some(&Value::Null), "{exit:?}");
+    see("exit", exit);
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert_eq!((on_disk("deep/old.6cs"), on_disk("deep/new.6cs")), (b"v2".to_vec(), b"new".to_vec()));
+    for log in ["deep/export.c600log", "deep/session.c600log"] {
+        assert!(c600_log::read(&on_disk(log)).is_ok(), "{log}");
+    }
+    assert_eq!(d.with(|st| st.unsaved()), 0, "what was read back is saved");
+    drop(share);
+
+    // Nothing is told as saved that does not read back as it was written.
+    let file = dir.join("deep/old.6cs");
+    let _other = Syncs::of(&dir, move || {
+        fs::write(&file, b"another program's").unwrap();
+        share_error()
+    });
+    d.with(|st| st.edit(&old, b"v3")).unwrap();
+    assert!(d.save(&old).is_err());
+    assert_eq!(d.with(|st| st.unsaved()), 1);
+    assert_eq!(on_disk("deep/old.6cs"), b"another program's");
+}
+
+/// An export that runs beside a save neither takes nor clears what the save has to say.
+#[test]
+fn r3_2_what_a_call_could_not_confirm_is_told_by_that_call_alone() {
+    let tmp = Temp::new("r3_2");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (mut d, files) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    let (share, local) = (tmp.empty("share"), tmp.empty("local"));
+    let (on_share, on_local) = (files.grant(&share).unwrap(), files.grant(&local).unwrap());
+    let id = add_doc(&mut d, "text");
+    let export = d.reserve(LogFormat::Log, &format!("{on_local}/export.c600log")).unwrap();
+
+    let (naming, names) = channel();
+    let (written, save_is_written) = channel();
+    let (told, export_is_told) = channel();
+    let mut beside = d.clone();
+    let (saved, exported) = std::thread::scope(|scope| {
+        let exporting = scope.spawn(move || {
+            // It has begun, and ends while the save has its file and no answer yet.
+            on_points(Some(Box::new(move |p| {
+                if p == Point::Names {
+                    naming.send(()).unwrap();
+                    save_is_written.recv_timeout(LIMIT).unwrap();
+                }
+                true
+            })));
+            let answer = beside.export_reserved(&export);
+            on_points(None);
+            told.send(()).unwrap();
+            answer
+        });
+        names.recv_timeout(LIMIT).unwrap();
+        on_points(Some(Box::new(move |p| {
+            if p == Point::Named {
+                written.send(()).unwrap();
+                export_is_told.recv_timeout(LIMIT).unwrap();
+            }
+            true
+        })));
+        let _share = Syncs::of(&share, share_error);
+        let saved = d.save_as(&id, &format!("{on_share}/text.6cs"));
+        on_points(None);
+        (saved, exporting.join().unwrap())
+    });
+    let (saved, exported) = (saved.unwrap(), exported.unwrap());
+    assert_eq!((unconfirmed(&saved), unconfirmed(&exported)), (true, false), "{saved:?} {exported:?}");
+}
+
+/// What is typed, made or closed while `recover` writes is not taken back, and is there after the next opening too.
+#[test]
+fn r3_3_what_is_typed_while_recover_writes_stays() {
+    for at in ["texts_sync", "recovery_rename"] {
+        let tmp = Temp::new("r3_3");
+        let s = Solve::new(&tmp);
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        add_doc(&mut d, "from before");
+        d.exit().unwrap();
+        fs::write(s.path.join("saves/recovery.json"), b"damaged").unwrap();
+        drop((d, s));
+
+        let dir = tmp.file("solve");
+        let (store, mut d) = reopen(&dir);
+        assert!(d.restore().is_err());
+        let (open, closed) = (add_doc(&mut d, "typed first"), add_doc(&mut d, "closed meanwhile"));
+        let (other, once) = (d.clone(), std::cell::Cell::new(false));
+        on_durable_step(Some(Box::new(move |tag, _| {
+            if tag == at && !once.replace(true) {
+                let mut other = other.clone();
+                other.with(|st| st.edit(&open, b"typed meanwhile")).unwrap();
+                other.close(&closed, true).unwrap();
+                add_doc(&mut other, "made meanwhile");
+            }
+        })));
+        let recovered = d.recover();
+        on_durable_step(None);
+        recovered.unwrap();
+        let all = ["from before", "made meanwhile", "typed meanwhile"];
+        assert_eq!(contents(&d), all, "{at}");
+        let numbers: std::collections::BTreeSet<i64> = d.with(|st| {
+            let number = |id: &str| st.listed(id).unwrap().get("number").unwrap().as_i64().unwrap();
+            st.open_documents().into_iter().map(number).collect()
+        });
+        assert_eq!(numbers.len(), 3, "{at}: no two openings have one number");
+        d.exit().unwrap();
+        drop((d, store));
+        let (_store, d) = reopen(&dir);
+        d.restore().unwrap();
+        assert_eq!(contents(&d), all, "{at}: after the next opening");
+    }
+}
+
+/// An empty `recovery.json` holds nothing, like a missing one, and was refused as changed each time.
+#[test]
+fn r3_4_an_empty_recovery_json_does_not_stop_recover() {
+    for empty in [true, false] {
+        let tmp = Temp::new("r3_4");
+        let s = Solve::new(&tmp);
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        add_doc(&mut d, "text");
+        d.exit().unwrap();
+        let selected = s.path.join("saves/recovery.json");
+        match empty {
+            true => fs::write(&selected, b"").unwrap(),
+            false => fs::remove_file(&selected).unwrap(),
+        }
+        drop((d, s));
+        let (store, d) = reopen(&tmp.file("solve"));
+        assert!(d.restore().is_err());
+        d.recover().unwrap_or_else(|e| panic!("empty {empty}: {e:?}"));
+        assert_eq!(contents(&d), ["text"], "empty {empty}");
+        drop((d, store));
+        let (_store, mut d) = reopen(&tmp.file("solve"));
+        d.restore().unwrap();
+        assert_eq!(contents(&d), ["text"], "empty {empty}");
+        d.exit().unwrap();
+    }
+}
+
+/// D-003, D-019 (5): the solve is worth more than its damaged log. What reads is carried, the rest is named as left out
+/// and stays where it is. A later version's log, and one that the caller gives, are still refused.
+#[test]
+fn r3_5_a_damaged_log_does_not_stop_a_backup_that_says_so() {
+    let tmp = Temp::new("r3_5");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (d, _) = docs(&s.path, s.layer.store());
+    let partly = log_of(&d, &[("untitled-1", "script", "reads"), ("untitled-2", "sketch", "of no known kind")]);
+    let whole = log_of(&d, &[("untitled-1", "script", "reads")]);
+    let mut newer = c600_log::wire::decode(&whole).unwrap();
+    let Value::Object(fields) = &mut newer else { panic!() };
+    fields.insert("version".into(), Value::Int(c600_log::VERSION + 1));
+    let newer = c600_log::wire::encode(&newer).unwrap();
+
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+    let log = s.path.join("saves/session.c600log");
+    fs::create_dir_all(s.path.join("saves")).unwrap();
+    for (what, bytes, texts) in [("cut", &b"cut"[..], vec![]), ("partly", &partly[..], vec!["reads"])] {
+        fs::write(&log, bytes).unwrap();
+        let zip = tmp.file(&format!("{what}.zip"));
+        let b = Backup::new(&k, None, &disk);
+        let made = b.write(&reader, &s.path, &zip, &mut |_| {}, &run()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let Some(Json::List(left_out)) = made.get("payload").unwrap().get("excluded") else { panic!() };
+        assert!(left_out.contains(&Json::text("unrelated session entries")), "{what}: {left_out:?}");
+        assert_eq!(b.verify(&zip, &mut |_| {}, &run()).unwrap(), made, "{what}");
+        assert_eq!(fs::read(&log).unwrap(), bytes, "{what}: the log stays as it is");
+
+        let back = tmp.empty(&format!("{what}-back"));
+        b.unpack(&zip, &back, &mut |_| {}, &run()).unwrap();
+        let (_store, d) = reopen(&back);
+        d.restore().unwrap();
+        assert_eq!(contents(&d), texts, "{what}");
+
+        let given = Backup::new(&k, None, &disk).drafts(Drafts::Given(bytes), true);
+        let refused = given.write(&reader, &s.path, &tmp.file("given.zip"), &mut |_| {}, &run());
+        assert!(refused.is_err(), "{what}: the caller's own texts are not left out");
+    }
+    fs::write(&log, &newer).unwrap();
+    let b = Backup::new(&k, None, &disk);
+    let refused = b.write(&reader, &s.path, &tmp.file("newer.zip"), &mut |_| {}, &run()).unwrap_err();
+    assert_eq!(refused.code, c600_session::persist::codes::VERSION);
+
+    // The open session's backup takes its texts from memory, whatever its log is.
+    fs::write(&log, b"cut").unwrap();
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    add_doc(&mut d, "open");
+    let writer = d.capture(|| None).unwrap().reserve(&tmp.file("open.zip"), one_name).unwrap();
+    let made = writer.write(None, &mut |_| {}, &run(), || true);
+    assert!(matches!(made, Publication::Published(_)), "{made:?}");
+}
+
+/// D-016: the program stopped after the log and the places of the files were written, and before the first selection.
+#[test]
+fn r3_6_a_saved_document_of_an_exit_log_has_its_file_again() {
+    let tmp = Temp::new("r3_6");
+    let s = Solve::new(&tmp);
+    let (mut d, files) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    let scripts = tmp.empty("scripts");
+    for name in ["same.6cs", "changed.6cs"] {
+        fs::write(scripts.join(name), name.as_bytes()).unwrap();
+        d.open(&format!("{}/{name}", files.grant(&scripts).unwrap())).unwrap();
+    }
+    add_doc(&mut d, "draft");
+    let (solve, copy) = (s.path.clone(), tmp.file("stopped"));
+    let to = copy.clone();
+    on_durable_step(Some(Box::new(move |_, _| {
+        let saves = solve.join("saves");
+        if saves.join("places.json").exists() && !saves.join("recovery.json").exists() && !to.exists() {
+            copy_tree(&solve, &to);
+        }
+    })));
+    d.exit().unwrap();
+    on_durable_step(None);
+    assert!(copy.join("saves/session.c600log").exists() && !copy.join("saves/recovery.json").exists());
+    fs::write(scripts.join("changed.6cs"), b"another program's").unwrap();
+
+    let (_store, d) = reopen(&copy);
+    d.restore().unwrap();
+    assert_eq!(contents(&d), ["changed.6cs", "draft", "same.6cs"]);
+    let told = |id: &str| d.with(|st| st.listed(id)).unwrap();
+    let (same, changed) = (told("same.6cs"), told("changed.6cs"));
+    assert_eq!(same.get("dirty"), Some(&Value::Bool(false)), "{same:?}");
+    assert_ne!(same.get("file"), Some(&Value::Null), "{same:?}");
+    // The file's other text is not taken for the document's.
+    assert_eq!(changed.get("dirty"), Some(&Value::Bool(true)), "{changed:?}");
+    assert_eq!(fs::read(scripts.join("changed.6cs")).unwrap(), b"another program's");
+}
+
+/// D-019 (6): a save wrote its log and not its selection, and the session ended so. That log is newer than the selection.
+#[test]
+fn r3_7_a_log_that_is_newer_than_the_selection_is_kept_before_it_is_written_over() {
+    let tmp = Temp::new("r3_7");
+    let s = Solve::new(&tmp);
+    let places = Places::default();
+    let (mut d, _) = docs_with_places(&s.path, s.layer.store(), places.clone());
+    d.restore().unwrap();
+    let id = add_doc(&mut d, "selected");
+    d.exit().unwrap();
+    d.with(|st| st.edit(&id, b"only in the log")).unwrap();
+    let busy = places.acquire(&FsFiles::new(&s.path.join("saves")).unwrap(), "recovery.json").unwrap().unwrap();
+    assert!(d.exit().is_err());
+    drop((busy, d, s));
+
+    let dir = tmp.file("solve");
+    let newer = fs::read(dir.join("saves/session.c600log")).unwrap();
+    let kept = "session.unread-1.c600log";
+    for opening in 0..2 {
+        let (_store, mut d) = reopen(&dir);
+        d.restore().unwrap();
+        assert_eq!(contents(&d), ["selected"]);
+        let told = names_in(&d, "kept");
+        assert_eq!(told, if opening == 0 { vec![kept] } else { vec![] }, "opening {opening}");
+        d.exit().unwrap();
+        assert_eq!(fs::read(dir.join("saves").join(kept)).unwrap(), newer, "opening {opening}");
+        assert!(!dir.join("saves/session.unread-2.c600log").exists(), "opening {opening}");
+    }
+}
+
+/// D-015: after a folder that did not sync, with documents open and changed since, one more call goes on in the same
+/// opening. A share, which can never confirm, does not keep `recover` from it.
+#[test]
+fn r3_8_an_uncertain_selection_ends_in_the_same_opening() {
+    for (way, share) in [("restore", false), ("recover", false), ("recover", true)] {
+        let what = format!("{way}, share {share}");
+        let tmp = Temp::new("r3_8");
+        let s = Solve::new(&tmp);
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        let id = add_doc(&mut d, "first");
+        let selected = s.path.join("saves/recovery.json");
+        let failing = {
+            let selected = selected.clone();
+            // Only the sync of the selection fails: the one that comes after its name.
+            let hook =
+                move |p: &Path| (selected.exists() && p.ends_with("saves")).then(|| Err(io::Error::other("lost")));
+            on_sync_directory(Some(Box::new(hook)));
+            Syncs
+        };
+        assert_eq!(d.exit().unwrap_err().code, code::COMMIT_FATE, "{what}");
+        drop(failing);
+        d.with(|st| st.edit(&id, b"typed since")).unwrap();
+        assert!(d.exit().is_err(), "{what}: nothing is written before that call");
+        let on_share = share.then(|| Syncs::of(&s.path.join("saves"), share_error));
+        match way {
+            "restore" => d.restore(),
+            _ => d.recover(),
+        }
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(contents(&d), ["typed since"], "{what}");
+        assert_eq!(unconfirmed(&d.exit().unwrap()), share, "{what}");
+        drop(on_share);
+        drop((d, s));
+        let (_store, d) = reopen(&tmp.file("solve"));
+        d.restore().unwrap();
+        assert_eq!(contents(&d), ["typed since"], "{what}");
+    }
+}
+
+/// D-047: a file beside the journal, or an object, is replaced. Whenever the program stops, the old or the new content
+/// stands whole, and nothing else in the folder is touched.
+#[test]
+fn r3_9_a_replaced_file_of_a_solve_is_the_old_or_the_new_one_at_every_moment() {
+    let tmp = Temp::new("r3_9");
+    let dir = tmp.file("solve");
+    let mut disk = FsDisk::new(&dir).unwrap();
+    let (old, new) = (vec![b'o'; 1 << 20], vec![b'n'; (1 << 20) + 1]);
+    // An earlier stop's file, and one that only looks like it.
+    let others = [dir.join("c600-0123456789abcdef.tmp"), dir.join("objects/c600-mine.tmp")];
+    others.iter().for_each(|at| fs::write(at, b"not this one's").unwrap());
+    for name in ["handed", "timer", "objects/aa"] {
+        let at = dir.join(name);
+        disk.create(name, &old).unwrap();
+        // What another look finds at any moment is what a stop at that moment leaves.
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let look = scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    match fs::metadata(&at) {
+                        Ok(found) if [old.len(), new.len()].contains(&(found.len() as usize)) => {}
+                        Ok(found) => return Err(format!("{name}: {} bytes of it", found.len())),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            return Err(format!("{name}: neither is there"))
+                        }
+                        Err(_) => {}
+                    }
+                }
+                Ok(())
+            });
+            for turn in 0..40 {
+                disk.create(name, if turn % 2 == 0 { &new } else { &old }).unwrap();
+            }
+            done.store(true, Ordering::Release);
+            look.join().unwrap().unwrap();
+        });
+
+        // The new content is synced before it gets the name.
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let (seen, file, before) = (steps.clone(), at.clone(), old.clone());
+        on_durable_step(Some(Box::new(move |tag, _| {
+            seen.lock().unwrap().push((tag.to_owned(), fs::read(&file).unwrap() == before));
+        })));
+        disk.create(name, &new).unwrap();
+        on_durable_step(None);
+        let expected = [("temp_sync".to_owned(), true), ("replaced".to_owned(), false)];
+        assert_eq!(*steps.lock().unwrap(), expected, "{name}");
+
+        // A new content that never gets the name leaves the old one, and the same content is not written again.
+        on_durable_step(Some(Box::new(|tag, new| {
+            assert_eq!(tag, "temp_sync");
+            fs::remove_file(new).unwrap();
+        })));
+        assert!(disk.create(name, &old).is_err(), "{name}");
+        disk.create(name, &new).unwrap();
+        on_durable_step(None);
+        assert_eq!(fs::read(&at).unwrap(), new, "{name}");
+    }
+    let mut left: Vec<_> = fs::read_dir(&dir).unwrap().chain(fs::read_dir(dir.join("objects")).unwrap()).collect();
+    left.retain(|entry| entry.as_ref().unwrap().path().is_file());
+    assert_eq!(left.len(), 3 + others.len(), "{left:?}");
+    assert!(others.iter().all(|at| fs::read(at).unwrap() == b"not this one's"));
 }

@@ -286,7 +286,7 @@ impl Checkpoint {
             self.verify(stop)?;
             let artifact = generation::Artifact::archive(&self.name, &self.commitment, &self.root, stop)?;
             let tabs = Some(self.capture.snapshot.tabs.clone());
-            let args = ((artifact, tabs), (self.capture.generation, false), self.menu.as_ref());
+            let args = ((artifact, tabs), (self.capture.generation, None), self.menu.as_ref());
             let mut ok_cur = || (check_stop(stop)?, self.capture.is_current().then_some(()).ok_or_else(stale)).1;
             generation::publish(held, &self.root, args, &mut ok_cur, &mut self.pending)
         })

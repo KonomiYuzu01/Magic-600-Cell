@@ -121,7 +121,9 @@ impl Artifact {
         Ok(Self { file: name.into(), digest, manifest: Some(manifest.into()), native: None })
     }
 }
-type CommitArg<'a> = (&'a Root, &'a Places, bool, bool, Option<&'a IdentityBlock>);
+/// The folder, the places, who tells of a folder that confirms nothing (without one that is an error), whether to number
+/// the solve, and the menu.
+type CommitArg<'a> = (&'a Root, &'a Places, Option<&'a Notice>, bool, Option<&'a IdentityBlock>);
 type Chk<'a> = &'a mut dyn FnMut(&Path) -> Res<()>;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Head {
@@ -178,7 +180,7 @@ impl Head {
         }
     }
     fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>) -> Res<()> {
-        let (r, pl, unc, num, menu) = c;
+        let (r, pl, notice, num, menu) = c;
         let Some(place) = pl.acquire(&FsFiles::of(r.clone()), SELECTED)? else { return Err(stale()) };
         let mut rej = None;
         let io_res = r.whole(&place, &self.bytes(), |temp, path| {
@@ -187,10 +189,10 @@ impl Head {
             }
             (std::fs::rename(temp, path)?, place::durable_step("recovery_rename", path), p.retain());
             if !r.sync_confirmed()? {
-                let ok = unc && Self::read(r).map_err(|e| io::Error::other(e.detail))? == *self;
-                ok.then(|| pl.set_unconfirmed(true)).ok_or_else(|| io::Error::other(place::UNCONFIRMED_BARRIER))?;
+                let whole = Self::read(r).map_err(|e| io::Error::other(e.detail))? == *self;
+                tell(notice.filter(|_| whole))?;
             }
-            num.then(|| ensure_numbered(r, pl, unc)).transpose()?.map_or(Ok(()), Ok).and_then(|()| r.check())
+            num.then(|| ensure_numbered(r, notice)).transpose()?.map_or(Ok(()), Ok).and_then(|()| r.check())
         });
         if let Some(e) = rej {
             return Err(e);
@@ -259,19 +261,24 @@ fn inspect_log(held: &mut impl Held, stop: &Stop, make: bool) -> Res<LogState> {
     if let Some(dirty) = own {
         return Ok(LogState::Own(d, dirty));
     }
-    match c600_log::read(&bytes) {
-        Ok(log) => {
+    Ok(match read_log(&bytes)? {
+        Some(log) => {
             let (tabs, unk) = Tabs::known(log);
-            Ok(LogState::Parsed(d, bytes, tabs, unk.is_some()))
+            LogState::Parsed(d, bytes, tabs, unk.is_some())
         }
-        Err(p) if p.code == c600_log::code::PERSISTENCE_VERSION => {
-            let v = c600_log::wire::decode(&bytes).ok();
-            let fmt = v.as_ref().and_then(|v| v.get("format")?.as_str()) == Some(c600_log::FORMAT);
-            let newer = fmt && v.and_then(|v| v.get("version")?.as_i64()).is_some_and(|x| x > c600_log::VERSION);
-            newer.then(|| Err(Error::new(VERSION, p.message))).unwrap_or(Ok(LogState::Damaged(d, bytes)))
-        }
-        Err(_) => Ok(LogState::Damaged(d, bytes)),
-    }
+        None => LogState::Damaged(d, bytes),
+    })
+}
+/// The log in `bytes`, or `None` when they are proven to be none. A later version's log is an error.
+pub(crate) fn read_log(bytes: &[u8]) -> Res<Option<c600_log::Log>> {
+    let p = match c600_log::read(bytes) {
+        Ok(log) => return Ok(Some(log)),
+        Err(p) => p,
+    };
+    let v = c600_log::wire::decode(bytes).ok().filter(|_| p.code == c600_log::code::PERSISTENCE_VERSION);
+    let v = v.filter(|v| v.get("format").and_then(Value::as_str) == Some(c600_log::FORMAT));
+    let newer = v.and_then(|v| v.get("version")?.as_i64()).is_some_and(|x| x > c600_log::VERSION);
+    (!newer).then_some(None).ok_or_else(|| Error::new(VERSION, p.message))
 }
 pub(crate) fn staged(digest: String) -> Vec<u8> {
     Head::default().next(Artifact { file: STAGED.into(), digest, manifest: None, native: None }).unwrap().bytes()
@@ -311,17 +318,21 @@ pub(crate) fn folder_tabs(r: &HistoryReader, b: &Backup<'_>, folder: &Path, stop
     let ok = tabs.as_ref().is_some_and(|s| s.tabs.iter().all(|t| t.dirty && t.name.is_none()));
     Ok((tabs, head.current.and_then(|i| i.native).filter(|_| ok), sel))
 }
-fn sync_saves(root: &Root, places: &Places, allow_unc: bool) -> io::Result<()> {
-    if !root.sync_confirmed()? {
-        allow_unc.then(|| places.set_unconfirmed(true)).ok_or_else(|| io::Error::other(place::UNCONFIRMED_BARRIER))?;
-    }
-    Ok(())
+/// A folder confirmed nothing: an error where no one tells it.
+fn tell(notice: Option<&Notice>) -> io::Result<()> {
+    notice.map(Notice::set).ok_or_else(|| io::Error::other(place::UNCONFIRMED_BARRIER))
 }
-fn ensure_numbered(root: &Root, places: &Places, allow_unc: bool) -> io::Result<()> {
+fn sync_saves(root: &Root, notice: Option<&Notice>) -> io::Result<()> {
+    match root.sync_confirmed()? {
+        true => Ok(()),
+        false => tell(notice),
+    }
+}
+fn ensure_numbered(root: &Root, notice: Option<&Notice>) -> io::Result<()> {
     let marker = root.file(NUMBERED)?;
     if !marker.try_exists()? {
         (std::fs::File::create_new(&marker)?.sync_all()?, place::durable_step("numbered", &marker));
-        sync_saves(root, places, allow_unc)?;
+        sync_saves(root, notice)?;
     }
     Ok(())
 }
@@ -409,6 +420,8 @@ fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>) -> Vec<String> 
     g
 }
 pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&IdentityBlock>, stop: &Stop) -> Res<()> {
+    // It has no answer to tell a notice in. What it writes and goes on with is read back whole all the same.
+    let notice = Some(&Notice::default());
     check_stop(stop)?;
     if held.with(|s| Ok(s.drafts.opening.ready().is_ok()))? {
         return (sweep_if_locked(held), look(held, stop, false)).1;
@@ -432,8 +445,9 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
                 return Err(Error::new(layer_code::ARGUMENT_FORM, "the selected generation is already whole"));
             }
             ReadOutcome::Whole(_) => {
-                (inspect_log(held, stop, false)?, sync_saves(root, &places, false).map_err(storage)?);
-                (head.serial <= 1).then(|| ensure_numbered(root, &places, false)).transpose().map_err(storage)?;
+                // The selection and its texts were read back just now, so a folder that confirms nothing is no obstacle.
+                (inspect_log(held, stop, false)?, sync_saves(root, notice).map_err(storage)?);
+                (head.serial <= 1).then(|| ensure_numbered(root, notice)).transpose().map_err(storage)?;
                 held.with(|s| Ok(s.drafts.opening = Opening::Pending))?;
                 return restore(held, eff_menu.as_ref(), stop, false);
             }
@@ -445,10 +459,11 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let locked = history.recovery_folder()?;
     let root = saves_root(&locked, true).map_err(storage)?.unwrap();
     let (sel_path, log_out) = (root.file(SELECTED).map_err(storage)?, inspect_log(held, stop, false)?);
+    // An empty selection holds as much as a missing one.
     let prior_rec = match &head_out {
-        ReadOutcome::Whole(h) => Some(h.bytes()),
-        ReadOutcome::Damaged(b) if !b.is_empty() => Some(b.clone()),
-        _ => None,
+        ReadOutcome::Whole(h) => h.bytes(),
+        ReadOutcome::Damaged(b) => b.clone(),
+        ReadOutcome::Missing => Vec::new(),
     };
     let skip = if let ReadOutcome::Whole(h) = &head_out { h.current.as_ref().map(|c| c.file.as_str()) } else { None };
     let (whole_files, unpinned) = scan_saves((&history, &b, &root), skip, stop)?;
@@ -491,23 +506,24 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         }
     };
     let (chosen_name, chosen_tabs) = chosen.map_or_else(|| (None, Tabs::default()), |(n, t)| (Some(n), t));
-    let saved = held.with(|s| Ok((s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone())))?;
-    let staged = (|| {
-        if !chosen_tabs.tabs.is_empty() {
-            join(held, chosen_tabs, stop, |_| {})?;
-        }
-        held.with(|s| {
-            let input = Input::take(s)?.unwrap();
-            let tabs = input.snapshot.tabs.clone();
-            Ok((input, tabs, (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.back.clone())))
-        })
-    })();
-    held.with(|s| Ok((s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved))?;
-    let (input, final_tabs, after_mem) = staged?;
+    let chosen_tabs = Hashed::of(chosen_tabs, stop)?;
+    // What is written is a snapshot of the open documents with the chosen texts beside them. In this one step the store is
+    // as it was again: the texts join it only once they are selected, beside whatever is open by then.
+    let (input, taken) = held.with(|s| {
+        let saved = (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone());
+        chosen_tabs.join(s);
+        let input = Input::take(s);
+        (s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved;
+        Ok((input?.unwrap(), s.inventory))
+    })?;
+    let final_tabs = input.snapshot.tabs.clone();
     check_stop(stop)?;
     let mut prepared = input.prepare(None)?;
     check_stop(stop)?;
-    let cur_rec = |p: &Path| p.try_exists().and_then(|ex| ex.then(|| std::fs::read(p)).transpose());
+    let cur_rec = |p: &Path| match std::fs::read(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read,
+    };
     if cur_rec(&sel_path).map_err(storage)? != prior_rec {
         return Err(stale());
     }
@@ -533,7 +549,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
                     Ok(())
                 })
                 .map_err(storage)?;
-            sync_saves(&root, &places, true).map_err(storage)?;
+            sync_saves(&root, notice).map_err(storage)?;
         }
     }
     let (mut new_seen, mut new_held) = (None, None);
@@ -565,13 +581,15 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     }
     let next = Head::default().next(prepared.artifact)?;
     let next_digest = next.current.as_ref().unwrap().digest.clone();
-    next.commit(held, (&root, &places, true, true, eff_menu.as_ref()), &mut prepared.pending, &mut |p| {
+    next.commit(held, (&root, &places, notice, true, eff_menu.as_ref()), &mut prepared.pending, &mut |p| {
         (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale)
     })?;
     held.with(|s| {
         s.drafts.menu = eff_menu.or_else(|| s.drafts.menu.take());
-        (s.documents, s.active, s.numbers, s.inventory, s.drafts.back) = after_mem;
-        (s.drafts.saved_inventory, s.drafts.unseen) = (s.inventory, None);
+        // What was typed, made or closed since the snapshot stays, and is still to be saved.
+        let since = s.inventory != taken;
+        chosen_tabs.join(s);
+        (s.drafts.saved_inventory, s.drafts.unseen) = (if since { taken } else { s.inventory }, None);
         s.drafts.seen = new_seen.or_else(|| s.drafts.seen.take());
         new_held.inspect(|&h| s.drafts.held = h);
         new_kept.into_iter().for_each(|k| record_kept(s, k));
@@ -605,9 +623,7 @@ fn standalone(held: &mut impl Held, place: Option<Place>, stop: &Stop, make: boo
     })
 }
 fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
-    if held.with(|s| Ok(s.private.is_none()))? {
-        return Ok(());
-    }
+    let Some(folder) = held.with(|s| Ok(s.private.clone()))? else { return Ok(()) };
     let looked = (|| {
         let selected = held.with(|s| Ok(s.drafts.opening.ready().ok().and_then(|head| head.current.clone())))?;
         match inspect_log(held, stop, make)? {
@@ -619,12 +635,20 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
             }
             LogState::Parsed(d, bytes, tabs, unk) => {
                 let same = selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&d));
-                let kept = (!same && unk).then(|| keep(held, "unread", &bytes)).transpose()?;
+                // The selection names the log that was written just before it. Another one is newer, from a save that
+                // did not come to its selection, or not this program's: its texts are kept before a save writes over it.
+                let other = !same && selected.as_ref().is_some_and(|item| item.native.is_some());
+                let covered = |s: &DocumentStore| {
+                    s.drafts.selected_tabs.as_ref().is_some_and(|(_, texts)| tabs_covered(&tabs, texts))
+                };
+                let lost = !same && unk || other && !held.with(|s| Ok(covered(s)))?;
+                let kept = lost.then(|| keep(held, "unread", &bytes)).transpose()?;
                 let rec = |s: &mut DocumentStore| {
                     (s.drafts.seen = Some(d), kept.into_iter().for_each(|k| record_kept(s, k))).0
                 };
                 if selected.is_none() && !same && !tabs.tabs.is_empty() {
-                    join(held, tabs, stop, rec)
+                    join(held, tabs, stop, rec)?;
+                    Ok(links::follow(held, &folder, stop))
                 } else {
                     held.with(|s| Ok(rec(s)))
                 }
@@ -635,18 +659,30 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
     looked
 }
 fn join(held: &mut impl Held, snap: Tabs, stop: &Stop, record: impl FnOnce(&mut DocumentStore)) -> Res<()> {
-    let mut prepared = Vec::new();
-    for tab in snap.tabs {
-        let mut hash = c600_digest::Sha256::new();
-        for piece in tab.contents.chunks(4 << 20) {
-            (check_stop(stop)?, hash.update(piece));
-        }
-        prepared.push((tab, c600_digest::hex(&hash.finish())));
-    }
+    let texts = Hashed::of(snap, stop)?;
     held.with(|s| {
         check_stop(stop)?;
-        let (alone, mut active) = (s.documents.is_empty(), snap.active.clone());
-        for (tab, digest) in prepared {
+        texts.join(s);
+        Ok(record(s))
+    })
+}
+/// Texts that were read, with their digests, so that they join the open documents in one step under the store's lock.
+struct Hashed(Option<String>, Vec<(Tab, String)>);
+impl Hashed {
+    fn of(snap: Tabs, stop: &Stop) -> Res<Self> {
+        let mut texts = Vec::new();
+        for tab in snap.tabs {
+            let mut hash = c600_digest::Sha256::new();
+            for piece in tab.contents.chunks(4 << 20) {
+                (check_stop(stop)?, hash.update(piece));
+            }
+            texts.push((tab, c600_digest::hex(&hash.finish())));
+        }
+        Ok(Self(snap.active, texts))
+    }
+    fn join(&self, s: &mut DocumentStore) {
+        let (alone, mut active) = (s.documents.is_empty(), self.0.clone());
+        for (tab, digest) in self.1.iter().cloned() {
             let dup = s.documents.get(&tab.id).is_some_and(|d| {
                 d.digest == digest && d.kind == tab.kind && d.detached == tab.name && (!tab.dirty || d.dirty())
             });
@@ -654,7 +690,7 @@ fn join(held: &mut impl Held, snap: Tabs, stop: &Stop, record: impl FnOnce(&mut 
                 continue;
             }
             let id = s.unused_id(&tab.id);
-            if snap.active.as_ref() == Some(&tab.id) {
+            if self.0.as_ref() == Some(&tab.id) {
                 active = Some(id.clone());
             }
             let (number, sure) = (s.number(), !tab.dirty || tab.saved.as_ref() != Some(&digest));
@@ -669,8 +705,7 @@ fn join(held: &mut impl Held, snap: Tabs, stop: &Stop, record: impl FnOnce(&mut 
         } else if s.active.is_none() {
             s.active = active;
         }
-        Ok(record(s))
-    })
+    }
 }
 
 pub(super) fn require(held: &mut impl Held, own: bool) -> Res<()> {
@@ -771,10 +806,10 @@ impl Drop for Pending {
         }
     }
 }
-type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, bool), Option<&'a IdentityBlock>);
+type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
 type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
 pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending) -> Res<()> {
-    let ((artifact, tabs), (inventory, allow_unc), menu) = a;
+    let ((artifact, tabs), (inventory, notice), menu) = a;
     if let Some(m) = menu {
         h.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
     }
@@ -785,7 +820,7 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
     let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
     h.with(|s| Ok(s.drafts.written_heads.push(next.clone())))?;
-    next.commit(h, (r, &places, allow_unc, old.serial <= 1, menu), p, &mut |_| {
+    next.commit(h, (r, &places, notice, old.serial <= 1, menu), p, &mut |_| {
         (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f())
     })?;
     h.with(|s| {
@@ -811,9 +846,9 @@ pub(super) struct Prepared {
     pending: Pending,
 }
 impl Prepared {
-    pub(super) fn commit(self, held: &mut impl Held, allow_unc: bool) -> Res<()> {
+    pub(super) fn commit(self, held: &mut impl Held, notice: Option<&Notice>) -> Res<()> {
         let Self { inventory, root, artifact, tabs, mut pending } = self;
-        publish(held, &root, ((artifact, Some(tabs)), (inventory, allow_unc), None), &mut || Ok(()), &mut pending)
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending)
     }
 }
 impl Input {

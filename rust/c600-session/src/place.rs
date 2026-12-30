@@ -136,6 +136,26 @@ pub(crate) fn temporary<T>(parent: &Path, mut create: impl FnMut(&Path) -> io::R
     }
 }
 
+/// Writes `bytes` to a new file in `folder`, syncs it, and lets `publish` give it its name. So what had that name stands
+/// until the new content is whole. The new file goes again when it gets no name; a stop leaves it ([`temporary_name`]).
+pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    struct Guard(PathBuf, EntryMetadata);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if entry_metadata(&self.0).is_ok_and(|now| same_temp(&self.1, None, &now)) {
+                let _ = remove_file(&self.0);
+            }
+        }
+    }
+    let (new, mut out) = temporary(folder, |path| fs::OpenOptions::new().write(true).create_new(true).open(path))?;
+    let _guard = Guard(new.clone(), entry_metadata(&new)?);
+    let written = io::Write::write_all(&mut out, bytes).and_then(|()| out.sync_all());
+    drop(out);
+    written?;
+    durable_step("temp_sync", &new);
+    publish(&new)
+}
+
 pub(crate) fn same_temp(c: &EntryMetadata, v: Option<&EntryMetadata>, n: &EntryMetadata) -> bool {
     let base = n.regular && !n.link && (n.id, n.created) == (c.id, c.created);
     base && v.is_none_or(|v| (n.size, n.written, n.links) == (v.size, v.written, v.links))

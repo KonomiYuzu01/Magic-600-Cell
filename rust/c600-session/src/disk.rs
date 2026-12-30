@@ -40,7 +40,8 @@ pub trait Disk: Send {
     }
     /// Appends bytes at the end of the file, creating it if needed.
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
-    /// Writes the file whole, replacing any earlier contents.
+    /// Writes the file whole, replacing any earlier contents. A disk over real files keeps those until the new ones are
+    /// whole.
     fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
     /// Cuts the file to `len` bytes.
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()>;
@@ -205,19 +206,21 @@ impl Disk for FsDisk {
 
     fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path(name);
-        let new = || OpenOptions::new().write(true).create_new(true).open(&path);
-        let mut file = match new() {
-            // The file that is there may have other names, so it is never written in place.
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 if fs::read(&path).is_ok_and(|earlier| earlier == bytes) {
                     return Ok(());
                 }
-                fs::remove_file(&path)?;
-                new()?
+                // The file that is there may have other names, so it is never written in place, and a stop may come at any
+                // moment, so it stands until the new one is whole beside it.
+                place::whole(path.parent().unwrap_or(&self.root), bytes, |new| {
+                    fs::rename(new, &path)?;
+                    place::durable_step("replaced", &path);
+                    Ok(())
+                })
             }
-            made => made?,
-        };
-        file.write_all(bytes)
+            made => made?.write_all(bytes),
+        }
     }
 
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {

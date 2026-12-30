@@ -1254,10 +1254,19 @@ impl<'a> Source<'a> {
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             codec::charge("record_stored", n.into()).map_err(refusal)?;
             let data = slice(&mut **file, 0, n as usize)?;
-            let log = c600_log::read(&data).map_err(|_| bad("unreadable session drafts"))?;
-            if !s.drafts(&log)? || n > b.limit("record_decoded") {
-                self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
-                self.drafts = None;
+            let log = crate::documents::generation::read_log(&data)?;
+            let known = |d: &c600_log::OpenDocument| c600_command::DocumentKind::named(&d.kind).is_some();
+            let whole = log.as_ref().is_some_and(|log| log.documents.iter().all(known));
+            if !whole && matches!(b.drafts, Drafts::Folder) {
+                // The solve is backed up without what does not read, which stays in its folder and is told as left out.
+                self.disclosure.omit(LOG.into());
+                (self.documents, self.drafts) = (log.map(|log| Cow::Owned(Snapshot::known(log).0)), None);
+            } else {
+                let log = log.ok_or_else(|| bad("unreadable session drafts"))?;
+                if !s.drafts(&log)? || n > b.limit("record_decoded") {
+                    self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
+                    self.drafts = None;
+                }
             }
         }
         if let Some(docs) = &mut self.documents {

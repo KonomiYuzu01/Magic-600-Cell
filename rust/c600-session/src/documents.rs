@@ -49,8 +49,9 @@ pub(crate) mod generation;
 mod links;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -304,14 +305,13 @@ pub trait Files: Send + Sync {
     fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
         self.reached(&place.name)?;
         let folder = place.folder()?.clone();
-        let owner = place.owner.clone();
         let name = place.name.clone();
         let mut named = false;
         let written = folder.whole(&place, bytes, |new, path| {
             std::fs::rename(new, path)?;
             named = true;
             place::durable_step("rename", path);
-            folder.sync_readback(&name, bytes, &owner)
+            folder.sync_readback(&place, bytes)
         });
         written.map_err(|e| match named {
             true => Error::new(
@@ -491,23 +491,9 @@ impl Root {
         bytes: &[u8],
         publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        struct Guard(PathBuf, c600_platform::legacy::EntryMetadata);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                if c600_platform::legacy::entry_metadata(&self.0).is_ok_and(|n| place::same_temp(&self.1, None, &n)) {
-                    let _ = place::remove_file(&self.0);
-                }
-            }
-        }
         let name = &place.at.name;
         self.file(name)?;
-        let open_new = |p: &Path| std::fs::OpenOptions::new().write(true).create_new(true).open(p);
-        let (new, mut out) = place::temporary(&self.path, open_new)?;
-        let _guard = Guard(new.clone(), c600_platform::legacy::entry_metadata(&new)?);
-        let written = out.write_all(bytes).and_then(|()| out.sync_all());
-        drop(out);
-        written.is_ok().then(|| place::durable_step("temp_sync", &new));
-        written.and_then(|()| place.naming(|| publish(&new, &self.file(name)?)))
+        place::whole(&self.path, bytes, |new| place.naming(|| publish(new, &self.file(name)?)))
     }
 
     /// Makes the names in the folder last, where the file system can be asked for it. A network share cannot: the file
@@ -520,10 +506,12 @@ impl Root {
             .then(|| place::sync_dir(&self.path, true))
             .unwrap_or_else(|| Err(io::Error::other("a test's folder does not sync")))
     }
-    fn sync_readback(&self, name: &str, bytes: &[u8], owner: &Places) -> io::Result<()> {
+    /// Syncs the folder after `place`, a file in it, got its name. Where the folder cannot confirm that, the file is read
+    /// back whole, and the call that holds the place says so ([`Notice`]).
+    fn sync_readback(&self, place: &Place, bytes: &[u8]) -> io::Result<()> {
         if !self.sync_confirmed()? {
-            (self.read(name)? == bytes).then_some(()).ok_or_else(|| io::Error::other("readback mismatch"))?;
-            owner.set_unconfirmed(true);
+            (self.read(&place.at.name)? == bytes).then_some(()).ok_or_else(|| io::Error::other("readback mismatch"))?;
+            place.notice.set();
         }
         Ok(())
     }
@@ -542,7 +530,7 @@ impl Root {
             std::fs::hard_link(new, path)?;
             std::fs::remove_file(new)?;
             place::durable_step("create", path);
-            self.sync_readback(&place.at.name, bytes, &place.owner).and_then(|()| self.check()).inspect_err(|_| {
+            self.sync_readback(place, bytes).and_then(|()| self.check()).inspect_err(|_| {
                 // In another folder the name is another file's.
                 if self.check().is_ok() {
                     let _ = std::fs::remove_file(path);
@@ -583,31 +571,39 @@ impl FilePlace {
 /// not take it from a thread that may still write; a stop does, since the export that it stops writes nothing any more.
 /// Clones are one table.
 #[derive(Clone, Default)]
-pub struct Places(Arc<Mutex<(Vec<Weak<FilePlace>>, bool)>>);
+pub struct Places(Arc<Mutex<Vec<Weak<FilePlace>>>>);
+
+/// Whether a folder that one call wrote in could not confirm it. The call makes it, hands it to its writes and tells it in
+/// its answer, so that no other call takes it or clears it.
+#[derive(Clone, Default)]
+struct Notice(Arc<AtomicBool>);
+
+impl Notice {
+    fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn told(&self) -> Option<(&'static str, Value)> {
+        self.0.load(Ordering::Acquire).then(|| ("unconfirmed", text(place::UNCONFIRMED_BARRIER)))
+    }
+}
 
 impl Places {
-    pub(crate) fn set_unconfirmed(&self, v: bool) -> bool {
-        std::mem::replace(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner).1, v)
-    }
-    pub(crate) fn take_notice(&self) -> Option<(&'static str, Value)> {
-        self.set_unconfirmed(false).then(|| ("unconfirmed", text(place::UNCONFIRMED_BARRIER)))
-    }
-
     /// Reserve a new file, skipping a candidate only when its place is already held.
     pub fn acquire(&self, files: &dyn Files, name: &str) -> Result<Option<Place>, Error> {
-        Ok(self.take(files.place(name, true)?).map(|at| Place { name: name.to_owned(), at, owner: self.clone() }))
+        Ok(self.take(files.place(name, true)?).map(|at| Place { name: name.to_owned(), at, notice: Notice::default() }))
     }
 
     /// Takes `place`, unless something has it or may have it.
     fn take(&self, place: FilePlace) -> Option<Arc<FilePlace>> {
         let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.0.retain(|held| held.strong_count() > 0);
+        inner.retain(|held| held.strong_count() > 0);
         let free = |held: &Weak<FilePlace>| held.upgrade().is_none_or(|held| held.same(&place) == Some(false));
-        if !inner.0.iter().all(free) {
+        if !inner.iter().all(free) {
             return None;
         }
         let place = Arc::new(place);
-        inner.0.push(Arc::downgrade(&place));
+        inner.push(Arc::downgrade(&place));
         Some(place)
     }
 }
@@ -1247,7 +1243,7 @@ impl Doc {
 pub struct Place {
     name: String,
     at: Arc<FilePlace>,
-    owner: Places,
+    notice: Notice,
 }
 
 impl Place {
@@ -1715,7 +1711,7 @@ impl DocumentStore {
                 taken.ok_or_else(|| refused("in use by another document, a save or an export"))?
             }
         };
-        Ok(Place { name: name.to_owned(), at, owner: self.places.clone() })
+        Ok(Place { name: name.to_owned(), at, notice: Notice::default() })
     }
 }
 
@@ -2028,7 +2024,7 @@ fn claim(held: &mut impl Held, make: bool) -> Result<Option<Place>, Error> {
                     .places
                     .take(at)
                     .ok_or_else(|| Error::new(layer_code::ARGUMENT_FORM, format!("`{name}` is in use")))?;
-                Ok(Place { name, at, owner: s.places.clone() })
+                Ok(Place { name, at, notice: Notice::default() })
             })
             .transpose()
         });
@@ -2197,6 +2193,8 @@ fn write_document(
     place: Place,
     looks: bool,
 ) -> Result<Value, Error> {
+    let notice = Notice::default();
+    let place = Place { notice: notice.clone(), ..place };
     let (bytes, edit, saved, sure) = held.with(|store| {
         let doc = store.current(document, number)?;
         let snapshot = (doc.contents.clone(), doc.edit, doc.saved.clone(), doc.sure);
@@ -2219,7 +2217,6 @@ fn write_document(
         });
     }
     let before = saved.filter(|_| sure);
-    place.owner.set_unconfirmed(false);
     if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
@@ -2246,20 +2243,17 @@ fn write_document(
             (doc.detached, doc.link, doc.note) = (None, None, None);
             (doc.file, doc.saved, doc.sure) = (Some(place), Some(sha256), true);
         });
-        Ok(filled(
-            filled(store.told(current.ok().map(|()| document), Some(&file)), written),
-            store.places.take_notice(),
-        ))
+        Ok(filled(filled(store.told(current.ok().map(|()| document), Some(&file)), written), notice.told()))
     })
 }
 
 /// What an answer says about the live session's log, which was written with these bytes at this file, or nowhere.
-fn logged(held: &mut impl Held, written: Option<(&str, &[u8])>) -> Result<Value, Error> {
+fn logged(held: &mut impl Held, written: Option<(&str, &[u8])>, notice: &Notice) -> Result<Value, Error> {
     let written = written.map(|(file, bytes)| (text(file), text(&sha256_hex(bytes)), Value::Bool(false)));
     let (file, sha256, dirty) = written.unwrap_or((Value::Null, Value::Null, Value::Null));
     held.with(|store| {
         let fields = [("made", Value::Bool(false)), ("file", file), ("sha256", sha256), ("dirty", dirty)];
-        Ok(filled(filled(store.told(Some(SESSION_DOCUMENT), None), fields), store.places.take_notice()))
+        Ok(filled(filled(store.told(Some(SESSION_DOCUMENT), None), fields), notice.told()))
     })
 }
 
@@ -2270,8 +2264,9 @@ fn write_log(
     place: Place,
     bytes: &[u8],
     drafts: Option<bool>,
-    written: &mut Vec<Value>,
+    (written, notice): (&mut Vec<Value>, &Notice),
 ) -> Result<(), Error> {
+    let place = Place { notice: notice.clone(), ..place };
     let hash = sha256_hex(bytes);
     let files = held.with(|s| {
         if let Some(dirty) = drafts {
@@ -2307,21 +2302,19 @@ fn save_log(
     bytes: &[u8],
     drafts: Option<bool>,
     snapshot: Option<generation::Input>,
-    written: &mut Vec<Value>,
+    (written, notice): (&mut Vec<Value>, &Notice),
 ) -> Result<(), Error> {
     let pending = snapshot.map(|input| input.prepare(drafts.map(|_| bytes))).transpose()?;
-    write_log(held, place, bytes, drafts, written)?;
+    write_log(held, place, bytes, drafts, (written, notice))?;
     if let Some(pending) = pending {
-        pending.commit(held, true)?;
+        pending.commit(held, Some(notice))?;
     }
     Ok(())
 }
 
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
-    let chosen = held.with(|s| {
-        s.places.set_unconfirmed(false);
-        Ok(destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone())))
-    })?;
+    let notice = Notice::default();
+    let chosen = held.with(|s| Ok(destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone()))))?;
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let (place, drafts) = match chosen {
@@ -2330,8 +2323,8 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
     };
     let (bytes, left_out) = live.written()?;
     pass(Point::Taken);
-    save_log(held, place.clone(), &bytes, drafts, snapshot, &mut Vec::new())?;
-    let answer = logged(held, Some((&place.name, &bytes)))?;
+    save_log(held, place.clone(), &bytes, drafts, snapshot, (&mut Vec::new(), &notice))?;
+    let answer = logged(held, Some((&place.name, &bytes)), &notice)?;
     Ok(filled(answer, left_out.map(|n| ("left_out", n))))
 }
 
@@ -2395,8 +2388,8 @@ fn keep_named(held: &mut impl Held, prefix: &str, suffix: &str, dedup: bool, byt
 }
 
 /// Takes the drafts out of the session's own log when nothing is unsaved: each was saved or discarded since, and none is to
-/// come back. In the session's turn.
-fn forget(held: &mut impl Held, written: &mut Vec<Value>, allow_unconfirmed: bool) -> Result<(), Error> {
+/// come back. In the session's turn. Without a `notice` to tell it, a folder that confirms nothing is an error.
+fn forget(held: &mut impl Held, written: &mut Vec<Value>, notice: Option<&Notice>) -> Result<(), Error> {
     if held.with(|s| Ok(s.private.is_some()))? {
         generation::require(held, false)?;
         let take = |s: &mut DocumentStore| {
@@ -2405,7 +2398,7 @@ fn forget(held: &mut impl Held, written: &mut Vec<Value>, allow_unconfirmed: boo
                 .transpose()
         };
         if let Some(input) = held.with(take)?.flatten() {
-            input.prepare(None)?.commit(held, allow_unconfirmed)?;
+            input.prepare(None)?.commit(held, notice)?;
         }
         return Ok(());
     }
@@ -2416,7 +2409,8 @@ fn forget(held: &mut impl Held, written: &mut Vec<Value>, allow_unconfirmed: boo
     let Some(place) = log else { return Ok(()) };
     let mut log = c600_log::read(&files.read_at(&place.name, &place.at)?).map_err(from_problem)?;
     log.documents.clear();
-    write_log(held, place, &c600_log::write(&log).map_err(from_problem)?, Some(false), written)
+    let bytes = c600_log::write(&log).map_err(from_problem)?;
+    write_log(held, place, &bytes, Some(false), (written, notice.unwrap_or(&Notice::default())))
 }
 
 /// Immutable input of a compile. A live log includes history as of admission,
@@ -2549,11 +2543,10 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
     unused(files.as_ref(), &destination, new)?;
     held.decide()?;
     let export = reserved.take().and_then(|e| e.downcast::<Export>().ok()).ok_or_else(cancelled)?;
-    let owner = export.place.owner.clone();
-    owner.set_unconfirmed(false);
+    let notice = export.place.notice.clone();
     let mut named = false;
     let written = files.write_at(export.place, &bytes, &mut || {
-        answer = filled(answer.clone(), owner.take_notice());
+        answer = filled(answer.clone(), notice.told());
         held.tell(&answer);
         named = true;
         pass(Point::Told);
@@ -2632,10 +2625,9 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
         generation::require(held, true)?;
         let mut written = Vec::new();
         for _ in 0..3 {
-            let ((live, snapshot), generation, journal) = held.with(|s| {
-                s.places.set_unconfirmed(false);
-                Ok((s.save_input()?, s.inventory, s.by_journal))
-            })?;
+            let notice = Notice::default();
+            let ((live, snapshot), generation, journal) =
+                held.with(|s| Ok((s.save_input()?, s.inventory, s.by_journal)))?;
             let (open, unsaved) = (live.documents.len(), live.unsaved());
             let bytes = live.bytes();
             pass(Point::Taken);
@@ -2657,19 +2649,19 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                         );
                         return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
                     }
-                    forget(held, &mut written, true).map_err(|e| report(e, &written))?;
-                    logged(held, None)?
+                    forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
+                    logged(held, None, &notice)?
                 }
                 Err(error) => return Err(report(error, &written)),
                 Ok(bytes) => {
                     let own = claim(held, true)?.unwrap();
                     let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
                     let mut file = own.name.clone();
-                    save_log(held, own, &bytes, Some(unsaved > 0), snapshot, &mut written)
+                    save_log(held, own, &bytes, Some(unsaved > 0), snapshot, (&mut written, &notice))
                         .map_err(|e| report(e, &written))?;
                     if let Some(place) = chosen {
                         let name = place.name.clone();
-                        match write_log(held, place, &bytes, None, &mut written) {
+                        match write_log(held, place, &bytes, None, (&mut written, &notice)) {
                             Ok(()) => file = name,
                             Err(mut e) => {
                                 if unsaved > 0 || held.with(|s| Ok(s.inventory != generation))? {
@@ -2680,7 +2672,7 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                             }
                         }
                     }
-                    logged(held, Some((&file, &bytes)))?
+                    logged(held, Some((&file, &bytes)), &notice)?
                 }
             };
             if held.with(|s| Ok(s.inventory == generation))? {
@@ -2828,7 +2820,7 @@ impl SharedDocuments {
 
     /// For the end of the session: takes the drafts that its log still holds out of it, once nothing is unsaved.
     pub fn forget(&self) -> Result<(), Error> {
-        in_turn(&mut self.clone(), 0, |s| forget(s, &mut Vec::new(), false))
+        in_turn(&mut self.clone(), 0, |s| forget(s, &mut Vec::new(), None))
     }
 }
 
