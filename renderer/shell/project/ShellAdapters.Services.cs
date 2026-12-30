@@ -566,8 +566,11 @@ internal sealed partial class QuestionSheet : ChromeOverlay
         var button = ChromeWidgets.Tool(way.Word, way.Word);
         button.Name = "Answer" + way.Word.Replace(" ", "", StringComparison.Ordinal);
         button.FocusMode = FocusModeEnum.All;
+        bool drawn = false;
+        button.Draw += () => drawn = true;
         button.Pressed += () =>
         {
+            if (!drawn || !button.IsVisibleInTree()) return;
             _left = yes ? null : _left;
             Close();
             way.Does();

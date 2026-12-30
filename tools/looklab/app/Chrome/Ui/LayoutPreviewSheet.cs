@@ -32,7 +32,7 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
     {
         Preview = preview; TokenSet t = Tokens();
         SessionWidgets.Clear(Panel);
-        var column = new VBoxContainer(); Panel.AddChild(column);
+        var column = new VBoxContainer();
         column.AddChild(ChromeWidgets.Text("Layout: " + preview.Name, "TitleLabel", true));
         column.AddChild(ChromeWidgets.Text("prepared by " + preview.Id + " · " + preview.Source, "DimLabel", true));
         var schematic = new Control { Name = SchematicName, CustomMinimumSize = new Vector2(0, t.Px("control.height") * 7), ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
@@ -72,12 +72,14 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
             column.AddChild(warn);
         }
         column.AddChild(new HSeparator());
-        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; column.AddChild(buttons);
-        DismissButton = SessionWidgets.Tool("pane.close", "Dismiss this layout: nothing changes (Delete)", t, Dismiss, "Dismiss"); DismissButton.Name = DismissName;
-        ApplyButton = SessionWidgets.Tool("task.ok", stale == null ? "Apply this layout: one step of the layout history (Enter)" : "It cannot be applied: " + stale, t, Apply, "Apply"); ApplyButton.Name = ApplyName;
+        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
+        DismissButton = SessionWidgets.Tool("pane.close", "Dismiss this layout: nothing changes (Delete)", t, () => { if (CanAnswer(buttons)) Dismiss(); }, "Dismiss"); DismissButton.Name = DismissName;
+        ApplyButton = SessionWidgets.Tool("task.ok", stale == null ? "Apply this layout: one step of the layout history (Enter)" : "It cannot be applied: " + stale, t, () => { if (CanAnswer(buttons)) Apply(); }, "Apply"); ApplyButton.Name = ApplyName;
         ApplyButton.Disabled = stale != null;
         buttons.AddChild(DismissButton); buttons.AddChild(ApplyButton);
-        Open();
+        Sheet(column, buttons);
+        // Enter applies, as the button says, so the focus stands there; a stale layout can only be dismissed.
+        Open(); (ApplyButton.Disabled ? DismissButton : ApplyButton).GrabFocus();
     }
 
     public override bool Key(string key)

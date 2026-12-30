@@ -654,6 +654,7 @@ public static class ShellJumble
             frame.Rebuilt += strip.Refresh;
             ShellPick.SelectionChanged += InspectPicked;
             ShellPick.PlacesChanged += InspectPicked;
+            ShellGrip.Model.Changed += InspectPicked;
             // K2 P4-02: a click that came too late says so at the edge of the view that was clicked.
             // K2: and one that a long act keeps away says that.
             Action<ulong?> lost = view => frame.SayIn(view == HostLibrary.Local ? frame.Local : frame.Global, (parent as Shell)?.Busy ?? Presses.ClickMoved, true);
@@ -663,6 +664,7 @@ public static class ShellJumble
                 ShellPick.ClickLost -= lost;
                 ShellPick.SelectionChanged -= InspectPicked;
                 ShellPick.PlacesChanged -= InspectPicked;
+                ShellGrip.Model.Changed -= InspectPicked;
                 _pickInspector = null;
             };
             // ADR-D01.67: the command table's Set Target row already has E in the key map.

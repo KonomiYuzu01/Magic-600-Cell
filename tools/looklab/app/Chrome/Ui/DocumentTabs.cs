@@ -50,6 +50,7 @@ public sealed partial class DocumentRow : PanelContainer
         column.AddChild(query);
         var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         column.AddChild(scroll); scroll.AddChild(matches);
+        PlainField.Search(query);
         query.TextChanged += _ => FilterOverflow();
     }
 
@@ -188,7 +189,7 @@ public sealed partial class DocumentRow : PanelContainer
         // Under the More… button, or under the row's end when every tab fits and the button is hidden.
         Vector2 end = (overflow.Visible ? overflow : (Control)this).GetGlobalRect().End;
         popup.Popup(new Rect2I(Math.Max(0, (int)end.X - width), (int)end.Y, width, height));
-        query.GrabFocus();
+        query.GrabFocus(); query.CaretColumn = query.Text.Length;
     }
 
     private void FilterOverflow()

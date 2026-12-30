@@ -12,7 +12,7 @@ namespace Magic600.Shell.D02;
 /// keys. Every control has the keyboard: Tab goes through the buttons and into the drawing. The frame around it and the mark say
 /// that a program drew it and whose (ADR-D01.4 item 4): the host's word of the author makes them, and no program has a say in them.
 /// </summary>
-internal sealed partial class ShellOwnView : PanelContainer
+internal sealed partial class ShellOwnView : PanelContainer, INarrow
 {
     private const string PanKeys = "Arrows: the next mark. Shift+arrows: mark on the way. Space: mark. Ctrl+arrows: move. Plus, Minus, 0: zoom, whole. Escape: back. F12: the line that drew it.\n"
         + "Click: the mark, again for the one behind it; a script that waits gets it, and by Enter the one in focus. Ctrl+click: mark. Shift+drag: mark a box. Wheel: zoom. Middle drag: move.";
@@ -51,9 +51,25 @@ internal sealed partial class ShellOwnView : PanelContainer
         // A-28: a table that is wider than the panel scrolls sideways.
         var across = new ScrollContainer { Name = "OwnViewAcross", VerticalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsVertical = SizeFlags.ExpandFill };
         across.AddChild(_sheet);
-        foreach (Control part in new Control[] { head, buttons, _words, across, _counts, _legend, _notes, _details }) all.AddChild(part);
+        var row = Line("", "text");
+        row.Visible = false;
+        _sheet.GuiInput += input =>
+        {
+            if (input is not InputEventMouseMotion mouse) return;
+            row.Text = _sheet.ClippedRow(mouse.Position);
+            row.Visible = row.Text.Length > 0;
+        };
+        _sheet.MouseExited += () => row.Visible = false;
+        foreach (Control part in new Control[] { head, buttons, _words, across, row, _counts, _legend, _notes, _details }) all.AddChild(part);
         Draw += () => { if (_view.Drawing?.By is { } by) ScriptFrames.Pattern(this, by, _tokens()); };
         Refresh();
+    }
+
+    // Keep the heading and controls at the dock's left edge. Only the table pans sideways.
+    public void Narrow(bool on)
+    {
+        _title.AutowrapMode = on ? TextServer.AutowrapMode.WordSmart : TextServer.AutowrapMode.Off;
+        _with.Text = on ? "Run marked" : "Run with marked rows";
     }
 
     /// <summary>What the host says of the mark in focus.</summary>
@@ -137,15 +153,18 @@ internal sealed partial class ShellOwnView : PanelContainer
         public override Vector2 _GetMinimumSize() => new(Math.Max(160, (float)Needs().Sum()), 160);
 
         // A cell that is not drawn whole says all of it.
-        public override string _GetTooltip(Vector2 at)
+        public override string _GetTooltip(Vector2 at) => ClippedRow(at) is { Length: > 0 } text ? text : TooltipText;
+
+        internal string ClippedRow(Vector2 at)
         {
-            if (view.Drawing is not { Table: true } table) return TooltipText;
+            if (view.Drawing is not { Table: true } table) return "";
             Font font = GetThemeFont("font", "MicroLabel"); int size = GetThemeFontSize("font_size", "MicroLabel"), column = 0; float x = 4; double[] wide = Widths(font, size);
             while (column < wide.Length && at.X >= x + wide[column]) x += (float)wide[column++];
             (int first, int last) = view.TableRows; int row = Enumerable.Range(first, Math.Max(0, last - first + 1)).FirstOrDefault(i => view.BoxOf(i) is { } box && at.Y >= box.Top && at.Y < box.Bottom, -1);
-            if (at.Y >= view.RowHeight && row < 0 || column >= wide.Length) return TooltipText;
+            if (at.Y >= view.RowHeight && row < 0 || column >= wide.Length) return "";
             string whole = at.Y < view.RowHeight ? table.Columns[column] : column < table.Cells[row].Length ? table.Cells[row][column] ?? "none" : "";
-            return NumberKeeper.Words(this, font, size, whole, x, (float)wide[column] - 8) == whole ? TooltipText : whole;
+            if (NumberKeeper.Words(this, font, size, whole, x, (float)wide[column] - 8) == whole) return "";
+            return at.Y < view.RowHeight ? whole : string.Join(" · ", table.Columns.Zip(table.Cells[row], (name, value) => name + " " + (value ?? "none")));
         }
 
         // Another drawing or other colours: room for its marks, and its inks.
@@ -218,7 +237,9 @@ internal sealed partial class ShellOwnView : PanelContainer
                 {
                     if (at == wide.Length) break;
                     float room = (float)wide[at++];
-                    DrawString(font, new Vector2(x, top + 2 + font.GetAscent(size)), NumberKeeper.Words(this, font, size, cell ?? "none", x, room - 8), HorizontalAlignment.Left, -1, size, colour); x += room;
+                    string shown = NumberKeeper.Words(this, font, size, cell ?? "none", x, room - 8);
+                    if (shown.Trim() == WholeNumbers.More) shown = "↔";
+                    DrawString(font, new Vector2(x, top + 2 + font.GetAscent(size)), shown, HorizontalAlignment.Left, -1, size, colour); x += room;
                 }
             }
             (int first, int last) = view.TableRows;

@@ -875,6 +875,8 @@ internal static class D03UiC
                 "the two views are not drawn as the prepared layout arranges them");
             Require(global.GetChildren().OfType<Label>().Single().Text == "Global" && Closes(sheet) == "Closes no pane" && !sheet.ApplyButton.Disabled && frame.Model.Store() == shown, fault,
                 "the schematic does not name its boxes, or says something closes, or the frame moved: " + Closes(sheet));
+            // The button that says (Enter) has the keyboard: a focused Dismiss would take Enter for itself.
+            Require(frame.GetViewport().GuiGetFocusOwner() == sheet.ApplyButton, fault, "the sheet opens without Apply having the keyboard");
             sheet.Close(); frame.Flush();
             Require(Named(ChromeFrame.PreviewChip) != null && previews.Current != null, fault, "closing the sheet let the prepared layout go");
 
@@ -885,6 +887,7 @@ internal static class D03UiC
             Named(ChromeFrame.PreviewChip)!.EmitSignal(BaseButton.SignalName.Pressed);
             Require(sheet.IsOpen && sheet.ApplyButton.Disabled && sheet.FindChild(LayoutPreviewSheet.StaleName, true, false) is Label { Text: "Stale: the layout changed after Stacked was prepared; run layout.stacked again" }, fault,
                 "a stale preview's sheet does not say why, or offers Apply");
+            Require(frame.GetViewport().GuiGetFocusOwner() == sheet.DismissButton, fault, "a stale preview's sheet does not open with Dismiss having the keyboard");
             Require(sheet.Key("Enter") && frame.Model.Store() == changed && previews.Current != null, fault, "Enter applied a stale preview");
             int said = frame.Said;
             Require(sheet.Key("Delete") && previews.Current == null && !sheet.IsOpen && frame.Model.Store() == changed && frame.Said == said + 1 && frame.Message == "Dismissed the layout Stacked", fault,

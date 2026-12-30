@@ -596,6 +596,7 @@ internal static partial class Program
         tests.AddRange(K2TrueWordsTests());
         // K2 tips (A-38, A-39): one placement rule and list instructions in the head.
         tests.AddRange(K2TipsTests());
+        tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

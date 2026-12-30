@@ -59,9 +59,10 @@ internal static partial class Program
         int row = Enumerable.Range(0, style.RowCount).First(i => style.RowDomain(i) == 5);
         string id = style.Domains[5];
         var inspection = new PieceInspection(79606, 112151, null, true, style.InspectRow(row));
-        // F20: the line has the domain's number, which the focus row takes, and the tooltip its whole key (ADR-D02.21).
+        // W11: inspect the exact id on Copy (ADR-D02.21), with a short form on the selection.
         Check(inspection.Line.EndsWith($"domain 5 · height {style.RowHeight(row)}", StringComparison.Ordinal) && !inspection.Line.Contains(id, StringComparison.Ordinal), inspection.Line);
-        Equal(inspection.Tip, inspection.Line + "\nDomain key: " + id);
+        Equal(inspection.Tip, inspection.Line + "\nDomain key: " + id[..12] + "…");
+        Check(Read("app/Chrome/Ui/InspectorPanels.cs").Contains("ClipboardSet(domain.Key)"), "Copy loses the full key");
         Equal((inspection with { Sample = null }).Tip, (inspection with { Sample = null }).Line);
         Check(Read("app/Chrome/Ui/InspectorPanels.cs").Contains("Selection.TooltipText = Model.Piece?.Tip ?? \"What is selected\";", StringComparison.Ordinal), "the strip does not show the key on hover");
 

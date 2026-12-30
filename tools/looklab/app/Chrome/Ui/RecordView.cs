@@ -24,6 +24,7 @@ public sealed partial class RecordView : ScrollContainer
         var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; AddChild(column);
         Label line(string look) { Label made = ChromeWidgets.Text("", look, true); column.AddChild(made); return made; }
         (head, counts) = (line("AccentLabel"), line("MicroLabel")); column.AddChild(macros); ends = line("MicroLabel"); column.AddChild(orbits); title = line("MicroLabel"); column.AddChild(field); why = line("MicroLabel");
+        head.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         var row = new HFlowContainer(); column.AddChild(row); column.AddChild(loose);
         Button press(string text, string tip, Action pressed, bool toggle = false) { Button made = ChromeWidgets.Tool(text, tip, toggle); made.Pressed += pressed; row.AddChild(made); return made; }
         save = ChromeWidgets.Tool("Save", "Save these words with the record"); save.Pressed += model.Save; row.AddChild(save);
@@ -31,6 +32,13 @@ public sealed partial class RecordView : ScrollContainer
         if (open != null) window = press("Open beside the puzzle", "Open this record in a window beside the puzzle", open);
         field.TextChanged += () => model.Type(field.Text); field.FocusExited += model.Save; TreeExiting += model.Save;
         model.Changed += Refresh; frame.Rebuilt += Refresh; frame.Recoloured += Refresh; Refresh();
+    }
+
+    public void WaitingFor(string? act)
+    {
+        if (model.Head != RecordText.Reading) return;
+        string words = act ?? RecordText.Reading;
+        if (head.Text != words) head.Text = head.TooltipText = words;
     }
 
     public void Refresh()

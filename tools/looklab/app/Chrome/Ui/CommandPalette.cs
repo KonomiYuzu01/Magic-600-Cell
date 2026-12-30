@@ -34,6 +34,43 @@ public abstract partial class ChromeOverlay : Control
 
     private readonly ColorRect ground; private readonly float widthShare, top;
 
+    protected static bool CanAnswer(Container row) => row.IsVisibleInTree() && row.HasMeta("drawn");
+
+    // Only the body gives way. The answer row keeps its natural height and stays in the Tab order.
+    // Replacing the body retires its sizing callbacks as well as its buttons.
+    protected void Sheet(VBoxContainer body, Container? answers = null)
+    {
+        Panel.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
+        var stack = new VBoxContainer();
+        var scroll = new ScrollContainer { FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill };
+        body.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        scroll.AddChild(body);
+        stack.AddChild(scroll);
+        if (answers != null)
+        {
+            foreach (var button in answers.GetChildren().OfType<Button>()) button.FocusMode = FocusModeEnum.All;
+            answers.Draw += () => answers.SetMeta("drawn", true);
+            stack.AddChild(answers);
+        }
+        Panel.AddChild(stack);
+        void Place()
+        {
+            if (!IsOpen || !stack.IsInsideTree()) return;
+            Vector2 least = Panel.GetCombinedMinimumSize(), content = body.GetCombinedMinimumSize();
+            var (y, height) = FrameFit.Sheet((int)Size.Y, (int)Math.Ceiling(least.Y + content.Y), top);
+            float pad = Panel.GetThemeStylebox("panel").GetMinimumSize().X + scroll.GetVScrollBar().GetCombinedMinimumSize().X;
+            float width = Math.Max(Size.X * widthShare, Math.Max(15 * Tokens().Px("row.height"), content.X + pad));
+            Panel.Size = new Vector2(Math.Min(Size.X, width), height);
+            Panel.Position = new Vector2(Math.Max(0, (Size.X - Panel.Size.X) / 2), y);
+        }
+        body.MinimumSizeChanged += Place;
+        stack.MinimumSizeChanged += Place;
+        Resized += Place;
+        Opening += Place;
+        stack.TreeExiting += () => { Resized -= Place; Opening -= Place; };
+        Place();
+    }
+
     // ADR-D03 D6 (ADR-D03.36): an overlay may open in a place of the frame instead of over it. With a rectangle (in this
     // overlay's own coordinates) the panel takes its width and grows upward from its bottom edge, the dimming ground is
     // not drawn and the pointer reaches the frame around the panel. With none the overlay is as it was built.
@@ -178,6 +215,7 @@ public sealed partial class CommandPalette : ChromeOverlay
         Closed += () => Model.Over(null);
         Closed += () => Model.Ask(null);
         list.AddThemeConstantOverride("separation", 0);
+        PlainField.Search(Query);
         Query.TextChanged += _ => { Selected = 0; Tell(null); Refresh(); };
         Query.GuiInput += Typed;
         // ADR-D03 A6 (D03-E-04): backslash input in the typed line, by D2's one expansion for one-line fields (SymbolKeys).
@@ -199,7 +237,7 @@ public sealed partial class CommandPalette : ChromeOverlay
         Query.Text = asks.Line; Query.CaretColumn = Query.Text.Length; Selected = 0; Refresh(); Tell($"{Model.Label(asks.Command)}: {FileChoice.NoDialog}"); Query.GrabFocus();
     }
 
-    public void Type(string text) { Query.Text = text; Selected = 0; Tell(null); Refresh(); }
+    public void Type(string text) { Query.Text = text; Query.CaretColumn = text.Length; Selected = 0; Tell(null); Refresh(); }
 
     // The acceptance run of 8 December 2026 (A5, A7): the notice line, in the warning colour; null hides it.
     private void Tell(string? text)

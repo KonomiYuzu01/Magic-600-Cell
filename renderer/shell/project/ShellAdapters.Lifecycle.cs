@@ -736,14 +736,20 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
             child.QueueFree();
         }
         var column = new VBoxContainer();
-        Panel.AddChild(column);
         column.AddChild(ChromeWidgets.Text(question.Title, "TitleLabel", true));
-        var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
+        var row = new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End };
         foreach (var word in question.Answers)
         {
             var button = ChromeWidgets.Tool(word, word);
             button.Name = "SolveQuestion" + word;
             button.FocusMode = FocusModeEnum.All;
+            // A replaced question detaches its buttons. A count update deliberately keeps them.
+            bool drawn = false;
+            button.Draw += () => drawn = true;
+            void Answer(string choice, UserEvent press)
+            {
+                if (drawn && button.IsVisibleInTree()) this.Answer(choice, press);
+            }
             button.Pressed += () => Answer(word, UserEvent.Click(SessionLifecycle.QuestionInput));
             row.AddChild(button);
         }
@@ -759,7 +765,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         }
         column.AddChild(lines);
         column.AddChild(new HSeparator());
-        column.AddChild(row);
+        Sheet(column, row);
         (_question, _lines) = (question, lines);
         Open();
         first.GrabFocus();
@@ -784,7 +790,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
     // The choice goes into the question, whose lines say it in words, and only the question's own button sends it.
     private void Choose(string? puzzle, MixWish? mix, Control lines)
     {
-        if (_question is { } asks && puzzle != null && (asks.Puzzle, asks.Mix) != (puzzle, mix) && _choose(asks, puzzle, mix) is { } now)
+        if (_lines == lines && _question is { } asks && puzzle != null && (asks.Puzzle, asks.Mix) != (puzzle, mix) && _choose(asks, puzzle, mix) is { } now)
         {
             _question = now;
             Tell(lines, now);

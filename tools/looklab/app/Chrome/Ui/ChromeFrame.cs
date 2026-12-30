@@ -851,6 +851,7 @@ public sealed partial class ChromeFrame : Control
     // Feedback in place (ADR-D01.24): one line above the views, never a dialog.
     public void Say(string text, bool warning = false)
     {
+        ClearKeyNote();
         message = text; messageWarns = warning; noticeLeft = 6; Said++;
         Notice.Text = text; Notice.TooltipText = text; Notice.Visible = true;
         Notice.AddThemeColorOverride("font_color", NoticeInk);
@@ -903,6 +904,16 @@ public sealed partial class ChromeFrame : Control
     public string? Message => message;
     public bool MessageWarns => messageWarns;
     private ViewFrame? noted;
+    private readonly ReadiedStop keyDraw = new();
+    private bool keyEnded;
+
+    // The next act can arrive before even one frame has shown the refusal.
+    public void EndKeyNotice()
+    {
+        if (noted == null) return;
+        keyEnded = true;
+        if (keyDraw.Seen(Said, Engine.GetFramesDrawn())) Unsay();
+    }
 
     // A key's notice: the line above the views, and the same line in the status line of the view the key was routed
     // to (the hovered view), until the notice clears.
@@ -912,7 +923,7 @@ public sealed partial class ChromeFrame : Control
     public void SayIn(ViewFrame? view, string line, bool warning = false)
     {
         Say(line, warning);
-        ClearKeyNote();
+        keyDraw.Readied(Said, Engine.GetFramesDrawn());
         if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }
     }
 
@@ -949,7 +960,7 @@ public sealed partial class ChromeFrame : Control
     private void ClearKeyNote()
     {
         if (noted != null && IsInstanceValid(noted)) noted.KeyNote = null;
-        noted = null;
+        noted = null; keyEnded = false;
     }
 
     // ADR-D03 A21 (ADR-D01.7; D03-P-13): while the pointer is on a label or a button of this frame that is drawn
@@ -1159,7 +1170,8 @@ public sealed partial class ChromeFrame : Control
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
         PointAtNotice(delta);
         if (pointer is { } at) TipWatch.Follow(GetViewport().GuiGetHoveredControl(), at);
-        if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { SeatNotice(); Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
+        if (keyEnded) EndKeyNotice();
+        else if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { SeatNotice(); Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
         if (changes == null) return;
         // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows
         // only while its step is the layout history's newest, which the history says after the frame is laid out.
@@ -1283,9 +1295,11 @@ public sealed partial class ChromeFrame : Control
     {
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
         topBar = bar;
-        // The bar clips at the window's edge instead of widening the frame (owner, 26 November 2026).
-        var clip = new ScrollContainer { Name = "TopBarClip", HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        bar.AddChild(clip);
+        // Give up the empty notice slot first, then scroll layouts, then the readouts and tools.
+        // Both tracks remain reachable even with many saved layouts or a long history count.
+        var tracks = (HBoxContainer)Tight(new HBoxContainer()); bar.AddChild(tracks);
+        var clip = new ScrollContainer { Name = "TopBarClip", FollowFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        tracks.AddChild(clip);
         var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; clip.AddChild(row);
         row.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
         row.AddChild(ChromeWidgets.Text("600", "AccentLabel"));
@@ -1393,8 +1407,13 @@ public sealed partial class ChromeFrame : Control
             Label mode = ChromeWidgets.Text(modeCell, "MicroLabel"); mode.AddThemeColorOverride("font_color", Tokens.C("accent.strong")); line.AddChild(mode);
             row.AddChild(cell);
         }
-        row.AddChild(BarTools); if (Health.Text.Length > 0) { row.AddChild(new VSeparator()); row.AddChild(Health); }
-        row.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
+        var tools = new HBoxContainer();
+        var right = new ScrollContainer { Name = "TopBarTools", FollowFocus = true, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        tracks.AddChild(right); right.AddChild(tools);
+        tools.AddChild(BarTools); if (Health.Text.Length > 0) { tools.AddChild(new VSeparator()); tools.AddChild(Health); }
+        tools.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
+        void FitTools() => right.CustomMinimumSize = new Vector2(Math.Min(tools.GetCombinedMinimumSize().X, tracks.Size.X * .8f), 0);
+        tracks.Resized += FitTools; tools.MinimumSizeChanged += FitTools;
         return bar;
     }
 
@@ -1402,7 +1421,9 @@ public sealed partial class ChromeFrame : Control
     {
         var body = (VBoxContainer)Tight(new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill });
         var head = new MarginContainer(); body.AddChild(head);
-        head.AddChild(ChromeWidgets.Text(panel.Title.ToUpperInvariant(), "MicroLabel"));
+        var title = ChromeWidgets.Text(panel.Title.ToUpperInvariant(), "MicroLabel");
+        if (panel.Content.Content is INarrow or ScriptPanelHost) title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        head.AddChild(title);
         body.AddChild(new HSeparator()); body.AddChild(panel.Content);
         return body;
     }
@@ -1649,7 +1670,9 @@ public sealed partial class ChromeFrame : Control
         var group = (VBoxContainer)Tight(new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(paneLeast, 0) });
         var head = new PanelContainer { ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("status.height")) }; group.AddChild(head);
         var tabClip = new ScrollContainer { Name = "PaneTabsClip", HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        head.AddChild(tabClip);
+        var paneHead = new HBoxContainer(); head.AddChild(paneHead);
+        tabClip.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        paneHead.AddChild(tabClip);
         var tabs = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; tabClip.AddChild(tabs);
         string active = node.Tabs[Math.Clamp(node.Active, 0, node.Tabs.Count - 1)];
         foreach (string id in node.Tabs)
@@ -1675,7 +1698,7 @@ public sealed partial class ChromeFrame : Control
         }
         // ADR-D01.42: the shown free view names its source beside the close button.
         if (panes.TryGetValue(active, out Pane? bound) && bound.Binding is { } binding) tabs.AddChild(new BindingChip(active, binding));
-        Button close = ChromeWidgets.Tool("", "Close " + PaneName(active)); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
+        Button close = ChromeWidgets.Tool("", "Close " + PaneName(active)); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); paneHead.AddChild(close);
         var body = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipContents = true };
         group.AddChild(body);
         if (OpenGround && panes.TryGetValue(active, out Pane? drawn) && drawn.Openings != null) body.ThemeTypeVariation = "FrameOpen";

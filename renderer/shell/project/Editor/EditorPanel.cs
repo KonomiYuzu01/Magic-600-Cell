@@ -99,7 +99,9 @@ public sealed class EditorPanel : IShellModule
     /// frame has passed without it, and what the status line said when it was asked for.</summary>
     private TextAsk? _ask;
     private bool _read, _late;
-    private string _before = string.Empty;
+    private string? _before = string.Empty;
+    /// <summary>Until when the answer to an Activate that the typing ended stands against the reads of the text (milliseconds).</summary>
+    private long _stands;
     private string[] _entries = Array.Empty<string>();
     /// <summary>The exported commands of the text, with their places in the library's units.</summary>
     private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
@@ -529,6 +531,12 @@ public sealed class EditorPanel : IShellModule
     /// <summary>The solver typed: the host hears it now, and the text's digest with the next frame.</summary>
     private void Changed()
     {
+        // Retire the press at the edit, even if Undo restores the same bytes before the next frame.
+        if (_ask?.Text != _code.Text && _press.Ends())
+        {
+            LineSay(EditorWords.ChangedUnchecked);
+            _stands = System.Environment.TickCount64 + 4000;
+        }
         _dirty = true;
         Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);
     }
@@ -595,7 +603,8 @@ public sealed class EditorPanel : IShellModule
 
     private void Unread(TextAsk? ask)
     {
-        (_ask, _read, _late, _before) = (ask, false, false, _status.Text);
+        // A background diagnosis must not replace the answer to Activate while the solver types.
+        (_ask, _read, _late, _before) = (ask, false, false, _status.Text == EditorWords.ChangedUnchecked && System.Environment.TickCount64 < _stands ? null : _status.Text);
         Mark(null);
         _entries = Array.Empty<string>();
         _commands.Clear();
@@ -980,7 +989,7 @@ public sealed class EditorPanel : IShellModule
         {
             // Another version may be active since the check, so the next press checks anew.
             _checked = null;
-            Say($"not activated: {EditorWords.Refused(_library.LastError(_editor))}");
+            Say($"not activated: {EditorWords.Refused(_library.LastError(_editor), candidate.Of.Author)}");
             return;
         }
         _checked = candidate with { Active = candidate.Candidate };
@@ -1176,7 +1185,7 @@ public sealed class EditorPanel : IShellModule
         }
         if (word.ValueKind != JsonValueKind.Array)
         {
-            Say($"the macro returned {RunLines.Shown((result.GetProperty("output").GetString() ?? "").Trim(), Said)}");
+            Say($"the macro returned {RunLines.Shown(left.Text ?? RunLeft.Gone, Said)}");
             Holds(left);
             return;
         }

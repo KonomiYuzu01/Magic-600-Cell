@@ -44,20 +44,21 @@ public sealed partial class OwnChangesSheet : ChromeOverlay
         if (changes.All(change => change.Place != Chosen)) Chosen = changes.Count == 0 ? null : changes[at].Place;
         (Changes, state) = (changes, standing);
         TokenSet t = Tokens(); SessionWidgets.Clear(Panel);
-        var column = new VBoxContainer(); Panel.AddChild(column);
+        var column = new VBoxContainer();
         column.AddChild(ChromeWidgets.Text(OwnChanges.Title, "TitleLabel", true));
         if (standing != null) { Label line = ChromeWidgets.Text(standing, "DimLabel", true); line.Name = StateName; column.AddChild(line); }
         var rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         rows.AddChild(Line("", "", "Now", "Before", null, null, "Row"));
         foreach (OwnChange change in changes) rows.AddChild(Line(change.Place == Chosen ? "▸" : "", change.Name, change.Now, change.Before, change.Note, change, change.Place == Chosen ? "RowSelected" : "Row"));
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, CustomMinimumSize = new Vector2(0, (t.Px("control.height") + 4) * (Math.Min(changes.Count, Shown) + 1)) };
+        var scroll = new ScrollContainer { FollowFocus = true, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, CustomMinimumSize = new Vector2(0, (t.Px("control.height") + 4) * (Math.Min(changes.Count, Shown) + 1)) };
         scroll.AddChild(rows); column.AddChild(scroll);
         if (rows.GetChildren().OfType<Control>().ElementAtOrDefault(Index(changes) + 1) is { } chosen) Callable.From(() => { if (IsInstanceValid(chosen) && chosen.IsInsideTree()) scroll.EnsureControlVisible(chosen); }).CallDeferred();
-        if (changes.Count(change => change.Waits) < 2) return;
+        if (changes.Count(change => change.Waits) < 2) { Sheet(column); return; }
         column.AddChild(new HSeparator());
-        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; column.AddChild(buttons);
-        Button all = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Shift+Enter)", t, Ask, null, "all", textSize: true); all.Name = KeepAllName;
+        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
+        Button all = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Shift+Enter)", t, (row, place) => { if (CanAnswer(buttons)) Ask(row, place); }, null, "all", textSize: true); all.Name = KeepAllName;
         buttons.AddChild(all);
+        Sheet(column, buttons);
     }
 
     private Control Line(string mark, string name, string now, string before, string? note, OwnChange? change, string variation)
@@ -73,11 +74,12 @@ public sealed partial class OwnChangesSheet : ChromeOverlay
         if (change == null) return holder;
         holder.SetMeta("place", change.Place); holder.SetMeta("kept", change.Kept);
         holder.GuiInput += e => { if (e is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) Choose(change.Place); };
+        void Press(string command, string? place) { if (holder.IsVisibleInTree()) Ask(command, place); }
         if (change.Waits)
         {
-            Button keep = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Enter)", t, Ask, change.Place, textSize: true); keep.Name = KeepName; actions.AddChild(keep);
+            Button keep = SessionWidgets.RowTool(OwnChanges.KeepRow, OwnChanges.KeepHelp + " (Enter)", t, Press, change.Place, textSize: true); keep.Name = KeepName; keep.FocusMode = FocusModeEnum.All; actions.AddChild(keep);
         }
-        Button back = SessionWidgets.RowTool(OwnChanges.BackRow, OwnChanges.BackHelp + " (Delete)", t, Ask, change.Place, textSize: true); back.Name = BackName; actions.AddChild(back);
+        Button back = SessionWidgets.RowTool(OwnChanges.BackRow, OwnChanges.BackHelp + " (Delete)", t, Press, change.Place, textSize: true); back.Name = BackName; back.FocusMode = FocusModeEnum.All; actions.AddChild(back);
         return holder;
     }
 
