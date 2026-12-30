@@ -229,7 +229,7 @@ public sealed partial class CapMapPanel : VBoxContainer
         Map = new CapMapControl(tokens); body.AddChild(Map);
         var side = new VBoxContainer { Name = "CapMapSide", SizeFlagsHorizontal = SizeFlags.ExpandFill }; body.AddChild(side);
         var line = new HBoxContainer { Name = "CapMapThreshold" }; side.AddChild(line);
-        ThresholdField = new LineEdit
+        ThresholdField = new PlainField
         {
             Name = "CapMapThresholdField", PlaceholderText = "threshold: N_c ≥ k, N_c ≤ k, N_c = F_c",
             TooltipText = "The cap map's threshold: formulas a member meets together; Enter sets it, an empty field clears it. There is no default.",

@@ -34,7 +34,22 @@ public static class FrameFit
 
     // One part of a column: the height it would like and the least it can take (a scrolling part's floor); and where its lines end,
     // for a part that gives way by whole lines.
-    public readonly record struct Part(int Natural, int Floor, IReadOnlyList<int>? Lines = null);
+    public readonly record struct Part(int Natural, int Floor, IReadOnlyList<int>? Lines = null)
+    {
+        // A floor between rows needs the rest of the first row that crosses it. A height cap can
+        // itself cut a line, even before the column asks this part to give anything up.
+        public int Least
+        {
+            get
+            {
+                if (Lines != null)
+                    foreach (int end in Lines) if (end >= Floor && end <= Natural) return end;
+                return Floor;
+            }
+        }
+        public int Whole(int height) => Lines is { Count: > 0 } ends && (height < Natural || height < ends.Max())
+            ? ends.Where(end => end <= height).DefaultIfEmpty(height).Max() : height;
+    }
 
     /// <summary>
     /// The heights of a column's parts in `height` whole pixels. Every part but `main` takes its natural height
@@ -46,13 +61,14 @@ public static class FrameFit
     public static int[] Heights(IReadOnlyList<Part> parts, int main, int height)
     {
         var heights = new int[parts.Count];
+        var floors = new int[parts.Count];
         bool hasMain = main >= 0 && main < parts.Count;
         int wanted = 0, give = 0, mainFloor = hasMain ? Math.Max(0, parts[main].Floor) : 0;
         int mainWant = hasMain ? Math.Max(mainFloor, parts[main].Natural) : 0;
         for (int i = 0; i < parts.Count; i++)
         {
             if (i == main) continue;
-            int floor = Math.Max(0, parts[i].Floor), natural = Math.Max(floor, parts[i].Natural);
+            int floor = floors[i] = Math.Max(0, parts[i].Least), natural = Math.Max(floor, parts[i].Natural);
             wanted += natural; give += natural - floor;
         }
         int deficit = Math.Max(0, wanted + mainWant - Math.Max(0, height));
@@ -62,7 +78,7 @@ public static class FrameFit
         for (int i = 0; i < parts.Count; i++)
         {
             if (i == main) continue;
-            int floor = Math.Max(0, parts[i].Floor), natural = Math.Max(floor, parts[i].Natural);
+            int floor = floors[i], natural = Math.Max(floor, parts[i].Natural);
             int cut = (int)Math.Floor((natural - floor) * factor);
             heights[i] = natural - cut; taken += cut;
         }
@@ -70,13 +86,12 @@ public static class FrameFit
         for (int i = 0; i < parts.Count && owed > 0; i++)
         {
             if (i == main) continue;
-            int spare = heights[i] - Math.Max(0, parts[i].Floor), cut = Math.Min(spare, owed);
+            int spare = heights[i] - floors[i], cut = Math.Min(spare, owed);
             heights[i] -= cut; owed -= cut;
         }
         // F22 of run 1: no line is cut in half. What is left of one goes to the main part.
         for (int i = 0; i < parts.Count; i++)
-            if (i != main && parts[i].Lines is { } ends && heights[i] < parts[i].Natural)
-                heights[i] = Math.Max(Math.Max(0, parts[i].Floor), ends.Where(end => end <= heights[i]).DefaultIfEmpty(0).Max());
+            if (i != main) heights[i] = Math.Max(floors[i], parts[i].Whole(heights[i]));
         if (hasMain)
         {
             int used = 0;
@@ -99,24 +114,29 @@ public static class FrameFit
     public const double SideDockHandFloor = .25;
 
     // The window's room against the reference window: 1 at the reference size and above, less below it.
-    public static double Room(float windowWidth, float windowHeight) =>
+    public static double Room(float windowWidth, float windowHeight) => ScaledWidth(1, windowWidth, windowHeight);
+
+    // Divide once, after multiplying the pixel counts. Two inexact fractions can take an integral width
+    // just past its boundary (69 at 1296 by 600, for example).
+    private static double ScaledWidth(int tokenWidth, float windowWidth, float windowHeight) =>
         windowWidth > 0 && windowHeight > 0
-            ? Math.Min(1, windowWidth / ReferenceWidth) * Math.Min(1, windowHeight / (double)ReferenceHeight) : 1;
+            ? (double)tokenWidth * Math.Min(ReferenceWidth, windowWidth) * Math.Min(ReferenceHeight, windowHeight)
+                / (ReferenceWidth * ReferenceHeight) : tokenWidth;
 
     // Whether a side dock's panel folds to its rail: below its width (`below`, ChromeFrame's RightDockBelow and
     // LeftDockBelow), or when the room leaves it less than SideDockLeast of its token width.
     public static bool SideDockFolds(int tokenWidth, float windowWidth, float windowHeight, float below) =>
         windowWidth > 0 && (windowWidth < below
-            || Math.Floor(tokenWidth * Room(windowWidth, windowHeight)) < Math.Ceiling(tokenWidth * SideDockLeast));
+            || tokenWidth * Room(windowWidth, windowHeight) < tokenWidth * SideDockLeast);
 
     // A side dock's shown panel, at most `share` of a known window width (ChromeFrame.DockShare): its token width times
     // the room; shown by hand over the fold (B31, O-2), never less than SideDockHandFloor of its token width.
     public static int SideDockWidth(int tokenWidth, float windowWidth, float windowHeight, double share, bool overFold)
     {
         if (windowWidth <= 0) return tokenWidth;
-        double width = Math.Floor(tokenWidth * Room(windowWidth, windowHeight));
-        if (overFold) width = Math.Max(width, Math.Ceiling(tokenWidth * SideDockHandFloor));
-        return (int)Math.Min(width, Math.Floor(windowWidth * share));
+        double width = ScaledWidth(tokenWidth, windowWidth, windowHeight);
+        if (overFold) width = Math.Max(width, tokenWidth * SideDockHandFloor);
+        return (int)Math.Ceiling(Math.Min(width, windowWidth * share));
     }
 
     // O-2: the least width a side panel's contents keep; in a narrower panel they scroll sideways (DockScroll).
@@ -130,7 +150,7 @@ public static class FrameFit
     public const double DrawingShare = 1.3;
     // The room between two parts of the frame that share an edge which can be dragged.
     public const int Divider = 8;
-    // The least width of a free pane in a window too small for all: under FreePaneMinWidth, and only beside an open drawing.
+    // The least width of a free pane beside a drawing or where even the centre alone would not fit.
     public const int FreePaneFloor = 96;
 
     // One side dock's shown panel: the width it would like, the least that a drag leaves it, the one it has before a drag, and whether
@@ -156,26 +176,41 @@ public static class FrameFit
 
     /// <summary>
     /// The widths of the two side panels and the least width of a free pane in `room` pixels; `centre` gives the centre's least
-    /// width for a pane's. Where the room is too small for all, a panel first gives what it was dragged out, and one of words as much
-    /// as its edge takes. Without a drawing nothing else gives way here. Beside one, the free panes then go down to FreePaneFloor;
-    /// then the other side's panel gives way, and the drawing comes last. So the frame never grows past its window.
+    /// width for a pane's. Give up dragged width, then room above a panel's least. Free panes give way to a drawing.
+    /// Fold a whole panel if necessary: the one that was not opened last (`asked`, FrameModel.Asked); before any was, the right
+    /// one unless it alone holds a drawing. Fit again without that panel and its divider, always from the requested widths.
+    /// Nothing here changes the solver's arrangement.
     /// </summary>
-    public static (int Left, int Right, int Pane) SidePanels(int room, SidePanel? left, SidePanel? right, Func<int, int> centre)
+    public static (int Left, int Right, int Pane) SidePanels(int room, SidePanel? left, SidePanel? right, Func<int, int> centre, DockSide? asked = null)
     {
         int l = left?.Wants ?? 0, r = right?.Wants ?? 0, pane = FreePaneMinWidth;
-        bool leftDraws = left is { Draws: true };
         int Over() => l + r + centre(pane) - room;
         void Give(bool side, int least) { int cut = Math.Clamp(Over(), 0, Math.Max(0, (side ? l : r) - least)); if (side) l -= cut; else r -= cut; }
         Give(true, left?.Rests ?? 0); Give(false, right?.Rests ?? 0);
-        if (!leftDraws && right is not { Draws: true }) { Give(true, left?.Rests - Divider ?? 0); Give(false, right?.Rests - Divider ?? 0); return (l, r, pane); }
-        while (pane > FreePaneFloor && Over() > 0) pane--;
-        Give(!leftDraws, 0); Give(leftDraws, 0);
-        return (l, r, pane);
+        Give(true, left?.Least ?? 0); Give(false, right?.Least ?? 0);
+        if (left is { Draws: true } || right is { Draws: true } || left == null && right == null)
+            while (pane > FreePaneFloor && Over() > 0) pane--;
+        if (Over() <= 0 || left == null && right == null) return (l, r, pane);
+        int freed = room + Divider;
+        if (left == null || right == null) return SidePanels(freed, null, null, centre);
+        bool keepRight = asked == DockSide.Right || asked != DockSide.Left && right.Value.Draws && !left.Value.Draws;
+        var first = keepRight ? SidePanels(freed, null, right, centre) : SidePanels(freed, left, null, centre);
+        if (first.Left + first.Right > 0) return first;
+        return keepRight ? SidePanels(freed, left, null, centre) : SidePanels(freed, null, right, centre);
     }
 
     // The bottom dock's open panel: its token height, at most BottomDockShare of a known window height.
     public static int BottomDockBody(int tokenHeight, float windowHeight) =>
         windowHeight > 0 ? (int)Math.Min(tokenHeight, Math.Floor(windowHeight * BottomDockShare)) : tokenHeight;
+
+    // A menu starts below its field and spans the visible dock, even when the field's row scrolls sideways.
+    // The menu owns the scroll for any items that do not fit.
+    public static PaneRect? DropDown(PaneRect window, PaneRect dock, int below, int row, int padding)
+    {
+        if (Clip(new PaneRect(dock.X, below, dock.Width, window.Bottom - below), window) is not { } room) return null;
+        int rows = (room.Height - padding) / Math.Max(1, row);
+        return rows < 1 ? null : room with { Height = rows * row + padding };
+    }
 
     /// <summary>
     /// D02-CU-03: where a script's drawing over a view may go: the view's drawn opening inside its slot, in the slot's

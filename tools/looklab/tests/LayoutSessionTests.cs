@@ -210,7 +210,7 @@ internal static partial class Program
         K2P4InOrder(chrome, "the help card", "helpCard.Open(helpCatalog.Card(resolved)", "HelpOpened?.Invoke(resolved.Id);");
         K2P4InOrder(evidence, "what the record hears", "if (_evidence is not { } library) return;", "GetWindow().WindowInput += Heard;", "library.EvidenceNamed(2, chrome.Frame.OwnHolds(ResearchPane.PaneId) ? 1 : 0, chrome.Frame.Workspace);", "chrome.Frame.WorkspaceSelected += _ => Shown();\n        Shown();", "chrome.HelpOpened = topic => library.EvidenceNamed(1, 0, topic);", "chrome.DensityChanged = (was, now) => library.Evidence(15, was, (ulong)now);");
         // Eleven plays, M11: a press in an open list never comes to _Input, so it is heard at the window, and once.
-        K2P4InOrder(evidence, "a press in a list", "_heard = GetWindow().GetEmbeddedSubwindows().Any(list => list is PopupMenu { Visible: true });", "if (_heard) Received(input);");
+        K2P4InOrder(evidence, "a press in a list", "_heard = GetWindow().GetEmbeddedSubwindows().Any(list => list is Popup { Visible: true, Unfocusable: false });", "if (_heard) Received(input);");
         Check(Repo("renderer/shell/project/Shell.cs").Contains("if (_evidence != null && !_heard) Received(@event);", StringComparison.Ordinal), "a press is told twice");
     }
 

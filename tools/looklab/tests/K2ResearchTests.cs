@@ -442,7 +442,7 @@ internal static partial class Program
         var name = Box(sample, ResearchLineKind.Actions, "Name"); Check(sample.Rename(name.Line.Ref!, " mine "), "no name was given"); Equal(Stands(sample, ResearchLineKind.Actions, "Name"), "mine");
 
         // The pane makes every box in one place, which reads the model, tells it each stroke and gives the focus back.
-        string pane = Read("app/Chrome/Ui/ResearchPane.cs"); Equal(Regex.Matches(pane, "new LineEdit").Count, 1, "the places where a box is made");
+        string pane = Read("app/Chrome/Ui/ResearchPane.cs"); Equal(Regex.Matches(pane, "new PlainField").Count, 1, "the places where a box is made");
         foreach (string part in new[] { "Text = model.Text(line, control)", "box.TextChanged += text => { model.Type(line, control, text);", "GuiGetFocusOwner()", ".GrabFocus()", ".CaretColumn = " }) Check(pane.Contains(part, StringComparison.Ordinal), "the pane's box lacks " + part);
     }
 

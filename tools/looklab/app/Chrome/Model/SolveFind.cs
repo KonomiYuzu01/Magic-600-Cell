@@ -49,6 +49,7 @@ public sealed class SolveFind
     private (string Name, string? View)? asked;
     private (int Orbit, int? After)? next;
     private int waited;
+    private string? field;
 
     public bool Open => present != null;
     public bool Seeks => asked != null || next != null;
@@ -71,7 +72,10 @@ public sealed class SolveFind
     public void Close() => (present, asked, next, Place) = (null, null, null, null);
     // The solver clicked: the click is what they want now, not a name from before it.
     public void Drop() => (asked, next, Place) = (null, null, null);
-    public void Ask(string? argument) => (asked, next, waited) = (Read(argument), null, 0);
+    public void Ask(string? argument, string? typed = null) => (asked, next, waited, field) = (Read(argument), null, 0, typed);
+    // Another name is being typed in the field that has the keyboard: an answer now would take the field away, and the rest of the
+    // letters would go to a view as its keys.
+    public void Typing(string text) { if (text.Length > 0 && text != field) Drop(); }
     // The unfinished piece of an orbit that has the next number after the given piece, and after the last one the first again. It
     // is an order and no advice: the solver names the orbit, and the piece is selected as by a click, no more.
     public void AskNext(int orbit, int? after) => (asked, next, waited) = (null, (orbit, after), 0);

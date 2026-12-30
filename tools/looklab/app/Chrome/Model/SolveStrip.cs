@@ -154,6 +154,8 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // The role whose name the host still reads (its row, A or B for a buffer, the name), and the tries so far.
     private (string Row, string Role, string Name)? typed;
     private int waited;
+    // A-44: alias lines waiting for the receipt of their running role call, cleared on solve switch.
+    private readonly List<(ulong? Job, string Row, string Words)> aliases = new();
 
     private bool Off => present is { Mode: not "jumble_off" };
     // Whether the rows of the roles are this solve's: with Jumble on the key of the Target names a cap (ShellJumble).
@@ -170,9 +172,14 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     public void Take(CommandReceipt receipt)
     {
         SolveMoment? was = present, now = receipt.Moment;
-        if (now != null && now == was) return;
         if (now == null || now.Opening != was?.Opening || now.Mode != was.Mode) Forget();
-        else
+        else if (aliases.FindIndex(one => one.Job is { } job ? receipt.Job == job : receipt.Row == one.Row) is >= 0 and var at)
+        {
+            var pending = aliases[at]; aliases.RemoveAt(at);
+            if (receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect) host.Tell(pending.Row, pending.Words);
+        }
+        if (now != null && now == was) return;
+        if (now != null && now.Opening == was?.Opening && now.Mode == was.Mode)
         {
             roles.Due(); draft.Due(); ways?.Due();
             if ((now.Epoch, now.Identity, now.State, now.Digest) != (was.Epoch, was.Identity, was.State, was.Digest)) (ways, refused) = (null, Opened ? Turned : null);
@@ -189,7 +196,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // The table of the orbits is there, which says whether a role stands in another one.
     public void Placed() => Safe.Raise(Changed);
 
-    private void Forget() { (present, ways, refused, typed, Pressed, placed, Opened) = (null, null, null, null, null, false, false); roles.Forget(); draft.Forget(); }
+    private void Forget() { (present, ways, refused, typed, Pressed, placed, Opened) = (null, null, null, null, null, false, false); aliases.Clear(); roles.Forget(); draft.Forget(); }
 
     // Once a frame, after it was drawn: at most one reading, only after a change or a search, and none while the strip is out
     // of sight (seen), a turn moves or a key is on its way (waits). The draft matters only beside a list.
@@ -345,7 +352,16 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
                 typed = null;
                 if (found.Kind is not ("piece" or "position")) why = $"{found.Name} is neither a piece nor a place";
                 else if (asked.Row == BufferRow && found.Kind == "piece") why = $"{found.Name} is a piece, and a buffer is a place: @{found.Name}";
-                else if (Settled(asked.Row) != null && Send(asked.Row, asked.Row == BufferRow ? BufferArgs(asked.Role, found.Id) : TargetArgs(found.Id, found.Id)) && found.Also(asked.Name) is { } also) host.Tell(asked.Row, also);
+                else if (Settled(asked.Row) != null)
+                {
+                    string opening = present!.Opening;
+                    SentCall sent = Send(asked.Row, asked.Row == BufferRow ? BufferArgs(asked.Role, found.Id) : TargetArgs(found.Id, found.Id));
+                    if (found.Also(asked.Name) is { } also && present?.Opening == opening)
+                    {
+                        if (sent.State == SentState.Running) aliases.Add((sent.Job, asked.Row, also));
+                        else if (sent.Receipt is { Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect }) host.Tell(asked.Row, also);
+                    }
+                }
                 break;
             case SolveUntold<Tuple<Found?>> { Reason: { Code: not SolveRequests.Stale } reason }: (typed, why) = (null, reason.Why); break;
             default: if (++waited >= SolveFind.Patience) (typed, why) = (null, SolveFind.NoAnswer); break;
@@ -383,12 +399,11 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         return null;
     }
 
-    // Whether the row ran.
-    private bool Send(string row, string args)
+    private SentCall Send(string row, string args)
     {
         SentCall sent = host.Send(row, args, false); string? not = SolveHistory.NotRun(sent);
         // A receipt says its own refusal.
         if (sent.Receipt is null && not != null) host.Say(row, not);
-        return not == null;
+        return sent;
     }
 }

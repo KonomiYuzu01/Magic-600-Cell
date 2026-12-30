@@ -167,7 +167,7 @@ public readonly record struct PreviewPlace(bool Visible, bool Fits, PreviewSide 
         { Fits: false } => PreviewWords.NoRoom,
         { Shown: PreviewSide.Before, Flipped: true } => "the flip is held, so the preview shows the state before the word; let go of it to see the result",
         { Shown: PreviewSide.Before } => "the preview shows only the state before the word; switch it to After to see the result",
-        _ when At < Letters => FormattableString.Invariant($"the preview stands at letter {At:N0} of {Letters:N0}; move its slider to the end to see the whole result"),
+        _ when At < Letters => FormattableString.Invariant($"the preview stands at turn {At:N0} of {Letters:N0}; move its slider to the end to see the whole result"),
         _ => null,
     };
 }

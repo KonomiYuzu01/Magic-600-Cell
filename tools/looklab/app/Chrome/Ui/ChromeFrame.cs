@@ -491,7 +491,12 @@ public sealed partial class ChromeFrame : Control
         Tokens = tokens; Workspaces = shipped = workspaces; Workspace = workspaces.Order[0];
         Name = "ChromeFrame";
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        Model.Changed += () => { FollowDocks(); dirty = true; NoteLayoutChange(); };
+        Model.Changed += () =>
+        {
+            // Only a new refusal starts its clock. The model keeps the reason until the next accepted change.
+            if (Model.Refusal != null) { noticeLeft = 6; message = null; ClearKeyNote(); }
+            FollowDocks(); dirty = true; NoteLayoutChange();
+        };
         // ADR-D03.10: with two axes a change of a panel's activity shows on its tab at once; a frame that waits to be
         // laid out shows it then.
         PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };
@@ -519,6 +524,19 @@ public sealed partial class ChromeFrame : Control
     {
         content.SizeFlagsVertical = SizeFlags.ExpandFill; content.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         panes[id] = new Pane(id, title, content, binding, openings); paneTitles[id] = title; dirty = true;
+        // P selects a phase without moving focus or emitting Toggled. Watch its drawn selection once on the
+        // persistent column, so rebuilding the pane adds no handlers and a wheel scroll stays where it was left.
+        if (id == "steps")
+            foreach (Button head in content.FindChildren("Choose", "Button", true, false).OfType<Button>())
+            {
+                bool selected = head.ButtonPressed;
+                head.Draw += () =>
+                {
+                    if (head.ButtonPressed == selected) return;
+                    selected = head.ButtonPressed;
+                    if (selected) InSight.Bring(head, head);
+                };
+            }
     }
 
     // The outside review's U-9, U-19 and T-19 (8 December 2026): a layout can name a pane the frame does not hold.
@@ -849,8 +867,7 @@ public sealed partial class ChromeFrame : Control
     {
         if (message == null || which != null && !which(message)) return false;
         message = null; messageWarns = false; ClearKeyNote();
-        // The model's own refusal has the slot while it stands: it keeps its words and its time.
-        if (Model.Refusal == null) { noticeLeft = 0; Notice.Text = ""; Notice.TooltipText = ""; SeatNotice(); }
+        noticeLeft = 0; Notice.Text = ""; Notice.TooltipText = ""; SeatNotice();
         return true;
     }
 
@@ -1079,10 +1096,14 @@ public sealed partial class ChromeFrame : Control
 
     // A row whose result shows in a dock's panel opens that panel, over the fold where the window folds the dock to
     // its rail (B31: an explicit open). False when the panel shows already, so a caller lays out again only on a change.
+    // The window opens it for the row, so it is no step of the solver's own (FrameModel.Itself). Focus mode, which shows the
+    // two views alone, ends for it.
     public bool Reveal(DockSide side, string id)
     {
-        bool folded = Folds(side); DockState dock = Model.Docks[side];
-        return !(dock.Open == id && (!folded || dock.Revealed == id)) && Model.RevealDock(side, id, folded);
+        bool folded = Folds(side), opened = false; DockState dock = Model.Docks[side];
+        if (!Model.FocusMode && dock.Open == id && (!folded || dock.Revealed == id) && !away.Contains(side)) return false;
+        Model.Itself(() => { if (Model.FocusMode) Model.SetFocusMode(false); opened = Model.RevealDock(side, id, folded); });
+        return opened;
     }
 
     public void RevealAndFocus(DockSide side, string id, Control target)
@@ -1170,10 +1191,9 @@ public sealed partial class ChromeFrame : Control
         var column = (VBoxContainer)Tight(new VBoxContainer()); window.AddChild(column);
         // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
         ClearNotice();
-        Notice = ChromeWidgets.Text(Model.Refusal ?? message ?? "", "DimLabel", true); Notice.Name = "FrameNotice";
+        Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";
         Notice.AddThemeColorOverride("font_color", NoticeInk);
         Notice.HorizontalAlignment = HorizontalAlignment.Right;
-        if (Model.Refusal != null) noticeLeft = 6;
         if (focus) noticeCard.AddChild(Notice); else column.AddChild(TopBar());
         var middle = (HBoxContainer)Tight(new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill }); column.AddChild(middle);
         // K2: what the side panels have is known before the panes beside them are made, which give way to a drawing. The rails stand
@@ -1183,7 +1203,10 @@ public sealed partial class ChromeFrame : Control
         foreach (HBoxContainer dock in docks) middle.AddChild(dock);
         int rails = (int)Math.Ceiling(docks.Sum(dock => dock.GetCombinedMinimumSize().X) + window.GetThemeStylebox("panel").GetMinimumSize().X);
         int room = size.X > 0 ? FrameFit.SideRoom(size.X, rails, left, right) : int.MaxValue / 2;
-        (int leftWidth, int rightWidth, paneLeast) = FrameFit.SidePanels(room, left, right, CentreLeast);
+        (int leftWidth, int rightWidth, paneLeast) = FrameFit.SidePanels(room, left, right, CentreLeast, Model.Asked);
+        away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left); if (right != null && rightWidth == 0) away.Add(DockSide.Right);
+        // A folded panel has no grip. Its space is available to the edge that remains.
+        if (size.X > 0) room = FrameFit.SideRoom(size.X, rails, leftWidth == 0 ? null : left, rightWidth == 0 ? null : right);
         // D02-CU-05/06: the centre always fits the window. The strips above and below the pair scroll in their own
         // parts and give way first; the pair keeps the rest, at least its views' openings.
         var centre = new FitColumn { Name = "Centre", SizeFlagsHorizontal = SizeFlags.ExpandFill }; middle.AddChild(centre); if (!focus) middle.MoveChild(centre, 1);
@@ -1219,10 +1242,16 @@ public sealed partial class ChromeFrame : Control
             if (localDrawn) Local.Slot.CustomMinimumSize = minimum;
         }
         if (strip != null) { var part = new FitScroll(strip, "StripScroll", line); centre.Add(part, part.NaturalHeight); }
-        if (!focus) { var (bottom, natural) = BottomDock(); centre.Add(bottom, natural); SideDock(docks[0], DockSide.Left, left, leftWidth, room - rightWidth); SideDock(docks[1], DockSide.Right, right, rightWidth, room - leftWidth); }
+        if (!focus)
+        {
+            var (bottom, natural, lines) = BottomDock(); centre.Add(bottom, natural, lines: lines);
+            SideDock(docks[0], DockSide.Left, left, leftWidth, room - rightWidth);
+            SideDock(docks[1], DockSide.Right, right, rightWidth, room - leftWidth);
+        }
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
         ShowLayoutMarks();
+        TellNoRoom();
         SeatNotice();
         if (focusOwner != null && IsInstanceValid(focusOwner) && focusOwner.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null)
             focusOwner.GrabFocus();
@@ -1380,6 +1409,18 @@ public sealed partial class ChromeFrame : Control
     private int paneLeast = FrameFit.FreePaneMinWidth;
     private int CentreLeast(int pane) => Model.OnlyPairShown ? Model.PairLeast : Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider);
 
+    // The sides whose open panel found no room in the frame as it was last built.
+    private readonly HashSet<DockSide> away = new();
+    private int asksHeard;
+    // A panel was asked for and even without the other one the window has no room for it: the frame says so, once for each time.
+    private void TellNoRoom()
+    {
+        if (Window.X <= 0 || asksHeard == Model.Asks) return;
+        asksHeard = Model.Asks;
+        if (Model.Asked is { } side && away.Contains(side) && dockPanels.FirstOrDefault(p => p.Side == side && p.Id == Model.Docks[side].Open) is { } panel)
+            Say($"{panel.Title} needs a wider window.");
+    }
+
     // The side dock's panel that is on the screen, with the width it would like; null while the dock is its rail alone.
     private FrameFit.SidePanel? Wanted(DockSide side)
     {
@@ -1394,21 +1435,18 @@ public sealed partial class ChromeFrame : Control
 
     private HBoxContainer SideRail(DockSide side)
     {
-        DockState state = Model.Docks[side];
         var row = (HBoxContainer)Tight(new HBoxContainer { Name = side + "Dock" });
         var rail = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(Tokens.Px("rail.width"), 0) };
         var buttons = new VBoxContainer(); rail.AddChild(buttons);
         // A narrow window keeps the pair whole: the right dock's panel folds to its rail first, then the left's. The
         // open panel stays open in the model and returns when the window is wide enough. B31: an explicit open (a rail press,
         // a row that opens the panel) shows the panel over the fold. K2: the icon of a panel that is not on the screen is not lit.
-        bool folds = Folds(side);
-        string? shown = state.Shown(folds);
         foreach (DockPanel panel in dockPanels.Where(p => p.Side == side))
         {
             Button button = ChromeWidgets.Tool(panel.Glyph, panel.Title, true); ChromeIcons.Apply(button, panel.Glyph, Tokens.Px("icon.medium"));
-            button.SetPressedNoSignal(shown == panel.Id); button.SetMeta("dock_panel", panel.Id);
+            button.SetMeta("dock_panel", panel.Id);
             button.Name = "DockRail_" + panel.Id.Replace('.', '_'); // a script's click_control finds the rail button by name
-            button.Pressed += () => Model.PressRail(side, panel.Id, Folds(side));
+            button.Pressed += () => Model.PressRail(side, panel.Id, Folds(side), away.Contains(side));
             buttons.AddChild(button); dockTabs[panel.Id] = (button, panel.Title);
             if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Ignore; badge.Position = new Vector2(Tokens.Px("rail.width") * .55f, 0); button.AddChild(badge); }
         }
@@ -1419,10 +1457,12 @@ public sealed partial class ChromeFrame : Control
     // The shown panel beside its rail: `width` is what it has, `most` what it and the centre have together.
     private void SideDock(HBoxContainer row, DockSide side, FrameFit.SidePanel? wanted, int width, int most)
     {
+        if (width == 0) return;
         bool folds = Folds(side);
         string? shown = Model.Docks[side].Shown(folds);
         if (shown != null && dockPanels.FirstOrDefault(p => p.Side == side && p.Id == shown) is { } open)
         {
+            dockTabs[open.Id].Tab.SetPressedNoSignal(true);
             var holder = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(width, 0) };
             // A panel wider or taller than the dock scrolls in it; it never pushes the frame past the window.
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
@@ -1439,7 +1479,7 @@ public sealed partial class ChromeFrame : Control
             if (wanted is not { Least: var least }) return;
             var grip = new DockGrip(side, () => (int)holder.CustomMinimumSize.X, wide =>
             {
-                wide = Math.Clamp(wide, Math.Min(least, width), Math.Max(width, most - CentreLeast(paneLeast)));
+                wide = Math.Clamp(wide, least, Math.Max(width, most - CentreLeast(paneLeast)));
                 dockWidths[open.Id] = wide; holder.CustomMinimumSize = new Vector2(wide, 0);
             }, Invalidate); // laid out again, so that the other panel's edge knows what is left
             row.AddChild(grip); if (side == DockSide.Right) row.MoveChild(grip, 0);
@@ -1455,11 +1495,10 @@ public sealed partial class ChromeFrame : Control
 
     // The bottom dock and its natural height. Its open panel takes at most a quarter of the window's height, and less
     // when the window is too low for the pair's openings (D02-CU-05): it gives way down to two status lines.
-    private (Control Dock, Func<int> Natural) BottomDock()
+    private (Control Dock, Func<int> Natural, Func<IReadOnlyList<int>>? Lines) BottomDock()
     {
         DockState state = Model.Docks[DockSide.Bottom];
         var holder = new PanelContainer { Name = "BottomDock", ThemeTypeVariation = "DockBottom" };
-        int bodyHeight = 0, bodyFloor = 0;
         var column = (VBoxContainer)Tight(new VBoxContainer()); holder.AddChild(column);
         var tabs = new HBoxContainer { CustomMinimumSize = new Vector2(0, Tokens.Px("status.height")) }; column.AddChild(tabs);
         foreach (DockPanel panel in dockPanels.Where(p => p.Side == DockSide.Bottom))
@@ -1475,15 +1514,49 @@ public sealed partial class ChromeFrame : Control
         if (dockPanels.FirstOrDefault(p => p.Side == DockSide.Bottom && p.Id == state.Open) is { } open)
         {
             // At most a quarter of the window's height, so the pair keeps its room in a low window.
-            bodyHeight = FrameFit.BottomDockBody(Tokens.Px("dock.height"), Window.Y);
-            bodyFloor = Math.Min(bodyHeight, 2 * Tokens.Px("status.height"));
+            int bodyHeight = FrameFit.BottomDockBody(Tokens.Px("dock.height"), Window.Y);
+            int bodyFloor = Math.Min(bodyHeight, 2 * Tokens.Px("status.height"));
             var body = new MarginContainer { CustomMinimumSize = new Vector2(0, bodyFloor), SizeFlagsVertical = SizeFlags.ExpandFill };
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
             open.Content.SizeFlagsHorizontal = SizeFlags.ExpandFill; open.Content.SizeFlagsVertical = SizeFlags.ExpandFill; scroll.AddChild(open.Content);
             body.AddChild(scroll); column.AddChild(new HSeparator()); column.AddChild(body);
             layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
+            // The Console is created on entry. A feedback list already scrolls inside its tools, so only
+            // that list gets a vertical bar. Reserve the track before measuring the rows beside it.
+            FeedbackPanel? feedback = null;
+            void Measure() => (holder.GetParent() as Container)?.QueueSort();
+            scroll.Ready += () =>
+            {
+                Control content = open.Content.Content;
+                feedback = content as FeedbackPanel ?? content.GetChildren().OfType<FeedbackPanel>().FirstOrDefault();
+                Control rows = feedback?.List ?? content;
+                if (feedback != null && rows.GetParent() is ScrollContainer list)
+                {
+                    scroll.VerticalScrollMode = ScrollContainer.ScrollMode.Disabled;
+                    list.VerticalScrollMode = ScrollContainer.ScrollMode.Reserve;
+                    list.CustomMinimumSize = new Vector2(0, Tokens.Px("row.height"));
+                }
+                else if (content is CapMapPanel) scroll.VerticalScrollMode = ScrollContainer.ScrollMode.Reserve;
+                rows.MinimumSizeChanged += Measure;
+                scroll.TreeExiting += () => { if (IsInstanceValid(rows)) rows.MinimumSizeChanged -= Measure; };
+                Measure();
+            };
+            scroll.Resized += Measure;
+            float Tabs() => holder.GetCombinedMinimumSize().Y - body.GetCombinedMinimumSize().Y;
+            IReadOnlyList<int> Lines()
+            {
+                float fixedHeight = Tabs() + body.GetThemeConstant("margin_top") + body.GetThemeConstant("margin_bottom");
+                if (scroll.GetHScrollBar().Visible) fixedHeight += scroll.GetHScrollBar().GetCombinedMinimumSize().Y;
+                if (feedback is { Visible: true } panel && panel.List.GetParent() is ScrollContainer list)
+                {
+                    fixedHeight += open.Content.GetCombinedMinimumSize().Y - list.GetCombinedMinimumSize().Y;
+                    return FitScroll.LineEnds(panel.List, fixedHeight, rows: true);
+                }
+                return FitScroll.LineEnds(open.Content, fixedHeight);
+            }
+            return (holder, () => (int)Math.Ceiling(Tabs() + bodyHeight), Lines);
         }
-        return (holder, () => (int)Math.Ceiling(holder.GetCombinedMinimumSize().Y) + bodyHeight - bodyFloor);
+        return (holder, () => (int)Math.Ceiling(holder.GetCombinedMinimumSize().Y), null);
     }
 
     // B18c: Local's opening on top and its content in a scroll below, so an open section never covers the opening.
@@ -1603,9 +1676,34 @@ public sealed partial class ChromeFrame : Control
         var body = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipContents = true };
         group.AddChild(body);
         if (OpenGround && panes.TryGetValue(active, out Pane? drawn) && drawn.Openings != null) body.ThemeTypeVariation = "FrameOpen";
-        var scroll = new ScrollContainer { Name = "PaneScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
+        ScrollContainer scroll = active == "steps" ? new StepsScroll() : new ScrollContainer();
+        scroll.Name = "PaneScroll";
         Control content = panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", PaneName(active) + PaneNotOpen);
         content.SizeFlagsHorizontal = SizeFlags.ExpandFill; content.SizeFlagsVertical = SizeFlags.ExpandFill;
+        if (scroll is StepsScroll)
+        {
+            // One scroll for the whole column, including Cleanup, Preview and Undo. Reserve its track before
+            // wrapped rows measure their height, even in a window that only just needs a bar.
+            content.SizeFlagsVertical = SizeFlags.ShrinkBegin;
+            scroll.VerticalScrollMode = ScrollContainer.ScrollMode.Reserve;
+            scroll.FollowFocus = true;
+            scroll.FocusMode = FocusModeEnum.All;
+            scroll.GuiInput += input =>
+            {
+                if (!scroll.HasFocus() || input is not InputEventKey { Pressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false } key) return;
+                var bar = scroll.GetVScrollBar();
+                int page = Math.Max(1, (int)bar.Page - Tokens.Px("status.height"));
+                switch (key.Keycode)
+                {
+                    case Key.Home: scroll.ScrollVertical = 0; break;
+                    case Key.End: scroll.ScrollVertical = (int)Math.Ceiling(bar.MaxValue); break;
+                    case Key.Pageup: scroll.ScrollVertical -= page; break;
+                    case Key.Pagedown: scroll.ScrollVertical += page; break;
+                    default: return;
+                }
+                scroll.AcceptEvent();
+            };
+        }
         scroll.AddChild(content); body.AddChild(scroll);
         if (pane != null) paneScrolls[active] = scroll;
         return group;
@@ -1770,6 +1868,9 @@ internal sealed partial class LocalOpeningLayout : Container
     }
 }
 
+// Home, End and the page keys belong to the focused Steps pane even when Local has a raw view.
+internal sealed partial class StepsScroll : ScrollContainer, IOwnKeys { }
+
 // D02-CU-05/06: a column that always fits its height (FrameFit.Heights). Each child is a part with a natural height
 // (by default its own minimum) and a floor (its own minimum); the main child takes what is left, at least its floor.
 // The column asks its parent only for the floors, so what its parts hold never lengthens the frame past the window.
@@ -1853,17 +1954,24 @@ internal sealed partial class FitScroll : ScrollContainer
     }
 
     // The heights at which the part ends below a whole line of its content.
-    public IReadOnlyList<int> LineEnds() { int bar = NaturalHeight() - (int)Math.Ceiling(content.GetCombinedMinimumSize().Y); return Ends(content, 0).Select(end => (int)Math.Ceiling(end) + bar).ToArray(); }
+    public IReadOnlyList<int> LineEnds() => LineEnds(content, NaturalHeight() - (int)Math.Ceiling(content.GetCombinedMinimumSize().Y));
 
-    private static IEnumerable<float> Ends(Control part, float top)
+    internal static IReadOnlyList<int> LineEnds(Control content, float top, bool rows = false) =>
+        Ends(content, top, rows).Select(end => (int)Math.Ceiling(end)).ToArray();
+
+    private static IEnumerable<float> Ends(Control part, float top, bool rows = false)
     {
         float high = part.GetCombinedMinimumSize().Y;
+        // The map shares its row with a column of text. A line can end inside that row.
+        if (part is HBoxContainer && part.GetNodeOrNull<VBoxContainer>("CapMapSide") is { } side)
+            foreach (float end in Ends(side, top)) yield return end;
         if (part is VBoxContainer or PanelContainer or MarginContainer)
         {
             top += part switch { PanelContainer => part.GetThemeStylebox("panel").GetMargin(Side.Top), MarginContainer => part.GetThemeConstant("margin_top"), _ => 0 };
             foreach (Control child in part.GetChildren().OfType<Control>().Where(child => child.Visible))
             {
-                foreach (float end in Ends(child, top)) yield return end;
+                if (rows) yield return top + child.GetCombinedMinimumSize().Y;
+                else foreach (float end in Ends(child, top)) yield return end;
                 if (part is VBoxContainer) top += child.GetCombinedMinimumSize().Y + part.GetThemeConstant("separation");
             }
             yield break;

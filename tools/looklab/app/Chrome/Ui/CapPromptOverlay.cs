@@ -10,7 +10,7 @@ namespace Magic600.Chrome;
 public sealed partial class CapPromptOverlay : ChromeOverlay
 {
     public CapPrompt Model { get; }
-    public LineEdit Query { get; } = new() { PlaceholderText = "Type a cap (C1 to C600), or choose a row", ClearButtonEnabled = true, Name = "CapPromptQuery" };
+    public LineEdit Query { get; } = new PlainField { PlaceholderText = "Type a cap (C1 to C600), or choose a row", ClearButtonEnabled = true, Name = "CapPromptQuery" };
     private readonly Label head = new() { ThemeTypeVariation = "DimLabel", Name = "CapPromptHead" };
     private readonly Label help = new() { ThemeTypeVariation = "MicroLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart, Name = "CapPromptHelp" };
     private readonly VBoxContainer list = new() { Name = "CapPromptRows" };

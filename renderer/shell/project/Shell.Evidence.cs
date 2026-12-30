@@ -43,7 +43,7 @@ public partial class Shell
 
     private void Heard(InputEvent input)
     {
-        _heard = GetWindow().GetEmbeddedSubwindows().Any(list => list is PopupMenu { Visible: true });
+        _heard = GetWindow().GetEmbeddedSubwindows().Any(list => list is Popup { Visible: true, Unfocusable: false });
         if (_heard) Received(input);
     }
 

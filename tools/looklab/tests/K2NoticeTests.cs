@@ -111,7 +111,7 @@ internal static partial class Program
         Equal(Regex.Matches(frame + place, @"\bNotice = ").Count, 1, "the notice is made in more than one place");
         K2P4InOrder(K2P4Body(place, "private void PlaceNotice()"), "one label in one place", "Control home = card || noticeSlot == null ? noticeCard : noticeSlot;", "ChromeWidgets.Detach(Notice); home.AddChild(Notice);", "noticeCard.Visible = card; noticeTip.Visible = false; noticeRests = 0;");
         // The old one goes with the frame that is made anew, from the card too, and the new one has the standing words.
-        K2P4InOrder(build, "the frame is made anew", "ClearNotice();", "Notice = ChromeWidgets.Text(Model.Refusal ?? message ?? \"\"", "if (focus) noticeCard.AddChild(Notice); else column.AddChild(TopBar());", "Safe.Raise(Rebuilt);", "SeatNotice();");
+        K2P4InOrder(build, "the frame is made anew", "ClearNotice();", "Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? \"\" : \"\"", "if (focus) noticeCard.AddChild(Notice); else column.AddChild(TopBar());", "Safe.Raise(Rebuilt);", "SeatNotice();");
         // Another size of the window makes the frame anew, and the notice finds its place with it.
         K2P4InOrder(frame, "another size", "if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }");
         K2P4InOrder(K2P4Body(place, "private void ClearNotice()"), "the old one", "noticeCard.Visible = noticeTip.Visible = noticeCut = false;", "topBar = noticeSlot = null;", "Notice.GetParent() != noticeCard) return;", "Notice.QueueFree();");
@@ -158,7 +158,7 @@ internal static partial class Program
         string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs"), show = K2P4Body(panel, "private void Show(ScriptView view)"), pump = K2P4Body(panel, "private void Pump()");
         // The line goes with the script that it was said on, before the next one's text is asked for: what it said then is what is read of it.
         K2P4InOrder(show, "another script is shown", "_script = ShellAdapters.Services.Shows?.Id ?? (view.Other ? null : _script);", "if (view.Other)", "Say(string.Empty);", "Unread(null);", "Sync(Opened);");
-        K2P4InOrder(pump, "a run's end", "_runs.Follow(", "var (line, value, lines) = (_status.Text, _value, _status.MaxLinesVisible);", "Shown(run, result);", "if (_says != said && !_runs.Here(_script, _document))", "Say(RunScripts.Left(line, ", "Holds(value);", "_status.MaxLinesVisible = lines;", "return;", "it ran the activated version, not the text that is shown");
+        K2P4InOrder(pump, "a run's end", "_runs.Follow(", "_aside = _runs.Here(_script, _document) ? null : SaidLine.None;", "Shown(run, result);", "(other, _aside) = (_aside, null);", "_lines.Tells(_runs.Script, ", "return;", "it ran the activated version, not the text that is shown");
         // The Console has every end, whatever script is shown.
         K2P4InOrder(pump, "the Console", "host.ProgramEnds(", "D03.DocumentProblems.Ran(_ends.Read(", "Shown(run, result);");
         K2P4InOrder(K2P4Body(panel, "private void Activate()"), "the version", "_active[candidate.Module] = candidate.Document;", "_runs.Activated(candidate.Module, candidate.Entries, _script, candidate.Document);");

@@ -256,7 +256,7 @@ internal static partial class Program
         // The routes give every key to a field that has the focus (InputRoutes), and the word stands in a field of that kind.
         Equal(InputRoutes.Place(false, false, false, true, false, true, true), InputPlace.Field);
         string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs");
-        Check(line.Contains("var field = new LineEdit {", StringComparison.Ordinal), "the field is no text field");
+        Check(line.Contains("var field = new PlainField {", StringComparison.Ordinal), "the field is no text field");
         // Enter is the field's too, an echo writes nothing, and the focus stays: no key after it goes to the puzzle.
         Check(line.Contains("NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name))", StringComparison.Ordinal) && !line.Contains("ReleaseFocus", StringComparison.Ordinal), "Enter leaves the field");
         // Only a press that opens a field goes on in it, and it takes the keyboard in one place (K2TidyAnOpenedFieldTakesTheKeys).
@@ -585,7 +585,7 @@ internal static partial class Program
     {
         string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs"), live = line[line.IndexOf("// ----- the draft of a live solve", StringComparison.Ordinal)..line.IndexOf("// ADR-D03.32 (B12)", StringComparison.Ordinal)];
         // A field is made once, and a late answer sets only a text that is another one.
-        Equal(Regex.Matches(live, "new LineEdit").Count, 1); Check(live.Contains("if (box.Field.Text != text) box.Field.Text = text;", StringComparison.Ordinal) && !live.Contains("QueueFree", StringComparison.Ordinal), "a late answer rebuilds the field");
+        Equal(Regex.Matches(live, "new PlainField").Count, 1); Check(live.Contains("if (box.Field.Text != text) box.Field.Text = text;", StringComparison.Ordinal) && !live.Contains("QueueFree", StringComparison.Ordinal), "a late answer rebuilds the field");
         // The sample's switch sends the same words as the live one.
         Check(line.Contains("word == \"Draft\" ? \"draft\" : \"live\"", StringComparison.Ordinal) && !line.Contains("\"direct\"", StringComparison.Ordinal), "the sample sends a word that the row does not take"); var sample = new OperationDraft(); Equal((sample.SetRoute("live"), sample.Route), (null, InputRoute.Direct));
         // A watched run has no line, and nothing of the host is called after its end.
@@ -701,8 +701,8 @@ internal static partial class Program
     // Only the window with such an input method shows that it stays off.
     private static void K2DraftAnInputMethodTakesNoKeyOfAWord()
     {
-        string line = Read("app/Chrome/Ui/DraftLine.cs"); K2P4InOrder(line[line.IndexOf("private PhaseBox Box(string name)", StringComparison.Ordinal)..], "the word field", "new LineEdit { Name = \"Word\" + name",
-            "field.Draw += () => { if (field.IsEditing()) field.GetWindow().SetImeActive(false); };", "if (e is InputEventMouseButton) field.QueueRedraw();", "return new(name");
+        string line = Read("app/Chrome/Ui/DraftLine.cs"); K2P4InOrder(line[line.IndexOf("private PhaseBox Box(string name)", StringComparison.Ordinal)..], "the word field", "new PlainField { Name = \"Word\" + name", "return new(name");
+        K2P4InOrder(Read("app/Chrome/Ui/PlainField.cs"), "the field", "public PlainField() => Keep(this);", "field.Draw += () => { if (", "field.IsEditing()) field.GetWindow().SetImeActive(false); };", "if (e is InputEventMouseButton) field.QueueRedraw();");
     }
 
     // A preview of the draft names its turns; any other word keeps its numbers alone.
@@ -717,7 +717,7 @@ internal static partial class Program
         foreach (int[] other in new[] { new[] { 1, -2, 3, -4 }, new[] { -2, 1, 3, 4 }, new[] { 1, -2, 3 }, Array.Empty<int>() }) { host.Writes("Prepare"); host.Writes("Cleanup"); host.Writes("Core", K2DraftHost.Turns(other)); host.Settle(); Equal(Named(word), null, string.Join(",", other)); }
         host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(Named(word with { Literal = null }), null, "an answer without the digest"); host.Mode = "jumble_on"; host.Line.Take(host.Receipt()); Equal(Named(word), null, "with Jumble on");
         // The pane shows the names that it is given, and else the numbers.
-        var run = new K2P4Preview(70); run.Preview.Take(word, new[] { "+1", "-2", "+3", "+4" }); Sequence(run.Preview.Model.Pending!.Moves, new[] { "+1", "-2", "+3", "+4" }); run.Preview.Take(word); Equal(run.Preview.Model.Pending!.Moves[1], "letter 2");
+        var run = new K2P4Preview(70); run.Preview.Take(word, new[] { "+1", "-2", "+3", "+4" }); Sequence(run.Preview.Model.Pending!.Moves, new[] { "+1", "-2", "+3", "+4" }); run.Preview.Take(word); Equal(run.Preview.Model.Pending!.Moves[1], "turn 2");
         Check(Repo(K2P4PreviewSource).Contains("preview.Take(word, ShellAdapters.Draft.Steps(word));", StringComparison.Ordinal), "the pane gets no names");
     }
 }

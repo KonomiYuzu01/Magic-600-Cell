@@ -528,13 +528,16 @@ internal static partial class Program
         // K2: what a solver could not see or read in a small window.
         tests.AddRange(K2RoomTests());
         tests.AddRange(K2PanelsTests()); tests.AddRange(K2NumbersTests()); tests.AddRange(K2NoticeTests());
+        tests.AddRange(A8Tests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
         tests.AddRange(K2FindTests());
+        // K2: a command opens the panel that it needs, and the fields that take plain keys.
+        tests.AddRange(K2RevealTests());
         // K2 gap package 7: the draft of the open solve.
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
-        tests.AddRange(K2EditorTests());
+        tests.AddRange(K2EditorTests()); tests.AddRange(K2EditorPanelTests());
         // K2 gap package 11: mistakes in a script and what it printed have their places.
         tests.AddRange(K2ProblemsTests());
         tests.AddRange(K2RunLeftTests());
@@ -579,6 +582,10 @@ internal static partial class Program
         tests.AddRange(K2TidyTests()); tests.AddRange(K2WholeWordsTests());
         // K2 pose tree in the window.
         tests.AddRange(K2PoseTreeTests());
+        // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
+        tests.AddRange(K2SilentKeysTests());
+        // k2-truewords: six small untrue words (A-40 to A-45).
+        tests.AddRange(K2TrueWordsTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

@@ -252,7 +252,7 @@ internal sealed partial class ShellFilter : VBoxContainer
     }
 
     private static LineEdit Field(string name, string word) =>
-        new() { Name = name, PlaceholderText = word, TooltipText = word, FocusMode = FocusModeEnum.All, SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(96, 0) };
+        new PlainField { OwnWords = name == "FilterName", Name = name, PlaceholderText = word, TooltipText = word, FocusMode = FocusModeEnum.All, SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(96, 0) };
 
     // The orbits as toggles, by number. Tab comes to one of them and leaves the grid; the arrows walk from it.
     private sealed partial class OrbitGrid : HFlowContainer

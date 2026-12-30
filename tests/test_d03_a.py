@@ -1995,7 +1995,7 @@ class A21FullText(unittest.TestCase):
         # The two controls the pointer goes to have the names the script gives.
         frame = text(self.FRAME)
         self.assertIn('Notice.Name = "FrameNotice";', frame)
-        self.assertIn('ChromeWidgets.Text(Model.Refusal ?? message ?? "", "DimLabel", true); Notice.Name = "FrameNotice";', frame)
+        self.assertIn('ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";', frame)
         self.assertIn('Name = "OrbitRail"', text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
         # A step whose control is not there, or has no area on screen, says so in its name, so the steps differ.
         driver = text(PROJECT / "D02" / "ShellJumble.cs")

@@ -75,7 +75,7 @@ internal static class K2DraftUi
         var model = new PreviewModel { Head = () => 1 }; var panel = new PreviewPanel(model, () => frame.Tokens, drawn: true) { Flips = true, Theme = frame.Theme }; host.AddChild(panel);
         foreach (int total in new[] { 0, 12_000 })
         {
-            model.Show(Origin.Solver, "a word of 12,286 letters", "Typed word", Enumerable.Range(1, 12_286).Select(step => "letter " + step).ToArray(), PreviewStatus.Ready, null,
+            model.Show(Origin.Solver, "a word of 12,286 turns", "Typed word", Enumerable.Range(1, 12_286).Select(step => "turn " + step).ToArray(), PreviewStatus.Ready, null,
                 Enumerable.Range(1, 12).Select(orbit => new OrbitEffect("Orbit " + orbit, 10_800, total)).ToArray(), "Protected and not moved: orbit 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11", 0, wholeOnly: true, movedTotal: 259_800);
             Require(panel.GetCombinedMinimumSize().X <= Pane, fault, $"the preview needs {panel.GetCombinedMinimumSize().X} px of {Pane}");
         }

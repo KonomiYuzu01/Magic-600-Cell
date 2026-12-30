@@ -73,14 +73,19 @@ public static class JumbleTurnRow
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out item) && item is >= MinItem and <= MaxItem;
 }
 
-public enum SeatAct { Pass, Consume, Commit, PlainRelease }
+public enum SeatAct { Pass, Consume, Commit, PlainRelease, Refuse }
 
-public readonly record struct SeatResult(SeatAct Act, int Item = 0, string? Chord = null, string? PlainKey = null);
+// Words: of a refused press, what is said in place of the turn.
+public readonly record struct SeatResult(SeatAct Act, int Item = 0, string? Chord = null, string? PlainKey = null, string? Words = null);
 
 // Held seat keys (Z, X, C, S) in a live Jumble solve: holding a seat key and pressing one of its retained
 // second keys commits that item once; releasing the seat key without a second key preserves its plain press.
+// K2 (run 1, A-13): a key that types is the held seat's, whatever it is. One that makes no turn is refused with the reason and
+// goes on to no other command: X+J was J, a turn of the grip's cap.
 public sealed class LiveSeatHold
 {
+    public const string NoCap = "No cap is named: name one first, then a seat key turns it.", Record = "Close the solve's record first, then a seat key turns.",
+        Preview = "A preview waits: commit or cancel it first, then a seat key turns.";
     private readonly HashSet<string> downSecond = new(StringComparer.Ordinal);
     private string? cancelledKey;
     private bool used;
@@ -91,7 +96,12 @@ public sealed class LiveSeatHold
     // it runs its plain row.
     public string? Words => Held is not { } held ? null
         : held.Label + " (" + held.Key + " held) · second key and the order of its turn: " + string.Join(" · ", held.Twists.Where(t => t.With != null)
-            .Select(t => KeyMapModel.Rows.SelectMany(row => row).First(k => k.Key == t.With).Legend + " " + t.Order.ToString(CultureInfo.InvariantCulture)));
+            .Select(t => Legend(t.With!) + " " + t.Order.ToString(CultureInfo.InvariantCulture)));
+
+    // A seat key that was let go alone and has no row of its own.
+    public static string Alone(SeatKeys seats, string key) => $"{key} is a seat key: hold it and press a second key, {Seconds(seats)}";
+    private static string Seconds(SeatKeys seats) => string.Join(" ", seats.Retained.Select(r => Legend(r.Key)));
+    private static string Legend(string key) => KeyMapModel.Rows.SelectMany(row => row).FirstOrDefault(k => k.Key == key).Legend ?? key;
 
     // Maps W3C physical key codes (KeyChord.Code) to keymap.json's seat/retained key names.
     public static string? NormalizeKey(string? code, string? keyName)
@@ -110,12 +120,20 @@ public sealed class LiveSeatHold
         return keyName;
     }
 
-    public SeatResult Key(SeatKeys? seats, string? key, bool pressed, bool echo, bool modified, bool canCommit)
+    // The keys that a held seat answers: the letters and the signs. Any other key ends the hold and does what it does.
+    private static bool Types(string? key) => key is { Length: 1 } or "Apostrophe" or "QuoteLeft" or "Semicolon" or "Comma" or "Period" or "Slash"
+        or "BracketLeft" or "BracketRight" or "Minus" or "Equal";
+
+    // here: the seat keys are the seats' now (the jumbled puzzle, the keyboard in a view). why: what keeps every seat from turning;
+    // the hold goes on, so that its second key is answered with it. modified: Ctrl, Alt or Meta is down. bound: the window's key map
+    // has a row for the key.
+    public SeatResult Key(SeatKeys? seats, string? key, bool pressed, bool echo, bool modified, bool here, string? why = null, bool shift = false, bool bound = false)
     {
+        // A second key is spent until it comes up. One that goes down anew came up where nobody here saw it (a field had the keys).
         if (key != null && downSecond.Contains(key))
         {
-            if (!pressed) downSecond.Remove(key);
-            return new(SeatAct.Consume);
+            if (!pressed || !echo) downSecond.Remove(key);
+            if (!pressed || echo) return new(SeatAct.Consume);
         }
         if (!pressed && key != null && cancelledKey == key)
         {
@@ -132,23 +150,41 @@ public sealed class LiveSeatHold
                 return wasUsed ? new(SeatAct.Consume) : new(SeatAct.PlainRelease, PlainKey: held.Key);
             }
             if (!pressed) return new(SeatAct.Pass);
-            if (modified || seats == null || !canCommit) { Cancel(); return new(SeatAct.Pass); }
-            if (key != null && seats.OfKey(key) != null) { Cancel(); return new(SeatAct.Consume); }
-            if (key != null && held.Twists.FirstOrDefault(t => t.With == key) is { } twist)
-            {
-                if (echo) return new(SeatAct.Consume);
-                used = true;
-                downSecond.Add(key);
-                return new(SeatAct.Commit, twist.Item, held.Key + "+" + key);
-            }
-            Cancel();
-            return new(SeatAct.Pass);
+            if (modified || seats == null || !here || !Types(key)) { Cancel(); return new(SeatAct.Pass); }
+            if (echo) return new(SeatAct.Consume);
+            used = true;
+            if (seats.OfKey(key!) != null) { Cancel(); return Refuse(key!, $"{held.Key} and {key} are both seat keys: hold only one."); }
+            if (held.Twists.FirstOrDefault(t => t.With == key) is not { } twist)
+                return Refuse(key!, $"{held.Key}+{Legend(key!)} is no turn. {held.Label}'s second keys: {Seconds(seats)}");
+            if (shift) return Refuse(key!, $"Press {held.Key}+{Legend(key!)} without Shift.");
+            if (why != null) return Refuse(key!, why);
+            downSecond.Add(key!);
+            return new(SeatAct.Commit, twist.Item, held.Key + "+" + key);
         }
-        if (!pressed || modified || !canCommit || seats == null || key == null) return new(SeatAct.Pass);
-        if (seats.OfKey(key) is not { } seat) return new(SeatAct.Pass);
-        if (echo) return new(SeatAct.Consume);
-        (Held, used, cancelledKey) = (seat, false, null);
-        return new(SeatAct.Consume);
+        if (!pressed || modified || shift || !here || seats == null || key == null) return new(SeatAct.Pass);
+        if (seats.OfKey(key) is { } seat)
+        {
+            if (echo) return new(SeatAct.Consume);
+            (Held, used, cancelledKey) = (seat, false, null);
+            return new(SeatAct.Consume);
+        }
+        if (echo || bound || seats.Retained.All(r => r.Key != key)) return new(SeatAct.Pass);
+        // A second key without its seat: the hold ended under it, or there was none.
+        if (cancelledKey is { } ended)
+        {
+            cancelledKey = null;
+            return Refuse(key, $"The hold of {ended} has ended: press {ended} again, then {Legend(key)}.");
+        }
+        // The session has a row for these two, and its receipt says what became of it.
+        if (key is "Minus" or "Equal") return new(SeatAct.Pass);
+        return Refuse(key, $"{Legend(key)} turns only while a seat key is held: {string.Join(", ", seats.Held.Select(h => h.Key))}.");
+    }
+
+    // The key is spent: neither its repeats nor its release say or do anything.
+    private SeatResult Refuse(string key, string words)
+    {
+        downSecond.Add(key);
+        return new(SeatAct.Refuse, Words: words);
     }
 
     // Ends a hold when workspace, solve, mode, or named cap changes; the seat key's eventual release runs nothing.
@@ -164,4 +200,86 @@ public sealed class LiveSeatHold
         (Held, used, cancelledKey) = (null, false, null);
         downSecond.Clear();
     }
+}
+
+// What the window stands in while a key of Local's cut slice goes down or up. Here: the keyboard is in a view. Local: Local is the view
+// that was chosen. Bar: why the cap has no preview. Shown: Local's line names the clear turn. Record: the record's window stands.
+// Preview: a word's preview waits. Button: a button in the view has the focus, which Enter presses where no turn is clear.
+public readonly record struct SliceNow(bool Here = false, bool Local = false, bool Hidden = false, bool Jumble = true, bool Named = true, bool Shown = false, bool Record = false,
+    bool Preview = false, bool Button = false, bool Raw = false, int? Cap = null, ulong Revision = 0, string? Bar = null);
+
+public enum SliceAct { Pass, Quiet, Say, ItemUp, ItemDown, Split, Join, Hold, LetGo, Commit }
+
+public readonly record struct SliceKey(SliceAct Act, string? Words = null);
+
+// The keys of Local's cut slice (ADR-D02.17): what one does now, by its code in KeyChord. K2 (run 1, A-12): Enter ran nothing and said
+// nothing while no turn was ready, so the solver took the turn for made. Each press that Local takes and that does nothing has one
+// sentence here, and a repeat has none.
+public static class SliceKeys
+{
+    public const string RawView = "The raw view previews no turn: press Home to leave it.", Hidden = "Local is hidden, so no turn is previewed there.",
+        NoCap = "Local draws no cap yet, so there is no turn to preview.", JumbleOff = "Jumble is off, so Local previews no turn.",
+        LetGoFirst = "Let go of " + CutSlice.PreviewKey + " first.", LetGoToCheck = LetGoFirst + " Its turn is checked then.",
+        NotNamed = "No cap is named, so no turn is ready: name Local's cap first.", RecordStands = "Close the solve's record first, then press Enter.",
+        PreviewWaits = "A preview waits: commit or cancel it first.",
+        ItemZero = "Menu item 0 turns nothing: press Shift+↑ for another.",
+        Gone = "The cap or the state has changed, so nothing was checked: hold " + CutSlice.PreviewKey + " again.",
+        Moved = "The cap or the state has changed since the check: hold " + CutSlice.PreviewKey + " again.";
+
+    public static SliceKey Of(CutSlice slice, SliceNow now, string? code, bool pressed, bool echo, bool shift, bool other)
+    {
+        bool up = code == "ArrowUp", down = code == "ArrowDown", split = code == CutSlice.SplitKey;
+        string? closed = Closed(now), stop = closed ?? (now.Jumble ? null : JumbleOff);
+        SliceKey Say(string words) => echo ? new(SliceAct.Quiet) : new(SliceAct.Say, words);
+        if (shift && !other && (up || down))
+        {
+            if (!pressed) return new(down && (slice.Previewing ?? slice.Barred) != null ? SliceAct.LetGo : SliceAct.Quiet);
+            if (stop != null) return Say(stop);
+            if (slice.Previewing != null) return Say(LetGoFirst);
+            return new(up ? SliceAct.ItemUp : SliceAct.ItemDown);
+        }
+        if (code == "Enter" && !shift && !other)
+        {
+            if (!pressed || !now.Here || !now.Local && !Busy(slice, now)) return new(SliceAct.Pass);
+            if (echo) return new(SliceAct.Quiet);
+            return Enter(slice, now, stop) is not { } why ? new(SliceAct.Commit) : now.Button ? new(SliceAct.Pass) : Say(why);
+        }
+        if (!split && !down || pressed && (shift || other)) return new(SliceAct.Pass);
+        if (!pressed) return new(split ? SliceAct.Join : SliceAct.LetGo);
+        if (echo) return new(SliceAct.Quiet);
+        if (split) return closed != null ? Say(closed) : new(SliceAct.Split);
+        return stop != null ? Say(stop) : new(SliceAct.Hold);
+    }
+
+    private static string? Closed(SliceNow now) => now.Raw ? RawView : now.Hidden ? Hidden : now.Cap == null ? NoCap : null;
+
+    // Whether a turn is previewed, checked, clear or refused: Enter asks about it then, whichever view was chosen.
+    private static bool Busy(CutSlice slice, SliceNow now) =>
+        (slice.InAir ?? slice.Barred) != null || slice.Ready != null || slice.Told(now.Cap, now.Revision) != null;
+
+    // Why Enter makes no turn, or null where the turn that Local's line names is clear for this cap and this state.
+    private static string? Enter(CutSlice slice, SliceNow now, string? stop)
+    {
+        if (stop != null) return stop;
+        if ((slice.Previewing ?? slice.Barred) != null) return LetGoToCheck;
+        if (slice.Checking is { } turn) return StillChecked(turn.Twist.Item);
+        if (slice.Ready is { } ready && ready.Cap == now.Cap && ready.Revision == now.Revision)
+            return now.Record ? RecordStands : now.Shown ? null : $"Twist {ready.Item} is clear now: press Enter again.";
+        if (slice.Told(now.Cap, now.Revision) is { } told) return told;
+        if (now.Preview) return PreviewWaits;
+        if (!now.Named) return NotNamed;
+        if (now.Bar != null) return $"Cap {CapNaming.Cell(now.Cap!.Value)}: {now.Bar}";
+        return slice.Item == 0 ? ItemZero : $"No turn is ready: hold {CutSlice.PreviewKey} to see twist {slice.Item}, and let go to have it checked.";
+    }
+
+    private static string StillChecked(int item) => $"Twist {item} is still being checked: press Enter once Local's line says that it is clear.";
+
+    // Once the preview key is down: why nothing is previewed. A blocked cap has its answer when the key comes up.
+    public static string? Held(CutSlice slice, int cap) => slice.Previewing is { } turn ? (turn.Item == 0 ? ItemZero : null)
+        : slice.Barred != null || slice.Refusal is not { Length: > 0 } why ? null : char.IsLower(why[0]) ? $"Cap {CapNaming.Cell(cap)}: {why}" : why;
+
+    // Once the turn that was let go is judged: the check that ended without a verdict although nothing moved.
+    public static string? Ended(CutSlice slice, LetGo? turn, int? cap, ulong revision) =>
+        turn is { Twist: { Item: > 0 } twist } && twist.Cap == cap && turn.Revision == revision && slice.Ready == null && slice.Told(cap, revision) == null
+            ? $"Twist {twist.Item} was not checked: hold {CutSlice.PreviewKey} again." : null;
 }

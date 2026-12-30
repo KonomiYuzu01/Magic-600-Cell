@@ -17,7 +17,43 @@ public sealed partial class OwnedButton : Button, IOwnKeys
 // A choice that keeps the keys while it has keyboard focus.
 public sealed partial class OwnedChoice : OptionButton, IOwnKeys
 {
-    public OwnedChoice(string name, string tooltip) { Name = name; TooltipText = tooltip; FocusMode = FocusModeEnum.All; }
+    public OwnedChoice(string name, string tooltip)
+    {
+        Name = name; TooltipText = tooltip; FocusMode = FocusModeEnum.All;
+        if (name != "FilterDepth") return;
+        PopupMenu menu = GetPopup();
+        menu.AboutToPopup += () =>
+        {
+            // A partly scrolled field must be visible before the menu is placed. Leave room for at least
+            // one item below it. The engine positions its popup during the signal, so place it after that.
+            int row = (int)Math.Ceiling(GetThemeFont("font", "PopupMenu").GetHeight(GetThemeFontSize("font_size", "PopupMenu")))
+                + GetThemeConstant("v_separation", "PopupMenu");
+            int padding = (int)Math.Ceiling(GetThemeStylebox("panel", "PopupMenu").GetMinimumSize().Y);
+            ScrollContainer? dock = null;
+            for (Control? at = GetParentControl(); at != null; at = at.GetParentControl())
+            {
+                if (at is not ScrollContainer scroll) continue;
+                scroll.EnsureControlVisible(this);
+                if (scroll.Name == "FilterScroll")
+                    scroll.ScrollVertical += Math.Max(0, (int)Math.Ceiling(GetGlobalRect().End.Y + row + padding - GetViewportRect().Size.Y));
+                if (scroll.Name == "DockScroll") { dock = scroll; break; }
+            }
+            Callable.From(() =>
+            {
+                if (!IsInstanceValid(menu) || !menu.Visible || dock == null || !IsInstanceValid(dock) || !IsVisibleInTree()) return;
+                Vector2 size = GetViewportRect().Size;
+                Rect2 panel = dock.GetGlobalRect();
+                int x = (int)Math.Ceiling(panel.Position.X), below = (int)Math.Ceiling(GetGlobalRect().End.Y);
+                if (FrameFit.DropDown(new PaneRect(0, 0, (int)size.X, (int)size.Y),
+                    new PaneRect(x, 0, (int)panel.End.X - x, (int)size.Y), below, row, padding) is not { } room) return;
+                menu.MaxSize = new Vector2I(room.Width, room.Height);
+                menu.Size = new Vector2I(room.Width, Math.Min(menu.Size.Y, room.Height));
+                Vector2 origin = menu.IsEmbedded() ? Vector2.Zero : GetScreenPosition() - GetGlobalRect().Position;
+                menu.Position = (Vector2I)origin + new Vector2I(room.X, room.Y);
+            }).CallDeferred();
+        };
+        menu.PopupHide += () => menu.MaxSize = Vector2I.Zero;
+    }
 }
 
 // The Focus layer entry on Global's border (owner, 26 November 2026: the 0.4 Piece Filter belongs in the default view;
@@ -41,7 +77,7 @@ public sealed partial class FocusLayerEditor : VBoxContainer
 {
     public const string PanelId = "focus_layer.editor";
     public PieceFilterModel? Model { get; private set; }
-    public LineEdit Expression { get; } = new() { Name = "FocusLayerExpression", PlaceholderText = "lattice and height >= 2", FocusMode = FocusModeEnum.All };
+    public LineEdit Expression { get; } = new PlainField { Name = "FocusLayerExpression", PlaceholderText = "lattice and height >= 2", FocusMode = FocusModeEnum.All };
     private readonly Label line = ChromeWidgets.Text("", "", true), applied = ChromeWidgets.Text("", "MicroLabel", true);
     private readonly OwnedButton[] compose, kinds;
     private readonly OwnedButton preview, apply, clear, edit, save, load;
