@@ -514,7 +514,7 @@ namespace Magic600.Shell.D02
                 if ((view == frame.Global ? hidden.Global : hidden.Local) is { } missing)
                 {
                     var note = SessionWidgets.Chip(missing, frame.Tokens.C("severity.warning"), missing);
-                    note.Name = "PreviewHidden"; ChromeWidgets.Shorten(note, frame.Tokens.Px("dock.width") / 2);
+                    note.Name = "PreviewHidden"; NumberKeeper.Wrap(note, frame.Tokens.Px("dock.width") / 2f);
                     view.Tools.AddChild(note); marks.Add(note);
                 }
                 if (overlay == null) continue;

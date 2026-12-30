@@ -11,12 +11,14 @@ public static class RailTicks
     public static bool Before(int index) => index > 0 && index % Every == 0;
 
     /// <summary>Whether a cell's name is written where a name is <paramref name="width"/> wide and a cell only
-    /// <paramref name="step"/>: every name, or as many as stand whole, for a name that is cut is another orbit's. The working
-    /// cell's always stands, and those that it would touch give way.</summary>
+    /// <paramref name="step"/>: every name, or every fifth one, as the ticks count (every tenth where those would touch): a
+    /// name that is cut is another orbit's. The working cell's always stands, and a name that it would touch gives way.</summary>
     public static bool Named(int index, int? working, float width, float step)
     {
-        int every = Math.Max(1, (int)Math.Ceiling((width + 2) / Math.Max(1, step)));
-        return index == working || index % every == 0 && (working is not { } w || Math.Abs(index - w) >= every);
+        bool Apart(int one, int other) => Math.Abs(From(one, width, step, step * OrbitAtlas.Count) - From(other, width, step, step * OrbitAtlas.Count)) >= width + 2;
+        int every = 1;
+        while (every < OrbitAtlas.Count && !Apart(0, every)) every += every == 1 ? Every - 1 : Every;
+        return index == working || index % every == 0 && (working is not { } w || every == 1 || Apart(index, w));
     }
 
     /// <summary>Where a cell's name begins: over the middle of its cell, and inside the rail.</summary>

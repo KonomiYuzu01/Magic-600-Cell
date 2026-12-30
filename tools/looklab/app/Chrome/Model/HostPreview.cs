@@ -151,7 +151,7 @@ public static class HiddenEffect
     public static string? Line(long hidden, bool part)
     {
         string? count = hidden <= 0 ? null : hidden.ToString("N0", CultureInfo.InvariantCulture) + (hidden == 1 ? " moved piece is" : " moved pieces are") + " not in this view";
-        return count == null ? part ? "T" + Part[1..] : null : part ? count + "; " + Part : count;
+        return count == null ? part ? "Moved pieces can lie outside this view" : null : part ? count + "; " + Part : count;
     }
 }
 

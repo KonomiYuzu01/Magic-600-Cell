@@ -240,8 +240,10 @@ public sealed partial class CapMapPanel : VBoxContainer
         counts = ChromeWidgets.Text("", "MicroLabel"); counts.Name = "CapMapThresholdCounts"; side.AddChild(counts);
         status = ChromeWidgets.Text("", "MicroLabel"); status.Name = "CapMapNamed"; side.AddChild(status);
         Map.TypedChanged += () => { if (IsInstanceValid(this)) Refresh(); };
+        // A-27: these lines are longer than the room beside the map, and wrap in it.
+        counts.AutowrapMode = status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         classes.SizeFlagsHorizontal = SizeFlags.ExpandFill; side.AddChild(classes);
-        legend = ChromeWidgets.Text("", "MicroLabel"); legend.Name = "CapMapLegend"; side.AddChild(legend);
+        legend = ChromeWidgets.Text("", "MicroLabel"); legend.Name = "CapMapLegend"; legend.AutowrapMode = TextServer.AutowrapMode.WordSmart; side.AddChild(legend);
         settings.Changed += _ => { if (IsInstanceValid(this)) Refresh(); };
         Refresh();
     }

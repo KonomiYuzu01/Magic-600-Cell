@@ -39,6 +39,7 @@ public static class WholeNumbers
             to = text[..to].TrimEnd().Length;
         }
         if (left > 0) foreach (var number in Of(text)) if (number.To <= to && width(text[..number.From]) < left - FullText.Slack && left < width(text[..number.To])) from = number.To;
+        if (from > 0 || to < text.Length || left > 0) (from, to) = FullText.Words(text, from, to, width, left);
         if (from == 0 && to == text.Length) return null;
         string shown = (from > 0 ? Room(width(text[..from])) : "") + text[from..to] + (to < text.Length ? More : "");
         return still ? shown + Room(whole - width(shown)) : shown;

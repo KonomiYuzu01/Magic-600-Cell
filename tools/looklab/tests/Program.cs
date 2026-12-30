@@ -576,7 +576,7 @@ internal static partial class Program
         // k2-jturn: jumbling turns by hand in the live window.
         tests.AddRange(K2JTurnTests());
         // K2: small faults of an ordinary solve, before the solver run.
-        tests.AddRange(K2TidyTests());
+        tests.AddRange(K2TidyTests()); tests.AddRange(K2WholeWordsTests());
         // K2 pose tree in the window.
         tests.AddRange(K2PoseTreeTests());
         int passed = 0, failed = 0, skipped = 0;
