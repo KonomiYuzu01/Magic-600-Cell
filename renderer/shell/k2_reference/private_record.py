@@ -69,7 +69,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from driver import DONE, NOTHING, Before, Stop, fault  # noqa: E402
 from record import JOURNAL, Damaged, sha  # noqa: E402
-from spend import replaced  # noqa: E402
+from spend import replaced, retry_busy  # noqa: E402
+from surroundings import far  # noqa: E402
 
 STREAM, CHOICES, ENDS = "c600-k2-evidence-1", "c600-k2-choices-1", "c600-k2-ends-1"
 WHOLE, LINE = 256 << 20, 4_096  # the bytes of a file, and of a line with its end
@@ -93,8 +94,9 @@ BACK = ("session.undo", "session.redo")  # take such a log back, and put it back
 
 def foreign(folder: Path, blocks: tuple) -> list[str]:
     """The solves under this folder that are of another model than those of `blocks`, by what their first frame says."""
-    found = {path: frames(path.read_bytes())[:1] for path in sorted(folder.rglob(JOURNAL)) if path.is_file()}
-    return [path.parent.relative_to(folder).as_posix() for path, first in found.items() if first and first[0][1].get("identity") not in blocks]
+    root = far(folder)
+    found = {path: frames(path.read_bytes())[:1] for path in sorted(root.rglob(JOURNAL)) if path.is_file()}
+    return [path.parent.relative_to(root).as_posix() for path, first in found.items() if first and first[0][1].get("identity") not in blocks]
 
 
 def imported(reports: list[Path]) -> list[str]:
@@ -189,7 +191,7 @@ class Chain:
         line = canonical(row) + b"\n"
         if len(line) > LINE or self.size + len(line) > WHOLE:
             raise Damaged("the private record has no room for a row")
-        with open(self.path, "ab" if self.size else "xb", buffering=0) as file:
+        with retry_busy(lambda: open(self.path, "ab" if self.size else "xb", buffering=0)) as file:
             if file.tell() != self.size:
                 raise Damaged("somebody else wrote to the private record")
             if file.write(line) != len(line):
@@ -199,8 +201,8 @@ class Chain:
 
     def seal(self) -> list:
         """The size and the digest of all that was written here, once it is on the disk."""
-        with open(self.path, "rb+") as file:
-            os.fsync(file.fileno())
+        with retry_busy(lambda: open(self.path, "rb+")) as file:
+            retry_busy(lambda: os.fsync(file.fileno()))
         return [self.size, self.whole.hexdigest()]
 
 
@@ -281,8 +283,9 @@ class Record:
         """Every solve that lies in the world now, by its folder. Nobody asks while the program runs. A copy that the program keeps in a
         solve's folder is none: no row tells of its actions, and its first frame is that of the solve that it was made from. Who goes on in
         such a copy has no proof, because no journal goes on with that opening."""
-        folders = [path.parent for path in sorted(self.world.rglob(JOURNAL)) if path.is_file()]
-        return {folder.relative_to(self.world).as_posix(): solve((folder / JOURNAL).read_bytes()) for folder in folders
+        root = far(self.world)
+        folders = [path.parent for path in sorted(root.rglob(JOURNAL)) if path.is_file()]
+        return {folder.relative_to(root).as_posix(): solve((folder / JOURNAL).read_bytes()) for folder in folders
                 if not (COPY.fullmatch(folder.name) and (folder.parent / JOURNAL).is_file())}
 
     def new(self) -> None:

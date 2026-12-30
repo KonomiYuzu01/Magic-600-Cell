@@ -75,29 +75,31 @@ def prepare(world: Path, made: Path, record: dict, overlay: Path | None = None, 
     """A new world with the unit's own copy of the start state `made`, a task's folder as fixtures.py wrote it, and of the run's
     customisations `overlay`. The program opens the folder `files` by itself, because it lies beside that of its session. `again`: a driver that
     died had begun this very copy, and nobody has played in it. Then all of it is copied once more over what there is, if that holds no other file."""
-    copies = [(made, world), *([(overlay, world / "overlay")] if overlay else [])]
+    fworld = far(world)
+    copies = [(far(made), fworld), *([(far(overlay), fworld / "overlay")] if overlay else [])]
     if not again:
         empty(world)
-    elif {path for path in world.rglob("*") if path.is_file()} - {to / path.relative_to(of) for of, to in copies for path in of.rglob("*")}:
+    elif {path for path in fworld.rglob("*") if path.is_file()} - {to / path.relative_to(of) for of, to in copies for path in of.rglob("*")}:
         raise Stop("fixture", "the world is not empty")
     if not made.is_dir() or fixtures.digest(made) != record.get("files_digest"):
         raise Stop("fixture", "the start state is not the one of its record")
     for of, to in copies:
         shutil.copytree(of, to, dirs_exist_ok=True)
     for name in FOLDERS:
-        (world / name).mkdir(parents=True, exist_ok=True)
-    for path in (*world.rglob("*"), world):
+        (fworld / name).mkdir(parents=True, exist_ok=True)
+    for path in (*fworld.rglob("*"), fworld):
         stamp(path)
 
 
 def stamp(path: Path) -> None:
     """Gives a file or a folder the one time, for its change and, where a system keeps that, for its making."""
-    os.utime(path, (TIME, TIME))
+    target = far(path)
+    os.utime(target, (TIME, TIME))
     if sys.platform != "win32":
         return
     kernel, moment = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.c_ulonglong((TIME + 11_644_473_600) * 10_000_000)
     kernel.CreateFileW.restype = ctypes.c_void_p
-    handle = ctypes.c_void_p(kernel.CreateFileW(str(path), 0x100, 7, None, 3, 0x02000000, None))  # only for the times, and folders too
+    handle = ctypes.c_void_p(kernel.CreateFileW(str(target), 0x100, 7, None, 3, 0x02000000, None))  # only for the times, and folders too
     try:
         if not kernel.SetFileTime(handle, ctypes.byref(moment), None, None):
             raise OSError(ctypes.get_last_error(), f"the time of {path.name} cannot be set")
@@ -107,9 +109,9 @@ def stamp(path: Path) -> None:
 
 def contents(program: Path) -> dict[str, list]:
     """The size and the digest of every file in the program's folder. There may be no link in it, because what one leads to lies elsewhere."""
-    found = {}
-    for path in sorted(program.rglob("*")):
-        name = path.relative_to(program).as_posix()
+    found, root = {}, far(program)
+    for path in sorted(root.rglob("*")):
+        name = path.relative_to(root).as_posix()
         if path.is_symlink() or path.is_junction():
             raise Stop("fixture", f"{name} in the program's folder is a link")
         if path.is_file():

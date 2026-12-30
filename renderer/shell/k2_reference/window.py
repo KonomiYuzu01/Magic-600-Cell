@@ -144,13 +144,17 @@ class Window:
             self.clock.sleep(NEXT)
         return found
 
-    def open(self) -> dict:
+    _opening_hook = True
+
+    def open(self, before_start: Callable[[], None] | None = None) -> dict:
         if self.process is not None:
             self.close()
         command, environment, folder, ready = self.program()
         self.clean()
         line = self.record and self.record.launch()
         try:
+            if before_start is not None:
+                before_start()
             self.process = self.api.start(command, environment | line.environment, folder, line.given) if line else \
                 self.api.start(command, environment, folder)
         finally:

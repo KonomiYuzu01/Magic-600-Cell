@@ -120,12 +120,12 @@ class Evidence:
             self.unmarked = False
         row = {"before": self.before, "n": self.count + 1, "at": round(time.time(), 3), "kind": kind, **fields}
         line = json.dumps(row | ({"torn": self.torn} if self.torn else {}), allow_nan=False).encode("ascii") + b"\n"
-        with open(self.path, "ab" if self.size else "xb") as file:
+        with spend.retry_busy(lambda: open(self.path, "ab" if self.size else "xb")) as file:
             if file.tell() != self.size:
                 raise Damaged("somebody else wrote to the log")
             file.write(line)
             file.flush()
-            os.fsync(file.fileno())
+            spend.retry_busy(lambda: os.fsync(file.fileno()))
         self.size, self.count, self.before, self.torn = self.size + len(line), self.count + 1, sha(line), []
         spend.replaced(self.mark, {"rows": self.count, "head": self.before})
         return self.before
@@ -136,11 +136,14 @@ class Evidence:
         path = self.folder / "frames" / f"{name}.png"
         if not path.exists():
             part = path.with_suffix(".part")
-            with open(part, "wb") as file:
-                file.write(picture)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(part, path)
+
+            def write_part() -> None:
+                with open(part, "wb") as file:
+                    file.write(picture)
+                    file.flush()
+                    os.fsync(file.fileno())
+            spend.retry_busy(write_part)
+            spend.retry_busy(lambda: os.replace(part, path))
         return name
 
     def picture(self, name: str) -> bytes:
@@ -149,7 +152,8 @@ class Evidence:
     def journal(self) -> list:
         """How far the session's journal goes, to the end of its last whole record, and the digest of that. A journal only grows:
         what it held at the last look has to be its beginning still."""
-        path = self.world / "session" / JOURNAL
+        from surroundings import far
+        path = far(self.world / "session" / JOURNAL)
         data = path.read_bytes() if path.exists() else b""
         at, digest = self.grown[0], hashlib.sha256(data[:self.grown[0]])
         if digest.hexdigest() != self.grown[1]:

@@ -594,8 +594,12 @@ class Unit(Decisions):
 
     def open(self) -> None:
         self.let_go()  # a driver that was killed may have held something
-        self.note("opening")  # from here on the program writes its files, also if the driver dies before it could say "opened"
-        ready = self.window.open()
+        if getattr(self.window, "_opening_hook", False):
+            # Write "opening" right before the process launches, not before clipboard/record setup.
+            ready = self.window.open(lambda: self.note("opening"))
+        else:
+            self.note("opening")  # from here on the program writes its files, also if the driver dies before it could say "opened"
+            ready = self.window.open()
         self.opened, self.sent, facts = True, False, self.facts()
         self.note("opened", ready=ready, facts=facts)
         self.meet(opening_faults(ready, facts, self.start) + self.private())
@@ -829,7 +833,7 @@ class Unit(Decisions):
         files, journal = self.kept(self.evidence.files), self.kept(self.evidence.journal)
         try:
             self.found = self.search()
-        except Exception as error:
+        except (Exception, KeyboardInterrupt) as error:
             self.found = [f"nobody could look: {fault(error)}"]
         self.note("sealed", files=files, journal=journal, private=self.found)
 

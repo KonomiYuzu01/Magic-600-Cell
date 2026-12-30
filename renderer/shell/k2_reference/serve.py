@@ -33,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import check  # noqa: E402
+import spend  # noqa: E402
 from driver import MESSAGES, PREPARE, Stop, Unit, fault  # noqa: E402
 from paid import EFFORT, MODEL, blocks  # noqa: E402
 from window import Job  # noqa: E402
@@ -298,13 +299,11 @@ class Talk:
             still = None if kind else now if still is None else still
             if still is not None and self.turning and now - still >= STILL:
                 raise Stop("no reply", self.quota[0] if self.quota else "the client stands still in the middle of a turn")
-            if self.quota and now >= self.quota[1]:
-                raise Stop("no reply", self.quota[0])
             if kind == "gone":
                 raise Stop("no reply", self.quota[0] if self.quota else what)
-            # A client that is silent cannot hold up a rest. A reply on its way, a call that it still has to make and a request that waits
-            # are finished first: the decision is spent, and nobody would tell the solver that nothing came of it.
-            if not kind and isinstance(port, Unit) and port.long and not (self.reply or self.asked or port.waiting) and port.rest():
+            # A client that is silent cannot hold up a rest. A reply on its way, a call that it still has to make, a pending result
+            # and a request that waits are finished first: the decision is spent, and nobody would tell the solver that nothing came of it.
+            if not kind and isinstance(port, Unit) and port.long and not (self.reply or self.asked or port.waiting or text is not None) and port.rest():
                 raise Stop("paused")
             progress = False
             if kind == "asked":
@@ -349,9 +348,17 @@ class Talk:
             if progress or len(port.waiting) < before_calls:
                 waiting = False
                 since = self.clock.monotonic()
+                if self.quota is not None:
+                    self.quota = self.quota[0], since + PATIENCE
             elif kind == "report" and what.get("type") == "system" and what.get("subtype") in ("waiting", "api_retry"):
                 waiting = True
-            if not (self.asked or port.waiting or self.turning and not self.proven or waiting):
+            if self.quota is not None:
+                now = self.clock.monotonic()
+                if not (self.reply or self.asked or port.waiting or text is not None):
+                    self.quota = self.quota[0], min(self.quota[1], now + GRACE)
+                if not kind and now >= self.quota[1]:
+                    raise Stop("no reply", self.quota[0])
+            if not (self.asked or port.waiting or text is not None or self.turning and not self.proven or waiting):
                 since = self.clock.monotonic()
             elif self.clock.monotonic() - since >= PATIENCE:
                 if self.quota or waiting:
@@ -368,10 +375,10 @@ def client(command: list[str], environment: dict[str, str], folder: Path, tools:
     inbox, messages, answers = queue.Queue(), queue.Queue(), queue.Queue()
     talk = Talk(tools, inbox, messages, answers, keep, clock)
     with Listener(authkey=bytes.fromhex(key)) as door:
-        (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
-        (folder / "server.json").write_text(json.dumps({"mcpServers": {SERVER: {
+        spend.retry_busy(lambda: (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n"))
+        spend.retry_busy(lambda: (folder / "server.json").write_text(json.dumps({"mcpServers": {SERVER: {
             "type": "stdio", "command": sys.executable, "args": ["-B", str(HERE / "relay.py"), str(door.address)],
-            "env": {"K2_RELAY": key}}}}), encoding="utf-8")
+            "env": {"K2_RELAY": key}}}}), encoding="utf-8"))
 
         def writes(box: queue.Queue, write: Callable[[bytes], object]) -> None:
             """Each pipe has a thread of its own for this: the client may not read the one before it has the answer on the
@@ -401,13 +408,15 @@ def client(command: list[str], environment: dict[str, str], folder: Path, tools:
                 inbox.put(("gone", "the client has ended"))
             except (ValueError, TypeError):
                 inbox.put(("gone", "the client reports something else than objects"))
+            except OSError as error:
+                inbox.put(("gone", f"the client's output: {fault(error)}"))
 
         def hand(data: bytes) -> None:
             process.stdin.write(data)
             process.stdin.flush()
 
         job = Job()
-        with open(folder / "client.log", "ab") as log:
+        with spend.retry_busy(lambda: open(folder / "client.log", "ab")) as log:
             process = job.start([*command, *flags(tools, folder)], env=environment, cwd=folder, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=log)
         try:

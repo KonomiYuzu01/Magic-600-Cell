@@ -465,20 +465,33 @@ def conversation(asked: dict) -> str:
     return hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+BUSY_SECONDS = 5.0
+
+
+def retry_busy(step: Callable, seconds: float = BUSY_SECONDS):
+    """Retries a disk call while Windows holds the file for another program for a few seconds."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return step()
+        except PermissionError:  # Windows: a scanner or indexer may hold the file open briefly
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
 def replaced(path: Path, value: dict) -> None:
     """Puts `value` into a small JSON file. Until the new one is in place the old one stays."""
     fresh = path.with_suffix(".new")
-    with open(fresh, "wb") as file:
-        file.write(json.dumps(value, separators=(",", ":")).encode("utf-8"))
-        file.flush()
-        os.fsync(file.fileno())
-    for again in (True, True, True, False):
-        try:
-            return os.replace(fresh, path)
-        except PermissionError:  # Windows: a scanner may have the old one open for a moment
-            if not again:
-                raise
-            time.sleep(0.1)
+    payload = json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+    def write_fresh() -> None:
+        with open(fresh, "wb") as file:
+            file.write(payload)
+            file.flush()
+            os.fsync(file.fileno())
+    retry_busy(write_fresh)
+    retry_busy(lambda: os.replace(fresh, path))
 
 
 @contextmanager
@@ -655,10 +668,10 @@ class Ledger:
         if marks := self._marks(books):
             record = record | {"marks": marks}
         chain = chained(record, books.chain)
-        with open(self.path, "ab") as file:
+        with retry_busy(lambda: open(self.path, "ab")) as file:
             file.write((json.dumps(record | {"chain": chain}, separators=(",", ":")) + "\n").encode("utf-8"))
             file.flush()
-            os.fsync(file.fileno())
+            retry_busy(lambda: os.fsync(file.fileno()))
         self._mark(books.records + 1, chain)
 
     def _mark(self, records: int, chain: str) -> None:
