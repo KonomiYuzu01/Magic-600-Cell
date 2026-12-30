@@ -2,16 +2,25 @@
 //! with what the record has for it. Names, digests and places alone, never a text of the solver's.
 use super::*;
 
+/// The name of a document in the folder `files` and what a seal has for it, by the digest of the name.
+fn kept<'a>(seal: &'a Value, file: &str) -> Option<(&'a str, &'a Value)> {
+    let files = seal.get("files")?.as_object()?.iter();
+    files.filter_map(|(name, kept)| Some((name.strip_prefix("files/")?, name, kept)))
+        .find(|(_, name, _)| sha256_hex(name.as_bytes()) == file).map(|(name, _, kept)| (name, kept))
+}
+
 /// `[size, digest]` of the document that a save wrote: that of the driver's next seal of the files, if no later save before it had
-/// this name or one that nobody knows.
+/// this name or one that nobody knows, and if it is the text that the program says it wrote.
 pub(super) fn sealed(log: &[Value], saves: &[Save], save: &Save) -> Option<Value> {
-    let name = save.name.as_ref().filter(|_| save.row > 0 && !save.copy)?;
+    let file = save.file.as_ref().filter(|_| save.row > 0 && !save.copy)?;
     let seal = log.iter().find(|r| is(r, "sealed") && n(r, "n").is_ok_and(|at| at > save.row))?;
     let until = n(seal, "n").ok()?;
     let again = |other: &&Save| !other.copy && (other.launch, other.at) > (save.launch, save.at) && other.row < until
-        && other.name.as_ref().is_none_or(|other| other == name);
+        && other.file.as_ref().is_none_or(|other| other == file);
     if saves.iter().any(|other| again(&other)) { return None }
-    seal.get("files")?.get(&format!("files/{name}")).cloned()
+    let (_, kept) = kept(seal, file)?;
+    let same = |wrote: &String| kept.as_array().is_some_and(|of| of.get(1) == Some(&text(wrote)));
+    save.wrote.as_ref().is_none_or(same).then(|| kept.clone())
 }
 
 /// The unit's own time in seconds at a row of the driver's log.
@@ -98,6 +107,8 @@ pub(super) fn commits(unit: &Unit, commits: &[Commit], walk: Option<&Walk>) -> V
 
 /// Every document that was saved, save by save. `sealed` is null where nobody can say which text that save wrote.
 pub(super) fn documents(unit: &Unit, saves: &[Save], first: Option<(u64, u64)>, last: Option<(u64, u64)>) -> Value {
+    let seals = || unit.log.iter().filter(|r| is(r, "sealed"));
+    let name = |save: &Save| seals().find_map(|seal| kept(seal, save.file.as_ref()?)).map(|(name, _)| text(name));
     let rows = saves.iter().map(|save| {
         let place = (save.launch, save.at);
         object([
@@ -106,7 +117,7 @@ pub(super) fn documents(unit: &Unit, saves: &[Save], first: Option<(u64, u64)>, 
             ("before_first_action", first.map_or(Value::Null, |first| Value::Bool(place < first))),
             ("in_practice", Value::Bool(save.copy)),
             ("launch", int(save.launch)),
-            ("name", save.name.as_deref().map_or(Value::Null, text)),
+            ("name", name(save).unwrap_or(Value::Null)),
             ("sealed", sealed(unit.log, saves, save).unwrap_or(Value::Null)),
         ])
     });

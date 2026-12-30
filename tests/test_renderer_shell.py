@@ -439,9 +439,10 @@ class ShellProject(unittest.TestCase):
         presses = re.findall(r'Run\?\.Invoke\((\w+), [^()]*UserEvent\.Click\("editor"\)\)', adapter)
         self.assertEqual(presses, ["NewRow", "OpenRow", "ModulesRow"])
         self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 3)
-        # A script has no second, read-only copy beside the live editor.
+        # A script has no second, read-only copy beside the live editor. While its file has another text it stands in a pane of
+        # its own instead, with the bar that chooses between the two (K2 A-01).
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
-        self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)
+        self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here && document.DiskText == null)", documents)
 
     def test_the_words_of_a_script_have_one_set_of_colours(self):
         """The eight classes of the owner's pick, from the tokens, in one class; the live editor's words are the language's."""
@@ -647,6 +648,19 @@ class ShellProject(unittest.TestCase):
         self.assertIn("RunOwnKey(own, key.Qpc)", shell)
         self.assertIn("_received = posted.Qpc", shell)
         self.assertIn("finally { _evidence?.Evidence(8, _received = previous); }", shell)
+
+    def test_evidence_of_what_was_found_and_shown(self):
+        library, host = text(PROJECT / "HostLibrary.Evidence.cs"), text(ROOT / "renderer/bridge/host/src/evidence.rs")
+        for export in ("m6h_evidence", "m6h_evidence_named"):
+            self.assertIn(f'"{export}",', library)
+            self.assertIn(f'extern "C" fn {export}(', host)
+        named = host.split('extern "C" fn m6h_evidence_named(', 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("1 => Row::Help {", named)
+        self.assertIn("2 => Row::Layout {", named)
+        plain = host.split('extern "C" fn m6h_evidence(', 1)[1].split("\n}\n", 1)[0]
+        for line in ("13 => { state.sought = state.press; return }", "Row::Located {", "15 => Row::Density {"):
+            self.assertIn(line, plain)
+        self.assertIn("piece: other & 0xF_FFFF, views: other >> 40, place: (other >> 20) & 0xF_FFFF", plain)
 
     def test_evidence_of_the_solvers_repair(self):
         host = text(ROOT / "tools/looklab/app/Chrome/Ui/JumbleHost.cs")

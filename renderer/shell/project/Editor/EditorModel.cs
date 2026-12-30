@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -63,18 +64,52 @@ internal static class ScriptImports
 internal static class EditorWords
 {
     public const string First = "First mistake", Empty = "nothing to run yet", RunKey = "Ctrl+Enter runs the command at the cursor",
-        Waits = "the script waits for your click: the views say for what", WaitsNoMore = "the script no longer waits for a click";
+        Waits = "the script waits for your click: the views say for what", WaitsNoMore = "the script no longer waits for a click",
+        ChecksFirst = "checking the text; it becomes active once the check is clean", ShowAll = "Show all",
+        LeftUnchecked = "not activated: another script was shown before the check ended; press Activate again",
+        OtherSolve = "not activated: another solve or puzzle is open; press Activate again";
     private static readonly Regex Code = new(@"\b[A-Z]{2,3}\d*:[a-z0-9_]+(?:\.[a-z0-9_]+)+(?::\s*)?", RegexOptions.CultureInvariant),
         Comments = new(@"\A(?:[ \t\r\n]|#[^\n]*)*\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     /// <summary>Whether a text holds nothing but blanks and comments, as a new script does: that is no mistake yet.</summary>
     public static bool IsEmpty(string text) => Comments.IsMatch(text);
 
+    /// <summary>The answer to a press that began a run.</summary>
+    public static string Runs(string row) => $"{row} is running";
+
     /// <summary>How a run ended, in a sentence. Its job and its code are in the Console's record (<see cref="RunLines"/>).</summary>
     public static string Ended(string status, string? detail)
     {
         var words = Code.Replace(detail ?? string.Empty, string.Empty).Trim();
         return "the run ended: " + RunLines.Shown(words.Length > 0 ? words : status == "cancelled" ? "you stopped it" : status);
+    }
+
+    /// <summary>The runs that ended, by an answer of m6h_program_ends: the row of each, and how it ended.</summary>
+    public static IReadOnlyList<(string Row, string Words)> Ends(string answer)
+    {
+        using var json = JsonDocument.Parse(answer);
+        return json.RootElement.GetProperty("ends").EnumerateArray().Select(end =>
+        {
+            string? Of(string name) => end.GetProperty(name).GetString();
+            return ($"tool.{Of("module")}.{Of("entry")}", Ended(Of("status")!, Of("code") == null ? null : Of("detail")));
+        }).ToArray();
+    }
+
+    /// <summary>One mistake in a sentence, with its place in front (K2 A-05, A-08).</summary>
+    public static string Mistake(int line, int column, string what) => line <= 0 ? what : $"{TextWords.Place(line, column)}: {what}";
+
+    /// <summary>The signs of a line that the mark of a mistake is drawn under, from and to, in scalars as Godot's columns: the word that begins at
+    /// the column, one sign where none does, and the last sign where the line ends before it. Only an empty line has nothing to mark.</summary>
+    public static (int From, int To) Marked(string line, int column)
+    {
+        var signs = line.EnumerateRunes().ToArray();
+        var from = Math.Clamp(column - 1, 0, Math.Max(0, signs.Length - 1));
+        var to = from;
+        while (to < signs.Length && (Rune.IsLetterOrDigit(signs[to]) || signs[to].Value == '_'))
+        {
+            to++;
+        }
+        return (from, Math.Min(Math.Max(to, from + 1), signs.Length));
     }
 
     private const string Outside = "is outside the admitted base tier";
@@ -157,6 +192,180 @@ internal sealed class ClickWait
     }
 }
 
+/// <summary>Whether what the panel's line would say of a run is about the script that the field shows (K2): a line about one script's run never
+/// stands on another. The Console and the views tell of every run. A run is of the script that its version was activated from, and of any
+/// script that has the text of that version, as one that was closed and opened again.</summary>
+internal sealed class RunScripts
+{
+    private readonly Dictionary<string, (string? Script, string Text)> _versions = new(StringComparer.Ordinal);
+    private (ulong Job, (string? Script, string Text)? Of)? _newest;
+
+    /// <summary>The rows of a version that was activated now. script: the open script that the field showed, by its id, or null where the
+    /// field is no script of a session. text: the digest of its text.</summary>
+    public void Activated(string module, IEnumerable<string> entries, string? script, string text)
+    {
+        foreach (var entry in entries)
+        {
+            _versions[$"tool.{module}.{entry}"] = (script, text);
+        }
+    }
+
+    /// <summary>The newest run, once for each answer about it. It keeps the version that it began with.</summary>
+    public void Follow(ulong job, string row)
+    {
+        if (_newest?.Job != job)
+        {
+            _newest = (job, _versions.TryGetValue(row, out var version) ? version : null);
+        }
+    }
+
+    /// <summary>Whether that run is of the script that is shown.</summary>
+    public bool Here(string? script, string text) => Is(_newest?.Of, script, text);
+
+    /// <summary>Whether a run of this row that begins now is of the script that is shown (K2 A3). The list of rows has those of every script.</summary>
+    public bool Here(string row, string? script, string text) => Is(_versions.TryGetValue(row, out var version) ? version : null, script, text);
+
+    /// <summary>The script that the newest run is of, and the one that a row runs, or null.</summary>
+    public string? Script => _newest?.Of?.Script;
+    public string? ScriptOf(string row) => _versions.TryGetValue(row, out var version) ? version.Script : null;
+
+    private static bool Is((string? Script, string Text)? run, string? script, string text) => run is not { } of || of.Script == script || of.Text == text;
+
+    /// <summary>What the line says once a run of another script has ended: what it said, without that the run goes on.</summary>
+    public static string Left(string line, string row) => line == EditorWords.Runs(row) ? string.Empty : line;
+
+    /// <summary>Another session has none of these versions.</summary>
+    public void Clear()
+    {
+        _versions.Clear();
+        _newest = null;
+    }
+}
+
+/// <summary>What the panel's line says: two lines of Text. Value: what a run returned, whose beginning they show, or null. Opens: the whole of it
+/// comes into view by itself, as of a refusal that names several commands.</summary>
+internal sealed record SaidLine(string Text, RunLeft? Value = null, bool Opens = false)
+{
+    public static readonly SaidLine None = new(string.Empty);
+    /// <summary>As much as the box under the text shows (K2 A-06). Copy has the rest too.</summary>
+    public const int Longest = 20_000;
+
+    /// <summary>What the box shows: the value as a script writes it, or the sentence itself.</summary>
+    public string Whole => Value is not { } left ? Text : left.Text is { } whole ? RunLines.Shown(whole, Longest) : RunLeft.Gone;
+}
+
+/// <summary>What the line says of each script that is open and not shown (K2 A3): it goes with its script and comes back with it, and the end of a
+/// run that falls meanwhile takes its place there. It is of the text that the script had, by its digest: with another text it says nothing.</summary>
+internal sealed class ScriptLines
+{
+    private readonly Dictionary<string, (string Text, SaidLine Line)> _kept = new(StringComparer.Ordinal);
+
+    /// <summary>Another script takes the place of this one, whose text had this digest.</summary>
+    public void Leaves(string? script, string text, SaidLine line)
+    {
+        if (script != null)
+        {
+            _kept[script] = (text, line);
+        }
+    }
+
+    /// <summary>What the line says of a script that is shown again.</summary>
+    public SaidLine Back(string? script, string text) => script != null && _kept.TryGetValue(script, out var kept) && kept.Text == text ? kept.Line : SaidLine.None;
+
+    /// <summary>The digest of the text that a script had when it was left, or null.</summary>
+    public string? Of(string? script) => script != null && _kept.TryGetValue(script, out var kept) ? kept.Text : null;
+
+    /// <summary>Something is said of a script that is not shown.</summary>
+    public void Tells(string? script, SaidLine line)
+    {
+        if (Of(script) is { } text)
+        {
+            _kept[script!] = (text, line);
+        }
+    }
+
+    /// <summary>A run of this row has ended: no line says any more that it goes on.</summary>
+    public void Ended(string row, string words)
+    {
+        foreach (var script in _kept.Where(kept => kept.Value.Line.Text == EditorWords.Runs(row)).Select(kept => kept.Key).ToArray())
+        {
+            Tells(script, new SaidLine(words));
+        }
+    }
+
+    /// <summary>A script that is closed takes its line along: another one may get its id.</summary>
+    public void Only(IEnumerable<string> open)
+    {
+        var there = open.ToHashSet(StringComparer.Ordinal);
+        foreach (var gone in _kept.Keys.Where(script => !there.Contains(script)).ToArray())
+        {
+            _kept.Remove(gone);
+        }
+    }
+
+    /// <summary>Another solve has none of these scripts' lines.</summary>
+    public void Forget() => _kept.Clear();
+}
+
+/// <summary>What a press on Activate does next.</summary>
+internal enum ActivateStep
+{
+    /// <summary>The text has its own clean check: it becomes the active version now.</summary>
+    Switch,
+    /// <summary>The text has none, so it is checked first.</summary>
+    Check,
+    /// <summary>It has one, and the library is still at work.</summary>
+    Wait,
+    /// <summary>Another script, solve or puzzle is there than the press was made on: it ends.</summary>
+    Gone,
+}
+
+/// <summary>
+/// The solver's one press on Activate (K2 A-07): it checks the text itself and goes on once that check is clean. What must never happen: a text
+/// becomes active without its own clean check; a press goes on in another script, solve or puzzle; one press activates twice; a press ends without a
+/// sentence. A text that changed since its check, or while the press waits, is checked again. The panel asks once at the press, and then in
+/// each frame in which the library is free, until the press has ended.
+/// </summary>
+internal sealed class ActivatePress
+{
+    private object? _on;
+
+    /// <summary>Whether a press is on its way.</summary>
+    public bool Waits => _on != null;
+
+    /// <param name="on">Where the press is made, compared by value: the script, the opening of the solve and the puzzle.</param>
+    /// <param name="shown">The text that the field shows.</param>
+    /// <param name="clean">The text whose check was clean last, or null.</param>
+    /// <param name="busy">Whether the library reads a text.</param>
+    public ActivateStep Step(object on, TextAsk shown, TextAsk? clean, bool busy)
+    {
+        _on ??= on;
+        if (!_on.Equals(on))
+        {
+            Ends();
+            return ActivateStep.Gone;
+        }
+        if (!shown.Same(clean))
+        {
+            return ActivateStep.Check;
+        }
+        if (busy)
+        {
+            return ActivateStep.Wait;
+        }
+        Ends();
+        return ActivateStep.Switch;
+    }
+
+    /// <summary>The press goes no further: whether there was one, so that its end is said.</summary>
+    public bool Ends()
+    {
+        var waited = Waits;
+        _on = null;
+        return waited;
+    }
+}
+
 /// <summary>Whether Enter takes a word from the list that is open, or begins a line. The words come a frame or more after the letter, so
 /// that a list can open while Enter is on its way: it takes none before the list stood for a moment. Tab takes one at once.</summary>
 internal sealed class OfferedWords
@@ -184,7 +393,7 @@ internal sealed class TextChecks
     private readonly object _gate = new();
     private readonly Func<TextAsk, TextFound> _read;
     private readonly List<TextFound> _found = new();
-    private TextAsk? _next;
+    private TextAsk? _now, _next;
     private Task? _works;
     private bool _ended;
 
@@ -211,6 +420,11 @@ internal sealed class TextChecks
             {
                 return;
             }
+            // The read that runs answers this too.
+            if (_next == null && ask.Same(_now) && ask.Caret == null && (!ask.Candidate || _now!.Candidate))
+            {
+                return;
+            }
             // What the solver asked of a text that still waits stays asked.
             _next = ask.Same(_next) ? ask with { Candidate = ask.Candidate || _next!.Candidate, Caret = ask.Caret ?? _next!.Caret } : ask;
             _works ??= Task.Run(Work);
@@ -229,7 +443,7 @@ internal sealed class TextChecks
                     _works = null;
                     return;
                 }
-                (ask, _next) = (next, null);
+                (ask, _now, _next) = (next, next, null);
             }
             TextFound found;
             try
@@ -240,9 +454,11 @@ internal sealed class TextChecks
             {
                 found = new TextFound(ask, string.Empty, Failed: error.Message);
             }
+            // Both at once: a question after this one is read anew, and none is taken for answered whose answer the window may have dropped.
             lock (_gate)
             {
                 _found.Add(found);
+                _now = null;
             }
         }
     }

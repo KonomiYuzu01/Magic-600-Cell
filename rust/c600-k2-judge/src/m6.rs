@@ -298,7 +298,7 @@ impl Takeover<'_> {
         if read.is_empty() || read.iter().any(|log| log.is_err()) { Err(Unprovable) } else { Ok(Failed) }
     }
 
-    /// No row of today's program says which file a check read, nor what it answered. `checked` is that row: the check's job as `id`, the
+    /// `checked` says which file a check read and what it answered, and a program from before that row does not: the check's job as `id`, the
     /// digest of the bytes as `last`, and 1 or 0 as `actions` for a check that passed or did not.
     fn damaged(&self) -> Check<Outcome> {
         let checks = completed(self.rows, CHECK)?;

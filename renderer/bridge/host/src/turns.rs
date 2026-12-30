@@ -1211,6 +1211,7 @@ impl Turns {
             work.route(input.as_ref(), self.pressed.take(), &row, &args);
             let paused = work.paused(layer, &at, &after);
             work.refusal(answer.as_ref(), paused.as_ref().unwrap_or(&at), &after);
+            let told = work.id();
             let work = self.solve.answer(layer, work, answer.as_ref().ok(), paused.as_ref(), after.order);
             match answer {
                 Ok(receipt) if goes_on(&receipt) => {
@@ -1221,6 +1222,7 @@ impl Turns {
                 }
                 answer => {
                     let document = self.services.concerned(layer, &row, &args, &answer);
+                    self.solve.saved(told, &row, &answer, document.as_ref());
                     self.keep_texts(&row, &answer, document.as_ref());
                     let mut step = Step::of(source, row, args, &answer, at, after.clone());
                     step.document = document;
@@ -1279,6 +1281,7 @@ impl Turns {
                 open.work.refusal(Ok(&receipt), &at, if sibling { &after } else { &now });
             }
             self.solve.preview(layer, open.job);
+            self.solve.found(layer, &open.work, open.job, &open.row, &receipt);
             let _ = self.solve.answer(layer, std::mem::take(&mut open.work), Some(&receipt), None, now.order);
             let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
             steps.push(open.step(receipt, result, std::mem::replace(&mut at, after.clone()), after));

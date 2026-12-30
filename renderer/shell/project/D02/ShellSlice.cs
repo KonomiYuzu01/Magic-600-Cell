@@ -29,8 +29,10 @@ public static class ShellSlice
     private static int _insideCount;
     private static int _code = HostLibrary.Ok;
 
-    /// <summary>Live-window callbacks for committing a clear slice offer (wired by ShellChrome).</summary>
-    internal static Func<bool>? CanEnter { get; set; }
+    /// <summary>Live-window callbacks (wired by ShellChrome): what the window stands in, where a refused key is said, and the
+    /// commit of a clear slice offer.</summary>
+    internal static Func<SliceNow>? Window { get; set; }
+    internal static Action<string>? Say { get; set; }
     internal static Func<string?>? LayerRevision { get; set; }
     internal static Action<int, int, string, UserEvent>? Commit { get; set; }
 
@@ -75,47 +77,35 @@ public static class ShellSlice
 
     /// <summary>
     /// The held keys, after the one router gave the key to the session (the chrome's keys and text focus come first).
-    /// Shift with an arrow selects an item. Unmodified Down holds its preview through release.
+    /// Shift with an arrow selects an item. Unmodified Down holds its preview through release. K2: <see cref="SliceKeys"/> says
+    /// what a key does now, or in one sentence why it does nothing.
     /// </summary>
     public static bool Follow(InputEventKey key, HostLibrary library, IntPtr host, ulong revision)
     {
-        var split = key.PhysicalKeycode == Key.Backslash;
-        var preview = key.PhysicalKeycode == Key.Down;
-        if (ShellRaw.On || ShellLocal.Plan.Framed is not int cap)
+        var cap = ShellLocal.Plan.Framed ?? -1;
+        var code = key.PhysicalKeycode is Key.Enter or Key.KpEnter ? "Enter" : KeyChord.Code(key.PhysicalKeycode);
+        var (act, words) = SliceKeys.Of(Model, Now(revision), code, key.Pressed, key.Echo, key.ShiftPressed, key.CtrlPressed || key.AltPressed || key.MetaPressed);
+        if (act == SliceAct.Pass || act == SliceAct.Say && Say == null) return false;
+        if (act is SliceAct.Quiet or SliceAct.Say)
         {
-            return false;
-        }
-        if (key.ShiftPressed && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed
-            && key.PhysicalKeycode is Key.Up or Key.Down)
-        {
-            if (key.Pressed) Model.StepItem(key.PhysicalKeycode == Key.Up ? 1 : -1);
-            else if (preview && (Model.Previewing ?? Model.Barred) != null) Finish(library, host, cap, revision);
+            if (words != null) Tell(words);
             return true;
         }
-        if (key.PhysicalKeycode is Key.Enter or Key.KpEnter
-            && !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed
-            && Model.Ready is { } ready && ready.Cap == cap && ready.Revision == revision
-            && CanEnter is { } ok && ok())
+        if (act is SliceAct.ItemUp or SliceAct.ItemDown)
         {
-            if (!key.Pressed) return false;
+            Model.StepItem(act == SliceAct.ItemUp ? 1 : -1);
+            return true;
+        }
+        if (act == SliceAct.Commit)
+        {
+            // One press is one turn, whatever the rules say of a repeat.
             if (key.Echo) return true;
             CommitReady(UserEvent.Key("Enter"));
             return true;
         }
-        if (!split && !preview) return false;
-        if (key.Pressed && (key.CtrlPressed || key.AltPressed || key.ShiftPressed || key.MetaPressed))
-        {
-            return false;
-        }
-        if (key.Echo)
-        {
-            return true;
-        }
-        if (split)
-        {
-            if (key.Pressed) Model.HoldSplit(); else Model.ReleaseSplit();
-        }
-        else if (key.Pressed)
+        if (act == SliceAct.Split) Model.HoldSplit();
+        else if (act == SliceAct.Join) Model.ReleaseSplit();
+        else if (act == SliceAct.Hold)
         {
             _previewRow = null;
             _previewAt = revision;
@@ -136,6 +126,7 @@ public static class ShellSlice
                 var angle = ShellTurn.InsideFor(_previewRow, revision) != null ? _previewRow?.Angle : null;
                 Model.Press(cap, angle, "Turn preview unavailable for this item.");
             }
+            if (SliceKeys.Held(Model, cap) is { } none) Tell(none);
         }
         else
         {
@@ -145,13 +136,35 @@ public static class ShellSlice
         return true;
     }
 
+    private static void Tell(string words)
+    {
+        if (Say is { } say) say(words);
+    }
+
+    private static SliceNow Now(ulong revision) => (Window is { } window ? window() : new SliceNow()) with
+    {
+        Raw = ShellRaw.On, Cap = ShellLocal.Plan.Framed, Revision = revision,
+        Bar = ShellTurn.Cap is int cap && cap == ShellLocal.Plan.Framed && ShellTurn.Row is null ? BarOf(cap) : null,
+    };
+
+    // Why the cap has no turn preview, as Local's line says it.
+    private static string? BarOf(int? cap) => ShellJumble.Solving ? Model.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision)) : null;
+
     private static void Finish(HostLibrary library, IntPtr host, int cap, ulong revision)
     {
         // The key came up with nothing under it (Shift let go before Down): the turn that is being checked stays.
         if ((Model.Previewing ?? Model.Barred) is not { } preview) return;
-        if (preview.Cap != cap || _previewAt != revision) Drop();
+        if (preview.Cap != cap || _previewAt != revision)
+        {
+            Drop();
+            Tell(SliceKeys.Gone);
+        }
         if (Model.Release() is not { } twist || ShellJumble.Host is not { } chrome) return;
-        if (chrome.CheckSliceTwist(twist, revision, out var owed) is { } reason) Model.Refuse(reason, cap, revision);
+        if (chrome.CheckSliceTwist(twist, revision, out var owed) is { } reason)
+        {
+            Model.Refuse(reason, cap, revision);
+            Tell(reason);
+        }
         else if (owed is { } release)
         {
             string? layerRev = LayerRevision is { } read ? read() : null;
@@ -163,7 +176,11 @@ public static class ShellSlice
     /// <summary>Commits the clear slice offer once, only if the cap and revision on screen still match.</summary>
     public static bool CommitReady(UserEvent asked)
     {
-        if (ShellRaw.On || Model.TakeReady(ShellTurn.Cap, _revision) is not { } offer || Commit is not { } send) return false;
+        if (ShellRaw.On || Model.TakeReady(ShellTurn.Cap, _revision) is not { } offer || Commit is not { } send)
+        {
+            Tell(ShellRaw.On ? SliceKeys.RawView : SliceKeys.Moved);
+            return false;
+        }
         send(offer.Cap, offer.Item, offer.LayerRevision, asked);
         Restyle = true;
         return true;
@@ -173,13 +190,18 @@ public static class ShellSlice
     /// is pending; a worker of its own computes it, so no frame waits for one.</summary>
     private static void Judge(HostLibrary library, IntPtr host, ulong revision)
     {
+        var asked = Model.Checking;
         if (Model.Judge(ShellRaw.On ? null : ShellTurn.Cap, revision, ShellJumble.Host?.Checks,
             turn => library.SliceCheck(host, turn.Revision, turn.Twist.Cap, turn.Twist.Item) switch
             {
                 HostLibrary.Ok => SliceAnswer.Read(library.Answer(host), turn.Twist.Item),
                 HostLibrary.Unavailable => SliceAnswer.Gone,
                 _ => SliceAnswer.Failed,
-            })) Restyle = true;
+            }))
+        {
+            Restyle = true;
+            if (SliceKeys.Ended(Model, asked, ShellTurn.Cap, revision) is { } none) Tell(none);
+        }
     }
 
     /// <summary>K2 P7: whether a turn is previewed, asked for or checked in Local, whose puzzle then keeps its size.</summary>
@@ -225,6 +247,7 @@ public static class ShellSlice
         {
             if (_locks != null)
             {
+                if ((Model.Previewing ?? Model.Barred) != null) Tell(SliceKeys.Gone);
                 Drop();
                 Model.Retire();
                 Restyle = true;
@@ -261,7 +284,10 @@ public static class ShellSlice
             _early = early;
         }
         if ((Model.Previewing ?? Model.Barred) is { } held && (ShellRaw.On || ShellTurn.Cap != held.Cap || _previewAt != revision))
+        {
             Drop();
+            if (!ShellRaw.On) Tell(SliceKeys.Gone);
+        }
         (int, int, ulong)? ghost = Model.InAir is { } shown && _previewRow is not null ? (shown.Cap, shown.Item, revision) : null;
         if (ghost != _ghost)
         {
@@ -294,7 +320,7 @@ public static class ShellSlice
     {
         (int? cap, bool named) = _said;
         return cap == null ? null : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named, System.Environment.TickCount64,
-            ShellJumble.Solving ? Model.Bar(ShellJumble.Known(cap.Value, ShellTurn.RowRevision)) : null, brief);
+            BarOf(cap), brief);
     }
 
     /// <summary>Local's slots: 2 draws both layers (or the outside copy while split), 3 the inside copy.</summary>

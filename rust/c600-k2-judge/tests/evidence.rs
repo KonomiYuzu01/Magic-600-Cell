@@ -293,6 +293,37 @@ fn j5c_past() {
     }
 }
 
+/// The rows of what was counted, checked, saved, found and shown need no row before them, and each of them has one form.
+#[test]
+fn k2_what_was_found_shown_and_saved_reads() {
+    let run = Run::new("found");
+    let (one, sha) = (|name| (name, int(1)), |name| (name, text(&sha256_hex(b"a digest"))));
+    let rows = [
+        row(1, "counted", [one("id"), sha("row"), sha("state"), one("rows"), one("events"), sha("last")]),
+        row(1, "checked", [one("id"), sha("last"), one("actions")]),
+        row(1, "saved", [one("id"), sha("row"), sha("last")]),
+        row(1, "located", [one("id"), one("look"), one("order"), sha("state"), one("press")]),
+        row(1, "help", [one("press"), sha("row")]),
+        row(1, "view", [sha("row"), one("look")]),
+        row(1, "density", [one("press"), one("was"), one("now")]),
+    ];
+    let read = |own: &[Value]| {
+        let mut all = run.rows.clone();
+        let at = all.iter().position(|r| is(r, "closing")).unwrap();
+        all.splice(at..at, own.iter().cloned());
+        run.told(&all)
+    };
+    read(&rows).unwrap();
+    for own in &rows {
+        for name in own.as_object().unwrap().keys().filter(|name| !["at", "from", "kind", "launch", "seq"].contains(&name.as_str())) {
+            let mut other = own.clone();
+            let number = v(&other, name).as_i64().is_some();
+            set(&mut other, name, if number { text("one") } else { int(1) });
+            refused(read(&[other]), &format!("invalid {name}"));
+        }
+    }
+}
+
 #[test]
 fn j4_reader_needs_causes() {
     let run = Run::new("j4-causes");

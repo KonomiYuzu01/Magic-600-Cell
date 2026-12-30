@@ -353,6 +353,35 @@ impl Run {
         self.answer()
     }
 
+    /// The document with its file's text ([`m6h_document_file`]).
+    fn looked(&self, id: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_document_file(self.host, id.as_ptr(), id.len()) });
+        self.answer()
+    }
+
+    fn choose(&self, expect: &str, sha256: &str, version: &str) -> i32 {
+        let [expect, sha256, version] = [expect, sha256, version].map(str::as_bytes);
+        // SAFETY: a live handle and readable bytes.
+        unsafe {
+            m6h_choose_document_on(
+                self.host,
+                expect.as_ptr(),
+                expect.len(),
+                sha256.as_ptr(),
+                sha256.len(),
+                version.as_ptr(),
+                version.len(),
+            )
+        }
+    }
+
+    /// What the solver's choice is answered.
+    fn chosen(&self, expect: &Value, sha256: &str, version: &str) -> Value {
+        self.ok(self.choose(&expect.canonical(), sha256, version));
+        self.answer()
+    }
+
     fn edit(&self, id: &str, contents: &str) {
         let expect = self.expect("file.document.save", &args([("document", id)])).canonical();
         let reply = self.edit_on(&expect, contents);
@@ -561,10 +590,12 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     assert_eq!(code, "KN5:input.confirmation_required");
     assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// theirs\n");
     assert_eq!(word(&run.document(&id), "place/state"), "changed");
-    // The solver's yes goes as a Save As onto the document's own file.
-    let over = args([("document", &id), ("destination", &file)]);
-    let yes = with_fields(&run.expect("file.document.save_as", &over), [("replace", truth(true))]);
-    run.ok(run.checked(&yes.canonical(), "file.document.save_as", &over).0);
+    // The solver keeps the document's text, and the save writes it.
+    assert_eq!(field(&run.looked(&id), "disk/contents"), string("// theirs\n"));
+    let sha256 = word(&run.looked(&id), "disk/sha256");
+    let expect = run.expect("file.document.save", &args([("document", &id)]));
+    assert_eq!(field(&run.chosen(&expect, &sha256, "text"), "dirty"), truth(true));
+    run.done("file.document.save", args([("document", &id)]));
     assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// three\n");
 
     // The recording was kept, and it plays with the version of the module that its step names, not with another.
@@ -574,6 +605,85 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     assert_eq!(code, "EV4:input.recording_identity_mismatch");
     run.ok(run.activate("m", &"a1".repeat(32)));
     run.done("recording.play", args([("recording", "r")]));
+}
+
+/// K2 A-01: a file with another text than its document read or saved there is written over by no row, a yes to a Save As
+/// included, before the solver was shown it; and a choice is only for what was shown.
+#[test]
+fn the_solver_is_shown_a_changed_file_before_a_save_writes_over_it() {
+    let run = Run::open("two-texts");
+    let folder = run.docs();
+    let (file, at) = (format!("{folder}/a.6cs"), run.docs.join("a.6cs"));
+    let there = || std::fs::read_to_string(&at).expect("the file");
+    std::fs::write(&at, "one").expect("the file");
+    std::fs::write(run.docs.join("b.6cs"), "b").expect("another file");
+    let id = word(&run.told("file.document.open", args([("file", &file)])), "document");
+    let marked = || run.expect("file.document.save", &args([("document", &id)]));
+    assert_eq!((word(&run.looked(&id), "disk/contents"), run.looked(&id).get("place")), ("one".to_owned(), None));
+    run.edit(&id, "two");
+    std::fs::write(&at, "theirs").expect("another program's text");
+
+    // No row writes over it, and none but a look has to say so first.
+    let over = args([("document", &id), ("destination", &file)]);
+    let save = args([("document", &id)]);
+    for (row, given, replace) in [
+        ("file.document.save", &save, false),
+        ("file.document.save_as", &over, false),
+        ("file.document.save_as", &over, true),
+    ] {
+        let mut expect = run.expect(row, given);
+        if replace {
+            expect = with_fields(&expect, [("replace", truth(true))]);
+        }
+        run.ok(run.checked(&expect.canonical(), row, given).0);
+        let answer = run.answer();
+        assert_eq!(word(&answer, "status/error/code"), "KN5:input.confirmation_required", "{}", answer.canonical());
+        assert_eq!((answer.get("exists"), there()), (None, "theirs".to_owned()), "{row}, replace: {replace}");
+        assert_eq!(word(&run.document(&id), "place/state"), "changed");
+    }
+    // A file that is not the document's own is still a question of a yes.
+    let other = args([("document", &id), ("destination", &format!("{folder}/b.6cs"))]);
+    run.ok(run.checked(&run.expect("file.document.save_as", &other).canonical(), "file.document.save_as", &other).0);
+    assert_eq!(run.answer().get("exists"), Some(&truth(true)));
+
+    // A choice about another text, another file or another opening chooses nothing, and says what is current.
+    let looked = run.looked(&id);
+    assert_eq!((word(&looked, "contents"), word(&looked, "disk/contents")), ("two".to_owned(), "theirs".to_owned()));
+    let (old, sha256) = (marked(), word(&looked, "disk/sha256"));
+    let stale = |answer: Value| {
+        assert_eq!(word(&answer, "code"), "KN5:stale.revision_changed", "{}", answer.canonical());
+        assert_eq!(field(&answer, "current"), field(&marked(), "document"));
+        assert_eq!(
+            (word(&run.document(&id), "place/state"), run.document(&id).get("disk")),
+            ("changed".to_owned(), None)
+        );
+    };
+    run.edit(&id, "three");
+    for version in ["text", "file"] {
+        stale(run.chosen(&old, &sha256, version));
+        stale(run.chosen(&with_fields(&marked(), [("opening", string("o0"))]), &sha256, version));
+        stale(run.chosen(&marked(), &"0".repeat(64), version));
+    }
+    std::fs::write(&at, "newer").expect("another program's text");
+    stale(run.chosen(&marked(), &sha256, "text"));
+    assert_eq!((word(&run.document(&id), "contents"), there()), ("three".to_owned(), "newer".to_owned()));
+    assert_eq!(run.choose(&marked().canonical(), &sha256, "both"), M6H_E_INVALID_ARGUMENT);
+    assert_eq!(run.choose("{}", &sha256, "text"), M6H_E_INVALID_ARGUMENT);
+
+    // The document's own text: the save writes it. The file's: the document has it, and nothing is left to be saved.
+    let kept = run.chosen(&marked(), &word(&run.looked(&id), "disk/sha256"), "text");
+    assert_eq!(
+        (word(&kept, "contents"), field(&kept, "dirty"), kept.get("place")),
+        ("three".to_owned(), truth(true), None)
+    );
+    assert_eq!(there(), "newer", "a choice writes no file");
+    run.done("file.document.save", save);
+    assert_eq!(there(), "three");
+    run.edit(&id, "four");
+    std::fs::write(&at, "last").expect("another program's text");
+    let taken = run.chosen(&marked(), &word(&run.looked(&id), "disk/sha256"), "file");
+    assert_eq!((word(&taken, "contents"), field(&taken, "dirty")), ("last".to_owned(), truth(false)));
+    assert_eq!((word(&run.document(&id), "contents"), there()), ("last".to_owned(), "last".to_owned()));
 }
 
 /// The documents reach the open folders only: a session's own folder is not one, and a name leads nowhere else.

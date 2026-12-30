@@ -3,6 +3,8 @@
 //!
 //! - **The document** ([`Document`]) has the class that follows from how its text came, and what is typed into it makes that
 //!   no better. It starts anew with each script that the editor opens.
+//! - **Its changes** ([`Changes`]) are counted for each open script by itself, so that a run is known to be of an older text.
+//!   The editor shows one script at a time; which one that is changes no text.
 //! - **An opened text** is looked up by its digest ([`Texts::find`]): what the host met in this run, then the record. One
 //!   that neither knows came from a file, so it is `imported`; nobody says who wrote it. While the record does not read,
 //!   it is `unknown`.
@@ -14,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use c600_command::documents::{
@@ -24,7 +27,7 @@ use c600_kernel::json::Value;
 use c600_overlay::{Came, Finding, Record};
 use c600_run::provenance::Author;
 
-use super::Bench;
+use super::{Bench, Held};
 use crate::services::{Script, Services};
 
 /// The author class of a text that came as `came`.
@@ -62,11 +65,14 @@ fn came_by(route: &str, digest: Option<&str>, lineage: Vec<String>) -> Came {
 pub(super) struct Document {
     /// `None` before the first text, and after a change whose digest has not come yet.
     pub digest: Option<String>,
-    /// How often the text changed: a run that a change met is void, also when the change was taken back.
+    /// How often the field had another text, that of another script too. The changes of one script are in [`Changes`].
     pub changes: u64,
     pub came: Came,
-    /// The open script that the text was opened with, when one alone has it.
+    /// The open script that the field shows, as far as the host can tell it: the one that had the text when it was opened,
+    /// or that the solver's typing went into.
     pub script: Option<String>,
+    /// Whether the solver typed and the session has not got the text yet: the change has its number already.
+    typing: bool,
     /// Each text of this script that was not the solver's own, by its digest: it keeps its class when it comes back after
     /// the document was emptied, as an undo brings it. The editor's undo does not reach into another script, where the same
     /// text is a copy by hand (BND.20).
@@ -75,7 +81,7 @@ pub(super) struct Document {
 
 impl Default for Document {
     fn default() -> Document {
-        Document { digest: None, changes: 0, came: Came::Own, script: None, known: HashMap::new() }
+        Document { digest: None, changes: 0, came: Came::Own, script: None, typing: false, known: HashMap::new() }
     }
 }
 
@@ -85,6 +91,10 @@ impl Document {
         if route == "opened" {
             self.known.clear();
             self.came = Came::Own;
+            // The text before is gone, also when its digest never came.
+            if self.digest.is_none() && self.changes > 0 {
+                self.changes += 1;
+            }
             let came = digest.map_or(Came::Imported { origin: String::new() }, |digest| texts.find(digest));
             return self.set(digest, came, texts);
         }
@@ -132,6 +142,78 @@ impl Document {
             }
             (had, new) if new.rank() > had.rank() => self.came = came,
             _ => {}
+        }
+    }
+}
+
+/// A number for each change of an open script's text. A run holds the changes that it started with ([`super::Basis`]), and is
+/// void once its script has another number: after each change of its text, one that was taken back too, and after its closing.
+/// No number is given twice while the program runs, so a script never has the one of an earlier script with its id.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Changes {
+    /// The last number that was given.
+    last: u64,
+    /// The number of a script that nothing was heard of since the session began.
+    began: u64,
+    /// The last change that was typed into nobody knows which script: it counts for each of them.
+    unknown: u64,
+    scripts: HashMap<String, Heard>,
+}
+
+#[derive(Clone, Debug)]
+struct Heard {
+    /// The digest of the text that the session has; `None` once the script is closed.
+    digest: Option<String>,
+    change: u64,
+}
+
+impl Changes {
+    /// The number of the last change of the script `id`.
+    pub fn of(&self, id: &str) -> u64 {
+        self.scripts.get(id).map_or(self.began, |heard| heard.change).max(self.unknown)
+    }
+
+    /// The digest of the text of the script `id`, as far as it was heard of; the inner one is `None` once the script is closed.
+    fn text(&self, id: &str) -> Option<&Option<String>> {
+        self.scripts.get(id).map(|heard| &heard.digest)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    /// Another session begins: the scripts of the one before are closed.
+    pub fn begin(&mut self) {
+        self.began = self.next();
+        self.scripts.clear();
+    }
+
+    /// The session has the script `id` with the text `digest`, or has it no more. One that nothing was heard of has not
+    /// changed by that.
+    pub fn has(&mut self, id: &str, digest: Option<&str>) {
+        match self.scripts.get(id) {
+            Some(heard) if heard.digest.as_deref() == digest => {}
+            Some(_) => self.changed(id, digest),
+            None => {
+                let heard = Heard { digest: digest.map(str::to_owned), change: self.began };
+                self.scripts.insert(id.to_owned(), heard);
+            }
+        }
+    }
+
+    /// The text of the script `id` is another one now, that with `digest`, or the script is closed.
+    fn changed(&mut self, id: &str, digest: Option<&str>) {
+        let heard = Heard { digest: digest.map(str::to_owned), change: self.next() };
+        self.scripts.insert(id.to_owned(), heard);
+    }
+
+    /// The solver typed into the script `id`, or nobody knows into which. The session has not got the text yet.
+    fn typed(&mut self, id: Option<&str>) {
+        let change = self.next();
+        match id.and_then(|id| self.scripts.get_mut(id)) {
+            Some(heard) => heard.change = change,
+            None => self.unknown = change,
         }
     }
 }
@@ -227,6 +309,34 @@ fn run_of(id: &str) -> String {
     format!("run\0{id}")
 }
 
+impl Held {
+    /// The editor's field has the text with `digest`, or one whose digest follows, and it came by `route`
+    /// ([`super::m6h_program_text`]); for `opened`, `script` is the open script that has it. Showing a script changes none.
+    pub(super) fn tell(&mut self, digest: Option<&str>, route: &str, lineage: Vec<String>, script: Option<String>) {
+        let opened = route == "opened";
+        let (document, texts) = self.texts();
+        let before = document.changes;
+        document.tell(digest, route, lineage, texts);
+        if opened {
+            document.script = script;
+        }
+        let (script, typed) = (document.script.clone(), !opened && document.changes != before);
+        document.typing = typed && digest.is_none();
+        let changes = Arc::make_mut(&mut self.changes);
+        match &script {
+            // A text of the session that nobody told of is heard of here.
+            Some(id) if opened => changes.has(id, digest),
+            _ if typed => changes.typed(script.as_deref()),
+            _ => {}
+        }
+    }
+
+    /// The digest of the text that the script `id` has now, or that the field has when no script is named.
+    pub(super) fn digest(&self, script: Option<&str>) -> Option<String> {
+        script.and_then(|id| self.changes.text(id)).unwrap_or(&self.document.digest).clone()
+    }
+}
+
 impl Bench {
     /// The overlay of the account opened in `folder`: the account's record lies there too.
     pub(crate) fn account_in(&self, folder: &Path) {
@@ -238,15 +348,37 @@ impl Bench {
         let mut held = self.lock();
         let (_, texts) = held.texts();
         scripts.iter().for_each(|script| texts.hold(&script.id, &script.digest));
+        let changes = Arc::make_mut(&mut held.changes);
+        scripts.iter().for_each(|script| changes.has(&script.id, Some(&script.digest)));
+    }
+
+    /// Looks at the script `id` as the session has it now. A change of it that no call told of is heard of here, so that no
+    /// run counts for a text that is not there any more.
+    pub(crate) fn look(&self, id: &str, services: &Services) {
+        let script = services.script(id);
+        Arc::make_mut(&mut self.lock().changes).has(id, script.as_ref().map(|script| &*script.digest));
     }
 
     /// The editor put `contents` into its script `id`. When it told of the change and not yet of the digest, this is it, so
     /// that a save in the same frame finds the text's class.
     pub(crate) fn typed(&self, id: &str, contents: &str) {
+        let digest = crate::services::text_digest(contents);
         let mut held = self.lock();
         let (document, texts) = held.texts();
+        let typing = std::mem::take(&mut document.typing);
+        let counted = typing && document.script.as_deref().is_none_or(|script| script == id);
         if document.waits(id) {
-            document.set(Some(&crate::services::text_digest(contents)), Came::Own, texts);
+            document.set(Some(&digest), Came::Own, texts);
+        }
+        // Of two scripts that had one text, the edit says which one the field shows.
+        let shown = document.script.clone();
+        if typing && shown.is_none_or(|script| held.changes.text(&script) == held.changes.text(id)) {
+            held.document.script = Some(id.to_owned());
+        }
+        let changes = Arc::make_mut(&mut held.changes);
+        match changes.scripts.get_mut(id) {
+            Some(heard) if counted => heard.digest = Some(digest),
+            _ => changes.has(id, Some(&digest)),
         }
     }
 
@@ -255,12 +387,19 @@ impl Bench {
     /// was written down for a file that is not there.
     pub(crate) fn kept(&self, row: &str, document: &Value, services: &Services) {
         let mut held = self.lock();
-        let (shown, texts) = held.texts();
         if row == EXIT_ROW {
+            let (shown, texts) = held.texts();
             services.scripts().iter().filter(|script| script.unsaved).for_each(|script| texts.keep(script, shown));
             return;
         }
         let Some(id) = document.get("document").and_then(Value::as_str) else { return };
+        // A new opening is another script, whatever had its id before.
+        let made = document.get("made") == Some(&Value::Bool(true));
+        if made || row == DOCUMENT_CLOSE_ROW {
+            let script = services.script(id);
+            Arc::make_mut(&mut held.changes).changed(id, script.as_ref().map(|script| &*script.digest));
+        }
+        let (shown, texts) = held.texts();
         let saves = matches!(row, DOCUMENT_SAVE_ROW | DOCUMENT_SAVE_AS_ROW);
         // The file that the script had before a Save As keeps its text.
         if matches!(row, DOCUMENT_CLOSE_ROW | DOCUMENT_SAVE_AS_ROW) {

@@ -12,12 +12,13 @@ internal static partial class ShellAdapters
 
 /// <summary>K2 gap package 12: a piece or a place by its name (<see cref="SolveFind"/>), from the palette or the inspector's field.
 /// A found piece is selected as by a click, where the picture has it. A found place has a ring in both views until the next
-/// click. No row goes to the session, and a view turns only when it was named. The row orbit.unfinished.next selects the next
+/// click. No row goes to the session, and a view turns only when it was named (a chart that does not turn is moved). The row orbit.unfinished.next selects the next
 /// unfinished piece of an orbit in the same way.</summary>
 internal sealed class FindAdapter : IShellAdapter
 {
     private const string NextRow = Found.NextRow;
     private readonly SolveFind _find = new();
+    private readonly FoundSight _sight = new();
     private AdapterSeat? _seat;
     private StripMarks? _ring;
     private LineEdit? _field;
@@ -57,6 +58,7 @@ internal sealed class FindAdapter : IShellAdapter
             seat.Frame.Recoloured -= ring.QueueRedraw;
         }
         _find.Close();
+        _sight.Follow(null);
         (_seat, _ring, _field) = (null, null, null);
     }
 
@@ -99,6 +101,8 @@ internal sealed class FindAdapter : IShellAdapter
         }
         if ((SolveFind.Read(argument).Name.Length == 0 ? "it takes " + Found.Form : seat.Prepare()) is { } why) { Say(seat, why, true); return; }
         Clicked();
+        seat.Evidence?.Invoke(13, 0, 0);
+        _sight.Follow(null);
         _find.Ask(argument);
         Try(seat);
     }
@@ -111,6 +115,19 @@ internal sealed class FindAdapter : IShellAdapter
         // A reading would end the keys on their way.
         if (!D02.ShellTurn.Runs && !seat.Waits() && D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count == 0) Try(seat);
         Ring(seat);
+        if (_sight.Piece != null) Sight(seat);
+    }
+
+    // For the private record of a unit alone: which views show the piece that was found by its name, while it stays selected.
+    private void Sight(AdapterSeat seat)
+    {
+        if (D02.ShellPick.Selection?.Piece != (uint?)_sight.Piece) { _sight.Follow(null); return; }
+        if (D02.ShellPick.Places.Of(_sight.Piece!.Value) is not { Slots: { } slots } place || place.Revision != _adopted || ShellAdapters.Strip.Places() is not { } tables) return;
+        int views = 0;
+        foreach (var pane in seat.Panes(tables.Core).Whole)
+            if (slots.Any(slot => tables.Core.Place(slot, pane.View) != null)) views |= pane.Name == "Global" ? FoundSight.Global : FoundSight.Local;
+        if (_sight.Step(_adopted, views) && tables.Core.PlaceOf(slots) is { } at)
+            seat.Evidence?.Invoke(14, (long)_adopted, FoundSight.Told(place.Piece, at, views));
     }
 
     private void Clicked()
@@ -124,9 +141,14 @@ internal sealed class FindAdapter : IShellAdapter
         SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment at) where T : class => library.SolveRead(seat.Host, request, at) is var answer && seat.Follow() ? request.Failed(SessionRows.OtherSession) : answer;
         if (_find.StepNext(Read, piece => Show(seat, library, new Found("piece", piece, "", [], null, null, null), null)) is { } next) Say(seat, next.Text, next.Refused, NextRow);
         string? turn = null;
-        var said = _find.Step(Read, (found, view) => Show(seat, library, found, turn = view));
+        var said = _find.Step(Read, (found, view) =>
+        {
+            if (!Show(seat, library, found, turn = view)) return false;
+            if (seat.Evidence != null && found.Kind == "piece") _sight.Follow(found.Id);
+            return true;
+        });
         if (said is not { } end) return;
-        Say(seat, end.Refused || !Turn(turn) ? end.Text : end.Text + ". Global does not turn in this chart", end.Refused);
+        Say(seat, end.Refused || !Turn(seat, turn) ? end.Text : end.Text + ". It is outside Global's picture; zoom out to see it", end.Refused);
         if (!end.Refused && _field is { } field && GodotObject.IsInstanceValid(field)) { field.Clear(); field.ReleaseFocus(); }
     }
 
@@ -150,15 +172,31 @@ internal sealed class FindAdapter : IShellAdapter
         return true;
     }
 
-    // Turns the view that the solver named to what was found. True where Global cannot turn.
-    private bool Turn(string? view)
+    // Turns the view that the solver named to what was found. True where it stays outside Global's picture.
+    private bool Turn(AdapterSeat seat, string? view)
     {
         if (view == ViewPresets.Local) D02.ShellLocal.Aim();
         if (view != ViewPresets.Global || (D02.ShellPick.Selection?.Cell ?? Cell) is not { } cell || ShellAdapters.Strip.Places() is not { } tables) return false;
-        if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return true;
+        if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain) return !Bring(seat, tables.Core, cell);
         var camera = D02.ShellJumble.Camera;
         SolveFind.Toward(camera.Q, tables.Core.CellCentre(cell)).CopyTo(camera.Q, 0);
         camera.Dirty = true;
+        return false;
+    }
+
+    // A chart that does not turn is moved in its pane instead, as Ctrl+drag moves it and no further. Whether the cell is in the picture then.
+    private static bool Bring(AdapterSeat seat, CorePlaces core, int cell)
+    {
+        foreach (var pane in seat.Panes(core).Whole.Where(pane => pane.Name == "Global"))
+        {
+            var at = core.SeenCell(cell, pane.View);
+            if (at.Kind == PlaceKind.None) return false;
+            var (pan, size, from) = (D02.ShellJumble.Pan, pane.Rect.Size, D02.ShellJumble.Pan.Offset(HostLibrary.View));
+            var (x, y) = SolveFind.Into(at);
+            if (x != 0 || y != 0) pan.Move(HostLibrary.View, new Vector2((float)x, (float)y) * size, size, D02.ShellJumble.Zoom.Factor(HostLibrary.View));
+            var by = (pan.Offset(HostLibrary.View) - from) / size;
+            return at.X + by.X is >= 0 and <= 1 && at.Y + by.Y is >= 0 and <= 1;
+        }
         return false;
     }
 

@@ -23,7 +23,8 @@ namespace Magic600.Shell.Editor;
 /// Check and activate: the panel has two buttons of its own, "Check" and "Activate", which have no default key (EV1.13;
 /// the LP4 plan's integrator default). Check checks the buffer with its exported commands
 /// as the entries (its exported functions when it has none) and creates a candidate; it activates nothing. Activate is
-/// the explicit switch to the last checked candidate; the host gets that version's program and checks it again. After the
+/// the explicit switch to the candidate of the text that the field shows, which it checks first where that text has no clean check
+/// (<see cref="ActivatePress"/>); the host gets that version's program and checks it again. After the
 /// first activation of an entry in a session, the host registers it as a language overlay row, tool.module.entry, with
 /// the key <see cref="Key"/> for the first such row, and there is a button for each of the session's language rows from the
 /// host's palette. Another session starts with none.
@@ -54,14 +55,29 @@ public sealed class EditorPanel : IShellModule
     private IntPtr _editor;
     private readonly CodeEdit _code;
     private readonly ItemList _diagnostics;
-    /// <summary>The session's own commands, each a button.</summary>
+    /// <summary>The session's own commands, each a button at a place of its own (K2 A-03), and the part of them that is in sight.</summary>
     private readonly VBoxContainer _rows = new() { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+    private readonly ScrollContainer _scroll;
+    private readonly KeptRows _kept = new();
+    private readonly Dictionary<string, Button> _buttons = new(StringComparer.Ordinal);
     /// <summary>What the panel says, in a place that keeps its height, and the press that leads to the first mistake.</summary>
     private readonly HBoxContainer _line = new();
     private readonly RunLine _status;
-    private readonly Button _first, _keep, _copy;
+    private readonly Button _first, _keep, _copy, _all;
     private RunLeft? _value;
-    private const int Lines = 2, RefusalLines = 12;
+    private const int Lines = 2;
+    /// <summary>The whole of what the line says, in a box under the text (K2 A-06): whether the line opens it by itself, and which line it has.</summary>
+    private readonly ReadText _whole;
+    private bool _opens;
+    private uint _has, _boxed;
+    /// <summary>What the line says of the scripts that are not shown, and, while a run of one of them is told, what is said of it.</summary>
+    private readonly ScriptLines _lines = new();
+    private SaidLine? _aside;
+    /// <summary>The number of the last line that a read of the text said: another read says it again.</summary>
+    private uint _found;
+    /// <summary>The place in the text that the solver was led to, drawn over the field.</summary>
+    private readonly Control _mark = new() { MouseFilter = Control.MouseFilterEnum.Ignore };
+    private (int Line, int Column)? _marked;
     /// <summary>Whether a run of the solver's ended here: they know the key by then.</summary>
     private bool _ran;
     /// <summary>The field, the lists, the buttons and the lines, in a column that takes the size of its place.</summary>
@@ -85,10 +101,14 @@ public sealed class EditorPanel : IShellModule
     /// <summary>The exported commands of the text, with their places in the library's units.</summary>
     private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
     private Checked? _checked;
+    private readonly ActivatePress _press = new();
     // The identity of the puzzle that the open solve is at, as the host told it with the text: a script is checked for that one.
     private string _puzzle = string.Empty;
     /// <summary>The active version of each module in the open session, by the digest of its text.</summary>
     private readonly Dictionary<string, string> _active = new();
+    /// <summary>The open script that the field shows, by its id, and of which script the newest run is.</summary>
+    private string? _script;
+    private readonly RunScripts _runs = new();
     /// <summary>The row of Problems that the caret goes to once the field is to be seen.</summary>
     private Problem? _goes;
     /// <summary>The ends of runs that the Console has, and how often the host could have been asked for the last result.</summary>
@@ -98,7 +118,7 @@ public sealed class EditorPanel : IShellModule
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
     private string _document => _ask?.Digest ?? string.Empty;
     private string _shown = string.Empty;
-    private readonly List<(int Line, int Column)> _places = new();
+    private readonly List<(int Line, int Column, string Text)> _places = new();
     // K2 P3: the code field is an open script of the session's store (ScriptField). Why it takes no change, or null, and the
     // choice for a change that the session refused.
     private string? _unavailable;
@@ -112,9 +132,10 @@ public sealed class EditorPanel : IShellModule
     /// <summary>As much of a run's value as the status line shows.</summary>
     private const int Said = 200;
 
-    /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
+    /// <summary>What the last successful check answered: the candidate the Activate entry switches to. Of: the text that it was, as the library
+    /// was asked about it. Uses: which text each of its imports uses, in words.</summary>
     private sealed record Checked(string Module, string[] Entries, string Document, string Candidate, string Reference,
-        string? Active)
+        string? Active, TextAsk Of, string Uses)
     {
         public string Names => Named(Module, Entries);
     }
@@ -149,13 +170,19 @@ public sealed class EditorPanel : IShellModule
         {
             Name = "LiveEditor", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill,
         };
+        // K2 A-03: what comes, goes and grows stands in the upper part and takes its room from the text alone. The buttons and the line are in the
+        // lower part, whose share stays, so that none of them moves under the pointer.
         var column = new VBoxContainer();
         _body.AddChild(column);
-        column.AddChild(new Label { Text = "Macro (.6cs)" });
-        column.AddChild(_offers);
+        var upper = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 2 };
+        column.AddChild(upper);
+        var lower = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        column.AddChild(lower);
+        upper.AddChild(new Label { Text = "Macro (.6cs)" });
+        upper.AddChild(_offers);
         _code = new CodeEdit
         {
-            CustomMinimumSize = new Vector2(0, 120), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3,
+            CustomMinimumSize = new Vector2(0, 96), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3,
             CodeCompletionEnabled = true,
         };
         _code.TextChanged += Changed;
@@ -194,7 +221,18 @@ public sealed class EditorPanel : IShellModule
                 Callable.From(Return).CallDeferred();
             }
         };
-        column.AddChild(_code);
+        _code.AddChild(_mark);
+        _mark.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        _mark.Draw += DrawMark;
+        // Where the word stands is known once the field has drawn its lines.
+        _code.Draw += _mark.QueueRedraw;
+        upper.AddChild(_code);
+        _whole = new ReadText
+        {
+            Name = "WholeLine", Editable = false, FocusMode = Control.FocusModeEnum.Click, WrapMode = TextEdit.LineWrappingMode.Boundary, Visible = false,
+            CustomMinimumSize = new Vector2(0, 60), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 2,
+        };
+        upper.AddChild(_whole);
         _choice = new VBoxContainer { Visible = false };
         _refused = Words();
         _refused.Visible = true;
@@ -205,38 +243,43 @@ public sealed class EditorPanel : IShellModule
         var take = new Button { Text = ScriptField.TakeLabel };
         take.Pressed += ShellAdapters.Services.Take;
         _choice.AddChild(take);
-        column.AddChild(_choice);
-        column.AddChild(_whose = Words());
-        column.AddChild(_record = Words());
+        upper.AddChild(_choice);
+        upper.AddChild(_whose = Words());
+        upper.AddChild(_record = Words());
         // In the frame Problems has them.
-        column.AddChild(new Label { Text = "Diagnostics", Visible = !pane });
+        upper.AddChild(new Label { Text = "Diagnostics", Visible = !pane });
         _diagnostics = new ItemList { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         _diagnostics.Visible = !pane;
         _diagnostics.ItemSelected += index => GoTo((int)index);
-        column.AddChild(_diagnostics);
-        var own = new HFlowContainer();
+        upper.AddChild(_diagnostics);
+        var own = new HBoxContainer();
         own.AddChild(Press("Check", Check, "Checks the text and makes it a candidate. It runs nothing."));
-        own.AddChild(Press("Activate", Activate, "Makes the checked text the active version. It runs nothing."));
+        own.AddChild(Press("Activate", Activate, "Checks the text and makes it the active version. It runs nothing."));
         own.AddChild(_keep = Press("Keep", Keep, "Checks and saves the script and keeps its text beside your other copies. Nothing uses it yet."));
-        _keep.Visible = false;
-        column.AddChild(own);
-        var rows = new ScrollContainer { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
-        rows.AddChild(_rows);
-        column.AddChild(rows);
+        // It has the rest of the row, so that the row stays one however narrow the pane is.
+        (_keep.Visible, _keep.SizeFlagsHorizontal, _keep.TextOverrunBehavior) = (false, Control.SizeFlags.ExpandFill, TextServer.OverrunBehavior.TrimEllipsis);
+        lower.AddChild(own);
+        _scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        _scroll.AddChild(_rows);
+        lower.AddChild(_scroll);
         _status = new RunLine(Copy)
         {
             AutowrapMode = TextServer.AutowrapMode.WordSmart, MaxLinesVisible = Lines, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.Fill, MouseFilter = Control.MouseFilterEnum.Stop,
         };
-        _line.AddChild(_status);
-        _first = Press(EditorWords.First, () => GoTo(_places.FindIndex(at => at.Line > 0)), "Goes to the first mistake in the text");
+        // Each button has an end of the line for itself, and Copy only stands beside Show all: none comes to where another one was.
+        _first = Press(EditorWords.First, () => GoTo(_places.FindIndex(at => at.Line > 0)), "Goes to the first mistake in the text and says it");
         (_first.Visible, _first.SizeFlagsVertical) = (false, Control.SizeFlags.ShrinkBegin);
         _first.ThemeChanged += Hold;
         _line.AddChild(_first);
+        _line.AddChild(_status);
         _copy = Press(RunLeft.Word, () => Copy(_value!), RunLeft.Help);
         (_copy.Visible, _copy.SizeFlagsVertical) = (false, Control.SizeFlags.ShrinkBegin);
         _line.AddChild(_copy);
-        column.AddChild(_line);
+        _all = Press(EditorWords.ShowAll, () => _whole.Visible = _all!.ButtonPressed, "Shows the whole of this line under the text");
+        (_all.Visible, _all.ToggleMode, _all.SizeFlagsVertical) = (false, true, Control.SizeFlags.ShrinkBegin);
+        _line.AddChild(_all);
+        lower.AddChild(_line);
         column.AddChild(new EditorRunKey { Typing = () => _focused, Run = RunAtCaret });
         if (!pane)
         {
@@ -301,15 +344,36 @@ public sealed class EditorPanel : IShellModule
     // What the empty field says itself is not said twice. The line shows as much as it has place for, and the whole of it on pointing.
     internal void Say(string text)
     {
+        // What is said of a run of another script goes to that script's line.
+        if (_aside != null)
+        {
+            _aside = new SaidLine(text);
+            return;
+        }
         _says++;
         _status.Text = text == _code.PlaceholderText ? string.Empty : text;
-        (_status.TooltipText, _status.MaxLinesVisible) = (_status.Text, Lines);
+        _status.TooltipText = _status.Text;
+        _opens = false;
         Holds(null);
+    }
+
+    // The same on the line that is shown, also while a run of another script is told.
+    private void LineSay(string text)
+    {
+        var aside = _aside;
+        _aside = null;
+        Say(text);
+        _aside = aside;
     }
 
     // The value whose beginning the line shows, or null: Copy beside it, or the key that copies on the line, takes the whole of it.
     private void Holds(RunLeft? left)
     {
+        if (_aside != null)
+        {
+            _aside = _aside with { Value = left };
+            return;
+        }
         _value = left;
         _status.Holds(left);
         _copy.Visible = left != null;
@@ -321,10 +385,28 @@ public sealed class EditorPanel : IShellModule
         Tells?.Invoke(said, said == RunLeft.Gone);
     }
 
+    // Once a frame: Show all stands beside a value and beside a line that has no room for its words, and the box has the line that is there now. It
+    // stays open from one value to the next, and it opens by itself for a refusal.
+    private void Whole()
+    {
+        if (_has != _says)
+        {
+            _has = _says;
+            _whole.Visible = _opens || _whole.Visible && _value != null;
+            _all.SetPressedNoSignal(_whole.Visible);
+        }
+        _all.Visible = _value != null || _whole.Visible || _status.GetLineCount() > Lines;
+        if (_whole.Visible && _boxed != _says)
+        {
+            _boxed = _says;
+            _whole.Text = new SaidLine(_status.Text, _value).Whole;
+        }
+    }
+
     /// <summary>What the frame says of a press here that leaves the line as it is, and whether it warns.</summary>
     internal Action<string, bool>? Tells { get; set; }
 
-    // The line's place is as high as its lines and its button, whatever it says, so that nothing moves with an answer but a refused Check.
+    // The line's place is as high as its lines and its button, whatever it says, so that nothing moves with an answer.
     private void Hold()
     {
         var lines = Lines * (_status.GetLineHeight() + _status.GetThemeConstant("line_spacing"));
@@ -484,6 +566,7 @@ public sealed class EditorPanel : IShellModule
     private void Unread(TextAsk? ask)
     {
         (_ask, _read, _late, _before) = (ask, false, false, _status.Text);
+        Mark(null);
         _entries = Array.Empty<string>();
         _commands.Clear();
     }
@@ -525,7 +608,7 @@ public sealed class EditorPanel : IShellModule
         {
             if (found.Failed is { } why)
             {
-                Say($"the text was not checked: {why}");
+                Say((found.Of.Candidate && _press.Ends() ? "not activated: " : string.Empty) + $"the text was not checked: {why}");
                 continue;
             }
             if (!_read)
@@ -559,8 +642,8 @@ public sealed class EditorPanel : IShellModule
                 ? (at.GetProperty("line").GetInt32(), at.GetProperty("column").GetInt32())
                 : (0, 0);
             var (code, summary) = (diagnostic.GetProperty("code").GetString(), diagnostic.GetProperty("summary").GetString());
-            _places.Add((line, column));
-            _diagnostics.AddItem($"{line}:{column}  {code}  {summary}");
+            _places.Add((line, column, ServiceAnswers.Plain(summary)));
+            _diagnostics.AddItem($"{EditorWords.Mistake(line, column, summary ?? string.Empty)}  {code}");
             problems.Add(new TextFinding(ServiceAnswers.Plain(summary), line, column, code));
         }
         // The session has the field's text, so what was found in it is of that document as it is now.
@@ -588,6 +671,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         Say(empty ? EditorWords.Empty : EditorWords.Of(root.GetProperty("verdict").GetString()!, _places.Count, Named(root.GetProperty("module").GetString(), _entries), _ran));
+        _found = _says;
     }
 
     /// <summary>A frame passed and the text is still being read: what the lists say is of the text of before, so it goes.</summary>
@@ -600,7 +684,7 @@ public sealed class EditorPanel : IShellModule
         if (_status.Text == _before)
         {
             Say(StillRead);
-            _before = _status.Text;
+            (_before, _found) = (_status.Text, _says);
         }
     }
 
@@ -610,7 +694,9 @@ public sealed class EditorPanel : IShellModule
     {
         if (index >= 0 && index < _places.Count)
         {
-            GoTo(_places[index].Line, _places[index].Column);
+            var (line, column, what) = _places[index];
+            GoTo(line, column);
+            Say(EditorWords.Mistake(line, column, what));
         }
     }
 
@@ -623,16 +709,39 @@ public sealed class EditorPanel : IShellModule
         _code.SetCaretLine(line - 1);
         _code.SetCaretColumn(column - 1);
         _code.GrabFocus();
+        Mark((line, column));
     }
 
-    /// <summary>A button for each of the session's language rows, from the host's palette: one press runs one.</summary>
+    // The mark shows where the caret was led to, until the text is read anew: in a short text the caret alone goes unseen.
+    private void Mark((int Line, int Column)? place)
+    {
+        _marked = place;
+        _mark.QueueRedraw();
+    }
+
+    private void DrawMark()
+    {
+        if (_marked is not { } place || place.Line > _code.GetLineCount())
+        {
+            return;
+        }
+        var (from, to) = EditorWords.Marked(_code.GetLine(place.Line - 1), place.Column);
+        // Godot's rectangle at a column is that of the sign before it. One that is out of sight has none.
+        var (first, last) = (_code.GetRectAtLineColumn(place.Line - 1, Math.Min(from + 1, to)), _code.GetRectAtLineColumn(place.Line - 1, to));
+        if (first.Position.X < 0 || last.Position.X < 0)
+        {
+            return;
+        }
+        var word = new Rect2(first.Position, new Vector2(Math.Max(last.End.X - first.Position.X, first.Size.Y / 2), first.Size.Y));
+        var ink = _code.GetThemeColor("caret_color");
+        _mark.DrawRect(word, ink with { A = .25f });
+        _mark.DrawLine(new Vector2(word.Position.X, word.End.Y), word.End, ink, 2);
+    }
+
+    /// <summary>A button for each of the session's language rows, from the host's palette: one press runs one. A button that stays is
+    /// the same one at the same place, and a new one comes after the others (<see cref="KeptRows"/>).</summary>
     private void RefreshPalette()
     {
-        foreach (var old in _rows.GetChildren())
-        {
-            _rows.RemoveChild(old);
-            old.QueueFree();
-        }
         var rows = Context.Host.Palette(Context.HostHandle) == HostLibrary.Ok ? Context.Host.Answer(Context.HostHandle) : null;
         // A change to another solve has filled the list anew (Forget).
         if (Follow() || rows is null)
@@ -640,6 +749,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         using var palette = JsonDocument.Parse(rows);
+        var now = new List<string>();
         foreach (var entry in palette.RootElement.GetProperty("entries").EnumerateArray())
         {
             if (!entry.GetProperty("language_defined").GetBoolean())
@@ -648,9 +758,35 @@ public sealed class EditorPanel : IShellModule
             }
             var keys = string.Join(", ", entry.GetProperty("keys").EnumerateArray().Select(k => Keymap.CapName(k.GetString()!)));
             var row = entry.GetProperty("row").GetString() ?? string.Empty;
-            var button = Press($"{entry.GetProperty("label").GetString()}  {keys}".TrimEnd(), () => Invoke(row), $"Runs {row}");
-            (button.Alignment, button.TextOverrunBehavior) = (HorizontalAlignment.Left, TextServer.OverrunBehavior.TrimEllipsis);
-            _rows.AddChild(button);
+            now.Add(row);
+            if (!_buttons.TryGetValue(row, out var button))
+            {
+                button = _buttons[row] = Press(string.Empty, () => Invoke(row), $"Runs {row}");
+                (button.Alignment, button.TextOverrunBehavior) = (HorizontalAlignment.Left, TextServer.OverrunBehavior.TrimEllipsis);
+                _rows.AddChild(button);
+            }
+            button.Text = $"{entry.GetProperty("label").GetString()}  {keys}".TrimEnd();
+        }
+        _kept.Follow(now);
+        // A command that the session has no more runs nothing from here on. Its place closes up once nobody presses here.
+        foreach (var place in _kept.Rows)
+        {
+            _buttons[place.Key].Disabled = !place.There;
+        }
+        SweepRows();
+    }
+
+    private void SweepRows()
+    {
+        if (Input.GetMouseButtonMask() != 0 || _scroll.IsVisibleInTree() && _scroll.GetGlobalRect().HasPoint(_scroll.GetGlobalMousePosition()))
+        {
+            return;
+        }
+        foreach (var row in _kept.Sweep())
+        {
+            _buttons.Remove(row, out var gone);
+            _rows.RemoveChild(gone);
+            gone!.QueueFree();
         }
     }
 
@@ -668,8 +804,8 @@ public sealed class EditorPanel : IShellModule
         if (module is null)
         {
             Say(_active.Count == 0
-                ? "nothing ran: Check and Activate the macro first"
-                : "nothing ran: the text differs from the activated version; Check and Activate it first");
+                ? "nothing ran: Activate the macro first"
+                : "nothing ran: the text differs from the activated version; Activate it first");
             return;
         }
         if (!_read)
@@ -703,7 +839,14 @@ public sealed class EditorPanel : IShellModule
         }
         // K2 P3: the one way of a row to the session, for the session that the window shows.
         var call = ShellAdapters.Services.Invoke(row);
-        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job != null ? $"{row} is running"
+        // The list has the commands of every script. A run of another one than the shown is on that one's line, and the frame says that it began.
+        if (call.Job != null && Tells is { } tells && !_runs.Here(row, _script, _document))
+        {
+            _lines.Tells(_runs.ScriptOf(row), new SaidLine(EditorWords.Runs(row)));
+            tells(EditorWords.Runs(row), false);
+            return;
+        }
+        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job != null ? EditorWords.Runs(row)
             : $"{row}: {(call.Receipt is { } receipt ? receipt.Message ?? receipt.Outcome.ToString() : SessionFeed.OutcomeUnknown)}");
     }
 
@@ -719,6 +862,8 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         SyncNow();
+        // The newest press holds: this one asks for the check alone.
+        _press.Ends();
         if (_ask is { } ask)
         {
             _checked = null;
@@ -739,14 +884,16 @@ public sealed class EditorPanel : IShellModule
         ShellAdapters.Modules.Keep(_ask?.Lineage ?? "[]");
     }
 
-    /// <summary>The answer to the solver's Check, of the text that the field still shows.</summary>
+    /// <summary>The answer to the solver's Check, or to the check of their Activate, of the text that the field still shows.</summary>
     private void Candidate(TextFound found)
     {
         if (found.Checked is not { } made)
         {
-            Say(_entries.Length == 0 ? "the macro exports no function or command to check" : $"not checked: {found.Refused}");
-            // It can name several commands, and the solver goes on from it, so the line gets the place for it until the next answer.
-            _status.MaxLinesVisible = RefusalLines;
+            var activates = _press.Ends();
+            Say(_entries.Length == 0 ? (activates ? "not activated: " : string.Empty) + "the macro exports no function or command to check"
+                : activates ? $"not activated: {found.Refused}" : $"not checked: {found.Refused}");
+            // It can name several commands, and the solver goes on from it, so the whole of it opens under the text until the next answer.
+            _opens = _entries.Length > 0;
             return;
         }
         using var answer = JsonDocument.Parse(made);
@@ -755,39 +902,50 @@ public sealed class EditorPanel : IShellModule
         _checked = new Checked(root.GetProperty("module").GetString()!,
             root.GetProperty("entries").EnumerateArray().Select(e => e.GetString()!).ToArray(), _document,
             root.GetProperty("candidate").GetString()!, root.GetProperty("reference").GetString()!,
-            active.ValueKind == JsonValueKind.String ? active.GetString() : null);
-        Say($"checked: {_checked.Names} is a candidate ({_checked.Candidate[..12]}); "
-            + $"Activate makes it the active version{ScriptImports.For(root)}{ScriptImports.Line(root)}");
+            active.ValueKind == JsonValueKind.String ? active.GetString() : null, found.Of, ScriptImports.For(root) + ScriptImports.Line(root));
+        // A press on Activate goes on in this frame or a later one, and says how it ended.
+        if (_press.Waits)
+        {
+            return;
+        }
+        Say($"checked: {_checked.Names} is a candidate ({_checked.Candidate[..12]}); Activate makes it the active version{_checked.Uses}");
     }
 
+    /// <summary>The solver's press, and once more in each frame in which the library is free, for as long as the press waits for the check of the
+    /// text (<see cref="ActivatePress"/>).</summary>
     private void Activate()
     {
         if (Held() is { } held)
         {
+            _press.Ends();
             Say($"not activated: {held}");
             return;
         }
-        if (_checked is not { } candidate)
-        {
-            Say("nothing to activate: Check the macro first");
-            return;
-        }
         SyncNow();
-        if (candidate.Document != _document)
+        // The field has a text here, so the library is asked about one.
+        var ask = _ask!;
+        // The library's handle is the worker's until it has no text left.
+        var step = _press.Step((_script, Open, ShellAdapters.Lifecycle.Open.Puzzle), ask, _checked?.Of, _checks.Busy);
+        if (step == ActivateStep.Gone)
         {
-            Say("not activated: the text changed after its check; Check it again");
+            Say(EditorWords.OtherSolve);
             return;
         }
-        // The library's handle is the worker's until it has no text left.
-        if (_checks.Busy)
+        if (step == ActivateStep.Check)
         {
-            Say($"not activated: {StillRead}");
+            Say(EditorWords.ChecksFirst);
+            _checks.Ask(ask with { Candidate = true });
+        }
+        if (step != ActivateStep.Switch || _checked is not { } candidate)
+        {
             return;
         }
         var expected = candidate.Active is { } active ? Convert.FromHexString(active) : Array.Empty<byte>();
         if (_library.Activate(_editor, candidate.Module, expected, Convert.FromHexString(candidate.Candidate),
                 Convert.FromHexString(candidate.Reference)) != EditorLibrary.Ok)
         {
+            // Another version may be active since the check, so the next press checks anew.
+            _checked = null;
             Say($"not activated: {EditorWords.Refused(_library.LastError(_editor))}");
             return;
         }
@@ -808,6 +966,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _active[candidate.Module] = candidate.Document;
+        _runs.Activated(candidate.Module, candidate.Entries, _script, candidate.Document);
         ShellAdapters.Services.Activated();
         foreach (var entry in candidate.Entries)
         {
@@ -832,7 +991,7 @@ public sealed class EditorPanel : IShellModule
         // The keys that the customisations give these rows came with them.
         ShellAdapters.Overlay.Session.Registered();
         RefreshPalette();
-        Say($"activated: {candidate.Names} runs {candidate.Candidate[..12]}" + (_ran ? string.Empty : $". {EditorWords.RunKey}"));
+        Say($"activated: {candidate.Names} runs {candidate.Candidate[..12]}{candidate.Uses}" + (_ran ? string.Empty : $". {EditorWords.RunKey}"));
     }
 
     /// <summary>Says how the host's newest run ended, and refuses a job whose program the host does not hold.</summary>
@@ -860,7 +1019,17 @@ public sealed class EditorPanel : IShellModule
         // Each end is kept until the window has it, so a run that ended while nobody looked is told too.
         if (host.ProgramEnds(Context.HostHandle, _ends.Session, _ends.Last) == HostLibrary.Ok)
         {
-            D03.DocumentProblems.Ran(_ends.Read(host.Answer(Context.HostHandle)), _ends.Left);
+            var (last, ends) = (_ends.Last, host.Answer(Context.HostHandle));
+            D03.DocumentProblems.Ran(_ends.Read(ends), _ends.Left);
+            // The newest run says more below. One that is not the newest any more ends its line here.
+            foreach (var (row, words) in _ends.Last == last ? [] : EditorWords.Ends(ends))
+            {
+                _lines.Ended(row, words);
+                if (_status.Text == EditorWords.Runs(row))
+                {
+                    Say(_runs.Here(row, _script, _document) ? words : RunScripts.Left(_status.Text, row));
+                }
+            }
         }
         // The host writes its whole answer anew for each question. A long one is asked for less often, so that what one run
         // left holds no later frame back.
@@ -877,15 +1046,42 @@ public sealed class EditorPanel : IShellModule
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
-        Shown(run, result);
+        var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
+        if (ran.Length > 0)
+        {
+            _runs.Follow(run.GetProperty("job").GetUInt64(), ran);
+        }
+        // A run of another script than the one shown is told on that script's line, which comes back with it. The Console has its end, and the views
+        // have its drawing.
+        _aside = _runs.Here(_script, _document) ? null : SaidLine.None;
+        SaidLine? other;
+        try
+        {
+            Shown(run, result);
+        }
+        finally
+        {
+            (other, _aside) = (_aside, null);
+        }
+        if (other is { } told)
+        {
+            if (told.Text.Length > 0)
+            {
+                var older = run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _lines.Of(_runs.Script);
+                _lines.Tells(_runs.Script, older ? told with { Text = OfOlder(told.Text) } : told);
+            }
+            return;
+        }
         // What ran is the activated version. Where the field shows another text, the answer says that it is not of that one, also
         // where the line says what the run before it did.
         if (_says != said && run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _document)
         {
             var left = _value;
-            Say($"{_status.Text} · it ran the activated version, not the text that is shown");
+            Say(OfOlder(_status.Text));
             Holds(left);
         }
+
+        static string OfOlder(string line) => $"{line} · it ran the activated version, not the text that is shown";
     }
 
     /// <summary>The newest run's end; its word is the open preview, which only the solver's commit key commits. The changes of a
@@ -915,7 +1111,10 @@ public sealed class EditorPanel : IShellModule
         if (status == "asks")
         {
             Say(EditorWords.Waits);
-            _wait.Begins(_says);
+            if (_aside == null)
+            {
+                _wait.Begins(_says);
+            }
             return;
         }
         if (status != "completed")
@@ -926,6 +1125,8 @@ public sealed class EditorPanel : IShellModule
         if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)
         {
             Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));
+            // The run's own end says that it completed. What became of the change is in the Console too, whatever script is shown: the frame's notice goes by.
+            D03.DocumentProblems.Ran([RunLines.Shown($"tool.{result.GetProperty("module").GetString()}.{result.GetProperty("entry").GetString()}: {_aside?.Text ?? _status.Text}")]);
             return;
         }
         var word = result.GetProperty("word");
@@ -960,10 +1161,12 @@ public sealed class EditorPanel : IShellModule
         if (_registered.In(Open))
         {
             _active.Clear();
+            _runs.Clear();
+            _lines.Forget();
             _shown = string.Empty;
             _goes = null;
             // Why the field takes no change may be of the solve that is open now.
-            Say(_unavailable ?? string.Empty);
+            LineSay(_unavailable ?? string.Empty);
         }
         RefreshPalette();
         Focus(_focused);
@@ -978,9 +1181,18 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _offered.Look(Offers, Now);
-        var before = _ask;
+        if (_kept.Gaps)
+        {
+            SweepRows();
+        }
+        // Asked before the answers are taken: a library that is free now has given them all.
+        var (before, free) = (_ask, !_checks.Busy);
         Sync();
         Take();
+        if (free && _press.Waits && !_checks.Busy)
+        {
+            Activate();
+        }
         if (!_read && !_late && _ask != null && ReferenceEquals(before, _ask))
         {
             Late();
@@ -993,6 +1205,7 @@ public sealed class EditorPanel : IShellModule
                 GoTo(row.Lands, row.At.Column);
             }
         }
+        Whole();
         // The question for a run's end first answers every key on its way, in this thread: it waits until there is none, so
         // that a turn holds no frame.
         if (Context.Root is Shell { KeysWaiting: true })
@@ -1007,6 +1220,13 @@ public sealed class EditorPanel : IShellModule
     // goes with it. The host hears at once that this text was not typed here: a change that the solver makes to it comes after.
     private void Show(ScriptView view)
     {
+        // What a run of another script says goes to that one's line, but not what is said here meanwhile.
+        var aside = _aside;
+        _aside = null;
+        if (view.Other)
+        {
+            Leaves();
+        }
         var (sets, anew) = view.Over(_code.Text);
         if (sets)
         {
@@ -1025,8 +1245,11 @@ public sealed class EditorPanel : IShellModule
         _code.FocusMode = _code.PlaceholderText.Length == 0 ? Control.FocusModeEnum.All : Control.FocusModeEnum.None;
         _offers.Visible = view.Unavailable == ScriptField.NoScript;
         _choice.Visible = view.Refused;
+        _script = ShellAdapters.Services.Shows?.Id ?? (view.Other ? null : _script);
         if (view.Other)
         {
+            // What the line said was of the script before.
+            Say(string.Empty);
             _checked = null;
             Unread(null);
             _diagnostics.Clear();
@@ -1049,6 +1272,39 @@ public sealed class EditorPanel : IShellModule
         {
             _dirty = true;
             Sync(Opened);
+            if (view.Other)
+            {
+                Back();
+            }
+        }
+        _aside = aside;
+    }
+
+    // The line goes with the script that it was said on. What a read said of the text is said again by the next one, so it does not stay.
+    private void Leaves()
+    {
+        var line = _press.Ends() ? new SaidLine(EditorWords.LeftUnchecked)
+            : _says == _found || _status.Text == StillRead ? SaidLine.None : new SaidLine(_status.Text, _value, _opens);
+        _lines.Leaves(_script, _document, line);
+        _lines.Only(ShellAdapters.Services.Set.Documents.Select(document => document.Id));
+    }
+
+    // And it comes back with it, after the text was asked for: a line that is there then is no line of before (_before), and a read leaves it.
+    private void Back()
+    {
+        var line = _lines.Back(_script, _document);
+        if (line.Text.Length == 0)
+        {
+            return;
+        }
+        // A script may have stopped to wait for its click meanwhile.
+        var waits = line.Text == EditorWords.Waits;
+        Say(waits && !ShellAdapters.Views.Waits ? EditorWords.WaitsNoMore : line.Text);
+        Holds(line.Value);
+        _opens = line.Opens;
+        if (waits && ShellAdapters.Views.Waits)
+        {
+            _wait.Begins(_says);
         }
     }
 

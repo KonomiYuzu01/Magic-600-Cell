@@ -21,7 +21,11 @@ public sealed class RowsSettings : IShellRows
     /// (<see cref="OwnSettings.Lay"/>) once its appearance is followed.</summary>
     internal static OwnSettings Follow(ChromeFrame frame, AppearancePanel appearance, SessionFeed feed, OverlaySession overlay)
     {
-        var own = new OwnSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()));
+        string shipped = appearance.Look.Store();
+        var own = new OwnSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()))
+        {
+            Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null,
+        };
         (overlay.Settings, OwnSettings.Sound) = (own, appearance.Look.Sound);
         void Say(string? line)
         {
@@ -30,8 +34,17 @@ public sealed class RowsSettings : IShellRows
             frame.Say(line, true);
         }
         Say(own.Line);
-        Kept = () => Say(own.Keep(appearance.Look));
+        // A slider changes the look with every step of the hand: the file gets it once the button is up.
+        bool waits = false;
+        static bool Held() => Input.IsMouseButtonPressed(MouseButton.Left);
+        Kept = () => { waits = Held(); Say(own.Keep(appearance.Look, !waits)); };
         appearance.Changed += (_, _) => Kept();
+        // What is kept in the customisations goes from this file.
+        overlay.Changed += () => Kept?.Invoke();
+        SceneTree tree = frame.GetTree();
+        void Rests() { if (waits && !Held()) Kept?.Invoke(); }
+        tree.ProcessFrame += Rests;
+        frame.TreeExiting += () => tree.ProcessFrame -= Rests;
         return own;
     }
 

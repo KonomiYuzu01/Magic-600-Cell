@@ -194,6 +194,7 @@ public sealed record TextCheck(int Number, string Digest, IReadOnlyList<TextFind
 // log has a file alone.
 public sealed record HeldDocument(string Id, DocumentKind Kind, string? File, string? Text, string Digest, bool Dirty)
 {
+    public const string Changed = "changed";
     public string Opening { get; init; } = "";
     public long Number { get; init; }
     public long Edit { get; init; }
@@ -204,23 +205,36 @@ public sealed record HeldDocument(string Id, DocumentKind Kind, string? File, st
     public string? Place { get; init; }
     public string? Where { get; init; }
     public string? Detached { get; init; }
+    // K2 A-01: what its file had when the host last read it, where that is not what the document read or saved there (Place is
+    // changed); null too where the file did not read.
+    public DiskVersion? Disk { get; init; }
     public string? PlaceWords => Place switch
     {
         null => null,
         "folder" => "its folder does not open",
         "file" => "its file does not open",
-        "changed" => "its file changed on disk",
+        Changed => Disk switch
+        {
+            null => "its file changed on disk and does not open now",
+            { Text: null } => "its file changed on disk and is no text",
+            _ => "its file changed on disk",
+        },
         "held" => "its file is in use by another document",
         _ => "its folder is not open",
     };
+    // What the solver can do about it, or null where a save writes the file again.
+    public string? PlaceAct => Place == null ? null : File == null ? "open the file again or use Save as"
+        : Place != Changed ? null : Disk is { Text: not null } ? DiskChoice.Choose : "use Save as";
     // What the document says of it, with what the solver can do.
-    public string? PlaceNote => PlaceWords is not { } words ? null : words + " · the text here is the session's"
-        + (File == null ? " · open the file again or use Save as" : Place == "changed" ? " · Save asks before it replaces the file" : "");
+    public string? PlaceNote => PlaceWords is not { } words ? null : words + " · the text here is the session's" + (PlaceAct is { } act ? " · " + act : "");
     // This document with what an answer without its place (an edit's) says of its text.
-    public HeldDocument At(HeldDocument now, string? text) => now with { Text = text, Place = Place, Where = Where, Detached = Detached };
+    public HeldDocument At(HeldDocument now, string? text) => now with { Text = text, Place = Place, Where = Where, Detached = Detached, Disk = Disk };
     // The same opening of the same document, at whatever text.
     public bool Is(HeldDocument? other) => other != null && (Opening, Id, Number, Kind) == (other.Opening, other.Id, other.Number, other.Kind);
 }
+
+// K2 A-01: a file's bytes as the host read them: their digest, and their text, or null where they are no text.
+public sealed record DiskVersion(string Digest, string? Text);
 
 public sealed record DocumentSignature(IReadOnlyList<RailCell>? Ticks, CompileLamp? Lamp, bool Recording, string Tip);
 public sealed record DocumentProblem(string DocumentId, int Number, string Text, bool Dimmed);
@@ -240,7 +254,7 @@ public sealed class Document
     public TextCheck? Check { get; internal set; }
     public string? DiskText { get; internal set; }
     // Whether its file has another text than the document knows of, so that its tab carries the mark.
-    public bool DiskChanged => DiskText != null || Held?.Place == "changed";
+    public bool DiskChanged => DiskText != null || Held?.Place == HeldDocument.Changed;
     // ADR-D03 D16: the digest of the file's bytes read at the restore, and whether the pane shows the file on disk
     // in place of the contents at exit while both versions are kept (DiskChoice).
     internal string? DiskDigest { get; set; }
@@ -329,13 +343,27 @@ public static class DiskChoice
     public const string FileTip = "Take the file on disk. The contents at exit are dropped.";
     // The source of the user event a button of the bar gives its row.
     public const string BarInput = "disk choice bar";
-    public static string ShowLabel(bool showsDisk) => showsDisk ? "Show exit contents" : "Show file on disk";
-    public static string Line(Document document) => Notice + " · " + (document.ShowsDisk ? ShowsFile : ShowsKept);
+    // K2 A-01: the words for a document of a live solve. Its file may change while the solve is open as well as between two
+    // openings, so they name the session's text and no exit.
+    public const string Choose = "choose a version first";
+    public const string LiveNotice = "Changed on disk", LiveChooseFirst = "its file changed on disk · " + Choose, LiveNotChanged = "its file has not changed on disk";
+    public const string ShowsText = "showing the session's text", LiveKeepLabel = "Keep session's text";
+    public const string LiveKeepTip = "Keep the session's text. The file on disk is not written until Save.";
+    public const string LiveFileTip = "Take the file on disk. The session's text is dropped.";
+    // The host did nothing: what the solver chose between is not what is there now.
+    public const string Moved = "nothing was chosen: the document or its file changed again";
+    private static bool Live(Document document) => document.Held != null;
+    private static string Shows(Document document) => document.ShowsDisk ? ShowsFile : Live(document) ? ShowsText : ShowsKept;
+    public static string ShowLabel(Document document) => !document.ShowsDisk ? "Show file on disk" : Live(document) ? "Show session's text" : "Show exit contents";
+    public static (string Label, string Tip) Keep(Document document) => Live(document) ? (LiveKeepLabel, LiveKeepTip) : (KeepLabel, KeepTip);
+    public static (string Label, string Tip) Take(Document document) => (FileLabel, Live(document) ? LiveFileTip : FileTip);
+    public static string Line(Document document) => (Live(document) ? LiveNotice : Notice) + " · " + Shows(document);
     // What the frame says after the row ran with a word.
     public static string Said(string word, Document document) => word switch
     {
-        ShowWord => (document.ShowsDisk ? ShowsFile : ShowsKept) + " · " + document.Name,
-        KeepWord => "kept the contents at exit · " + document.Name + " is not written until Save",
+        ShowWord => Shows(document) + " · " + document.Name,
+        KeepWord => (Live(document) ? "kept the session's text · " : "kept the contents at exit · ") + document.Name + " is not written until Save",
+        _ when Live(document) => "took the file on disk · the session's text of " + document.Name + " is dropped",
         _ => "took the file on disk · the contents at exit of " + document.Name + " are dropped",
     };
 }
@@ -541,6 +569,9 @@ public sealed class DocumentSet
             : held.Id.StartsWith(UntitledPrefix, StringComparison.Ordinal) ? UntitledName(held.Id, held.Kind) : held.Id;
         doc.Path = held.File;
         doc.Text = held.Text ?? "";
+        // K2 A-01: both versions, while its file has another text.
+        (doc.DiskText, doc.DiskDigest) = (held.Disk?.Text, held.Disk?.Digest);
+        doc.ShowsDisk &= doc.DiskText != null;
         if (held.File == null) doc.SavedDigest = null;
         else if (!held.Dirty) doc.SavedDigest = held.Digest;
         if (!opened.Contains(Active)) Active = doc;

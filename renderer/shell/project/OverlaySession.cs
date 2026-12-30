@@ -359,7 +359,7 @@ public sealed partial class OverlaySession
     public void Forget()
     {
         _session++;
-        LeaveLayout();
+        TakingUp(() => LeaveLayout());
         if (_late is { } late) _late = late with { Show = null, Token = null };
         Clear();
     }
@@ -397,12 +397,12 @@ public sealed partial class OverlaySession
         Clear();
         _followed = _session;
         OwnChange[] lost = Unkept(); (_left, _did) = (null, null);
-        Within(() =>
+        Within(() => TakingUp(() =>
         {
             if (lost.Length > 0) Leaves(OwnChanges.NotKeptLine(lost, null), true);
             Follow(null, quiet: said || lost.Length > 0);
             OpenLayout();
-        });
+        }));
     }
 
     // ----- the layout that a change shows -----

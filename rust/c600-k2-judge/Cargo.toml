@@ -9,6 +9,7 @@ publish.workspace = true
 c600-digest = { path = "../c600-digest" }
 c600-jumble = { path = "../c600-jumble" }
 c600-kernel = { path = "../c600-kernel" }
+c600-names = { path = "../c600-names" }
 c600-session = { path = "../c600-session" }
 
 [dev-dependencies]

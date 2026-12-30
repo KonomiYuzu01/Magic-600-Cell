@@ -19,6 +19,7 @@ use c600_kernel::ProtectedSet;
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
     on_points, DocumentStore, FilePlace, Files, Folders, FsFiles, MemFiles, Place, Places, Point, SharedDocuments,
+    Version,
 };
 use c600_session::JournalStore;
 
@@ -224,6 +225,13 @@ fn script(docs: &mut SharedDocuments, contents: &[u8]) -> String {
 
 fn field(docs: &SharedDocuments, document: &str, name: &str) -> Value {
     docs.with(|store| store.document(document)).unwrap().get(name).cloned().unwrap_or(Value::Null)
+}
+
+/// The document `id` and the digest of its file, as a solver is shown them.
+fn shown(docs: &SharedDocuments, id: &str) -> (Value, String) {
+    let looked = docs.on_disk(id).unwrap();
+    let sha256 = looked.get("disk").and_then(|disk| disk.get("sha256")).and_then(Value::as_str).unwrap().to_owned();
+    (docs.with(|store| store.mark(id)).unwrap(), sha256)
 }
 
 /// From now on this thread stops at `gate` when the document service passes `point` on it.
@@ -462,8 +470,13 @@ fn a_save_that_failed_leaves_the_file_to_say_what_is_saved() {
     assert!(dirty(&docs, b"one"), "no file has it any more");
     files.full.go();
     assert_eq!(refusal(docs.save(&a)), code::CONFIRMATION_REQUIRED);
+    assert_eq!(refusal(docs.save_as(&a, "a.6cs")), code::CONFIRMATION_REQUIRED);
     assert_eq!(files.files.get("a.6cs").as_deref(), Some(&b"another's"[..]));
-    docs.save_as(&a, "a.6cs").unwrap();
+    // The solver saw that text and keeps the document's own (K2 A-01).
+    let (mark, sha256) = shown(&docs, &a);
+    docs.choose(&mark, &sha256, Version::Text).unwrap();
+    assert!(dirty(&docs, b"one"), "a choice writes nothing");
+    docs.save(&a).unwrap();
     assert!(!dirty(&docs, b"one"));
 }
 
@@ -1076,6 +1089,31 @@ impl Files for Held {
     fn exists(&self, file: &str) -> Result<bool, Error> {
         self.files.exists(file)
     }
+}
+
+/// K2 A-01: while another program holds a file that changed, nothing is chosen about it, and what was known of it stands.
+#[test]
+fn a_file_that_does_not_read_is_neither_taken_nor_given_up() {
+    let files = Held { files: MemFiles::new(), held: Gate::default() };
+    files.files.put("a.6cs", b"one");
+    let mut docs = alone(files.clone());
+    let a = id(&docs.open("a.6cs").unwrap());
+    docs.with(|store| store.edit(&a, b"two")).unwrap();
+    files.files.put("a.6cs", b"another's");
+    assert_eq!(refusal(docs.save(&a)), code::CONFIRMATION_REQUIRED);
+    let (mark, sha256) = shown(&docs, &a);
+    let place = field(&docs, &a, "place");
+    files.held.set(At::Armed);
+    assert!(docs.on_disk(&a).is_err());
+    for version in [Version::Text, Version::File] {
+        assert!(docs.choose(&mark, &sha256, version).is_err());
+    }
+    assert!(docs.save(&a).is_err() && docs.save_as(&a, "a.6cs").is_err());
+    assert_eq!((field(&docs, &a, "contents"), field(&docs, &a, "place")), (text("two"), place));
+    assert_eq!(files.files.get("a.6cs").as_deref(), Some(&b"another's"[..]));
+    files.held.go();
+    docs.choose(&mark, &sha256, Version::File).unwrap();
+    assert_eq!(field(&docs, &a, "contents"), text("another's"));
 }
 
 /// Rule 6, R2-07: a session whose chosen log can no longer be written, because a session's journal came to lie in its

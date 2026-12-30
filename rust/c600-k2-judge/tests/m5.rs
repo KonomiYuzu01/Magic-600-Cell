@@ -3,7 +3,7 @@ mod support;
 use c600_digest::sha256_hex;
 use c600_k2_judge::{
     m1::Outcome::{self, *},
-    m5::{filters, m11, m5, Filter, Found},
+    m5::{filters, m11, m5, name, Filter, Found},
 };
 use c600_kernel::{Derivation, Kernel, Snapshot};
 use std::sync::OnceLock;
@@ -621,4 +621,14 @@ fn the_filters_of_a_solve_come_from_its_checked_objects() {
     }
     assert!(filters(&folder).is_err());
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The statement gives the place by its written name, so the judge says which one it is. O33.C2.b is what the program calls the piece 643.
+#[test]
+fn m5_says_where_the_piece_ended() {
+    assert_eq!(whole(1, C1, "yes").m5().end, Some((PLACE as u64, true)));
+    let mut unit = whole(1, C1, "yes");
+    unit.entries.clear();
+    assert_eq!(unit.m5().end, None);
+    assert_eq!([643, 177_120].map(name), [Some("@O33.C2.b".to_owned()), None]);
 }

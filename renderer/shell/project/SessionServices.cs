@@ -19,6 +19,11 @@ internal interface IServiceHost
     (bool Taken, string Answer, string Why) OpenFolder(string folder);
     (bool Taken, string Answer, string Why) Documents();
     (bool Taken, string Answer, string Why) Document(string document);
+    /// <summary>The document with what its file has now, which is read for it.</summary>
+    (bool Taken, string Answer, string Why) DocumentFile(string document);
+    /// <summary>The document of <paramref name="expect"/> goes on with one of its two texts, <paramref name="version"/>
+    /// ("text", its own, or "file"), where its file is still the one with <paramref name="digest"/>. No file is written.</summary>
+    (bool Taken, string Answer, string Why) Choose(string expect, string digest, string version);
     /// <summary>Changes the text of the document that <paramref name="expect"/> names, where the session has it as that says.</summary>
     (bool Taken, string Answer, string Why) Edit(string expect, string contents);
     (bool Taken, string Answer, string Why) Views();
@@ -41,12 +46,12 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
         new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
 }
 
-/// <summary>A file that is there, and that a Save As, an export or a Save did not write over: the solver is asked once, and only their
-/// yes sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's. Changed:
-/// it is the document's own file, and another program or another window wrote it since; a yes then goes as a Save As to it.</summary>
-internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format, bool Changed = false, string? Payload = null)
+/// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
+/// sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's. A
+/// document's own file that changed is no such question: the solver sees its text and chooses (<see cref="DiskChoice"/>).</summary>
+internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format, string? Payload = null)
 {
-    public string Words => Changed ? $"{File} changed on disk since this document read or saved it." : $"{File} is there already.";
+    public string Words => $"{File} is there already.";
 }
 
 /// <summary>What the solver has to know before they leave. Neither words nor losses: they can go. Mark: the state that the
@@ -255,7 +260,7 @@ internal sealed class SessionServices
     private string? Absent(string command) => _opening == null ? SessionRows.NoSession
         : _absent.GetValueOrDefault(command.StartsWith("recording.", StringComparison.Ordinal) ? "recording" : command.StartsWith("view.", StringComparison.Ordinal) ? "views" : "documents");
 
-    private static bool OnDocument(string command) => command is Save or SaveAs or Compile or Close;
+    private static bool OnDocument(string command) => command is Save or SaveAs or Compile or Close or DiskChoice.Row;
 
     // Whether the solver ran a row of files and named none: the file dialog asks for it (Choose).
     private bool Unnamed(string command, string? argument) => command switch
@@ -310,9 +315,10 @@ internal sealed class SessionServices
     {
         switch (command)
         {
-            // Only the restore at a start finds a file that changed on disk, and the session's store has none.
+            // The solver has both texts here before a word chooses; with none of the file's there is nothing to choose.
             case DiskChoice.Row:
-                return RowWords.NotBuilt;
+                return document!.DiskText == null ? document.Held?.PlaceNote ?? DiskChoice.LiveNotChanged
+                    : argument is DiskChoice.ShowWord or DiskChoice.KeepWord or DiskChoice.FileWord ? null : DiskChoice.Words;
             // Without a file the dialog asks for one (Choose), so these rows can run.
             case Open:
                 return null;
@@ -358,6 +364,8 @@ internal sealed class SessionServices
                 return null;
             case Save when document!.Kind == DocumentKind.Session:
                 return null;
+            case Save when document!.DiskText != null:
+                return DiskChoice.LiveChooseFirst;
             default:
                 return document != null ? Set.Unavailable(document, command, argument) : Set.Unavailable(command, argument);
         }
@@ -445,6 +453,8 @@ internal sealed class SessionServices
         Question.Shown(Set.Active);
         Field.Bind();
         _changed = true;
+        // A file that did not open when it was looked at may do so now.
+        _unread |= Set.Active.Held is { Place: HeldDocument.Changed, Disk: null };
         Places();
         return null;
     }
@@ -826,9 +836,15 @@ internal sealed class SessionServices
         foreach (var one in told.Documents)
         {
             // The text is read only when it is another one.
-            if (Find(one.Id)?.Held is { } had && had.Is(one) && (had.Edit, had.Digest) == (one.Edit, one.Digest))
+            if (one.Place != HeldDocument.Changed && Find(one.Id)?.Held is { } had && had.Is(one) && (had.Edit, had.Digest) == (one.Edit, one.Digest))
             {
                 held.Add(one with { Text = had.Text });
+                continue;
+            }
+            // The file's text too, where it is another one: the solver chooses between the two. A file that does not read keeps nothing back.
+            if (one.Place == HeldDocument.Changed && _host.DocumentFile(one.Id) is (true, var both, _) && ServiceAnswers.WithFile(both, one) is { } looked)
+            {
+                held.Add(looked);
                 continue;
             }
             (taken, answer, why) = _host.Document(one.Id);
@@ -915,13 +931,9 @@ internal sealed class SessionServices
             case Open:
                 return OpenFile(rest!, asked, expect);
             case Save:
-                var saved = Saved(shown, Send(command, new { document = shown.Id }, asked, expect), command, shown.File);
-                // The file has bytes that this document neither read nor wrote, and they stay until the solver says that they go.
-                if (saved.Said && target!.Kind != DocumentKind.Session && saved.Call?.Receipt is { } kept && Meets(kept))
-                {
-                    Asking(new Replacing(SaveAs, shown, shown.File!, null, true));
-                }
-                return saved;
+                return Saved(shown, Send(command, new { document = shown.Id }, asked, expect), command, shown.File);
+            case DiskChoice.Row:
+                return Choice(target!, shown, rest!);
             case SaveAs:
                 var (destination, unnamed) = FileOf(rest!);
                 return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, false);
@@ -973,6 +985,38 @@ internal sealed class SessionServices
             default:
                 return Send(command, new { view = rest!.Trim() }, asked, expect);
         }
+    }
+
+    // The solver looks at the other text of a document whose file changed, or goes on with one of the two. The host does it where the
+    // document and the file are still what the window shows, and writes no file: a save does.
+    private Did Choice(Document of, HeldDocument shown, string word)
+    {
+        if (word == DiskChoice.ShowWord)
+        {
+            Set.Disk(of.Id, word);
+        }
+        else
+        {
+            var disk = shown.Disk!;
+            var takes = word == DiskChoice.FileWord;
+            var (taken, answer, why) = _host.Choose(Expect.Document(shown), disk.Digest, takes ? "file" : "text");
+            var told = taken ? ServiceAnswers.Chosen(answer) : null;
+            // What the session has unsaved is another list by now, also where nobody knows what was done.
+            _moved++;
+            if (told?.Made is not { Place: null } made || !made.Is(shown) || made.Digest != (takes ? disk.Digest : shown.Digest))
+            {
+                _unread = true;
+                return new Did(!taken ? ServiceAnswers.Plain(why) : told?.Code == ServiceAnswers.Stale ? DiskChoice.Moved : SessionFeed.OutcomeUnknown);
+            }
+            Set.Hold(made);
+            if (takes && made.Kind == DocumentKind.Log)
+            {
+                _logs.Enqueue(made);
+            }
+        }
+        _changed = true;
+        Tell(DiskChoice.Row, DiskChoice.Said(word, of));
+        return default;
     }
 
     // An import from a file opens its log first. That one is shown by then, and the row asks about it as ever.
@@ -1244,11 +1288,15 @@ internal sealed class SessionServices
             return colon >= 0 ? Named(text[..colon], text[(colon + 1)..])
                 : !IsPath(text) && Find(text) is { } alone ? (alone, null) : (Set.Active, text);
         }
+        var cut = text.LastIndexOf(':');
+        if (command == DiskChoice.Row)
+        {
+            return cut >= 0 ? Named(text[..cut], text[(cut + 1)..]) : (Set.Active, text);
+        }
         if (command != Close)
         {
             return Named(text, null);
         }
-        var cut = text.LastIndexOf(':');
         return text == Discard ? (Set.Active, Discard) : cut >= 0 && text[(cut + 1)..] is Discard or "true" ? Named(text[..cut], Discard) : Named(text, null);
 
         (Document?, string?) Named(string name, string? rest) => Find(name) is { } named ? (named, rest) : (null, name);

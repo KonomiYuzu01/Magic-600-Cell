@@ -157,6 +157,10 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    - Before it starts, the program's parts for it are finished, and each of the eleven short tasks is played from start to end by a script in the real
      window. The remaining automatic judges may follow the run and judge from its kept record (owner, 28 December 2026:
      [decision](../../wiki/decisions/owner-decisions-2026-12-28-run-1-order.md)).
+   - **Over since 29 December 2026.** All thirteen units are played and judged. The order of the work that follows is the owner's
+     ([decision](../../wiki/decisions/owner-decisions-2026-12-29-after-run-1.md)): first the repairs, then the ADR changes of the picks and
+     of the feedback, then colour and art with user shaders, and last the driver and the judges, which must be fail-safe for run 2's long
+     tasks. The first three are steps 5 and 6 below; the last comes before step 7.
 5. **Art and refinement** (the largest step).
    - First the delta wiring and its six-flow checks, then the art and refinement landing, then one full frame-rate
      gate. Each art candidate carries its measured look cost.
@@ -176,8 +180,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      - First the vertex stage (an own 4D to 3D projection), then the fragment stage (colour), each with two or three examples to edit.
      - The picked light, fog and highlights are built-in shaders and not part of this item. The customisation overlay's rule that shaders
        compile offline stays for the overlay; a user stage compiles at run time with DXC (owner, 18 November 2026).
-     - **Waits for the owner's acceptance under PHS.52:** running user stages in the core's product frames, for one view at a time. It is
-       not among the six changes above, and nothing in the core is built for it before that.
+     - **Accepted under PHS.52** (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-core-changes.md)):
+       running user stages in the core's product frames, for one view at a time. It is not among the six changes above.
      - It is measured with the light and the fog in this step's one full gate, as rows of that sitting. If it fails there, it is not in 1.0.
      - **Ceilings** (owner, 27 December 2026). The program allows what the gate has measured, and nothing above it.
        - The row is `RPI79`'s workload with the built-in light, fog and highlights and one user view at its ceiling: 256 operations per
@@ -204,7 +208,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
         pieces that are left. The tracer's source and inputs come into the repository with the first still that ships.
      - The owner picks from pictures of the real renderer. The imitation's look cost is measured like any other, and it passes the one full gate
        together with the other light. If it fails there, both scenes keep the glaze.
-     - **Waits for the owner's acceptance under PHS.52:** the imitation changes the render core and is not among the six changes above.
+     - **Accepted under PHS.52** (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-core-changes.md)):
+       the imitation changes the render core and is not among the six changes above.
 6. **Wiring round 2.** Its engine halves may be built while step 5 runs (owner, 27 December 2026).
    - It wires what step 5 added: new data, slots and refinement behaviour.
    - It wires the parts that run 2's benchmark touches and that still run on sample data.

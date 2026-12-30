@@ -152,8 +152,14 @@ def plan_batches(script_id: str, step: dict, operands: dict, table: dict) -> tup
 
 
 def told(text: str, operands: dict) -> str:
-    """A text of the table with an operand in it (`{X}`): a piece or a place by its name, anything else as it is typed."""
-    return re.sub(r"\{([\w.]+)\}", lambda found: str(operands[found[1]].get("name") or operands[found[1]]["value"]), text)
+    """A text of the table with an operand in it (`{X}`): a piece or a place by its name, anything else as it is typed. `{X.0}` is the
+    first of a list."""
+    def one(found: re.Match) -> str:
+        name, _, number = found[1].rpartition(".")
+        if number.isdigit():
+            return str(operands[name]["value"][int(number)])
+        return str(operands[found[1]].get("name") or operands[found[1]]["value"])
+    return re.sub(r"\{([\w.]+)\}", one, text)
 
 
 def own_tool(step: dict, operands: dict) -> str | None:
@@ -161,6 +167,19 @@ def own_tool(step: dict, operands: dict) -> str | None:
     draft = operands.get(((step.get("arguments") or {}).get("draft") or {}).get("operand", ""), {})
     named = [found[1] for one in operands.values() if one["type"] == "Text" and (found := re.search(r"^module (\w+)", str(one["value"]), re.M))]
     return f"tool.{named[0]}.{draft['value']}" if draft.get("type") == "ExportedCommand" and named else None
+
+
+def in_lists(actions: list[dict]) -> list[list[dict]]:
+    """The actions in lists that the driver takes. A longer row of them is cut behind an Enter, so that no line is left half typed."""
+    lists, line = [[]], []
+    for number, action in enumerate(actions, 1):
+        line.append(action)
+        if action.get("key") == "Enter" or number == len(actions):
+            if lists[-1] and len(lists[-1]) + len(line) > driver.ACTIONS:
+                lists.append([])
+            lists[-1] += line
+            line = []
+    return lists
 
 
 def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[list[list[dict]] | None, str | None]:
@@ -176,7 +195,9 @@ def planned(script_id: str, step: dict, operands: dict, table: dict) -> tuple[li
     if sid in table["steps"]:
         spec = table["steps"][sid]
         if spec["kind"] == "actions":
-            return [[a | ({"text": told(a["text"], operands)} if a["do"] == "type" else {}) for a in spec["actions"]]], None
+            return in_lists([a | ({"text": told(a["text"], operands)} if a["do"] == "type" else {}) for a in spec["actions"]]), None
+        if spec["kind"] == "typed":  # the row of a step that has a key too
+            return [palette_call(format_palette(step, operands))], None
         if spec["kind"] == "draft_twist":
             tk = twist_key(step, operands, table)
             phase = (step.get("arguments") or {}).get("phase", {}).get("value")
@@ -509,7 +530,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
             else:
                 prev_exp = st.get("expect") or prev_exp
             step_reports.append(entry)
-        send_call("finish", {"statement": "rehearsal complete"})
+        send_call("finish", {"statement": tbl["says"].get(task_id, tbl["says"]["else"])})
 
     result = u.played(talk)
     rec_ok, rec_why = verify_record(unit_path.parent / "evidence", Path(config["record"]["folder"]))

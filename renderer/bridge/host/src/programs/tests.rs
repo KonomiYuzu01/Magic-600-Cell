@@ -276,6 +276,63 @@ fn choices_changed_and_taken_back_void_a_reading() {
     assert_eq!(stale.map(|why| why.code), Some(code::REVISION_CHANGED));
 }
 
+/// Never: a run that counts for another text than its own. A script has a new number after each change of its text, whoever
+/// tells of it, and none for being shown; a change of nobody knows which script counts for each; and no script, in this
+/// solve or the next, has the number that one of the same id had.
+#[test]
+fn only_a_change_of_a_script_gives_it_a_new_number() {
+    let mut held = Held::default();
+    let digests = ["one", "two", "three"].map(|text| sha256_hex(text.as_bytes()));
+    let [one, two, three] = [0, 1, 2].map(|at| Some(&*digests[at]));
+    let shows =
+        |held: &mut Held, id: Option<&str>, digest| held.tell(digest, "opened", Vec::new(), id.map(str::to_owned));
+    let types = |held: &mut Held, digest| held.tell(digest, "typed", Vec::new(), None);
+    let numbers = |held: &Held| ["a", "b"].map(|id| held.changes.of(id));
+    Arc::make_mut(&mut held.changes).begin();
+
+    let begun = numbers(&held);
+    shows(&mut held, Some("a"), one);
+    shows(&mut held, Some("b"), two);
+    shows(&mut held, None, None);
+    shows(&mut held, Some("a"), one);
+    assert_eq!(numbers(&held), begun, "nothing but shown");
+
+    types(&mut held, None);
+    let typed = numbers(&held);
+    assert!(typed[0] > begun[0] && typed[1] == begun[1], "{typed:?}");
+    types(&mut held, three);
+    assert_eq!(numbers(&held), typed, "the digest of the change before");
+    types(&mut held, one);
+    let undone = numbers(&held);
+    assert!(undone[0] > typed[0] && undone[1] == typed[1], "{undone:?}");
+
+    // The session has another text of the script than anybody told of, and another one than the field was given.
+    Arc::make_mut(&mut held.changes).has("a", three);
+    let read = numbers(&held);
+    assert!(read[0] > undone[0] && read[1] == undone[1], "{read:?}");
+    shows(&mut held, Some("b"), three);
+    let shown = numbers(&held);
+    assert!(shown[0] == read[0] && shown[1] > read[1], "{shown:?}");
+    Arc::make_mut(&mut held.changes).has("b", None);
+    let closed = numbers(&held);
+    assert!(closed[1] > shown[1], "{closed:?}");
+
+    // The field shows a text of nobody knows which script. A run of no known script stands on the field, also when the digest
+    // of what was typed never came.
+    shows(&mut held, None, two);
+    assert_eq!(numbers(&held), closed);
+    types(&mut held, None);
+    let unknown = numbers(&held);
+    assert!(unknown.iter().zip(closed).all(|(now, before)| *now > before), "{unknown:?}");
+    let field = held.document.changes;
+    shows(&mut held, None, two);
+    assert!(held.document.changes > field);
+
+    Arc::make_mut(&mut held.changes).begin();
+    let next = numbers(&held);
+    assert!(next.iter().all(|now| unknown.iter().all(|before| now > before)), "{next:?}");
+}
+
 /// A newer job of a running row fences the run (LI.23): the run is stopped and reported once, and the newest job runs
 /// next, with its own command and request. A job that was fenced before it ran never does.
 #[test]

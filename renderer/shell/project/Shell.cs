@@ -794,7 +794,7 @@ public partial class Shell : Control
             }
             let = true;
         }
-        if (_evidence != null) Received(@event);
+        if (_evidence != null && !_heard) Received(@event);
         _chrome?.SawInput(@event);
         // K2 P2: a letter or a digit with no view chosen is nobody's, and a held one acts once (Shell.Input.cs).
         if (@event is InputEventKey previewKey && (_chrome?.NobodyTakes(previewKey) == true

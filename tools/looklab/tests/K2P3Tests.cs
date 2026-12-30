@@ -88,7 +88,7 @@ internal static partial class Program
         host.Change("receipt file.document.save", receipt => receipt["document"]!["left_out"] = 3); int lines = host.Said.Count;
         host.Run("file.document.save", null); Equal((host.Said[^1], host.Said.Count), ("saved Session, without your words on solves and macros (3)", lines + 1), "a save says nothing of the texts it leaves out");
         host.Run("file.document.close", "untitled-1:true"); Equal(host.Sent[^1], """file.document.close {"document":"untitled-1","discard":true}""");
-        Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log or script"); Equal(host.Run("file.document.disk", "keep"), RowWords.NotBuilt);
+        Equal(host.Run("file.document.close", null), "the session stays open"); Equal(host.Run("file.document.new", null), "choose log or script"); Equal(host.Run("file.document.disk", "keep"), DiskChoice.LiveNotChanged);
         ulong jobs = 0;
         foreach (var (typed, format) in new[] { ("b.c600log", "c600log"), ("b.c600.json", "c600"), ("b.c600.json.gz", "c600"), ("b.log", "mpult"), ("b", "c600log") })
         {

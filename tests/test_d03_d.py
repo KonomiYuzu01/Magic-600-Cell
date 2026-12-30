@@ -1755,13 +1755,19 @@ class D16Restore(unittest.TestCase):
         d = sidecar()
         self.assertIn(f'public const string Notice = "{d.RESTORE_NOTICE}";', model)
         self.assertIn('public const string ShowsKept = "showing the contents at exit", ShowsFile = "showing the file on disk";', model)
-        self.assertIn('public static string Line(Document document) => Notice + " \u00b7 " + (document.ShowsDisk ? ShowsFile : ShowsKept);', model)
-        self.assertIn(f'public static string ShowLabel(bool showsDisk) => showsDisk ? "{d.RESTORE_SHOW["file"]}" : "{d.RESTORE_SHOW["keep"]}";', model)
+        # K2 A-01: a document of a live solve has words of its own, which name no exit; the sample's stay the sidecar's.
+        self.assertIn("private static bool Live(Document document) => document.Held != null;", model)
+        self.assertIn('public static string Line(Document document) => (Live(document) ? LiveNotice : Notice) + " \u00b7 " + Shows(document);', model)
+        self.assertIn("private static string Shows(Document document) => document.ShowsDisk ? ShowsFile : Live(document) ? ShowsText : ShowsKept;", model)
+        self.assertIn(f'public static string ShowLabel(Document document) => !document.ShowsDisk ? "{d.RESTORE_SHOW["keep"]}" : '
+                      f'Live(document) ? "Show session\'s text" : "{d.RESTORE_SHOW["file"]}";', model)
+        self.assertIn("(LiveKeepLabel, LiveKeepTip) : (KeepLabel, KeepTip);", model)
+        self.assertIn("(FileLabel, Live(document) ? LiveFileTip : FileTip);", model)
         self.assertIn(f'public const string KeepLabel = "{d.RESTORE_BUTTONS[0]}", FileLabel = "{d.RESTORE_BUTTONS[1]}";', model)
         self.assertIn('public const string NotChanged = "its file has not changed on disk since the exit";', model)
         self.assertIn('public const string Words = "choose show, keep or file";', model)
         self.assertIn('public const string ChooseFirst = "its file changed on disk since the exit \u00b7 choose a version first";', model)
-        self.assertIn('KeepWord => "kept the contents at exit \u00b7 " + document.Name + " is not written until Save",', model)
+        self.assertIn('KeepWord => (Live(document) ? "kept the session\'s text \u00b7 " : "kept the contents at exit \u00b7 ") + document.Name + " is not written until Save",', model)
         for said in (d.RESTORE_SAID[3], d.RESTORE_SAID[5]):
             self.assertTrue(said.startswith("Choose document version: "), said)
         self.assertTrue(d.RESTORE_SAID[6].startswith("Save document: "))
@@ -1775,6 +1781,8 @@ class D16Restore(unittest.TestCase):
         for word in ("ShowWord", "KeepWord", "FileWord"):
             self.assertIn(f"Safe.Raise(Chosen, DiskChoice.{word});", bar)
         self.assertIn("        Visible = document.DiskText != null;\n        if (!Visible) return;\n", bar)
+        # Its two choices are named for the document that is offered.
+        self.assertIn("        (keep.Text, keep.TooltipText) = DiskChoice.Keep(document);\n        (file.Text, file.TooltipText) = DiskChoice.Take(document);\n", bar)
         # The bar changes no document and runs no row.
         for word in ("DocumentSet", "Execute", ".Disk(", "DiskText =", "ShowsDisk =", ".Text ="):
             self.assertNotIn(word, bar.replace("line.Text =", "").replace("show.Text =", ""), word)
@@ -1787,7 +1795,9 @@ class D16Restore(unittest.TestCase):
 
     def test_the_shell_runs_the_row_and_dumps_the_choice(self):
         documents, chrome = text(PROJECT / "D02" / "ShellDocuments.cs"), text(PROJECT / "ShellChrome.cs")
-        self.assertIn("        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, word, UserEvent.Click(DiskChoice.BarInput));\n", documents)
+        # On the live solve a press names the document of its pane (K2 A-01); Shown is empty in sample mode, where the word stands alone.
+        self.assertIn('        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, Shown.TryGetValue(pane, out Document? of) ? of.Id + ":" + word : word, UserEvent.Click(DiskChoice.BarInput));\n', documents)
+        self.assertIn("        if (!sampleOn) Shown[pane] = document;\n", documents)
         # The row is one of the set's: the documents' host takes it from the registry, and outside sample mode it waits.
         self.assertIn("            if (DocumentSet.Handles(id)) Rows.Add(id);\n", documents)
         self.assertIn("        sampleOn ? documents?.Unavailable(command, argument) : Waiting;\n", documents)

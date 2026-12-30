@@ -170,22 +170,31 @@ impl Played<'_> {
         Ok(Some(Run { job, ran }))
     }
 
-    /// Whether the session of `a` is known to be that of `b`. No row says which session an opening is of, so with several of them
-    /// only one opening is one session.
-    fn together(&self, a: &Value, b: &Value) -> bool {
-        self.research.len() == 1 || same(a, b, &["launch", "opening"])
+    /// The first frame of the session that the opening of this row had, which the end of its `research.open` names. An earlier
+    /// program gave zeros there.
+    fn session(&self, of: &Value) -> Option<&str> {
+        let open = jobs(self.rows, "research.open").find(|job| same(job.begin, of, &["launch", "opening"]))?;
+        open.end.get("last")?.as_str().filter(|sha| sha.bytes().any(|digit| digit != b'0'))
+    }
+
+    /// Whether the session of `a` is that of `b`, if a row says so or there is only one.
+    fn together(&self, a: &Value, b: &Value) -> Option<bool> {
+        if self.research.len() == 1 || same(a, b, &["launch", "opening"]) { return Some(true) }
+        Some(self.session(a)? == self.session(b)?)
     }
 
     fn bound(&self, run: &Run, named: &Named) -> Result<()> {
         let before = |job: &Job| place(job.end) < place(run.job.begin);
-        let (here, elsewhere): (Vec<_>, Vec<_>) =
-            jobs(self.rows, IMPORT).filter(before).partition(|job| self.together(job.begin, run.job.begin));
+        let (mut here, mut elsewhere) = (Vec::new(), false);
+        for job in jobs(self.rows, IMPORT).filter(before) {
+            match self.together(job.begin, run.job.begin) { Some(true) => here.push(job), Some(false) => {} None => elsewhere = true }
+        }
         let manifest = |job: &Job| job.files.iter().any(|f| f.get("order") == Some(&int(0)) && f.get("state") == Some(&text(&named.manifest)));
         let all = here.iter().any(manifest) && named.files.iter().all(|(_, sha)| here.iter().any(|job| job.holds(sha)));
         if !all {
             let told = |job: &Job| nat(job.end, "actions").is_ok_and(|count| count == job.files.len() as u64);
             known(here.iter().all(told), "an import whose files do not all have their row")?;
-            known(elsewhere.is_empty(), "nothing says whether another opening was of the same research session")?;
+            known(!elsewhere, "nothing says whether another opening was of the same research session")?;
             return Err(bad("the manifest and the claim files of the brief were not all imported before the run"));
         }
         let ran = run.ran.as_ref().map_err(again)?;
@@ -241,8 +250,11 @@ impl Played<'_> {
         let last = nat(last, "at")?;
         let ends = |opening: &Value, kind: &str| self.rows.iter().find(|r| is(r, kind) && same(r, opening, &["launch", "opening"])).map(|r| nat(r, "at"));
         for session in self.rows.iter().filter(|r| is(r, "ropen")) {
-            let closed = ends(session, "rclose").ok_or_else(|| missing("a research session without its end"))??;
-            known(closed < last, "a research session was open to the end, and no row says which view the solver was in")?;
+            if ends(session, "rclose").ok_or_else(|| missing("a research session without its end"))?? < last { continue }
+            // A session goes on while the window shows another layout, and the solver may leave it that way.
+            let views = self.rows.iter().filter(|r| is(r, "view") && same(r, session, &["launch"]) && nat(r, "at").is_ok_and(|at| at <= last));
+            let view = views.last().ok_or_else(|| missing("a research session was open to the end, and no row says which view the solver was in"))?;
+            ensure(nat(view, "look")? == 0, "the window still showed the research session at the end")?;
         }
         let mut there = false;
         for opening in self.rows.iter().filter(|r| is(r, "opening") && r.get("genesis") == Some(&text(self.genesis))) {

@@ -54,6 +54,14 @@
 //! such an export. A file that another document or operation has is refused in every case, with
 //! another code and without `exists`. A row without an expectation, a key and a program write over the file, as the row says.
 //!
+//! ## Two texts of one document
+//!
+//! A document whose own file has another text than the one that it read or saved there has `changed` as the `state` of its
+//! `place`. No save of it writes over that file, a Save As onto it with `replace` included: it is refused with
+//! `KN5:input.confirmation_required` and without `exists`. [`m6h_document_file`] gives the document with the file's text, the
+//! window shows both, and [`m6h_choose_document_on`] sends which of the two the solver goes on with. That writes no file: the
+//! next save does, and only while the file has the text that was shown.
+//!
 //! `filter.save` writes over no saved filter by itself either. Where one has the name, the refused receipt
 //! (`KN5:input.saved_set_exists`) has it as `"existing": {"name", "version", "digest"}`, and the row is sent again with that very
 //! object as `"replace"`: another filter that has the name by then is not replaced, and the answer has that one.
@@ -75,7 +83,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
-use c600_session::documents::{DocumentStore, Folders, FsFiles, Places, SharedDocuments};
+use c600_session::documents::{DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version};
 use c600_session::JournalStore;
 use c600_tools::workspace::{self, Reader};
 
@@ -522,6 +530,91 @@ pub unsafe extern "C" fn m6h_document(handle: *mut ShellHost, document: *const u
     }
 }
 
+/// The open document `document` (UTF-8, `document_len` bytes) as [`m6h_document`] gives it, and as `disk` what its file has,
+/// which is read now: `{"contents", "sha256"}`, with `contents` null when the bytes are not UTF-8, or null when there is no
+/// file. The `place` in the answer is of this look. A file that is there and does not read answers [`M6H_E_HOST`], and
+/// what was known of it stands.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `document` points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_document_file(handle: *mut ShellHost, document: *const u8, document_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let document = utf8(document, document_len, "document")?;
+            let fields = open(shell)?.documents()?.1.on_disk(document).map_err(failed)?;
+            shell.answer = versioned(stamped(fields, &shell.opening));
+            Ok(())
+        })
+    }
+}
+
+/// The solver was shown the document of `expect` ([`m6h_invoke_on`]'s expectation for a row of one document) and its file
+/// with the digest `sha256`, and goes on with one of the two texts: `version` is `text` for the document's own, or `file`.
+/// No file is written. The answer is [`m6h_document`]'s for the document as it is now, or what is current when the picture
+/// is stale: the document or its file is not the one that was shown, and nothing was chosen.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using, but for an edit that attempts admission meanwhile; each
+/// pointer points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_choose_document_on(
+    handle: *mut ShellHost,
+    expect: *const u8,
+    expect_len: usize,
+    sha256: *const u8,
+    sha256_len: usize,
+    version: *const u8,
+    version_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return M6H_E_INVALID_ARGUMENT;
+    }
+    // SAFETY: the contract.
+    unsafe {
+        let Ok(admission) = Admission::enter(handle) else { return M6H_E_SESSION };
+        with_host(handle, |shell| {
+            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, "")?;
+            let mark = expect.get("document").ok_or_else(invalid)?;
+            let id = name(mark, "document")?;
+            let sha256 = utf8(sha256, sha256_len, "sha256")?;
+            let version = match utf8(version, version_len, "version")? {
+                "text" => Version::Text,
+                "file" => Version::File,
+                _ => return Err((M6H_E_INVALID_ARGUMENT, "a version is `text` or `file`".to_owned())),
+            };
+            shell.drain_keys()?;
+            admission.after_drain(&shell.opening);
+            let services = shell.turns.as_mut().map(|turns| turns.services());
+            if let Some(stale) = difference(&shell.opening, services.as_deref(), &expect) {
+                shell.answer = stale.canonical();
+                return Ok(());
+            }
+            let services = services.ok_or_else(invalid)?;
+            let docs = services.documents()?.1.clone();
+            match docs.choose(mark, sha256, version) {
+                Err(error) if error.code == c600_command::code::REVISION_CHANGED => {
+                    let current = docs.with(|store| store.mark(id));
+                    shell.answer = stale(&shell.opening, current).canonical();
+                    return Ok(());
+                }
+                chosen => chosen.map_err(failed)?,
+            }
+            let fields = docs.with(|store| store.document(id)).map_err(failed)?;
+            if version == Version::File {
+                // The script has the text of a file now, as one that was opened has, and no run of its older text counts.
+                shell.bench.kept(DOCUMENT_OPEN_ROW, &fields, services);
+                shell.bench.look(id, services);
+            }
+            shell.answer = versioned(stamped(fields, &shell.opening));
+            Ok(())
+        })
+    }
+}
+
 /// Explicit coverage of H-08. A new row has no implicit permission. New/open have no existing
 /// document target. A user module's registered tool rows are outside H-08.
 const OPENING_ROWS: &str = "
@@ -679,13 +772,16 @@ fn compare(opening: &str, store: Option<&DocumentStore>, expect: &Value) -> Opti
     };
     let matches =
         expect.get("opening").and_then(Value::as_str) == Some(opening) && unsaved.or(document) == current.as_ref();
-    (!matches).then(|| {
-        json::object([
-            ("code", text(c600_command::code::REVISION_CHANGED)),
-            ("opening", text(opening)),
-            ("current", current.unwrap_or(Value::Null)),
-        ])
-    })
+    (!matches).then(|| stale(opening, current))
+}
+
+/// The answer to a picture that is not so any more, with what is `current`.
+fn stale(opening: &str, current: Option<Value>) -> Value {
+    json::object([
+        ("code", text(c600_command::code::REVISION_CHANGED)),
+        ("opening", text(opening)),
+        ("current", current.unwrap_or(Value::Null)),
+    ])
 }
 
 fn difference(opening: &str, services: Option<&Services>, expect: &Value) -> Option<Value> {
@@ -814,7 +910,8 @@ pub unsafe extern "C" fn m6h_edit_document_on(
 
 /// Invoke a row against the window's picture. The answer is read through m6h_answer: the row's receipt, or what is current
 /// when the picture is stale (for `app.exit` the list of what is unsaved now), or the refused receipt with `"exists": true`
-/// for a Save As or an export onto a file that is there. The module says each form, under "An expectation".
+/// for a Save As or an export onto a file that is there and not the document's own. The module says each form, under
+/// "An expectation".
 /// # Safety
 /// Same as m6h_invoke, with readable expectation bytes. Concurrent edit attempts return busy.
 #[no_mangle]
@@ -896,6 +993,8 @@ pub(super) unsafe fn invoke(
                 let _ =
                     turns.layer().map_err(|e| (M6H_E_SESSION, e))?.approve_filter_save_replace(&predicate, &existing);
             }
+            let onto = (row == DOCUMENT_SAVE_AS_ROW)
+                .then(|| (args.get("document").cloned(), args.get("destination").cloned()));
             let hand = crate::further_views::for_hand(turns, row, &args);
             let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
             let receipt = match asking {
@@ -942,7 +1041,13 @@ pub(super) unsafe fn invoke(
                     fields.insert("checkpoint".to_owned(), kept);
                 }
             }
-            let exists = |e: &Error| asks && e.code == c600_command::code::CONFIRMATION_REQUIRED;
+            // The document's own file is no question of a yes: its text is shown first ([`m6h_document_file`]).
+            let own = onto.is_some_and(|(document, file)| {
+                let docs = shell.turns.as_mut().and_then(|turns| turns.services().documents.as_ref());
+                let id = document.as_ref().and_then(Value::as_str);
+                docs.is_some_and(|(_, docs)| docs.with(|store| store.told(id, None)).get("file") == file.as_ref())
+            });
+            let exists = |e: &Error| asks && !own && e.code == c600_command::code::CONFIRMATION_REQUIRED;
             if let (Value::Object(fields), Status::Refused(error)) = (&mut answer, &receipt.status) {
                 fields.extend(exists(error).then(|| ("exists".to_owned(), Value::Bool(true))));
                 if let Some(name) = name.filter(|_| error.code == c600_command::code::SAVED_SET_EXISTS) {

@@ -132,6 +132,29 @@ internal static class ServiceAnswers
         return Document(root, Opening(root)) == listed && (text != null) == (listed.Unreadable == null) && (text == null || Hash(text) == listed.Digest) ? listed with { Text = text } : null;
     });
 
+    /// <summary>A listed document with its text and, where its file has another one, that one (m6h_document_file): how it stands to
+    /// its file is what this look found. Null where the answer is of another state of the document's text, or a text is not the one
+    /// of its digest.</summary>
+    public static HeldDocument? WithFile(string answer, HeldDocument listed) => Read(answer, root =>
+    {
+        var now = Document(Checked(root), Opening(root));
+        if (Contents(answer, now) is not { } held || !held.Is(listed) || (held.Edit, held.Digest) != (listed.Edit, listed.Digest))
+        {
+            return null;
+        }
+        if (now.Place != HeldDocument.Changed)
+        {
+            return held;
+        }
+        var disk = root.GetProperty("disk");
+        var version = new DiskVersion(Digest(disk) ?? throw new FormatException("no digest"), disk.GetProperty("contents").GetString());
+        return version.Text == null || Hash(version.Text) == version.Digest ? held with { Disk = version } : null;
+    });
+
+    /// <summary>What became of the solver's choice between a document's text and its file's: the document with its text.</summary>
+    public static ToldEdit? Chosen(string answer) => Read(answer, root => NoneOf(root) is { } code ? new ToldEdit(null, code)
+        : Contents(answer, Document(Checked(root), Opening(root))) is { } made ? new ToldEdit(made, null) : null);
+
     /// <summary>The digest of a text's bytes.</summary>
     public static string Hash(string text) => Magic600.Chrome.Document.Hash(Encoding.UTF8.GetBytes(text));
 
