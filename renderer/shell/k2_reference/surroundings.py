@@ -8,7 +8,8 @@ not there. The program gets
   environment and in the names and contents of the program's files. One hit ends the run before the picture was sent.
 
 `Search` reads a file of the world again when its size, its times or its place on the disk have changed. A program that changed a file and
-gave it back all of these would not be seen, nor a file that came and went between two looks, nor a text inside packed data.
+gave it back all of these would not be seen, nor a file that came and went between two looks, nor a text inside packed data. What nobody
+can read while the program runs is read once it has closed, and the driver writes down what stood there.
 
 Standard library only.
 """
@@ -39,7 +40,7 @@ KEPT = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "NUMB
 NAMING = ("USERNAME", "USERDOMAIN", "COMPUTERNAME", "USERPROFILE", "ONEDRIVE")
 FOLDERS = ("events", "files", "home/roaming", "home/local", "temp")
 TIME = 1_767_225_600  # of every file at the start: 1 January 2026, in seconds since 1970
-HELD = re.compile(r"/(DXCache|D3DSCache)/", re.I)  # the graphics driver's own caches, which it keeps to itself while the program runs
+HELD = re.compile(r"/(DXCache|D3DSCache)/", re.I)  # the graphics driver's own caches, which it keeps to itself until the program closes
 SETTINGS = ("settings.json", "settings.local.json", "CLAUDE.md")  # with one of these a sign-in changes what the client does
 # What a client looks for in its working folder and in all folders above it, and tells the solver of by itself.
 BESIDE = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude", ".mcp.json", ".git")
@@ -147,7 +148,9 @@ def private(listed: Path | None, machine: dict[str, str] | None = None) -> list[
 class Search:
     """Looks for private texts in all that a unit is given. A finding names the place and the number of the text, and never the text.
     `given` holds what goes into a prompt; `folder` is the program's own and is read once. A short name counts only where it stands
-    by itself: a computer's name of four letters is a part of many ordinary words."""
+    by itself: a computer's name of four letters is a part of many ordinary words. Inside of a longer word it stands by itself at a digit
+    and at a capital behind a small letter. Not so a name of three letters or of hexadecimal digits alone, which packed data and digests
+    hold by chance. In small letters joined to others no short name is found."""
 
     SHORT = 8
 
@@ -166,18 +169,26 @@ class Search:
         return lambda: sorted({*first, *self.files(world, seen)})
 
     def within(self, place: str, data: bytes) -> list[str]:
-        data = data.lower()
-        return [f"{place} holds private text {number}" for number in sorted({one for one, form in self.forms if self.stands(form, data)})]
+        low = data.lower()
+        return [f"{place} holds private text {number}" for number in sorted({one for one, form in self.forms if self.stands(form, data, low)})]
 
     @classmethod
-    def stands(cls, form: bytes, data: bytes) -> bool:
+    def stands(cls, form: bytes, data: bytes, low: bytes) -> bool:
+        """Whether this form, in small letters, stands in `data`, of which `low` is the same in small letters."""
         step = 2 if b"\0" in form else 1  # bytes of a letter
-        at = data.find(form)
+        inside = len(form) > 3 * step and not re.fullmatch(rb"[0-9a-f\0]+", form)
+
+        def joined(one: bytes, other: bytes, beside: bytes) -> bool:
+            """Whether two letters are of one word. `beside` is the one that is not the name's."""
+            return beside[:1].isalnum() and beside[1:] in (b"", b"\0") and not (
+                inside and (one[:1].isdigit() != other[:1].isdigit() or one[:1].islower() and other[:1].isupper()))
+        at = low.find(form)
         while at >= 0 and len(form) < cls.SHORT * step:
-            before, after = data[max(at - step, 0):at], data[at + len(form):at + len(form) + step]
-            if not any(one[:1].isalnum() and one[1:] in (b"", b"\0") for one in (before, after)):
+            end = at + len(form)
+            before, after = data[max(at - step, 0):at], data[end:end + step]
+            if not joined(before, data[at:at + step], before) and not joined(data[end - step:end], after, after):
                 break
-            at = data.find(form, at + 1)
+            at = low.find(form, at + 1)
         return at >= 0
 
     def texts(self, given: dict[str, str]) -> list[str]:
@@ -202,6 +213,6 @@ class Search:
                 continue
             except OSError:
                 if HELD.search(name) and not self.within("", name.encode()):
-                    continue  # looked at again next time
+                    continue  # looked at again next time, and at the latest once the program has closed
                 found.append(f"{'a file' if self.within('', name.encode()) else name} cannot be read")
         return found

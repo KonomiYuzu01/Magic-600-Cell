@@ -46,6 +46,7 @@ ANSWER_MS = 500
 SETTLE_S = 5.0
 FOREGROUND_AFTER_S = 5.0
 WM_CLOSE, WM_NULL = 0x0010, 0x0000
+CLASS = "Engine"  # of every window that Godot opens; a tip or a dialog of Windows in the same process is none
 
 
 def launch_arguments(out: Path, build: Path | None, state: str) -> list[str]:
@@ -113,6 +114,7 @@ class Windows:
         user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
         user32.IsWindowVisible.argtypes = (wintypes.HWND,)
         user32.IsWindow.argtypes = (wintypes.HWND,)
+        user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
         user32.SendMessageTimeoutW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
                                                wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
@@ -140,7 +142,8 @@ class Windows:
         def visit(window, _):
             owner = self.wintypes.DWORD()
             self.user32.GetWindowThreadProcessId(window, self.ctypes.byref(owner))
-            if owner.value == pid and self.user32.IsWindowVisible(window):
+            name = self.ctypes.create_unicode_buffer(16)
+            if owner.value == pid and self.user32.IsWindowVisible(window) and self.user32.GetClassNameW(window, name, 16) and name.value == CLASS:
                 found.append(int(window))
             return True
 

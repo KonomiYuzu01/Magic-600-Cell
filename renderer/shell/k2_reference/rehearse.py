@@ -301,6 +301,10 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
         if reason := table["uncompared"].get(cmd) or table["uncompared"].get(sid):
             return "not compared", reason
         if want_out in ("refused", "cancelled") and after_j.get("last") == before_j.get("last") and after_j.get("length") == before_j.get("length"):
+            if not any(b.get("kind") == "press" for b in bodies):
+                return "failed", "the program heard no key or click of the step"
+            if any(b.get("kind") == "dispatch" for b in bodies):
+                return "failed", f"the host was sent another command than {own or cmd}"
             return "not compared", table["uncompared"][want_out]
         return "failed", f"host record {'of the practice copy ' if launch else ''}showed no dispatch for {own or cmd}"
     ends = [b for b in bodies if b.get("kind") == "end" and b.get("work", "dispatch") == "dispatch" and b.get("id") in wids]
@@ -337,8 +341,13 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
 
 
 def not_done(ev_new: list[dict]) -> str | None:
-    """Whether the window left out an action of the step, or a part of it."""
-    return next((f"an action was {r['outcome']}" for r in ev_new if r["kind"] == "became" and r.get("outcome") != driver.DONE), None)
+    """Whether the window left out an action of the step or a part of it, or the driver the rest of a list. A wait is no such action."""
+    for row in ev_new:
+        if row["kind"] == "became" and row.get("outcome") != driver.DONE:
+            return f"an action was {row['outcome']}"
+        if row["kind"] == "left out" and any(action["do"] != "wait" for action in row["actions"]):
+            return "the driver left actions out, because a preview had come up that the script had not seen"
+    return None
 
 
 def verify_place(side: beside.Beside, place: str, turn: str, script_id: str, step: dict, rows: list[dict], first: int, since: int,
@@ -462,7 +471,7 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
 
     def talk() -> None:
         nonlocal started, failed_critical, stopped_at
-        state_map, prev_exp, made, side, places = {}, {}, {}, beside.Beside(parts.world), beside.places(script["steps"])
+        state_map, prev_exp, made, side, places = {}, {}, {}, beside.Beside(parts.world, operands), beside.places(script["steps"])
         bs, bj, bo = len(read_stream_rows(u.record)), journal_state(parts.world), sum(r["kind"] == "opened" for r in ev_rows())
         got(u.begin())
         started = True

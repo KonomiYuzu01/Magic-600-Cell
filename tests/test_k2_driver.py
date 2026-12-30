@@ -520,6 +520,26 @@ class Turns(Case):
                 self.ends(self.play(unit, act(action), finish()), "private text in reach")
                 self.assertEqual((len(self.rows("seen")), len(self.rows("told")), len(self.told)), (before, before, before + 1))
 
+    def test_what_stands_in_the_files_that_were_held_is_said_at_the_end(self):
+        """The graphics driver keeps its caches to itself while the program runs, and the program writes files as it closes. No picture comes
+        after that, so what is found there takes no unit's end from it, and the row and the result name the places."""
+        for left in ([], ["home/local/DXCache/a holds private text 2"]):
+            with self.subTest(left):
+                self.setUp()
+                result = self.play(self.unit(search=lambda: left if "close" in self.program.calls else []), finish())
+                self.ends(result, "finish", "finished")
+                self.assertEqual((self.rows("sealed")[0]["private"], result.get("private")), (left, left or None))
+        self.setUp()
+
+        def broken() -> list:
+            if "close" in self.program.calls:
+                raise OSError(5, "somewhere private")
+            return []
+        self.ends(self.play(self.unit(search=broken), finish()), "finish", "finished")  # and all is sealed that would have been
+        row = self.rows("sealed")[0]
+        self.assertEqual((len(row["private"]), bool(row["files"]), "somewhere" in json.dumps(row)), (1, True, False))
+        self.assertIn("nobody could look", row["private"][0])
+
     def test_r4_11_a_stop_of_the_run_is_never_hidden_behind_another_fault(self):
         for strong, ready, search in (("sample data", {"sample": True}, list), ("wrong identity", {"build": "c" * 64}, list),
                                       ("wrong identity", {"session": "another"}, list), ("private text in reach", {}, lambda: ["x"])):
@@ -1419,6 +1439,19 @@ class Surroundings(Case):
             with self.subTest(data):
                 self.assertEqual(len(surroundings.Search(["TEMM"], program, {}).first), found)
 
+    def test_a_short_name_counts_where_a_word_begins_inside_of_a_longer_one(self):
+        """At a digit, and at a capital behind a small letter: temm7, myTemmFolder. In a name of three letters or of hexadecimal digits alone
+        that would be chance, in packed data and in digests, and a hit ends the whole run."""
+        program = self.folder / "joined"
+        program.mkdir()
+        for text, data, found in (("TEMM", b"c:/temm7/x", 1), ("TEMM", b"7temm", 1), ("TEMM", b"github.com/TemmWorks/x", 1), ("temm", b"ofTemm", 1),
+                                  ("temm", b"ofTemmWorks", 1), ("TEMM", "ofTemm7".encode("utf-16-le"), 1), ("temm", b"mytemmfolder", 0), ("temm", b"ITEMMAX", 0),
+                                  ("temm", b"Itemmax", 0), ("temm", "ofTemmel".encode("utf-16-le"), 0), ("Jos\u00e9", "7Jos\u00e97".encode(), 1),
+                                  ("FACE", b"00face77", 0), ("FACE", b"in FaceWorks", 0), ("FACE", b"a face.", 1), ("leo", b"x7Leo7", 0), ("leo", b"by Leo.", 1)):
+            (program / "a.dll").write_bytes(data)
+            with self.subTest(data):
+                self.assertEqual(len(surroundings.Search([text], program, {}).first), found)
+
     def test_the_search_finds_a_private_text_wherever_it_stands(self):
         listed, program = self.folder / "private.txt", self.folder / "program"
         listed.write_text(f"{SECRET}\nX:\\work\\Secret Project\n", encoding="utf-8")
@@ -1576,8 +1609,9 @@ class Windows(Case):
                 return True
         given, refused, covered = Desk(), Desk(), Desk()
         given.gives, covered.over = True, True
-        for desk in (given, refused, covered):
-            window.Api.bring_to_front(desk, 7)
+        with mock.patch.object(window.time, "time", return_value=9.5):
+            did = [window.Api.bring_to_front(desk, 7) for desk in (given, refused, covered)]
+        self.assertEqual(did, [[], [["move", 740, 38, 9.5], ["button", "left", True, 9.5], ["button", "left", False, 9.5], ["move", 5, 6, 9.5]], []])
         self.assertEqual((given.top, given.laid, given.sent), (7, [], []))
         self.assertEqual(refused.laid, [(7, -1, 0x13), (7, -2, 0x13)])
         self.assertEqual(refused.sent, [("move", 740, 38), ("button", "left", True), ("button", "left", False), ("move", 5, 6)])
@@ -1896,6 +1930,18 @@ class Windows(Case):
         self.assertEqual((self.do(press("U")), self.window.went()), (NOTHING, []))
         self.assertEqual((self.window.see()[1].get("copy"), self.api.drawn), (None, self.api.OURS))
         self.assertEqual(self.do(press("U")), DONE)
+
+    def test_the_drivers_own_click_for_the_front_is_in_the_record(self):
+        """It moves the pointer and presses a button beside the solver's actions, so the next look says when, and it counts for none of them."""
+        first, second = [["move", 740, 38, 1.0], ["button", "left", True, 1.1]], [["button", "left", False, 2.0]]
+        self.api.clicks = [first, second]
+        self.window.open()
+        self.assertEqual((self.window.went(), self.window.see()[1].get("front"), "front" in self.window.see()[1]), ([], first, False))
+        self.copy()
+        self.window.see()
+        self.api.found, self.api.focus = [self.api.OURS], self.api.OTHER
+        self.assertEqual((self.window.see()[1].get("front"), self.window.went()), (second, []))
+        self.assertNotIn("front", self.window.see()[1])
 
     def test_a_list_that_brings_the_copy_up_breaks_off(self):
         """Not one event of an action goes to a window that came up in the middle of it."""
@@ -4842,28 +4888,28 @@ class Calls(Case):
 
     def test_a_run_has_as_many_calls_as_were_written_down_and_no_more(self):
         self.assertRaisesRegex(Stop, "budget refused", calls.take, "run1/M1/1")  # nobody has said how many
-        calls.begin("run1", 2)
-        calls.begin("run2", 1)
+        calls.begin("run1", 2, 1400)
+        calls.begin("run2", 1, 1400)
         self.assertEqual([calls.take(unit) for unit in ("run1/M1/1", "run1/M2/1")], [1, 2])
         self.assertRaisesRegex(Stop, "budget refused.*2 of 2", calls.take, "run1/M3/1")
         self.assertEqual(calls.take("run2/M1/1"), 1)  # each run has its own share, and none gets the other's
         self.assertRaisesRegex(Stop, "budget refused", calls.take, "run2/M1/2")
-        self.assertRaisesRegex(Stop, "written down already", calls.begin, "run1", 9)
+        self.assertRaisesRegex(Stop, "written down already", calls.begin, "run1", 9, 1400)
         self.assertEqual(calls.taken("run1"), (2, 2))
 
     def test_only_a_formal_run_has_calls(self):
         for bad in ("run3", "trial", "run-1", "", "run1/M1/1"):
-            self.assertRaises(Stop, calls.begin, bad, 1)
+            self.assertRaises(Stop, calls.begin, bad, 1, 1400)
         for bad in (0, -1, True, 1.5, "9", 10_001):
-            self.assertRaises(Stop, calls.begin, "run1", bad)
-        calls.begin("run1", 1)
+            self.assertRaises(Stop, calls.begin, "run1", bad, 1400)
+        calls.begin("run1", 1, 1400)
         for bad in ("run3/M1/1", "trial/M1/1", "run1", "run1/M1", "run2/M1/1"):
             self.assertRaises(Stop, calls.take, bad)
         self.assertEqual(calls.taken("run1"), (0, 1))
 
     def test_a_driver_that_dies_leaves_too_much_taken_and_never_too_little(self):
         """It dies at each step between its decision and the call: the next one counts on from there."""
-        calls.begin("run1", 4)
+        calls.begin("run1", 4, 1400)
         for name, target, number in (("_append", spend.Ledger, 2), ("replaced", spend, 4)):
             with mock.patch.object(target, name, side_effect=Died):
                 self.assertRaises(Died, calls.take, "run1/M1/1")
@@ -4879,7 +4925,7 @@ class Calls(Case):
         for change in (cut, shorter, changed, older, None):
             with self.subTest(change and change.__name__):
                 self.setUp()
-                calls.begin("run1", 2)
+                calls.begin("run1", 2, 1400)
                 calls.take("run1/M1/1")
                 calls.take("run1/M1/1")
                 path = self.place()
@@ -4887,12 +4933,59 @@ class Calls(Case):
                     self.assertNotEqual(change(path.read_bytes()), path.read_bytes())
                 path.write_bytes(change(path.read_bytes())) if change else path.unlink()
                 self.assertRaisesRegex(Stop, "damaged evidence", calls.take, "run1/M1/1")
-                self.assertRaises(Stop, calls.begin, "run1", 9)
+                self.assertRaises(Stop, calls.begin, "run1", 9, 1400)
         (spend.LEDGER.with_name("units") / "run1.codex.json").unlink()
-        self.assertRaises((Stop, spend.Damaged), calls.begin, "run1", 9)
+        self.assertRaises((Stop, spend.Damaged), calls.begin, "run1", 9, 1400)
+
+    def say(self, *argv: str) -> tuple[int, str]:
+        with mock.patch("builtins.print") as printed:
+            return calls.main(list(argv)), "\n".join(str(call[0][0]) for call in printed.call_args_list)
+
+    def test_the_balance_before_and_after_a_run_is_kept_with_its_time(self):
+        """No call says what it cost. The owner reads the balance twice, and nothing here reads an account."""
+        self.assertIn("nobody has said", self.say("after", "run1", "1400")[1])
+        with mock.patch.object(calls.time, "time", return_value=1_000.0):
+            self.assertEqual(self.say("begin", "run1", "20", "5600.5")[0], 0)
+        self.assertEqual(self.say("begin", "run1", "20", "7000"), (2, self.say("begin", "run1", "20", "7000")[1]))  # a second one is refused
+        self.assertIn("written down already", self.say("begin", "run1", "20", "7000")[1])
+        calls.take("run1/M5/1")
+        self.assertIn("after the run: not written down", self.say("status", "run1")[1])
+        with mock.patch.object(calls.time, "time", return_value=5_000.0):
+            self.assertEqual(self.say("after", "run1", "4200")[0], 0)
+        rows = [json.loads(line) for line in self.place().read_bytes().splitlines()]
+        self.assertEqual([(row["at"], row.get("credits")) for row in rows[::2]], [(1000.0, 5600.5), (5000.0, 4200)])
+        self.assertEqual(calls.taken("run1"), (1, 20))  # it is no call
+        said = self.say("status", "run1")[1]
+        self.assertRegex(said, r"1 of 20 calls are made\nbefore the run: 5600.5 credits, .*\nafter the run: 4200 credits, ")
+        # A call after it makes the second number too old, and the record says so until the balance is read again.
+        self.assertEqual(calls.take("run1/M6/1"), 2)
+        self.assertIn("after the run: not written down since the last call", self.say("status", "run1")[1])
+        self.assertEqual(self.say("after", "run1", "4100")[0], 0)
+        self.assertIn("after the run: 4100 credits", self.say("status", "run1")[1])
+        self.assertEqual([json.loads(line).get("credits") for line in self.place().read_bytes().splitlines()], [5600.5, None, 4200, None, 4100])
+
+    def test_a_balance_is_a_number_and_a_run_without_one_says_so(self):
+        for bad in ("", "much", "-1", "nan", "inf", "1e999", "5,600"):
+            self.assertEqual((self.say("begin", "run1", "20", bad)[0], self.place().exists()), (2, False), bad)
+        self.assertEqual(self.say("begin", "run1", "20")[0], 2)  # the balance is not forgotten in silence
+        self.assertFalse(self.place().exists())
+        calls.add("run1", self.place(), [], {"format": calls.FORMAT, "run": "run1", "calls": 2})  # as run 1 has it
+        self.assertEqual([calls.take("run1/M1/1"), calls.take("run1/M1/1")], [1, 2])
+        self.assertRaisesRegex(Stop, "budget refused.*2 of 2", calls.take, "run1/M1/1")
+        self.assertIn("before the run: not written down", self.say("status", "run1")[1])
+        self.assertEqual(self.say("after", "run1", "-3")[0], 2)
+        self.assertEqual(calls.taken("run1"), (2, 2))
+        self.assertEqual(self.say("status", "run2"), (0, "0 of 0 calls are made"))
+
+    def test_a_balance_frees_no_call(self):
+        calls.begin("run1", 1, 1400)
+        calls.after("run1", 1400)
+        self.assertEqual(calls.take("run1/M1/1"), 1)
+        calls.after("run1", 1300)
+        self.assertRaisesRegex(Stop, "budget refused.*1 of 1", calls.take, "run1/M1/1")
 
     def test_the_call_starts_only_when_it_is_counted(self):
-        calls.begin("run1", 1)
+        calls.begin("run1", 1, 1400)
         ran = []
 
         def run(command, **_):
@@ -4993,7 +5086,7 @@ class LongUnits(Case):
             self.assertEqual((self.started, self.world.exists()), ([], False))
 
     def test_unit_names_and_calls_accept_es_ej_and_reject_es1_mes(self):
-        calls.begin("run1", 4)
+        calls.begin("run1", 4, 1400)
         self.assertEqual(calls.take("run1/ES/1"), 1)
         self.assertEqual(calls.take("run1/EJ/1"), 2)
         for bad in ("run1/ES1/1", "run1/MES/1", "run1/EJ4/1"):

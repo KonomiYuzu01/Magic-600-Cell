@@ -467,6 +467,7 @@ class Unit(Decisions):
         self.sent, self.opened, self.told, self.frame, self.size = False, False, "", None, 0
         self.shown, self.given = {}, None  # the last look, and the last one that the solver was told of
         self.ends, self.dead = [], None
+        self.found = []  # where a private text stood once the program had closed
         self.report = None  # whether the report on the feel is there, once it was asked for
         self.facts = dict  # what the start that has just been shows of itself
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
@@ -823,7 +824,14 @@ class Unit(Decisions):
         self.meet(close_faults(opened, found["code"], found["ended"]))
 
     def seal(self) -> None:
-        self.note("sealed", files=self.kept(self.evidence.files), journal=self.kept(self.evidence.journal))
+        """Looks once more for private texts too: now the graphics driver's caches can be read, and what the program wrote as it closed is
+        there. No picture comes after this, so a finding is written down and takes no unit's end from it."""
+        files, journal = self.kept(self.evidence.files), self.kept(self.evidence.journal)
+        try:
+            self.found = self.search()
+        except Exception as error:
+            self.found = [f"nobody could look: {fault(error)}"]
+        self.note("sealed", files=files, journal=journal, private=self.found)
 
     def put_away(self) -> None:
         """Closes the private record, now that the program has ended and before the questions. Without it no unit rests."""
@@ -843,7 +851,7 @@ class Unit(Decisions):
                 "stops_run": end.stops_run and not pause, "note": end.note,
                 "also": [[one.reason, one.note] for one in self.ends if one is not end],
                 "report": self.report, "used": self.used, "refused": self.refused, "minutes": round(self.seconds() / 60, 3),
-                **({"record": self.record.state()} if self.record else {})}
+                **({"record": self.record.state()} if self.record else {}), **({"private": self.found} if self.found else {})}
 
     def end(self, stop: Stop, ask: Callable[[list], str] | None = None) -> dict:
         """The end is written down first. Then happens what has to, however the unit ended: no key is down, the program has ended,

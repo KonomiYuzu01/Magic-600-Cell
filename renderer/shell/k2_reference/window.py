@@ -126,6 +126,7 @@ class Window:
     def __init__(self, program: Callable[[], tuple[list[str], dict, Path, Path]], api=None, clock=time) -> None:
         self.program, self.api, self.clock = program, api or Api(), clock
         self.process, self.handle, self.home, self.down, self.sent = None, None, None, [], []
+        self.clicked: list[list] = []  # what the driver did to bring the window to the front, until a look has said it
         self.counted = Path()  # where the program counts its previews
         self.touched, self.shown = 0.0, None  # when the last event went in, and the last picture's pixels
         self.seen = 0
@@ -170,7 +171,7 @@ class Window:
         self.handle = self.home = found[0]
         if self.api.keyboard(self.handle) != US:
             raise Stop("wrong keyboard", "the keyboard is no US one, or the mouse buttons are swapped")
-        self.api.bring_to_front(self.handle)
+        self.come_forward(self.handle)
         if not self.until(STEP, lambda: self.api.front() == self.handle):
             raise Stop("lost focus", "the window does not come to the front")
         self.touched, self.shown, self.seen, self.held = self.clock.monotonic(), None, 0, 0.0
@@ -200,6 +201,10 @@ class Window:
 
     # -- pictures --
 
+    def come_forward(self, window: int) -> None:
+        """The driver's own pointer and click are none of the solver's actions. The next look says them, with their times."""
+        self.clicked += self.api.bring_to_front(window)
+
     def follow(self) -> None:
         """The next picture is that of the program's window in front: the unit's own or a practice copy's. When a copy has closed, the unit's
         own comes to the front again, as a person would click on it."""
@@ -210,7 +215,7 @@ class Window:
             self.handle = front
         elif self.handle not in own and self.home in own:
             self.handle = self.home
-            self.api.bring_to_front(self.home)
+            self.come_forward(self.home)
             self.until(STEP, lambda: self.api.front() == self.home)
 
     def copied(self, window: int) -> None:
@@ -287,7 +292,8 @@ class Window:
         """The window at rest, with the row under it, and in seconds after the last input: when the window first looked different
         from the picture before (`answer`), and the moment of each small picture (`row`). `previews` counts those that had come up one
         look before the last, so that the large picture had the time to show them. A new one is a change too. `capture` is when the last of the
-        looks was taken, from and to: it shows what the large picture shows. `copy` stands there only if the window is a practice copy's."""
+        looks was taken, from and to: it shows what the large picture shows. `copy` stands there only if the window is a practice copy's, and `front` only if
+        the driver clicked on a title bar since the last look, because Windows did not give the window the front: each event, with its time."""
         began = changed = self.clock.monotonic()
         before = count = self.previews()
         deadline = began + OPEN + REST  # one opening allowance for the whole look, including repeated hangs
@@ -311,8 +317,9 @@ class Window:
         if way:
             last, height = last + side_by_side([pixels for _, pixels in way]), height + height // ROW
         times = [round(at - self.touched, 3) for at, _ in [*fresh[:1], *way]]
+        clicked, self.clicked = self.clicked, []
         return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:], "previews": before, "capture": self.capture} | (
-            {} if self.handle == self.home else {"copy": True})
+            {} if self.handle == self.home else {"copy": True}) | ({"front": clicked} if clicked else {})
 
     # -- input --
 
@@ -557,19 +564,20 @@ class Api:
     def front(self) -> int | None:
         return self.GetForegroundWindow()
 
-    def bring_to_front(self, window: int) -> None:
+    def bring_to_front(self, window: int) -> list[list]:
         """Windows gives the front only to a program that had the last key or click. Else the window is laid on top and its title bar is
-        clicked, as a person does it; the program gets nothing of a click there. The pointer goes back to where it was."""
+        clicked, as a person does it; the program gets nothing of a click there. The pointer goes back to where it was. The answer is each
+        event that went in, in pixels of the screen, with its time."""
         self.SetForegroundWindow(window)
         if self.front() == window:
-            return
+            return []
         for place in (-1, -2):  # above all others, and then an ordinary window again: it neither moves nor changes its size
             self.SetWindowPos(window, place, 0, 0, 0, 0, 0x13)
         before, title = self.pointer(), self.on_screen(window, self.size(window)[0] // 2, -12)
         if self.under(*title) != window:
-            return
-        for event in (("move", *title), ("button", "left", True), ("button", "left", False), ("move", *before)):
-            self.send(event)
+            return []
+        return [[*event, round(time.time(), 3)] for event in (("move", *title), ("button", "left", True), ("button", "left", False), ("move", *before))
+                if self.send(event)]
 
     def on_screen(self, window: int, x: int, y: int) -> tuple[int, int]:
         point = (ctypes.c_int * 2)(x, y)

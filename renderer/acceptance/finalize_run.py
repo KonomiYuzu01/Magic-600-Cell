@@ -958,7 +958,8 @@ def reference_result(directory, h, count, overlays, unattended):
     start, stop = marks['trace_start_qpc'], marks['trace_stop_qpc']
     require(integer(start) and integer(stop) and integer(selected) and start < selected < stop)
     begin, end = gate.interval_ticks(n)
-    require(stop >= end and start < selected < begin)
+    # check_trace_steps leaves the trace's last second out, so the interval ends before it: 191 s, as run_scene.ps1 asks.
+    require(stop >= end + frequency and start < selected < begin)
     require(integer(n['capture_qpc']) and begin <= n['capture_qpc'] < end)
     require(finite(n['vram_peak_mb']) and n['vram_peak_mb'] > 0)
     check_sizes(h, n)

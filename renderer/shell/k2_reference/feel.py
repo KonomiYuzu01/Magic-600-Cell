@@ -94,6 +94,7 @@ BACK = {"session.undo": "undone", "session.undo.partial": "undone inside an entr
 # What the window refuses before the host hears of it (HostLibrary.Evidence, numbers 4 to 7).
 WINDOW = {4: "a key while commits are paused", 5: "a key while a refused text is held", 6: "a key that the host did not take",
           7: "a click on the picture"}
+LAYOUT = "work.layout.set"  # the window sends it by itself a moment after the panes moved, and then no press or event stands in its row
 CODE = re.compile(r"`([A-Z0-9]+:[a-z_]+\.[a-z0-9_]+)`")  # in the list of all error codes
 CODES = check.ROOT / "docs" / "language" / "errors.md"
 
@@ -119,8 +120,8 @@ def private(folder: Path, rows: list[dict], root: Path | None) -> tuple[Path, Pa
 
 
 def recorded(stream: Path, choices: Path, rows: list[dict]) -> dict[str, dict | None]:
-    """What the program's own record says of each measure that it can give. A thing is done when a command left an action in the journal; the
-    presses are the driver's, so a chord is one. Seconds are counted inside of one launch, from its first picture on, and hold the thinking."""
+    """What the program's own record says of each measure that it can give. A thing is done when a command left an action in the journal, unless
+    the window sent it by itself; the presses are the driver's, so a chord is one. Seconds are counted inside of one launch, from its first picture on, and hold the thinking."""
     import pictures  # only here: the driver needs nothing of it
     _, said = pictures.read_chain(stream, pictures.STREAM_FMT)
     _, mine = pictures.read_chain(choices, pictures.CHOICES_FMT)
@@ -141,6 +142,7 @@ def recorded(stream: Path, choices: Path, rows: list[dict]) -> dict[str, dict | 
             began.setdefault(body["launch"], body["at"])
 
     called, commands, steps, shown = {}, {}, {}, set()  # of each work: its name, its command's digest and its actions; and the previews
+    itself = set()  # the works that the window began without a person
     done, previews, back, why = [], [], dict.fromkeys(BACK.values(), 0), {}
     refused = {"commands refused": 0, "commands failed": 0, "refused by the window": 0, "research refused": 0}
     spans, before = {}, None
@@ -166,13 +168,15 @@ def recorded(stream: Path, choices: Path, rows: list[dict]) -> dict[str, dict | 
                 called[work] = called[commands[work]]
         elif kind == "dispatch":
             called[work] = called[commands[work]] = names.get(body["row"], UNNAMED)
+            if called[work] == LAYOUT and not body["press"] and not body["events"]:
+                itself.add(work)
         elif kind == "action":
             steps[work] = steps.get(work, 0) + 1
         elif kind == "end":
             name = called.get(work)
             if fate := {"refused": "commands refused", "failed": "commands failed"}.get(body["fate"]):
                 refused[fate], turned = refused[fate] + 1, True
-            if work in steps:
+            if work in steps and work not in itself:
                 found = {"command": name} | span("done", at)
                 spans[PREVIEW] = [at, 0, 0]
                 if name:  # a step of a recording that is played back has none

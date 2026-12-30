@@ -162,7 +162,7 @@ Nothing is filtered out of a picture. What no solver may see is not in the progr
 |---|---|
 | Folder | The program runs in a world of its own, outside of every checkout, that holds the unit's copy of the start state and nothing else |
 | Environment | It is built new: what Windows itself needs, a home and temporary folders inside the world, and what the unit's file adds |
-| Search | Before every picture, every known private text is looked for in the prompt, the start state's record, the command, the environment and the names and contents of the program's and the world's files, in UTF-8, UTF-16 and as JSON writes it. The world's files are read again when their size, times or place have changed. One hit stops the run before anything is sent |
+| Search | Before every picture, every known private text is looked for in the prompt, the start state's record, the command, the environment and the names and contents of the program's and the world's files, in UTF-8, UTF-16 and as JSON writes it. The world's files are read again when their size, times or place have changed. One hit stops the run before anything is sent. Once the program has closed there is one more look, at the graphics driver's caches too, which nobody can read before; no picture comes after it, so a hit is written into the row `sealed` and the result and stops nothing |
 | Clipboard | It is emptied before every action unless the program itself filled it, so nothing of another program can be pasted |
 | Input | It goes to the program's window or nowhere; keys that leave the program are refused |
 | Processes | The program and all that it starts end with the driver, however that ends |
@@ -243,7 +243,7 @@ before the action is sent, and the row of its outcome before the next one.
 | `began` | the unit, its limits, whether its run is formal, what each start has to show of itself, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
 | `trial` | what the subscription's client reported in the trial before the unit |
 | `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed, with the digest of the customisation file that it found (`customised`); its exit code, and whether it had to be ended |
-| `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, how many previews had come up before the large picture was taken, and how far the session's journal went at that moment, with its digest |
+| `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, how many previews had come up before the large picture was taken, and how far the session's journal went at that moment, with its digest; in `front` the driver's own click on the title bar, where Windows had not given the window the front |
 | `told` | what the solver was told, with the limits, and the row of the look (`seen`) whose picture went with it |
 | `decision`, `refused`, `note` | each reply that counted with its id and those of its calls, and `on` which picture it followed: the row that told it, its look, its digest and its previews; why a call was refused; the solver's notes |
 | `left out` | the actions of a list that were not begun, because a preview had come up that the solver had not seen |
@@ -251,7 +251,7 @@ before the action is sent, and the row of its outcome before the next one.
 | `asked`, `sent`, `reply`, `no reply`, `no request` | the paid requests with their digests and that of the last picture in them, the replies whole, and what was booked |
 | `client` | each report of the subscription's client, with the digest in place of a picture: what it says that the solver got |
 | `end` | why the unit ended, on the disk before the keys are let go and the program is closed |
-| `sealed` | after the exit, size and digest of every file that the program had or left |
+| `sealed` | after the exit, size and digest of every file that the program had or left, and in `private` where a private text stood then |
 | `moment`, `question`, `answer`, `no answer` | the pictures of the fixed moments, the neutral questions and the answers |
 | `report` | the report on the feel as the form wants it, or what keeps the answer from being it |
 | `record` | only with a private record: that it began, goes on, was kept (sizes and digests of its files), was lost (why) or stayed open |
@@ -315,6 +315,7 @@ first one, until somebody has looked at it.
    Prompts, briefs and limits are never changed to help.
 5. The reports on the feel go the same way, in one list for the run:
    - The second reader gets `feel.py form` and `feel.py read EVIDENCE --blind`, and `feel.py take FILE UNIT` keeps its list with the unit.
+     The file's name has to hold the unit's, as in `run2.M1.1.json`.
    - `feel.py gather RUN --out FOLDER` writes `list.json` and `list.md`. A unit that failed or stopped is a fault, and so is each thing
      that is plainly broken and each place where a person would give up; everything else is a suggestion. In `list.md` the changes to the
      design stand before the units, large ones first. What the checker says of a unit is handed on with `--passed UNIT` or
@@ -398,8 +399,9 @@ If the client reports that the quota is used up (`rate_limit_event` with the sta
 ends as "no reply" within seconds, with the time of the reset in its note: a long unit pauses, and no decision is counted.
 
 - **Codex**: the owner's share is 1,400 credits for run 1 and 5,600 for run 2 (27 December 2026). No record of a call says what it cost, so
-  `calls.py` counts calls. Before a run the owner reads the balance and writes down once how many calls it may make (`calls.py begin`), and
-  reads the balance again after it. Each call goes through `calls.py call UNIT ...`, which counts it on the disk before it starts, and never
+  `calls.py` counts calls. Before a run the owner reads the balance and writes it down once with the number of calls that the run may make
+  (`calls.py begin RUN CALLS CREDITS`), and reads it again after the run (`calls.py after RUN CREDITS`); `calls.py status RUN` shows both with
+  their times. Each call goes through `calls.py call UNIT ...`, which counts it on the disk before it starts, and never
   takes it back. The last one that fits is the last one; a file that was changed allows none.
 - **The owner's yes** (28 December 2026, with the estimate): run 1 may cost USD 20 of the Claude Platform, USD 10 of the Gemini API and 1,400
   ChatGPT Credits. M3 alone is paid, at most USD 8 a play; `play.py` refuses a paid unit of any other task.

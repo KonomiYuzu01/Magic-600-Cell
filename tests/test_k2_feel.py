@@ -97,14 +97,14 @@ class Case(unittest.TestCase):
                 evidence.put("report", active=1.0, report=None, faults=["it holds no JSON object"])  # the first answer did not fit
                 evidence.put("report", active=1.0, report=report, faults=[])
             if last:
-                evidence.put("result", **{"active": 1.0, "unit": name, "class": end[0], "reason": end[1], "stops_run": False, "note": "", "report": bool(report)} | result)
+                evidence.put("result", **{"active": 1.0, "unit": name, "class": end[0], "reason": end[1], "stops_run": False, "note": "", "report": result.pop("report_asked", bool(report))} | result)
         if second:
             self.second(folder, second)
         return folder
 
     def second(self, folder: Path, report: dict) -> None:
         """The second reader hands in a list for this unit."""
-        file = self.folder / "mine.json"
+        file = self.folder / f"{feel_list.named(folder).replace('/', '.')}.json"
         file.write_text(json.dumps(report), encoding="utf-8")
         self.assertEqual(self.say("take", str(file), str(folder))[0], 0)
 
@@ -428,7 +428,7 @@ class Never(Case):
         self.assertEqual((self.check()[0], self.gather()["rows"]), (0, self.list()["rows"]))
 
     def test_a_second_list_is_taken_after_the_solvers_was_shown(self):
-        folder, file, late = self.unit(report=form(one(seen="quiet corner"))), self.folder / "mine.json", form(one("somewhere else"))
+        folder, file, late = self.unit(report=form(one(seen="quiet corner"))), self.folder / "trial.M1.1.json", form(one("somewhere else"))
         file.write_text(json.dumps(late), encoding="utf-8")
         self.gather()
         self.edit(no_second={"closed": {"owner": "no second reader here, 2 January 2027"}})
@@ -686,6 +686,24 @@ class Gather(Case):
         self.assertEqual([row["id"] for row in whole["missing"]], ["run1.M11.no-unit", "run1.ES.no-unit", "run1.EJ.no-unit"])
         self.assertEqual(self.check()[0], 1)
 
+    def test_the_second_run_of_the_long_tasks_asks_for_no_others(self):
+        self.unit("run1b/ES/1", form(), second=form())
+        self.assertEqual([row["id"] for row in self.gather("--passed", "run1b/ES/1")["missing"]], ["run1b.EJ.no-unit"])
+
+    def test_nobody_owes_a_report_that_nobody_was_asked_for(self):
+        """The driver asks nothing once the private record is lost, however the unit ended. The list says so, and it needs nobody's word."""
+        self.unit(report=None, second=form(), record="lost", report_asked=None)
+        whole = self.gather()
+        self.assertEqual([(row["id"], row["why"]) for row in whole["missing"]], [("trial.M1.1.no-report", feel_list.UNASKED)])
+        self.assertEqual(self.check()[0], 0)
+        self.assertIn("private record was lost", (self.out / "list.md").read_text(encoding="utf-8"))
+        for more in ({"record": "lost"}, {"record": "kept", "report_asked": None}):  # asked before it was lost, and not lost
+            with self.subTest(more):
+                self.setUp()
+                self.unit(report=None, second=form(), **more)
+                self.gather()
+                self.assertIn("trial.M1.1.no-report", self.check()[1])
+
     def test_a_whole_unit_of_the_driver(self):
         """What the driver itself writes down is what `gather` reads."""
         case = played.Feel("play")
@@ -822,12 +840,12 @@ class Measures(Case):
         return folder / part
 
     @staticmethod
-    def work(number: int, row: str | None, at: float, fate="committed", steps=1, launch=1, kind="dispatch", command=None, code=None) -> list[tuple]:
+    def work(number: int, row: str | None, at: float, fate="committed", steps=1, launch=1, kind="dispatch", command=None, code=None, press=0, events=0) -> list[tuple]:
         """The rows of a command: it begins, its name, why it was refused, its actions and its end."""
         own = {"work": kind, "id": number} | ({"launch": launch} if launch >> 32 else {})
         place = {name: value for name, value in own.items() if name != "work"}
         begin = (launch, at, "begin", own | {"opening": 1, "command": sha(command or f"{row}#{number}")})
-        named = [(launch, at, "dispatch", place | {"press": 0, "events": 0, "row": sha(row), "previews": 0, "look": 0, "decision": 0})] if row else []
+        named = [(launch, at, "dispatch", place | {"press": press, "events": events, "row": sha(row), "previews": 0, "look": 0, "decision": 0})] if row else []
         why = [(launch, at, "refused", own | {"press": 0, "command": sha(code), "actions": 0})] if code else []
         return [begin, *named, *why, *[(launch, at, "action", own | {"order": 1, "state": "d" * 64})] * steps, (launch, at, "end", own | {"fate": fate})]
 
@@ -863,6 +881,20 @@ class Measures(Case):
             "twist.apply": {"times": 5, "first": {"presses": 4, "refused": 2, "seconds": 10.0}, "second": {"presses": 1, "refused": 0, "seconds": 2.0},
                             "fifth": {"presses": 2, "refused": 0, "seconds": 2.0}},
             "a preview": {"times": 2, "first": {"presses": 2, "refused": 0, "seconds": 4.0}, "second": {"presses": 1, "refused": 0, "seconds": 2.0}, "fifth": None}})
+
+    def test_what_the_window_sends_by_itself_is_no_thing_done(self):
+        """It writes its layout down a moment after the panes moved, with no press behind it. That is not the first thing done, and it takes
+        no press from the command that comes next."""
+        work, presses = self.work, [(1, 12, "press", "done"), (1, 14, "click", "done"), (1, 19, "press", "done"), (1, 25, "press", "done")]
+        own = [*work(1, "work.layout.set", 11), *work(2, "work.layout.set", 13)]
+        found = self.read(self.recorded([*own, *work(3, "twist.apply", 20), *work(4, "work.layout.set", 21), *work(5, "twist.apply", 26)], presses))["measures"]
+        self.assertEqual(found["first thing done"], {"command": "twist.apply", "presses": 3, "refused": 0, "seconds": 10.0})
+        self.assertEqual({name: one["second"] for name, one in found["again"].items()}, {"twist.apply": {"presses": 1, "refused": 0, "seconds": 6.0}})
+        for by in ({"press": 7}, {"events": 1}):  # a person's key or click asked for this one
+            with self.subTest(by):
+                self.setUp()
+                found = self.read(self.recorded([*own, *work(3, "work.layout.set", 20, **by)], presses[:3]))["measures"]
+                self.assertEqual(found["first thing done"], {"command": "work.layout.set", "presses": 3, "refused": 0, "seconds": 10.0})
 
     def test_nothing_happened(self):
         found = self.read(self.recorded([], []))["measures"]
@@ -951,7 +983,7 @@ class Measures(Case):
 
 class Take(Case):
     def test_a_second_readers_list_is_kept_with_its_unit_once(self):
-        folder, file = self.unit(report=form(one())), self.folder / "mine.json"
+        folder, file = self.unit(report=form(one())), self.folder / "trial.M1.1.json"
         for text, code, words in (("I liked it.", 1, "no JSON object"), (json.dumps(form(one())), 0, "trial/M1/1"), (json.dumps(form()), 1, "already")):
             file.write_text(text, encoding="utf-8")
             found = self.say("take", str(file), str(folder))
@@ -960,7 +992,22 @@ class Take(Case):
         kept = json.loads((folder / "second.json").read_text(encoding="utf-8"))
         self.assertEqual((kept["unit"], kept["report"], kept["head"]), ("trial/M1/1", form(one()), record.read(folder / "evidence")[1]))
         self.unit("trial/M2/1", None, None)
-        self.assertEqual(self.say("take", str(file), str(self.run / "trial-M2-1" / "unit"))[0], 1)  # there is nothing to read yet
+        self.assertIn("has not ended", self.say("take", str(file.rename(self.folder / "trial.M2.1.json")), str(self.run / "trial-M2-1" / "unit"))[1])  # there is nothing to read yet
+
+    def test_a_list_is_kept_only_with_the_unit_that_its_file_names(self):
+        """The answers of a dozen readers lie in one folder, and nothing in an answer says of which unit it is."""
+        folder = self.unit("run1/ES/1", form(one()))
+        for name in ("mine.json", "ES.json", "run1.EJ.1.json", "run1b.ES.1.json", "run1.ES.11.json", "run1.ES.2.json", "rerun1.ES.1.json"):
+            file = self.folder / name
+            file.write_text(json.dumps(form()), encoding="utf-8")
+            code, said = self.say("take", str(file), str(folder))
+            self.assertEqual((code, (folder / "second.json").exists()), (1, False), name)
+            self.assertIn("has to hold run1.ES.1", said)
+        for name in ("run1.ES.1.json", "run1-ES-1.other.json", "of run1_ES_1.txt"):
+            file = self.folder / name
+            file.write_text(json.dumps(form()), encoding="utf-8")
+            self.assertEqual(self.say("take", str(file), str(folder))[0], 0, name)
+            (folder / "second.json").unlink()
 
 
 if __name__ == "__main__":
