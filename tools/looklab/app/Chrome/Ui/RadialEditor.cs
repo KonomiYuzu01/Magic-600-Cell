@@ -18,7 +18,7 @@ public sealed partial class RadialEditor : ChromeOverlay
     public RadialEditorModel? Model { get; private set; }
     public IReadOnlyList<Button> Entries => entries;
     public IReadOnlyList<Button> RowButtons => rowButtons;
-    public LineEdit Filter { get; } = new() { PlaceholderText = "Find a row to add", ClearButtonEnabled = true, Name = "RadialEditorFilter" };
+    public LineEdit Filter { get; } = new PlainField { PlaceholderText = "Find a row to add", ClearButtonEnabled = true, Name = "RadialEditorFilter" };
     public Button MoveLeft { get; } = new OwnedButton("RadialEditorLeft", "Move left", "Left on an entry");
     public Button MoveRight { get; } = new OwnedButton("RadialEditorRight", "Move right", "Right on an entry");
     public Button TakeOut { get; } = new OwnedButton("RadialEditorOut", "Take out", "Delete on an entry");

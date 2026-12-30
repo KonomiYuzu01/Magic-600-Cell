@@ -27,6 +27,53 @@ internal interface IRailAdapter : IPartAdapter
 internal static partial class ShellAdapters
 {
     public static IRailAdapter Rail { get; } = new RailAdapter();
+
+    /// <summary>The one way in which a row of the solver brings into sight what it asks on or shows: first the place opens, then
+    /// the row runs, and it runs once. open changes the panes as the window's own work, so nothing of it is kept as the solver's
+    /// arrangement. Where the place stands in sight already, nothing opens. The window is laid out as after a key or a click
+    /// (<see cref="ChromeFrame.RevealAndFocus"/>), and the control that had the keyboard keeps it. Where the place does not come
+    /// into sight, the row does not run and says so.</summary>
+    public static void Reveal(AdapterSeat seat, string row, Func<Control?> place, Action<ChromeFrame> open, Action then)
+    {
+        var frame = seat.Frame;
+        bool seen() => place() is { } it && GodotObject.IsInstanceValid(it) && it.IsVisibleInTree();
+        if (seen())
+        {
+            then();
+            return;
+        }
+        var held = frame.GetViewport()?.GuiGetFocusOwner();
+        // Only a refusal of this opening is its reason: the frame keeps the last one until a change is accepted.
+        var earlier = frame.Model.Refusal;
+        open(frame);
+        var why = ReferenceEquals(frame.Model.Refusal, earlier) ? null : frame.Model.Refusal;
+        Callable.From(() =>
+        {
+            if (!GodotObject.IsInstanceValid(frame) || !frame.IsInsideTree()) return;
+            frame.Flush();
+            if (held is not null && GodotObject.IsInstanceValid(held) && held.IsVisibleInTree() && frame.GetViewport().GuiGetFocusOwner() is null) held.GrabFocus();
+            if (seen()) then();
+            else frame.Say($"{seat.Registry.Commands[row].Label}: {why ?? NoRoom}", true);
+        }).CallDeferred();
+    }
+
+    private const string NoRoom = "its panel cannot be opened now";
+
+    /// <summary>A field takes the keys that come after the press which opened it.</summary>
+    public static void Focus(Control field) => Callable.From(() =>
+    {
+        if (GodotObject.IsInstanceValid(field) && field.IsVisibleInTree()) field.GrabFocus();
+    }).CallDeferred();
+
+    /// <summary>Opens the steps of solving, where the draft and the list under the Target stand. A pane only moves: the draft and an
+    /// open preview stay as they are.</summary>
+    public static void OpenSteps(ChromeFrame frame) => frame.Model.Itself(() =>
+    {
+        if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);
+        if (frame.Model.PairMaximised) frame.Model.SetPairMaximised(false);
+        if (frame.Model.IsOpen(SolvingSteps.Pane)) frame.Model.Bring(SolvingSteps.Pane);
+        else new SolvingSteps(frame.Model).Show();
+    });
 }
 
 /// <summary>Brings the receipts and at most one reading a frame to <see cref="SolveRail"/> and sends what a press comes to, by
@@ -34,7 +81,6 @@ internal static partial class ShellAdapters
 /// whose presses for a role go by the strip (<see cref="IStripAdapter.Name"/>).</summary>
 internal sealed class RailAdapter : IRailAdapter, IRailHost
 {
-    private const string OutOfSight = "it asks on the orbit rail, which is not in sight";
     private SolveRail? _model;
     private OrbitRail? _rail;
     private OrbitMapPane? _map;
@@ -80,12 +126,18 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
 
     public IReadOnlyList<int>? Order => _rail?.Cells().Select(cell => cell.Orbit).ToArray();
 
-    // K2 gap package 8a: a press on the map of the orbits. Its question and the page stand on the rail, so it needs the rail in sight.
+    // K2 gap package 8a: a press on the map of the orbits. Its question and the page stand on the rail.
     private void Open(ChromeFrame frame, int orbit)
     {
         if (_seat is null) frame.Say(SessionRows.NoSession, true);
-        else if (_rail?.IsVisibleInTree() != true) Say(SolveRail.SwitchRow, OutOfSight);
-        else _rail.Open(orbit);
+        else OnRail(SolveRail.SwitchRow, () => _rail?.Open(orbit));
+    }
+
+    // A question that nobody sees would wait on the rail and act later, so the rail comes into sight before anything is asked. It
+    // heads the two views, which every layout shows, focus mode too: the window has only to be laid out.
+    private void OnRail(string row, Action ask)
+    {
+        if (_seat is { } seat) ShellAdapters.Reveal(seat, row, () => _rail, _ => { }, ask);
     }
 
     private static bool Shows(OrbitPageView? view) => view is not null && GodotObject.IsInstanceValid(view) && !view.IsQueuedForDeletion();
@@ -188,7 +240,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         || command == SolveStrip.TargetRow && argument == null && Listed);
 
     public string? Unavailable(string command, string? argument) => command == SolveStrip.TargetRow ? null : _model is not { } model ? SessionRows.NoSession : !model.Locks ? SolveRail.JumbleOff
-        : SolveRail.Named(argument) is null ? BlockKeys.BadOrbit : _rail?.IsVisibleInTree() == true ? null : OutOfSight;
+        : SolveRail.Named(argument) is null ? BlockKeys.BadOrbit : null;
 
     /// <summary>A typed row, for the orbit that it names: the question stands on the rail, as after a press there.</summary>
     public void Execute(string command, string? argument, UserEvent? asked)
@@ -196,19 +248,13 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         if (command == SolveStrip.TargetRow) _page?.Target();
         if (SolveRail.Named(argument) is not { } orbit) return;
         if (command == SolveRail.SwitchRow) Switch(orbit);
-        else _model?.Lock(orbit, command == SolveRail.LockRow);
+        else OnRail(command, () => _model?.Lock(orbit, command == SolveRail.LockRow));
     }
 
     public bool Switch(int orbit)
     {
-        if (_seat is null || _model is not { } model) return false;
-        model.Press(orbit);
-        // A question that nobody sees would wait there and act later.
-        if (model.Question is not null && _rail?.IsVisibleInTree() != true)
-        {
-            model.Answer(false);
-            Say(SolveRail.SwitchRow, OutOfSight);
-        }
+        if (_seat is null || _model is null) return false;
+        OnRail(SolveRail.SwitchRow, () => _model?.Press(orbit));
         return true;
     }
 

@@ -383,9 +383,10 @@ internal static partial class Program
         Sequence(macros.Menu("macro:1:cycle").Select(entry => (entry.Command, entry.Argument, entry.Label)), new (string, string?, string?)[] { ("macro.select", "macro:1:cycle", "Choose"), ("macro.add", "macro:1:cycle", "Add to Prepare"), ("operation.preview", "macro:1:cycle", "Preview this macro alone") });
         // Only what works is in the menu.
         macros.Take(host.Writes(() => { host.Library["cycle"] = (2, 4, "full", "the macro is damaged"); host.Draft["Cleanup"].Clear(); })); K2MacFrames(macros, host); Sequence(macros.Menu("macro:2:cycle").Select(entry => entry.Command), new[] { "macro.select", "operation.preview" }); Equal(macros.Menu("macro:1:cycle").Count, 0);
-        // With the dock out of sight nothing is read, and a row says so.
+        // With the dock out of sight nothing is read, and a row opens it.
         macros.Take(host.Writes(() => host.Library["cycle"] = (3, 4, "full", null))); macros.Step(host, seen: false, waits: false);
-        Equal((macros.Why(SolveMacros.AddRow, null), macros.Why(LibraryModel.SaveRow, "phase:Core"), macros.Why(SolveMacros.OpenRow, null)), (SolveMacros.Closed, SolveMacros.Closed, null));
+        Equal((macros.Why(SolveMacros.AddRow, null), macros.Why(LibraryModel.SaveRow, "phase:Core"), macros.Why(SolveMacros.OpenRow, null)), (null, null, null));
+        Equal((macros.Opens(SolveMacros.AddRow, null), macros.Opens(LibraryModel.SaveRow, "phase:Core"), macros.Opens(SolveMacros.OpenRow, null), macros.Opens(SolveMacros.PhaseRow, "Core")), (true, true, false, false));
     }
 
     // The read of 25 December 2026, a: a control that is drawn while a reading is due is off, and the panel draws again only when
@@ -396,7 +397,7 @@ internal static partial class Program
         void Draw() { off = macros.Why(SolveMacros.AddRow, null); drawn++; }
         macros.Changed += Draw;
         // P with the dock closed, a turn, and the dock is opened: it is drawn before the first reading.
-        macros.Step(host, seen: false, waits: false); macros.Activate(null); macros.Take(host.Turn()); Draw(); Equal(off, SolveMacros.Closed); K2MacFrames(macros, host); Equal(off, null, "the button of the chosen macro stays off after the dock was opened");
+        macros.Step(host, seen: false, waits: false); macros.Activate(null); macros.Take(host.Turn()); Draw(); Equal(off, null, "a row opens the Library"); K2MacFrames(macros, host); Equal(off, null, "the button of the chosen macro stays off after the dock was opened");
         // A refusal, and a turn, which takes it from the screen.
         macros.Refuse("no"); macros.Take(host.Turn()); Equal(off, SolveMacros.Again); K2MacFrames(macros, host); Equal(off, null, "the button of the chosen macro stays off after a turn");
         // A turn that found nothing drawn as off draws nothing.

@@ -50,11 +50,11 @@ public sealed class CommandRegistry
     {
         using JsonDocument d = J.Parse(text);
         // Shipped aliases (owner, 26 November 2026: the Focus layer rows keep "piece filter" as a search word): a
-        // query matches them as it matches the solver's own aliases, and they never reorder the rows.
+        // query matches them as it matches the solver's own aliases, and they never reorder the rows. A row that the host
+        // adds later has them too (K2RevealTheFinderFindsTheTurn holds that each names a row).
         if (d.RootElement.TryGetProperty("aliases", out JsonElement aliases))
             foreach (JsonProperty alias in aliases.EnumerateObject())
             {
-                if (!commands.ContainsKey(alias.Name)) throw J.Error(alias.Name, "an alias for an unknown command");
                 string words = alias.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(alias.Name, "an empty alias");
                 shipped[alias.Name] = words;
             }

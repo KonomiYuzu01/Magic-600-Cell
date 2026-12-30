@@ -77,7 +77,7 @@ public sealed partial class FocusLayerEditor : VBoxContainer
 {
     public const string PanelId = "focus_layer.editor";
     public PieceFilterModel? Model { get; private set; }
-    public LineEdit Expression { get; } = new() { Name = "FocusLayerExpression", PlaceholderText = "lattice and height >= 2", FocusMode = FocusModeEnum.All };
+    public LineEdit Expression { get; } = new PlainField { Name = "FocusLayerExpression", PlaceholderText = "lattice and height >= 2", FocusMode = FocusModeEnum.All };
     private readonly Label line = ChromeWidgets.Text("", "", true), applied = ChromeWidgets.Text("", "MicroLabel", true);
     private readonly OwnedButton[] compose, kinds;
     private readonly OwnedButton preview, apply, clear, edit, save, load;

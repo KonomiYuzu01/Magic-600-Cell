@@ -273,7 +273,7 @@ public sealed partial class TuningPanel : ScrollContainer
         var advanced = new CheckButton { Name = "TuningAdvanced", Text = "Advanced", ButtonPressed = Model.Advanced };
         advanced.Toggled += on => { Model.SetAdvanced(on); Sync(); };
         column.AddChild(advanced);
-        var find = new LineEdit { Name = "TuningAdvancedSearch", PlaceholderText = "Search roles", Text = search, ClearButtonEnabled = true };
+        var find = new PlainField { Name = "TuningAdvancedSearch", PlaceholderText = "Search roles", Text = search, ClearButtonEnabled = true };
         find.TextChanged += text => { search = text; Sync(); };
         column.AddChild(find);
         column.AddChild(roles);
@@ -355,7 +355,7 @@ public sealed partial class TuningPanel : ScrollContainer
         Label name = ChromeWidgets.Text(role + (overridden ? " *" : ""), "MicroLabel");
         name.TooltipText = layers.Words(role); name.MouseFilter = MouseFilterEnum.Stop;
         row.AddChild(name);
-        var value = new LineEdit { SizeFlagsHorizontal = SizeFlags.ExpandFill, PlaceholderText = "L C h",
+        var value = new PlainField { SizeFlagsHorizontal = SizeFlags.ExpandFill, PlaceholderText = "L C h",
             Text = overridden ? string.Join(" ", new[] { o.L, o.C, o.H }.Select(v => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))) : "" };
         value.TextSubmitted += text => { if (string.IsNullOrWhiteSpace(text)) Execute("token.override.reset", role); else Execute("token.override.set", role + "=" + text); };
         row.AddChild(value);

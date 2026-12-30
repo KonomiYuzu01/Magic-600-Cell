@@ -1096,10 +1096,14 @@ public sealed partial class ChromeFrame : Control
 
     // A row whose result shows in a dock's panel opens that panel, over the fold where the window folds the dock to
     // its rail (B31: an explicit open). False when the panel shows already, so a caller lays out again only on a change.
+    // The window opens it for the row, so it is no step of the solver's own (FrameModel.Itself). Focus mode, which shows the
+    // two views alone, ends for it.
     public bool Reveal(DockSide side, string id)
     {
-        bool folded = Folds(side); DockState dock = Model.Docks[side];
-        return !(dock.Open == id && (!folded || dock.Revealed == id) && !away.Contains(side)) && Model.RevealDock(side, id, folded);
+        bool folded = Folds(side), opened = false; DockState dock = Model.Docks[side];
+        if (!Model.FocusMode && dock.Open == id && (!folded || dock.Revealed == id) && !away.Contains(side)) return false;
+        Model.Itself(() => { if (Model.FocusMode) Model.SetFocusMode(false); opened = Model.RevealDock(side, id, folded); });
+        return opened;
     }
 
     public void RevealAndFocus(DockSide side, string id, Control target)
