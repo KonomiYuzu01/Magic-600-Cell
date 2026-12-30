@@ -404,7 +404,8 @@ impl<S: Store> CommandLayer<S> {
     /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row. A macro's
     /// selection is no step of the work either: it changes no record, and the step that adds the macro names it. Nor is a
     /// scramble ([`CommandLayer::scrambles`]), nor the making of a practice copy, which stands beside the work, nor the
-    /// solver's words on a record, which no recording keeps, nor a check, which changes nothing.
+    /// solver's words on a record, which no recording keeps, nor a check, which changes nothing, nor the window's close,
+    /// whose question tells how long the recording is and may be answered with no.
     pub(super) fn capture_begin(
         &self,
         caller: &Caller,
@@ -422,6 +423,7 @@ impl<S: Store> CommandLayer<S> {
                     | super::marks::RESTORE_ROW
                     | super::timer::START
                     | super::timer::STOP
+                    | crate::documents::EXIT_ROW
                     | "session.practice"
             );
         if !matches!(caller, Caller::Shell) || unrecorded || self.scrambles(invocation) {

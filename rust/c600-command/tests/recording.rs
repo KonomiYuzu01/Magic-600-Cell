@@ -493,6 +493,23 @@ fn ct_ev4_11_capture_appends_one_step_per_resolved_invocation() {
     }
 }
 
+/// The window's close sends `app.exit` and asks about a recording that runs: its question names the steps, and the solver
+/// may stay. So an exit is no step, or the yes would be for a shorter recording than the exit left, and the macro of
+/// one who stayed would hold the exit.
+#[test]
+fn an_exit_is_no_step_of_a_recording() {
+    let mut f = fixture();
+    f.start("r1");
+    f.commit(&[2, -3]);
+    let before = f.layer.captured().len();
+    f.press("app.exit", json::object([]));
+    assert_eq!(f.layer.captured().len(), before, "the exit is counted");
+    f.commit(&[5]);
+    assert!(f.stop("r1").steps.iter().all(|step| step.row != "app.exit"));
+    assert!(matches!(f.convert("r1", "draft").status, Status::Committed(_) | Status::Completed(_)));
+    assert_eq!(draft_letters(&f, "r1"), Some(vec![2, -3, 5]));
+}
+
 /// CT-EV4-08 (part: by union with `ct_ev4_11_capture_appends_one_step_per_resolved_invocation`, which runs what a
 /// recording retains, and `c600-durable`'s `tests/ps1_44_carrier.rs`, which runs a source conversion through the real
 /// checker and the module set's grants: here, that playback has no rebinding operation; EV4.10 to EV4.14).
