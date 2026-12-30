@@ -25,10 +25,9 @@ pub(crate) fn get<'a>(r:&'a Value, key:&str) -> Check<&'a Value> { r.get(key).ok
 pub(crate) fn list<'a>(r:&'a Value, key:&str) -> Check<&'a [Value]> { get(r,key)?.as_array().ok_or(Unprovable) }
 fn written<'a>(e:&'a Value,name:&str) -> Option<&'a Value> { e.get("records")?.get(name) }
 pub(crate) fn verdict(ok:bool) -> Outcome { if ok { Passed } else { Failed } }
-/// Whether the solver made it here. A note that does not know the origin of an action proves neither.
+/// Import and the solver's input are independent of whether a draft has a single source.
 fn own(e:&Value) -> Check<bool> {
     match get(e,"import")? {
-        Value::Null if get(e,"origin")? == &Value::Null => Err(Unprovable),
         Value::Null => Ok(true),
         Value::String(v) if v=="whole" || v=="parts" => Ok(false),
         _ => Err(Unprovable),
@@ -290,13 +289,17 @@ fn home(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof, nam
     word.extend_from_slice(save_st.value.as_array().ok_or(Unprovable)?);
     word.extend_from_slice(path);
     let origin = get(commit,"origin")?;
+    if origin == &Value::Null && word == list(commit,"steps")? {
+        lines[1] = Unprovable;
+        return Ok(())
+    }
     lines[1] = verdict(word==list(commit,"steps")? && is(origin,"way") && list(origin,"ways")?.contains(get(part,"way")?)
         && pin_matches(commit,pin)? && proof.draft(entries,commit,pin)?);
     Ok(())
 }
 
 fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof) -> Check<()> {
-    let score = |trial:&Lines| trial.iter().filter(|&&v|v==Passed).count();
+    let score = |trial:&Lines| trial.iter().map(|o| match o { Passed=>6, Unprovable=>1, _=>0 }).sum::<usize>();
     lines.fill(Failed);
     for (index,take) in entries.iter().enumerate().filter(|(_,e)| is(e,"recording")) {
         let steps = list(take,"steps")?;
@@ -331,13 +334,19 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
                 trial[2] = verdict(save_conv && same_save && proof.chain_own(&st)? && proof.chain_input(&st,false)?
                     && st.value.as_array().ok_or(Unprovable)?==steps);
                 trial[3..].fill(Failed);
-                let mut uses = 0;
+                let (mut uses, mut unknown) = (0,0);
                 for commit in actions.iter().copied().filter(|e| is(e,"word")) {
                     let number = n(commit,"number")?;
                     if commit.get("recording")==take.get("recording") && first_save.is_some_and(|save| number>save) {
                         uses+=1;
                     }
                     if n(commit,"frame")? <= n(entry,"frame")? { continue }
+                    if get(commit,"origin")? == &Value::Null && list(commit,"steps")? == steps {
+                        if commit.get("recording")!=take.get("recording") { unknown+=1 }
+                        if trial[4]!=Passed { trial[4]=Unprovable }
+                        if proof.launch(commit)? > proof.launch(save)? && trial[3]!=Passed { trial[3]=Unprovable }
+                        continue
+                    }
                     let tied = pin_matches(commit,pin)? && commit.get("recording")==take.get("recording");
                     if tied { trial[4]=Passed }
                     if !tied || proof.launch(commit)? <= proof.launch(save)? || commit.get("epoch")==save.get("epoch")
@@ -351,9 +360,10 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
                         }
                     }
                 }
-                if uses!=1 { trial[3]=Failed }
+                if uses>1 || uses+unknown==0 { trial[3]=Failed }
+                else if unknown>0 && trial[3]==Passed { trial[3]=Unprovable }
                 if score(&trial)>score(lines) { *lines=trial }
-                if score(lines)==5 { return Ok(()) }
+                if *lines==[Passed;5] { return Ok(()) }
             }
         }
     }

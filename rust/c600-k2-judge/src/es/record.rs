@@ -160,6 +160,11 @@ impl<'a> Record<'a> {
         Ok(Press { seq: n(heard, "seq")?, row })
     }
 
+    pub(super) fn preview_input(&self, act: &Act<'a>) -> Option<u64> {
+        let at = n(self.preview(act).ok()?, "at").ok()?;
+        n(self.driver(act.launch).ok()?.last("press","at",at)?, "row").ok()
+    }
+
     fn preview(&self, act: &Act<'a>) -> Check<&'a Value> {
         let id = n(act.route, "previews")?;
         if id == 0 { return Err(Failed) }
@@ -202,14 +207,21 @@ impl<'a> Record<'a> {
     }
 
     /// Whether the state after `entry` stood on the screen before another one took its place.
-    pub fn shown(&self, entry: &Value, act: &Act<'a>) -> Check<()> {
+    pub fn shown(&self, entry: &Value, act: &Act<'a>, next: Option<&Act>) -> Check<()> {
         let host = self.host(act.launch)?;
         let handed = host.all("handed").iter().rfind(|r| r.get("opening") == Some(act.opening) && r.get("order") == entry.get("number"));
         let revision = n(handed.ok_or(Unprovable)?, "id")?;
         if let Some(done) = host.of("done", "", revision).next() {
             if done.get("state") != entry.get("after") { return Err(Contradiction) }
             let from = n(done, "seq")?;
-            if host.live.get(&revision).is_some_and(|&seq| seq > from) { return Ok(()) }
+            let until = next.filter(|a|a.launch==act.launch).map(|a|n(a.action,"seq")).transpose()?.unwrap_or(u64::MAX);
+            for delivery in host.all("delivery") {
+                if n(delivery,"seq")? >= until {break}
+                let Some(frame)=host.frames.get(&frame_key(delivery)?) else {continue};
+                if n(frame,"order")? == revision && n(frame,"actions")? & 1 != 0
+                    && from < n(frame,"seq")? && n(frame,"seq")? < n(delivery,"seq")? {return Ok(())}
+            }
+            if until!=u64::MAX {return Err(Failed)}
         }
         Err(if host.live.keys().any(|&other| other > revision) { Failed } else { Unprovable })
     }
@@ -251,6 +263,27 @@ impl<'a> Record<'a> {
         Ok(saves)
     }
 
+    /// Whether the window itself mixed a solve that it had just made (SolveMix.cs). It sends the three commands in the frames after the
+    /// solver's one press, so none of them names a press or a ticket, and other commands can come between. What the solver sends does.
+    pub(crate) fn creation_mix(&self, entry: &Value, committing: bool) -> bool {
+        let (Ok(act), window) = (self.act(entry), |r: &Value| n(r,"press") == Ok(0) && n(r,"events") == Ok(0)) else { return false };
+        let Ok(host) = self.host(act.launch) else { return false };
+        if !window(act.route) { return false }
+        if !committing { return true }
+        let scramble = if s(entry,"row") == Ok("jumble.word.commit") { "jumble.scramble" } else { "session.scramble" };
+        let before = |name: &str, until: u64| {
+            let row = sha256_hex(name.as_bytes());
+            host.all("dispatch").iter().rev().copied().find(|r| n(r,"seq").is_ok_and(|seq| seq < until) && s(r,"row") == Ok(row.as_str()))
+        };
+        let chain = || {
+            let preview = before("operation.preview", n(act.route,"seq").ok()?)?;
+            let drawn = before(scramble, n(preview,"seq").ok()?)?;
+            let opening = host.all("opening").iter().rev().find(|r| r.get("opening") == Some(act.opening))?;
+            Some(window(preview) && window(drawn) && n(opening,"seq").ok()? < n(drawn,"seq").ok()?)
+        };
+        chain() == Some(true)
+    }
+
     /// A completed job of the named tool, followed in this launch by the picture delivered to the solver.
     pub(crate) fn shown_job(&self, look: u64, command: &str) -> Check<(u64, u64)> {
         let &&(_, ref image, key, _) = self.pictures.get(&look).ok_or(Unprovable)?;
@@ -260,11 +293,12 @@ impl<'a> Record<'a> {
             let host = self.host(launch)?;
             let frame = host.frames.get(&key).ok_or(Unprovable)?;
             let (seq, at) = (n(frame,"seq")?,n(seen,"at")?);
-            let shown = |r: &&Value| frame_key(r) == Ok(key) && n(r,"seq").is_ok_and(|s| s > seq);
+            let shown = |r: &&Value| frame_key(r) == Ok(key) && n(r,"seq").is_ok_and(|s| s > seq)
+                && n(r,"at").is_ok_and(|t| t <= at);
             let delivered = |r: &&Value| n(r,"look") == Ok(look) && n(r,"delivery").is_ok_and(|id| id > 0)
                 && n(r,"at").is_ok_and(|sent| sent >= at && driver.all("decision").iter()
                     .any(|d| d.get("delivery") == r.get("delivery") && n(d,"at").is_ok_and(|t| t >= sent)));
-            if seen.get("frame") != Some(image) || !host.all("delivery").iter().any(shown)
+            if seen.get("frame") != Some(image) || n(frame,"actions")? & 1 == 0 || !host.all("delivery").iter().any(shown)
                 || !driver.all("delivery").iter().any(delivered) { return Err(Unprovable) }
             for job in host.all("begin").iter().rev().filter(|r| s(r,"work") == Ok("job")) {
                 let Some(end) = host.of("end","job",n(job,"id")?).next() else { continue };
@@ -272,8 +306,12 @@ impl<'a> Record<'a> {
                 // An opening job has no dispatch. Only a routed, pressed job can prove the view.
                 let Ok(sent) = self.route(launch, job) else { continue };
                 if s(sent,"row")? == route && self.pressed(launch,sent).is_ok() {
+                    if host.all("action").iter().chain(host.all("closing")).any(|r|
+                        n(r,"seq").is_ok_and(|s| n(sent,"seq").is_ok_and(|start|start<s) && s<seq)) { return Err(Unprovable) }
                     return Ok((launch,n(sent,"at")?))
                 }
+                // An intervening view job can replace the pixels.
+                return Err(Unprovable)
             }
         }
         Err(Unprovable)

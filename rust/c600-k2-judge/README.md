@@ -213,7 +213,7 @@ J4 uses the driver's existing vocabulary and header. These additional host bodie
 | `view` | The layout that the window shows from here on, once for the first one and once for each change: the digest `row` of its ID, and in `look` 1 if it holds the research pane, 0 if not. |
 | `counted`, `located`, `help`, `density` | "M5 and M11" above says what each holds. |
 | `copy` | The parent launch starts a practice-copy process with derived launch `id` (`(parent << 32) \| k`). Copy rows share the same pipe in whole-row writes `<= 4096` bytes, keep their own `seq`, openings and works apart from the solve, and require both an `opening` and a `stop` with matching summary in `ends.launches[*].copies`. |
-| `outcome` | How the practice copy `id` ended, told once by the window that started it, before that window's `stop`: `fate` `completed` (closed), `cancelled` (closed with the program), `refused` (never started), `failed` (did not open or died) or `unknown_outcome` (still there when the program went), and the exit `code` of its process, 0 if there is none. `completed` and `cancelled` have the code 0, or 4 when the copy kept an unsaved text in a file of its own. `failed` has 5 when the copy did not open, and any other code when it died. `failed` and `unknown_outcome` are no known end, and neither is a fate that does not fit its code. A copy that was refused has no rows of its own. Where one copy of a launch has the row, each has it. In a stream of an earlier program none has. |
+| `outcome` | Every `copy` needs one end from its parent before the parent's `stop`. A missing end is unprovable even in an older stream. A refused copy has no rows and code 0. A completed or cancelled copy has code 0 or 4 if the program kept unsaved text. A failed copy has code 5 if it did not open, otherwise its exit code. A failure, an unknown outcome or a code that disagrees with the fate leaves the end unproved. |
 | `ropen` | A research session starts with research opening `opening` (counting from 1 per launch, apart from solve openings) and `epoch` (`0` new, `1` reopen), so M9 sessions stay separate from solves. |
 | `rclose` | Research opening `opening` closed after all its research jobs ended; an unclosed research session at `stop` fails completeness. |
 | `rbegin` | A research job `id` (from 1 per launch, counted in `works.research`) starts inside `opening` for row/operation digest `row` and optional command digest `command`, before work finishes. |
@@ -271,6 +271,33 @@ The program writes no note for the two actions that prepare a practice copy, and
 `m1::judge` takes the replay output, validated stream and choice bodies, and independently matched pictures with journal prefix lengths counted in frames. Supply the checked start digest only after the external checks in its contract. An absent or ambiguous picture match leaves the unit unprovable. The last flag requires coverage even for a head superseded before adoption.
 
 The reader requires each adoption, confirmation and posted key to have its earlier cause in the same launch. M1 matches the replay epoch to one opening. An ambiguous opening, unknown input outcome or outstanding final presentation leaves the unit unprovable. A later confirmed live head can prove that a head was skipped. Global can turn at any point after the first look and must finish at home. Its drag and Reset view write no journal action. A separate draft press while the view stands still can write one.
+
+## Drill a closed unit
+
+Build both binaries with `cargo build --offline -j2 -p c600-k2-judge --bins` in the Rust workspace. Use the same start facts, private record and picture handoff as for the untouched verdict. For M5 use the final handoff with its statement table. Run from the directory of the binaries.
+
+```text
+c600-k2-drill UNIT --start START.json --expect Passed --handoff HANDOFF.json --other OTHER_RECORD_DIR
+```
+
+`--world DIR` and `--record DIR` override the locations in `unit.json`. The other record directory holds another unit's stream and choices. Without it the drill reports the omitted exchange. Give `--expect` the actual verdict. Each `--shard k/n` starts at case k and takes every nth case. Repeat the command to resume. A new empty `--progress DIR` outside the inputs starts afresh. The default is the temporary directory. The progress file records only successful case numbers and is keyed by both binaries, all input bytes and the shard.
+
+Each case changes a private scratch copy and restores the affected files. The drill checks the verdict file and exit code, demands a reason on failure and stops a child after ten minutes. A repeated judgment and reversed file creation order must agree before any case runs. A nonzero exit means an unexpected answer or an incomplete run. Keep the scratch area private even after a forced interruption.
+
+| Change | Required result |
+| --- | --- |
+| Broken chain, sealed file, frame, start, handoff or foreign pair | Failed or Unprovable in the general checks |
+| Unsealed M9 research payload removed, M10 starting files lost | Unprovable on the dependent line |
+| Unknown private row or missing copy outcome | Unprovable in the general checks |
+| Clock goes backwards | Failed in the general checks |
+| Extra launch, pause and resume, refusal, tooltip, theme, unknown public annotation or identical bytes | The same unit, task, end, general verdict, task verdict and lines |
+| M1 motion alone, missing or incorrect M5 or M9 statement | M1 unprovable, line 5 unprovable or line 5 failed respectively |
+
+Every unit checks that each new mechanical commit reached a confirmed live frame before the next commit. A sealed null origin preserves the replay and independent input checks. It leaves a claim of a particular source open. For M2 the window can add one unsigned `layout_press` to the `work.layout.set` dispatch. Carry the host press ID from the input that actually changed the layout until it is stored. Write zero for an automatic change. Without the field the old timing inference remains. There the text that was typed before the click counts as an input of its own, and any later input leaves the storage unproved.
+
+The window mixes a new solve by itself, in the frames after the press that made it. The three commands of that mix (`session.scramble` or `jumble.scramble`, `operation.preview`, `operation.execute` or `jumble.word.commit`) therefore name no press and no ticket, and EJ does not take such a mix for the solver's turn. A mix whose commit names a press is the solver's. The files of the closed world are compared with their seals part by part, so their size is no fault: the events of a long unit are longer than the reader's limit for one text.
+
+When a synthetic change rechains the closing row, the drill updates matching EJ handoff links in its copy only if the sealed files are unchanged. It cannot establish what a person understood from an image, which unsaved editor bytes ran, or how long a person would have spent thinking. ES reports driver time separately. The input count from “what next” requires an explicit driver marker and a confirmed preview.
 
 ### The ends
 

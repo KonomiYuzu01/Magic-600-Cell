@@ -40,6 +40,50 @@ fn counts(of: &BTreeMap<usize, u64>) -> Value {
     Value::Object(of.iter().map(|(orbit, count)| (orbit.to_string(), int(*count))).collect())
 }
 
+/// Active seconds exclude breaks. They measure the driver, never a person's reading and thinking.
+/// A decision may answer any question. Only an explicit marker starts "what next".
+pub(super) fn timeline(unit: &Unit, record: &Record, commits: &[Commit]) -> Vec<(&'static str, Value)> {
+    let mut active = None;
+    let mut clock = 0.;
+    for row in unit.log {
+        let Some(t) = row.get("active") else { continue };
+        let Ok(seconds) = t.canonical().parse::<f64>() else { active = None; break };
+        if !seconds.is_finite() || seconds < clock { active = None; break }
+        clock = seconds;
+        active = Some(t.clone());
+    }
+    let mut last = 0;
+    let mut counts = Vec::new();
+    for c in commits {
+        let until = row_of(c);
+        let end = c.sight.as_ref().and_then(|s| s.as_ref().ok())
+            .and_then(|_| record.preview_input(c.act.as_ref().ok()?));
+        let start = end.and_then(|to| unit.log.get(last..usize::try_from(to).ok()?)?
+            .iter().rfind(|r| is(r,"what next"))).and_then(|r| n(r,"n").ok());
+        counts.push(match (start,end) {
+            (Some(a),Some(b)) if a<b => int(effort(unit.log,a,b)[1]),
+            _ => Value::Null,
+        });
+        last = until.map_or(usize::MAX, |n| n as usize);
+    }
+    let events = unit.rows.iter().filter(|r| is(r,"previews") || is(r,"action")
+        || is(r,"begin") && s(r,"work")==Ok("job")).map(|r| {
+        let from = |k| r.get(k).cloned().unwrap_or(Value::Null);
+        object([("launch",from("launch")),("at",from("at")),("kind",from("kind")),("id",from("id")),("order",from("order"))])
+    });
+    // The input clock includes waits. Count the text a person would have to type without copying it.
+    let inputs = unit.log.iter().filter(|r| is(r,"input")).map(|r| {
+        let field = |key| r.get("action").and_then(|a|a.get(key));
+        let typed = field("text").and_then(Value::as_str).map(|t| t.chars().count() as u64);
+        object([("row",maybe(n(r,"n").ok())),("active",r.get("active").cloned().unwrap_or(Value::Null)),
+            ("do",field("do").cloned().unwrap_or(Value::Null)),("characters",maybe(typed))])
+    });
+    vec![("active_seconds",active.unwrap_or(Value::Null)), ("person_seconds",Value::Null),
+        ("inputs",Value::Array(inputs.collect())),
+        ("timeline",Value::Array(events.collect())),
+        ("what_next", if counts.iter().all(|v| *v==Value::Null) {Value::Null} else {Value::Array(counts)})]
+}
+
 pub(super) fn numbers(commits: &[Commit], walk: Option<&Walk>, share: Option<&Share>) -> Vec<(&'static str, Value)> {
     let by = |maker: Maker| commits.iter().filter(|c| c.maker == maker).count() as u64;
     let works: Vec<(&Commit, &Work)> = commits.iter().filter_map(|c| Some((c, walk?.works.get(&c.number)?))).collect();
@@ -82,6 +126,8 @@ pub(super) fn commits(unit: &Unit, commits: &[Commit], walk: Option<&Walk>) -> V
         object([
             ("active", row.map_or(Value::Null, |row| time(unit.log, row))),
             ("before", commit.entry.get("before").cloned().unwrap_or(Value::Null)),
+            ("brought_home", maybe(work.map(|w| w.brought))),
+            ("factor_steps", maybe(work.map(|w| w.factors.iter().filter(|s| !s.is_empty()).count() as u64))),
             ("credits", maybe(work.map(|work| work.credits.len() as u64))),
             ("decisions", maybe(effort.map(|effort| effort[0]))),
             ("entry", entry.unwrap_or(Value::Null)),
@@ -171,7 +217,7 @@ pub(super) fn points(unit: &Unit, record: &Record, commits: &[Commit], passed: &
             object([("tools", tools)])),
         point(4, "automation", "Do the same ten pieces take at most a tenth of the time by hand?", object([("next_orbit", passages(passed))])),
         point(4, "convenience", "Do the seven thresholds of convenience hold over all commits?",
-            text("`commits`: `inputs`, `decisions`, `active`, `look` and `image`")),
+            text("`what_next` needs a driver marker. The other evidence is in `inputs`, `timeline` and `commits`.")),
         point(4, "report", "Which of `documents` with `after_last_commit` is the report, and does it compare the plan with what happened?", Value::Null),
     ];
     let direct: Vec<Value> = commits.iter().filter(|c| c.sight.is_none()).map(|c| int(c.number)).collect();

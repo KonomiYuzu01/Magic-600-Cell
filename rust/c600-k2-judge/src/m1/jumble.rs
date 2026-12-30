@@ -119,7 +119,8 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
     let choice = if let Some(commit) = moved.first() {
         let action = one(host("action").filter(|a| a.get("order")==commit.get("number")))?;
         let execute = one(host("dispatch").filter(|d| by(action,d)))?;
-        if !is(commit,"word") || !route(execute,"jumble.word.commit") || !commit.get("origin").is_some_and(|o| is(o,"repair")) {
+        if !is(commit,"word") || !route(execute,"jumble.word.commit")
+            || commit.get("origin").is_some_and(|o| *o!=Value::Null && !is(o,"repair")) {
             lines[2]=Failed; return Ok(())
         }
         let pick = host("actions").rev().find(|p| seq(p)<seq(execute)).ok_or(Unprovable)?;
@@ -188,6 +189,7 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
             n(step,"cap")==Ok(c) && exact.menu.item_at(ctx,c as usize,i.as_i64().unwrap() as usize)
                 .is_ok_and(|t| step.get("matrix")==Some(&q5::matrix_json(&t.matrix)))));
     let count = |state:&mut State| n(&cuts::rim_summary(ctx,state,None,None).map_err(|_| Unprovable)?,"grip_n");
+    if lines[2]==Passed && commit.get("origin").is_none_or(|o| *o==Value::Null) { lines[2]=Unprovable }
     let before = count(&mut state)?;
     apply(&mut state,commit)?;
     let after = count(&mut state)?;
