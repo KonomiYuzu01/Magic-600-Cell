@@ -246,11 +246,11 @@ internal static partial class Program
         HostPreview now = HostPreview.Read(K2P4State(7, true, computing: K2P4Work(9, 500)))!; Equal(now.Working, new WordAtWork(9, 500)); Equal(now.Id, 7UL);
         var run = new K2P4Preview(); Check(!run.Follow(K2P4State(7, true, computing: K2P4Work(9, 500))), "a word at work is taken as a preview");
         Equal(run.Model.Working, new WordAtWork(9, 500), "the window does not see the work"); Equal(HostPreview.Refusal(now, 7), HostPreview.AtWork(500), "the host's own answer at work");
-        Equal(run.Refusal, HostPreview.AtWork(500)); Check(HostPreview.AtWork(500).Contains("500 letters", StringComparison.Ordinal) && !HostPreview.AtWork(500).Contains('%'), "the words at work"); Equal(run.Model.Pending!.Id, 1, "the older preview goes");
+        Equal(run.Refusal, HostPreview.AtWork(500)); Check(HostPreview.AtWork(500).Contains("500 turns", StringComparison.Ordinal) && !HostPreview.AtWork(500).Contains('%'), "the words at work"); Equal(run.Model.Pending!.Id, 1, "the older preview goes");
         int changes = run.Changes; run.Follow(run.Host); Equal(run.Changes, changes, "the bar is made again at every frame");
         // With no older preview the bar still says it, and nothing can be committed.
         var alone = new PreviewModel(); int told = 0; alone.Changed += () => told++; alone.Work(new WordAtWork(9, 500)); alone.Work(new WordAtWork(9, 500)); Equal((told, alone.CommitRefusal(0)), (1, HostPreview.AtWork(500)));
-        Equal(PreviewWords.Of(alone).Text, "Working out 500 letters"); Equal(HostPreview.AtWork(1).Contains("1 letter ", StringComparison.Ordinal), true);
+        Equal(PreviewWords.Of(alone).Text, "Working out 500 turns"); Equal(HostPreview.AtWork(1).Contains("1 turn ", StringComparison.Ordinal), true);
         // Once it is there it is a preview like any other, which a frame has to show first.
         Check(run.Follow(K2P4State(9)), "the finished word is not shown"); Equal(run.Model.Working, null);
         string panels = Read("app/Chrome/Ui/SessionPanels.cs"); Equal(System.Text.RegularExpressions.Regex.Matches(panels, @"PreviewWords\.Of\(Model\)").Count, 2, "the bar and the panel do not both say it");

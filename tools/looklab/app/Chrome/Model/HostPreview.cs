@@ -31,11 +31,11 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
     public const string Committed = "this preview is committed already";
     public const string WorkEnded = "the word that you saw being worked out is done or ended already, so nothing was dropped";
 
-    private static string Letters(int letters) => letters.ToString("N0", CultureInfo.InvariantCulture) + (letters == 1 ? " letter" : " letters");
-    public static string AtWork(int letters) => "a word of " + Letters(letters) + " is still being worked out, so nothing can be committed";
-    public static string WorkingOut(int letters) => "Working out " + Letters(letters);
-    public static string Ended(int letters) => "The working out of " + Letters(letters) + " has ended; nothing else was changed";
-    public static string EndedToo(int letters) => "The working out of " + Letters(letters) + " has ended with the preview";
+    private static string Turns(int turns) => turns.ToString("N0", CultureInfo.InvariantCulture) + (turns == 1 ? " turn" : " turns");
+    public static string AtWork(int turns) => "a word of " + Turns(turns) + " is still being worked out, so nothing can be committed";
+    public static string WorkingOut(int turns) => "Working out " + Turns(turns);
+    public static string Ended(int turns) => "The working out of " + Turns(turns) + " has ended; nothing else was changed";
+    public static string EndedToo(int turns) => "The working out of " + Turns(turns) + " has ended with the preview";
 
     /// <summary>One answer of m6h_preview_state, or null where it does not read.</summary>
     public static HostPreview? Read(string answer) => CommandReceipt.Tried(() =>

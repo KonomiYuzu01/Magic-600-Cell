@@ -222,6 +222,12 @@ internal static partial class Program
         Check(panels.Contains("Preview only the turns up to here", StringComparison.Ordinal) && !panels.Contains("Preview only the letters", StringComparison.Ordinal), "SessionPanels cut tooltip still says letters");
         Check(!Read("app/Live/K2DraftUi.cs").Contains("\"letter \"", StringComparison.Ordinal), "K2DraftUi still names preview steps letter");
 
+        // The word that is being worked out, its refusals and its end; the host's refusal is held by the crate's own test.
+        foreach (string said in new[] { HostPreview.AtWork(1), HostPreview.AtWork(12286), HostPreview.WorkingOut(12286), HostPreview.Ended(12286), HostPreview.EndedToo(2) })
+            Check(said.Contains(" turn", StringComparison.Ordinal) && !said.Contains("letter", StringComparison.Ordinal), "a word at work still counts letters: " + said);
+        Equal(HostPreview.WorkingOut(12286), "Working out 12,286 turns", "the count of a word at work");
+        Check(panels.Contains("{p.Moves.Count} turns ·", StringComparison.Ordinal), "the place in the preview still counts moves");
+
         // Every domain term used in the six repairs is already in docs/progress/1.0 and existing chrome words.
         string docs = Repo("docs/progress/1.0/k2-first-feel.md") + "\n" + Repo("docs/progress/1.0/glossary/terms.json");
         foreach (string term in new[] { "turn", "revision", "opening", "pieces" })
