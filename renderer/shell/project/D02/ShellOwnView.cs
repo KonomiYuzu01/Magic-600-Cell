@@ -68,7 +68,10 @@ internal sealed partial class ShellOwnView : PanelContainer, INarrow
     // Keep the heading and controls at the dock's left edge. Only the table pans sideways.
     public void Narrow(bool on)
     {
-        _title.AutowrapMode = on ? TextServer.AutowrapMode.WordSmart : TextServer.AutowrapMode.Off;
+        // It wraps or it is clipped: a label that does both is one pixel high (U-8).
+        (_title.AutowrapMode, _title.ClipText, _title.TextOverrunBehavior) = on
+            ? (TextServer.AutowrapMode.WordSmart, false, TextServer.OverrunBehavior.NoTrimming)
+            : (TextServer.AutowrapMode.Off, true, TextServer.OverrunBehavior.TrimEllipsis);
         _with.Text = on ? "Run marked" : "Run with marked rows";
     }
 
