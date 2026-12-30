@@ -256,7 +256,7 @@ fn boundary(unit: &Unit, commits: &[Commit], history: &Check<History>, told: &mu
     }
     let has = |kind: &str, bad: &dyn Fn(&Value) -> bool| unit.rows.iter().any(|r| is(r, kind) && bad(r));
     if has("refused", &|r| n(r, "actions") != Ok(0)) { told.add(2, Failed, "a refused command changed something"); }
-    let rested = rested(unit.log, unit.rows);
+    let rested = rested(unit.log, unit.rows, unit.choices);
     if has("end", &|r| s(r, "fate") == Ok("unknown_outcome")) || has("exit", &|r| !ended_launch(r,&rested)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows) {
         told.add(2, Unprovable, "a command, an input or a launch without a known end");
     }

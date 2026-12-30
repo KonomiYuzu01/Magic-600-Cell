@@ -1217,6 +1217,85 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
     }
 }
 
+/// A start of the program that did not come to a launch, or whose launch nobody wrote down as opened, stands between the others. The
+/// rest that came before it is still a rest, and no other launch takes its place.
+#[test]
+fn a_start_without_a_window_takes_no_rest_away() {
+    let plain = |kind: &str| object([("kind", text(kind))]);
+    let end = object([("kind", text("end")), ("class", text("paused"))]);
+    let closed = object([("kind", text("closed")), ("code", int(4)), ("ended", Value::Bool(false))]);
+    let resting = [plain("opening"), plain("opened"), end.clone(), closed.clone()];
+    let left = object([("kind", text("closed")), ("code", Value::Null), ("ended", Value::Bool(false))]);
+    let failed = [plain("began"), plain("opening"), end, left];
+    for (name, code, launched, wanted) in [("never-started", 4, false, "Passed"), ("not-opened", 4, true, "Passed"), ("crashed", 1, true, "Unprovable")] {
+        let p = Played::new(&format!("start-{name}"), "run1/EJ/1", "EJ", "m5_ok");
+        p.edit(|stream, choices, log| {
+            let last = stream.last_mut().unwrap();
+            set(last, "code", int(4));
+            let at = v(last, "at").as_i64().unwrap() as usize;
+            let mut more = |launch: usize, at: usize, code: usize| {
+                let mut stop = host(launch, "stop", [("lost", int(0))]);
+                set(&mut stop, "at", int(at + 1));
+                stream.extend([drv(launch, "launch", at, [("nonce", hash(&format!("{launch}")))]), stop, drv(launch, "exit", at + 2, [("code", int(code))])]);
+            };
+            if launched { more(2, at + 10, if code == 4 { 0 } else { code }) }
+            more(if launched { 3 } else { 2 }, at + 20, 0);
+            // Each row of the driver keeps the row of the log that it belongs to, also behind the new one.
+            let cut = log.iter().position(|r| is(r, "end")).unwrap();
+            let first = log.iter().position(|r| is(r, "seen")).unwrap();
+            let again = [plain("began"), plain("opening"), plain("opened")];
+            log.splice(cut..cut, [&resting[2..], &failed[..], &again[..]].concat());
+            log.splice(first..first, resting[..2].iter().cloned());
+            for r in choices.iter_mut().filter(|r| !is(r, "pressed")) {
+                let row = v(r, "row").as_i64().unwrap() as usize;
+                if row <= cut { set(r, "row", int(row + 2)) }
+            }
+            for r in choices.iter_mut().filter(|r| is(r, "delivery") || is(r, "decision")) { set(r, "row", int(first + 3)) }
+        });
+        let (_, val, _) = p.run_unit("verdict.json");
+        assert_eq!(v(&val, "general"), &text(wanted), "{name}: {}", val.canonical());
+    }
+}
+
+/// The driver died after it had kept the record, and the next one wrote the end down again. It did not open the program, so it says that
+/// its own record is open.
+#[test]
+fn an_end_that_another_driver_wrote_down_again() {
+    let p = Played::new("again", "run1/M1/1", "M1", "m1");
+    let whole = p.log();
+    let row = |kind: &str| whole.iter().find(|r| is(r, kind)).unwrap().clone();
+    let closed = |code: Value, ended: bool| object([("kind", text("closed")), ("code", code), ("ended", Value::Bool(ended))]);
+    let open = object([("kind", text("record")), ("state", text("open")), ("segment", int(0))]);
+    let mut last = row("result");
+    set(&mut last, "record", text("open"));
+    let before: Vec<Value> = whole[..whole.len() - 1].iter()
+        .flat_map(|r| if is(r, "sealed") { vec![closed(int(0), true), r.clone()] } else { vec![r.clone()] }).collect();
+    let again = [row("end"), closed(Value::Null, false), row("sealed"), open.clone(), last.clone()];
+    let all = |rows: &[&[Value]]| rows.concat();
+    let but = |rows: &[Value], kind: &str| rows.iter().filter(|r| !is(r, kind)).cloned().collect::<Vec<_>>();
+    let kept = before.iter().position(|r| r.get("state") == Some(&text("kept"))).unwrap();
+    let mut other = again.clone();
+    set(change(&mut other[2], "files"), "session/new", Value::Array(vec![int(1), hash("new")]));
+    let mut second = before.clone();
+    set(&mut second[kept], "segment", int(2));
+    let opened = object([("kind", text("opened"))]);
+    for (name, rows, wanted) in [
+        ("whole", all(&[&before, &again]), 0),
+        ("no-seal-again", all(&[&before, &but(&again, "sealed")]), 4),
+        ("other-files", all(&[&before, &other]), 4),
+        ("not-closed-before", all(&[&but(&before, "closed"), &again]), 4),
+        ("not-kept", all(&[&before[..kept], &before[kept + 1..], &again]), 4),
+        ("second-segment", all(&[&second, &again]), 4),
+        ("opened-again", all(&[&before, &[opened], &again]), 4),
+        ("ended-by-this-one", all(&[&before, &again[..1], &[closed(int(0), true)], &again[2..]]), 4),
+        ("nobody-says-open", all(&[&before, &but(&again, "record")]), 4),
+    ] {
+        write_log(&p.unit_dir.join("evidence"), &rows);
+        let (code, said) = p.verdict(&format!("{name}.json"));
+        assert_eq!(code, wanted, "{name}: {said}");
+    }
+}
+
 /// A task with a judge of its own passes no crash either: its judge asks, or the general part does.
 #[test]
 fn a_crash_is_never_passed_whatever_the_task() {

@@ -182,9 +182,29 @@ fn ended(log: &[Value], unit: &str) -> Result<(String, bool)> {
         return Err(missing(format!("the unit ended with: {other}")));
     }
     ensure(class(said[0][0]) == Some(string(last, "class")?), "the end's class is not that of its reason")?;
-    known(string(last, "record")? == "kept", "the private record was not kept")?;
+    known(string(last, "record")? == "kept" || kept_before(log, last), "the private record was not kept")?;
     let short = said[0].iter().find(|name| **name != "finish");
     Ok((short.unwrap_or(&"finish").to_string(), short.is_some()))
+}
+
+/// Whether the record was whole although the result says that it is open. A driver that died after it had kept the record left the end
+/// without a result, and the next one writes both down again without opening the program (`Unit.again`, `driver.py`). Its own seal has
+/// to show the files that the first one sealed before it kept the record.
+fn kept_before(log: &[Value], last: &Value) -> bool {
+    let state = |r: &Value, name: &str, segment| is(r, "record") && r.get("state") == Some(&text(name)) && r.get("segment") == Some(&int(segment));
+    let seal = |rows: &[Value]| rows.iter().rfind(|r| is(r, "sealed")).and_then(|r| r.get("files").cloned());
+    let Some(kept) = log.iter().rposition(|r| state(r, "kept", 1)) else { return false };
+    let from = log[..kept].iter().rposition(|r| is(r, "began")).unwrap_or(0);
+    let (first, again) = (&log[from..kept], &log[kept + 1..]);
+    let ends: Vec<_> = first.iter().filter_map(|r| ["end", "closed", "sealed"].into_iter().find(|kind| is(r, kind))).collect();
+    let same = again.iter().all(|r| match r.get("kind").and_then(Value::as_str) {
+        Some("began" | "opening" | "opened") => false,
+        Some("closed") => r.get("code") == Some(&Value::Null) && r.get("ended") == Some(&Value::Bool(false)),
+        Some("record") => state(r, "open", 0),
+        _ => true,
+    });
+    last.get("record") == Some(&text("open")) && ends.ends_with(&["end", "closed", "sealed"]) && same
+        && again.iter().any(|r| state(r, "open", 0)) && seal(first).is_some() && seal(first) == seal(again)
 }
 
 /// Who played the unit, by the log and by `unit.json` beside it. Only a rehearsal of a time when the log did not say it yet may have it
@@ -278,19 +298,30 @@ fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
 pub(crate) fn is(r: &Value, kind: &str) -> bool { r.get("kind") == Some(&text(kind)) }
 
 /// The launches that ended over unsaved text because the driver closed the program for a rest of the unit (`UNSAVED_EXIT`,
-/// `driver.py`). Each launch of the stream has its `opened` in the log. Where one has none, nothing says which is which.
-pub(crate) fn rested(log: &[Value], rows: &[Value]) -> BTreeSet<u64> {
-    let opened: Vec<usize> = (0..log.len()).filter(|&at| is(&log[at], "opened")).collect();
-    let launches = rows.iter().filter(|r| is(r, "launch")).count();
-    if opened.len() != launches { return BTreeSet::new() }
-    let ends = opened.iter().skip(1).copied().chain([log.len()]);
-    let over = opened.iter().zip(ends).map(|(&from, to)| &log[from..to]);
+/// `driver.py`). A start of the program is an `opening`, or an `opened` of a driver that did not write the other yet. It is the launch
+/// that the driver's `choices` name for a row between it and the next one. Where they name none, as many starts as launches are the
+/// same one after the other. Otherwise some start did not become a launch, or nobody wrote it down, and nobody knows which is which.
+pub(crate) fn rested(log: &[Value], rows: &[Value], choices: &[Value]) -> BTreeSet<u64> {
+    let mut starts = Vec::new();
+    let mut opening = false;
+    for (at, r) in log.iter().enumerate() {
+        if is(r, "opening") || is(r, "opened") && !opening { starts.push(at) }
+        opening = is(r, "opening") || opening && !is(r, "opened");
+    }
+    let same = starts.len() == rows.iter().filter(|r| is(r, "launch")).count();
+    let launch = |from: usize, to: usize, nth: u64| {
+        let own = choices.iter().filter(|r| nat(r, "row").is_ok_and(|row| from < row as usize && row as usize <= to));
+        let told: BTreeSet<_> = own.filter_map(|r| nat(r, "launch").ok()).collect();
+        if told.is_empty() { Some(nth).filter(|_| same) } else { told.first().copied().filter(|_| told.len() == 1) }
+    };
+    let ends = starts.iter().skip(1).copied().chain([log.len()]);
     let rest = |part: &[Value]| {
         let mut ends = part.iter().filter(|r| matches!(r.get("kind").and_then(Value::as_str), Some("exit" | "end" | "closed")));
         ends.next().is_some_and(|r| is(r, "end") && r.get("class") == Some(&text("paused")))
             && ends.next().is_some_and(|r| is(r, "closed") && r.get("code") == Some(&int(UNSAVED_EXIT)) && r.get("ended") == Some(&Value::Bool(false)))
     };
-    over.zip(1..).filter(|(part, _)| rest(part)).map(|(_, launch)| launch).collect()
+    starts.iter().zip(ends).zip(1..).filter(|((&from, to), _)| rest(&log[from..*to]))
+        .filter_map(|((&from, to), nth)| launch(from, to, nth)).collect()
 }
 
 pub(crate) fn ended_launch(r: &Value, rests: &BTreeSet<u64>) -> bool {
@@ -299,8 +330,8 @@ pub(crate) fn ended_launch(r: &Value, rests: &BTreeSet<u64>) -> bool {
 }
 
 /// Project only verified driver rests to normal exits for the task judges, after the raw stream matched ends.
-fn known_exits(log: &[Value], rows: &mut [Value]) {
-    let rests = rested(log, rows);
+fn known_exits(log: &[Value], rows: &mut [Value], choices: &[Value]) {
+    let rests = rested(log, rows, choices);
     for row in rows.iter_mut().filter(|r| is(r,"exit") && ended_launch(r, &rests)) {
         if let Value::Object(fields) = row { fields.insert("code".into(), int(0)); }
     }
@@ -545,7 +576,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             rels.push(rel);
         }
         let (ev_out, lost) = if task == "ES" { evidence::evidence_to_exit(&stream_p, &ends_p, &folders)? } else { (crate::evidence(&stream_p, &ends_p, &folders)?, vec![]) };
-        known_exits(&log, &mut sbodies);
+        known_exits(&log, &mut sbodies, &cbodies);
         if field(&ev_out, "works")?.get("dispatch") == Some(&Value::Null) || field(&ev_out, "works")?.get("job") == Some(&Value::Null) {
             return Err(missing("unconfirmed work counts in evidence"));
         }
