@@ -14,6 +14,9 @@ internal interface ISolveTexts
 {
     SolveReading Read();
 
+    /// <summary>Why a text of the solver's still waits for the session (<see cref="Unsent"/>), or null.</summary>
+    string? Waits => null;
+
     /// <summary>Saves (file.document.save) or drops (file.document.close with discard) the documents of a reading, as the solver
     /// chose for exactly these. Every one is checked before the first goes. Why not, or null.</summary>
     string? Choose(bool save, IReadOnlyList<HeldDocument> of, UserEvent? asked);
@@ -27,11 +30,13 @@ internal sealed class SolveTexts : ISolveTexts
 
     public SolveTexts(SessionServices services) => _services = services;
 
+    public string? Waits => _services.Unsent.Why;
+
     public SolveReading Read()
     {
         // The field's last change is the session's first. Then the session says which texts it has: what the window knew before may
         // leave one out.
-        _services.Gather?.Invoke();
+        _services.Give();
         var refused = _services.Field.Held();
         _services.Look();
         return new SolveReading(_services.Unsaved, _services.Back, _services.Kept, refused);

@@ -21,7 +21,8 @@ internal sealed record CodeText(Func<string> Text, Action<ScriptView> Show, stri
 
 /// <summary>
 /// The editor's code field as a view of the session's scripts. The session owns every text: each change goes to it in the same
-/// event, against the text that the field showed (<see cref="SessionServices.Edit"/>). The one text that is only here is a
+/// event, against the text that the field showed (<see cref="SessionServices.Edit"/>). While a long act has the session the field
+/// goes on, and what was typed waits (<see cref="Unsent"/>). The one text that is only here is a
 /// change that the session refused. The field then stops and keeps it until the solver chose. While the session or a log is
 /// shown, the field keeps its script for as long as that is open. With no script it is empty and takes no change.
 /// </summary>
@@ -70,12 +71,15 @@ internal sealed class ScriptField
         }
     }
 
-    /// <summary>The open script whose text the field shows as the session has it, or null.</summary>
-    public Document? Shows => _refused != null || _why != null ? null : _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true);
+    // What was typed and waits for the session, or null. The script that the field shows is held until it went.
+    private (string Name, string Words)? Waits => _services.Unsent.Of(this);
 
-    /// <summary>The refused text that is nowhere but here, or null: nothing may replace it, and nobody leaves without a question that
-    /// names it.</summary>
-    public (string Name, string Text)? Kept => _refused is { Copied: false } text ? (text.Name, text.Text) : null;
+    /// <summary>The open script whose text the field shows as the session has it, or null.</summary>
+    public Document? Shows => _refused != null || _why != null || Waits != null ? null : _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true);
+
+    /// <summary>The text that is nowhere but here, refused or not sent yet, or null: nothing may replace it, and nobody leaves
+    /// without a question that names it.</summary>
+    public (string Name, string Text)? Kept => _refused is { } text ? text.Copied ? null : (text.Name, text.Text) : Waits;
 
     /// <summary>The same as a reason, or null. A change that the field has not told of yet goes to the session first: a field tells of
     /// it at the end of the step, and a key or a click may come before that.</summary>
@@ -90,7 +94,7 @@ internal sealed class ScriptField
     public string? Held(Document of) =>
         Held() ?? (_refused is { } text && of.Kind == DocumentKind.Script && (of.Id == text.Of.Id || of == _services.Set.Active) ? Words : null);
 
-    private string Words => $"the session does not have what was typed in {_refused!.Name}: {_refused.Why}" + (_refused.Copied ? " · copied · take the session's text" : " · copy it or take the session's text");
+    private string Words => _refused == null ? _services.Unsent.Why! : $"the session does not have what was typed in {_refused!.Name}: {_refused.Why}" + (_refused.Copied ? " · copied · take the session's text" : " · copy it or take the session's text");
 
     /// <summary>Gives the session what the solver typed.</summary>
     public void Read()
@@ -101,23 +105,37 @@ internal sealed class ScriptField
         }
         _read = typed;
         var text = _crlf ? typed.Replace("\n", "\r\n", StringComparison.Ordinal) : typed;
-        // The text is kept here from the start, and goes only once the session has said that it has it.
+        // The text is kept from the start, and goes only once the session has said that it has it.
         var name = _services.Set.Documents.FirstOrDefault(document => shown.Is(document.Held))?.Name ?? shown.Id;
-        _refused = new Refusal(shown, name, text, SessionFeed.OutcomeUnknown, false);
-        var (made, why) = _services.Edit(shown, text);
+        _services.Unsent.Give(this, name, text, words => Goes(shown, name, words));
+    }
+
+    // Gives the session a text of the script as the field showed it, and of nothing else that is open by then: why it waits, or null.
+    private string? Goes(HeldDocument shown, string name, string text)
+    {
+        var (made, why, busy) = _services.Edit(shown, text);
+        if (busy)
+        {
+            return why;
+        }
         if (made != null)
         {
-            (_shown, _refused) = (made, null);
-            return;
+            _shown = made;
+            return null;
         }
-        _refused = _refused with { Why = why! };
+        _refused = new Refusal(shown, name, text, why!, false);
         Give(false);
+        return null;
     }
 
     /// <summary>The solver copies the refused text. It stays in view, and another script may take its place from here
-    /// on.</summary>
+    /// on. One that waits goes on to wait.</summary>
     public void Copy(Action<string> clipboard)
     {
+        if (_refused == null && Waits is { } waits)
+        {
+            clipboard(waits.Words);
+        }
         if (_refused is { } text)
         {
             clipboard(text.Text);
@@ -140,6 +158,10 @@ internal sealed class ScriptField
     public void Bind(bool again = false)
     {
         Read();
+        if (_refused == null && Waits != null)
+        {
+            return;
+        }
         var active = _services.Set.Active is { Kind: DocumentKind.Script } script ? script : null;
         var due = (active ?? _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true))?.Held;
         // A refused text goes for another script once the solver has a copy of it, or where the session has it after all and only its
@@ -189,7 +211,7 @@ internal sealed class ScriptField
     {
         if (_code is { } code)
         {
-            var text = _refused?.Text ?? (_shown == null ? code.Empty : _shown.Text ?? "");
+            var text = _refused?.Text ?? Waits?.Words ?? (_shown == null ? code.Empty : _shown.Text ?? "");
             code.Show(new ScriptView(text.Replace("\r\n", "\n", StringComparison.Ordinal), _refused != null ? Words : _why, other, _refused != null));
             _read = code.Text();
         }

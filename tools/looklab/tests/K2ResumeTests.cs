@@ -106,12 +106,13 @@ internal static partial class Program
             Equal(life.Reason(SessionLifecycle.New, null), null);
         }
         // Words that were typed and not entered: those that the solver agreed to lose are not asked about again, and others are.
-        foreach (bool more in new[] { false, true })
+        // A word that took the place of one is another, also under the same name.
+        foreach (string more in new[] { "", "Macro: two", "Core: one" })
         {
-            (_, K2ResumeHost host, SessionLifecycle life) = K2ResumeOpen(); var typed = new List<string> { "Core: one" }; life.Drops = () => typed;
+            (_, K2ResumeHost host, SessionLifecycle life) = K2ResumeOpen(); var typed = new List<Loss> { new("Core: one", Of: "word[1]") }; life.Drops = () => typed;
             Equal(K2ResumeRun(life), new SolveCall(SolveEnd.Asked)); Equal(host.Begun.Count, 0); Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Opens));
-            if (more) typed.Add("Macro: two"); host.Stands = true; Equal(K2LastSteps(life), new SolveCall(more ? SolveEnd.Asked : SolveEnd.Switched));
-            if (more) { Check(life.Question!.Lines.Any(line => line.EndsWith("Macro: two", StringComparison.Ordinal)), "the new word is not named"); Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); }
+            if (more == "Core: one") typed[0] = new(more, Of: "word[2]"); else if (more != "") typed.Add(new(more)); host.Stands = true; Equal(K2LastSteps(life), new SolveCall(more != "" ? SolveEnd.Asked : SolveEnd.Switched));
+            if (more != "") { Check(life.Question!.Lines.Any(line => line.EndsWith(more, StringComparison.Ordinal)), "the new word is not named"); Equal(life.Run(SessionLifecycle.Resume, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); }
             Equal((life.Open.Folder, host.Begun.Count), (K2ResumeTwo, 1));
         }
     }

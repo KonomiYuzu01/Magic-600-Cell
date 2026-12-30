@@ -4584,7 +4584,7 @@ class K2P2Lifecycle(unittest.TestCase):
         self.assertEqual(self.model.count("Send("), 5)
         self.assertIn("return Send(Resume, folder, start: true);", self.model)
         self.assertEqual(self.model.count(".Choose("), 1)
-        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, true)"))
+        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, drops)"))
         # Each of the two sheets makes the press's event where its own yes is pressed.
         self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
         self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Godot;
 using Magic600.Chrome;
 
@@ -10,23 +11,25 @@ namespace Magic600.Shell;
 /// </summary>
 public partial class Shell
 {
-    // The long act that runs, as the host said in this frame, the line that the window has for it, and whether the
-    // window's close waits for it.
+    // The long act that runs, as the host said in this frame, the line that the window has for it, and the window's close,
+    // which waits for it.
     private LongAct? _act;
     private string? _actLine;
-    private bool _closesThen;
-    // Whether the row of the last call runs on.
-    private bool _runs;
+    private readonly LongAct.Close _closesThen = new();
+    // Whether the row of the last call runs on, and whether that call was refused because of an act that runs.
+    private bool _runs, _kept;
 
     bool ISessionHost.Runs => _runs;
+
+    bool ISessionHost.Busy => _kept;
 
     /// <summary>Why the session does nothing now, or null: a long act has it.</summary>
     internal string? Busy => _act?.Why;
 
-    /// <summary>The same of a row that commits, undoes or is about the preview. The other rows go on, and the host refuses those
-    /// that need the session.</summary>
+    /// <summary>The same of a row, whichever it is: null for the few that need nothing of the session (<see cref="LongAct.Goes"/>).
+    /// </summary>
     internal string? Held(string row) =>
-        Presses.OfPreview(row) || _chrome?.Registry.Commands.TryGetValue(row, out var command) == true && command.Kind == "commit" ? Busy : null;
+        Busy is { } why && !LongAct.Goes(row, _chrome?.Registry.Commands.GetValueOrDefault(row)?.Kind) ? why : null;
 
     // A row that runs on is answered as a posted key is. It has no sweep, so no key waits for one.
     private void Runs(string row, ulong ticket) => _posted[ticket] = new PostedKey(row, _received, true, EventLog.Now(), EventLog.Now(), Row: true);
@@ -48,9 +51,8 @@ public partial class Shell
         {
             frame.Say(line);
         }
-        if (act is null && _closesThen)
+        if (_closesThen.Goes(act))
         {
-            _closesThen = false;
             Callable.From(BeginClose).CallDeferred();
         }
     }
@@ -63,12 +65,11 @@ public partial class Shell
         {
             FollowAct(library);
         }
-        if (_act is not { } act)
+        if (!_closesThen.Asked(_act))
         {
             return false;
         }
-        _closesThen = true;
-        _chrome?.Frame.Say(act.Closes);
+        _chrome?.Frame.Say(_act!.Closes);
         return true;
     }
 

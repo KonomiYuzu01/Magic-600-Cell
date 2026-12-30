@@ -81,6 +81,15 @@ internal interface IServicesAdapter : IShellAdapter
 internal static partial class ShellAdapters
 {
     public static IServicesAdapter Services { get; } = new ServicesAdapter();
+
+    /// <summary>The solver's texts that wait for the session, of every part of the window.</summary>
+    public static Unsent Unsent => OfTheWindow.Unsent;
+    // Whichever adapter is made first finds it.
+    private static class OfTheWindow { internal static readonly Unsent Unsent = new(); }
+
+    /// <summary>What the solver typed or records and the session does not have: a close loses it, and so does another solve.</summary>
+    public static IReadOnlyList<Loss> Typed() =>
+        Draft.Unentered.Concat(Record.Unsaved).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording ? new[] { new Loss(recording.Name, Of: recording.Of) } : Array.Empty<Loss>()).ToArray();
 }
 
 /// <summary>
@@ -129,7 +138,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             return;
         }
-        var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question);
+        var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!), Question, ShellAdapters.Unsent);
         services.Gather = ShellAdapters.Surfaces.Settle;
         services.ExportTargets = ShellAdapters.Macros.ExportTargets;
         services.KnownMacros = ShellAdapters.Macros.KnownNames;
@@ -146,6 +155,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         (_seat, _gate, _losses, _services, Solve) = (null, null, null, null, null);
         (_sheet, _decided) = (null, null);
         _macroSheet = null;
+        ShellAdapters.Unsent.Clear();
         ShellAdapters.Lifecycle.Texts(null);
     }
 
@@ -393,6 +403,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
         public string? Prepare() => _seat.Prepare();
 
+        public bool Waits => _seat.Waits();
+
         public (bool Taken, string Answer, string Why) Services() => Take("m6h_services", _library.Services(_host));
 
         public (bool Taken, string Answer, string Why) OpenFolder(string folder) => Take("m6h_open_folder", _library.OpenFolder(_host, folder));
@@ -573,11 +585,12 @@ public partial class Shell
     {
         var library = _hostLibrary!;
         _command = _answer = null;
-        _runs = false;
+        _runs = _kept = false;
         if (library.Act(_host, expect, row, args, out var job, out var ticket) != HostLibrary.Ok)
         {
             var why = library.LastError(_host);
             FollowSolve();
+            _kept = why != Told(why);
             return (false, 0, Told(why));
         }
         if (_runs = ticket != 0)
@@ -608,12 +621,9 @@ public partial class Shell
         {
             lost.Add(new Loss("A preview that is not committed"));
         }
-        lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));
-        lost.AddRange(ShellAdapters.Record.Unsaved.Select(words => new Loss(words)));
-        if (ShellAdapters.Macros.Recording is { } recording)
-        {
-            lost.Add(new Loss(recording));
-        }
+        // What waited for the session goes now, where that is free, and is not lost then.
+        ShellAdapters.Unsent.Go();
+        lost.AddRange(ShellAdapters.Typed());
         if (_chrome is { } chrome)
         {
             lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>

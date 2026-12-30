@@ -30,12 +30,15 @@ internal interface IServiceHost
     (bool Taken, string Answer, string Why) Result(string command, string request, string digest);
     /// <summary>Sends a row for the session that <paramref name="expect"/> says the solver saw (<see cref="Expect"/>).</summary>
     SentCall Send(string row, string args, UserEvent? asked, string expect);
+    /// <summary>Whether a key or an act is on its way, so that a text that waits would only be refused once more.</summary>
+    bool Waits => false;
 }
 
 /// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
 /// its id. Copies: it is the field's refused text, which can be copied. Saved: the yes to the question loses nothing of it, since the
-/// session writes it into its log then.</summary>
-internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false)
+/// session writes it into its log then. Of: exactly what is lost, its text or how far it has come, where the name does not say it: a
+/// yes to a question is for that and for nothing that has the same name later.</summary>
+internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "")
 {
     public const string Lost = "This would be lost:", Kept = "This would be saved:";
     /// <summary>Whether it is a text of the solver's, and not a job, a preview or a setting of the window.</summary>
@@ -88,7 +91,7 @@ internal sealed class SessionServices
     internal static Func<string, string?>? UnitSaveUnsaved { get; set; }
     internal static string? StartFolder { get; set; }
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
-        NoStep = "a step is a whole number, counted from 0", BusyWords = "the session is busy",
+        NoStep = "a step is a whole number, counted from 0", BusyWords = Unsent.Busy,
         OtherNow = "nothing was done: the file was chosen for another solve or a closed document";
     private const string LogEnd = ".c600log", ScriptEnd = ".6cs", MacroEnd = MacroFiles.Extension;
 
@@ -154,9 +157,9 @@ internal sealed class SessionServices
     // The files that are there and that a row of this opening did not write over, in the order of their questions (Asking).
     private readonly List<Replacing> _there = new();
 
-    public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null)
+    public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null, Unsent? unsent = null)
     {
-        (Set, _feed, _host, Question) = (set, feed, host, question ?? new LogImport());
+        (Set, _feed, _host, Question, Unsent) = (set, feed, host, question ?? new LogImport(), unsent ?? new Unsent());
         Field = new ScriptField(this);
         _seen = (long)feed.Latest;
         Enter(feed.Last?.Opening);
@@ -186,6 +189,18 @@ internal sealed class SessionServices
 
     /// <summary>The editor's code field.</summary>
     public ScriptField Field { get; }
+
+    /// <summary>The solver's texts that wait for the session, the field's among them.</summary>
+    public Unsent Unsent { get; }
+
+    /// <summary>Everything that was typed goes to the session now, as far as that takes it, before a question that is about all
+    /// texts.</summary>
+    public void Give()
+    {
+        Gather?.Invoke();
+        Field.Read();
+        Unsent.Go();
+    }
 
     /// <summary>What the window's own controls have not told of yet, each wherever it stands, also in the middle of an input method,
     /// goes to its document (<see cref="Surfaces.Settle"/>): before a question that is about all texts.</summary>
@@ -469,34 +484,35 @@ internal sealed class SessionServices
     }
 
     /// <summary>The field's change of a script: the session gets it at once, against the text that the field showed. The document
-    /// as it is then, or why the session did not say that it has the text.</summary>
-    public (HeldDocument? Made, string? Why) Edit(HeldDocument shown, string text)
+    /// as it is then, or why the session did not say that it has the text. Busy: it has done nothing with it, and the same edit may
+    /// go again.</summary>
+    public (HeldDocument? Made, string? Why, bool Busy) Edit(HeldDocument shown, string text)
     {
         var expect = Expect.Document(shown);
         var (taken, answer, why) = _host.Edit(expect, text);
         var told = taken ? ServiceAnswers.Edited(answer) : null;
         if (told is { Code: ServiceAnswers.Busy })
         {
-            // Keys are on their way. They are answered once, and the same edit goes again: still against what the field showed.
-            _host.Prepare();
+            // Keys are on their way. They are answered once, and the same edit goes again: still against what the field showed. No call
+            // waits for an act that takes long, and Prepare says which one that is.
+            var keeps = _host.Prepare();
             (taken, answer, why) = _host.Edit(expect, text);
             told = taken ? ServiceAnswers.Edited(answer) : null;
+            if (told is { Code: ServiceAnswers.Busy })
+            {
+                return (null, keeps == null ? BusyWords : ServiceAnswers.Plain(keeps), true);
+            }
         }
         _changed = true;
         if (told?.Made is { Unreadable: null } made && made.Is(shown) && made.Digest == ServiceAnswers.Hash(text) && _opening == shown.Opening)
         {
             made = shown.At(made, text);
             Set.Hold(made);
-            return (made, null);
+            return (made, null, false);
         }
         // What the window shows may be no more.
         _unread = true;
-        return (null, !taken ? ServiceAnswers.Plain(why) : told?.Code switch
-        {
-            ServiceAnswers.Stale => SessionGate.Changed,
-            ServiceAnswers.Busy => BusyWords,
-            _ => SessionFeed.OutcomeUnknown,
-        });
+        return (null, !taken ? ServiceAnswers.Plain(why) : told?.Code == ServiceAnswers.Stale ? SessionGate.Changed : SessionFeed.OutcomeUnknown, false);
     }
 
     /// <summary>The solver gives the field's refused text up: the field shows what the session has now.</summary>
@@ -527,8 +543,7 @@ internal sealed class SessionServices
     {
         var words = new List<string>();
         var losses = new List<Loss>();
-        Gather?.Invoke();
-        Field.Read();
+        Give();
         if (decided is { Next: null })
         {
             // The decision is for nothing that came since, so the session is asked for its documents once more.
@@ -613,6 +628,12 @@ internal sealed class SessionServices
     /// whose jobs ended. It asks the host only after a receipt or a result that calls for it.</summary>
     public void Settle()
     {
+        // What waited goes before anything is read anew.
+        if (Unsent.Why != null && !_host.Waits)
+        {
+            Field.Read();
+            Unsent.Go();
+        }
         if (_opening != null)
         {
             Refresh(false);

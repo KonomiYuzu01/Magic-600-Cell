@@ -84,10 +84,10 @@ internal static partial class Program
     private static void K2ClickTheWindowSendsTheScriptsRowAlone()
     {
         string own = Repo(K2ClickViews).Replace("\r\n", "\n"), give = K2P4Body(own, "private void Give(HostLibrary library, AdapterSeat seat)");
-        K2P4InOrder(give, "a gift", "return;", "ShellAdapters.Services.Held()", "library.OwnViewGive(seat.Host, asks.Number, gift)", "_view.Took();", "OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row,", "library.OwnViewLeave(seat.Host, asks.Number, true);");
+        K2P4InOrder(give, "a gift", "return;", "seat.Busy() ?? ShellAdapters.Services.Held()", "library.OwnViewGive(seat.Host, asks.Number, gift)", "_view.Took();", "OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row,", "library.OwnViewLeave(seat.Host, asks.Number, true);");
         K2P4InOrder(K2P4Body(own, "private void Again(HostLibrary library, AdapterSeat seat)"), "the key", "_wish = null;", "seat.Prepare()", "library.OwnViewAgain(seat.Host, of)", "OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row, asked)", "library.OwnViewLeave(seat.Host, 0, false);");
         K2P4InOrder(K2P4Body(own, "public void Step(ulong adopted)"), "a frame", "_view.Follow(host)", "_view.Clicked(D02.ShellPick.Pressed.Count,", "Dress(seat);",
-            "if (seat.Waits() || D02.ShellPick.Picking || ShellAdapters.Find.Seeks || !ShellAdapters.Filters.Told)", "return;", "Give(library, seat);", "Again(library, seat);");
+            "if (seat.Busy() == null && (seat.Waits() || D02.ShellPick.Picking || ShellAdapters.Find.Seeks || !ShellAdapters.Filters.Told))", "return;", "Give(library, seat);", "Again(library, seat);");
         Equal(Regex.Matches(own, @"\b(Give|Again)\(library, seat\);").Count, 2, "a run begins elsewhere too");
         // Only a click on the puzzle is for the script that waits: the next unfinished piece and a name typed into the field select, and no more.
         string pick = Repo("renderer/shell/project/D02/ShellPick.cs"); Equal(Regex.Matches(pick, @"\bPressed = \(").Count, 1, "something else counts as a click on the puzzle");

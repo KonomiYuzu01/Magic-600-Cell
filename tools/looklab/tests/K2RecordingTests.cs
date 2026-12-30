@@ -378,7 +378,7 @@ internal static partial class Program
         Equal((macros.Why(RecordingCall.Start, SolveRecordings.StartNamed), macros.Recordings.Running), (null, null));
         macros.Take(host.Start("r1")); K2MacFrames(macros, host);
         Equal((macros.Recordings.Capturing, macros.Recordings.CapturedSteps), ("r1", 0L));
-        Equal(macros.Recordings.Running, "The recording r1 that still runs, 0 steps", "a close or another solve would lose it");
+        Equal(macros.Recordings.Running?.Name, "The recording r1 that still runs, 0 steps", "a close or another solve would lose it");
         macros.Take(host.Turn(2)); K2MacFrames(macros, host); Equal(macros.Recordings.CapturedSteps, 1L);
         macros.Take(host.Turn(3)); K2MacFrames(macros, host); Equal(macros.Recordings.CapturedSteps, 2L);
         macros.Take(host.Turn(-2)); K2MacFrames(macros, host); Equal(macros.Recordings.CapturedSteps, 3L);

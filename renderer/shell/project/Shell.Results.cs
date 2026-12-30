@@ -61,7 +61,7 @@ public partial class Shell : ISessionHost
         }
         var seat = new AdapterSeat(chrome.Frame, chrome.Registry, chrome.Feed, _hostLibrary, _host, chrome.Why,
             chrome.RunAsked, Gate.Send, Switched);
-        seat = seat with { Prepare = ((ISessionHost)this).Prepare, SendOn = Gate.Send, Panes = PiecePanes, Waits = () => KeysWaiting, Follow = FollowSolve };
+        seat = seat with { Prepare = ((ISessionHost)this).Prepare, SendOn = Gate.Send, Panes = PiecePanes, Waits = () => KeysWaiting, Busy = () => Busy, Follow = FollowSolve };
         if (_evidence is { } record) seat = seat with { Evidence = record.Evidence };
         _attached = true;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
@@ -171,7 +171,7 @@ public partial class Shell : ISessionHost
     (bool Taken, ulong Job, string? Why) ISessionHost.Invoke(string row, string args)
     {
         var library = _hostLibrary!;
-        _runs = false;
+        _runs = _kept = false;
         // K2 P2: the host ends the keys on their way before it takes the row, so they end here first: after one that opened
         // another solve, the row is not that one's.
         var opened = _openRevision;

@@ -106,6 +106,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     // What tells the sounds of the open solve's events.
     private ReceiptSounds? _heard;
     private SolveTime? _time;
+    // Whether the line of an opening stands above the views: it goes with the opening, however that ended.
+    private bool _opens;
     private static double Now => Time.GetTicksMsec() / 1000.0;
 
     public string? Missing => null;
@@ -123,7 +125,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         Events.Step(adopted);
         // The other packages' step comes first: it is still about the window as it was.
-        if (_lifecycle?.Starts == true)
+        if (_opens || _lifecycle?.Starts == true)
         {
             Callable.From(OpensLast).CallDeferred();
         }
@@ -144,17 +146,15 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         if (lifecycle.Opening is not { } opening)
         {
             line?.QueueFree();
+            _opens = false;
         }
         else if (line is null)
         {
             line = ChromeWidgets.Tool(lifecycle.OpeningWords!, "");
             (line.Name, line.AutowrapMode, line.Alignment) = ("OpensLast", TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left);
-            line.Pressed += () =>
-            {
-                seat.Library?.CancelJob(seat.Host, HostLibrary.JobOpening, opening.Job, out _);
-                lifecycle.Follow();
-            };
+            line.Pressed += lifecycle.StopOpening;
             readouts.AddChild(line);
+            _opens = true;
         }
         else
         {
@@ -195,7 +195,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
-        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Draft.Unentered.Concat(ShellAdapters.Record.Unsaved).Concat(ShellAdapters.Macros.Recording is { } recording ? new[] { recording } : Array.Empty<string>()).ToArray(), Texts = () => _texts };
+        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = ShellAdapters.Typed, Texts = () => _texts };
         // The launcher's switch for every run that brings a session of its own. Any other window is the solver's.
         var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";
         lifecycle.Begins(measured, folder);
@@ -235,7 +235,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         // The mix goes on by one step in each frame of its question. How it ended is asked once nothing else is.
         _sheet.Framed = () =>
         {
-            _time?.Step(Now, seat.Waits());
+            _time?.Step(Now, seat.Waits(), seat.Busy());
             lifecycle.Mix?.Step();
             if (lifecycle.Mix is { Live: false } && seat.Frame.OpenOverlay is null)
             {
@@ -258,7 +258,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             // development name (RowWords.Plain), so the adapter says it.
             Ended(seat, started);
         }
-        _time?.Step(Now, seat.Waits());
+        _time?.Step(Now, seat.Waits(), seat.Busy());
     }
 
     public void Texts(ISolveTexts? texts) => _texts = texts;

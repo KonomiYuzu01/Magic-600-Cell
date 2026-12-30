@@ -314,7 +314,8 @@ internal static partial class Program
         }
         // Keys on their way are answered once, and the same edit goes again; while more of them come, the session is busy.
         var (last, field) = K2P3Script(); last.Posted.Enqueue(("nothing", () => { })); field.Type("typed"); Equal((last.Texts, last.Count("edit " + a)), ("typed", 2), "an edit over a key");
-        last.Posted.Enqueue(("nothing", () => { })); last.After("prepare", () => last.Posted.Enqueue(("nothing", () => { }))); field.Type("typed on"); Check(last.Texts == "typed" && field.View!.Unavailable!.Contains(SessionServices.BusyWords, StringComparison.Ordinal), "a busy session: " + field.View!.Unavailable);
+        last.Posted.Enqueue(("nothing", () => { })); last.After("prepare", () => last.Posted.Enqueue(("nothing", () => { }))); field.Type("typed on"); Equal((last.Texts, field.Editable, last.Services.Field.Held()), ("typed", true, SessionServices.BusyWords), "a busy session");
+        last.Prepare(); last.Services.Settle(); Equal((last.Texts, field.Text, last.Services.Field.Held()), ("typed on", "typed on", null), "after it");
     }
 
     // P3-28: while the session does not have what was typed, nothing runs that would leave it behind or go without it: the rows of the
