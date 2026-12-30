@@ -282,8 +282,9 @@ type Words = HashMap<String, (u64, Option<Arc<Maker>>)>;
 /// ([`Preview::literal`]), each with who made it, where the layer knows that: every word that a run gave, printed or
 /// proposed, with a preview or without, and a word that the history or a playback gives back. A draft does not say where
 /// its letters come from, so a word equal to one of these is not known to be typed, and it is the work of the one that
-/// handed it out last. The newest [`PROPOSED`] stand. A store keeps the words of programs ([`Store::hand_out`]), so they
-/// stand after a reopen too; the others are remembered for one opening.
+/// handed it out last. The newest [`PROPOSED`] stand. A store keeps the words that runs gave and those read from a macro
+/// that is not the solver's alone ([`Store::hand_out`]), so they stand after a reopen too; the others are remembered for one
+/// opening.
 #[derive(Default)]
 pub(super) struct Proposed {
     /// Shared with the drafts that were admitted and wait for their literal digest ([`Entered`]): each sees the words that
@@ -325,11 +326,12 @@ impl Proposed {
         self.words.get(word).map(|(_, maker)| maker.as_deref())
     }
 
-    /// The lines of the newest words with a program's block, the oldest first, in at most `limit` bytes.
+    /// The lines of the newest words that somebody else than the solver had a part in, the oldest first, in at most `limit`
+    /// bytes.
     fn lines(&self, limit: usize) -> String {
         let made = |word: &String| Some((word.clone(), self.words[word].1.clone()?));
         let mut groups: Vec<(Arc<Maker>, Vec<String>)> = Vec::new();
-        for (word, maker) in self.turns.values().filter_map(made).filter(|(_, maker)| by_program(&maker.block)) {
+        for (word, maker) in self.turns.values().filter_map(made).filter(|(_, maker)| library::others(&maker.block)) {
             match groups.last_mut().filter(|(last, _)| *last == maker) {
                 Some((_, words)) => words.push(word),
                 None => groups.push((maker, vec![word])),
@@ -469,9 +471,14 @@ impl<S: Store> CommandLayer<S> {
     /// script's, with its class and assistance. [`CommandLayer::finish_run`] does this for the word that it is given; the
     /// host does it for every other word of the output. A text that only spells a word is none of them.
     pub fn run_handed_out(&mut self, words: Vec<String>, block: &str, document: Option<String>) {
+        self.keep_handed_out(words, Maker { import: None, block: block.to_owned(), document });
+    }
+
+    /// Remembers `words`, literal digests of Full words, as those of `maker`, and has the store keep the ones whose maker is
+    /// another than before, so that they stand after a reopen.
+    pub(super) fn keep_handed_out(&mut self, words: Vec<String>, maker: Maker) {
         // A block that a commit could not keep would keep the solver from the word, so such a word is only not typed.
-        let reads = crate::store::block_reads(block);
-        let maker = reads.then(|| Arc::new(Maker { import: None, block: block.to_owned(), document }));
+        let maker = Some(maker).filter(|maker| crate::store::block_reads(&maker.block)).map(Arc::new);
         let from = words.len().saturating_sub(PROPOSED);
         let words = words.into_iter().skip(from).filter(|word| sha256(word));
         let proposed = &mut self.ledger.proposed;
@@ -510,7 +517,7 @@ impl<S: Store> CommandLayer<S> {
     /// the solver had a part in.
     pub(super) fn handed_out(&self, letters: &[i64]) -> Option<&Maker> {
         let word = crate::macros::literal_digest(Alphabet::Full, letters);
-        self.known_maker(&word).filter(|maker| !library::own_block(&maker.block, &[]))
+        self.known_maker(&word).filter(|maker| library::others(&maker.block))
     }
 
     /// The maker of a word on the list, unless the host's reader no longer reads its block: a commit would be refused with
@@ -928,20 +935,23 @@ mod tests {
         ] {
             assert_eq!(Maker::read(bad.as_bytes()), None, "{bad}");
         }
-        // The whole list is written in the order of its words, a line for each run of one maker, and the newest stay.
+        // The whole list is written in the order of its words, a line for each run of one maker, and the newest stay. A word
+        // of somebody else's macro is kept as a program's is; the solver's own word and one of an unknown maker are not.
         let mut proposed = Proposed::default();
         let other = Arc::new(Maker { document: None, ..maker.clone() });
         for (n, maker) in [(1, &Arc::new(maker)), (2, &other), (3, &other)] {
             proposed.add(word(n), Some(maker.clone()));
         }
-        proposed.add(word(4), Some(Arc::new(Maker { import: None, block: "{}\n".into(), document: None })));
-        proposed.add(word(5), None);
+        for (n, block) in [(4, "{}\n"), (5, crate::macros::MACRO_PROVENANCE)] {
+            proposed.add(word(n), Some(Arc::new(Maker { import: None, block: block.into(), document: None })));
+        }
+        proposed.add(word(6), None);
         let read = |lines: String| -> Vec<Vec<String>> {
             lines.split('\n').filter_map(|line| Maker::read(line.as_bytes())).map(|(_, words)| words).collect()
         };
         let all = proposed.lines(HANDED_BYTES);
-        assert_eq!(read(all.clone()), [vec![word(1)], vec![word(2), word(3)]]);
-        assert_eq!(read(proposed.lines(all.len() - 1)), [vec![word(2), word(3)]]);
+        assert_eq!(read(all.clone()), [vec![word(1)], vec![word(2), word(3)], vec![word(4)]]);
+        assert_eq!(read(proposed.lines(all.len() - 1)), [vec![word(2), word(3)], vec![word(4)]]);
     }
 
     #[test]

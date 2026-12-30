@@ -132,6 +132,10 @@ internal static partial class Program
         public SentCall Send(string row, string args, UserEvent asked, string expect) => gate.Send(row, args, asked, expect);
         public HostPreview? Preview() => HostPreview.Read(state);
         public string? Held() => Away;
+        public Func<SolveTold<SolveHistoryPage>?>? Heads;
+        public SolveTold<SolveHistoryPage>? Head() => Heads?.Invoke();
+        // Another window drew and staged the scramble, and went.
+        public void Staged() { do { Shows((string?)steps[at + 1]["row"], steps[++at]); ((ISessionHost)this).Read(); } while (!steps[at + 1].ContainsKey("row")); }
         public void Tell() => Told++;
 
         public (ulong Done, ulong Total)? Progress(ulong job)
@@ -272,7 +276,7 @@ internal static partial class Program
         host.Run(mix);
         Equal(mix.At, MixAt.Unknown);
         Equal(life.Mixing!.Title, "It is not known whether the solve is mixed");
-        Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.CloseWord });
+        Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.CloseWord, "[" + SessionLifecycle.Exit + "]" });
         calls = host.Calls.Count; mix.Again(K2P2Press); mix.Step();
         Equal(host.Calls.Count, calls, "unknown outcome offered second mix");
 
@@ -399,7 +403,7 @@ internal static partial class Program
         var seen = new List<string>();
         void Collect()
         {
-            seen.Add(mix.Words);
+            seen.Add(mix.Words!);
             if (mix.Held != null) seen.Add(mix.Held);
             if (mix.Why != null) seen.Add(mix.Why);
             if (mix.Left != null) seen.Add(mix.Left);

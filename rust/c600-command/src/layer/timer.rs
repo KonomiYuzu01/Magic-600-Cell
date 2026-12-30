@@ -207,11 +207,25 @@ impl<S: Store> CommandLayer<S> {
         let _ = self.pause_timer();
     }
 
-    pub(super) fn pause_before_steps(&mut self, direction: Direction, count: u64) -> Result<(), Error> {
-        let steps = self.stack(History::Moves, direction).iter().rev().take(count as usize);
-        if self.timer_open() && steps.into_iter().any(|&n| self.crosses_solve(n)) {
-            self.pause_timer()?;
+    /// Stops the time in front of steps that leave the solve, and only when they get there: a way that ends before leaves
+    /// the solve its time. Each step runs under the locks that its action was made under, so what refuses one is a lock
+    /// that it lets go without the solver's word (LI.26). An undo of the opening lands whole or not at all.
+    pub(super) fn pause_before_steps(&mut self, direction: Direction, count: u64, confirm: bool) -> Result<(), Error> {
+        let steps: Vec<u64> =
+            self.stack(History::Moves, direction).iter().rev().take(count as usize).copied().collect();
+        let Some(edge) = steps.iter().position(|&n| self.crosses_solve(n)).filter(|_| self.timer_open()) else {
+            return Ok(());
+        };
+        let whole = direction == Direction::Undo && self.opening_undo.is_some();
+        let mut locked = self.protected.orbits();
+        for step in &steps[..if whole { steps.len() } else { edge }] {
+            let Some(Change::Protection { before, after }) = self.changes.get(step) else { continue };
+            let to = if direction == Direction::Undo { before } else { after };
+            if !confirm && locked.iter().any(|orbit| !to.contains(orbit)) {
+                return Ok(());
+            }
+            locked = to;
         }
-        Ok(())
+        self.pause_timer()
     }
 }

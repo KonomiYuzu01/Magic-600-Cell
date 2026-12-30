@@ -12,7 +12,7 @@ namespace Magic600.Shell;
 public partial class Shell
 {
     private UnitSignals? _unit;
-    private bool _unitClose, _unitFrameSubmitted, _unitUnsaved;
+    private bool _unitClose, _unitFrameSubmitted;
     private long _unitCloseWaitStart;
     private ulong _deviceEpoch, _unitOpenRevision;
     private UnitBackdrop? _unitBackdrop;
@@ -69,7 +69,7 @@ public partial class Shell
 
     private bool PrepareUnitClose()
     {
-        if (!_unitClose) { FinishUnitLeave(); return true; }
+        if (!_unitClose) { UnitEnd.Asks(); return true; }
         _chrome?.Frame.OpenOverlay?.Close();
         ((ISessionHost)this).Read();
         if (_chrome is { } chrome)
@@ -83,32 +83,16 @@ public partial class Shell
                     GetTree().CreateTimer(0.1).Timeout += BeginClose;
                     return false;
                 }
+                // The driver gives the whole end 60 seconds, so the file that is still being written goes with the program.
+                UnitEnd.Loses();
             }
         }
         _unitCloseWaitStart = 0;
-        SessionServices.UnitClose = true;
-        SessionServices.UnitSaveUnsaved = _unit is { } u ? u.SaveUnsaved : null;
-        SessionServices.UnitUnsaved = false;
+        UnitEnd.Begins(_unit is { } u ? u.SaveUnsaved : null);
         return true;
     }
 
-    private void FinishUnitLeave()
-    {
-        _unitUnsaved |= SessionServices.UnitUnsaved;
-        if (_unitUnsaved) SessionLifecycle.UnitUnsaved = true;
-        SessionServices.UnitClose = false;
-        SessionServices.UnitSaveUnsaved = null;
-        SessionServices.UnitUnsaved = false;
-    }
-
-    private void NoteUnitCloseResult(bool stays, string error)
-    {
-        if (!UnitSignals.CloseRefused(stays, error)) return;
-        if (!_unitUnsaved && _unit is { } u) foreach (var doc in ShellAdapters.Services.Set.Documents.Where(d => d.Dirty)) u.SaveUnsaved(doc.Text);
-        _unitUnsaved = SessionLifecycle.UnitUnsaved = true;
-    }
-
-    private void CloseUnit() { _unit?.Dispose(); _unit = null; _unitClose = _unitUnsaved = false; _unitCloseWaitStart = 0; SessionServices.StartFolder = null; SessionLifecycle.UnitUnsaved = false; FinishUnitLeave(); }
+    private void CloseUnit() { _unit?.Dispose(); _unit = null; _unitClose = false; _unitCloseWaitStart = 0; SessionServices.StartFolder = null; UnitEnd.Clear(); }
 
     private static void LockUnitWindow()
     {

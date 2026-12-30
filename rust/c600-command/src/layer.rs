@@ -885,6 +885,11 @@ struct Meta {
     confirm: bool,
 }
 
+/// Whether the solver confirmed what `invocation` asks for.
+fn confirms(invocation: &Invocation) -> bool {
+    invocation.args.get("confirm") == Some(&Value::Bool(true))
+}
+
 impl Meta {
     fn of(caller: &Caller, invocation: &Invocation, request: &str) -> Meta {
         Meta {
@@ -892,7 +897,7 @@ impl Meta {
             command: invocation.command.clone(),
             row: invocation.row.clone(),
             request: request.to_owned(),
-            confirm: invocation.args.get("confirm") == Some(&Value::Bool(true)),
+            confirm: confirms(invocation),
         }
     }
 
@@ -5092,7 +5097,7 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
         if history == History::Moves {
-            self.pause_before_steps(direction, 1)?;
+            self.pause_before_steps(direction, 1, confirms(invocation))?;
         }
         if matches!((history, direction), (History::Moves, Direction::Undo))
             && self.opening_undo.as_ref().is_some_and(|gate| gate.target == hint.target)
@@ -5154,7 +5159,7 @@ impl<S: Store> CommandLayer<S> {
         if binding.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
-        self.pause_before_steps(direction, of)?;
+        self.pause_before_steps(direction, of, confirms(invocation))?;
         if direction == Direction::Undo && self.opening_undo.is_some() {
             return self.undo_opening(caller, invocation);
         }
@@ -6655,20 +6660,18 @@ impl<S: Store> CommandLayer<S> {
                 (p.word.clone(), p.rotations.clone())
             }
         };
-        // What the preview's computation derived for this head; another word is derived below.
-        let derived = self.derived_word(id);
-        if derived.as_ref().is_some_and(|value| value.digest != post) {
+        // What the preview's computation derived for this head, or the word derived now.
+        let derived = self.derived_word(id).map_or_else(|| self.pose_word(&word), Ok)?;
+        if derived.digest != post {
             return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
         }
         // The scramble begins a solve: the time that runs stops first and stays with the solve that ends.
         if hidden_scramble && self.timer_open() {
             self.pause_timer()?;
         }
-        let mut adoption = self.plan_poses(Meta::of(caller, invocation, request), word, None, rotations, derived)?;
+        let meta = Meta::of(caller, invocation, request);
+        let mut adoption = self.plan_poses(meta, word, None, rotations, Some(derived))?;
         adoption.preview = Some(id);
-        if adoption.transaction.post != post {
-            return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
-        }
         self.transact(adoption)
     }
 
@@ -6773,7 +6776,12 @@ impl<S: Store> CommandLayer<S> {
     /// long the session. A reopen replays a stored pose move or word commit through this derivation too, so one that
     /// would move a protected piece leaves the layer in read-only recovery before it with the engine's code.
     fn pose_word(&self, word: &[Twist]) -> Result<Jumbled, Error> {
-        let (Some(twists), Some(head)) = (&self.twists, &self.jumbled) else {
+        self.pose_word_after(self.jumbled.as_ref(), word)
+    }
+
+    /// [`CommandLayer::pose_word`] from another value than the head's.
+    fn pose_word_after(&self, from: Option<&Jumbled>, word: &[Twist]) -> Result<Jumbled, Error> {
+        let (Some(twists), Some(head)) = (&self.twists, from) else {
             let detail = "a pose move needs Jumble on under the pinned twist menu";
             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         };

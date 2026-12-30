@@ -8,10 +8,13 @@
 //!
 //! The frames are a fake core's; none of this is Windows, input or GPU evidence.
 
+#[path = "../../host/tests/clock/mod.rs"]
+mod clock;
 mod driver;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use c600_kernel::json::{self, Value};
@@ -346,13 +349,17 @@ fn the_windows_tests_have_the_hosts_own_answers() {
     kept.keep("export, asked", text(&export.canonical()));
     kept.keep("export", research.ended(&research.invoke("research.bundle.export", &export)));
 
-    // A row that is stopped, and the close.
+    // A row that is stopped, and the close. The worker is held before the row, so the stop does not come after its end.
+    let ((gate, pass), handle) = (clock::Gate::new(), host.host);
+    // SAFETY: a live handle, used on this thread only and between calls.
+    unsafe { &mut *handle }.watch_research(Some(Arc::new(move || pass.block())));
     let stopped = research.invoke("research.archive.import", &import(&[R01, R01_CHECK]));
     let Value::Int(job) = at(&stopped, "job") else { panic!("no job") };
     let mut ended = 0;
     // SAFETY: a live handle and a writable flag.
     host.ok(unsafe { m6h_job_cancel(host.host, M6H_JOB_RESEARCH, job as u64, &mut ended) }, "stop");
     assert_eq!(ended, 1);
+    gate.release("the stop waited for the row");
     kept.keep("import, stopped", research.ended(&stopped));
     // SAFETY: a live handle.
     host.ok(unsafe { m6h_research_close(host.host) }, "close");

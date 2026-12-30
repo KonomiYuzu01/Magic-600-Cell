@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
 using Magic600.Shell;
@@ -10,6 +12,9 @@ using Magic600.Shell.Editor;
 // K2 P4-30: opening and saving files as a person does. A row of files without a file asks the system's file dialog (FileChoice),
 // a document has its file again after a restart, and one that has not says why. The rules are run against K2P3Host.cs; the host's
 // own half is rust/c600-session/tests/recovery.rs. Program.cs registers this list once.
+// What must never happen where a dialog stands at the close: the window goes over it at once, at the first close or at a later one; the
+// window cannot be closed, because the dialog does not answer; a hidden window is asked in the dialog's place; a file that the solver
+// chose meanwhile is not written, and nobody says so.
 internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2FilesTests() => new Action[]
@@ -19,7 +24,12 @@ internal static partial class Program
         K2FilesAFileThatChangedOutsideStays, K2FilesAnotherWindowsTextStays, K2FilesAChoiceIsForWhatIsShown, K2FilesAFileThatIsNoTextIsNotChosen,
         K2FilesAChoiceStandsInItsPane, K2FilesTheImportSaysWhatIsTrue, K2FilesNoPathIsShownOrSent,
         K2FilesTheWindowHasOneDialog, K2FilesSavedMeansInItsFile, K2FilesTheWindowGoesAfterItsDialog, K2FilesADialogThatDoesNotAnswerKeepsNoWindow,
-        K2FilesEveryWayOutWaitsForTheDialog, K2FilesTheIconIsTheOneDrawnForTheSize,
+        K2FilesEveryWayOutWaitsForTheDialog, K2FilesTheIconIsTheOneDrawnForTheSize, K2FilesAFileChosenInTheCloseIsWrittenOrSaid,
+        K2FilesD136AskNullSendsTypedNotOpened, K2FilesD137FailedProgramTextClearsAuthor,
+        K2FilesD160OverlayChangeRefreshesImportingScript, K2FilesD164RecordExportFileAppearsDuringJob,
+        K2FilesD165RecordEraseBackResetSecondExportAndButtons, K2FilesD171LockedFileDigestNotCachedForever,
+        K2FilesD173VoidRepeatsAndWaitStandsLate, K2FilesX1ActivateHoldsForStandingTextOnly,
+        K2FilesX2PaletteAllowsImeForAliasAndMacroName, K2FilesX3SaveAsTellsDuplicateScriptName,
     }.Select(run => (run.Method.Name, run));
 
     // Windows asks for a size by the screen's scale (100 %: 16 and 32; 125 %: 20 and 40), and each was drawn for itself.
@@ -333,13 +343,35 @@ internal static partial class Program
     private static void K2FilesADialogThatDoesNotAnswerKeepsNoWindow()
     {
         var host = K2Left(); host.File("b.6cs", "b"); host.Picks(K2Open); string before = host.Picture; Check(!host.Shuts(), "it goes at once");
-        host.Tick(FileChoice.Patience - 1); Equal(host.Went, 0, "it goes too soon"); host.Tick(); Equal((host.Went, host.Closes), (1, 1), "after its time"); host.Tick(2 * FileChoice.Patience); Equal((host.Went, host.Closes), (1, 1), "twice");
+        // A question of the dialog's own over it may have taken the first request, so it gets one more in the middle of its time.
+        host.Tick(FileChoice.Patience / 2 - 1); Equal(host.Closes, 1, "it is asked again at once");
+        host.Tick(FileChoice.Patience / 2); Equal(host.Went, 0, "it goes too soon"); host.Tick(); Equal((host.Went, host.Closes), (1, 2), "after its time"); host.Tick(2 * FileChoice.Patience); Equal((host.Went, host.Closes), (1, 2), "twice");
         Check(host.Shuts(), "the close that follows waits once more"); Equal(host.Picks(K2SaveAs), FileChoice.Standing, "a second dialog over it");
         host.Picked(K2P3Path("b.6cs")); Check(host.Picture != before, "the file of the solver who stayed is lost"); Equal((host.Picks(K2Open), host.Dialogs, host.Shuts()), (null, 2, false), "the next dialog");
-        host.Tick(FileChoice.Patience); host.Files.Drop(); host.File("c.6cs", "c"); before = host.Picture; host.Picked(K2P3Path("c.6cs")); Equal((host.Picture, host.Went, host.Closes), (before, 2, 2), "an answer after the window went");
-        Equal((host.Picks(K2Open), host.Shuts(), host.Closes), (null, false, 3), "a window that came back");
+        host.Tick(FileChoice.Patience); host.Files.Drop(); host.File("c.6cs", "c"); before = host.Picture; host.Picked(K2P3Path("c.6cs")); Equal((host.Picture, host.Went, host.Closes), (before, 2, 4), "an answer after the window went");
+        Equal((host.Picks(K2Open), host.Shuts(), host.Closes), (null, false, 5), "a window that came back");
+        // The solver stayed, and the dialog still stands: the next close asks it anew, and does not go over it at once.
+        host = K2Left(); host.Picks(K2Open); host.Shuts(); host.Tick(FileChoice.Patience); Check(host.Shuts(), "the close that waited waits again"); int closes = host.Closes; Check(!host.Shuts(), "a later close goes over the dialog"); Equal(host.Closes, closes + 1); host.Picked(null); host.Tick(2); Equal(host.Went, 2);
         // Its window may not be up yet when the close comes: it is asked as soon as it is, once.
         host = K2Left(); host.DialogUp = false; host.Picks(K2Open); host.Shuts(); host.Tick(2); Equal(host.Closes, 0); host.DialogUp = true; host.Tick(3); Equal((host.Closes, host.Went), (1, 0), "a dialog that comes up late");
+    }
+
+    // Never: a file that the solver chose while the window was closing is not written, and nobody says so. One that is there needs their
+    // yes, which nobody asked for any more, since nothing else was unsaved.
+    private static void K2FilesAFileChosenInTheCloseIsWrittenOrSaid()
+    {
+        foreach (bool shown in new[] { false, true })
+        {
+            var host = K2Left(); host.File("there.6cs", "theirs"); host.Picks(K2SaveAs); host.Shuts(); host.Picked(K2P3Path("there.6cs"));
+            // The window's own question about the file may stand by now, or not yet.
+            if (shown) Check(host.Asks() != null, "the file's question"); host.Tick(2); Equal(host.Went, 1);
+            string asks = host.Leaves(); Check(asks.Contains("there.6cs` was not written: it is there already", StringComparison.Ordinal), "the close goes on without a word: " + asks);
+            // The question of the close takes the place of the other one. Their yes ends both, and the file is as it was.
+            Equal(host.Asks(), null); Equal(host.Decides(), "", "the solver is asked twice"); Equal(host.Disk[K2P3Path("there.6cs")], "theirs");
+        }
+        // One that they answered before is no matter of the close.
+        foreach (bool yes in new[] { false, true }) { var host = K2Left(); host.File("there.6cs", "theirs"); host.Picks(K2SaveAs); host.Picked(K2P3Path("there.6cs")); Check(host.Asks() != null, "no question"); if (yes) host.Yes(); else host.No(); Equal(host.Leaves(), "", "a question that was answered"); }
+        string adapter = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/ShellAdapters.Services.cs")).Split("private void AskFile()")[1].Split("\n    }\n")[0]; Check(adapter.Contains("() => services.Left(file)", StringComparison.Ordinal), "a question that was left stands on");
     }
 
     // In the window's source: the one way out lets the dialog go after the keys on their way, which may open one, and before the session
@@ -354,6 +386,8 @@ internal static partial class Program
         }
         Check(Part(At("ShellAdapters.Lifecycle.cs"), "private static void Leave(AdapterSeat seat)").Contains("NotificationWMCloseRequest"), "the row that exits goes another way");
         Check(dialogs.Contains("PostMessageW(") && !Regex.IsMatch(dialogs, "SendMessage|Sleep|WaitFor"), "the frame waits for the dialog");
+        // A hidden window of the same kind is none that could answer.
+        Check(Regex.IsMatch(dialogs, @"&& IsWindowVisible\(at\)\) there \|= PostMessageW\("), "a window that nobody sees counts as the dialog");
     }
 
     // Never 4 and never 5, in the window's source: one chooser, the engine's native dialog on its own thread, no dialog node of the
@@ -365,5 +399,219 @@ internal static partial class Program
         Equal(string.Join(",", others), "FileDialogs.cs", "who opens a dialog"); Check(dialogs.Contains("DisplayServer.FileDialogShow(") && dialogs.Contains("FileChoice Files { get; } = new(Show"), "the chooser");
         Check(adapter.Contains("FileDialogs.Ask(seat, command, question") && adapter.Contains("ReferenceEquals(_services, services)"), "the documents' rows"); Check(research.Contains("FileDialogs.Ask(") && research.Contains("ReferenceEquals(Desk.Model, opening)"), "the research's rows");
         Check(!Regex.IsMatch(dialogs, @"GD\.|Log\b|PushError|PushWarning|e\.Message"), "the chooser writes a log or an exception's words");
+    }
+
+    // D-136 (source check: EditorPanel requires Godot + native editor/host libraries):
+    // when Show runs with anew == false and _ask == null, it must send Typed, never Opened.
+    private static void K2FilesD136AskNullSendsTypedNotOpened()
+    {
+        string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs");
+        string show = K2P4Body(panel, "private void Show(ScriptView view)");
+        Check(!show.Contains("else if (anew || _ask == null)", StringComparison.Ordinal), "Show sends Opened when _ask == null and anew is false");
+        Check(panel.Contains("private void Sync(string route = Typed)", StringComparison.Ordinal), "Sync no longer defaults to Typed");
+        K2P4InOrder(show, "Show routes anew vs _ask == null", "else if (anew)", "Sync(Opened);", "else if (_ask == null)", "Sync();");
+    }
+
+    // D-137 (source check: EditorPanel requires Godot + native host library):
+    // a failed ProgramText call must not keep _ask's previous author and lineage.
+    private static void K2FilesD137FailedProgramTextClearsAuthor()
+    {
+        string sync = K2P4Body(Repo("renderer/shell/project/Editor/EditorPanel.cs"), "private void Sync(string route = Typed)");
+        Check(!sync.Contains("(_ask?.Author, _ask?.Lineage", StringComparison.Ordinal), "Sync keeps previous _ask author/lineage when ProgramText fails");
+        K2P4InOrder(sync, "failed ProgramText falls back to unknown", "ProgramText(Context.HostHandle, digest, route", "else", "\"unknown\"", "Tell(_whose, ScriptField.Whose(author, lineage));", "_keep.Visible = false;");
+    }
+
+    // D-160 (source check: EditorPanel requires Godot):
+    // changing an overlay copy refreshes an open script that imports modules.
+    private static void K2FilesD160OverlayChangeRefreshesImportingScript()
+    {
+        string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs");
+        Check(panel.Contains("ShellAdapters.Overlay.Session.Changed +=", StringComparison.Ordinal), "EditorPanel never listens for overlay module changes");
+        Check(panel.Contains("ShellAdapters.Overlay.Session.Changed -=", StringComparison.Ordinal), "EditorPanel does not unsubscribe overlay changes on Dispose");
+        Check(panel.Contains("ScriptImports.In(_ask.Text)", StringComparison.Ordinal), "overlay change does not scope dirtying to importing scripts");
+    }
+
+    // D-164 (real RecordModel): a file that appears while an export job runs asks to replace instead of dropping.
+    private static void K2FilesD164RecordExportFileAppearsDuringJob()
+    {
+        var host = new K2RecHost();
+        RecordFile file = host.Model.File()!;
+        host.There = false;
+        host.Job = 11;
+        host.Model.Write(file, "f/a.json");
+        Equal((host.Asked.Count, host.Said.Count), (0, 0), "job started");
+        host.Solve.Did(SolveRecord.Export, "refused", 11);
+        JsonNode receiptDoc = JsonNode.Parse(host.Solve.Since((ulong)host.Seen))!;
+        JsonNode item = receiptDoc["receipts"]!.AsArray().Single()!;
+        item["code"] = ServiceAnswers.Confirm;
+        item["message"] = "file already exists";
+        CommandReceipt receipt = CommandReceipt.Read(receiptDoc.ToJsonString())!.Single();
+        host.Seen = receipt.Sequence;
+        host.Model.Take(receipt);
+        Equal(host.Asked.Count, 1, "file appearing during export job was not asked to replace");
+        Equal(host.Asked[0], (file, "f/a.json"), "replace question target");
+        Equal(host.Said.Count, 0, "replace question also printed failure");
+    }
+
+    // D-165 (real RecordModel + source check on Godot RecordView):
+    // erase back after Save before Step, session.reset after Save before Step, two concurrent exports, and loose button rebuild.
+    private static void K2FilesD165RecordEraseBackResetSecondExportAndButtons()
+    {
+        // 1) Erase back after Save before Step must keep the typed revert and send it to host.
+        var host = new K2RecHost();
+        host.Value["words"] = K2RecWords("Old");
+        host.Solve.Did("layout.apply");
+        host.Step();
+        Equal(host.Model.Text, "Old");
+        host.Model.Type("New");
+        host.Model.Save();
+        host.Model.Type("Old");
+        Equal(host.Model.Unsaved.Count, 1, "erasing back to Stands after Sent dropped the edit");
+        host.Step();
+        Equal(host.Model.Text, "Old", "erased-back text was overwritten by host's intermediate value");
+        int beforeSave = host.Sent.Count;
+        host.Model.Save();
+        Equal(host.Sent.Count, beforeSave + 1, "erased-back text was not sent to host");
+
+        // 2) Reset draft: an already-sent draft on solve 0 must not stick as a Loose draft after session.reset to solve 31.
+        host = new K2RecHost();
+        host.Model.Type("First solve");
+        host.Model.Save();
+        host.Solve.Turn(row: "session.reset");
+        host.Number = 31;
+        host.Lay(false, "home", Array.Empty<object>());
+        host.Step();
+        Equal(host.Model.Place, new RecordPlace(31, null), "already-saved draft kept Place on earlier solve after reset");
+        Equal(host.Model.Loose.Count, 0, "already-saved draft leaked into Loose after reset");
+
+        // 3) Second export while first export job is still running must not drop the first export's completion notice.
+        host = new K2RecHost();
+        RecordFile first = host.Model.File()!;
+        RecordFile second = host.Model.File()!;
+        host.Job = 21;
+        host.Model.Write(first, "f/first.json");
+        host.Job = 22;
+        host.Model.Write(second, "f/second.json");
+        host.Solve.Did(SolveRecord.Export, "no_effect", 21);
+        host.Take();
+        host.Solve.Did(SolveRecord.Export, "no_effect", 22);
+        host.Take();
+        Sequence(host.Said, new[] { "Saved first.json", "Saved second.json" }, "first export notice was dropped by second export");
+
+        // 4) Button rebuild (source check: RecordView requires Godot): loose buttons must not rebuild unconditionally in Refresh.
+        string refresh = K2P4Body(Repo("tools/looklab/app/Chrome/Ui/RecordView.cs"), "public void Refresh()");
+        Check(!Regex.IsMatch(refresh, @"\n\s*foreach \(Node old in loose\.GetChildren\(\)\)"), "RecordView.Refresh rebuilds loose buttons on every refresh");
+    }
+
+    // D-171 (real ResearchDesk + real locked file on disk):
+    // a transient read failure on a locked file must not be cached as "" for the whole session, while a readable file without the field is cached.
+    private static void K2FilesD171LockedFileDigestNotCachedForever()
+    {
+        using var dir = new TestFolder();
+        string digest = new string('a', 64);
+        string lockedFile = Path.Combine(dir.Path, "cert.json");
+        string plainFile = Path.Combine(dir.Path, "plain.json");
+        File.WriteAllText(lockedFile, $$"""{"digest":"{{digest}}"}""");
+        File.WriteAllText(plainFile, """{"other":"x"}""");
+
+        var window = new ResearchWindow().Open();
+        window.Desk.Add(new[] { lockedFile, plainFile });
+        window.Step();
+        string lockedName = window.Desk.Files.Single(f => f.Shown == "cert.json").Name;
+        string plainName = window.Desk.Files.Single(f => f.Shown == "plain.json").Name;
+
+        using (new FileStream(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Equal(window.Desk.Digest(lockedName, "digest"), "", "locked file cannot read");
+        }
+        Equal(window.Desk.Digest(lockedName, "digest"), digest, "transient empty read of locked file was cached forever");
+
+        Equal(window.Desk.Digest(plainName, "digest"), "", "readable file without field");
+        File.WriteAllText(plainFile, $$"""{"digest":"{{digest}}"}""");
+        Equal(window.Desk.Digest(plainName, "digest"), "", "readable empty digest was not cached");
+    }
+
+    // D-173 (real VoidOnce + source check on Godot EditorPanel):
+    // void result sentence must not repeat for the same job, and "no longer waits" must not stand late behind _asks throttling.
+    private static void K2FilesD173VoidRepeatsAndWaitStandsLate()
+    {
+        var voided = new VoidOnce();
+        Check(voided.Take(7, 7), "first void result for job 7");
+        Check(!voided.Take(7, 7), "same void result repeated for job 7");
+        Check(voided.Take(8, 8), "next void result for job 8");
+        Check(!voided.Take(8, 9), "mismatched job id");
+        voided.Reset();
+        Check(voided.Take(8, 8), "cleared void tracker accepts new session job");
+
+        string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs");
+        string pump = K2P4Body(panel, "private void Pump()");
+        string shown = K2P4Body(panel, "private void Shown(JsonElement run, JsonElement result)");
+        string forget = K2P4Body(panel, "public void Forget()");
+        Check(shown.Contains("_voided", StringComparison.Ordinal), "Shown does not deduplicate voided result jobs");
+        Check(forget.Contains("_voided", StringComparison.Ordinal), "Forget does not reset voided result tracker");
+        Check(!pump.Contains("if (_asks++ % (1 + Math.Min(_shown.Length / 100_000, 60)) != 0)", StringComparison.Ordinal), "Pump throttles ProgramResult even after wait ended or run ended");
+    }
+
+    // X-1 (real ActivatePress + source check on EditorPanel.Leaves):
+    // a waiting Activate press holds only for the text that stood there; typing cancels it instead of activating newer text,
+    // and leaving/closing the script tells the solver instead of ending in silence.
+    private static void K2FilesX1ActivateHoldsForStandingTextOnly()
+    {
+        TextAsk one = K2EditorText("one"), two = K2EditorText("two");
+        var press = new ActivatePress();
+        Equal(press.Step(("s1", "1"), one, null, false), ActivateStep.Check, "initial check");
+        Check(press.Waits, "press waits for check");
+        ActivateStep afterEdit = press.Step(("s1", "1"), two, null, false);
+        Check(afterEdit is not (ActivateStep.Check or ActivateStep.Switch or ActivateStep.Wait), "editing while Activate waits kept checking/activating newer text: " + afterEdit);
+        Check(!press.Waits, "press kept waiting after text changed");
+        press = new ActivatePress();
+        Equal(press.Step(("s1", "1"), one, null, false), ActivateStep.Check);
+        ActivateStep afterCleanEdit = press.Step(("s1", "1"), two, one, false);
+        Check(afterCleanEdit is not (ActivateStep.Check or ActivateStep.Switch or ActivateStep.Wait), "editing after clean check activated/rechecked newer text: " + afterCleanEdit);
+        Check(!press.Waits, "press kept waiting after edit over clean check");
+
+        string leaves = K2P4Body(Repo("renderer/shell/project/Editor/EditorPanel.cs"), "private void Leaves()");
+        Check(leaves.Contains("Tells?.Invoke(", StringComparison.Ordinal), "Leaves drops waiting Activate press in silence when switching/closing script");
+    }
+
+    // X-2 (real PaletteModel + source check on PlainField/CommandPalette UI):
+    // own alias and macro name in CommandPalette allow Chinese IME while plain command words keep IME off.
+    private static void K2FilesX2PaletteAllowsImeForAliasAndMacroName()
+    {
+        PaletteModel model = D03RunFixPalette(true);
+        PaletteRow target = model.Find("save").First();
+        model.Alias(target, "旋转");
+        Check(model.Find("=旋转").Any(r => r.Id == target.Id), "palette search with = does not match Chinese alias");
+        Check(PaletteModel.TakesOwnWords("=旋转", true, false), "alias entry must allow IME");
+        Check(PaletteModel.TakesOwnWords("=旋转", false, false), "alias search with = must allow IME");
+        Check(PaletteModel.TakesOwnWords("> macro.select 旋转", false, false), "macro name in palette must allow IME");
+        Check(PaletteModel.TakesOwnWords("> recording.start 旋转", false, false), "recording name in palette must allow IME");
+        Check(PaletteModel.TakesOwnWords("> operation.preview macro:旋转", false, false), "preview macro name must allow IME");
+        Check(!PaletteModel.TakesOwnWords("", false, false), "empty query must keep IME off");
+        Check(!PaletteModel.TakesOwnWords("save", false, false), "plain command word must keep IME off");
+        Check(!PaletteModel.TakesOwnWords("> target.current.set p0412", false, false), "plain typed command must keep IME off");
+        Check(!PaletteModel.TakesOwnWords("> operation.preview word[1]", false, false), "twist word preview must keep IME off");
+
+        string plain = Repo("tools/looklab/app/Chrome/Ui/PlainField.cs");
+        Check(!plain.Contains("public bool OwnWords { get; init; }", StringComparison.Ordinal), "PlainField.OwnWords is init-only so CommandPalette cannot switch IME for aliases/macro names");
+        string palette = Repo("tools/looklab/app/Chrome/Ui/CommandPalette.cs");
+        Check(palette.Contains(".OwnWords =", StringComparison.Ordinal), "CommandPalette never toggles PlainField.OwnWords for own aliases or macro names");
+    }
+
+    // X-3 (real SessionServices + DocumentSet):
+    // saving a script under a file name that another open script already has tells the solver.
+    private static void K2FilesX3SaveAsTellsDuplicateScriptName()
+    {
+        var host = new K2P3Host();
+        host.Opened("tool.6cs", "module a requires [];");
+        Equal(host.Run("file.document.new", "script"), null);
+        string secondFolder = Path.Combine(K2P3Folder, "sub");
+        Equal(host.Run("file.document.save_as", Path.Combine(secondFolder, "tool.6cs")), null);
+        Check(host.Said[^1].StartsWith("saved tool.6cs", StringComparison.Ordinal), "save line: " + host.Said[^1]);
+        Check(host.Said[^1].Contains("another open script", StringComparison.Ordinal), "Save As under a second open script's name did not tell the solver: " + host.Said[^1]);
+
+        Equal(host.Run("file.document.new", "script"), null);
+        Equal(host.Run("file.document.save_as", Path.Combine(secondFolder, "unique.6cs")), null);
+        Equal(host.Said[^1], "saved unique.6cs", "unique Save As gave a false warning");
     }
 }

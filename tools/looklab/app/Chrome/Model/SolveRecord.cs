@@ -111,11 +111,13 @@ public sealed class RecordModel
 {
     // As many characters as the host keeps.
     public const int Most = 2000;
-    // Typed words. Later: they go once the present state is read. Sent: the host took them, and they stand here until it is.
-    private sealed record Draft(string Text, string? Why = null, bool Sent = false, bool Later = false);
+    // Typed words. Later: they go once the present state is read. Sent: the host took them, and they stand here until it is. Given: what
+    // it took before these were typed, so that is what stands, until it is read.
+    private sealed record Draft(string Text, string? Why = null, bool Sent = false, bool Later = false, string? Given = null);
     private readonly IRecordHost host; private readonly TimeZoneInfo zone;
     private readonly Dictionary<RecordPlace, Draft> drafts = new();
-    private SolveMoment? present, of; private string? session, untold; private long? solve; private bool due; private (ulong Job, string Name)? writes;
+    private SolveMoment? present, of; private string? session, untold; private long? solve; private bool due;
+    private readonly List<(ulong Job, RecordFile File, string Destination, string Name)> writes = new();
 
     public RecordModel(IRecordHost host, TimeZoneInfo? zone = null)
     {
@@ -150,15 +152,22 @@ public sealed class RecordModel
 
     private void Redraw() => Safe.Raise(Changed);
     public void Close() { Forget(); Redraw(); }
-    private void Forget() { foreach (RecordPlace place in drafts.Keys) host.Unsent.Let(place); drafts.Clear(); (present, of, Shown, session, untold, solve, due, writes, Place, WithWords) = (null, null, null, null, null, null, false, null, default, false); }
+    private void Forget() { foreach (RecordPlace place in drafts.Keys) host.Unsent.Let(place); drafts.Clear(); writes.Clear(); (present, of, Shown, session, untold, solve, due, Place, WithWords) = (null, null, null, null, null, null, false, default, false); }
 
     public void Take(CommandReceipt receipt)
     {
-        if (writes is { } file && receipt.Job == file.Job)
+        if (receipt.Job is { } job && writes.FindIndex(one => one.Job == job) is >= 0 and int at)
         {
-            // A file changes no state of the solve: the host's word for one that was written is "no effect".
-            writes = null; bool saved = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
-            host.Say(saved ? "Saved " + file.Name : $"{file.Name} was not saved: {RowWords.Plain(receipt.Message) ?? SessionFeed.OutcomeUnknown}", !saved);
+            var (_, file, destination, name) = writes[at];
+            writes.RemoveAt(at);
+            if (receipt is { Outcome: CommandOutcome.Refused, Code: "KN5:input.confirmation_required" } || host.IsThere(new SentCall(SentState.Ended, job) { Receipt = receipt }))
+                host.Ask(file, destination);
+            else
+            {
+                // A file changes no state of the solve: the host's word for one that was written is "no effect".
+                bool saved = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
+                host.Say(saved ? "Saved " + name : $"{name} was not saved: {RowWords.Plain(receipt.Message) ?? SessionFeed.OutcomeUnknown}", !saved);
+            }
         }
         if (receipt.Moment is { } same && same == present) return;
         // Another session has other solves, whose numbers may be the same. The solver was asked before their words went.
@@ -195,7 +204,12 @@ public sealed class RecordModel
         bool first = Shown == null; (Shown, of) = (record, at);
         // What the host has now is typed no more, and what waited for this reading goes.
         foreach ((RecordPlace place, Draft typed) in drafts.ToArray())
-            if (place.Solve == record.Solve && (typed.Sent || (place.Entry == null ? record.Words : record.Step(place.Entry)?.Words) == typed.Text)) drafts.Remove(place); else if (typed.Later) Save(place);
+            if (typed.Sent || place.Solve == record.Solve && (place.Entry == null ? record.Words : record.Step(place.Entry)?.Words) == typed.Text) drafts.Remove(place);
+            else
+            {
+                if (typed.Given != null && place.Solve == record.Solve) drafts[place] = typed with { Given = null };
+                if (typed.Later) Save(place);
+            }
         if (Shown == record && (first || !drafts.ContainsKey(Place) && !(Place.Solve == record.Solve && (Place.Entry == null || Chosen != null)))) (Place, WithWords) = (new(record.Solve, null), false);
     }
 
@@ -206,7 +220,10 @@ public sealed class RecordModel
         if (!Writes || text == Text) return;
         // Words that waited go again when the solver leaves them.
         host.Unsent.Let(Place);
-        if (text == Stands) drafts.Remove(Place); else drafts[Place] = new Draft(text);
+        string? given = !drafts.TryGetValue(Place, out Draft? had) ? null : had.Sent ? had.Text : had.Given;
+        if (text != (given ?? Stands)) drafts[Place] = new Draft(text, Given: given);
+        else if (given != null) drafts[Place] = new Draft(text, Sent: true);
+        else drafts.Remove(Place);
         Redraw();
     }
 
@@ -231,7 +248,7 @@ public sealed class RecordModel
             busy = call.Busy; sent = call.Receipt?.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect; why = sent ? null : RowWords.Plain(SolveHistory.NotRun(call)) ?? SessionFeed.OutcomeUnknown;
         }
         // The send may have gone over to another session, whose words these are not.
-        if (drafts.TryGetValue(place, out Draft? still) && still == typed) drafts[place] = new Draft(typed.Text, why, sent, later);
+        if (drafts.TryGetValue(place, out Draft? still) && still == typed) drafts[place] = typed with { Why = why, Sent = sent, Later = later };
         return busy ? why : null;
     }
 
@@ -249,7 +266,7 @@ public sealed class RecordModel
         if (present?.Opening != file.Opening) { host.Say(RecordText.OtherSolve, true); return; }
         SentCall call = host.Send(SolveRecord.Export, file.Args(destination), Expect.Opening(file.Opening, replace)); string name = destination[(destination.LastIndexOf('/') + 1)..];
         if (host.IsThere(call)) host.Ask(file, destination);
-        else if (call is { State: SentState.Running, Job: { } job }) writes = (job, name);
+        else if (call is { State: SentState.Running, Job: { } job }) writes.Add((job, file, destination, name));
         else if (SolveHistory.NotRun(call) is { } why) host.Say($"{name} was not saved: {RowWords.Plain(why)}", true);
         else host.Say("Saved " + name, false);
     }

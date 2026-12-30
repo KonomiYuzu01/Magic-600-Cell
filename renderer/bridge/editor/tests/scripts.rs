@@ -5,7 +5,9 @@
 //! 1. a result or a drawing of an older text that is given as one of the present text, also when a change was undone, when
 //!    the script was closed and opened again, and when its file has another text by then;
 //! 2. a preview of a run whose script changed or was closed before the run's end;
-//! 3. a script that is taken for the one that had its id before, there or in another solve.
+//! 3. a script that is taken for the one that had its id before, there or in another solve;
+//! 4. a script that is taken for another one because the two have one text;
+//! 5. an open preview of an older text that does not say so.
 //!
 //! The runs are the runtime's own process and the frames a fake core's, so nothing here is Windows, input or GPU evidence.
 
@@ -69,10 +71,19 @@ impl Window {
         Value::String(format!("{}/{name}", self.host.grant(&self.folder)))
     }
 
-    /// The field shows the open script `id`.
+    /// The field shows the open script `id`, and the window says which one it is.
     fn show(&self, id: &str) {
+        self.opened(id, &Value::Array(vec![Value::String(id.to_owned())]).canonical());
+    }
+
+    /// The field shows the open script `id`, and nobody says which one it is.
+    fn show_unnamed(&self, id: &str) {
+        self.opened(id, "");
+    }
+
+    fn opened(&self, id: &str, name: &str) {
         let contents = field(&self.host.document(id), "contents").to_owned();
-        self.host.came(&sha256_hex(contents.as_bytes()), "opened", "");
+        self.host.came(&sha256_hex(contents.as_bytes()), "opened", name);
     }
 
     /// The solver types until the shown script `id` is `source`.
@@ -173,6 +184,12 @@ impl Window {
     fn result(&self) -> (String, Option<String>) {
         let result = self.host.programs().1;
         (field(&result, "state").to_owned(), result.get("detail").and_then(Value::as_str).map(str::to_owned))
+    }
+
+    /// The digest of the text that ran, and whether the pending preview says that its script has another text by now.
+    fn ran_text(&self) -> (String, bool) {
+        let older = self.host.preview().get("older") == Some(&Value::Bool(true));
+        (field(&self.host.programs().1, "document").to_owned(), older)
     }
 
     /// Why the drawing that is shown is out of date.
@@ -315,8 +332,66 @@ fn a_change_of_the_runs_own_script_voids_it() {
     }
 }
 
-/// Never 1: two scripts have one text, and the host can not tell which of them the field shows. The one that the solver types
-/// into counts, and from its first change on it is known.
+/// Never 5: the preview of a word stays when the text of its script changes, since it names the version that ran. It says so
+/// then, and the result gives the digest of the text that ran and of no later one. What the solver commits is that word.
+#[test]
+fn a_preview_of_an_older_text_says_so() {
+    let window = Window::open("older-word");
+    let (ran, edited) = (sha256_hex(WORD.as_bytes()), WORD.replace("[1, 3]", "[5]"));
+    let id = window.writes(WORD);
+    window.activates(WORD);
+    window.runs(WORD_ROW);
+    assert_eq!(window.ran_text(), (ran.clone(), false));
+    let told = window.host.programs();
+    window.types(&id, &edited);
+    assert_eq!(window.ran_text(), (ran.clone(), true), "typed after the run");
+    assert_eq!(window.host.programs(), told, "a changed result would be another end to the window");
+    assert_eq!(window.result(), ("preview".to_owned(), None), "it stands");
+    window.types(&id, WORD);
+    assert_eq!(window.ran_text(), (ran.clone(), false), "it is the text that ran again");
+    let other = window.writes("// another one\n");
+    window.types(&other, "// another one, changed\n");
+    assert_eq!(window.ran_text(), (ran.clone(), false), "another script");
+
+    // The active version is still the one before the edit.
+    window.show(&id);
+    window.types(&id, &edited);
+    window.runs(WORD_ROW);
+    assert_eq!(window.ran_text(), (ran.clone(), true), "edited and not activated");
+    window.host.present();
+    assert_eq!(window.host.commit(), M6H_PRESS_OTHER);
+    assert_eq!(window.result().0, "committed");
+    assert_eq!(window.ran_text(), (ran, false), "the word of the text that ran is committed");
+
+    window.activates(&edited);
+    window.runs(WORD_ROW);
+    assert_eq!(window.ran_text(), (sha256_hex(edited.as_bytes()), false));
+}
+
+/// Never 4: two scripts have one text, and the window says which of them the field shows. The run is of that one, whichever was
+/// made or opened last, and only a change of that one counts.
+#[test]
+fn of_two_scripts_with_one_text_the_shown_one_runs() {
+    let window = Window::open("named-twins");
+    let first = window.writes(VALUE);
+    let second = window.writes(VALUE);
+    for (own, other) in [(&first, &second), (&second, &first)] {
+        window.show(own);
+        window.activates(VALUE);
+        window.runs(VALUE_ROW);
+        window.show(other);
+        window.types(other, &format!("{VALUE}\n"));
+        assert_eq!(window.result().0, "value", "the other one was typed into");
+        window.types(other, VALUE);
+        window.show(own);
+        window.types(own, &format!("{VALUE}\n"));
+        assert_eq!(window.result(), ("void".to_owned(), Some(VOID.to_owned())), "the run's own was");
+        window.types(own, VALUE);
+    }
+}
+
+/// Never 1: two scripts have one text, and nobody says which of them the field shows. The one that the solver types into
+/// counts, and from its first change on it is known.
 #[test]
 fn of_two_scripts_with_one_text_the_changed_one_counts() {
     let window = Window::open("twin-scripts");
@@ -324,7 +399,7 @@ fn of_two_scripts_with_one_text_the_changed_one_counts() {
     window.activates(VALUE);
     window.runs(VALUE_ROW);
     window.writes(VALUE);
-    window.show(&first);
+    window.show_unnamed(&first);
     assert_eq!(window.result().0, "value", "nothing changed");
     window.types(&first, &format!("{VALUE}\n"));
     assert_eq!(window.result(), ("void".to_owned(), Some(VOID.to_owned())));
@@ -333,7 +408,7 @@ fn of_two_scripts_with_one_text_the_changed_one_counts() {
     window.types(&first, VALUE);
     window.writes(VALUE);
     window.activates(VALUE);
-    window.show(&first);
+    window.show_unnamed(&first);
     window.types(&first, &format!("{VALUE}\n"));
     window.runs(VALUE_ROW);
     window.types(&first, &format!("{VALUE}\n\n"));

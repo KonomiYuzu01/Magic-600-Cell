@@ -799,7 +799,7 @@ public sealed partial class ChromeFrame : Control
         else if (changed.Contains(shown)) ResetWorkspace(shown);
     }
 
-    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey);
+    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey, Model.Plain() != Model.Arranged());
 
     // "Save as": the arrangement in force becomes a named layout in the user's store, and the frame shows that layout.
     // The layout it leaves keeps its edits. Why the name was refused, or null.
@@ -1108,7 +1108,10 @@ public sealed partial class ChromeFrame : Control
 
     public void RevealAndFocus(DockSide side, string id, Control target)
     {
-        if (!Model.RevealDock(side, id, Folds(side))) return;
+        // The window opens it for the row, as Reveal does.
+        bool opened = false;
+        Model.Itself(() => { if (Model.FocusMode) Model.SetFocusMode(false); opened = Model.RevealDock(side, id, Folds(side)); });
+        if (!opened) return;
         Callable.From(() =>
         {
             if (!IsInstanceValid(this) || Model.Docks[side].Open != id) return;

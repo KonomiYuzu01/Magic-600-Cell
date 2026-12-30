@@ -3,7 +3,7 @@
 //! which this one ends while it stands where the test wants it.
 
 #[path = "../clock/mod.rs"]
-mod clock;
+pub mod clock;
 
 use super::*;
 use c600_shell_host::lifecycle::{m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep, Watch};

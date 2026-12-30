@@ -338,7 +338,7 @@ public sealed partial class CommitBar : PanelContainer
             if (Parameters.Count > InlineParameters.Shown) ParameterRow.AddChild(ChromeWidgets.Text($"+{Parameters.Count - InlineParameters.Shown}", "DimLabel"));
             position = ChromeWidgets.Text("", "DimLabel"); row.AddChild(position);
             if (p.WholeOnly && p.Source == RepairPreview.Repairs) row.AddChild(ChromeWidgets.Text(RepairListModel.WholeOnly, "DimLabel"));
-            else if (p.WholeOnly)
+            else if (p.WholeOnly && p.Source != RepairPreview.Staged)
             {
                 part = ChromeWidgets.Tool("", "Preview only the turns up to here; they are checked and shown as a word of their own before you commit them");
                 part.Pressed += () => Send(PreviewWords.BuildRow, PreviewWords.First(Model.Scrub));

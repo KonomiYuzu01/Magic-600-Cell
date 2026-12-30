@@ -580,7 +580,7 @@ internal static partial class Program
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
         Check(Regex.IsMatch(adapter, @"lifecycle\.Changed = \(\) => Switched\(seat, lifecycle\);") && adapter.IndexOf("lifecycle.Changed = ", StringComparison.Ordinal) < adapter.IndexOf("lifecycle.Start()", StringComparison.Ordinal), "a change of the solve does not change the window at once");
         Check(!adapter.Contains("_opened", StringComparison.Ordinal) && !adapter.Contains("public void Step(", StringComparison.Ordinal), "the adapter keeps a switch to be served later");
-        Check(Regex.IsMatch(adapter, @"private void Switched\(AdapterSeat seat, SessionLifecycle lifecycle\)\s*\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(lifecycle\.Open\.EngineRevision\);\s*\}"), "the earlier solve's marks and picks stand while the shell takes the next one over");
+        Check(Regex.IsMatch(adapter, @"private void Switched\(AdapterSeat seat, SessionLifecycle lifecycle\)\s*\{\s*//[^\n]*\s*var typed = [^\n]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(lifecycle\.Open\.EngineRevision\);\s*ShellAdapters\.Draft\.Type\(typed\);\s*\}"), "the earlier solve's marks and picks stand while the shell takes the next one over");
     }
 
     // Read 2, P2-02, -04 and -07: where the shell asks that function. First in every frame and for every input, and again
@@ -598,8 +598,8 @@ internal static partial class Program
         Order(Body(shell, "public override void _Input(InputEvent @event)"), "an input", "FollowSolve();", "_chrome?.SawInput(@event);", "bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;", "menuPointer |= !OfOpenSolve(@event);", "FollowGripInput(@event, menuPointer);", "FollowViewDrag(@event)", "D02.ShellPick.Click(");
         Order(Body(shell, "private void PollKeys(HostLibrary library)"), "a key's answer", "if (library.KeyPoll(_host, out var answer) != HostLibrary.Ok)", "FollowSolve();", "FollowSolve();", "if (answer.Ticket == 0) break;", "Answered(library, answer);");
         Order(Body(shell, "private void SendTurn(Magic600.Chrome.MotionKey key, bool staticMotion)"), "a key", "library.KeyPost(", "_posted[ticket] = ", "FollowSolve();");
-        Check(results.Contains("void ISessionHost.SettleKeys() => ((ISessionHost)this).Prepare();", StringComparison.Ordinal), "the keys end in two ways");
-        Order(Body(results, "string? ISessionHost.Prepare()"), "the keys' end", "library.KeyDrain(_host)", "PollKeys(library);", "FollowSolve();", "PollKeys(library);", "TakeReceipts();");
+        Check(results.Contains("void ISessionHost.SettleKeys() => SettlePosted();", StringComparison.Ordinal) && Body(results, "string? ISessionHost.Prepare()").Contains("return SettlePosted();", StringComparison.Ordinal), "the keys end in two ways");
+        Order(Body(results, "private string? SettlePosted()"), "the keys' end", "library.KeyDrain(_host)", "PollKeys(library);", "FollowSolve();", "PollKeys(library);", "TakeReceipts();");
         Order(Body(results, "ISessionHost.Invoke(string row, string args)"), "a row", "SettleKeys();", "SessionRows.OtherSession", "library.Invoke(_host", "FollowSolve();");
         Order(Body(results, "internal string? TakeReceipts()"), "the receipts", "library.Receipts(_host, feed.Latest, out var latest)", "if (ShellAdapters.Lifecycle.Follows(answer) || ShellAdapters.Lifecycle.Unread is not null)", "feed.Take(answer)");
         Order(Body(results, "ISessionHost.Cancel(SessionJob job)"), "a job's stop", "library.CancelJob(", "library.Answer(_host)", "FollowSolve();");
@@ -1073,7 +1073,7 @@ internal static partial class Program
         string Body(string text, string head) => text.Split(head)[1].Split("\n    }")[0];
         var quits = Directory.EnumerateFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(".godot", StringComparison.Ordinal))
             .Select(file => (Name: Path.GetFileName(file), Count: Regex.Matches(File.ReadAllText(file), @"\bQuit\([\w.]*\)|Environment\.Exit\(").Count)).Where(file => file.Count > 0).OrderBy(file => file.Name, StringComparer.Ordinal).ToArray();
-        Sequence(quits, new[] { ("Shell.cs", 7), ("ShellAdapters.Lifecycle.cs", 1), ("ShellJumble.cs", 3) }, "a new way out of the window: ask about unsaved text first (IServicesAdapter.Leaves), then name it here");
+        Sequence(quits, new[] { ("Shell.cs", 8), ("ShellAdapters.Lifecycle.cs", 1), ("ShellJumble.cs", 3) }, "a new way out of the window: ask about unsaved text first (IServicesAdapter.Leaves), then name it here");
         Check(shell.Contains("if (_exitAtFirstFrame)\n                    {\n                        GetTree().Quit();", StringComparison.Ordinal) && shell.Contains("_exitAtFirstFrame = System.Environment.GetEnvironmentVariable(\"M600_EXIT_AT_FIRST_FRAME\") == \"1\";", StringComparison.Ordinal), "a quit at the first frame needs no flag of a test");
         Check(driver.Contains("if (RunFile(\"d02-quit\") is { } quit && File.Exists(quit))\n        {\n            GetTree().Quit();", StringComparison.Ordinal), "a run's quit needs no file of its test");
         Check(Regex.IsMatch(Body(adapter, "private static void Leave(AdapterSeat seat)"), @"PropagateNotification\(\(int\)Node\.NotificationWMCloseRequest\);\s*if \(tree\.AutoAcceptQuit\)"), "the exit row goes round the window's own close");
@@ -1081,6 +1081,8 @@ internal static partial class Program
         Check(Regex.IsMatch(failed, @"if \(!ShellAdapters\.Services\.Leaves\(BeginClose\)\)\s*\{\s*GetTree\(\)\.AutoAcceptQuit = false;\s*\}\s*else\s*\{\s*CloseCore\(\);"), "a failed start ends its session without the question");
         // A unit's copy without its solve would stand in the record as one that the solver used and closed.
         Check(Regex.IsMatch(failed, @"CloseCore\(\);\s*if \(PracticeWindow\.MustOpen\)\s*\{\s*GetTree\(\)\.Quit\(SessionLifecycle\.UnopenedExit\);\s*return;"), "a copy that did not open stays");
+        // One that the host refused throws nothing.
+        Check(Regex.IsMatch(failed, @"OpenChrome\(\);\s*NoteSolve\(\);[^\n]*(\s*//[^\n]*)*\s*if \(PracticeWindow\.MustOpen && !ShellAdapters\.Lifecycle\.Open\.IsOpen\) GetTree\(\)\.Quit\(SessionLifecycle\.UnopenedExit\);"), "a copy that was refused stays, and closes as one that was used");
         // Before the frame stands there is nothing that a question could be about, and no sheet.
         string leaves = Body(Repo(K2P2Source + "ShellAdapters.Services.cs"), "public bool Leaves(Action again)");
         Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.Matches(leaves, "return true;").Count == 2 && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\)\);\s*return false;\s*\z"), "a window that asks goes on all the same");

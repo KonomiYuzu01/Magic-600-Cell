@@ -10,8 +10,8 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
-use std::{ptr, slice, thread};
+use std::time::Instant;
+use std::{ptr, slice};
 
 use c600_check::{Grant, Policy};
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
@@ -373,6 +373,19 @@ impl HostRun {
         unsafe { self.ok(m6h_pump(self.host)) };
     }
 
+    /// One step back or forth: `way` is `undo` or `redo`.
+    fn step(&self, way: &str) {
+        let mut latest = 0;
+        self.ok(unsafe { m6h_receipts(self.host, 0, &mut latest) });
+        let receipts = self.answer();
+        let newest = receipts.get("receipts").and_then(Value::as_array).and_then(|all| all.last()).expect("a receipt");
+        let hint = newest.get("history").and_then(|all| all.get("mechanical")?.get(way)).expect("a hint").clone();
+        let (row, args) = (format!("session.{way}"), json::object([("hint", hint)]));
+        let receipt = self.turns().invoke(&row, args).expect(way);
+        assert!(matches!(receipt.status, c600_command::Status::Committed(_)), "{way}: {:?}", receipt.status);
+        unsafe { self.ok(m6h_pump(self.host)) };
+    }
+
     fn commit_word(&self, pairs: &[(u32, u64)], post: &str, seq: &mut u64) {
         let turns = self.turns();
         let pin = turns.pinned_menu().unwrap();
@@ -408,15 +421,10 @@ impl HostRun {
             "operation.preview status: {:?}",
             prev_rec.status
         );
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let pending = loop {
+        let pending = clock::wait_until("the word's preview", || {
             turns.run_jobs().expect("preview job");
-            if let Some(p) = turns.pending() {
-                break p;
-            }
-            assert!(Instant::now() < deadline, "preview did not finish");
-            thread::sleep(Duration::from_millis(5));
-        };
+            turns.pending().ok_or("computing")
+        });
         *seq += 1;
         let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
         let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: *seq };
@@ -488,20 +496,15 @@ impl HostRun {
     }
 
     fn wait_pose_tree(&self, job: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
+        clock::wait_until(&format!("the end of the pose tree job {job}"), || {
             let _ = self.own_view_status();
             let read = self.own_view_read();
-            if let Some(run) = read.get("run").and_then(Value::as_object) {
-                if run.get("job").and_then(Value::as_i64) == Some(job as i64)
+            let ended = read.get("run").and_then(Value::as_object).is_some_and(|run| {
+                run.get("job").and_then(Value::as_i64) == Some(job as i64)
                     && run.get("status").and_then(Value::as_str) != Some("running")
-                {
-                    return read;
-                }
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        panic!("pose tree job {job} did not finish");
+            });
+            if ended { Ok(read) } else { Err(read.canonical()) }
+        })
     }
 
     fn open_durable(name: &str) -> HostRun {
@@ -626,13 +629,64 @@ fn never_wrong_solve_piece_side_or_state() {
     assert!(stale_msg.is_some(), "drawing must be marked stale after state changes: {}", stale_read.canonical());
 }
 
+/// Never 1 again: a tree with a turn that the solve went back from. A solve with undone and redone turns, one of them
+/// on a branch that it left, has the tree of the turns that stand, as another solve that made those alone and as the
+/// independent computation from the solved puzzle have it. All turns are of one cap, where a wrong tree would come out
+/// too: any of them may follow any other.
+#[test]
+fn never_an_undone_turn_in_the_tree() {
+    let (_, exact, menu, _) = models();
+    let items = menu.for_cap(exact, 0).unwrap();
+    let first = first_jumble_item(0).0;
+    let others = (1..items.len()).filter(|&i| i != first && *items[i].matrix != identity4());
+    let [left, second, third, undone] = others.take(4).collect::<Vec<_>>().try_into().unwrap();
+
+    let run = HostRun::open("back-and-forth", M6H_PUZZLE_JUMBLE_ON);
+    let turn = |item: usize| run.twist(0, item as u64);
+    turn(first);
+    turn(left);
+    ["undo", "undo", "redo"].iter().for_each(|way| run.step(way));
+    [second, third, undone].into_iter().for_each(turn);
+    ["undo", "redo", "undo"].iter().for_each(|way| run.step(way));
+
+    let stand = [first, second, third];
+    let straight = HostRun::open("straight", M6H_PUZZLE_JUMBLE_ON);
+    stand.iter().for_each(|&item| straight.twist(0, item as u64));
+
+    let (piece, solved) = (piece_in_cap(0), State::new(Some(menu.clone())));
+    let oracle = |turns: &[usize], factor| {
+        let word: Vec<Twist> = turns.iter().map(|&item| items[item].clone()).collect();
+        let trace = collect_poses(exact, piece, &word, &solved, PoseBudget::unlimited()).unwrap();
+        let tree = tree_rows(exact, &trace, factor, PoseBudget::unlimited()).unwrap();
+        (tree.drawing().0.len(), tree.drawing().1.to_vec())
+    };
+    for (right, factor) in [(false, TreeFactor::Left), (true, TreeFactor::Right)] {
+        let [drawn, wanted] = [&run, &straight].map(|run| {
+            let read = run.wait_pose_tree(run.ask_pose_tree(&piece.to_string(), right).expect("a tree's job"));
+            let drawing = read.get("drawing").and_then(|drawing| drawing.get("generation")).and_then(Value::as_i64);
+            run.own_view_drawing(drawing.unwrap_or_else(|| panic!("no tree: {}", read.canonical())) as u64).unwrap()
+        });
+        for part in ["entry", "layout", "rows", "marks", "edges", "unplaced_rows", "unplaced_edges", "coverage"] {
+            assert_eq!(drawn.get(part).expect(part), wanted.get(part).expect(part), "{part}, right: {right}");
+        }
+        assert_eq!(drawn.get("coverage"), Some(&Value::Null), "the whole history");
+        let (rows, edges) = oracle(&stand, factor);
+        assert_eq!(drawn.get("rows").and_then(Value::as_i64), Some(rows as i64));
+        let pair = |edge: &Value| [0, 1].map(|at| edge.as_array().unwrap()[at].as_i64().unwrap() as usize);
+        assert_eq!(drawn.get("edges").and_then(Value::as_array).unwrap().iter().map(pair).collect::<Vec<_>>(), edges);
+        assert_ne!(oracle(&[first, left, second, third], factor), (rows, edges), "the left turn would be seen");
+    }
+}
+
 /// Never 2: an answer after a switch of the solve that is drawn in the next one.
 #[test]
 fn never_answer_after_solve_switch_in_next() {
     let mut run = HostRun::open_durable("never2-a");
-    let (gate, pass) = clock::Gate::new();
+    let ((gate, pass), ends) = (clock::Gate::new(), clock::ThreadEnds::new());
+    let mark = ends.mark();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            mark();
             pass.block();
         })));
     }
@@ -643,6 +697,9 @@ fn never_answer_after_solve_switch_in_next() {
     gate.did_not_wait("solve switch waited for pose tree worker", || {
         run.switch_to_fresh_jumbled("never2-b");
     });
+    // Only now is there an answer of solve 1 that could come into solve 2.
+    ends.wait("job1's worker ends");
+    unsafe { run.ok(m6h_pump(run.host)) };
 
     let _ = run.own_view_status();
     let read2 = run.own_view_read();
@@ -656,16 +713,9 @@ fn never_answer_after_solve_switch_in_next() {
     );
 
     // Also verify an already-completed (unpolled) answer from solve 2 never leaks into solve 3.
-    unsafe { (*run.host).watch_pose_trees(None) };
     let _job2 = run.ask_pose_tree("0", false).expect("job2 starts");
-    clock::wait_until("job2 finished unpolled", || {
-        let live = run.jobs().get("jobs").and_then(Value::as_array).unwrap().len();
-        if live == 0 {
-            Ok(())
-        } else {
-            Err(live)
-        }
-    });
+    // No call of the host's comes between: each one would take the answer.
+    ends.wait("job2's worker ends");
     run.switch_to_fresh_jumbled("never2-c");
     let _ = run.own_view_status();
     let read3 = run.own_view_read();
@@ -723,10 +773,17 @@ fn never_cut_history_drawn_as_whole() {
 #[test]
 fn never_a_refused_tree_told_as_cancelled_when_its_solve_closes() {
     let mut run = HostRun::open_durable("refused-a");
-    unsafe { (*run.host).watch_pose_trees(Some(Arc::new(|| panic!("on purpose")))) };
+    let ends = clock::ThreadEnds::new();
+    let mark = ends.mark();
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            mark();
+            panic!("on purpose")
+        })));
+    }
     let job = run.ask_pose_tree("0", false).expect("the job starts");
-    // Nothing that is asked of the host here may take the answer.
-    thread::sleep(Duration::from_millis(500));
+    // Only the worker's own end is waited for: nothing that is asked of the host here may take the answer.
+    ends.wait("the worker that fails");
     run.switch_to_fresh_jumbled("refused-b");
     let (record, why) = view_result(run.host, job).expect("the end of the job");
     assert_eq!(record.status, M6H_VIEW_STATUS_REFUSED);
@@ -1046,9 +1103,21 @@ fn witness_distinct_poses(target: usize) -> (usize, Vec<(u32, u64)>, String) {
     (piece, pairs, probe.digest(exact))
 }
 
+/// A script that draws, and whose run goes on: its runtime is a program that waits for its input.
 fn install_running_script(run: &HostRun) {
     const CODE: &str = "edition \"6cs-1\";\nmodule plot requires [];\nexport command draw() -> Unit effects [view] {\n    return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = \"piece\", label = \"\", layout = \"xy\", link = \"piece\", radii = list<Nat>(), rows = list<record { piece: List<Nat>, x: Nat }>(record { piece = list<Nat>(7), x = 1 }), size = \"\", status = \"\", v = 1, value = \"\", x = \"x\", y = \"x\" });\n}\n";
-    let digest = sha256_hex(CODE.as_bytes());
+    install_script(run, "plot", "draw", CODE);
+}
+
+/// A script that draws nothing, and whose run goes on.
+fn install_quiet_script(run: &HostRun) {
+    const CODE: &str =
+        "edition \"6cs-1\";\nmodule quiet requires [];\nexport command count() -> Nat effects [] { return 1; }\n";
+    install_script(run, "quiet", "count", CODE);
+}
+
+fn install_script(run: &HostRun, module: &str, function: &str, source: &str) {
+    let digest = sha256_hex(source.as_bytes());
     let route = "typed";
     unsafe {
         run.ok(m6h_program_text(
@@ -1066,9 +1135,9 @@ fn install_running_script(run: &HostRun) {
     let parsed = provenance::parse(id_json.canonical().as_bytes()).unwrap();
     let identity = Identity::from_json(&parsed).unwrap();
     let manifest = Manifest {
-        module: "plot".into(),
+        module: module.into(),
         edition: "6cs-1".into(),
-        source: sha256(CODE.as_bytes()),
+        source: sha256(source.as_bytes()),
         dependencies: vec![],
         capabilities: vec![],
         boundary: None,
@@ -1076,12 +1145,12 @@ fn install_running_script(run: &HostRun) {
         supports: vec![identity.clone()],
     }
     .bytes();
-    let files = Files::new().with("src/root.6cs", CODE.as_bytes());
+    let files = Files::new().with("src/root.6cs", source.as_bytes());
     let lock = resolve(&manifest, &files).unwrap().bytes();
     let mut sets = ModuleSets::new(contract(), checker(), Some(HostPolicy::v1()));
     let entry = Entry {
-        module: "plot".into(),
-        function: "draw".into(),
+        module: module.into(),
+        function: function.into(),
         author: Author::Own,
         profile: Profile::Solving,
         grant: Grant::none(),
@@ -1089,13 +1158,13 @@ fn install_running_script(run: &HostRun) {
     };
     let checked = sets.of(&identity).check(&manifest, &lock, &files, &[entry]).unwrap();
     let bundle = json::object([
-        ("module", Value::String("plot".into())),
+        ("module", Value::String(module.into())),
         ("file", Value::String("src/root.6cs".into())),
-        ("text", Value::String(CODE.into())),
+        ("text", Value::String(source.into())),
         ("manifest", Value::String(String::from_utf8(manifest).unwrap())),
         ("lock", Value::String(String::from_utf8(lock).unwrap())),
         ("author", Value::String("own".into())),
-        ("entries", Value::Array(vec![Value::String("draw".into())])),
+        ("entries", Value::Array(vec![Value::String(function.into())])),
         ("closure", Value::String(hex(&checked.digest))),
         ("puzzle", meta.get("puzzle").unwrap().clone()),
         ("profile", meta.get("profile").unwrap().clone()),
@@ -1107,7 +1176,7 @@ fn install_running_script(run: &HostRun) {
         .to_string_lossy()
         .into_owned();
     unsafe { run.ok(m6h_set_program(run.host, bundle.as_ptr(), bundle.len(), runtime.as_ptr(), runtime.len())) };
-    run.turns().register_row("plot", "draw", "Draw", None).expect("register script row");
+    run.turns().register_row(module, function, function, None).expect("register script row");
 }
 
 fn commit_retained_letters(run: &HostRun, letters: &[i32], seq: &mut u64) {
@@ -1117,13 +1186,10 @@ fn commit_retained_letters(run: &HostRun, letters: &[i32], seq: &mut u64) {
     let turns = run.turns();
     let r = turns.invoke("operation.preview", json::object([("draft", draft)])).expect("retained preview");
     assert!(matches!(r.status.name(), "accepted" | "completed" | "running"), "retained preview status: {:?}", r.status);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let pending = loop {
+    let pending = clock::wait_until("the retained preview", || {
         turns.run_jobs().unwrap();
-        if let Some(p) = turns.pending() { break p; }
-        assert!(Instant::now() < deadline, "retained preview timed out");
-        thread::sleep(Duration::from_millis(2));
-    };
+        turns.pending().ok_or("computing")
+    });
     *seq += 1;
     let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
     let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: *seq };
@@ -1242,22 +1308,20 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
     // Stop the running script so the panel is free, then start a watched pose tree.
     let mut ended = 0u32;
     unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, script_job1, &mut ended)) };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    clock::wait_until("the end of the cancelled script", || {
         unsafe { run.ok(m6h_pump(run.host)) };
         let jobs = run.jobs();
         let live = jobs.get("jobs").and_then(Value::as_array).unwrap();
         let read = run.own_view_read();
-        if live.is_empty() && read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str) != Some("running") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "cancelled script did not stop");
-        thread::sleep(Duration::from_millis(20));
-    }
+        let runs = read.get("run").and_then(|r| r.get("status")).and_then(Value::as_str) == Some("running");
+        if live.is_empty() && !runs { Ok(()) } else { Err(read.canonical()) }
+    });
 
-    let (gate, pass) = clock::Gate::new();
+    let ((gate, pass), ends) = (clock::Gate::new(), clock::ThreadEnds::new());
+    let mark = ends.mark();
     unsafe {
         (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            mark();
             pass.block();
         })));
     }
@@ -1269,11 +1333,11 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
     let script_job2 = r2.job.expect("script job 2");
     run.turns().run_jobs().unwrap();
     unsafe { run.ok(m6h_pump(run.host)) };
-    gate.open();
-    let (rec, err_json) = clock::wait_until("ended tree reported view result", || {
-        unsafe { run.ok(m6h_pump(run.host)) };
-        view_result(run.host, tree_job)
-    });
+    gate.release("the script waited for the tree");
+    // Only now is the tree there that comes too late.
+    ends.wait("the tree's worker ends");
+    unsafe { run.ok(m6h_pump(run.host)) };
+    let (rec, err_json) = view_result(run.host, tree_job).expect("an ended tree has its view result");
 
     let read = run.own_view_read();
     assert_eq!(
@@ -1288,6 +1352,52 @@ fn repair6_script_holds_panel_and_takes_over_from_tree() {
 
     let mut ended2 = 0u32;
     unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, script_job2, &mut ended2)) };
+}
+
+/// A script that draws nothing has nothing to do with the panel: while it runs a tree can be asked for, and when it starts,
+/// is stopped or fails while a tree is computed, the tree comes all the same.
+#[test]
+fn a_script_that_draws_nothing_leaves_the_panel_to_a_tree() {
+    let run = HostRun::open("quiet", M6H_PUZZLE_JUMBLE_ON);
+    install_quiet_script(&run);
+    let pump = || unsafe { run.ok(m6h_pump(run.host)) };
+    let starts = || {
+        let r = run.turns().invoke("tool.quiet.count", json::object([])).expect("invoke script");
+        assert_eq!(r.status.name(), "running");
+        run.turns().run_jobs().unwrap();
+        pump();
+        r.job.expect("script job")
+    };
+    let stops = |job: u64| {
+        let mut ended = 0u32;
+        unsafe { run.ok(m6h_job_cancel(run.host, M6H_JOB_SESSION, job, &mut ended)) };
+        assert_eq!(ended, 1);
+        pump();
+    };
+    let drawn = |job: u64, what: &str| {
+        let read = run.wait_pose_tree(job);
+        let status = read.get("run").unwrap().get("status").and_then(Value::as_str);
+        assert_eq!(status, Some("completed"), "{what}: {}", read.canonical());
+        assert_ne!(read.get("drawing"), Some(&Value::Null), "{what}");
+        assert_eq!(view_result(run.host, job).expect("its end").0.status, M6H_VIEW_STATUS_PUBLISHED, "{what}");
+    };
+
+    let script = starts();
+    let tree = run.ask_pose_tree("0", false).expect("a tree while the script runs");
+    drawn(tree, "asked for while the script runs");
+    stops(script);
+    assert_ne!(run.own_view_read().get("drawing"), Some(&Value::Null), "the tree stays when the script ends");
+
+    let (gate, pass) = clock::Gate::new();
+    unsafe { (*run.host).watch_pose_trees(Some(Arc::new(move || pass.block()))) };
+    let tree = run.ask_pose_tree("0", true).expect("a tree");
+    gate.wait_arrived("worker entered");
+    let script = starts();
+    let _ = run.own_view_status();
+    stops(script);
+    let _ = run.own_view_status();
+    gate.open();
+    drawn(tree, "a script came and went while it was computed");
 }
 
 /// Repair 7: outdated tree words say the tree is of an earlier state, never "its result is void".

@@ -566,10 +566,13 @@ fn mnh5_frame_never_waits_and_slow_read_cancels_promptly() {
     host.present();
     // Hold a blocked runtime child (Windows `sort.exe` waits for stdin until cancelled) so invoke, pump, frame, and
     // own_view_status must return while the run is provably still running.
-    let (_d, _c, covers_prog) = install_for_open(&host, &editor, COVERS_READ);
+    install_for_open(&host, &editor, COVERS_READ);
     if let Some(silent) = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("sort.exe"))
     {
         let blocked_host = Host::open_puzzle("mnh5-blocked", Puzzle::JumbleOn);
+        // Nothing but the cancel stops the child in the time that the test waits.
+        // SAFETY: a live handle, used on this thread only and between calls.
+        unsafe { &mut *blocked_host.host }.watch_run_deadline(2 * clock::GUARD);
         for key in ["KeyJ", "KeyK", "KeyL"] {
             assert_eq!(blocked_host.press(key).press, M6H_PRESS_COMMITTED);
         }
@@ -582,13 +585,7 @@ fn mnh5_frame_never_waits_and_slow_read_cancels_promptly() {
         let (receipt, blocked_job) = blocked_host.invoke("tool.jcov.scan");
         assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
         blocked_host.present();
-        clock::wait_until("blocked runtime child starts", || {
-            if std::fs::OpenOptions::new().write(true).open(&copy).is_err() {
-                Ok(())
-            } else {
-                Err("child not started yet")
-            }
-        });
+        clock::process_runs(&copy);
         blocked_host.present();
         let mut change = 0u64;
         // SAFETY: live handle and writable change counter.
@@ -610,7 +607,6 @@ fn mnh5_frame_never_waits_and_slow_read_cancels_promptly() {
             }
         });
     }
-    let _ = covers_prog;
 
     // Invoke real `covers`: invoke + status return without waiting; cancel ends within `clock::GUARD` (`host.ran`).
     let (receipt, job) = host.invoke("tool.jcov.scan");
@@ -628,7 +624,6 @@ fn mnh5_frame_never_waits_and_slow_read_cancels_promptly() {
         "expected cancelled or completed: {}",
         run.canonical()
     );
-    let _ = clock::GUARD;
 
     // Also run `rim_summary` drawing to completion and verify a frame stays non-blocking while it runs.
     install_for_open(&host, &editor, RIM_DRAW);

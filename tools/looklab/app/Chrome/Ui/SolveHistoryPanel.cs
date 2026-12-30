@@ -61,7 +61,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         scroll.Resized += Follow;
         history.Changed += Refresh; window.Changed += Refresh;
         // Deferred: a panel that is just entering the tree has no theme yet to be measured with.
-        VisibilityChanged += () => { if (stale) Callable.From(() => { if (stale) Refresh(); }).CallDeferred(); };
+        VisibilityChanged += () => { if (IsVisibleInTree() && (stale || !history.Showing.Stands)) Callable.From(Refresh).CallDeferred(); };
     }
 
     private IReadOnlyList<SolveEntry> Entries => history.Showing.Shown?.Entries ?? Array.Empty<SolveEntry>();
@@ -130,7 +130,8 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         top = above.GetCombinedMinimumSize().Y;
         above.Resized += () => { top = above.Size.Y; Settle(); };
         if (list.Shown is not { } page) { (built, settling) = (default, false); return; }
-        settling = list.Place != 0 || scroll.ScrollVertical >= OffsetOf(1);
+        if (list.Place == 0) into = 0;
+        settling = list.Place != 0 || scroll.ScrollVertical > 0;
         from = Engine.GetProcessFrames();
         built = InView(2);
         if (built.First > 0) List.AddChild(Room("RowsAbove", OffsetOf(built.First) - top));

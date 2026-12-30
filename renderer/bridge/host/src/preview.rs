@@ -924,8 +924,8 @@ pub unsafe extern "C" fn m6h_preview_report(handle: *mut ShellHost) -> i32 {
 /// `sequence` is the first confirmed frame that showed it without a break; the settle interval and what is left of it are
 /// in milliseconds; and `end` says how the last preview ended, `{"preview", "state", "code", "event"}` with the state
 /// `dropped`, `stale` or `committed`, until the next one. `computing` is the preview of a long word that is still computed,
-/// `{"preview", "letters"}`, or null: the older preview stays on the screen until then, and none commits. The read changes
-/// nothing.
+/// `{"preview", "letters"}`, or null: the older preview stays on the screen until then, and none commits. `"older": true`
+/// stands there while the pending preview is of a script's word whose text is another one by now. The read changes nothing.
 ///
 /// # Safety
 /// The handle is live and exclusively owned.
@@ -933,7 +933,14 @@ pub unsafe extern "C" fn m6h_preview_report(handle: *mut ShellHost) -> i32 {
 pub unsafe extern "C" fn m6h_preview_state(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
-            shell.answer = shell.turns_read()?.preview_status().map_err(session)?.canonical();
+            let turns = shell.turns_read()?;
+            let mut status = turns.preview_status().map_err(session)?;
+            let pending = status.get("preview").and_then(Value::as_i64);
+            let older = pending.is_some_and(|id| turns.programs.previews_older(id as u64));
+            if let (true, Value::Object(fields)) = (older, &mut status) {
+                fields.insert("older".to_owned(), Value::Bool(true));
+            }
+            shell.answer = status.canonical();
             Ok(())
         })
     }

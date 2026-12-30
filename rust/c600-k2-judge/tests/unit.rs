@@ -1010,16 +1010,16 @@ fn never_passes_evidence_of_another_unit_start_or_run() {
 }
 
 #[test]
-fn never_passes_task_without_judge_and_catches_imported_macro() {
+fn ej_without_documents_is_unprovable_and_catches_imported_macro() {
     let p = Played::new("never-unjudged", "run1/EJ/1", "EJ", "m5_ok");
     let (code, val, err) = p.run_unit("verdict.json");
-    assert_eq!(code, 4, "EJ has no task judge -> Unprovable: stderr={err} verdict={}", val.canonical());
+    assert_eq!(code, 4, "EJ without documents: stderr={err} verdict={}", val.canonical());
     assert_eq!(v(&val, "verdict"), &text("Unprovable"));
     assert_eq!(v(&val, "general"), &text("Passed"));
-    assert_eq!(v(&val, "task_judge"), &text("none"));
-    assert!(v(&val, "missing").as_array().unwrap().iter().any(|m| m.as_str().is_some_and(|s| s.contains("no task"))));
+    assert_eq!(v(&val, "task_judge"), &text("EJ"));
+    assert!(v(&val, "missing").as_array().unwrap().iter().any(|m| m.as_str().is_some_and(|s| s.contains("plan.6cs"))));
 
-    // Imported macro on an unjudged task MUST Fail (general part fails!).
+    // The general checks apply even before the documents arrive.
     let p_imp = Played::new("never-unjudged-imp", "run1/EJ/1", "EJ", "m5_imported");
     let (code_i, val_i, _) = p_imp.run_unit("verdict_imp.json");
     assert_eq!(code_i, 2, "imported macro must fail: {}", val_i.canonical());

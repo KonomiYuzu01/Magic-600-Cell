@@ -38,7 +38,8 @@ internal static partial class Program
     // A staged repair as preview 7, over a host whose answer the test sets.
     private sealed class K2P4Preview
     {
-        public string Host;
+        // The session's state at which the host builds the staged word's preview.
+        public string Host, Layer = "null";
         public int Head = 300, Changes;
         public readonly PreviewModel Model;
         public readonly RepairPreview Preview;
@@ -51,7 +52,7 @@ internal static partial class Program
             var ledger = new BoundaryLedger(); var (list, steps) = RepairAt150(ledger);
             Stage = new RepairStage(ledger, () => true); Model = new PreviewModel { Head = () => Head };
             Preview = new RepairPreview(Stage, ledger, Model, () => 0, word => PreviewFacts(own, word.Count) with
-                { MenuLetters = word.Select(l => "{\"item\":" + l.Item + "}").ToArray() }, wordCommit: () => null);
+                { LayerRevision = Layer, MenuLetters = word.Select(l => "{\"item\":" + l.Item + "}").ToArray() }, wordCommit: () => null);
             Model.Truth = () => HostPreview.Refusal(HostPreview.Read(Host), Preview.Facts?.Id ?? 0);
             stage = () => Stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
             stage(); Model.Changed += () => Changes++;
@@ -158,6 +159,11 @@ internal static partial class Program
         Equal((run.Model.Pending.Effects.Count, run.Model.Pending.Effects.Sum(e => e.Moved)), (35, 4371), "the whole effect"); Sequence(run.Model.Pending.Effects.Take(2).Select(e => (e.Orbit, e.Moved)), new[] { ("Orbit 0", 6), ("Orbit 1", 29) }, "the host's own rows");
         Check(!run.Follow(K2P4State(9, true)), "the host's preview is taken again"); run.Stage.Word.Clear(); Equal(run.Preview.Facts?.Id, 9UL, "the end of the staged word takes another preview along");
         run.Preview.Cancel(); Equal((run.Preview.Facts, run.Model.Pending), ((RepairPreviewFacts?)null, (Preview?)null), "the host's preview cannot be dropped");
+        // The script of the word got another text: the bar says so beside the source as long as that is so, and once.
+        run = new K2P4Preview(); run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!); string made = run.Model.Pending!.Source, older = K2P4State(9, true).Insert(1, "\"older\":true,");
+        changes = run.Changes; for (int i = 0; i < 3; i++) Check(!run.Follow(older), "the same preview"); Equal((run.Model.Pending!.Source, run.Model.Pending.Status, run.Changes), (made + HostPreview.TextChanged, PreviewStatus.Ready, changes + 1), "an older text's word");
+        Equal(run.Refusal, null, "it is the word that stands there, so it still commits"); run.Follow(K2P4State(9, true)); Equal(run.Model.Pending.Source, made, "the text is back");
+        run.Follow(older.Replace("\"preview\":9", "\"preview\":10", StringComparison.Ordinal)); Equal(run.Model.Pending.Source, made, "what is said of another preview");
         // What the views and the bar call it.
         run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview ready"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
         run.Model.Work(null); run.Model.MarkDone(); Equal(PreviewWords.Of(run.Model).Text, "Preview committed"); run = new K2P4Preview(); run.Model.MarkStale("old"); Equal(PreviewWords.Of(run.Model).Text, "Preview out of date");
@@ -235,7 +241,7 @@ internal static partial class Program
         run.Follow(K2P4State(null, end: K2P4End(7, "committed"))); Check(run.Model.Pending != null, "the host's answer takes the picture away before the new one is drawn");
         run.Model.SetScrub(1); Equal(run.Model.Scrub, 3, "the picture leaves the preview's end");
         string commit = K2P4Method("private void Commit(UserEvent? asked)"), follow = K2P4Method("internal void Follow()");
-        K2P4InOrder(commit, "a commit", "preview.Leave();", "return;", "Model.MarkDone();", "closing = revision;"); Check(!commit.Split("Model.MarkDone();")[1].Contains("Leave()", StringComparison.Ordinal), "the pane goes at the commit"); K2P4InOrder(follow, "the frame after it", "closing is { } awaited && revision() >= awaited", "leaves = true;", "preview.Leave();", "leaves = false;");
+        K2P4InOrder(commit, "a commit", "preview.Close();", "return;", "Model.MarkDone();", "closing = revision;"); Check(!commit.Split("Model.MarkDone();")[1].Contains("Close()", StringComparison.Ordinal), "the pane goes at the commit"); K2P4InOrder(follow, "the frame after it", "closing is { } awaited && revision() >= awaited", "leaves = true;", "preview.Close();", "leaves = false;");
         Check(K2P4Method("internal void Tick()").Contains("if (Model.Done ||", StringComparison.Ordinal), "a scrub is drawn after the commit");
         Check(K2P4Between(Repo(K2P4PreviewSource), "internal static StatusPatterns.PreviewFeed StatusAt(ulong revision)", ";").Contains("current.Model.Done && (ulong)done.Head != revision ? default", StringComparison.Ordinal), "the new state's first frame marks the moved pieces as out of date");
     }
@@ -269,7 +275,7 @@ internal static partial class Program
         host.Session = host.Screen; Equal(presses.Refusal(presses.Take(cancel, null)), null, "the second Esc");
         Equal(PreviewWords.Named(9), "{\"preview\":9}");
         string source = Repo(K2P4PreviewSource), end = K2P4Method("private void EndWork(WordAtWork word, UserEvent? asked)");
-        K2P4InOrder(source, "the cancel row", "case CancelRow when Model.Working is { } word: EndWork(word, asked); break;", "case CancelRow: preview.Cancel(); break;");
+        K2P4InOrder(source, "the cancel row", "case CancelRow when Model.Working is { } word: EndWork(word, asked); break;", "case CancelRow: if (preview.Cancel() is");
         K2P4InOrder(end, "the end of a work", "send(CancelRow, PreviewWords.Named(word.Id), asked)", "Take(now)", "frame.Say("); Check(!end.Contains("ClearPreview", StringComparison.Ordinal) && !end.Contains(".Cancel()", StringComparison.Ordinal), "the first Esc drops the older preview");
         // The host's clear drops the word at work along with the preview, so it is called in one place, which says so.
         Equal(System.Text.RegularExpressions.Regex.Matches(source, @"\.ClearPreview\(").Count, 1, "a clear that ends a work without a word"); K2P4InOrder(K2P4Method("private bool Clear()"), "a clear", "Model.Working", "library.ClearPreview(host)", "frame.Say(HostPreview.EndedToo(");

@@ -134,6 +134,11 @@ pub(super) fn own_block(block: &str, parts: &[String]) -> bool {
     own_parts(block).is_some_and(|held| held.iter().eq(&digests(parts)))
 }
 
+/// Whether `block` is of a word that somebody else than the solver had a part in.
+pub(super) fn others(block: &str) -> bool {
+    block != MACRO_PROVENANCE && !own_block(block, &[])
+}
+
 /// Whether it lists the blocks `parts`, among others. Their order says nothing here: letters that the solver entered may
 /// name the block of a later part first, and the replay does not know whose letters they were.
 fn own_block_over(block: &str, parts: &[String]) -> bool {
@@ -234,7 +239,7 @@ impl<S: Store> CommandLayer<S> {
         let text = |s: &str| Value::String(s.to_owned());
         let stored = read.stored().map(|(record, _)| record);
         let (phase, entries) = (stored.and_then(solving::phase_named), read.source.get("history"));
-        let own = block == MACRO_PROVENANCE || own_block(block, &[]);
+        let own = !others(block);
         let kind = match (self.block_origin(block).filter(|_| !own), stored) {
             (Some(notes::Origin::Script { .. }), _) => "program",
             (Some(notes::Origin::Import), _) => "imported",
@@ -259,8 +264,8 @@ impl<S: Store> CommandLayer<S> {
     /// beside a cell. Each letter is told alone, also where two of them make one turn together. `next` is the `after` of
     /// the next page, or null. Another version than the macro's own is refused, so no page is of other letters.
     ///
-    /// A word that is not only the solver's own is remembered with its block, as [`CommandLayer::history_action`] does
-    /// with a copy, so that letters taken from here stay what they are.
+    /// A word that is not only the solver's own is remembered with its block, as one that a run handed out is
+    /// ([`CommandLayer::run_handed_out`]), so that letters taken from here stay what they are, also after a reopen.
     pub fn macro_word(&mut self, request: &Value) -> Result<Value, Error> {
         let form =
             || Error::new(code::ARGUMENT_FORM, "a page of a macro takes the macro, a limit and a turn to go on after");
@@ -283,10 +288,8 @@ impl<S: Store> CommandLayer<S> {
             ("turns", Value::Array(turns)),
             ("next", next),
         ]);
-        if read.alphabet == Alphabet::Full && block != MACRO_PROVENANCE && !own_block(&block, &[]) {
-            self.ledger
-                .proposed
-                .add(read.literal, Some(Arc::new(notes::Maker { block, document: None, import: None })));
+        if read.alphabet == Alphabet::Full && others(&block) {
+            self.keep_handed_out(vec![read.literal], notes::Maker { block, document: None, import: None });
         }
         Ok(page)
     }

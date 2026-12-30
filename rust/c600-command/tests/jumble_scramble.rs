@@ -1,4 +1,7 @@
 //! K2, the scramble of a jumbled solve (`jumble.scramble`): each test targets one "What must never happen" invariant.
+//!
+//! What must never happen to the reset of such a solve: it takes minutes, or its entry holds another turn than the pinned
+//! menu's; one that is refused, by a lock or because no entry holds its way, stops the time or changes anything else.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -614,6 +617,19 @@ fn a_committed_scramble_is_no_longer_staged() {
     let session = Value::String(f.layer.revision().session.clone());
     let reset = f.call("session.reset", json::object([("session", session), ("confirm", Value::Bool(true))]));
     assert_eq!(reset.status.code(), None, "{:?}", reset.status);
+    // Its entry says of each turn what the menu says of it.
+    let (_, context, menu) = model();
+    let menu = Menu::from_record(context, menu).unwrap();
+    let turns = &f.layer.store().log.last().unwrap().rotations;
+    assert_eq!(turns.len(), 10_002);
+    for turn in turns.iter().step_by(400).chain(turns.last()) {
+        let of = |value: Option<&Value>| value.and_then(Value::as_i64).unwrap();
+        let item = of(turn.get("choice").and_then(|choice| choice.get("index"))) as u64;
+        let pin = Some(MenuPin { set: SET.into(), order: ORDER.into() });
+        let (request, cap) = (menu_request(SET, ORDER, item), of(turn.get("cap")) as u32);
+        let binding = Binding { request, cap, operation: Operation::MenuDirect, menu: pin };
+        assert_eq!(*turn, rotation::resolve(context, Some(&menu), &binding).unwrap().to_json());
+    }
     let old = f.call("operation.preview", json::object([("draft", draft_ref())]));
     assert_eq!(old.status.code(), Some(code::NAMED_OBJECT_INVALID), "the old scramble is not shown again");
     let two = first(&mut f, 4);
@@ -624,4 +640,63 @@ fn a_committed_scramble_is_no_longer_staged() {
     let again = f.commit_scramble(preview);
     assert!(matches!(again.status, Status::Committed(_)), "{:?}", again.status);
     assert_eq!(f.layer.revision().digest, two, "the undone commit gave its scramble back");
+    // The session opens again over the reset.
+    let again = reopen(f.layer.store().clone());
+    assert_eq!((again.recovery().is_none(), &again.revision().digest), (true, &two));
+}
+
+/// The running time and everything else that a refused reset must leave alone.
+fn refused_reset(f: &mut Fixture, why: &str) {
+    let started = f.call("session.timer.start", json::object([]));
+    assert_eq!(started.status.code(), None, "{:?}", started.status);
+    let whole = |f: &Fixture| {
+        let (layer, revision) = (&f.layer, f.layer.revision().to_json());
+        (revision, layer.store().log.len(), layer.completion().solve, layer.solve_time().get("running").cloned())
+    };
+    let before = whole(f);
+    assert_eq!(before.3, Some(Value::Bool(true)));
+    assert_eq!(f.layer.may_reset(true).unwrap_err().code, why);
+    let session = Value::String(f.layer.revision().session.clone());
+    let reset = f.call("session.reset", json::object([("session", session), ("confirm", Value::Bool(true))]));
+    assert_eq!(reset.status.code(), Some(why), "{:?}", reset.status);
+    assert_eq!(whole(f), before);
+}
+
+#[test]
+fn a_reset_over_a_locked_orbit_stops_no_time() {
+    let mut f = fixture(true);
+    let revision = f.layer.revision().to_json();
+    let turned = f.call(JUMBLE_TWIST_ROW, twist_args(0, 1, revision));
+    assert_eq!(turned.status.code(), None, "{:?}", turned.status);
+    let lock = f.call("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
+    assert_eq!(lock.status.code(), None, "{:?}", lock.status);
+    refused_reset(&mut f, PIECE_WOULD_MOVE);
+}
+
+#[test]
+fn a_way_back_that_no_entry_holds_stops_no_time() {
+    let mut f = fixture(false);
+    let enter = |f: &mut Fixture| {
+        let revision = f.layer.revision().to_json();
+        let on = f.call(JUMBLE_ON_ROW, json::object([("revision", revision)]));
+        assert!(matches!(on.status, Status::Committed(_)), "{on:?}");
+    };
+    // One word of 13,000 turns can be taken back in one entry, and two of them can not.
+    for fits in [true, false] {
+        let moves = Value::Array((0..13_000).map(|n| Value::Int(1 + n * 7 % 1_200)).collect());
+        let word = json::object([("kind", text("word")), ("moves", moves)]);
+        let draft = json::object([("recipe", Value::Array(vec![word]))]);
+        let shown = f.call("operation.preview", json::object([("draft", draft)]));
+        let Status::Running(id) = shown.status else { panic!("{shown:?}") };
+        f.layer.run_jobs();
+        f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+        let done = f.call("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+        assert_eq!(done.status.code(), None, "{:?}", done.status);
+        enter(&mut f);
+        assert_eq!(f.layer.may_reset(true).is_ok(), fits);
+        if fits {
+            f.step(Direction::Undo);
+        }
+    }
+    refused_reset(&mut f, c600_kernel::codes::PRIMITIVE_CEILING);
 }

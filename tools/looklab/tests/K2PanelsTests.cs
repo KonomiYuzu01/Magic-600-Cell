@@ -18,6 +18,14 @@ internal static partial class Program
         (nameof(K2PanelsASmallWindowKeepsTheDrawing), K2PanelsASmallWindowKeepsTheDrawing),
         (nameof(K2PanelsALitIconHasItsPanel), K2PanelsALitIconHasItsPanel),
         (nameof(K2PanelsAKeyWithoutItsOrbitSaysWhy), K2PanelsAKeyWithoutItsOrbitSaysWhy), (nameof(K2PanelsTheCycleSaysThatItIsOff), K2PanelsTheCycleSaysThatItIsOff), (nameof(K2PanelsTheEditorSaysASentence), K2PanelsTheEditorSaysASentence), (nameof(K2PanelsTheLineOfAWaitEnds), K2PanelsTheLineOfAWaitEnds),
+        (nameof(K2PanelsD125TableNotEstablishedHasNoteAndMark), K2PanelsD125TableNotEstablishedHasNoteAndMark),
+        (nameof(K2PanelsD126LostReceiptDoesNotLockFilter), K2PanelsD126LostReceiptDoesNotLockFilter),
+        (nameof(K2PanelsD128ApplyClearsReplaceQuestion), K2PanelsD128ApplyClearsReplaceQuestion),
+        (nameof(K2PanelsD129FailedContextAndCountAgainRetry), K2PanelsD129FailedContextAndCountAgainRetry),
+        (nameof(K2PanelsD130HiddenHistoryDockQuestionRowAndPosition), K2PanelsD130HiddenHistoryDockQuestionRowAndPosition),
+        (nameof(K2PanelsD155DoubleClickIntoEmptyPhaseLeavesNoQuestion), K2PanelsD155DoubleClickIntoEmptyPhaseLeavesNoQuestion),
+        (nameof(K2PanelsX1LayoutTrackerNamesPaneChanges), K2PanelsX1LayoutTrackerNamesPaneChanges),
+        (nameof(K2PanelsX2TipSubwindowPointerAndTallClamp), K2PanelsX2TipSubwindowPointerAndTallClamp),
     };
 
     // At a display scale of 1.25, as a headless frame has them: the dock's token width, and the two rails with the frame's margin.
@@ -192,5 +200,185 @@ internal static partial class Program
         string pump = Repo("renderer/shell/project/Editor/EditorPanel.cs").Split("private void Pump()")[1];
         K2P4InOrder(pump, "each frame", "_wait.Over(ShellAdapters.Views.Waits, _says)", "Say(EditorWords.WaitsNoMore)", "host.ProgramResult(", "Say(EditorWords.Waits);", "_wait.Begins(_says);");
         Check(Repo("renderer/shell/project/ShellAdapters.Views.cs").Contains("public bool Waits => _view.Asks != null;", StringComparison.Ordinal), "the views' own wait");
+    }
+
+    // D-125: a table with a not-established row names it in its legend notes and draws a non-colour bar beside the row.
+    private static void K2PanelsD125TableNotEstablishedHasNoteAndMark()
+    {
+        OwnView withHollow = K2V1View(K2V1Answer(Array.Empty<string>(), "table", cells: """[0,"admissible",["r0","1"]],[1,"blocked",["r1","2"]]"""));
+        Check(withHollow.Drawing!.Notes.Any(n => n.Contains("not established", StringComparison.Ordinal)), "table with not-established row has no legend note");
+        OwnView allGood = K2V1View(K2V1Answer(Array.Empty<string>(), "table", cells: """[0,"admissible",["r0","1"]]"""));
+        Check(!allGood.Drawing!.Notes.Any(n => n.Contains("not established", StringComparison.Ordinal)), "table without not-established row shows the note");
+        // ShellOwnView requires Godot; verify the non-colour mark in Rows.
+        string rows = K2P4Body(Repo("renderer/shell/project/D02/ShellOwnView.cs"), "private void Rows(OwnDrawing table, TokenSet t, Font font, int size)");
+        Check(rows.Contains("DrawLine(", StringComparison.Ordinal) && rows.Contains(".Hollow", StringComparison.Ordinal), "ShellOwnView draws not-established table rows only dimmed");
+    }
+
+    // D-126: a lost receipt does not keep Apply off forever or lock the filter panel indefinitely.
+    private static void K2PanelsD126LostReceiptDoesNotLockFilter()
+    {
+        // Case 1: preview receipt never arrives, but m6h_filters advances with the fresh count.
+        var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2);
+        panel.Choose(30); panel.Choose(34); panel.SetNear("C3");
+        host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
+        Check(panel.Busy && panel.Applicable == null, "count did not start");
+        host.Goes("counted"); panel.Follow(host, 2);
+        Check(!panel.Busy && panel.Applicable != null, "lost preview receipt kept Apply off after fresh count arrived");
+        // Case 2: apply receipt never arrives and nothing completes it: wait is bounded.
+        string shown = panel.Applicable!; host.Answers = _ => K2P5Answered("apply, sent");
+        panel.Apply(host, shown); Check(panel.Busy, "apply did not start");
+        for (int i = 0; i < 650; i++) { host.Now += 16; panel.Follow(host, 2); }
+        Check(!panel.Busy && panel.Problem != null, "lost apply receipt locked the filter panel forever");
+    }
+
+    // D-128: applying a filter (or an external change to the applied filter) closes any open replace question.
+    private static void K2PanelsD128ApplyClearsReplaceQuestion()
+    {
+        (K2P5Host host, SolveFilter panel) = K2P5Counted();
+        host.State["applied"] = K2P5Real("saved")["applied"]!.DeepClone(); host.Number++; panel.Follow(host, 2);
+        string shown = panel.Applicable!;
+        host.Answers = _ => K2P5Answered("name is taken");
+        panel.Save(host, "near three");
+        Equal(panel.Replaces, "near three", "replace question did not open");
+        host.Answers = _ => K2P5Answered("apply, sent");
+        panel.Apply(host, shown);
+        Equal(panel.Replaces, null, "replace question stayed open after Apply");
+        int sent = host.Sent.Count;
+        panel.Replace(host, true);
+        Equal(host.Sent.Count, sent, "stale replace question sent a save after Apply");
+        // External change to the applied filter also drops a standing replace question.
+        (host, panel) = K2P5Applied("saved"); host.Answers = _ => K2P5Answered("name is taken");
+        panel.Save(host, "near three"); Equal(panel.Replaces, "near three");
+        host.Goes("nothing"); panel.Follow(host, 2);
+        Equal(panel.Replaces, null, "replace question stayed open after applied filter went away");
+    }
+
+    // D-129: a failed filter_context is retried and Told() stays honest; Count again is offered after a failed Apply.
+    private static void K2PanelsD129FailedContextAndCountAgainRetry()
+    {
+        (K2P5Host host, SolveFilter panel) = K2P5Counted();
+        // Failed filter_context: Select must not mark piece as told and must retry once the host recovers.
+        var failing = new K2PanelsContextHost(host) { Fails = "host busy" };
+        panel.Select(failing, 5);
+        Check(!panel.Told(5), "Told(5) returned true after failed filter_context");
+        Check(panel.Problem != null, "failed filter_context left no problem");
+        failing.Fails = null;
+        for (int i = 0; i < 8 && !panel.Told(5); i++) panel.Select(failing, 5);
+        Check(panel.Told(5) && failing.Told.Contains("""{"selected_piece":5}"""), "failed filter_context was never retried");
+        // Failed Apply (stale) still offers Count again so the solver can recount.
+        host.Answers = _ => K2P5Answered("apply, stale", "apply, stale, ended");
+        panel.Apply(host, panel.Applicable!);
+        Check(panel.Repeats, "Count again was hidden after a failed Apply");
+    }
+
+    private sealed class K2PanelsContextHost(K2P5Host inner) : IFilterHost
+    {
+        public string? Fails;
+        public List<string> Told => inner.Told;
+        public bool Serial(out ulong serial) => inner.Serial(out serial);
+        public string Opening => inner.Opening;
+        public long Now => inner.Now;
+        public string? Filters() => inner.Filters();
+        public (string? Answer, string? Why) Prepare(string request) => inner.Prepare(request);
+        public (string? Answer, string? Why) Members(string request) => inner.Members(request);
+        public (ulong? Revision, string? Why) Mask(string request, byte[] mask) => inner.Mask(request, mask);
+        public (string? Answer, string? Why) Context(string request) => Fails != null ? (null, Fails) : inner.Context(request);
+        public SentCall Send(string row, string args, string expect) => inner.Send(row, args, expect);
+    }
+
+    // D-130: when History dock is hidden, a question is not marked Drawn, typed rows are not blocked as "being read",
+    // and stale entries are not reported as current.
+    private static void K2PanelsD130HiddenHistoryDockQuestionRowAndPosition()
+    {
+        (SolveHistory history, K2HistHost host) = K2HistOpen(SolveHistory.PageSize, K2HistLived);
+        history.Press("session.rollback", "history:0", host);
+        Check(history.Asked is { Drawn: false }, "question started already drawn");
+        // Stepping while waits=true (e.g. dock hidden) must NOT mark the question as Drawn/seen.
+        history.Watch(false);
+        history.Step(host, waits: true);
+        Check(history.Asked is { Drawn: false }, "question was marked Drawn while dock was hidden (waits=true)");
+        K2HistNotSent(history.Press("session.rollback", history.Asked!.Argument, host), SolveHistory.NotAsked, "unseen question was accepted");
+        // Hidden dock with stale list: Opens() is true and Why() does not refuse with "the history is being read again".
+        history.Take(K2HistReceipt("lived first"));
+        Check(history.Opens("session.rollback", "history:55") && history.Why("session.rollback", "history:55") == null, "hidden dock refused typed row as being read");
+        string? heldWhy = "unset";
+        history.Hold("session.rollback", "history:55", why => heldWhy = why);
+        history.Watch(true); history.Step(host, waits: false);
+        Equal(heldWhy, null, "held row did not run once History opened and read");
+        // Closing dock while a row is held reports Shut; another solve reports OtherSession.
+        history.Take(K2HistReceipt("lived first")); history.Watch(false);
+        string? closedWhy = "unset"; history.Hold("session.rollback", "history:55", why => closedWhy = why);
+        history.Step(host, waits: true); Equal(closedWhy, SolveHistory.Shut, "closing dock did not end held row");
+        // Source check for DescribeEntry guarding Stands (requires Godot adapter wiring).
+        string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
+        string describe = K2P4Body(adapter, "private (int? Step, int Total) DescribeEntry(long entry)");
+        Check(describe.Contains("Stands: true", StringComparison.Ordinal), "DescribeEntry reads stale Moves.Shown without checking Stands");
+    }
+
+    // D-155: double-clicking Copy into an empty phase opens the copy once and leaves no replace question.
+    private static void K2PanelsD155DoubleClickIntoEmptyPhaseLeavesNoQuestion()
+    {
+        K2MwSession at = K2MwCopy();
+        // Immediately (within Deliberate ms) a second Copy press of the same untouched macro into the same phase arrives.
+        at.Solve.Now += 150;
+        MacroPress second = at.Macros.Press(MacroBlocks.CopyRow, "macro:2:cycle");
+        Check(second.Row == null && at.Macros.Blocks.Asked == null, "double click into empty phase left a replace question: " + at.Macros.Blocks.Asked?.Text);
+        // After Deliberate ms, clicking Copy again asks to replace as usual.
+        at.Solve.Now += SolveMacros.Deliberate;
+        at.Macros.Press(MacroBlocks.CopyRow, "macro:2:cycle");
+        Check(at.Macros.Blocks.Asked != null, "Copy after Deliberate ms did not ask before replacing");
+    }
+
+    // X-1: LayoutTracker names what changed (pane/dock and action) instead of repeating "Arrange panes".
+    private static void K2PanelsX1LayoutTrackerNamesPaneChanges()
+    {
+        var model = new FrameModel();
+        model.AddDockPanel(DockSide.Right, "history"); model.AddDockPanel(DockSide.Right, "inspector");
+        var layout = new LayoutHistory();
+        string labels = "off";
+        var titles = new Dictionary<string, string> { ["history"] = "History", ["inspector"] = "Inspector", ["editor"] = "Editor", ["strip"] = "Steps" };
+        var tracker = new LayoutTracker(id => id, () => { }, layout, id => titles.GetValueOrDefault(id, id));
+        tracker.Track(() => new[] { "look", "solve", model.Store(), labels, "keys", LayoutTracker.MaximisedPart(model) },
+            parts => { LayoutTracker.ApplyPanes(model, parts); labels = parts[3]; });
+        model.ShowDock(DockSide.Right, "history"); tracker.Record();
+        model.ShowDock(DockSide.Right, "inspector"); tracker.Record();
+        model.ShowDock(DockSide.Right, null); tracker.Record();
+        model.Drop("editor", FrameModel.Pair, DropZone.Right); tracker.Record();
+        model.Resize(model.Centre, .7); tracker.Record();
+        model.MoveToEdge("editor", DropZone.Top); tracker.Record();
+        model.Drop("strip", "editor", DropZone.Tab); tracker.Record();
+        model.Activate("editor"); tracker.Record();
+        model.Close("editor"); tracker.Record();
+        model.SetFocusMode(true); tracker.Record();
+        labels = "on"; tracker.Record();
+        model.SetPairArrangement("stacked", .5); tracker.Record();
+        model.SetPairArrangement("stacked", .4); tracker.Record();
+        string[] names = layout.Steps.Skip(1).Select(s => s.Name).ToArray();
+        Sequence(names, new[] { "Open History", "Open Inspector", "Close Inspector", "Open Editor", "Resize Editor", "Move Editor", "Open Steps", "Show Editor", "Close Editor", "Focus: on", "Labels: on", "Views stacked", "Resize views" },
+            "unexpected pane step names: " + string.Join(" | ", names));
+        Equal(tracker.Execute("layout.undo", null), null, "undo after named pane steps");
+        Equal(model.PairRatio, .5, "undo did not restore ratio");
+    }
+
+    // X-2: a menu tooltip whose text changes uses the subwindow's pointer, and a tooltip taller than every side stays inside the window.
+    private static void K2PanelsX2TipSubwindowPointerAndTallClamp()
+    {
+        var win = new TipRect(0, 0, 1280, 720);
+        // Wide control in the middle: Below has larger strip area (1280x346) than Right (274x720), yet Right holds far more of a 200x800 tooltip.
+        var midControl = new TipRect(100, 340, 900, 28);
+        TipLayout tall = TipPlace.Place(midControl, new TipSize(200, 800), win, new TipPoint(540, 354));
+        Check(tall.Box.Inside(win) && !tall.Box.Overlaps(midControl) && !tall.Fits, $"tall tooltip misplaced: {tall}");
+        Check(tall.Box.Height >= 700, $"tall tooltip got short side ({tall.Side}, height {tall.Box.Height}) instead of taller side");
+        // Pure helpers for subwindow pointer translation, line fitting, and window clamping.
+        Equal(TipPlace.SubwindowPointer(new TipPoint(30, 12), new TipPoint(720, 351), new TipPoint(200, 100)), new TipPoint(550, 263), "subwindow pointer translation");
+        Equal(TipPlace.FitLines(100, 12, 18, 2), 4, "FitLines");
+        Equal(TipPlace.FitLines(10, 12, 18, 2), 1, "FitLines floor");
+        TipRect clamped = TipPlace.SeatInWindow(new TipRect(1100, 600, 200, 400), new TipSize(200, 800), win);
+        Check(clamped.Inside(win) && clamped.Height <= win.Height, $"SeatInWindow left window: {clamped}");
+        // TipWatch requires Godot for live window calls; verify subwindow pointer forwarding and height clamping in source
+        // (and run headless k2-numbers for live engine verification).
+        string watch = Read("app/Chrome/Ui/TipWatch.cs");
+        Check(!watch.Contains("Apply(tip, targetHovered, pointer);", StringComparison.Ordinal), "TipWatch.Follow still passes stale root pointer to Apply");
+        Check(watch.Contains("MaxLinesVisible", StringComparison.Ordinal) && watch.Contains("TipPlace.SubwindowPointer(", StringComparison.Ordinal) && watch.Contains("TipPlace.SeatInWindow(", StringComparison.Ordinal), "TipWatch does not use TipPlace subwindow/clamp helpers");
     }
 }

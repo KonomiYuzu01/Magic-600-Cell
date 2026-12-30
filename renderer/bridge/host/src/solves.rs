@@ -36,7 +36,7 @@ use c600_session::{command_store, fresh, sessions_root};
 use crate::computing::Worker;
 use crate::lifecycle::resolved;
 use crate::turns::Puzzle;
-use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
+use crate::{utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 /// The version of this module's answers.
 const VERSION: i64 = 1;
@@ -52,6 +52,7 @@ pub(crate) struct Solves {
     worker: Option<Worker<Page, (Page, Result<Value, Failure>)>>,
     asked: Option<Page>,
     made: Option<(Page, Result<Value, Failure>)>,
+    pub(crate) watch: Option<WorkerWatch>,
 }
 
 impl Solves {
@@ -73,8 +74,12 @@ impl Solves {
         }
         if self.asked != Some(page) {
             if self.worker.is_none() {
-                let mut listed = None;
-                self.worker = Worker::start("c600-shell-solves", move |page| (page, look(page, &mut listed)));
+                let (mut listed, watch) = (None, self.watch.clone());
+                let make = move |page| {
+                    watch.iter().for_each(|watch| watch());
+                    (page, look(page, &mut listed))
+                };
+                self.worker = Worker::start("c600-shell-solves", make);
             }
             self.worker.as_ref().and_then(|worker| worker.submit(page).ok()).ok_or_else(ended)?;
             self.asked = Some(page);

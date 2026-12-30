@@ -3,11 +3,17 @@
 //!   bounded guard so a waiting call fails cleanly instead of hanging and a panicking test never strands a thread.
 //! - Form 2 ("it is cheap"): [`assert_cheaper_than`] compares interleaved minimum timings by a wide factor.
 //! - Form 3 ("it ends"): [`GUARD`], [`wait_until`], and [`recv_before`] give one generous hang guard with the last state.
+//!
+//! Where the program itself gives up or ends something after a time, a guard proves nothing, because that time ends the
+//! wait as well. [`Patient`] takes it away for a lock, and `ShellHost::watch_run_deadline` for a run.
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::fmt;
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -142,7 +148,8 @@ impl GatePass {
         st.arrived += 1;
         cv.notify_all();
         let deadline = Instant::now() + GATE_GUARD;
-        while !st.open {
+        // A gate that ran out holds nobody again: the test has failed.
+        while !st.open && !st.timed_out {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
                 st.timed_out = true;
                 cv.notify_all();
@@ -187,6 +194,90 @@ fn open_gate(inner: &(Mutex<GateState>, Condvar)) -> bool {
     st.open = true;
     cv.notify_all();
     waited
+}
+
+/// Holds a worker until the test sends on `go`. A hold that runs out is kept in `ran_out`: the call that waited for the
+/// worker comes back then, and must not pass for one that did not wait ([`assert_held`]).
+pub fn hold(go: &mpsc::Receiver<()>, ran_out: &AtomicBool) {
+    if go.recv_timeout(GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
+        ran_out.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Fails when a hold ran out, unless the test fails already.
+#[track_caller]
+pub fn assert_held(ran_out: &AtomicBool) {
+    assert!(
+        thread::panicking() || !ran_out.load(Ordering::SeqCst),
+        "a call waited for the worker until its hold ran out"
+    );
+}
+
+/// While it lives, the program gives up no wait for a lock of the folder, as it does after a few seconds else: a call that
+/// waits for one under a [`Gate`] then waits until the gate runs out.
+pub struct Patient(PathBuf);
+
+impl Patient {
+    pub fn with(folder: &Path) -> Patient {
+        c600_shell_host::watch_patience(folder, true);
+        Patient(folder.to_owned())
+    }
+}
+
+impl Drop for Patient {
+    fn drop(&mut self) {
+        c600_shell_host::watch_patience(&self.0, false);
+    }
+}
+
+struct Mark(mpsc::Sender<()>);
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+thread_local! {
+    static MARKS: RefCell<Vec<Mark>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Tells the end of each thread that called [`ThreadEnds::mark`]'s closure, once for each call: what a worker hands on is
+/// there by then, whether anybody looked at it or not.
+pub struct ThreadEnds(mpsc::Sender<()>, mpsc::Receiver<()>);
+
+impl ThreadEnds {
+    pub fn new() -> ThreadEnds {
+        let (tell, told) = mpsc::channel();
+        ThreadEnds(tell, told)
+    }
+
+    pub fn mark(&self) -> impl Fn() + Send + Sync + 'static {
+        let tell = self.0.clone();
+        move || MARKS.with_borrow_mut(|marks| marks.push(Mark(tell.clone())))
+    }
+
+    #[track_caller]
+    pub fn wait(&self, what: &str) {
+        recv_before(&self.1, what);
+    }
+}
+
+/// Waits until a process of the program at `path` runs, as Windows lists them; elsewhere it only waits a while. The file is
+/// not opened: a handle that may write to it makes a start at that moment fail.
+#[track_caller]
+pub fn process_runs(path: &Path) {
+    let name = path.file_name().and_then(|name| name.to_str()).expect("the program's name");
+    if !cfg!(windows) {
+        thread::sleep(Duration::from_millis(200));
+        return;
+    }
+    let filter = format!("IMAGENAME eq {name}");
+    wait_until(&format!("a process of {name}"), || {
+        let list = std::process::Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &filter]).output();
+        let list = String::from_utf8_lossy(&list.expect("the processes").stdout).into_owned();
+        if list.contains(name) { Ok(()) } else { Err(list) }
+    });
 }
 
 /// Form 2 ("it is cheap"): interleaves `rounds` turns of `cheap` (batched `cheap_batch` times to clear timer

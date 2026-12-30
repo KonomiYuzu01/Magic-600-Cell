@@ -152,7 +152,7 @@ namespace Magic600.Shell.D02
                 case PreviewWords.BuildRow: Cut(argument, asked); break;
                 case CancelRow when Model.Working is { } word: EndWork(word, asked); break;
                 case CancelRow when Unshown: DropUnread(asked); break;
-                case CancelRow: preview.Cancel(); break;
+                case CancelRow: if (preview.Cancel() is { } unseen) Refuse(CancelRow, unseen); break;
                 case ScrubRow when asked != null: if (preview.Scrub(argument, asked) is { } still) Refuse(ScrubRow, still); break;
                 case ScrubRow: Refuse(ScrubRow, RepairPreview.NeedsSolver); break;
                 case OpenRow when Pending: Open(); break;
@@ -411,7 +411,7 @@ namespace Magic600.Shell.D02
                 closing = null;
                 // The host has dropped its picture itself; a clear would end a word that it works out by now.
                 leaves = true;
-                try { preview.Leave(); }
+                try { preview.Close(); }
                 finally { leaves = false; }
             }
             Model.Follow();
@@ -576,7 +576,7 @@ namespace Magic600.Shell.D02
                     Model.MarkStale(error);
                     return;
                 }
-                preview.Leave();
+                preview.Close();
                 return;
             }
             // The pane keeps the end of the word until a frame draws the new state (Follow), so the picture does not jump back.

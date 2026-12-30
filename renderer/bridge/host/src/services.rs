@@ -31,6 +31,8 @@
 //! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). For the live session,
 //! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
 //! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
+//! Where the folder could not confirm that a file which was written and read back outlasts a power cut, as a network folder
+//! cannot, the answer of the save, of the exit and of the export (its result) has the words for that as `unconfirmed`.
 //!
 //! ## A scramble in an answer
 //!
@@ -70,7 +72,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use c600_command::code::ENGINE_LOST;
+use c600_command::code::{COMMIT_FATE, ENGINE_LOST};
 use c600_command::documents::{
     DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
     DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_EXPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
@@ -168,6 +170,12 @@ pub(crate) fn script_with(documents: &SharedDocuments, digest: &str) -> Option<S
     })
 }
 
+/// The open script `id`, when it holds the text with the SHA-256 `digest`.
+pub(crate) fn script_named(documents: &SharedDocuments, id: &str, digest: &str) -> Option<String> {
+    let script = documents.with(|store| script_of(store, id));
+    script.filter(|script| script.digest == digest).map(|script| script.id)
+}
+
 fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
     let told = store.document(id).ok()?;
     let kind = told.get("kind").and_then(Value::as_str);
@@ -200,7 +208,8 @@ impl Services {
 
     /// What became of the unsaved documents that the session's last exit kept in its log: `{"back", "kept", "unread"}`, the
     /// ids of those that are open again, the files in [`SAVES`] that keep what does not read, and null or why the log has
-    /// not been read (`{"code", "message"}`). Null when the session has no documents.
+    /// not been read (`{"code", "message"}`): at the opening ([`accept`]) or after a save that did not know what it left
+    /// ([`Services::concerned`]). Null when the session has no documents.
     pub fn drafts(&self) -> Value {
         self.documents.as_ref().map_or(Value::Null, |(_, documents)| documents.with(|store| store.drafts()))
     }
@@ -216,6 +225,11 @@ impl Services {
     /// The document that a command was about, for its receipt (see the module's documentation): the answer of a row that
     /// runs at once, or the document and the file that a refused one named. `None` for every other row, and while there are
     /// no documents.
+    ///
+    /// Every save of the session and every exit comes by here, so here the host learns that one does not know whether its
+    /// selection of the session's texts lasts. The store then takes no other save before it has read the selection again,
+    /// which is done at once. That changes no open text; what does not read is in [`Services::drafts`], and each later save
+    /// reads again first and is refused with that reason.
     pub(crate) fn concerned(
         &self,
         layer: &CommandLayer<JournalStore>,
@@ -231,6 +245,10 @@ impl Services {
             _ => return None,
         };
         let (_, documents) = self.documents.as_ref()?;
+        if uncertain(&documents.with(|store| store.drafts())) {
+            // A failure is kept in the store's drafts.
+            let _ = documents.restore();
+        }
         if let Ok(Receipt { status: Status::Completed(completion), .. }) = answer {
             return completion.result.as_ref().and_then(|result| layer.document_result(&result.digest)).cloned();
         }
@@ -306,6 +324,11 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
     Ok(services)
 }
 
+/// Whether the store, by its `drafts`, does not know if its last selection of the session's texts lasts.
+fn uncertain(drafts: &Value) -> bool {
+    drafts.get("unread").and_then(|why| why.get("code")).and_then(Value::as_str) == Some(COMMIT_FATE)
+}
+
 /// Installs the recorder of `layer`, whose session is now the host's: its journal has the epoch, so the recorder can
 /// write the end of a playback that a lost engine left running. If that is not written, recording is absent. The unsaved
 /// documents of the session's last exit are open again; while its log does not read, nothing is written over it, and
@@ -316,6 +339,7 @@ pub fn accept(services: &mut Services, layer: &mut CommandLayer<JournalStore>) {
         services.absent.insert("recording", reason);
     }
     if let Some((_, documents)) = &services.documents {
+        // The store keeps a failure in its drafts, which the answer of the opening and [`m6h_documents`] have.
         let _ = documents.restore();
     }
 }

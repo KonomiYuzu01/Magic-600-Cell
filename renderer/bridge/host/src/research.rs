@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{
     atomic::{AtomicU64, AtomicU8, Ordering},
-    Arc, Mutex, MutexGuard, OnceLock,
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError,
 };
 use std::thread::JoinHandle;
 
@@ -46,7 +46,8 @@ use c600_session::{Built, Fresh, JournalStore, NotOpen, Rules};
 
 use crate::results::{JobRow, Refusal, ResultRow, M6H_JOB_RESEARCH, RESULTS, RESULTS_VERSION, VALUES};
 use crate::{
-    lifecycle, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION,
+    lifecycle, overlay, utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_HOST, M6H_E_INVALID_ARGUMENT,
+    M6H_E_SESSION,
 };
 
 const RESEARCH_SUBDIR: &str = "research";
@@ -736,6 +737,7 @@ impl Session {
         folder: PathBuf,
         reopen: bool,
         previous: Option<Session>,
+        watch: Watch,
     ) -> Result<Session, Failure> {
         let base = NEXT_OPEN.fetch_add(1, Ordering::Relaxed) << 32;
         let opening = Ticket::new(base);
@@ -746,6 +748,11 @@ impl Session {
             .name("c600-shell-research".into())
             .spawn(move || {
                 drop(previous);
+                let watched = || {
+                    let watch = watch.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    watch.iter().for_each(|watch| watch());
+                };
+                watched();
                 if !ticket.start() {
                     return;
                 }
@@ -761,6 +768,7 @@ impl Session {
                     return;
                 }
                 while let Ok((ticket, work)) = inbox.recv() {
+                    watched();
                     if out.send(process(&mut host, &layer, &mut control, ticket, work)).is_err() {
                         break;
                     }
@@ -1102,13 +1110,21 @@ impl Session {
     }
 }
 
+/// What a test does on the worker's thread ([`crate::ShellHost::watch_research`]).
+type Watch = Arc<Mutex<Option<WorkerWatch>>>;
+
 #[derive(Default)]
 pub struct Research {
     session: Option<Session>,
     cache: Arc<OnceLock<Loaded>>,
+    watch: Watch,
 }
 
 impl Research {
+    pub(crate) fn watch(&mut self, watch: Option<WorkerWatch>) {
+        *self.watch.lock().unwrap_or_else(PoisonError::into_inner) = watch;
+    }
+
     fn session_mut(&mut self) -> Result<&mut Session, Failure> {
         let session = self.session.as_mut().ok_or_else(unavailable)?;
         session.pump().map_err(|e| (M6H_E_HOST, e.message))?;
@@ -1305,7 +1321,8 @@ pub unsafe extern "C" fn m6h_research_open(
                 let gate = shell.gate()?;
                 let previous = shell.research.session.take();
                 let (assets, cache) = (shell.assets.clone(), shell.research.cache.clone());
-                let session = Session::start(gate, assets, cache, folder, reopen, previous)?;
+                let watch = shell.research.watch.clone();
+                let session = Session::start(gate, assets, cache, folder, reopen, previous, watch)?;
                 shell.answer = json::object([
                     ("version", Value::Int(RESULTS_VERSION)),
                     ("job", Value::Int(session.base as i64)),
@@ -1853,7 +1870,8 @@ mod tests {
         held.append(JOURNAL, b" new").unwrap();
 
         let gate = overlay::checkout_gate().unwrap_or_else(|e| panic!("{e}"));
-        let mut session = Session::start(gate, PathBuf::new(), Arc::default(), dir.join("none"), true, None).unwrap();
+        let (none, cache) = (dir.join("none"), Arc::default());
+        let mut session = Session::start(gate, PathBuf::new(), cache, none, true, None, Arc::default()).unwrap();
         let ticket = Ticket::new(7);
         let row = JobRow {
             owner: M6H_JOB_RESEARCH,
@@ -2011,7 +2029,8 @@ mod tests {
         let folder = dir.join("session");
         let opener = Opener::new();
         let gate = overlay::checkout_gate().unwrap_or_else(|e| panic!("{e}"));
-        let mut session = Session::start(gate, PathBuf::new(), Arc::default(), dir.join("none"), true, None).unwrap();
+        let (none, cache) = (dir.join("none"), Arc::default());
+        let mut session = Session::start(gate, PathBuf::new(), cache, none, true, None, Arc::default()).unwrap();
         // The worker's part is played here, where the steps can be watched.
         let ticket = Ticket::new(session.base);
         assert!(ticket.start());

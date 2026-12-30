@@ -361,7 +361,7 @@ impl BuiltJumbleScramble {
 }
 
 /// Builds canonical `Resolution::to_json()` for a direct menu item without re-running the chooser.
-fn menu_rotation_json(menu: &Menu, cap: usize, item: usize, twist: &Twist) -> Value {
+pub(super) fn menu_rotation_json(menu: &Menu, cap: usize, item: usize, twist: &Twist) -> Value {
     let request = menu_request(&menu.identity, &menu.order, item as u64);
     let req_digest = request_digest(&request);
     let binding = RequestBinding {

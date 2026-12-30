@@ -224,14 +224,14 @@ impl BackupDisk for Fs {
         if dir {
             fs::remove_dir(p)
         } else {
-            fs::remove_file(p)
+            place::remove_file(p)
         }
     }
     fn replace(&self, temp: &Path, dest: &Path) -> io::Result<()> {
         fs::rename(temp, dest)
     }
     fn barrier(&self, p: &Path) -> io::Result<()> {
-        c600_platform::sync_directory(p)
+        place::sync_dir(p, false).map(drop)
     }
 }
 
@@ -980,6 +980,35 @@ struct Source<'a> {
     _held: Vec<Box<dyn Folder>>,
     disclosure: Disclosure,
 }
+pub(crate) fn is_cutoff_texts(b: &[u8]) -> bool {
+    if b.len() < 12 {
+        return b[..b.len().min(8)].iter().all(|&x| x == 0);
+    }
+    let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+    if b.len() < 12 + n {
+        let ok = b[..8] == [0; 8] && (40..=CHUNK).contains(&n) && b[12..].iter().all(|&x| x >= 0x20);
+        return ok && b[12..].starts_with(&b"{\"active\":"[..(b.len() - 12).min(10)]) && json::parse(&b[12..]).is_err();
+    }
+    let (mut dec, Ok(v)) = (documents::Decoder::default(), json::parse(&b[12..12 + n])) else { return false };
+    let tabs = v.get("tabs").and_then(Value::as_array);
+    let Some(lens) = tabs.filter(|_| dec.push(&b[..12 + n], false).is_ok()) else { return false };
+    let (mut pos, mut idx) = (12 + n, 1u64);
+    for mut rem in lens.iter().map(|r| r.get("bytes").and_then(Value::as_i64).unwrap_or(0) as usize) {
+        while rem > 0 {
+            let (len, avail, mut hdr) = (rem.min(CHUNK), b.len() - pos, [0u8; 12]);
+            (hdr[..8].copy_from_slice(&idx.to_le_bytes()), hdr[8..].copy_from_slice(&(len as u32).to_le_bytes()));
+            if avail < 12 + len {
+                return hdr.starts_with(&b[pos..pos + avail.min(12)]);
+            }
+            if b[pos..pos + 12] != hdr || dec.push(&b[pos..pos + 12 + len], false).is_err() {
+                return false;
+            }
+            (pos, idx, rem) = (pos + 12 + len, idx + 1, rem - len);
+        }
+    }
+    false
+}
+
 fn slice(file: &mut (impl Read + Seek + ?Sized), at: u64, size: usize) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(at)).map_err(storage)?;
     let mut bytes = vec![0; size];
@@ -1024,7 +1053,10 @@ impl<'a> Source<'a> {
             r => r.map(Some).map_err(|e| storage(io::Error::new(e.kind(), format!("{name}: {e}")))),
         };
         let journal = optional(JOURNAL)?.ok_or_else(|| bad("missing journal"))?;
-        let waiting = std::time::Instant::now();
+        if let Some(root) = &root {
+            crate::admission::backup_solve(root.path())?;
+        }
+        let mut waiting: Option<(u64, std::time::Instant)> = None;
         loop {
             job.check()?;
             let before = reader.prefix()?;
@@ -1036,7 +1068,11 @@ impl<'a> Source<'a> {
             if let Some(order) = before.pending_note {
                 // An invalid clock can prevent a Store::note call altogether.
                 // Never silently declare the pending write absent or wait forever.
-                if waiting.elapsed() >= std::time::Duration::from_secs(2) {
+                let since = match waiting {
+                    Some((same, since)) if same == order => since,
+                    _ => waiting.insert((order, std::time::Instant::now())).1,
+                };
+                if since.elapsed() >= std::time::Duration::from_secs(2) {
                     return Err(Error::new(
                         code::LANE_FULL,
                         format!("waiting for note of action {order}, retry backup"),
@@ -1045,6 +1081,7 @@ impl<'a> Source<'a> {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }
+            waiting = None;
             let inventory: Option<Box<dyn Input + 'a>> = match b.workspace {
                 Some(bytes) => Some(Box::new(io::Cursor::new(bytes))),
                 None if b.documents.is_some() => {
@@ -1077,40 +1114,51 @@ impl<'a> Source<'a> {
                     disclosure.omitted.insert(UNKNOWN_HANDED.into());
                 }
             }
-            let mut saves = None;
+            let (mut saves, mut saves_items) = (None, Vec::new());
             for name in files.names("").map_err(storage)? {
                 job.check()?;
                 match name.as_str() {
                     JOURNAL | NOTES | HANDED | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
                     | "permissions" | "timer" => (),
                     "saves" | "start" => {
-                        if let Some(root) = files.root() {
-                            let dir = b.disk.hold(&root.join(&name), false).map_err(storage)?;
+                        if let Some(root) = &root {
+                            let dir = b.disk.hold(&root.path().join(&name), false).map_err(storage)?;
                             if name == "saves" {
                                 saves = Some(dir);
                             }
                         }
-                        for item in files.names(&name).map_err(storage)? {
-                            if name == "saves" && item == "session.c600log" {
-                                continue;
+                        let items = files.names(&name).map_err(storage)?;
+                        if name == "saves" {
+                            saves_items = items;
+                            continue;
+                        }
+                        for item in items.into_iter().filter(|i| !matches!(i.as_str(), "journal" | "lock")) {
+                            if let (true, Ok(objs)) = (item == "objects", files.names("start/objects")) {
+                                objs.into_iter()
+                                    .filter(|o| !object_name(o))
+                                    .for_each(|o| disclosure.omit(format!("start/objects/{o}")));
+                            } else {
+                                disclosure.omit(format!("start/{item}"));
                             }
-                            if name == "start" && matches!(item.as_str(), "journal" | "lock" | "objects") {
-                                continue;
-                            }
-                            disclosure.omit(format!("{name}/{item}"));
                         }
                     }
-                    _ => {
-                        disclosure.omit(name);
-                    }
+                    _ => disclosure.omit(name),
                 }
             }
-            let mut documents = b.documents.map(|(s, _)| Cow::Borrowed(s));
+            let (mut documents, mut carried_sel, at) =
+                (b.documents.map(|(s, _)| Cow::Borrowed(s)), None, root.as_ref().map_or(folder, |r| r.path()));
             let drafts: Option<Box<dyn Input + 'a>> = match b.drafts {
-                _ if documents.is_some() => None,
+                _ if documents.is_some() => {
+                    let ft = saves
+                        .as_ref()
+                        .and_then(|_| crate::documents::generation::folder_tabs(reader, b, at, job.stop).ok());
+                    carried_sel = ft.filter(|(t, _, _)| t.as_ref() == documents.as_deref()).and_then(|(_, _, sel)| sel);
+                    None
+                }
                 Drafts::Given(bytes) => Some(Box::new(io::Cursor::new(bytes))),
                 Drafts::Folder if saves.is_some() => {
-                    let (tabs, raw) = crate::documents::generation::folder_tabs(reader, b, folder, job.stop)?;
+                    let (tabs, raw, sel) = crate::documents::generation::folder_tabs(reader, b, at, job.stop)?;
+                    carried_sel = sel;
                     if let Some(tabs) = tabs {
                         documents = Some(Cow::Owned(tabs));
                         let mut matching = None;
@@ -1134,6 +1182,19 @@ impl<'a> Source<'a> {
                 Drafts::Folder if files.root().is_none() => optional(LOG)?,
                 Drafts::Folder => None,
             };
+            let log_ok = drafts.is_some() || documents.is_some() || disclosure.given;
+            let num_ok = root
+                .as_ref()
+                .and_then(|r| c600_platform::legacy::entry_metadata(&r.path().join("saves/numbered")).ok())
+                .is_some_and(|m| m.regular && !m.link && m.size == 0);
+            for item in saves_items {
+                let in_sel = carried_sel
+                    .as_deref()
+                    .is_some_and(|s| item == "recovery.json" || item == s || (item == "numbered" && num_ok));
+                if !((item == "session.c600log" && log_ok) || in_sel) {
+                    disclosure.omit(format!("saves/{item}"));
+                }
+            }
             let prefix = reader.prefix()?;
             if before.end == prefix.end
                 && before.notes_revision == prefix.notes_revision
@@ -1193,10 +1254,19 @@ impl<'a> Source<'a> {
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             codec::charge("record_stored", n.into()).map_err(refusal)?;
             let data = slice(&mut **file, 0, n as usize)?;
-            let log = c600_log::read(&data).map_err(|_| bad("unreadable session drafts"))?;
-            if !s.drafts(&log)? || n > b.limit("record_decoded") {
-                self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
-                self.drafts = None;
+            let log = crate::documents::generation::read_log(&data)?;
+            let known = |d: &c600_log::OpenDocument| c600_command::DocumentKind::named(&d.kind).is_some();
+            let whole = log.as_ref().is_some_and(|log| log.documents.iter().all(known));
+            if !whole && matches!(b.drafts, Drafts::Folder) {
+                // The solve is backed up without what does not read, which stays in its folder and is told as left out.
+                self.disclosure.omit(LOG.into());
+                (self.documents, self.drafts) = (log.map(|log| Cow::Owned(Snapshot::known(log).0)), None);
+            } else {
+                let log = log.ok_or_else(|| bad("unreadable session drafts"))?;
+                if !s.drafts(&log)? || n > b.limit("record_decoded") {
+                    self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
+                    self.drafts = None;
+                }
             }
         }
         if let Some(docs) = &mut self.documents {
@@ -1285,12 +1355,15 @@ impl<'a> Source<'a> {
         plan.totals(b, wire.len() as u64)?;
         Ok((plan, manifest))
     }
-    fn read_notes(file: &mut dyn Input, start: u64, end: u64, s: &mut Scan, job: &Job<'_>) -> Result<u64> {
+    fn read_notes(file: &mut dyn Input, pos: &mut u64, end: u64, s: &mut Scan, job: &Job<'_>) -> Result<()> {
         // Ignore malformed, oversized, foreign and ambiguous lines just as Inner::notes does.
-        file.seek(SeekFrom::Start(start)).map_err(storage)?;
         let limit = end.min((NOTE_BYTES * (s.events.len() + 1)) as u64);
-        let mut input = BufReader::new(file.take(limit - start));
-        let mut at = start;
+        if *pos >= limit {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(*pos)).map_err(storage)?;
+        let mut input = BufReader::new(file.take(limit - *pos));
+        let mut at = *pos;
         let mut buf = Vec::new();
         while at < limit {
             job.check()?;
@@ -1314,8 +1387,9 @@ impl<'a> Source<'a> {
                 }
             }
             at += n as u64;
+            *pos = at;
         }
-        Ok(at)
+        Ok(())
     }
     fn notes(
         file: &mut dyn Input,
@@ -1325,7 +1399,8 @@ impl<'a> Source<'a> {
         b: &Backup<'_>,
         job: &mut Job<'_>,
     ) -> Result<()> {
-        Self::read_notes(file, 0, end, s, job)?;
+        let mut pos = 0;
+        Self::read_notes(file, &mut pos, end, s, job)?;
         let mut p = Part::new(NOTES, 0, 0);
         let mut size = 0;
         for span in s.events.iter().filter(|e| !e.duplicate).filter_map(|e| e.note) {
@@ -1972,7 +2047,7 @@ impl Backup<'_> {
         &self,
         reader: &HistoryReader,
         path: &Path,
-        commitment: &str,
+        commitment: Option<&str>,
         stop: &AtomicBool,
     ) -> Result<Snapshot> {
         self.validate()?;
@@ -1980,7 +2055,9 @@ impl Backup<'_> {
         job.check()?;
         let mut file = self.disk.open(path).map_err(storage)?;
         let (plan, manifest) = Plan::read(self, file.as_mut(), &mut job, Phase::Verify)?;
-        digest(sha256_hex(&canonical(&manifest)) == commitment, "selected recovery digest")?;
+        if let Some(commitment) = commitment {
+            digest(sha256_hex(&canonical(&manifest)) == commitment, "selected recovery digest")?;
+        }
         check(plan.disclosure.documents && plan.disclosure.complete, "incomplete recovery generation")?;
         let mut journal = reader.source()?.open(JOURNAL, self.disk.single()).map_err(storage)?;
         plan.verify(self, file.as_mut(), &manifest, None, &mut job, Phase::Verify, Some(journal.as_mut()))
@@ -1998,7 +2075,11 @@ impl Backup<'_> {
         self.validate()?;
         job.report(Phase::Capture, 0)?;
         if !folder.as_os_str().is_empty() {
-            check(!destination.starts_with(folder), "destination inside session")?;
+            let r = crate::fresh::resolved;
+            let inside = r(destination)
+                .and_then(|d| Ok(d.starts_with(r(folder)?)))
+                .unwrap_or_else(|_| destination.starts_with(folder));
+            check(!inside, "destination inside session")?;
         }
         let held = match reserved {
             Some(held) => held,
@@ -2028,8 +2109,11 @@ impl Backup<'_> {
         // A failed rename may have moved the file and another writer may
         // already own its old name. Existence alone proves nothing.
         let stamp = || c600_platform::legacy::entry_metadata(&tmp);
-        let created = stamp().map_err(storage)?;
-        let mut verified = None;
+        let created = match stamp() {
+            Ok(c) => c,
+            Err(e) => return (drop(out), _ = self.disk.remove(&tmp, false), Err(storage(e))).2,
+        };
+        let (mut verified, mut share_unconfirmed) = (None, false);
         let done = catch_unwind(AssertUnwindSafe(|| {
             source.emit(self, &plan, &manifest, out.as_mut(), job)?;
             let read = self.read(out.as_mut(), None, job)?;
@@ -2041,10 +2125,7 @@ impl Backup<'_> {
                 held.check().map_err(storage)?;
                 let current = stamp().map_err(storage)?;
                 check(
-                    current.regular
-                        && current.id == created.id
-                        && current.created == created.created
-                        && verified.as_ref() == Some(&current),
+                    verified.is_some() && place::same_temp(&created, verified.as_ref(), &current),
                     "backup temporary file changed",
                 )?;
                 let decide = decision.take().ok_or_else(|| bad("repeated naming turn"))?;
@@ -2057,22 +2138,26 @@ impl Backup<'_> {
                 Ok(())
             })?;
             check(replaced, "missing naming turn")?;
-            self.disk.barrier(parent).and_then(|_| held.check()).map_err(storage)
+            self.disk
+                .barrier(parent)
+                .inspect_err(|e| share_unconfirmed = c600_platform::no_directory_barrier(e))
+                .and_then(|_| held.check())
+                .map_err(storage)
         }))
         .unwrap_or_else(|_| Err(bad("backup worker interrupted")));
         if let Err(mut e) = done {
             if replaced {
-                return Ok(Publication::DurabilityUncertain(
-                    manifest,
-                    Error::new(crate::types::code::DISK_FULL, "Backup replaced but folder durability is uncertain."),
-                ));
+                let ok_read = share_unconfirmed
+                    && held.check().is_ok()
+                    && self.verify(&destination, &mut |_| {}, &AtomicBool::new(false)).ok().as_ref() == Some(&manifest);
+                let msg = if ok_read {
+                    place::UNCONFIRMED_BARRIER
+                } else {
+                    "Backup replaced but folder durability is uncertain."
+                };
+                return Ok(Publication::DurabilityUncertain(manifest, Error::new(crate::types::code::DISK_FULL, msg)));
             }
-            let ours = stamp().is_ok_and(|current| {
-                current.regular
-                    && current.id == created.id
-                    && current.created == created.created
-                    && verified.as_ref().is_none_or(|v| *v == current)
-            });
+            let ours = stamp().is_ok_and(|current| place::same_temp(&created, verified.as_ref(), &current));
             if attempted && !ours {
                 return Ok(Publication::Unknown(Error::new(
                     code::COMMIT_FATE,
@@ -2124,7 +2209,10 @@ impl Backup<'_> {
             stage.setup()?;
             let mut file = self.disk.open(path).map_err(storage)?;
             let manifest = self.read(file.as_mut(), Some(&mut stage), &mut job)?;
-            self.disk.remove(&stage.root.join("creating"), false).map_err(storage)?;
+            let creating = stage.root.join("creating");
+            self.disk.remove(&creating, false).map_err(storage)?;
+            stage.made.retain(|(p, _)| p != &creating);
+            self.disk.barrier(&stage.root).map_err(storage)?;
             Ok(manifest)
         })();
         result.map_err(|e| stage.cleanup(e))
@@ -2278,7 +2366,6 @@ struct Index {
     notes_end: u64,
     noted: u64,
     missing_bytes: u64,
-    extras: BTreeSet<String>,
 }
 impl Index {
     fn new() -> Self {
@@ -2293,7 +2380,6 @@ impl Index {
             notes_end: 0,
             noted: 0,
             missing_bytes: 0,
-            extras: BTreeSet::new(),
         }
     }
     fn room(
@@ -2318,12 +2404,10 @@ impl Index {
         job: &mut Job<'_>,
     ) -> Result<BTreeMap<&'static str, Usage>> {
         let s = &mut self.scan;
-        if s.frames == 0 {
-            for name in src.files.names("objects").map_err(storage)? {
-                job.check()?;
-                if !object_name(&name) {
-                    self.extras.insert(format!("objects/{name}"));
-                }
+        for name in src.files.names("objects").map_err(storage)? {
+            job.check()?;
+            if !object_name(&name) {
+                src.disclosure.omit(format!("objects/{name}"));
             }
         }
         src.journal.seek(SeekFrom::Start(s.prefix.end)).map_err(storage)?;
@@ -2369,9 +2453,12 @@ impl Index {
             s.earliest_note = 0;
         }
         if let Some(file) = &mut src.notes {
-            self.reset_notes = true;
-            self.notes_end = Source::read_notes(file.as_mut(), self.notes_end, src.notes_end, s, job)?;
-            self.reset_notes = false;
+            if let Err(e) = Source::read_notes(file.as_mut(), &mut self.notes_end, src.notes_end, s, job) {
+                if e.code != code::BY_USER {
+                    self.reset_notes = true;
+                }
+                return Err(e);
+            }
         }
         // A late or duplicate note changes grouping, never the journal index.
         if s.earliest_note <= self.accounted as u64 {
@@ -2420,11 +2507,7 @@ impl Index {
                 Ok(())
             })?;
         }
-        let mut disclosure = std::mem::take(&mut src.disclosure);
-        for extra in &self.extras {
-            job.check()?;
-            disclosure.omit(extra.clone());
-        }
+        let disclosure = std::mem::take(&mut src.disclosure);
         let plan = Plan { disclosure, stored: sizes.stored, decoded: sizes.decoded, ..Default::default() };
         let envelope = plan.envelope(b, s, self.noted, Json::List(vec![]));
         let header = canonical(&envelope);

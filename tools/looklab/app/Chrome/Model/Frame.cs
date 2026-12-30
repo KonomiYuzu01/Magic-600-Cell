@@ -349,7 +349,14 @@ public sealed class FrameModel
 
     // The arrangement that is shown, with the solver's beside it where the window's own changes made the two differ: what comes
     // back from it is the same in both. Everything in this window keeps a layout in this form.
-    public string Store() => Text(hand);
+    // While the window makes a change that turns out to be none, the two are the same, and it stays the arrangement that it was.
+    public string Store() => Text(hand is { } own && own.Plain() != Plain() ? own : null);
+    // The solver's part of an arrangement in this form.
+    public static string ArrangedIn(string stored)
+    {
+        using JsonDocument d = J.Parse(stored);
+        return d.RootElement.TryGetProperty(ByHand, out JsonElement own) ? own.GetRawText() : stored;
+    }
     // The arrangement that is shown, whoever made it.
     public string Plain() => Text(null);
     // The arrangement as the solver's hand left it: what is told as rearranged, and what is written to a file.

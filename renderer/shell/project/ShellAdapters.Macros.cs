@@ -102,7 +102,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
         (_seat, _panel) = (null, null);
     }
 
-    public (string Name, string Of)? Recording => _macros.Recordings.Running;
+    public (string Name, string Of)? Recording => _macros.Unstopped(this);
 
     public bool Handles(string command, string? argument) =>
         SolveMacros.Handles(command, argument) || (command == SolveCrossing.OnRow && _macros.Recordings.Capturing != null);

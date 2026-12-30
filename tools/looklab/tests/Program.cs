@@ -483,6 +483,10 @@ internal static partial class Program
         tests.AddRange(K2P3Tests());
         tests.AddRange(K2FilesTests());
         tests.AddRange(K2FaultsATests());
+        // K2, D-088, D-089 and D-106: what a crash, an unknown end or an undo across a new solve leaves.
+        tests.AddRange(K2LeftMixTests());
+        // K2, bug round 2: panels, settings and the palette.
+        tests.AddRange(K2BugD5Tests());
         // K2 wiring package P7-05: cap cell notation and named repair columns.
         tests.AddRange(K2P7NameTests());
         // K2 wiring package P4: the view, the lost focus, and what the window lets go of.
@@ -586,6 +590,8 @@ internal static partial class Program
         tests.AddRange(K2PoseTreeTests());
         // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
         tests.AddRange(K2SilentKeysTests());
+        // The keys that wait: each does its one thing once, or the window says why not.
+        tests.AddRange(K2WaitingKeysTests());
         // k2-truewords: six small untrue words (A-40 to A-45).
         tests.AddRange(K2TrueWordsTests());
         // K2 tips (A-38, A-39): one placement rule and list instructions in the head.

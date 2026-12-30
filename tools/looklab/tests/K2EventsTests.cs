@@ -380,7 +380,9 @@ internal static partial class Program
         // The host is asked about a preview after a change of it, and until it was shown.
         (host, window) = K2EvOpen(); int Asks(int frames, int? id, PreviewStatus? status, HostPreview now) { int asks = 0; for (int n = 0; n < frames; n++) if (window.Events.AsksPreview(id, status, false)) { asks++; window.Events.Preview(now); } return asks; }
         Equal(Asks(9, null, null, K2EvPreview(null)), 0, "without a preview"); Equal(Asks(3, 1, PreviewStatus.Ready, K2EvPreview(7)), 3); Equal(Asks(3, 3, PreviewStatus.Ready, K2EvPreview(null) with { Working = new WordAtWork(7, 1000) }), 3, "a preview that the host still works out"); Equal(Asks(9, 1, PreviewStatus.Ready, K2EvPreview(7, true)), 1); Equal(Asks(9, 1, PreviewStatus.Stale, K2EvPreview(7, true, 7, "stale")), 1); Equal(Asks(9, null, null, K2EvPreview(null, ended: 7, how: "stale")), 1);
-        Equal(window.Told(), "PreviewShown@10 PreviewStale@10"); Equal(Asks(999, 2, PreviewStatus.Ready, K2EvPreview(8)), SolveEvents.Tries, "a preview that no frame shows is asked about for ever");
+        Equal(window.Told(), "PreviewShown@10 PreviewStale@10"); Equal(Asks(SolveEvents.Tries + 5 * SolveEvents.Rarely, 2, PreviewStatus.Ready, K2EvPreview(8)), SolveEvents.Tries + 5, "a preview that no frame shows is asked about in each frame");
+        // Its pane was out of sight for long: once it is there, that it was shown is told, and once.
+        Equal(Asks(999, 2, PreviewStatus.Ready, K2EvPreview(8, true)), 1); Equal(window.Told(), "PreviewShown@10", "a preview that came on the screen late is never told of");
     }
 
     // Never 7. The stream has the reader and nothing else, and asks it for the facts alone.

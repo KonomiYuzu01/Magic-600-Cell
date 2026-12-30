@@ -57,12 +57,12 @@ internal static class FileDialogs
     /// <summary>Whether the window can go now, or goes once the dialog is gone (<see cref="FileChoice.Leaves"/>).</summary>
     public static bool Leaves(Action again) => Files.Leaves(again, Close, step => ((SceneTree)Engine.GetMainLoop()).CreateTimer(.1).Timeout += step);
 
-    // WM_CLOSE, posted, to the system dialogs of this process: the file dialog and its own question over it.
+    // WM_CLOSE, posted, to the system dialogs of this process that are seen: the file dialog and its own question over it.
     private static bool Close()
     {
         var there = false;
         for (IntPtr at = 0; (at = FindWindowExW(0, at, "#32770", null)) != 0;)
-            if (GetWindowThreadProcessId(at, out var process) != 0 && process == System.Environment.ProcessId) there |= PostMessageW(at, 0x0010, 0, 0);
+            if (GetWindowThreadProcessId(at, out var process) != 0 && process == System.Environment.ProcessId && IsWindowVisible(at)) there |= PostMessageW(at, 0x0010, 0, 0);
         return there;
     }
 
@@ -71,6 +71,9 @@ internal static class FileDialogs
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll")]
     private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wide, IntPtr data);

@@ -200,9 +200,17 @@ public partial class Shell : ISessionHost
 
     string? ISessionHost.Recover() => Reconnect();
 
-    void ISessionHost.SettleKeys() => ((ISessionHost)this).Prepare();
+    void ISessionHost.SettleKeys() => SettlePosted();
 
+    // Before a row of the solver's: the keys that they pressed before it, those that wait behind a running turn among them.
     string? ISessionHost.Prepare()
+    {
+        WaitingFirst();
+        return SettlePosted();
+    }
+
+    // The keys that the host has. What waits behind a running turn stays there: a question of the window's own ends no motion.
+    private string? SettlePosted()
     {
         if (_host == IntPtr.Zero || _hostLibrary is not { } library)
         {
@@ -333,7 +341,8 @@ public partial class Shell : ISessionHost
         // The retired session's last receipts, the ends of its jobs among them.
         TakeReceipts();
         _posted.Clear();
-        D02.ShellMotion.Forget();
+        _group.Forget();
+        var unsent = D02.ShellMotion.Forget();
         _editor?.Forget();
         _openRevision = revision;
         _session = revision != 0;
@@ -347,6 +356,8 @@ public partial class Shell : ISessionHost
         {
             D02.ShellStyle.Committed(revision);
         }
+        // The keys that waited were pressed in the earlier solve, and none of them reaches this one.
+        GivenBack(unsent, SessionRows.OtherSession);
         // K2 C2: the new session's waiting change is named.
         ShellAdapters.Overlay.Session.SessionChanged();
     }

@@ -48,6 +48,20 @@ fn kinds(rows: &[Value]) -> Vec<String> {
     rows.iter().map(name).collect()
 }
 
+/// Ends `record` by a clock that only its own pauses move; how long it waited by that clock, on a busy machine or not.
+fn waited(record: &Record) -> Duration {
+    let begun = Instant::now();
+    let at = std::cell::Cell::new(begun);
+    record.stop_by(
+        || at.get(),
+        |pause| {
+            std::thread::sleep(pause);
+            at.set(at.get() + pause);
+        },
+    );
+    at.get() - begun
+}
+
 /// Never 1: nobody reads, and more is told than the pipe and the queue hold. A call that waited would never return.
 #[test]
 fn a_full_queue_loses_the_record_and_keeps_nobody_waiting() {
@@ -58,9 +72,11 @@ fn a_full_queue_loses_the_record_and_keeps_nobody_waiting() {
     }
     drop(open);
     assert!(record.state().lost > 0);
-    let asked = Instant::now();
-    record.stop();
-    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    // An end that waited for a reader would never come back, and one that comes back waited for its patience at most.
+    let (tell, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(waited(record)));
+    let waited = ended.recv_timeout(Duration::from_secs(300)).expect("the end waits for a reader");
+    assert!((PATIENCE[0]..=PATIENCE[0] + PATIENCE[1] + 2 * REST).contains(&waited), "{waited:?}");
     let (mut reader, mut all) = (reader, String::new());
     reader.read_to_string(&mut all).unwrap();
     assert!(!all.contains("lost") && !all.contains("works"), "a last row, though the queue was full to the end");
@@ -110,9 +126,8 @@ fn a_dead_pipe_loses_the_record_and_ends_the_writer() {
     while record.state().lost == 0 {
         open.dispatch(None).end(Fate::Completed);
     }
-    let asked = Instant::now();
-    record.stop();
-    assert!(asked.elapsed() < PATIENCE[0], "nobody is waited for");
+    let waited = waited(record);
+    assert!(waited < PATIENCE[0], "nobody is waited for: {waited:?}");
 }
 
 /// Never 2 and 3: an end belongs to the work that it was given to, comes once, and comes in any case.

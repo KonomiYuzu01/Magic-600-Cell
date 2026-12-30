@@ -2162,3 +2162,197 @@ fn repair_7_macro_export_without_expectation_refuses_overwrite() {
     a.done("file.log.export", log_args.clone());
     a.done("file.log.export", log_args);
 }
+
+// ----- D1: a save whose selection may not last, and a folder that confirms nothing -----
+//
+// What must never happen, with the test that shows it:
+// - a save is refused until the program is started again, because an earlier one did not know whether its selection stays:
+//   `a_save_after_an_uncertain_one_goes_through_and_changes_no_open_text`;
+// - an open text is changed, doubled or closed by reading that selection again: the same test;
+// - what does not read then is dropped in silence, or the next saves do not say why:
+//   `what_does_not_read_after_an_uncertain_save_is_told_until_it_reads`, for an opening as well;
+// - a file is told as saved without the words that its folder could not confirm it, or with them where it could:
+//   `a_save_tells_that_its_folder_could_not_confirm_it`.
+
+/// Until it is dropped, the syncs of this thread for the folder `of` and what is in it end as `answer` says.
+struct Syncs;
+
+impl Syncs {
+    fn of(of: &Path, answer: impl Fn() -> Option<std::io::Error> + 'static) -> Syncs {
+        let of = std::fs::canonicalize(of).expect("the folder");
+        c600_session::documents::on_sync_directory(Some(Box::new(move |at| {
+            let within = std::fs::canonicalize(at).is_ok_and(|at| at.starts_with(&of));
+            within.then(&answer).flatten().map(Err)
+        })));
+        Syncs
+    }
+
+    /// The sync fails that comes after the selection of the session's texts got its name.
+    fn after_the_selection(run: &Run, then: impl Fn() + 'static) -> Syncs {
+        let selected = run.session.join(SAVES).join("recovery.json");
+        assert!(!selected.exists(), "the first selection");
+        Syncs::of(&run.session.join(SAVES), move || {
+            selected.exists().then(|| {
+                then();
+                std::io::Error::other("a test's folder does not sync")
+            })
+        })
+    }
+}
+
+impl Drop for Syncs {
+    fn drop(&mut self) {
+        c600_session::documents::on_sync_directory(None);
+    }
+}
+
+/// The three rows that save the session, each with a file of its own where it takes one.
+fn session_saves(folder: &str, number: usize) -> [(&'static str, Value); 3] {
+    let copy = format!("{folder}/copy-{number}.c600log");
+    [
+        ("file.document.save", args([("document", "session")])),
+        ("file.document.save_as", args([("destination", &copy), ("document", "session")])),
+        ("app.exit", json::object([])),
+    ]
+}
+
+const FATE: &str = "KN5:unknown_outcome.commit_fate";
+
+#[test]
+fn a_save_after_an_uncertain_one_goes_through_and_changes_no_open_text() {
+    for row in 0..3 {
+        let run = Run::open(&format!("uncertain-{row}"));
+        std::fs::create_dir_all(run.session.join(SAVES)).expect("the saves");
+        let folder = run.docs();
+        let (id, other) = (run.script("// typed\n"), run.script("// another\n"));
+        let open = |run: &Run| (run.listed(), field(&run.document(&id), "contents"), field(&run.documents(), "active"));
+        let before = open(&run);
+        let failing = Syncs::after_the_selection(&run, || ());
+        let (name, given) = session_saves(&folder, 1)[row].clone();
+        let receipt = run.invoke(name, given);
+        assert_eq!(word(&receipt, "code"), FATE, "{name}: {}", receipt.canonical());
+        drop(failing);
+        assert_eq!(open(&run), before, "{name}: the texts on the screen");
+        assert_eq!(field(&run.documents(), "drafts/unread"), Value::Null, "{name}: the selection was read again");
+
+        // What is typed after it is what the next save keeps.
+        run.edit(&id, "// typed since\n");
+        let (name, given) = session_saves(&folder, 2)[row].clone();
+        run.done(name, given);
+        assert_eq!(run.listed().len(), 2, "{name}");
+
+        // Another opening of what is on the disk by now has both texts, each once.
+        let again = Run::open(&format!("uncertain-{row}-again"));
+        again.reopen(|| {
+            std::fs::remove_dir_all(&again.session).expect("its own solve goes");
+            copy_solve(&run.session, &again.session);
+        });
+        let mut texts: Vec<_> =
+            again.listed().iter().map(|one| word(&again.document(&word(one, "document")), "contents")).collect();
+        texts.sort();
+        assert_eq!(texts, ["// another\n", "// typed since\n"], "{name}: {other}");
+    }
+}
+
+/// The folder of an open solve, with a lock of its own.
+fn copy_solve(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a folder");
+    for entry in std::fs::read_dir(from).expect("the folder") {
+        let entry = entry.expect("an entry");
+        let at = to.join(entry.file_name());
+        match entry.file_type().expect("its type") {
+            kind if kind.is_dir() => copy_solve(&entry.path(), &at),
+            _ if entry.file_name() == "lock" => std::fs::write(at, b"").expect("a lock"),
+            _ => std::fs::copy(entry.path(), at).map(drop).expect("a file"),
+        }
+    }
+}
+
+#[test]
+fn what_does_not_read_after_an_uncertain_save_is_told_until_it_reads() {
+    let run = Run::open("uncertain-unread");
+    let saves = run.session.join(SAVES);
+    std::fs::create_dir_all(&saves).expect("the saves");
+    let id = run.script("// typed\n");
+    let before = run.listed();
+    let (selected, aside) = (saves.join("recovery.json"), run.root.join("aside.json"));
+    // The disk loses more than the sync: what is selected does not read any more either.
+    let failing = Syncs::after_the_selection(&run, {
+        let (selected, aside) = (selected.clone(), aside.clone());
+        move || {
+            if !aside.exists() {
+                std::fs::copy(&selected, &aside).expect("a copy");
+                std::fs::write(&selected, b"damaged").expect("the damage");
+            }
+        }
+    });
+    let save = || args([("document", "session")]);
+    assert_eq!(word(&run.invoke("file.document.save", save()), "code"), FATE);
+    drop(failing);
+    let told = field(&run.documents(), "drafts/unread");
+    assert_ne!(word(&told, "code"), FATE, "the reason why it does not read: {}", told.canonical());
+    for row in ["file.document.save", "app.exit"] {
+        let receipt = run.invoke(row, if row == "app.exit" { json::object([]) } else { save() });
+        assert_eq!(
+            (field(&receipt, "code"), field(&receipt, "message")),
+            (field(&told, "code"), field(&told, "message"))
+        );
+        assert_eq!(field(&run.documents(), "drafts/unread"), told, "{row}");
+    }
+    assert_eq!(run.listed(), before);
+    assert_eq!(std::fs::read(&selected).expect("the file"), b"damaged", "nothing is written over it");
+
+    std::fs::copy(&aside, &selected).expect("it reads again");
+    run.done("file.document.save", save());
+    assert_eq!(field(&run.documents(), "drafts/unread"), Value::Null);
+    assert_eq!((run.listed(), field(&run.document(&id), "contents")), (before, string("// typed\n")));
+
+    // Another opening that does not read it says so too, and its texts come with the first save after it reads.
+    let again = Run::open("uncertain-unread-again");
+    let selected = again.session.join(SAVES).join("recovery.json");
+    let mut good = Vec::new();
+    again.reopen(|| {
+        std::fs::remove_dir_all(&again.session).expect("its own solve goes");
+        copy_solve(&run.session, &again.session);
+        good = std::fs::read(&selected).expect("the selection");
+        std::fs::write(&selected, b"damaged").expect("the damage");
+    });
+    let told = field(&again.documents(), "drafts/unread");
+    let refused = again.refused("file.document.save", save());
+    assert_eq!((word(&told, "code"), word(&told, "message")), refused);
+    assert_eq!((again.listed(), std::fs::read(&selected).expect("the file")), (vec![], b"damaged".to_vec()));
+    std::fs::write(&selected, good).expect("it reads again");
+    again.done("file.document.save", save());
+    assert_eq!(field(&again.documents(), "drafts/unread"), Value::Null);
+    assert_eq!(field(&again.document(&id), "contents"), string("// typed\n"));
+}
+
+#[test]
+fn a_save_tells_that_its_folder_could_not_confirm_it() {
+    let run = Run::open("share");
+    std::fs::create_dir_all(run.session.join(SAVES)).expect("the saves");
+    let folder = run.docs();
+    let id = run.script("// one\n");
+    let words = "written and read back, but this place can not confirm that it is durable";
+    // What a network folder answers.
+    let share = || Some(std::io::Error::from_raw_os_error(if cfg!(windows) { 50 } else { 22 }));
+    let file = format!("{folder}/a.6cs");
+    for confirms in [false, true] {
+        let on = (!confirms).then(|| Syncs::of(&run.root, share));
+        run.edit(&id, if confirms { "// three\n" } else { "// two\n" });
+        let mut rows = session_saves(&folder, confirms.into()).to_vec();
+        if !confirms {
+            rows.insert(0, ("file.document.save_as", args([("destination", &file), ("document", &id)])));
+            rows.insert(1, ("file.document.save", args([("document", &id)])));
+        } else {
+            rows.insert(0, ("file.document.save", args([("document", &id)])));
+        }
+        for (row, given) in rows {
+            let told = run.told(row, given.clone());
+            let expected = (!confirms).then(|| string(words));
+            assert_eq!(told.get("unconfirmed"), expected.as_ref(), "{row} {}: {}", given.canonical(), told.canonical());
+            assert_eq!(field(&told, "dirty"), truth(false), "{row}: it is saved all the same");
+        }
+        drop(on);
+    }
+}

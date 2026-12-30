@@ -81,11 +81,13 @@ public static class TipPlace
             double bh = Math.Min(estH, strip.Height);
             TipRect box = Seat(side, strip, anchor, bw, bh, pointer);
             bool clear = ClearOfPointer(box, pointer, g);
-            double area = strip.Width * strip.Height;
-            if (best == null || (clear && !bestClear) || (clear == bestClear && area > bestArea))
+            bool fits = estH <= strip.Height;
+            double score = fits ? strip.Width * strip.Height : bw * bh;
+            if (best == null || (clear && !bestClear)
+                || (clear == bestClear && (fits && !best.Value.Fits || fits == best.Value.Fits && score > bestArea)))
             {
-                best = new TipLayout(box, side, wrap, estH <= strip.Height);
-                bestArea = area;
+                best = new TipLayout(box, side, wrap, fits);
+                bestArea = score;
                 bestClear = clear;
             }
         }
@@ -124,6 +126,29 @@ public static class TipPlace
 
     private static bool ClearOfPointer(TipRect box, TipPoint p, double g) =>
         p.X <= box.Left - g + 1e-6 || p.X >= box.Right + g - 1e-6 || p.Y <= box.Top - g + 1e-6 || p.Y >= box.Bottom + g - 1e-6;
+
+    // Converts a subwindow-local pointer to root-window coordinates using both windows' screen origins.
+    public static TipPoint SubwindowPointer(TipPoint localMouse, TipPoint ownerOrigin, TipPoint rootOrigin) =>
+        new(localMouse.X + ownerOrigin.X - rootOrigin.X, localMouse.Y + ownerOrigin.Y - rootOrigin.Y);
+
+    // How many lines of text fit inside maxHeight (at least 1).
+    public static int FitLines(double maxHeight, double chromeHeight, double lineHeight, double lineSpacing)
+    {
+        double inner = maxHeight - Math.Max(0, chromeHeight);
+        double lh = Math.Max(1, lineHeight), sp = Math.Max(0, lineSpacing);
+        if (inner <= lh) return 1;
+        return Math.Max(1, (int)Math.Floor((inner + sp) / (lh + sp)));
+    }
+
+    // Clamps the actual tooltip size and position so the popup never leaves window.
+    public static TipRect SeatInWindow(TipRect box, TipSize actual, TipRect window)
+    {
+        double w = Math.Min(Math.Max(0, actual.Width), Math.Max(0, window.Width));
+        double h = Math.Min(Math.Max(0, actual.Height), Math.Max(0, window.Height));
+        double left = Clamp(box.Left, window.Left, Math.Max(window.Left, window.Right - w));
+        double top = Clamp(box.Top, window.Top, Math.Max(window.Top, window.Bottom - h));
+        return new TipRect(left, top, w, h);
+    }
 
     private static double Clamp(double value, double min, double max) => Math.Max(min, Math.Min(max, value));
 }

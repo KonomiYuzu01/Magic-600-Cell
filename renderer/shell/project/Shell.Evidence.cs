@@ -63,7 +63,7 @@ public partial class Shell
     {
         var previous = _received;
         _evidence?.Evidence(8, _received = at);
-        try { _chrome?.RunOwn?.Invoke(own); }
+        try { if (own.Turn != null) _chrome?.RunTurn(own); else _chrome?.RunOwn?.Invoke(own); }
         finally { _evidence?.Evidence(8, _received = previous); }
     }
 }

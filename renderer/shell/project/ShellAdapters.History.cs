@@ -91,6 +91,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         {
             Send(seat, SolveHistory.ReturnRow, press, _by);
         }
+        _history.Watch(_panel?.IsVisibleInTree() == true);
         _history.Step(this, _panel?.IsVisibleInTree() != true || D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
         ShellAdapters.Past.Step(D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
     }
@@ -130,14 +131,13 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             Open(seat);
             return;
         }
-        // The keys on their way come first: what they did is in the receipts, and the press is not for that solve.
-        if (seat.Prepare() is { } busy)
-        {
-            Say(seat, command, busy);
-            return;
-        }
         if (command == SolveHistory.MarkRow && argument is null && _panel is { } panel)
         {
+            if (seat.Prepare() is { } busy)
+            {
+                Say(seat, command, busy);
+                return;
+            }
             ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () =>
             {
                 _history.Show(false);
@@ -146,8 +146,36 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             });
             return;
         }
+        if (_history.Opens(command, argument))
+        {
+            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => _history.Hold(command, argument, why =>
+            {
+                if (why is null) Carry(command, argument, asked);
+                else Say(seat, command, why);
+            }));
+            return;
+        }
+        Carry(command, argument, asked);
+    }
+
+    private void Carry(string command, string? argument, UserEvent? asked)
+    {
+        if (_seat is not { } seat)
+        {
+            return;
+        }
+        // The keys on their way come first: what they did is in the receipts, and the press is not for that solve.
+        if (seat.Prepare() is { } busy)
+        {
+            Say(seat, command, busy);
+            return;
+        }
         _by = asked;
         Send(seat, command, _history.Press(command, argument, this), asked);
+        if (_history.Asked != null && _panel?.IsVisibleInTree() != true)
+        {
+            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => { });
+        }
     }
 
     // The panel has no field for the keys, so they stay where they are: with the focus on its list, an arrow key would go on to a field.
@@ -197,7 +225,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         : _history.Present is { } present && Read(SolveRequests.History(false, 1), present) is SolveTold<SolveHistoryPage> told ? told.Value.At : null;
     private (int? Step, int Total) DescribeEntry(long entry)
     {
-        if (_history.Moves.Shown is not { Next: null } page) return (null, 0);
+        if (_history.Moves is not { Stands: true, Shown: { Next: null } page }) return (null, 0);
         for (int i = 0; i < page.Entries.Count; i++) if (page.Entries[i].Entry == entry) return (page.Entries.Count - i, page.Entries.Count);
         return (null, page.Entries.Count);
     }

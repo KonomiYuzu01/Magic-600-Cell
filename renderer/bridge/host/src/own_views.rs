@@ -29,7 +29,7 @@ use c600_command::journal::event_order;
 use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE};
 use c600_command::receipt::{code as cmd_code, Revision};
 use c600_command::{
-    Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, TransactionKind,
+    Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, Transaction, TransactionKind,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_display::jumble as display_jumble;
@@ -68,8 +68,8 @@ use crate::results::{JobRow, M6H_JOB_VIEW};
 use crate::turns::Turns;
 use crate::view::{Record as ViewRecord, RECORDS as VIEW_RECORDS, SUPERSEDED};
 use crate::{
-    utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_VIEW_KIND_RUN,
-    M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
+    utf8, with_host, Failure, ShellHost, WorkerWatch, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE,
+    M6H_VIEW_KIND_RUN, M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED,
 };
 
 /// The row ID of the built-in pose-tree view.
@@ -627,13 +627,15 @@ impl OwnViews {
         basis: &Basis,
         drawn: Option<Drawn>,
     ) {
-        self.latest_is_tree = false;
         let Some(drawn) = drawn else {
+            // A run that drew nothing, of a row that the panel does not show, is nothing to a tree there or on its way.
             if self.shows(&row) {
+                self.latest_is_tree = false;
                 self.clear();
             }
             return;
         };
+        self.latest_is_tree = false;
         self.clear();
         self.seen = Some(basis.moves());
         self.shown = Some(Shown {
@@ -649,8 +651,8 @@ impl OwnViews {
 
     /// A run of `row` failed with `error`: its earlier drawing goes, and any drawing when the process was lost.
     pub(crate) fn failed(&mut self, row: &str, error: &LayerError) {
-        self.latest_is_tree = false;
         if self.shown.as_ref().is_some_and(|shown| shown.row == row || error.code == RUNTIME_LOST) {
+            self.latest_is_tree = false;
             self.clear();
         }
     }
@@ -734,20 +736,20 @@ impl OwnViews {
         }
     }
 
+    /// Whether the newest run of a script, `run`, began after the last tree was asked for and is one for the panel.
+    fn script_since_tree(&self, run: &Json) -> bool {
+        run.get("job").and_then(Json::as_i64) != self.script_job_at_tree
+            && run.get("view").is_some_and(|view| *view != Json::Null)
+    }
+
     fn marked_row(&self) -> Option<&str> {
         self.marked.as_ref()?;
         self.shown.as_ref().map(|s| s.row.as_str())
     }
 
     fn answer(&self, run: Json, [asks, again]: [Json; 2]) -> Json {
-        let run = if self.latest_is_tree
-            && self.tree_run.is_some()
-            && run.get("job").and_then(Json::as_i64) == self.script_job_at_tree
-        {
-            self.tree_run.as_ref().unwrap().json()
-        } else {
-            run
-        };
+        let tree = self.tree_run.as_ref().filter(|_| self.latest_is_tree && !self.script_since_tree(&run));
+        let run = tree.map_or(run, TreeRun::json);
         let drawing = self.shown.as_ref().map_or(Json::Null, |shown| {
             json::object([
                 ("generation", Json::Int(shown.generation as i64)),
@@ -1114,8 +1116,6 @@ pub unsafe extern "C" fn m6h_own_view_leave(handle: *mut ShellHost, number: u64,
     }
 }
 
-/// Optional test hook called inside a pose-tree worker job before computing.
-pub type PoseTreeWatch = Arc<dyn Fn() + Send + Sync>;
 
 struct BuiltTree {
     opening: String,
@@ -1132,7 +1132,7 @@ pub(crate) struct PoseTrees {
     built: HashMap<u64, Arc<Mutex<Option<BuiltTree>>>>,
     records: BTreeMap<u64, ViewRecord>,
     names: Arc<OnceLock<Result<Names, String>>>,
-    pub(crate) watch: Option<PoseTreeWatch>,
+    pub(crate) watch: Option<WorkerWatch>,
 }
 
 impl PoseTrees {
@@ -1207,6 +1207,8 @@ fn script_name(row: &str) -> String {
     row.strip_prefix("tool.").unwrap_or(row).to_owned()
 }
 
+/// The script that has the panel or is about to: one that waits for a click, that runs or is to run and draws, or for whose
+/// next run rows are marked. A script that draws nothing leaves the panel to a tree.
 fn script_in_panel(turns: &Turns) -> Option<String> {
     if let Some(row) = turns.programs.asks_answer()[0].get("row").and_then(Json::as_str) {
         return Some(script_name(row));
@@ -1215,7 +1217,8 @@ fn script_in_panel(turns: &Turns) -> Option<String> {
     if run.get("status").and_then(Json::as_str) == Some("running") && run.get("view").is_some_and(|v| *v != Json::Null) {
         if let Some(row) = run.get("row").and_then(Json::as_str) { return Some(script_name(row)); }
     }
-    if let Some(row) = turns.live_jobs().into_iter().filter_map(|j| j.row).find(|r| r.starts_with("tool.")) {
+    let draws = |row: &String| row.starts_with("tool.") && turns.programs.draws(row);
+    if let Some(row) = turns.live_jobs().into_iter().filter_map(|j| j.row).find(draws) {
         return Some(script_name(&row));
     }
     turns.programs.views.marked_row().map(script_name)
@@ -1227,6 +1230,78 @@ fn check_stop(stop: &AtomicBool, phase: CancelPhase, done: usize) -> Result<(), 
 
 /// A turn of the journal, and the digest of the state before it where the journal has that: before the first turn of an action.
 type Turned = (Json, Option<String>);
+
+/// How many actions are looked at, or turns copied, while the journal is held: a turn of the solver's waits for no more.
+const READ_AT_ONCE: usize = 256;
+
+/// The turns of the way from the last change to Jumble to `head`, the head after the action `order`, the newest first and at
+/// most `max` of them, and how many the way has. `read` gives the journal's actions so far and holds it only that long: what
+/// is added between two parts is behind `order`.
+fn newest_turns(
+    mut read: impl FnMut(&mut dyn FnMut(&[Transaction]) -> Result<bool, PoseInputRefusal>) -> Result<bool, PoseInputRefusal>,
+    order: u64,
+    head: u64,
+    max: usize,
+    stop: &AtomicBool,
+) -> Result<(Vec<Turned>, usize), PoseInputRefusal> {
+    // Of each change of state its place and the one before it.
+    let (mut places, mut cur, mut at) = (HashMap::new(), 0, 0);
+    while !read(&mut |actions| {
+        for tx in actions.iter().skip(at).take(READ_AT_ONCE) {
+            if tx.order > order {
+                return Ok(true);
+            }
+            match tx.kind {
+                TransactionKind::Commit | TransactionKind::Crossing | TransactionKind::JumbleMove
+                | TransactionKind::JumbleWord | TransactionKind::Exit => {
+                    places.insert(tx.order, (at, cur));
+                    cur = tx.order;
+                }
+                TransactionKind::Undo | TransactionKind::Redo => cur = event_order(&tx.revision.head).unwrap_or(cur),
+                _ => {}
+            }
+            at += 1;
+        }
+        Ok(at >= actions.len())
+    })? {
+        check_stop(stop, CancelPhase::WordProvenance, at)?;
+    }
+    if cur != head {
+        return Err(PoseInputRefusal::InvalidTrace(format!("head e{cur} disagrees with e{head}")));
+    }
+    // `left` is how many turns of the word at `cur` are still to copy.
+    let (mut newest, mut total, mut left): (Vec<Turned>, _, _) = (Vec::new(), 0, None);
+    while !read(&mut |actions| {
+        for _ in 0..READ_AT_ONCE {
+            let &(place, before) =
+                places.get(&cur).ok_or_else(|| PoseInputRefusal::InvalidTrace("no jumble.on crossing".into()))?;
+            let gone = || PoseInputRefusal::InvalidTrace("the journal is shorter than it was".into());
+            let tx = actions.get(place).ok_or_else(gone)?;
+            let turns = match tx.kind {
+                TransactionKind::Crossing => return Ok(true),
+                TransactionKind::JumbleMove => std::slice::from_ref(tx.rotation.as_ref().ok_or_else(|| {
+                    PoseInputRefusal::InvalidTrace(format!("{} has no rotation record", tx.event))
+                })?),
+                TransactionKind::JumbleWord => &tx.rotations,
+                _ => &[],
+            };
+            let here = left.unwrap_or_else(|| {
+                total += turns.len();
+                turns.len()
+            });
+            if here > 0 && newest.len() < max {
+                newest.push((turns[here - 1].clone(), (here == 1).then(|| tx.pre.clone())));
+                left = Some(here - 1);
+            } else {
+                (left, cur) = (None, before);
+            }
+        }
+        Ok(false)
+    })? {
+        check_stop(stop, CancelPhase::WordProvenance, total)?;
+    }
+    Ok((newest, total))
+}
 
 /// Undoes the turns of `newest`, the last one first, from the exact state `head` and as far as the piece has at most
 /// [`MAX_DISTINCT_POSES`] poses: the state there, the turns from it in their order, and whether the poses ended it.
@@ -1298,10 +1373,9 @@ impl ShellHost {
         if self.turns.is_none() { return; }
         if self.trees.slot.as_ref().is_some_and(|(o, _)| o != &self.opening) { self.trees.close(); return; }
         let script_took = self.turns.as_ref().is_some_and(|turns| {
-            let run = turns.programs.run_answer();
-            let newer_script = run.get("job").and_then(Json::as_i64) != turns.programs.views.script_job_at_tree
-                && run.get("view").is_some_and(|v| *v != Json::Null);
-            script_in_panel(turns).is_some() || !turns.programs.views.latest_is_tree || newer_script
+            let views = &turns.programs.views;
+            let newer_script = views.script_since_tree(&turns.programs.run_answer());
+            script_in_panel(turns).is_some() || !views.latest_is_tree || newer_script
         });
         if script_took {
             if !self.trees.jobs().is_empty() {
@@ -1432,55 +1506,10 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                 let expected_head = event_order(&target_revision.head)
                     .ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("unreadable head {}", target_revision.head)))?;
                 let max_turns = MAX_PREFIXES - 1;
-                // Copy ONLY the active jumble rotation records (at most max_turns) under the store lock.
-                let (rev_records, total_turns) = history_reader
-                    .read_transactions(|txs| -> Result<(Vec<Turned>, usize), PoseInputRefusal> {
-                        let (mut parent, mut idx_of, mut head) = (HashMap::new(), HashMap::new(), 0u64);
-                        for (idx, tx) in txs.iter().enumerate() {
-                            if tx.order > target_order { break; }
-                            if idx % 256 == 0 { check_stop(stop, CancelPhase::WordProvenance, idx)?; }
-                            match tx.kind {
-                                TransactionKind::Commit | TransactionKind::Crossing | TransactionKind::JumbleMove
-                                | TransactionKind::JumbleWord | TransactionKind::Exit => {
-                                    parent.insert(tx.order, head); idx_of.insert(tx.order, idx); head = tx.order;
-                                }
-                                TransactionKind::Undo | TransactionKind::Redo =>
-                                    if let Some(h) = event_order(&tx.revision.head) { head = h; },
-                                _ => {}
-                            }
-                        }
-                        if head != expected_head {
-                            return Err(PoseInputRefusal::InvalidTrace(format!("head e{head} disagrees with e{expected_head}")));
-                        }
-                        let (mut rev_records, mut total_turns, mut cur) = (Vec::new(), 0usize, head);
-                        loop {
-                            check_stop(stop, CancelPhase::WordProvenance, total_turns)?;
-                            let &idx = idx_of.get(&cur)
-                                .ok_or_else(|| PoseInputRefusal::InvalidTrace("no jumble.on crossing".into()))?;
-                            let tx = &txs[idx];
-                            if tx.kind == TransactionKind::Crossing { break; }
-                            match tx.kind {
-                                TransactionKind::JumbleMove => {
-                                    let rec = tx.rotation.as_ref().ok_or_else(|| {
-                                        PoseInputRefusal::InvalidTrace(format!("{} has no rotation record", tx.event))
-                                    })?;
-                                    total_turns += 1;
-                                    if rev_records.len() < max_turns { rev_records.push((rec.clone(), Some(tx.pre.clone()))); }
-                                }
-                                TransactionKind::JumbleWord => {
-                                    total_turns += tx.rotations.len();
-                                    for (at, rec) in tx.rotations.iter().enumerate().rev() {
-                                        if rev_records.len() >= max_turns { break; }
-                                        rev_records.push((rec.clone(), (at == 0).then(|| tx.pre.clone())));
-                                    }
-                                }
-                                _ => {}
-                            }
-                            cur = *parent.get(&cur).unwrap_or(&0);
-                        }
-                        Ok((rev_records, total_turns))
-                    })
-                    .map_err(|e| PoseInputRefusal::EngineError(e.detail))??;
+                let read = |part: &mut dyn FnMut(&[Transaction]) -> Result<bool, PoseInputRefusal>| {
+                    history_reader.read_transactions(part).map_err(|e| PoseInputRefusal::EngineError(e.detail))?
+                };
+                let (rev_records, total_turns) = newest_turns(read, target_order, expected_head, max_turns, stop)?;
 
                 let (start, word, cut_for_poses) = went_back(ctx, head_state, piece_id, &rev_records, stop)?;
                 let omitted = total_turns.saturating_sub(word.len());
@@ -1565,5 +1594,62 @@ mod tests {
             other[wrong].0 = newest[of].0.clone();
             assert!(matches!(back(&other), Err(PoseInputRefusal::InvalidTrace(_))), "turn {wrong} back is another one");
         }
+    }
+
+    /// Never: a turn of the solver's waits for the journal while a whole long history is read from it, or a tree gets another
+    /// history because the solver went on in between.
+    #[test]
+    fn a_long_history_is_read_in_parts_and_as_it_was() {
+        use c600_command::Caller;
+        let turn = |n: u64| Json::Int(n as i64);
+        let of = |order: u64, kind: TransactionKind, head: u64| Transaction {
+            kind, order, event: format!("e{order}"), target: None, caller: Caller::Shell, command: String::new(),
+            row: String::new(), request: String::new(), literal: String::new(), pre: format!("before {order}"), post: String::new(),
+            revision: Revision {
+                session: "read".into(), epoch: 1, identity: String::new(), mode: JUMBLE_ON_MODE, head: format!("e{head}"),
+                state: order, workspace: 0, protection: 0, digest: String::new(),
+            },
+            recipe: Json::Null, orbits: vec![], confirm: false, job: None, result: None, record: None, policy: None,
+            records: vec![], rotation: None, rotations: vec![], crossing: None, block: None, blocks: vec![], budget: None,
+        };
+        // Commits, the crossing, a word of two turns, one that is taken back, single turns, and a word that is longer than a part.
+        let mut actions: Vec<Transaction> = (1..=600).map(|n| of(n, TransactionKind::Commit, n)).collect();
+        actions.push(of(601, TransactionKind::Crossing, 601));
+        actions.push(Transaction { rotations: vec![turn(1), turn(2)], ..of(602, TransactionKind::JumbleWord, 602) });
+        actions.push(Transaction { rotation: Some(turn(99)), ..of(603, TransactionKind::JumbleMove, 603) });
+        actions.push(of(604, TransactionKind::Undo, 602));
+        for n in 3..=700 {
+            let order = actions.len() as u64 + 1;
+            actions.push(Transaction { rotation: Some(turn(n)), ..of(order, TransactionKind::JumbleMove, order) });
+        }
+        let order = actions.len() as u64 + 1;
+        actions.push(Transaction { rotations: (701..=1_300).map(turn).collect(), ..of(order, TransactionKind::JumbleWord, order) });
+
+        for max in [2_000, 1_300, 1_299, 900, 600, 1] {
+            let (mut now, mut held) = (actions.clone(), 0);
+            let (newest, total) = newest_turns(
+                |part| {
+                    held += 1;
+                    let done = part(&now)?;
+                    let next = now.len() as u64 + 1;
+                    now.push(Transaction { rotation: Some(turn(5_000)), ..of(next, TransactionKind::JumbleMove, next) });
+                    Ok(done)
+                },
+                order, order, max, &AtomicBool::new(false),
+            ).unwrap();
+            let kept = max.min(1_300);
+            assert_eq!((total, newest.len()), (1_300, kept), "{max}");
+            assert!(newest.iter().zip((1..=1_300).rev()).all(|((record, _), n)| *record == turn(n)), "{max}");
+            // The state before is that of an action, so only the first turn of a word has one.
+            let before = |n: usize| newest.get(1_300 - n).map(|(_, before)| before.clone());
+            assert_eq!(before(701), (kept >= 600).then(|| Some(format!("before {order}"))), "{max}");
+            assert_eq!(before(2), (kept >= 1_299).then_some(None), "{max}");
+            assert_eq!(before(1), (kept >= 1_300).then(|| Some("before 602".to_owned())), "{max}");
+            assert!(held >= actions.len() / READ_AT_ONCE + kept / READ_AT_ONCE, "{max}: {held} parts");
+        }
+        let wrong = newest_turns(|part| part(&actions), order, 602, 9, &AtomicBool::new(false));
+        assert!(matches!(wrong, Err(PoseInputRefusal::InvalidTrace(_))));
+        let lattice = newest_turns(|part| part(&actions), 600, 600, 9, &AtomicBool::new(false));
+        assert!(matches!(lattice, Err(PoseInputRefusal::InvalidTrace(_))), "no crossing on the way");
     }
 }

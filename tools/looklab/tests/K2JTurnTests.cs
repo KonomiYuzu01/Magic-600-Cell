@@ -227,9 +227,8 @@ internal static partial class Program
             && chrome.Contains("if (receipt.Opens) _liveSeats.Cancel()", StringComparison.Ordinal),
             "ShellChrome does not cancel held seat on workspace/solve change");
         Check(chrome.Contains("_liveSeats.Active && Routes.Place() != InputPlace.View", StringComparison.Ordinal), "a release that the editor took leaves the seat held");
-        // Keys that wait behind a running turn go first, on both ways that do not pass ExecuteAt.
-        int way = chrome.IndexOf("_commitTurn = (cap", StringComparison.Ordinal), flush = chrome.IndexOf("FlushMotion()", way, StringComparison.Ordinal), turn = chrome.IndexOf("CommitMenuTurn(", way, StringComparison.Ordinal);
-        Check(way > 0 && flush > way && turn > flush, "a turn by hand overtakes the keys that were pressed before it");
+        // A turn by hand has its turn among the keys that wait (K2WaitingASeatsTurnCutsNoTurn), and is committed in one place.
+        Check(chrome.Contains("window?.TurnOfMenu(code, turn);", StringComparison.Ordinal), "a turn by hand overtakes the keys that were pressed before it");
         Equal(chrome.Split("CommitMenuTurn(").Length, 2, "a second way to commit the turn");
         // A rebuilt frame has new views: the line comes back, and Enter takes nothing that no line names.
         Check(chrome.Contains("(_sliceShown, _localWords) = (null, null)", StringComparison.Ordinal) && chrome.Contains("_sliceShown is { Action: not null }", StringComparison.Ordinal), "Enter commits a turn that no line names");

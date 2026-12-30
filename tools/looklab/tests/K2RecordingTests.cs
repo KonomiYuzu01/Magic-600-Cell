@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
+using Magic600.Shell;
 
 // K2 M4: a recording becomes a macro in the window. Tests first, each "never" invariant tested explicitly.
 internal static partial class Program
@@ -18,6 +19,9 @@ internal static partial class Program
         (nameof(K2RecConversionNeverOverwritesStepsDraft), K2RecConversionNeverOverwritesStepsDraft),
         (nameof(K2RecProgramNeverSavesOrCommitsWithoutPress), K2RecProgramNeverSavesOrCommitsWithoutPress),
         (nameof(K2RecB4FlowRefusalsAndPalette), K2RecB4FlowRefusalsAndPalette),
+        (nameof(K2RecACloseEndsWhateverItAsks), K2RecACloseEndsWhateverItAsks),
+        (nameof(K2RecNothingRecordedGoesUnasked), K2RecNothingRecordedGoesUnasked),
+        (nameof(K2RecTheQuestionTellsWhatRuns), K2RecTheQuestionTellsWhatRuns),
     };
 
     // A mock host answering draft.phases (with recordings), macro.library and macro.selected as readings.rs does.
@@ -147,6 +151,113 @@ internal static partial class Program
                 ["version"] = 1, ["read"] = read, ["request"] = asked.DeepClone(), ["opening"] = Opening,
                 ["revision"] = Revision, ["reading"] = Reading, ["refused"] = null, ["value"] = value,
             }.ToJsonString(), present);
+        }
+    }
+
+    // ----- a close while a recording runs -----
+    // What must never happen: 1. a close that cannot end: a yes to what the question said is asked again, for the close's own
+    // receipt or for a row that no recording takes. 2. A recording that is lost without a question: with the Library folded or never
+    // opened, longer than the question said, another one of the same name, or gone from the window's sight with a redo into Jumble.
+    // 3. A question that says something untrue: a number that is not the recording's, or a recording that does not run.
+
+    // How the solver has the Library while they record and close.
+    private enum K2RecDock { Open, Folded, NeverOpened }
+
+    // The window as a close goes through it: the services ask, their exit goes to the host, and its receipt comes to the
+    // recorder as every receipt does.
+    private sealed class K2RecClose : ISolveReader
+    {
+        public readonly K2M4Host Solve = new();
+        public readonly K2P3Host Window = new();
+        public readonly SolveMacros Macros;
+        // What is on its way and ends inside the next reading, whose answer is for the solve after it; and whether no reading is answered.
+        public Action? Way;
+        public bool Busy;
+        private readonly K2RecDock dock;
+
+        public K2RecClose(K2RecDock dock)
+        {
+            this.dock = dock; Macros = new SolveMacros(SolveMacros.PageSize, () => Solve.Now);
+            Macros.Take(Solve.Receipt()); if (dock != K2RecDock.NeverOpened) K2MacFrames(Macros, this);
+            Window.Feed.Received += receipt => Takes(Solve.Receipt(receipt.Row, receipt.Args, receipt.Outcome));
+        }
+
+        public void Takes(CommandReceipt receipt) { Macros.Take(receipt); Frames(); }
+        private void Frames()
+        {
+            if (dock == K2RecDock.Open) K2MacFrames(Macros, this); else Macros.Step(this, seen: false, waits: false);
+        }
+        public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
+        {
+            (Action? way, Way) = (Way, null); way?.Invoke();
+            return Busy ? request.Failed("the session is busy") : Solve.Read(request, present);
+        }
+
+        // As ShellAdapters.Typed has it, whose source is checked with the other losses (K2RecordTests).
+        private Loss[] Lost() => Macros.Unstopped(this) is { } running ? new[] { new Loss(running.Name, Of: running.Of) } : Array.Empty<Loss>();
+        // The question of a press on close, and of a yes to the last one; empty where the window goes.
+        public string Leaves() { string asked = Window.Leaves(Lost()); Frames(); return asked; }
+        public string Yes() { string asked = Window.Decides(Lost()); Frames(); return asked; }
+    }
+
+    private const string K2RecRuns = "The recording r1 that still runs, ";
+
+    // Never 1: the whole way of a close, with the Library in each state.
+    private static void K2RecACloseEndsWhateverItAsks()
+    {
+        foreach (K2RecDock dock in Enum.GetValues<K2RecDock>())
+        {
+            var at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Takes(at.Solve.Turn(3));
+            Equal(at.Leaves(), K2RecRuns + "2 steps", $"{dock}: the question"); Equal(at.Yes(), "", $"{dock}: the close asks for ever"); Equal(at.Window.Rows("app.exit"), 1, $"{dock}: exits");
+            // The solver stays, and closes later: the close before it is nothing that they recorded.
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Leaves(); Equal((at.Leaves(), at.Yes()), (K2RecRuns + "1 step", ""), $"{dock}: a second close");
+            // What no recording takes does not change what the solver agreed to.
+            foreach (string row in new[] { "macro.select", "solve.note", "session.timer.start", "session.timer.stop", "session.practice" })
+            {
+                at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Leaves(); at.Takes(at.Solve.Receipt(row, "{}", CommandOutcome.NoEffect));
+                Equal(at.Yes(), "", $"{dock}: asked again after {row}");
+            }
+            // It grows between the question and the yes: it is asked about once more, and only once.
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Leaves(); at.Takes(at.Solve.Turn(3));
+            Equal((at.Yes(), at.Yes()), (K2RecRuns + "2 steps", ""), $"{dock}: a recording that grew");
+            // Nothing was recorded yet, nothing is, or it was stopped while the question stood: then nothing of it is lost.
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); Equal((at.Leaves(), at.Yes()), (K2RecRuns + "0 steps", ""), $"{dock}: a recording without a step");
+            Equal(new K2RecClose(dock).Leaves(), "", $"{dock}: nothing runs");
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Leaves(); at.Takes(at.Solve.Stop("r1")); Equal(at.Yes(), "", $"{dock}: a recording that is kept");
+        }
+    }
+
+    // Never 2: what a yes was not for is asked about, wherever the solve and the Library are.
+    private static void K2RecNothingRecordedGoesUnasked()
+    {
+        foreach (K2RecDock dock in Enum.GetValues<K2RecDock>())
+        {
+            // Another recording of the same name and length.
+            var at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Leaves(); at.Takes(at.Solve.Stop("r1")); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(3));
+            Equal((at.Yes(), at.Yes()), (K2RecRuns + "1 step", ""), $"{dock}: a yes to another recording");
+            // A redo goes back over a crossing: the recording runs on in Jumble and after it, as the host has it.
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Solve.Mode = "jumble_on"; at.Takes(at.Solve.Turn(3));
+            Equal((at.Leaves(), at.Yes()), (K2RecRuns + "2 steps", ""), $"{dock}: lost in Jumble");
+            Equal((at.Macros.Why(RecordingCall.Stop, "rec:r1"), at.Macros.Why(RecordingCall.Start, "rec:r2")), (SolveRecordings.JumbleOn, SolveRecordings.JumbleOn), $"{dock}: the recorder in Jumble");
+            at.Solve.Mode = "jumble_off"; at.Takes(at.Solve.Turn(4)); Equal(at.Leaves(), K2RecRuns + "3 steps", $"{dock}: lost after Jumble"); Equal(at.Macros.Why(RecordingCall.Stop, "rec:r1"), null, $"{dock}: it cannot be stopped");
+            // A reset leaves the recording as it is.
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Takes(at.Solve.Receipt("session.reset", "{}")); Equal(at.Leaves(), K2RecRuns + "1 step", $"{dock}: lost after a reset");
+        }
+    }
+
+    // Never 3: the number is the recording's as the session has it when the question is asked; where the session does not say, there is none.
+    private static void K2RecTheQuestionTellsWhatRuns()
+    {
+        foreach (K2RecDock dock in Enum.GetValues<K2RecDock>())
+        {
+            // A turn on its way ends before the session answers: it is in the number, and the yes is for it.
+            var at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Way = () => at.Macros.Take(at.Solve.Turn(3));
+            Equal((at.Leaves(), at.Yes()), (K2RecRuns + "2 steps", ""), $"{dock}: a turn on its way");
+            // No answer: the question names the recording alone, and a yes to that is one. With an answer again the number is new.
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Busy = true; Equal((at.Leaves(), at.Yes()), (K2RecRuns.TrimEnd(',', ' '), ""), $"{dock}: no answer");
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); at.Busy = true; at.Leaves(); at.Busy = false; Equal((at.Yes(), at.Yes()), (K2RecRuns + "1 step", ""), $"{dock}: an answer again");
+            // Another solve has opened: the recording went with the one before, where the solver was asked.
+            at = new K2RecClose(dock); at.Takes(at.Solve.Start("r1")); at.Takes(at.Solve.Turn(2)); (at.Solve.Opening, at.Solve.Capturing) = ("o2", null); at.Takes(at.Solve.Receipt()); Equal(at.Leaves(), "", $"{dock}: another solve");
         }
     }
 
@@ -375,16 +486,16 @@ internal static partial class Program
         K2MacArgs(macros.Press(RecordingCall.Start, SolveRecordings.StartNamed), RecordingCall.Start, """{"name":"my-rec"}""");
         macros.Recordings.SetName("");
         K2MacArgs(macros.Press(RecordingCall.Start, SolveRecordings.StartNamed), RecordingCall.Start, """{"name":"r1"}""");
-        Equal((macros.Why(RecordingCall.Start, SolveRecordings.StartNamed), macros.Recordings.Running), (null, null));
+        Equal((macros.Why(RecordingCall.Start, SolveRecordings.StartNamed), macros.Unstopped(host)), (null, null));
         macros.Take(host.Start("r1")); K2MacFrames(macros, host);
         Equal((macros.Recordings.Capturing, macros.Recordings.CapturedSteps), ("r1", 0L));
-        Equal(macros.Recordings.Running?.Name, "The recording r1 that still runs, 0 steps", "a close or another solve would lose it");
+        Equal(macros.Unstopped(host)?.Name, "The recording r1 that still runs, 0 steps", "a close or another solve would lose it");
         macros.Take(host.Turn(2)); K2MacFrames(macros, host); Equal(macros.Recordings.CapturedSteps, 1L);
         macros.Take(host.Turn(3)); K2MacFrames(macros, host); Equal(macros.Recordings.CapturedSteps, 2L);
         macros.Take(host.Turn(-2)); K2MacFrames(macros, host); Equal(macros.Recordings.CapturedSteps, 3L);
         macros.Take(host.Stop("r1")); K2MacFrames(macros, host);
         Equal((macros.Recordings.NextName, macros.Recordings.Shown?.Name), ("r2", "r1"));
-        Equal(macros.Recordings.Running, null, "a stopped recording is kept");
+        Equal(macros.Unstopped(host), null, "a stopped recording is kept");
         macros.Take(host.Convert("r1")); K2MacFrames(macros, host);
         Equal(SolveRecordings.Summary(macros.Recordings.Shown!.Draft!), "+2, +3, -2 \u00b7 3 turns");
         macros.DiscardRecording("r1"); Equal(macros.Recordings.Shown, null, "discard did not hide line");

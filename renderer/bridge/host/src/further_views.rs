@@ -190,17 +190,46 @@ impl Views for SessionViews {
     }
     fn close(&mut self, _: &str, view: &str) -> Result<(), Error> {
         let mut open = self.0.lock().unwrap();
-        if open.rows.iter().any(|(id, name)| id == view && name.is_empty()) {
+        let Some(i) = open.rows.iter().position(|(id, _)| id == view) else {
+            return Err(Error::new("EV3:input.view_not_closable", "Only an open record or map can be closed."));
+        };
+        if open.rows[i].1.is_empty() {
             open.module(VIEW_CLOSE_ROW, json::object([("view", text(view))]))?;
         } else {
             open.take()?;
         }
-        let Some(i) = open.rows.iter().position(|(id, _)| id == view) else {
-            return Err(Error::new("EV3:input.view_not_closable", "Only an open record or map can be closed."));
-        };
         let dropped = if open.rows.remove(i).1.starts_with("record/") { open.film.take() } else { None };
         drop(open);
         drop(dropped);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Never: a program ends a record that the solver opened. What nobody can end says so, whoever asks.
+    #[test]
+    fn a_view_that_cannot_be_closed_says_so_and_one_that_can_needs_the_solver() {
+        let folder = std::env::temp_dir().join(format!("c600-close-{}", std::process::id()));
+        let store = JournalStore::create(Box::new(c600_session::disk::FsDisk::new(&folder).unwrap())).unwrap();
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets");
+        let k = Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+        let (table, key, start) = (c600_command::Table::h08(), Secret::fixed([7; 32]), k.solved());
+        let guard = c600_kernel::ProtectedSet::none();
+        let mut layer = CommandLayer::new(k, table, key, store, "close", start, guard);
+        let mut views = SessionViews::install(&mut layer).unwrap();
+        views.0.lock().unwrap().rows.push(("r".into(), "orbits/0".into()));
+        let code = |ended: Result<(), Error>| ended.unwrap_err().code;
+        for never in ["global", "local", "nowhere"] {
+            assert_eq!(code(views.close("run/1", never)), "EV3:input.view_not_closable", "{never}");
+        }
+        assert_eq!(code(views.close("run/1", "r")), code::NOT_GRANTED);
+        views.0.lock().unwrap().hand = Some(Ok(None));
+        assert_eq!(views.close("shell/1", "r"), Ok(()));
+        assert_eq!(code(views.close("shell/2", "r")), "EV3:input.view_not_closable");
+        drop((views, layer));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

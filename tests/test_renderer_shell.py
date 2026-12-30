@@ -390,7 +390,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
         self.assertIn("_code.TextChanged += Changed;", panel)
         sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
-        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, string.Empty)"),
+        self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, opened)"),
                         sync.index("_library.SetAuthor(_editor, "))
         show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
         self.assertIn("Sync(Opened);", show)
@@ -700,7 +700,7 @@ class ShellProject(unittest.TestCase):
         self.assertIn("KeyChord.Code(key.PhysicalKeycode)", shell)
         # P4-02: the facts of a press are taken when the key goes down, before the motion queue can hold it back, and the
         # key is posted with them.
-        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null)"):shell.index("private void SendTurn(")]
+        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null, bool second = false)"):shell.index("private void SendTurn(")]
         self.assertLess(turn.index("library.KeyFacts(_host, out facts)"), turn.index("D02.ShellMotion.TryQueue(input, SendTurn)"))
         self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket)", shell)
         self.assertEqual(shell.count("library.KeyPost("), 1)
@@ -4849,7 +4849,7 @@ class SolveState(unittest.TestCase):
                          + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
 
     def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
-        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
         self.assertEqual(solve_state.Reader().wrong(self.ledger), [], "renderer/shell/solve-state.json says of these what the "
                                                                       "code does not do")
 

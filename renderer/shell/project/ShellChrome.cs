@@ -98,6 +98,8 @@ public sealed class ShellChrome
     private readonly Action<InputEventKey, string, Binding>? _ownKey;
     /// <summary>K2 P4-02: runs the row of a key of the preview once it has its turn, for what the solver saw at the press.</summary>
     internal Action<OwnPress>? RunOwn { get; }
+    /// <summary>Commits the menu's turn of a press that has its turn now (<see cref="MenuTurn"/>).</summary>
+    internal Action<OwnPress> RunTurn { get; }
     private readonly Action<Vector2>? _openContextMenu;
     // ADR-D03 A11 (ADR-D03.53): the sample jobs whose stop a first Esc arms, with D02 on; null otherwise.
     private FeedbackModel? _stopArm;
@@ -886,6 +888,9 @@ public sealed class ShellChrome
         // with the key, the row's label, its argument and what the row's handler said, in labels.
         void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)
         {
+            // The row takes the picked piece, and a click has not brought it yet: the press waits behind that click.
+            if (window != null && asked is not { Queued: true } && Presses.Picks(command, argument)
+                && window.BehindClick(new OwnPress(key, new Binding(key, Keymap.Global, command, argument, label), window.Seen()))) return;
             int said = frame.Said;
             // ADR-D03 B8: a strip change made by a key names that key in its record.
             if (_strip != null) _strip.By = key;
@@ -899,6 +904,13 @@ public sealed class ShellChrome
             frame.SayKey(KeyNotice.Line(key, label ?? row, label == null ? argument : null, spoke ? KeyNotice.Result(row, frame.Message) : null), spoke && frame.MessageWarns);
         }
         RunOwn = own => RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });
+        RunTurn = own =>
+        {
+            // A key that went before it may have opened another solve, and the turn was asked for in the one before that.
+            (window as ISessionHost)?.SettleKeys();
+            if (presses.Old(presses.Take(JumbleTurnRow.Row, null, own.Seen)) is { } old) frame.Say($"{registry.Commands[JumbleTurnRow.Row].Label}: {old}", true);
+            else if (own.Turn is { } turn) ShellAdapters.CrossingTurn.CommitMenuTurn(turn.Cap, turn.Item, turn.Revision, turn.Asked, own.Still);
+        };
         _ownKey = window == null ? null : window.OwnKey;
         frame.KeyCommand += binding =>
         {
@@ -1132,14 +1144,12 @@ public sealed class ShellChrome
                     Preview: _preview is { Holds: true }, Button: Frame.GetViewport()?.GuiGetFocusOwner() is BaseButton);
                 ShellSlice.Say = words => Frame.SayIn(Frame.Local, words, true);
                 ShellSlice.LayerRevision = () => ShellAdapters.CrossingTurn.LayerRevision;
-                // The keys that wait behind a running turn were pressed before this one and go first, as for every row (ExecuteAt).
-                _commitTurn = (cap, item, rev, asked) =>
+                // A turn by hand has its turn among the presses, as a twist key has.
+                ShellSlice.Commit = (code, turn) =>
                 {
-                    (parent as Shell)?.FlushMotion();
                     ShellGrip.CancelGesture();
-                    ShellAdapters.CrossingTurn.CommitMenuTurn(cap, item, rev, asked);
+                    window?.TurnOfMenu(code, turn);
                 };
-                ShellSlice.Commit = _commitTurn;
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             // A held seat's twelve checks are a sample's, so the solver's key map names no seat.
@@ -1536,7 +1546,6 @@ public sealed class ShellChrome
     private readonly HashSet<Key> _stray = new();
     private readonly LiveSeatHold _liveSeats = new();
     private SeatKeys? _seatKeys;
-    private Action<int, int, string?, UserEvent>? _commitTurn;
     private string? _seatWorkspace;
     // When the last frame's process step began: a key is timed when it is handled, so a long frame hides when it was pressed.
     private double _steppedAt;
@@ -1615,13 +1624,20 @@ public sealed class ShellChrome
         if (_seatWorkspace != Frame.Workspace) { _seatWorkspace = Frame.Workspace; _liveSeats.Cancel(); }
         string? seatKey = LiveSeatHold.NormalizeKey(KeyChord.Code(key.PhysicalKeycode), OS.GetKeycodeString(key.Keycode));
         bool modified = key.CtrlPressed || key.AltPressed || key.MetaPressed;
-        SeatResult result = _liveSeats.Key(_seatKeys, seatKey, key.Pressed, key.Echo, modified, SeatsHere(), CanUseSeat(), key.ShiftPressed, RowOf(key) != null);
+        SeatResult result = _liveSeats.Key(_seatKeys, seatKey, key.Pressed, key.Echo, modified, SeatsHere(), CanUseSeat(), key.ShiftPressed, RowOf(key) != null,
+            KeyChord.Code(key.PhysicalKeycode) is { } place && ShellTurn.ItemOf(place) != null);
+        var window = Frame.GetParent() as Shell;
         switch (result.Act)
         {
-            case SeatAct.Consume: return true;
+            case SeatAct.Consume:
+                if (!key.Pressed && KeyChord.Code(key.PhysicalKeycode) is { } up) window?.KeyCameUp(up);
+                return true;
             case SeatAct.Commit:
                 if (Jumble?.Naming.Named is int cap)
-                    _commitTurn?.Invoke(cap, result.Item, null, UserEvent.Key(result.Chord!));
+                    ShellSlice.Commit?.Invoke(KeyChord.Code(key.PhysicalKeycode), new MenuTurn(cap, result.Item, null, UserEvent.Key(result.Chord!)));
+                return true;
+            case SeatAct.PlainTurn:
+                window?.Tap(key);
                 return true;
             case SeatAct.PlainRelease:
                 // Its row is the one that the solver's own keyboard names, as for a key that is no seat.

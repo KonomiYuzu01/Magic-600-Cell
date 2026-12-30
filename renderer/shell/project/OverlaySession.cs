@@ -108,7 +108,7 @@ public sealed partial class OverlaySession
     public const int Ok = 0, Version = 1;
     public const string ProductFormat = "magic600-overlay-product";
     public const string FolderVariable = "M600_OVERLAY_DIR", SafeModeVariable = "M600_SAFE_MODE";
-    public const string UndoRow = "layout.undo", RedoRow = "layout.redo", RollRow = "layout.roll";
+    public const string UndoRow = "layout.undo", RedoRow = "layout.redo", RollRow = "layout.roll", NothingHere = "; this step changes nothing here now";
     /// <summary>The row that prepares a waiting change again (a draft row: the command table has none for it).</summary>
     public const string RetryRow = "work.layout.retry", RetryLabel = "Apply waiting change";
     public const string RetryHelp = "Prepares the change that is in this session's history and not in your customisations yet; nothing moves before Apply";
@@ -701,7 +701,11 @@ public sealed partial class OverlaySession
                 string way = receipt.Way == HistoryWay.Undo ? UndoRow : RedoRow;
                 if (_home != null && Beyond(way) == _mark)
                 {
-                    if (Walk(_window!.Tracker.Layout.Cursor + (way == UndoRow ? -1 : 1), _input) is { } why) _window.Say(why, true);
+                    LayoutHistory layout = _window!.Tracker.Layout; int at = layout.Cursor, to = at + (way == UndoRow ? -1 : 1);
+                    // A step that has nothing left to change, such as an earlier sitting's theme, which is no solve's: the press is answered.
+                    string? nothing = layout.Steps[at].State == layout.Steps[to].State ? layout.Steps[Math.Max(at, to)].Name + NothingHere : null;
+                    if (Walk(to, _input) is { } why) _window.Say(why, true);
+                    else if (nothing != null) _window.Say(nothing, false);
                 }
                 else
                 {
