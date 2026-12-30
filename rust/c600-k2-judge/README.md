@@ -147,7 +147,7 @@ These four rows carry M5.1, M5.3, M5.5, M11.1 and M11.2. In a stream of a progra
 | Line | Failed or unprovable by the record | Rows |
 | --- | --- | --- |
 | 1 | No document was saved before the first action in the history of moves, or none of known name and digest | `dispatch` and `end` of `file.document.save` and `save_as`, `saved` with the name and the text that the program wrote, the driver's `press`, the log's `sealed`. In a stream without `saved`, the name that the solver typed for `save_as` in the log's `input` |
-| 2 | A commit whose last picture before the press does not show its preview on the state that it changes; a press that is missing or used twice; an imported macro, another caller, or an action on what the start had; 8 turns in a row of the scramble or of its inverse, in the commits that stand read as one word or in one that was taken back; the seed in a text that was typed (unprovable) | As for M1, asked for each commit; `import`, `origin` and `steps` of the replay |
+| 2 | A commit whose last picture before the press does not show its preview on the state that it changes; a press that is missing or used twice; an imported macro, another caller, or an action on what the start had; 8 turns in a row of the scramble or of its inverse, in the commits that stand read as one word or in one that was taken back; 8 turns of the scramble taken back at one time, in whatever order and with whatever powers of a letter the words are written (`scramble_back`); the seed in a text that was typed (unprovable) | As for M1, asked for each commit; `import`, `origin` and `steps` of the replay |
 | 3 | Too many commits; an orbit that is not exact; a result that did not stand on the screen; too few credits for the handwork | The recipe, step by step on labels; `previews.command`, which is the digest of the word with its block; the `job` in which that preview came, and its press; `handed`, `done`, `frame`, `delivery` |
 | 4 | An orbit that is not right or not locked at the end; no document saved after the last commit; more than 10 inputs from a finished orbit to the next preview | `orbits` of the last action, the saves as in line 1, the log's `input` rows |
 
@@ -240,7 +240,7 @@ M7 uses the replay's exact off-lattice flag and checked exit projection. M8 star
 
 With several runs of R01 the one that comes furthest counts. Rows and objects that contradict each other fail the unit. A missing object is unprovable.
 
-`unit` checks the other actions of the solve for M9 as for a task without a judge. A commit needs a press of its own. A layout that the window stored uses no press up. If it names none, the window must have heard an input of the solver before it in the same launch, or the unit is unprovable.
+`unit` checks the other actions of the solve for M9 as for a task without a judge. A commit needs a press of its own. A layout that the window stored uses no press up. If it names none, the window must have heard an input of the solver before it in the same launch, or there was no input at all yet. Otherwise the unit is unprovable.
 
 `evidence` follows a research session as it does a solve: `ropen` with the end of `research.open` takes the opening from the journal of the session, and the end of `research.check.run` and `research.run.reproduce` takes the action. `ropen` does not name the session, but the end of `research.open` does, by its `last`. In a stream of an earlier program, which gave zeros there, two sessions that could be the one are unprovable. `unit` replays no research session, because it has no turns.
 
