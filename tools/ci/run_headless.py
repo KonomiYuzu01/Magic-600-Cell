@@ -157,6 +157,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_start.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
+    # The hidden states of the Jumbling unit's judge: what one call for a person does and says, on fakes.
+    ["tests/test_k2_hidden_states.py"],
     # The readers' hands-on (handson.py), played whole on the fakes of its rehearsal.
     ["tests/test_k2_handson.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.

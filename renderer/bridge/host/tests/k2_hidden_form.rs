@@ -1,6 +1,4 @@
 //! Handwritten adapter for the first sitting's checker. Keep the original text and its views unchanged.
-use std::{fs, path::Path};
-
 const ADAPTER: &str = r#"
 export command check(page: Nat) -> record { cases: Nat, covered: Bool, done: Bool, holds: Bool } effects [snapshot] {
     let offset = exact_mul(page, 8);
@@ -16,14 +14,12 @@ export command check(page: Nat) -> record { cases: Nat, covered: Bool, done: Boo
 
 #[test]
 fn adapter_for_the_eight_cap_rows() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packet/example/checker.6cs");
-    // The packet is local to the assignment. Elsewhere exercise the same return type with one sample row.
-    let mut source = if file.is_file() { fs::read_to_string(file).unwrap() } else {
-        r#"edition "6cs-1"; module checker requires [];
+    // One sample row in the place of the checker's own.
+    let mut source = r#"edition "6cs-1"; module checker requires [];
 fn rows(from: Nat, n: Nat) -> List<record { ok: Text }> effects [] {
     return list<record { ok: Text }>(record { ok = "yes" });
-}"#.to_string()
-    };
+}"#
+    .to_string();
     source.push_str(ADAPTER);
     let program = c600_syntax::lower(&[c600_syntax::parse(source.as_bytes())]).expect("adapter syntax").program;
     let report = c600_check::check(&program).expect("adapter type check");

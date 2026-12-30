@@ -82,7 +82,8 @@ impl Scene {
     }
     fn on_launch(launch: u64) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let world = std::env::temp_dir().join(format!("ej-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let world =
+            std::env::temp_dir().join(format!("ej-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir(&world).unwrap();
         fs::create_dir(world.join("files")).unwrap();
         let image = Value::Array(vec![int(5), hash("image")]);
@@ -151,14 +152,20 @@ impl Scene {
         ));
     }
     fn driver<const N: usize>(&mut self, t: u64, k: &str, fields: [(&str, Value); N]) {
-        self.choices
-            .push(extend(object(fields), [("kind", text(k)), ("at", int(t)), ("launch", int(self.launch)), ("from", text("driver"))]));
+        self.choices.push(extend(
+            object(fields),
+            [("kind", text(k)), ("at", int(t)), ("launch", int(self.launch)), ("from", text("driver"))],
+        ));
     }
     fn begin(&mut self, t: u64, name: &str) {
         self.driver(t, "press", [("press", int(t)), ("keys", int(1)), ("row", int(t))]);
         self.host(t, "press", [("id", int(t))]);
         self.driver(t + 1, "pressed", [("press", int(t)), ("events", int(1)), ("outcome", text("done"))]);
-        self.host(t + 1, "begin", [("work", text("dispatch")), ("id", int(t)), ("command", int(t)), ("opening", int(1))]);
+        self.host(
+            t + 1,
+            "begin",
+            [("work", text("dispatch")), ("id", int(t)), ("command", int(t)), ("opening", int(1))],
+        );
         self.host(t + 2, "dispatch", [("row", hash(name)), ("press", int(t)), ("events", int(0)), ("id", int(t))]);
     }
     fn save(&mut self, t: u64, name: &str, body: &str) {
@@ -437,20 +444,36 @@ fn an_extra_solve_precludes_a_hidden_state() {
 fn new_solve(mixed: bool, turned: bool) -> Scene {
     let mut s = Scene::on_launch(2);
     s.launch = 1;
-    let boundary = |kind, epoch, state| object([
-        ("kind", text(kind)), ("epoch", int(epoch)), ("before", hash(state)), ("after", hash(state)),
-    ]);
-    let action = |order, epoch, command: &str, row, before, after, origin| object([
-        ("number", int(order)), ("epoch", int(epoch)), ("command", text(command)), ("row", text(row)),
-        ("history", text("moves")), ("before", hash(before)), ("after", hash(after)),
-        ("after_domain", text(if order == 1 { "full" } else { "jumble" })), ("origin", origin),
-    ]);
+    let boundary = |kind, epoch, state| {
+        object([("kind", text(kind)), ("epoch", int(epoch)), ("before", hash(state)), ("after", hash(state))])
+    };
+    let action = |order, epoch, command: &str, row, before, after, origin| {
+        object([
+            ("number", int(order)),
+            ("epoch", int(epoch)),
+            ("command", text(command)),
+            ("row", text(row)),
+            ("history", text("moves")),
+            ("before", hash(before)),
+            ("after", hash(after)),
+            ("after_domain", text(if order == 1 { "full" } else { "jumble" })),
+            ("origin", origin),
+        ])
+    };
     let mut entries = vec![boundary("genesis", 1, "full")];
     s.host(1, "opening", [("epoch", int(1)), ("opening", int(1)), ("genesis", hash("new"))]);
     for (id, command, row, after) in [(1, "start/1", "session.new", "full"), (2, "start/2", "jumble.on", "home")] {
         entries.push(action(id, 1, command, row, "full", after, object([("kind", text("workspace"))])));
-        s.host(3 * id, "begin", [("work", text("dispatch")), ("opening", int(1)), ("id", int(id)), ("command", hash(command))]);
-        s.host(3 * id + 1, "action", [("work", text("dispatch")), ("id", int(id)), ("order", int(id)), ("state", hash(after))]);
+        s.host(
+            3 * id,
+            "begin",
+            [("work", text("dispatch")), ("opening", int(1)), ("id", int(id)), ("command", hash(command))],
+        );
+        s.host(
+            3 * id + 1,
+            "action",
+            [("work", text("dispatch")), ("id", int(id)), ("order", int(id)), ("state", hash(after))],
+        );
         s.host(3 * id + 2, "end", [("work", text("dispatch")), ("id", int(id)), ("fate", text("committed"))]);
     }
     s.host(9, "closing", [("opening", int(1))]);
@@ -463,25 +486,52 @@ fn new_solve(mixed: bool, turned: bool) -> Scene {
         for (id, row) in [(3, "jumble.scramble"), (4, "operation.preview"), (5, "jumble.word.commit")] {
             let command = format!("shell/12/{}", id - 2);
             let at = 10 * id;
-            s.host(at, "begin", [("work", text("dispatch")), ("opening", int(2)), ("id", int(id)), ("command", hash(&command))]);
+            s.host(
+                at,
+                "begin",
+                [("work", text("dispatch")), ("opening", int(2)), ("id", int(id)), ("command", hash(&command))],
+            );
             s.host(at + 1, "dispatch", [("row", hash(row)), ("press", int(3)), ("events", int(0)), ("id", int(id))]);
             let job = id != 5;
             let (work, key) = if job { ("job", id - 2) } else { ("dispatch", id) };
             if job {
                 s.host(at + 2, "end", [("work", text("dispatch")), ("id", int(id)), ("fate", text("running"))]);
-                s.host(at + 3, "begin", [("work", text(work)), ("opening", int(2)), ("id", int(key)), ("command", hash(&command))]);
+                s.host(
+                    at + 3,
+                    "begin",
+                    [("work", text(work)), ("opening", int(2)), ("id", int(key)), ("command", hash(&command))],
+                );
             }
             if id != 4 {
                 let order = if job { 3 } else { 4 };
                 let after = if job { "home" } else { "mixed" };
-                let origin = if job { object([("kind", text("workspace"))]) } else {
-                    object([("kind", text("scramble")), ("generator", text("c600-jumble-scramble-10000-1")),
-                            ("lattice_length", int(10000)), ("length", int(6)), ("seed", int(7))])
+                let origin = if job {
+                    object([("kind", text("workspace"))])
+                } else {
+                    object([
+                        ("kind", text("scramble")),
+                        ("generator", text("c600-jumble-scramble-10000-1")),
+                        ("lattice_length", int(10000)),
+                        ("length", int(6)),
+                        ("seed", int(7)),
+                    ])
                 };
                 entries.push(action(order, 12, &command, row, "home", after, origin));
-                s.host(at + 4, "action", [("work", text(work)), ("id", int(key)), ("order", int(order)), ("state", hash(after))]);
+                s.host(
+                    at + 4,
+                    "action",
+                    [("work", text(work)), ("id", int(key)), ("order", int(order)), ("state", hash(after))],
+                );
             }
-            s.host(at + 5, "end", [("work", text(work)), ("id", int(key)), ("fate", text(if id == 4 { "completed" } else { "committed" }))]);
+            s.host(
+                at + 5,
+                "end",
+                [
+                    ("work", text(work)),
+                    ("id", int(key)),
+                    ("fate", text(if id == 4 { "completed" } else { "committed" })),
+                ],
+            );
         }
     }
     s.host(60, "closing", [("opening", int(2))]);
@@ -492,7 +542,15 @@ fn new_solve(mixed: bool, turned: bool) -> Scene {
         s.begin(5, "jumble.twist.menu");
         let begun = s.rows.iter_mut().rev().find(|r| is(r, "begin")).unwrap();
         put(begun, "command", hash("shell/13/1"));
-        entries.push(action(5, 13, "shell/13/1", "jumble.twist.menu", "mixed", "turned", object([("kind", text("turn"))])));
+        entries.push(action(
+            5,
+            13,
+            "shell/13/1",
+            "jumble.twist.menu",
+            "mixed",
+            "turned",
+            object([("kind", text("turn"))]),
+        ));
         s.host(8, "action", [("work", text("dispatch")), ("id", int(5)), ("order", int(5)), ("state", hash("turned"))]);
         s.host(9, "end", [("work", text("dispatch")), ("id", int(5)), ("fate", text("committed"))]);
     }
@@ -602,7 +660,9 @@ fn a_later_comment_keeps_the_picture_but_a_first_save_after_the_run_does_not() {
 fn operator_names_roles_not_digests() {
     let mut s = Scene::new();
     let mut parts = Vec::new();
-    for (role, alias) in [("plan", "outline"), ("checker", "test"), ("document", "claim"), ("views", "charts"), ("report", "notes")] {
+    for (role, alias) in
+        [("plan", "outline"), ("checker", "test"), ("document", "claim"), ("views", "charts"), ("report", "notes")]
+    {
         let (from, to) = (format!("files/{role}.6cs"), format!("files/{alias}.6cs"));
         fs::rename(s.world.join(&from), s.world.join(&to)).unwrap();
         let Value::Object(sealed) = &mut s.sealed else { panic!() };

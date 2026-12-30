@@ -91,4 +91,13 @@ puzzle, mixed, with the number of jumble steps that you choose. Resume has a but
 Then give either a proof, or an exact check with a list of what it covers. A script of yours checks the conditions and the statement on
 whatever state is open. Drawings go with their session, so keep their scripts, and write the statement, the question behind each view and
 what supports it into your document while you work. When you write down times, reckon with those of a person.
+What you hand in. Five files, saved in the program under these names. `plan.6cs`: save it before your first turn on the puzzle and leave it
+as it is; later remarks go into the report. `document.6cs`: the statement and what supports it. `views.6cs`: a module of the name `views`
+that requires nothing and exports your views; save it before you run a view from it, and run at least one of them after that. `checker.6cs`:
+a module of the name `checker` that requires and imports nothing and exports
+`command check(page: Nat) -> record { cases: Nat, covered: Bool, done: Bool, holds: Bool } effects [snapshot]`. It reads the open state and
+is run page by page from page 0, at most 600 pages, until `done` is true. `covered` says that the state meets your conditions, `holds` that
+your statement is true on it: a page answers true for both unless it found otherwise, and `cases` counts what it checked. `report.6cs`:
+the report. If your result is a case that breaks a rule, save the rule as `rule.6cs` before you reach that state and leave it as it is, let
+the checker test the rule, and begin `document.6cs` with the line `# EJ counterexample`.
 <!-- EJ:end -->

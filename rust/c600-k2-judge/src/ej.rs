@@ -75,11 +75,14 @@ struct Documents {
     counter: bool,
 }
 
-const PARTS: [(&str, usize); 6] = [("plan", 1), ("document", 2), ("checker", 3), ("report", 3), ("views", 3), ("rule", 2)];
+const PARTS: [(&str, usize); 6] =
+    [("plan", 1), ("document", 2), ("checker", 3), ("report", 3), ("views", 3), ("rule", 2)];
 
 fn saved<'a>(saves: &'a [Save], file: &str) -> impl DoubleEndedIterator<Item = &'a Save> {
     let path = sha256_hex(file.as_bytes());
-    saves.iter().filter(move |s| !s.copy && s.row > 0 && s.file.as_ref() == Some(&path) && s.wrote.as_deref().is_some_and(digest))
+    saves.iter().filter(move |s| {
+        !s.copy && s.row > 0 && s.file.as_ref() == Some(&path) && s.wrote.as_deref().is_some_and(digest)
+    })
 }
 
 impl Documents {
@@ -104,8 +107,11 @@ impl Played<'_> {
             }
         }
         for file in names.values() {
-            known(file.strip_prefix("files/").is_some_and(|leaf| !matches!(leaf, "" | "." | "..")
-                && !leaf.contains(['/', '\\', ':', '\0'])), "invalid EJ document name")?;
+            known(
+                file.strip_prefix("files/")
+                    .is_some_and(|leaf| !matches!(leaf, "" | "." | "..") && !leaf.contains(['/', '\\', ':', '\0'])),
+                "invalid EJ document name",
+            )?;
         }
         Ok(names)
     }
@@ -125,7 +131,8 @@ impl Played<'_> {
     }
 
     fn documents(&self, saves: &[Save], said: &mut Findings) -> Documents {
-        let empty = || Documents { hashes: object([]), files: object([]), rule: None, views: String::new(), counter: false };
+        let empty =
+            || Documents { hashes: object([]), files: object([]), rule: None, views: String::new(), counter: false };
         let mut docs = empty();
         let Some(names) = said.check(2, self.parts()) else { return docs };
         let mut used = BTreeSet::new();
@@ -170,11 +177,16 @@ impl Played<'_> {
         let words: Vec<_> =
             source.split(|c: char| c.is_whitespace() || matches!(c, '(' | ';')).filter(|s| !s.is_empty()).collect();
         known(
-            words.windows(2).any(|w| w == ["module", "views"]) && words.windows(3).any(|w| w == ["export", "view", entry]),
+            words.windows(2).any(|w| w == ["module", "views"])
+                && words.windows(3).any(|w| w == ["export", "view", entry]),
             "view entry missing from the saved script",
         )?;
-        known(self.pictures.iter().any(|p| p.0 == look && Some(&p.1) == view.get("image")), "missing matched view picture")?;
-        let time = record.shown_job(look, command).map_err(|_| missing("no delivered picture following the view's run"))?;
+        known(
+            self.pictures.iter().any(|p| p.0 == look && Some(&p.1) == view.get("image")),
+            "missing matched view picture",
+        )?;
+        let time =
+            record.shown_job(look, command).map_err(|_| missing("no delivered picture following the view's run"))?;
         docs.changed("views", saves, time).ok_or_else(|| missing("no save of the views file before its run"))
     }
 
@@ -202,14 +214,18 @@ impl Played<'_> {
                 // after reopening. An epoch boundary alone never starts another mix.
                 let row = string(e, "row")?;
                 let pair = (previous, row);
-                if creating && ((nat(e, "epoch")? == 1 && string(e, "command")?.starts_with("start/"))
-                    || matches!(pair, ("session.new", "session.scramble") | ("jumble.on", "jumble.scramble")))
+                if creating
+                    && ((nat(e, "epoch")? == 1 && string(e, "command")?.starts_with("start/"))
+                        || matches!(pair, ("session.new", "session.scramble") | ("jumble.on", "jumble.scramble")))
                 {
                     previous = row;
                     continue;
                 }
                 let setup = creating
-                    && matches!(pair, ("session.scramble", "operation.execute") | ("jumble.scramble", "jumble.word.commit"))
+                    && matches!(
+                        pair,
+                        ("session.scramble", "operation.execute") | ("jumble.scramble", "jumble.word.commit")
+                    )
                     && e.get("origin").and_then(|o| o.get("kind")) == Some(&text("scramble"));
                 creating = false;
                 let time = if setup {
@@ -360,7 +376,10 @@ fn reader(v: &Value, unit: &Played, docs: &Documents) -> Result<(String, Vec<boo
     nonempty(prior, "place")?;
     let points = field(v, "points")?;
     let result = POINTS.iter().map(|(k, _)| point(field(points, k)?)).collect::<Result<Vec<_>>>()?;
-    known(string(v, "verdict")? == if result.contains(&false) { "not met" } else { "met" }, "inconsistent reader verdict")?;
+    known(
+        string(v, "verdict")? == if result.contains(&false) { "not met" } else { "met" },
+        "inconsistent reader verdict",
+    )?;
     Ok((model, result))
 }
 
