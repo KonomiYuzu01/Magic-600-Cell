@@ -21,8 +21,8 @@ Current phase: stage 2; the engineering line develops the project's own language
   - The owner makes a reduced Taste Lab selection first. K2 then gives each of its lines a full A1 to A4. This and the next three items are now set by the K2 plan of 7 December 2026 (below).
   - K2's art line does the fine work that freeze rounds 3 and 4 held for after stage 2. Nexus cards were to enter the product in K2; on 1 December 2026 the owner ruled them out of the program (`docs/wiki/decisions/owner-decisions-2026-12-01-nexus-cards.md`).
   - Then the greybox wires the backend and brings the program online. A full-power solver-agent run gives constructive findings, and refinement continues.
-  - Last, the promotion line is planned and its tools are installed. Stage 2 then freezes with the program's first version.
-  - Stage 3 runs only the full-volume acceptance and bug fixes. Stage 4 makes the complete promotional film, then packages, overhauls the GitHub home page and releases.
+  - Stage 2 freezes with the program's first version as soon as solver-agent run 2 has passed (owner, 29 December 2026: `docs/wiki/decisions/owner-decisions-2026-12-29-film-and-styles.md`).
+  - Stage 3 runs only the full-volume acceptance and bug fixes. Stage 4 packages, overhauls the GitHub home page and releases. The promotional film, now a large production, gets its complete script after that release (same decision).
   - December's API budget may be used. The cumulative ceiling's USD 300 step is still the owner's to set.
   - The research line's G0 stays an open question.
 - **30 November 2026, the sprint** (owner): 1.0 was to be released before 20 December 2026. On 11 December 2026 the owner moved the target to 3 January 2027 (`docs/wiki/decisions/owner-decisions-2026-12-11-release-target.md`), and on 24 December set it aside for now. The rules for the sprint, Codex, Gemini and GCP are in `AGENTS.md` "Sprint rules".
