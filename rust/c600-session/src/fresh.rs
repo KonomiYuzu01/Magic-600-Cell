@@ -116,7 +116,7 @@ pub fn step(step: Step, at: &Path) -> io::Result<()> {
 /// Makes the names in `folder` durable.
 pub fn barrier(folder: &Path) -> io::Result<()> {
     step(Step::Barrier, folder)?;
-    c600_platform::sync_directory(folder)
+    crate::place::sync_dir(folder, false).map(drop)
 }
 
 /// What has the name `at`, not following a link. One that cannot be looked at is an error.
@@ -167,8 +167,12 @@ fn building(name: &OsStr) -> bool {
 /// this. Nothing removes such a folder by itself.
 pub fn refuse_unfinished(folder: &Path) -> io::Result<()> {
     let folder = resolved(folder)?;
-    for dir in folder.ancestors() {
-        if is_unfinished(dir)? {
+    for (i, dir) in folder.ancestors().enumerate() {
+        let unfinished = match is_unfinished(dir) {
+            Err(e) if i > 0 && e.kind() == ErrorKind::PermissionDenied => dir.file_name().is_some_and(building),
+            other => other?,
+        };
+        if unfinished {
             let why = format!("unfinished session creation: a creation in `{}` was not finished", dir.display());
             return Err(io::Error::other(why));
         }
@@ -540,7 +544,6 @@ impl State {
             plain(&self.place)?;
             if self.restoring {
                 crate::place::outside(&resolved(&self.place)?, None)?;
-                self.compare()?;
             }
             let Err(e) = fs::rename(&self.folder, &self.place) else { return Ok(()) };
             let held_up = matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy);
@@ -816,6 +819,7 @@ impl Built {
             if self.files.get(RESTORING) != Some(&file_digest(&mut marker)?) {
                 return Err(changed(&path));
             }
+            drop(marker);
             fs::remove_file(&path)?;
             barrier(&self.place)
         };

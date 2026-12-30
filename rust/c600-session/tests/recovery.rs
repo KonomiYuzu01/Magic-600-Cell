@@ -758,6 +758,8 @@ fn a_crash_leaves_the_damaged_log_or_its_copy_and_whole_texts() {
             let old = |file: &str| fs::read(tmp.saves().join(file)).is_ok_and(|bytes| bytes == b"cut");
             assert!(old(LOG) || old(KEPT), "{what}: the old bytes are gone");
             let newer = serial() != before || (!selected && !old(LOG));
+            // The save's log got its name, and the selection from before it stands: the log's text is kept in a copy.
+            let ahead = !newer && !old(LOG);
             assert!(newer || status == Some(77), "{what}");
             let store = JournalStore::open(Box::new(FsDisk::new(&tmp.solve()).unwrap())).unwrap();
             for _ in 0..2 {
@@ -767,7 +769,8 @@ fn a_crash_leaves_the_damaged_log_or_its_copy_and_whole_texts() {
                 let expected = [("selected", selected), ("new", newer)];
                 assert_eq!(found, expected.iter().filter(|e| e.1).map(|e| e.0).collect::<Vec<_>>(), "{what}");
                 back.exit().unwrap();
-                assert!(old(KEPT) && !tmp.saves().join(SECOND).exists(), "{what}");
+                assert!(old(KEPT) && !old(SECOND), "{what}");
+                assert_eq!(tmp.saves().join(SECOND).exists(), ahead, "{what}");
             }
             if status == Some(78) {
                 assert!(cut >= 6, "{what}: the copy, the log and the selection each have a name and a barrier");
