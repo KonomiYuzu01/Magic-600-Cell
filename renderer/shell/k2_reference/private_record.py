@@ -238,6 +238,42 @@ class Line:
             os.close(self.end)
 
 
+class Results:
+    """What the program's rows say of its commits as they come: whether one is under way, or has a result that does not stand on the screen
+    yet. The rows that prove a result are those that the judge asks for (`Pending` in the judge's evidence.rs). A copy has commits of its own."""
+
+    def __init__(self) -> None:
+        self.busy: set[tuple] = set()  # the dispatches that go on
+        self.last: dict[int, dict] = {}  # of each program, the last commit whose result has not stood
+
+    def row(self, body: dict) -> None:
+        owner, kind, number = body.get("launch"), body.get("kind"), body.get("id")
+        if kind in ("begin", "end") and body.get("work") == "dispatch":
+            (self.busy.add if kind == "begin" else self.busy.discard)((owner, number))
+        elif kind == "action":
+            self.last[owner] = {"order": body.get("order"), "revision": None, "adopted": False, "frames": set()}
+        elif kind == "stop":
+            self.last.pop(owner, None)
+            self.busy = {one for one in self.busy if one[0] != owner}
+        elif one := self.last.get(owner):
+            frame = tuple(body.get(name) for name in ("epoch", "id", "row", "frame"))
+            if kind == "handed" and body.get("order") == one["order"]:
+                one |= {"revision": number, "adopted": False}
+            elif kind == "done" and number == one["revision"]:
+                one["adopted"] = True
+            elif kind == "frame" and one["adopted"] and body.get("order") == one["revision"] and body.get("actions", 0) & 1:
+                one["frames"].add(frame)
+            elif kind == "delivery" and frame in one["frames"]:
+                del self.last[owner]
+
+    def stand(self, soon: bool) -> bool:
+        """Whether nothing is under way and every result stands. A commit that changes nothing on the screen is handed to it never: `soon`
+        says that it may be too early to know that."""
+        if not soon:
+            self.last = {owner: one for owner, one in self.last.items() if one["revision"] is not None}
+        return not self.busy and not self.last
+
+
 class Record:
     """The record of the attempt `name`, as one driver keeps it. `evidence` is the folder of the unit's evidence, where the ends lie, apart
     from the rows; `header` holds build, fixture and unit, and `pins` what `replay` has to be told of every solve. The unit tells `begin`,
@@ -250,6 +286,7 @@ class Record:
         self.stream = self.choices = self.line = self.word = None
         self.copies: dict[int, dict] = {}
         self.copy_seen: set[int] = set()
+        self.results = Results()
         self.launches, self.given, self.starts, self.numbers = [], {}, {}, {}
         self.looked, self.frame, self.carried, self.answering, self.received = 0, None, False, False, 0
 
@@ -419,6 +456,7 @@ class Record:
     def launched(self) -> Line:
         self.given, self.word, self.copies, self.copy_seen = {file: {"rows": 0, "last": ""} for file in ("stream", "choices")}, None, {}, set()
         self.launches.append({"nonce": secrets.token_hex(32), "overlay": customised(self.world)} | self.ended(None))
+        self.results = Results()
         self.put("stream", "launch", nonce=self.launches[-1]["nonce"])
         self.write()  # so a driver that dies has said that this launch was
         self.line = Line(len(self.launches), lambda line: self.safe(self.handed, line))
@@ -466,6 +504,12 @@ class Record:
         else:
             raise Damaged("the program handed over a row that is not its own")
         self.stream.put(fit(body))
+        self.results.row(body)
+
+    def stand(self, soon: bool) -> bool:
+        """Whether every commit of the program has its result on the screen (`Results.stand`). A lost record asks for nothing."""
+        with self.lock:
+            return self.lost is not None or self.results.stand(soon)
 
     def ended(self, code: int | None) -> dict:
         """The end of a launch, as far as anybody counted it. A program that was killed has said nothing of itself."""

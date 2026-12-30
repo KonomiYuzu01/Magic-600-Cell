@@ -63,6 +63,9 @@ ACTIONS, TEXT, NOTE = 8, 1_000, 8_000  # actions in a list, characters in one te
 # 2,000 tokens (1,400 in the measured unit), and a conversation holds 1,000,000: the client shall never have to shorten or end it.
 TALK, NEAR = 250, 10
 SETTLE = 0.25  # seconds between two actions of a list: what the first one brings needs a moment to come up
+# Where the unit has a private record, the next action also waits for the result of the last commit to stand on the screen: the judge asks for
+# that of each. In the first run it took 0.8 seconds at most after commits of 1.8, and the program said within 0.2 that a result would come.
+RESULT, SOON, GLANCE = 10, 0.25, 0.05
 # What the solver is told if the rest of a list stayed undone. It does not say what came up: that is the window's to say.
 UNSEEN = "What is not done was left out, because the program has put something up that you have not seen yet."
 OPENS = {"opening", "opened"}  # the rows of a launch: after either of them the files may be the program's own work
@@ -878,7 +881,15 @@ class Unit(Decisions):
         """Whether a preview has come up that is on no picture of the solver's. `after` an action it gets the time to do so."""
         if after:
             self.clock.sleep(min(SETTLE, max(0.0, self.until - self.clock.monotonic())))
+        self.stands()
         return self.window.previews() != self.given["previews"]
+
+    def stands(self) -> None:
+        """Waits until the last commit's result stands on the screen, but not for ever: then the evidence says that it did not."""
+        waited = 0.0
+        while self.record and not self.record.stand(waited < SOON) and waited < RESULT and self.clock.monotonic() < self.until:
+            self.clock.sleep(GLANCE)
+            waited += GLANCE
 
     def press(self, action: dict) -> str:
         self.proven()  # the row of this action may be the one that the record has no place for
