@@ -1125,8 +1125,11 @@ public sealed class ShellChrome
                 host.Naming.Changed += _ => _liveSeats.Cancel();
                 Feed.Closed += () => _liveSeats.Cancel();
                 Feed.Received += receipt => { if (receipt.Opens) _liveSeats.Cancel(); };
-                ShellSlice.CanEnter = () => Routes.Place() is InputPlace.View or InputPlace.Nowhere
-                    && !ShellAdapters.Record.InView && ShellLocal.Plan.Jumble && _sessionOpen() && _sliceShown is { Action: not null };
+                ShellSlice.Window = () => new SliceNow(Here: Routes.Place() is InputPlace.View or InputPlace.Nowhere && _sessionOpen(),
+                    Local: Routes.Views.Chosen == ViewChoice.Local, Hidden: Frame.LocalHide.Hidden, Jumble: ShellLocal.Plan.Jumble,
+                    Named: Jumble?.Naming.Named != null, Shown: _sliceShown is { Action: not null }, Record: ShellAdapters.Record.InView,
+                    Preview: _preview is { Holds: true }, Button: Frame.GetViewport()?.GuiGetFocusOwner() is BaseButton);
+                ShellSlice.Say = words => Frame.SayIn(Frame.Local, words, true);
                 ShellSlice.LayerRevision = () => ShellAdapters.CrossingTurn.LayerRevision;
                 // The keys that wait behind a running turn were pressed before this one and go first, as for every row (ExecuteAt).
                 _commitTurn = (cap, item, rev, asked) =>
@@ -1596,18 +1599,22 @@ public sealed class ShellChrome
     // The rows a pending preview takes a key for: its own, and the commit row.
     internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;
 
-    private bool CanUseSeat() =>
+    // Whether Z, X, C and S are the seats' now, and what keeps every seat from turning. K2 (run 1, A-13): the second says why.
+    private bool SeatsHere() =>
         !SampleOn && _live && _seatKeys != null && _sessionOpen() && ShellLocal.Plan.Jumble
-        && Jumble?.Naming.Named != null && !ShellAdapters.Record.InView && _preview is not { Holds: true }
         && Routes.Place() == InputPlace.View && Frame.KeyCapture == null && Frame.OpenOverlay == null;
+
+    private string? CanUseSeat() => ShellAdapters.Record.InView ? LiveSeatHold.Record : _preview is { Holds: true } ? LiveSeatHold.Preview
+        : Jumble?.Naming.Named == null ? LiveSeatHold.NoCap : null;
 
     private bool TakeSeatKey(InputEventKey key)
     {
-        if (_seatKeys == null || SampleOn) return false;
+        // A modifier on its way to another key is no key yet.
+        if (_seatKeys == null || SampleOn || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta) return false;
         if (_seatWorkspace != Frame.Workspace) { _seatWorkspace = Frame.Workspace; _liveSeats.Cancel(); }
         string? seatKey = LiveSeatHold.NormalizeKey(KeyChord.Code(key.PhysicalKeycode), OS.GetKeycodeString(key.Keycode));
-        bool modified = key.CtrlPressed || key.AltPressed || key.ShiftPressed || key.MetaPressed;
-        SeatResult result = _liveSeats.Key(_seatKeys, seatKey, key.Pressed, key.Echo, modified, CanUseSeat());
+        bool modified = key.CtrlPressed || key.AltPressed || key.MetaPressed;
+        SeatResult result = _liveSeats.Key(_seatKeys, seatKey, key.Pressed, key.Echo, modified, SeatsHere(), CanUseSeat(), key.ShiftPressed, RowOf(key) != null);
         switch (result.Act)
         {
             case SeatAct.Consume: return true;
@@ -1617,7 +1624,11 @@ public sealed class ShellChrome
                 return true;
             case SeatAct.PlainRelease:
                 // Its row is the one that the solver's own keyboard names, as for a key that is no seat.
-                if (result.PlainKey != null && CanUseSeat()) Frame.Press(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode)));
+                if (result.PlainKey != null && SeatsHere() && !Frame.Press(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode))))
+                    Frame.SayKey(CanUseSeat() ?? LiveSeatHold.Alone(_seatKeys, result.PlainKey), true);
+                return true;
+            case SeatAct.Refuse:
+                Frame.SayKey(result.Words!, true);
                 return true;
             default: return false;
         }
@@ -1643,6 +1654,8 @@ public sealed class ShellChrome
         // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
         // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
         // K2 P4-02: its row is the one that it has now, and it waits for its turn among the session's keys (Shell.OwnKey).
+        // A seat key that is none of the preview's keys says that the preview waits.
+        if (Frame.PreviewKey(name, PreviewRow) == null && TakeSeatKey(key)) return true;
         if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;
         if (binding.Command == ShellPreview.CancelRow && Routes.BeforePreview) return false;
         _previewKeys.Add(key.PhysicalKeycode, binding);

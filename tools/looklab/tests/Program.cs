@@ -579,6 +579,8 @@ internal static partial class Program
         tests.AddRange(K2TidyTests());
         // K2 pose tree in the window.
         tests.AddRange(K2PoseTreeTests());
+        // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
+        tests.AddRange(K2SilentKeysTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
