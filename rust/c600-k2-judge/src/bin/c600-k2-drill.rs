@@ -106,7 +106,8 @@ impl Args {
                 base = base.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             }
             let at = base.canonicalize()?;
-            if at.starts_with(&self.unit) || skip.iter().any(|p| at.starts_with(p)) {
+            let other = self.flags.get("--other").map(|p| p.canonicalize()).transpose()?;
+            if at.starts_with(&self.unit) || skip.iter().chain(&other).any(|p| at.starts_with(p)) {
                 return Err(invalid());
             }
         }

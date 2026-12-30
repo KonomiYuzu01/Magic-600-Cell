@@ -578,7 +578,7 @@ fn opened_without_a_turn() {
 fn drill_a_later_scramble_is_play() {
     // One that the solver began and the window ended is no mix that the program makes: nobody sent its end, so nothing is proved.
     let mix = ["jumble.scramble", "operation.preview", "jumble.word.commit"];
-    for (own, wanted) in [(&mix[..1], Unprovable), (&mix[2..], Failed), (&mix[..], Failed)] {
+    for (own, wanted) in [(&mix[..1], Unprovable), (&mix[1..2], Unprovable), (&mix[2..], Failed), (&mix[..], Failed)] {
         let mut s = new_solve(true, false);
         for r in s.rows.iter_mut().chain(&mut s.choices).filter(|r| r.get("launch")==Some(&int(1)) && (is(r,"press") || is(r,"pressed"))) {
             put(r, "at", int(11));
@@ -589,6 +589,45 @@ fn drill_a_later_scramble_is_play() {
         }
         assert_eq!(s.judge().lines[0], wanted, "{own:?}");
     }
+}
+
+/// The solver stops the mix of a new solve and presses its button again: the window takes its word back and draws another one.
+#[test]
+fn drill_a_mix_that_was_stopped_and_begun_again_is_the_windows_too() {
+    let mut s = new_solve(true, false);
+    let entries = s.others.last_mut().unwrap();
+    let Value::Object(solve) = entries else { panic!() };
+    let Some(Value::Array(entries)) = solve.get_mut("entries") else { panic!() };
+    let drawn = entries.iter().position(|e| e.get("row") == Some(&text("jumble.scramble"))).unwrap();
+    // The first draw and what cleared it stand before the draw that was committed, each with its own command and work.
+    let (mut first, mut cleared) = (entries[drawn].clone(), entries[drawn].clone());
+    put(&mut first, "command", text("shell/12/91"));
+    put(&mut cleared, "command", text("shell/12/92"));
+    put(&mut cleared, "row", text("jumble.word.stage"));
+    for (at, order) in [(drawn, 5), (drawn + 1, 6)] { put(&mut entries[at], "number", int(order)); }
+    for (e, order) in [(&mut first, 3), (&mut cleared, 4)] { put(e, "number", int(order)); }
+    entries.splice(drawn..drawn, [first, cleared]);
+    for r in s.rows.iter_mut().filter(|r| is(r, "action") && r.get("launch") == Some(&int(1))) {
+        let order = nat(r, "order").unwrap();
+        if order >= 3 { put(r, "order", int(order + 2)); }
+    }
+    let mut added = Vec::new();
+    for (id, row, command, order) in [(91, "jumble.scramble", "shell/12/91", 3), (92, "jumble.word.stage", "shell/12/92", 4)] {
+        let from = s.rows.len();
+        s.launch = 1;
+        s.host(11, "begin", [("work", text("dispatch")), ("opening", int(2)), ("id", int(id)), ("command", hash(command))]);
+        s.host(11, "dispatch", [("row", hash(row)), ("press", int(0)), ("events", int(0)), ("id", int(id))]);
+        s.host(11, "action", [("work", text("dispatch")), ("id", int(id)), ("order", int(order)), ("state", hash("home"))]);
+        s.host(11, "end", [("work", text("dispatch")), ("id", int(id)), ("fate", text("committed"))]);
+        added.extend(s.rows.drain(from..));
+    }
+    s.launch = 2;
+    let i = s.rows.iter().position(|r| is(r, "dispatch") && r.get("row") == Some(&hash("jumble.scramble"))).unwrap() - 1;
+    s.rows.splice(i..i, added);
+    assert_eq!(s.judge().lines[0], Passed);
+    // With a press on the word that was cleared it is a turn of the solver's hand before the plan.
+    for r in s.rows.iter_mut().filter(|r| is(r, "dispatch") && r.get("id") == Some(&int(92))) { put(r, "press", int(3)); }
+    assert_ne!(s.judge().lines[0], Passed);
 }
 
 #[test]

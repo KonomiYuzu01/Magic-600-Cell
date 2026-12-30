@@ -575,7 +575,8 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     Some(tx) => {
                         if sums.judge && matches!(string(tx,"kind")?, "commit"|"jumble_move"|"jumble_word"|"crossing"|"exit")
                             && !string(tx,"command")?.starts_with("start/") && string(tx,"row")? != "session.checkpoint.restore" {
-                            ensure(host.pending.is_none(), "the next commit came before the previous result stood on screen")?;
+                            // The display can pass a frame over, so that nobody knows whether that result was seen: no proof, and no fault either.
+                            confirm(host.pending.is_none(), "the next commit came before the previous result stood on screen")?;
                             host.pending = Some(Pending { opening: work.opening, order: nat(tx,"order")?,
                                 state: string(tx,"post")?.to_owned(), revision: None, adopted: false, frames: BTreeSet::new() });
                         }

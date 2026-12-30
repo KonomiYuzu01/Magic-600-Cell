@@ -829,8 +829,13 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             m1::Outcome::Unprovable => {
                 v.verdict = "Unprovable";
                 if v.missing.is_empty() {
-                    let line = lines.iter().position(|o| *o==m1::Outcome::Unprovable).unwrap_or(0);
-                    v.missing.push(format!("{task} lacks evidence for {}",requirement(&task,line)));
+                    let open = lines.iter().enumerate().filter(|(_, o)| **o==m1::Outcome::Unprovable);
+                    v.missing.extend(open.map(|(line, _)| format!("{task} lacks evidence for {}",requirement(&task,line))));
+                    if v.missing.is_empty() {
+                        // Nothing was judged line by line, or what is missing belongs to none of the lines.
+                        v.missing.push(if lines.is_empty() { format!("{task} lacks evidence for {}",requirement(&task,0)) }
+                            else { format!("{task} lacks evidence that belongs to no single line") });
+                    }
                 }
                 v.missing.extend(unm);
                 v.missing.extend(gaps(&task, &sbodies, &cbodies));

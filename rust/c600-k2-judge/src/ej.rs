@@ -244,7 +244,9 @@ impl Played<'_> {
                     previous = row;
                     continue;
                 }
-                let staging = matches!(pair, ("session.new","session.scramble") | ("jumble.on","jumble.scramble"));
+                // The draw of the word, and what takes it back when the solver stops the mix and presses its button once more. The
+                // window sends each by itself, and none of them changes the state.
+                let staging = !matches!(row, "operation.execute" | "jumble.word.commit") && e.get("before") == e.get("after");
                 let mixing = matches!(pair, ("session.scramble","operation.execute") | ("jumble.scramble","jumble.word.commit"))
                     && e.get("origin").and_then(|o| o.get("kind")) == Some(&text("scramble"));
                 // SolveMix carries the confirmation that opened the new solve through all three commands.

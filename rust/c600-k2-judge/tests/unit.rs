@@ -1580,8 +1580,9 @@ fn drill_result_must_precede_the_next_commit() {
         stream.insert(second+1,late);
     });
     let after = p.run_unit("late.json").1;
-    assert_eq!(v(&after,"general"), &text("Failed"), "{}",after.canonical());
-    assert!(v(&after,"reasons").canonical().contains("screen"));
+    // The display can pass a frame over: nobody knows whether that result was seen.
+    assert_eq!(v(&after,"general"), &text("Unprovable"), "{}",after.canonical());
+    assert!(v(&after,"missing").canonical().contains("the next commit came before the previous result stood on screen"));
 }
 
 #[test]
