@@ -1,6 +1,7 @@
 //! J1: the private stream of a run against ends that were kept apart from it. The rows are written here as the program
 //! and the driver would write them, beside real solves; the counts of the ends come from the work itself.
 mod support;
+mod attack;
 mod m1;
 mod joint;
 use c600_digest::sha256_hex;
@@ -384,6 +385,21 @@ fn j1_a_whole_stream() {
     let a = &v(&facts, "solves").as_array().unwrap()[0];
     let run_only = v(&given.seals[0], "length").as_i64().unwrap() - 3;
     assert_eq!((v(a, "openings"), v(a, "actions")), (&int(2), &Value::Int(run_only)));
+}
+
+#[test]
+fn attack_empty_backup_twin() {
+    let mut run = Run::new("empty-twin");
+    let twin = run.copy.folder.join("twin");
+    fs::create_dir(&twin).unwrap();
+    let journal = fs::read(run.folders[3].join("journal")).unwrap();
+    fs::write(twin.join("journal"), &journal).unwrap();
+    let mut seal = run.seals[3].clone();
+    let count = v(&seal,"frames").clone();
+    set(&mut seal,"start",count);
+    run.seals.push(seal);
+    run.folders.push(twin);
+    assert!(run.told(&run.rows).is_err());
 }
 
 /// The run says which customisations were in force in each launch, and never others than those of the file that the driver
@@ -885,6 +901,24 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
     assert_eq!(v(&solves[0], "actions"), &int(0), "copy commit must not count for the solve");
     assert_eq!(v(&solves[1], "actions"), &int(1), "copy commit belongs to the copy");
     assert_eq!(v(v(v(&facts, "works"), "dispatch"), "began"), &int(0), "copy dispatch must not count for the solve");
+    for (label, early, count) in [("duplicate press", false, 0), ("duplicate posted key",false,0), ("research", false, 1), ("unannounced", true, 0)] {
+        let mut changed = rows.to_vec();
+        if label.starts_with("duplicate") {
+            let at = changed.iter().position(|r| is(r,if label=="duplicate press" {"press"} else {"pressed"})).unwrap();
+            changed.insert(at, changed[at].clone());
+        }
+        if early {
+            let at = changed.iter().position(|r| is(r,"copy")).unwrap();
+            changed.swap(at, at+1);
+        }
+        let (bytes, mut ends) = written_with_copies(&changed, &seals, &[[int(0), int(0)]], &[(copy_launch, [int(1), int(0)])]);
+        let Value::Array(launches) = change(&mut ends,"launches") else { panic!() };
+        let Value::Array(copies) = change(&mut launches[0],"copies") else { panic!() };
+        set(change(&mut copies[0],"works"), "research", int(count));
+        fs::write(&paths[0], bytes).unwrap();
+        fs::write(&paths[1], ends.canonical()).unwrap();
+        assert!(evidence(&paths[0], &paths[1], &folders).is_err(), "{label}");
+    }
     assert_eq!(v(v(v(v(&facts, "works"), "dispatch"), "said"), "committed"), &int(0));
 }
 

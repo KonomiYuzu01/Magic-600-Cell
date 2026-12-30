@@ -138,10 +138,10 @@ fn route<'a>(rows: &'a [Value], row: &Value) -> Check<&'a Value> {
 
 /// Whether the solver asked for a step that stands in a history. The window alone stores its own layout, and names no press for it.
 fn called(rows: &[Value], proof: &Proof, action: &Value, e: &Value) -> Check<bool> {
-    if s(e, "history")? == "none" || s(e, "row")? == "work.layout.set" { return Ok(true) }
+    if s(e, "history")? == "none" || m1::stored(e) { return Ok(true) }
     if proof.checks.contains_key(&n(e, "number")?) { return pressed(proof, e) }
     let route = route(rows, action)?;
-    Ok(n(route, "press")? != 0 || n(route, "events")? != 0)
+    Ok(m1::by_press(route))
 }
 
 /// Whether the solver asked for every step that came after the time `from`.
@@ -823,8 +823,8 @@ pub(crate) fn is_practice(folder: &Path) -> Result<bool> {
     Ok(row == Some(&text("session.practice")))
 }
 
-/// Replays the closed journal of a practice copy. `replay` takes no action without a noted origin, and the program notes none for the
-/// steps with which it prepares a copy. They stand before the copy first opens, and only they go without one here.
+/// Replay the practice copy with the same exception for preparation as ordinary replay.
+/// Additionally protect every prepared action against undo in the task.
 fn practised(name: &str, folder: &Path, seal: &Value, scratch: &Path) -> Result<Practice> {
     let index = File::options().read(true).write(true).create_new(true).open(scratch)?;
     let found = practised_with(name, folder, seal, index);
@@ -862,7 +862,7 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
                 actions += 1;
                 ensure(nat(tx, "order")? == actions, "discontinuous action order")?;
                 if preparing { prepared = actions }
-                let noted = if preparing { Ok((Value::Null, None)) } else { notes.origin(&frame.hash, actions) };
+                let noted = notes.origin(&frame.hash, actions, preparing);
                 let origin = noted.as_ref().map_or(Value::Null, |(origin, _)| origin.clone());
                 let row = fold.action(&mut index, tx, offset, number, class, origin)?;
                 // What takes a prepared action back has no note either, since the program takes its origin from that action.
@@ -882,6 +882,7 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
     }
     let whole = actions == nat(seal, "length")? && entries.len() as u64 == nat(seal, "frames")? && string(seal, "last")? == fold.hash;
     ensure(whole, "a practice copy ends elsewhere than its seal")?;
+    unit::known(notes.ignored() == 0, "unmatched practice origin notes")?;
     Ok(Practice {
         folder: name.to_owned(),
         genesis,

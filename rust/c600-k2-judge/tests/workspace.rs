@@ -35,6 +35,28 @@ fn draft() -> Value {
 }
 
 #[test]
+fn attack_typed_macro_name() {
+    let copy = Copy::new("private-origin");
+    let mut s = Solve::new(&copy.folder);
+    s.save("never-publish",object([("recipe",Value::Array(vec![object([("kind",text("word")),("moves",Value::Array(vec![Value::Int(8)]))])]))]));
+    s.play_saved("never-publish");
+    let report = copy.judge(&s.close(),0);
+    assert!(!report.canonical().contains("never-publish"));
+}
+
+#[test]
+fn attack_unknown_macro_version() {
+    let copy = Copy::new("unknown-version");
+    let expect = recorded(&copy);
+    let notes = copy.folder.join("notes");
+    let whole = fs::read_to_string(&notes).unwrap();
+    let altered = whole.replace(r#""version":1"#,r#""version":999"#);
+    assert_ne!(whole,altered);
+    fs::write(notes,altered).unwrap();
+    copy.judge(&expect,4);
+}
+
+#[test]
 fn sixth_key_import_note_reads_and_old_origin_fields_are_refused() {
     let copy = Copy::new("sixth-key-import");
     let mut s = Solve::new(&copy.folder);
@@ -169,6 +191,29 @@ fn object_of(copy: &Copy, value: &Value) -> Value {
     let name = c600_digest::sha256_hex(value.canonical().as_bytes());
     fs::write(copy.folder.join("objects").join(&name), value.canonical()).unwrap();
     object([("object", text(&name))])
+}
+
+#[test]
+fn attack_worksheet_with_the_same_macro() {
+    let copy = Copy::new("worksheet");
+    let mut s = Solve::new(&copy.folder);
+    s.record(CORNER, |s| s.turn(3));
+    s.convert(CORNER, "draft");
+    let expect = s.close();
+    let mut frames = journal(&copy);
+    let frame = frames.last_mut().unwrap();
+    let digest = |f:&Value| c600_digest::sha256_hex(f.canonical().as_bytes());
+    let before = digest(frame);
+    let written = change(change(change(frame,"transaction"),"record"),"value");
+    let bytes = fs::read(copy.folder.join("objects").join(v(written,"object").as_str().unwrap())).unwrap();
+    let mut content = json::parse(&bytes).unwrap();
+    let worksheet = change(change(&mut content,"payload"),"worksheet");
+    *change(change(worksheet,"phases"),"prepare") = Value::Array(vec![Value::Int(1)]);
+    *written = object_of(&copy,&content);
+    let path = copy.folder.join("notes");
+    let notes = fs::read_to_string(&path).unwrap().replace(&before,&digest(frame));
+    fs::write(path,notes).unwrap();
+    assert!(altered(&copy,&expect,&frames,false,2).contains("recording draft"));
 }
 
 #[test]

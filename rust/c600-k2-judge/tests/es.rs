@@ -1,5 +1,6 @@
 //! ES on made records: a scramble that two or three stars solve, played as the solver's own scripts, and one change for each fault.
 use c600_digest::sha256_hex;
+mod attack;
 use c600_k2_judge::{
     es::{self, Judged, Lost, Made, Model},
     m1::{Outcome::{self, *}, Picture},
@@ -465,6 +466,31 @@ fn line_2_finds_a_scramble_that_is_taken_back_turn_by_turn() {
     };
     turns(30).lines([Passed, Failed, Failed, Passed]);
     turns(3).lines([Passed, Passed, Failed, Passed]);
+    let hidden: Vec<_> = solve(&[SMALL, MIDDLE]).into_iter().take(12)
+        .flat_map(|m| [Step::Turn(m), Step::Turn(1199), Step::Turn(-1199)]).collect();
+    let played = Played::new(&[SMALL,MIDDLE], &hidden, true);
+    assert_eq!(played.judge().lines[1], Failed);
+}
+
+#[test]
+fn attack_unresolved_macro() {
+    let mut played = Played::solved();
+    set(played.entry(3), "origin", object([("kind",text("macro")), ("record",text("macro/unresolved")), ("version",int(8))]));
+    assert_eq!(played.judge().lines[2], Unprovable);
+}
+
+#[test]
+fn attack_long_unit() {
+    let played = Played::solved();
+    let report = object([("entries", Value::Array(played.entries.clone())), ("exit", int(0))]);
+    let mut failed = played.rows.clone();
+    set(failed.iter_mut().rfind(|r| is(r,"previews")).unwrap(),"command",hash("another word"));
+    attack::pair("ES",&played.rows,&played.choices,&failed,|rows,choices| {
+        let result = es::judge(&es::Unit { run:played.run, report:&report, rows, choices, pictures:&played.pictures,
+            log:&played.log, prepared:1, made:&played.made, lost:&played.lost },model());
+        // ES always reserves the final decision for a human reader.
+        if result.lines==[Passed;4] { Passed } else { result.outcome }
+    });
 }
 
 #[test]
@@ -536,6 +562,7 @@ fn line_3_counts_a_turn_that_was_taken_back() {
 fn line_3_counts_an_own_macro_by_its_factors_and_its_turns_once() {
     let mut played = Played::solved();
     set(played.entry(3), "origin", object([("kind", text("macro")), ("record", text("macro/m")), ("version", int(1))]));
+    set(played.entry(3), "origin_digest", hash("saved"));
     let judged = played.judge();
     let made = played.count(&judged, "handwork")[0];
     played.made.get_mut(&3).unwrap().block = None;
@@ -551,6 +578,7 @@ fn line_3_counts_an_own_macro_that_was_taken_back_by_its_factors() {
     let steps: Vec<Step> = stars.iter().copied().chain([Step::Star(21, 20), Step::Undo]).collect();
     let mut played = Played::new(&stars, &steps, false);
     set(played.entry(22), "origin", object([("kind", text("macro")), ("record", text("macro/m")), ("version", int(1))]));
+    set(played.entry(22), "origin_digest", hash("saved"));
     let judged = played.lines([Passed; 4]);
     assert_eq!((played.count(&judged, "credits")[0], played.count(&judged, "handwork")), (20, [1, 1]));
 }

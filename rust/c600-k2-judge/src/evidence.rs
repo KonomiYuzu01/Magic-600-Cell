@@ -372,6 +372,7 @@ struct HostState {
     works: BTreeMap<(usize, u64), Work>,
     open: BTreeMap<u64, usize>,
     presses: BTreeSet<u64>,
+    tickets: BTreeSet<u64>,
     // Two hosts can use the same revision or device numbers. Consume one earlier cause per answer.
     waiting: BTreeMap<(bool, [u64; 4]), usize>,
     frames: BTreeMap<(bool, [u64; 4]), Option<(usize, u64)>>,
@@ -417,7 +418,8 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             ensure(!main.stopped, "a row of the program after its last")?;
             &mut main.head
         } else {
-            let copy = copies.entry(row_launch).or_default();
+            confirm(announced.contains(&row_launch), "a practice copy before its announcement")?;
+            let copy = copies.get_mut(&row_launch).ok_or_else(|| bad("missing copy"))?;
             ensure(!copy.stopped, "a row of the program after its last")?;
             &mut copy.head
         };
@@ -469,7 +471,9 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 for (at, solve) in solves.iter_mut().enumerate().filter(|(_, solve)| solve.genesis == genesis) {
                     known = true;
                     let fits = solve.peek()?.is_some_and(|frame| frame.get("epoch") == row.get("epoch"));
-                    found = found.or((fits && !solve.open).then_some(at));
+                    if fits && !solve.open {
+                        confirm(found.replace(at).is_none(), "ambiguous solve opening")?;
+                    }
                 }
                 confirm(known, "an opening of a solve that was not handed in")?;
                 let no = || unprovable(format!("no journal goes on with opening {id} of launch {row_launch}"));
@@ -648,8 +652,12 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                         host.exiting = (string(&row, "row")? == sha256_hex(b"app.exit")).then_some(nat(&row, "id")?);
                         continue
                     }
-                    "press" => { host.presses.insert(nat(&row, "id")?); continue }
+                    "press" => {
+                        ensure(host.presses.insert(nat(&row,"id")?), "a press number used twice")?;
+                        continue
+                    }
                     "pressed" => {
+                        ensure(host.tickets.insert(nat(&row,"id")?), "a posted key number used twice")?;
                         confirm(host.presses.contains(&nat(&row, "press")?), "a posted key without its press")?;
                         continue
                     }
@@ -736,6 +744,8 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
         let same = nat(entry, "rows")? == copy.head.0 && string(entry, "last")? == copy.head.2;
         confirm(same, format!("copy {cl} of launch {number} ended at another row"))?;
         let cw = required(entry, "works")?;
+        let research = cw.get("research").map_or(Ok(0), |_| nat(cw, "research").map_err(|_| unprovable("no copy research count")))?;
+        confirm(research == copy.research_begun, "practice research count mismatch")?;
         for (i, name) in WORKS.iter().enumerate() {
             let count = nat(cw, name).map_err(|_| unprovable(format!("copy {cl} of launch {number} has no {name} count")))?;
             confirm(count == copy.begun[i], format!("copy {cl} began {count} of {name}, and {} have rows", copy.begun[i]))?;
@@ -773,7 +783,9 @@ fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>
     ensure(count <= SOLVES, "more solves than the reader opens")?;
     confirm(count == given, format!("the run had {count} solves, and {given} were handed in"))?;
     let mut solves: Vec<Solve> = Vec::new();
+    let mut journals = BTreeSet::new();
     for (i, (folder, seal)) in folders.iter().zip(seals).enumerate() {
+        confirm(journals.insert(hash(seal, "journal")?), "the same solve journal was handed in twice")?;
         solves.push(Solve::open(folder, seal, i + 1,wanted.clone())?);
     }
     let mut sums = Sums {

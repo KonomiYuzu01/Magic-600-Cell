@@ -3,7 +3,7 @@
 use super::*;
 use c600_kernel::{Derivation, LayerMembers, Snapshot};
 use m1::{
-    is, launch,
+    by_press, is, launch,
     library::{get, list, verdict, Proof},
     n, one, opening, s, Check,
     Outcome::{self, *},
@@ -120,10 +120,6 @@ impl Step<'_> {
     fn pressed(&self) -> bool {
         by_press(&self.route)
     }
-}
-
-fn by_press(route: &Value) -> bool {
-    ["press", "events"].iter().any(|key| n(route, key).is_ok_and(|id| id != 0))
 }
 
 /// A practice copy beside the solve has epochs of its own.

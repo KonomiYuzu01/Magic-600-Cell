@@ -65,6 +65,30 @@ fn play(twin: &str, expected: c600_k2_judge::m1::Outcome) {
     }
     let first = rows.iter().find(|r| is(r,"handed")).unwrap();
     assert_eq!(num(v(first, "order")), prepared as u64);
+    if twin == task || twin == "plain" {
+        use c600_k2_judge::m1::{m2,m3,m4,m7,m8};
+        let mut failed = rows.clone();
+        match task {
+            "M1" => *change(failed.iter_mut().rfind(|r| is(r,"frame")).unwrap(),"state") = text(&sha256_hex(b"away")),
+            "M7" => *change(failed.iter_mut().find(|r| is(r,"refused")).unwrap(),"command") = text(&sha256_hex(b"other")),
+            "M8" => *change(failed.iter_mut().find(|r| is(r,"actions")).unwrap(),"id") = int(999),
+            _ => {
+                let row = if task=="M2" { "twist.apply" } else { "macro.add" };
+                let step = failed.iter_mut().find(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(row.as_bytes()))).unwrap();
+                *change(step,"press") = int(0);
+                *change(step,"events") = int(0);
+            }
+        }
+        attack::pair(task,&rows,&choices,&failed,|stream,driver| match task {
+            "M1" => judge(&report,stream,driver,&pictures,Ok(initial),true),
+            "M2" => m2(&report,stream,driver,&pictures,Ok(initial)).0,
+            "M3" => m3(&report,stream,driver,&pictures,Ok(initial),&info[2]).0,
+            "M4" => m4(&report,stream,driver,&pictures,Ok(initial)).0,
+            "M7" => m7(&report,stream,driver,&pictures,Ok(initial)).0,
+            "M8" => m8(&report,stream,driver,&pictures,Ok(initial)).0,
+            _ => unreachable!(),
+        });
+    }
     if task=="M2" {
         assert!(rows.iter().any(|r|is(r,"past")));
         assert!(rows.iter().any(|r|is(r,"state")));
@@ -454,6 +478,23 @@ fn trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         test("missing ticket",0,Unprovable,report,&posted);
         insert(&mut posted,at,ticket);
         test("posted key",0,Passed,report,&posted);
+        // The chosen preview is already up. A subsequent job is cancelled before the commit and publishes nothing.
+        let mut cancelled = rows.to_vec();
+        let commit = rows.iter().position(|r| is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"jumble.word.commit"))).unwrap();
+        let after = rows[..commit].iter().rposition(|r| is(r,"press")).unwrap();
+        let mut request = rows[at].clone();
+        let command = text(&sha256_hex(b"another list"));
+        *change(&mut request,"id") = int(991);
+        *change(&mut request,"press") = v(&rows[after],"id").clone();
+        *change(&mut request,"at") = v(&rows[after],"at").clone();
+        let work = |kind: &str, what: &str, id: usize, fate: &str| row(1,kind,[
+            ("seq",int(0)),("at",v(&rows[after],"at").clone()),("work",text(what)),("id",int(id)),
+            ("command",command.clone()),("opening",int(1)),("fate",text(fate))]);
+        for (i,r) in [work("begin","dispatch",991,""),request,work("end","dispatch",991,"running"),
+            work("begin","job",992,""),work("end","job",992,"cancelled")].into_iter().enumerate() {
+            insert(&mut cancelled,after+1+i,r);
+        }
+        test("cancel after staging",2,Passed,report,&cancelled);
         let mut sample = rows.to_vec();
         let name = sample.iter().position(|r| is(r,"decision")).unwrap();
         let mut early = sample.iter().find(|r| is(r,"events")).unwrap().clone();

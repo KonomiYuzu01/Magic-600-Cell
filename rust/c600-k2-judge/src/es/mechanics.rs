@@ -47,7 +47,8 @@ impl Walk {
 
 fn letters(steps: &Value) -> Check<Vec<i32>> {
     let steps = steps.as_array().ok_or(Unprovable)?;
-    steps.iter().map(|v| v.as_i64().and_then(|m| i32::try_from(m).ok()).ok_or(Unprovable)).collect()
+    steps.iter().map(|v| v.as_i64().and_then(|m| i32::try_from(m).ok())
+        .filter(|m| (1..=c600_kernel::GENERATORS).contains(&(m.unsigned_abs() as usize))).ok_or(Unprovable)).collect()
 }
 
 /// The word of an entry. A step of Jumble is no letter, and this unit has none.

@@ -1,5 +1,7 @@
 //! Tests for M1 open points and `c600-k2-judge unit`: all "What must never happen" guards plus end-to-end units.
 mod support;
+#[allow(dead_code)]
+mod attack;
 mod m9;
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{self, Outcome::*};
@@ -156,6 +158,7 @@ impl Played {
         } else if mode.ends_with("_stored") {
             if mode == "m5_beside_stored" { solve.turn(1); }
             solve.send("work.layout.set", object([("layout", object([("hand1", text("YWJj"))]))]));
+            if mode == "m5_first_stored" { solve.turn(1); }
         } else if mode == "m4_unsaid" {
             solve.record("take", |s| {
                 s.turn(1);
@@ -597,7 +600,13 @@ impl Played {
         log_rows.push(object([
             ("kind", text("sealed")),
             ("active", int(10)),
-            ("files", object([("session/journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)]))])),
+            ("files", {
+                let mut files = object([("session/journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)]))]);
+                if let Ok(notes) = fs::read(solve_dir.join("notes")) {
+                    set(&mut files, "session/notes", Value::Array(vec![int(notes.len()), text(&sha256_hex(&notes))]));
+                }
+                files
+            }),
             ("journal", Value::Array(vec![int(journal_bytes.len()), text(&j_sha)])),
         ]));
         log_rows.push(object([
@@ -1165,7 +1174,7 @@ fn an_end_by_anything_else_is_unprovable() {
 
 /// A unit of two parts, whose first launch ended with `code` as the driver's log tells of it.
 fn rested(name: &str, task: &str, code: usize, told: &[Value]) -> (Value, String) {
-    let p = Played::new(name, &format!("run1/{task}/1"), task, "m5_ok");
+    let p = Played::new(name, &format!("run1/{task}/1"), task, if task == "M1" { "m1" } else { "m5_ok" });
     p.edit(|stream, _, log| {
         let last = stream.last_mut().unwrap();
         set(last, "code", int(code));
@@ -1189,6 +1198,8 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
     let end = |class: &str| object([("kind", text("end")), ("class", text(class))]);
     let closed = |code: usize, ended: bool| object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]);
     let left = object([("kind", text("exit")), ("code", int(4))]);
+    let (_, said) = rested("rest-m1", "M1", 4, &[end("paused"), closed(4, false)]);
+    assert!(said.contains(r#""verdict":"Passed""#), "{said}");
     let (general, said) = rested("rest-unsaved", "EJ", 4, &[end("paused"), closed(4, false)]);
     assert_eq!(general, text("Passed"), "{said}");
     for (tag, code, told) in [
@@ -1287,7 +1298,7 @@ fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
 }
 
 #[test]
-fn a_layout_that_the_window_stored_needs_an_input_before_it() {
+fn a_layout_that_the_window_stored_at_opening_or_beside_a_command() {
     let twice = |rows: &mut Vec<Value>, kind: &str, name: &str| {
         let at = rows.iter().position(|r| is(r, kind)).unwrap();
         let mut second = rows[at].clone();
@@ -1295,7 +1306,11 @@ fn a_layout_that_the_window_stored_needs_an_input_before_it() {
         rows.insert(at + 1, second);
     };
     type Change<'a> = &'a dyn Fn(&mut Vec<Value>, &mut Vec<Value>);
-    let cases: [(&str, Change, &str); 5] = [
+    let cases: [(&str, Change, &str); 6] = [
+        ("opening", &|stream, choices| {
+            stream.retain(|r| !is(r,"press"));
+            choices.retain(|r| !is(r,"press") && !is(r,"pressed"));
+        }, "Passed"),
         ("one", &|_, _| (), "Passed"),
         ("several", &|stream, choices| {
             twice(stream, "press", "id");
@@ -1312,21 +1327,135 @@ fn a_layout_that_the_window_stored_needs_an_input_before_it() {
     ];
     for (name, change_rows, wanted) in cases {
         let p = Played::new(&format!("stored-{name}"), "run1/M5/1", "M5", "m5_stored");
-        p.edit(|stream, choices, _| {
+        p.edit(|stream, choices, log| {
             set(stream.iter_mut().find(|r| is(r, "dispatch")).unwrap(), "press", int(0));
             change_rows(stream, choices);
+            if name=="opening" {
+                let at = log.iter().position(|r| is(r,"input")).unwrap();
+                log[at] = object([("kind",text("decision")),("what",text("silent")),("ids",Value::Array(vec![]))]);
+                set(choices.iter_mut().find(|r|is(r,"decision")).unwrap(),"row",int(at+1));
+            }
+            if name=="several" {
+                let at = log.iter().position(|r| is(r,"end")).unwrap();
+                log.insert(at,object([("kind",text("input")),("action",act("K",&[]))]));
+                set(choices.iter_mut().find(|r| is(r,"press") && r.get("press")==Some(&int(77))).unwrap(),"row",int(at+1));
+            }
         });
         let (_, val, err) = p.run_unit("verdict.json");
         assert_eq!(v(&val, "general"), &text(wanted), "{name}: {err} {}", val.canonical());
     }
     // It was stored beside a turn and names the press of that turn.
-    let p = Played::new("stored-beside", "run1/M5/1", "M5", "m5_beside_stored");
-    p.edit(|stream, _, _| {
-        let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
-        set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+    for mode in ["m5_beside_stored", "m5_first_stored"] {
+        let p = Played::new(mode, "run1/M5/1", "M5", mode);
+        p.edit(|stream, _, _| {
+            let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
+            set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+        });
+        let (_, val, err) = p.run_unit("verdict.json");
+        assert_eq!(v(&val, "general"), &text("Passed"), "beside: {err} {}", val.canonical());
+    }
+}
+
+#[test]
+fn attack_closed_files() {
+    use c600_session::journal::{scan,frame};
+    for (case, expected) in [("played",0),("unpressed",2)] {
+        let p = Played::new(&format!("m1-attack-{case}"),"run1/M1/1","M1","m1_editor");
+        if expected==2 { unpressed(&p); }
+        assert_eq!(p.verdict("whole.json").0,expected);
+        for file in ["journal","notes"] {
+            let path = p.world_dir.join("session").join(file);
+            let whole = fs::read(&path).unwrap();
+            let journal = file=="journal";
+            let frames:Vec<_> = if journal { scan(&whole).payloads.iter().map(|v| frame(v)).collect() } else { vec![] };
+            let rows:Vec<_> = if journal { frames.iter().map(Vec::as_slice).collect() }
+                else { whole.split_inclusive(|&b| b==b'\n').collect() };
+            let edit = |row:&[u8]| {
+                if journal {
+                    let mut r = json::parse(&scan(row).payloads[0]).unwrap();
+                    set(&mut r,"record",text("unknown"));
+                    frame(r.canonical().as_bytes())
+                } else {
+                    let mut r = json::parse(row).unwrap();
+                    set(&mut r,"origin",Value::Null);
+                    (r.canonical()+"\n").into_bytes()
+                }
+            };
+            attack::mutations(&whole,&rows,edit,|kind,i,bytes| {
+                fs::write(&path,bytes).unwrap();
+                let opts = c600_k2_judge::UnitOptions { world:Some(&p.world_dir), record:Some(&p.record_dir), handoff:Some(&p.handoff_file) };
+                let out = p.root.join("mutation.json");
+                let result = c600_k2_judge::unit(&p.unit_dir,&p.start_file,&out,opts);
+                assert!(matches!(result,Err(f) if matches!(f.exit,2|4)), "{case} {file} {kind} row {i}");
+                fs::remove_file(out).unwrap();
+            });
+            fs::write(path,whole).unwrap();
+        }
+    }
+}
+
+#[test]
+fn attack_edited_origin() {
+    let p = Played::new("edited-origin", "run1/M1/1", "M1", "m1");
+    let notes = p.world_dir.join("session/notes");
+    let before = fs::read_to_string(&notes).unwrap();
+    let mut rows: Vec<_> = before.lines().map(|s| json::parse(s.as_bytes()).unwrap()).collect();
+    set(&mut rows[1], "origin", object([("kind", text("workspace"))]));
+    let bytes: String = rows.iter().map(|r| r.canonical()+"\n").collect();
+    assert_ne!(bytes, before);
+    fs::write(notes, bytes).unwrap();
+    let (code, said) = p.verdict("changed.json");
+    assert_ne!(code, 0, "{said}");
+}
+
+#[test]
+fn attack_ignored_notes() {
+    let p = Played::new("ignored-notes", "run1/M1/1", "M1", "m1");
+    let notes = p.world_dir.join("session/notes");
+    let bytes = fs::read_to_string(&notes).unwrap() + "[]\n";
+    fs::write(notes, &bytes).unwrap();
+    p.edit(|_, _, log| {
+        let seal = log.iter_mut().find(|r| is(r, "sealed")).unwrap();
+        set(change(seal, "files"), "session/notes", Value::Array(vec![int(bytes.len()), hash(&bytes)]));
     });
-    let (_, val, err) = p.run_unit("verdict.json");
-    assert_eq!(v(&val, "general"), &text("Passed"), "beside: {err} {}", val.canonical());
+    let (code, said) = p.verdict("ignored.json");
+    assert_eq!(code, 4, "{said}");
+}
+
+#[test]
+fn attack_kept_prefix() {
+    let p = Played::new("changed-prefix", "run1/M1/1", "M1", "m1");
+    let mut log = p.log();
+    let end = log.iter().position(|r| is(r, "sealed")).unwrap();
+    let mut kept = log.iter().find(|r| r.get("state")==Some(&text("kept"))).unwrap().clone();
+    set(change(&mut kept, "files"), "choices", Value::Array(vec![int(1), hash("z")]));
+    log.insert(end, kept);
+    write_log(&p.unit_dir.join("evidence"), &log);
+    let (code, said) = p.verdict("prefix.json");
+    assert_eq!(code, 2, "{said}");
+}
+
+#[test]
+fn attack_one_client_call_used_twice() {
+    let p = Played::new("same-call","run1/M1/1","M1","m1");
+    p.edit(|_,_,log| {
+        let at = log.iter().position(|r|is(r,"end")).unwrap();
+        let call = object([("kind",text("decision")),("what",text("call")),("ids",Value::Array(vec![text("a")]))]);
+        log.splice(at..at,[call.clone(),call]);
+    });
+    assert_eq!(p.verdict("duplicate.json").0,2);
+}
+
+#[test]
+fn attack_duplicate_client_number() {
+    let p = Played::new("client", "run1/M1/1", "M1", "m1");
+    p.edit(|_, choices, _| {
+        let mut sent = choices.iter_mut().filter(|r| is(r,"press"));
+        let row = v(sent.next().unwrap(),"row").clone();
+        set(sent.next().unwrap(),"row",row);
+    });
+    let (code, said) = p.verdict("duplicate.json");
+    assert_ne!(code, 0, "{said}");
 }
 
 #[test]
@@ -1456,7 +1585,7 @@ fn a_later_launch_without_a_step_changes_nothing() {
 #[test]
 fn a_press_that_closed_the_program_is_known() {
     let p = Played::new("closed-by-key", "run1/M1/1", "M1", "m1");
-    p.edit(|stream, choices, _| {
+    p.edit(|stream, choices, log| {
         let at = stream.iter().position(|r| is(r, "closing")).unwrap();
         let when = v(&stream[at], "at").clone();
         let works = stream.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text("dispatch"))).count();
@@ -1474,7 +1603,9 @@ fn a_press_that_closed_the_program_is_known() {
             stream.insert(at, r);
         }
         let (look, when) = (v(choices.last().unwrap(), "at").as_i64().unwrap() as usize, when.as_i64().unwrap() as usize);
-        choices.push(drv(1, "press", look, [("press", int(99)), ("decision", int(1)), ("row", int(1))]));
+        let at = log.iter().position(|r| is(r,"end")).unwrap();
+        log.insert(at,object([("kind",text("input")),("action",act("F4",&["Alt"]))]));
+        choices.push(drv(1, "press", look, [("press", int(99)), ("decision", int(1)), ("row", int(at+1))]));
         choices.push(drv(1, "pressed", when, [("press", int(99)), ("events", int(3)), ("outcome", text("unknown"))]));
     });
     let (code, said) = p.verdict("closed.json");

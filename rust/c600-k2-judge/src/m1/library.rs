@@ -3,7 +3,7 @@ use super::*;
 mod histories;
 
 type Lines = [Outcome;5];
-const PHASES: [&str;3] = ["solving/draft/prepare","solving/draft/core","solving/draft/cleanup"];
+pub(crate) const PHASES: [&str;3] = ["solving/draft/prepare","solving/draft/core","solving/draft/cleanup"];
 const TARGET: &str = "solving/target";
 const BUFFERS: [&str;2] = ["solving/buffer/a","solving/buffer/b"];
 
@@ -14,7 +14,7 @@ pub(crate) struct Proof {
     pub epoch: u64,
     pub launches: BTreeMap<u64, u64>,
     pub checks: BTreeMap<u64,Outcome>,
-    pub unpressed: BTreeSet<u64>, // the steps that name no press
+    pub incidental: BTreeSet<u64>,
     pub previews: BTreeMap<u64,Value>,
     pub automatic_selection: bool,
     pub histories: bool,
@@ -82,11 +82,10 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
         if actions.is_empty() { lines.fill(Failed); return Err(Failed) }
         if proof.histories {
             let said = histories::judge(&mut lines,entries,&actions,&proof,rows)?;
-            // Each step needs a press of its own, also one that no line needs. Only a layout can change without the solver: it names no
-            // press then, or the last one where the window stores its own.
+            // A reused press fails even on a step that no line needs. A stored layout consumes none.
             for e in &actions {
                 let (number,layout) = (n(e,"number")?,is(e,"layout_change"));
-                let automatic = layout && (s(e,"row")? == "work.layout.set" || proof.unpressed.contains(&number));
+                let automatic = layout && (stored(e) || proof.incidental.contains(&number));
                 if !automatic && proof.checks.get(&number) == Some(&Failed) { return Ok(Failed) }
             }
             return Ok(said)
@@ -150,6 +149,12 @@ fn standing<'a>(entries:&'a [Value], before:u64, name:&str) -> Check<Option<Stan
     Ok(Some(Standing { at, maker, pin, value, steps }))
 }
 
+pub(crate) fn draft_digest(letters:&Value, reads:Vec<Value>) -> String {
+    let draft = object([("letters",letters.clone()),("reads",Value::Array(reads)),
+        ("source",object([("record",text("solving/draft"))]))]);
+    sha256_hex(draft.canonical().as_bytes())
+}
+
 fn pin_matches(commit:&Value,pin:&Value) -> Check<bool> {
     let origin = get(commit,"origin")?;
     let source = origin.get("from").unwrap_or(origin);
@@ -195,9 +200,11 @@ impl Proof {
             } else { object([("record",text(name)),("version",int(0)),("digest",text(""))]) };
             reads.push(read);
         }
-        let draft = object([("letters",get(commit,"steps")?.clone()),("reads",Value::Array(reads)),
-            ("source",object([("record",text("solving/draft"))]))]);
-        Ok(s(p,"command")?==sha256_hex(draft.canonical().as_bytes()))
+        let draft = draft_digest(get(commit,"steps")?, reads);
+        if let Some(binding) = commit.get("draft_binding") {
+            return Ok(s(binding,"pins")? == draft && s(p,"command")? == s(binding,"command")?)
+        }
+        Ok(s(p,"command")? == draft)
     }
 }
 

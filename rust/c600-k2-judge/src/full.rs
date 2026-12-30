@@ -55,6 +55,22 @@ impl Full {
     }
 
     pub fn apply(&self, labels: &mut [i32], letters: &[i32], locks: &[usize], strict: bool) -> Result<usize> {
+        ensure(letters.iter().all(|m| (1..=GENERATORS).contains(&(m.unsigned_abs() as usize))), "invalid turn")?;
+        // A single letter already has its complete support. Avoid building a dense identity map for
+        // every step of a long partial undo. Copy all sources before writing any destination.
+        if let &[letter] = letters {
+            let i = letter.unsigned_abs() as usize;
+            let range = self.offsets[i - 1] as usize..self.offsets[i] as usize;
+            let (a,b) = (&self.sources[range.clone()], &self.destinations[range]);
+            let (from,to) = if letter > 0 { (a,b) } else { (b,a) };
+            let mut old = Vec::with_capacity(from.len());
+            for (&s,&d) in from.iter().zip(to) {
+                ensure(!strict && s==d || !locks.contains(&self.orbit[s as usize]), if strict { "protected prefix" } else { "protected net" })?;
+                old.push(labels[s as usize]);
+            }
+            for (&d,label) in to.iter().zip(old) { labels[d as usize] = label; }
+            return Ok(from.iter().zip(to).filter(|(a,b)| a != b).count())
+        }
         let mut old = Vec::new();
         let mut net: Vec<i32> = (0..SLOTS as i32).collect();
         for &letter in letters {

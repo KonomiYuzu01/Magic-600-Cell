@@ -1,5 +1,6 @@
 //! M5 and M11 on synthetic rows. The states come from the kernel, and the counts beside them from the 0.4 engine (`core.py`).
 mod support;
+mod attack;
 use c600_digest::sha256_hex;
 use c600_k2_judge::{
     m1::Outcome::{self, *},
@@ -249,6 +250,24 @@ fn each(unit: &mut Unit, kind: &str, key: &str, value: Value) {
     for row in unit.rows.iter_mut().filter(|r| is(r, kind)) {
         *change(row, key) = value.clone();
     }
+}
+
+#[test]
+fn attack_short_units() {
+    let mut good = whole(1,C1,"yes");
+    good.close();
+    let mut bad = whole(1,C1,"yes");
+    bad.close();
+    each(&mut bad,"located","look",int(1));
+    attack::pair("M5",&good.rows,&good.driver,&bad.rows,|s,d|
+        m5(&good.report(),s,d,&good.filters,1,&object([("Q",int(Q))]),true,&good.statement).outcome);
+    let mut good = compared();
+    good.close();
+    let mut bad = compared();
+    bad.close();
+    each(&mut bad,"help","press",int(0));
+    attack::pair("M11",&good.rows,&[],&bad.rows,|s,d|
+        m11(&good.report(),s,d,&[],3,&object([("control",text(CONTROL))])).outcome);
 }
 
 #[test]

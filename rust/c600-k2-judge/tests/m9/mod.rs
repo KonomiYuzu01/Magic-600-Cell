@@ -205,6 +205,26 @@ fn m9_a_whole_unit_passes() {
 }
 
 #[test]
+fn attack_real_files() {
+    for (name, verdict, expected) in [("good","pass",0), ("bad","fail",2)] {
+        let p = unit(&format!("m9-attack-{name}"), "m9", Check {verdict, ..GOOD});
+        assert_eq!(p.verdict("whole.json").0,expected);
+        for path in [p.record_dir.join("stream.jsonl"),p.record_dir.join("choices.jsonl"),p.unit_dir.join("evidence/log-1.jsonl")] {
+            let bytes = fs::read(&path).unwrap();
+            attack::changes(&bytes,|kind,i,edited| {
+                fs::write(&path,edited).unwrap();
+                let opts = c600_k2_judge::UnitOptions { world:Some(&p.world_dir), record:Some(&p.record_dir), handoff:Some(&p.handoff_file) };
+                let out = p.root.join("mutation.json");
+                let result = c600_k2_judge::unit(&p.unit_dir,&p.start_file,&out,opts);
+                assert!(matches!(result,Err(f) if matches!(f.exit,2|4)), "{name} {kind} row {i}");
+                fs::remove_file(out).unwrap();
+            });
+            fs::write(&path,bytes).unwrap();
+        }
+    }
+}
+
+#[test]
 fn m9_the_run_is_bound_to_the_imported_files() {
     // The import left out a claim file and says so, and then it says that there was one more than the rows tell.
     for (tag, count, wanted) in [("m9-left-out", 4, "FPPPP"), ("m9-untold", 5, "UPPPP")] {

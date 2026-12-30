@@ -41,17 +41,31 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
             *change(r,"press")=int(0);
             check(name,line,Failed,report,&stream);
         }
-        // The window stores its own layout just after the press that changed it, and its dispatch names none: the press is the last one that
-        // the window heard, unless something else has run since or nobody sent it.
+        // The window stored a layout without naming a press. Only a single unambiguous press can explain it.
         let (mut stored,mut stream) = (report.clone(),rows.to_vec());
         let Value::Array(entries) = change(&mut stored,"entries") else { unreachable!() };
-        *change(entries.iter_mut().find(|e| e.get("row")==Some(&text("density.preset.set"))).unwrap(),"row") = text("work.layout.set");
+        let hand = entries.iter_mut().find(|e| e.get("row")==Some(&text("density.preset.set"))).unwrap();
+        *change(hand,"row") = text("work.layout.set");
+        *change(hand,"stored_layout") = Value::Bool(true);
         let r = stream.iter_mut().find(|r|is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"density.preset.set"))).unwrap();
         *change(r,"press")=int(0);
         *change(r,"row")=text(&sha256_hex(b"work.layout.set"));
         check("a layout stored after its press",1,Passed,&stored,&stream);
         let at = stream.iter().position(|r|is(r,"dispatch") && v(r,"row")==&text(&sha256_hex(b"work.layout.set"))).unwrap();
         let heard = stream[..at].iter().rposition(|r|is(r,"press")).unwrap();
+        let mut waiting = stream.clone();
+        let mut second = stream[heard].clone();
+        *change(&mut second,"id")=int(98765);
+        waiting.insert(heard,second);
+        check("two possible presses before storage",1,Unprovable,&stored,&waiting);
+        let mut held = choices.to_vec();
+        let Value::Object(first) = held.iter_mut().find(|r| is(r,"press")).unwrap() else { panic!() };
+        first.insert("input".into(),text("hold"));
+        assert_eq!(c600_k2_judge::m1::m2(&stored,&stream,&held,pictures,Ok(initial)).0,Unprovable);
+        let mut pending = choices.to_vec();
+        let receipt = pending.iter_mut().find(|r| is(r,"pressed")).unwrap();
+        *change(receipt,"at")=v(&stream[at],"at").clone();
+        assert_eq!(c600_k2_judge::m1::m2(&stored,&stream,&pending,pictures,Ok(initial)).0,Unprovable);
         let mut unheard = stream.clone();
         unheard.remove(heard);
         check("a layout stored without a press",1,Unprovable,&stored,&unheard);

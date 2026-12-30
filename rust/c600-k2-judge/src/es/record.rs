@@ -138,9 +138,7 @@ impl<'a> Record<'a> {
     /// The driver sends one input at a time, so the one behind a key that the program heard went in just before it and was still on.
     fn pressed(&self, launch: u64, route: &'a Value) -> Check<Press<'a>> {
         let (host, driver) = (self.host(launch)?, self.driver(launch)?);
-        let ticket = n(route, "events")?;
-        let by = if ticket == 0 { route } else { one(host.of("pressed", "", ticket))? };
-        let event = n(by, "press")?;
+        let event = m1::press_number(route, |id| n(one(host.of("pressed","",id))?,"press"))?;
         let sent = |press: &Value| one(driver.all("pressed").iter().copied().filter(|r| r.get("press") == press.get("press")));
         if event == 0 {
             // The code editor takes its own key before the window hears it. That key is the input that was on, or one since the look.
@@ -152,9 +150,11 @@ impl<'a> Record<'a> {
             return Ok(Press { seq: n(route, "seq")?, row: taken(driver.all("press").iter().copied(), &heard, from, at)? });
         }
         let heard = one(host.of("press", "", event))?;
-        let row = driver.last("press", "at", n(heard, "at")?).ok_or(Unprovable)?;
-        let sent = sent(row)?;
-        if n(sent, "at")? < n(heard, "at")? || s(sent, "outcome")? != "done" || n(sent, "events")? == 0 { return Err(Unprovable) }
+        let at = n(heard, "at")?;
+        let from = driver.last("look", "at", at).map_or(Ok(0), |r| n(r,"at"))?;
+        let possible = driver.all("press").iter().copied().filter(|p| n(p,"at").is_ok_and(|t| from <= t && t <= at));
+        let row = m1::sent_press(possible,driver.all("pressed").iter().copied(),at)?;
+        if n(sent(row)?, "at")? < at { return Err(Unprovable) }
         Ok(Press { seq: n(heard, "seq")?, row })
     }
 
@@ -195,7 +195,7 @@ impl<'a> Record<'a> {
         let whole = one(host.of("look", "", id))?;
         let stood = host.last("delivery", "seq", press.seq).ok_or(Unprovable)?;
         let stood = host.frames.get(&frame_key(stood)?).ok_or(Unprovable)?;
-        if n(whole, "seq")? >= press.seq || n(stood, "previews")? != id || n(stood, "order")? != base { return Err(Failed) }
+        m1::standing(whole,stood,press.seq,id,base)?;
         Ok(Sight { look, image, preview: id })
     }
 

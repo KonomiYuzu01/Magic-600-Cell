@@ -129,6 +129,13 @@ fn read_chain(bytes: &[u8], expected_fmt: &str, what: &str) -> Result<(Value, Ve
     Ok((header, bodies))
 }
 
+/// Verify a complete private chain against its independent driver seal before interpreting any row.
+pub fn sealed_rows(bytes: &[u8], seal: &Value, choices: bool) -> Result<(Value, Vec<Value>)> {
+    let (format, what) = if choices { ("c600-k2-choices-1", "private choices") } else { ("c600-k2-evidence-1", "private stream") };
+    check_seal(bytes, seal, what)?;
+    read_chain(bytes, format, what)
+}
+
 /// The rows of the driver's log. Where a driver died in the middle of a row, the rest of it ends the file, and the first row of the
 /// next driver has it as `torn`. Then nobody knows what the cut row said.
 fn read_log(ev_dir: &Path) -> Result<Vec<Value>> {
@@ -219,6 +226,9 @@ pub(crate) fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
 }
 
 pub(crate) fn check_imported(report: &Value) -> Result<()> {
+    if report.get("ignored_notes").is_some() {
+        known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")?;
+    }
     let rows: Vec<&Value> = list(report, "entries")?.iter().filter(|e| e.get("row").is_some()).collect();
     if rows.len() as u64 != nat(report, "actions")? { return Err(missing("replay report does not cover all actions")); }
     let mut logs = BTreeSet::new();
@@ -283,12 +293,23 @@ pub(crate) fn rested(log: &[Value], rows: &[Value]) -> BTreeSet<u64> {
     over.zip(1..).filter(|(part, _)| rest(part)).map(|(_, launch)| launch).collect()
 }
 
+pub(crate) fn ended_launch(r: &Value, rests: &BTreeSet<u64>) -> bool {
+    nat(r, "code").is_ok_and(|code| code == 0
+        || code == UNSAVED_EXIT && nat(r, "launch").is_ok_and(|launch| rests.contains(&launch)))
+}
+
+/// Project only verified driver rests to normal exits for the task judges, after the raw stream matched ends.
+fn known_exits(log: &[Value], rows: &mut [Value]) {
+    let rests = rested(log, rows);
+    for row in rows.iter_mut().filter(|r| is(r,"exit") && ended_launch(r, &rests)) {
+        if let Value::Object(fields) = row { fields.insert("code".into(), int(0)); }
+    }
+}
+
 /// G4: everything ended in a known way, and a refusal changed nothing.
-fn general_ends(rows: &[Value], choices: &[Value], rested: &BTreeSet<u64>) -> Result<()> {
-    let ended = |r: &Value| nat(r, "code").is_ok_and(|code| code == 0
-        || code == UNSAVED_EXIT && nat(r, "launch").is_ok_and(|launch| rested.contains(&launch)));
+fn general_ends(rows: &[Value], choices: &[Value]) -> Result<()> {
     known(!rows.iter().any(|r| (is(r, "end") || is(r, "rend")) && string(r, "fate").ok() == Some("unknown_outcome")
-        || is(r, "exit") && !ended(r) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
+        || is(r, "exit") && nat(r,"code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
     known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")?;
     ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")
 }
@@ -299,11 +320,11 @@ fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -
     if overall == m1::Outcome::Passed && task != "ES" { ends() } else { Ok(()) }
 }
 
-/// Whether what the window heard at `at` came from an input of the solver: the driver's last press before it put something in.
-/// `choices` are those of one launch.
+/// Incidental storage needs only prior activity in this launch. It earns no credit for a solver step.
 fn sent(choices: &[&Value], at: u64) -> bool {
-    let last = choices.iter().rfind(|r| is(r, "press") && nat(r, "at").is_ok_and(|t| t <= at));
-    last.is_some_and(|press| choices.iter().any(|r| is(r, "pressed") && r.get("press") == press.get("press") && nat(r, "events").is_ok_and(|n| n > 0)))
+    choices.iter().filter(|r| is(r,"press") && nat(r,"at").is_ok_and(|t| t<=at)).any(|p| {
+        m1::sent_press(std::iter::once(*p), choices.iter().copied().filter(|r| is(r,"pressed")), at).is_ok()
+    })
 }
 
 /// G5: every commit has one press of the solver of its own. What contradicts that is found first, also behind a commit of which
@@ -333,11 +354,10 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
             rollback = Some(key);
         }
         let ticket = nat(route, "events")?;
-        let press = if ticket == 0 { nat(route, "press")? } else {
-            nat(find(&|r| is(r, "pressed") && nat(r, "id").ok() == Some(ticket)).ok_or_else(|| gone("posted key"))?, "press")?
-        };
+        let press = m1::press_number(route, |id| m1::n(m1::one(own.iter().copied()
+            .filter(|r| is(r,"pressed") && nat(r,"id").ok()==Some(id)))?, "press")).map_err(|_| gone("posted key"))?;
         // The window stores its layout beside the input that changed it, or some time after it and names none then. It uses no press up.
-        let stored = name == "work.layout.set" && e.get("before") == e.get("after");
+        let stored = m1::stored(e);
         if press != 0 {
             ensure(stored || used.insert((launch, 0, press)), "a press that another commit has")?;
             return known(find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).is_some(), "no row of its press");
@@ -346,6 +366,9 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
         let at = nat(route, "at")?;
         let heard: Vec<u64> = own.iter().filter(|r| is(r, "press")).filter_map(|r| nat(r, "at").ok()).collect();
         if ticket == 0 && stored {
+            // Before either side has any input this is only the window's opening layout.
+            if !heard.iter().any(|&t| t<=at) && !mine.iter().any(|r| is(r,"press") && nat(r,"at").is_ok_and(|t| t<=at))
+                && !own.iter().any(|r| is(r,"action") && nat(r,"seq").ok()<nat(route,"seq").ok()) { return Ok(()) }
             return known(heard.iter().any(|&t| t <= at && sent(&mine, t)), "a layout that was stored before any input of the solver");
         }
         ensure(ticket == 0 && name == "operation.execute", "no press of the solver")?;
@@ -398,6 +421,13 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
 
         let ev_dir = if unit_folder.join("evidence/log-1.jsonl").is_file() { unit_folder.join("evidence") } else { unit_folder.to_path_buf() };
         let log = read_log(&ev_dir)?;
+        let mut calls = BTreeSet::new();
+        for decision in log.iter().filter(|r| is(r,"decision") && r.get("ids").is_some()) {
+            for id in list(decision,"ids")? {
+                let id = id.as_str().ok_or_else(|| bad("invalid client call number"))?;
+                ensure(!id.is_empty() && calls.insert(id), "a client call used twice")?;
+            }
+        }
         let began = log.iter().find(|r| string(r, "kind").ok() == Some("began")).ok_or_else(|| missing("missing began row"))?;
         let (unit_name, prog) = (string(field(began, "pins")?, "unit")?.to_owned(), string(field(began, "pins")?, "program")?);
         v.unit = Some(unit_name.clone());
@@ -412,7 +442,8 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         (v.end, short) = (Some(end), early);
         if log.iter().any(|r| string(r, "kind").ok() == Some("record") && string(r, "state").ok() == Some("lost")) { return Err(missing("private record was lost")); }
         let sealed_row = log.iter().rev().find(|r| string(r, "kind").ok() == Some("sealed")).ok_or_else(|| missing("missing closing sealed row"))?;
-        let kept = log.iter().rev().find(|r| string(r, "kind").ok() == Some("record") && string(r, "state").ok() == Some("kept"))
+        let mut segments = log.iter().filter(|r| is(r,"record") && string(r,"state").ok()==Some("kept"));
+        let kept = segments.next_back()
             .ok_or_else(|| missing("missing kept private record row"))?;
         let seg = nat(kept, "segment")?;
         if seg != 1 { return Err(missing("private record is not a single unbroken segment")); }
@@ -422,33 +453,68 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let world = opts.world.map(PathBuf::from)
             .or_else(|| cfg.as_ref().and_then(|c| c.get("world")).and_then(Value::as_str).map(PathBuf::from))
             .unwrap_or_else(|| if unit_folder.join("world").is_dir() { unit_folder.join("world") } else { unit_folder.to_path_buf() });
-        let rec_dir = opts.record.map(PathBuf::from).or_else(|| {
-            let base = cfg.as_ref()?.get("record")?.get("folder")?.as_str()?;
+        let rec_dir = if let Some(path) = opts.record { path.to_owned() }
+        else if let Some(base) = cfg.as_ref().and_then(|c| c.get("record")?.get("folder")?.as_str()) {
             let pref = format!("{}.evidence-{seg}-", unit_name.replace('/', "."));
-            fs::read_dir(base).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&pref)))
-        }).unwrap_or_else(|| if unit_folder.join("record").is_dir() { unit_folder.join("record") } else { unit_folder.to_path_buf() });
+            let mut candidates = fs::read_dir(base)?.collect::<io::Result<Vec<_>>>()?.into_iter()
+                .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&pref)));
+            let path = candidates.next().ok_or_else(|| missing("missing private segment"))?.path();
+            known(candidates.next().is_none(), "ambiguous private segment")?;
+            path
+        } else if unit_folder.join("record").is_dir() { unit_folder.join("record") } else { unit_folder.to_path_buf() };
 
         let (ends_p, stream_p, choices_p) = (ev_dir.join(format!("ends-{seg}.json")), rec_dir.join("stream.jsonl"), rec_dir.join("choices.jsonl"));
         let (ends_b, stream_b, choices_b) = (read_capped(&ends_p, 1 << 20, "ends file")?, read_capped(&stream_p, 256 << 20, "private stream")?, read_capped(&choices_p, 256 << 20, "private choices")?);
         let kept_f = field(kept, "files")?;
         check_seal(&ends_b, field(kept_f, "ends")?, "ends file")?;
-        check_seal(&stream_b, field(kept_f, "stream")?, "private stream")?;
-        check_seal(&choices_b, field(kept_f, "choices")?, "private choices")?;
+        let (shdr, mut sbodies) = sealed_rows(&stream_b, field(kept_f, "stream")?, false)?;
+        let (chdr, mut cbodies) = sealed_rows(&choices_b, field(kept_f, "choices")?, true)?;
+        // On resume ends is rewritten. The two chains must still start with every previously kept byte.
+        for row in segments {
+            known(nat(row, "segment")? == seg, "a change of private segment")?;
+            for (name, bytes) in [("stream", &stream_b), ("choices", &choices_b)] {
+                let seal = field(field(row, "files")?, name)?;
+                let (len, _) = pair(seal).ok_or_else(|| missing("invalid segment prefix"))?;
+                let prefix = bytes.get(..len as usize).ok_or_else(|| missing("short segment prefix"))?;
+                check_seal(prefix, seal, name)?;
+                ensure(prefix.last() == Some(&b'\n'), "incomplete kept segment")?;
+            }
+        }
 
         let ends = json::parse(&ends_b).map_err(|_| bad("invalid JSON in ends file"))?;
         known(string(&ends, "format")? == "c600-k2-ends-1", "unknown ends format")?;
-        let (shdr, sbodies) = read_chain(&stream_b, "c600-k2-evidence-1", "private stream")?;
-        let (chdr, mut cbodies) = read_chain(&choices_b, "c600-k2-choices-1", "private choices")?;
         ensure(field(&ends, "header")? == &shdr && ["attempt", "build", "fixture", "unit"].iter().all(|k| field(&chdr, k).ok() == field(&shdr, k).ok()), "header mismatch across record files")?;
         let want_att = sha256_hex(format!("{}.evidence-{seg}", unit_name.replace('/', ".")).as_bytes());
         ensure(string(&shdr, "unit")? == unit_name && string(&shdr, "attempt")? == want_att, "private record belongs to another unit or attempt")?;
         ensure(string(&shdr, "build")? == prog, "private record belongs to another run")?;
         known(string(&shdr, "fixture")? == start_files, "the start facts are those of another start")?;
         if let Some(kind) = evidence::foreign(&sbodies) { return Err(missing(format!("the program wrote rows that this judge does not know: {kind}"))); }
+        let mut numbered = BTreeSet::new();
+        let mut inputs = BTreeSet::new();
+        for choice in &cbodies {
+            let kind = string(choice, "kind")?;
+            match kind {
+                "look" | "delivery" | "decision" | "press" | "pressed" => {
+                    let id = nat(choice, if kind == "pressed" { "press" } else { kind })?;
+                    ensure(id > 0 && numbered.insert((kind, id)), "a repeated choice number")?;
+                }
+                "dropped" => (),
+                _ => return Err(missing("unknown driver choice")),
+            }
+            if kind == "press" { ensure(inputs.insert(nat(choice,"row")?), "an input row was used twice")?; }
+        }
+        known(log.iter().filter(|r| is(r,"input")).all(|r| nat(r,"n").is_ok_and(|n| inputs.contains(&n))),
+            "a driver input without its press")?;
         for press in cbodies.iter_mut().filter(|r| string(r, "kind").ok() == Some("press")) {
             let row = nat(press, "row").ok().and_then(|n| log.get((n as usize).wrapping_sub(1)));
-            let put = row.filter(|r| string(r, "kind").ok() == Some("input")).and_then(|r| keys(r.get("action")?));
-            if let (Some(put), Value::Object(own)) = (put, press) { own.insert("keys".into(), put); }
+            let input = row.filter(|r| is(r,"input")).and_then(|r| r.get("action")).ok_or_else(|| missing("no input for a driver press"))?;
+            let put = keys(input);
+            if let Value::Object(own) = press {
+                own.remove("keys");
+                own.remove("input");
+                if let Some(put) = put { own.insert("keys".into(), put); }
+                if let Some(action) = input.get("do") { own.insert("input".into(),action.clone()); }
+            }
         }
         for l in list(&ends, "launches")? {
             let w = field(l, "works")?;
@@ -469,10 +535,17 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             let sj = pair(seal).ok_or_else(|| missing("unreadable seal of the solve journal"))?.1;
             ensure(sj == string(&end_solves[i], "journal")?, "closing sealed journal disagrees with ends")?;
             check_seal(&read_capped(&folder.join("journal"), 256 << 20, "solve journal")?, seal, "solve journal")?;
+            let notes = folder.join(c600_session::NOTES);
+            if let Some(seal) = sealed_f.get(&format!("{rel}/{}",c600_session::NOTES)) {
+                check_seal(&read_capped(&notes, 256 << 20, "origin notes")?, seal, "origin notes")?;
+            } else {
+                known(!notes.try_exists()?, "origin notes without a closing seal")?;
+            }
             folders.push(folder);
             rels.push(rel);
         }
         let (ev_out, lost) = if task == "ES" { evidence::evidence_to_exit(&stream_p, &ends_p, &folders)? } else { (crate::evidence(&stream_p, &ends_p, &folders)?, vec![]) };
+        known_exits(&log, &mut sbodies);
         if field(&ev_out, "works")?.get("dispatch") == Some(&Value::Null) || field(&ev_out, "works")?.get("job") == Some(&Value::Null) {
             return Err(missing("unconfirmed work counts in evidence"));
         }
@@ -538,7 +611,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         } else if judged { return Err(missing("no handoff of matched pictures was given")); }
 
         // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
-        let ends = || general_ends(&sbodies, &cbodies, &rested(&log, &sbodies));
+        let ends = || general_ends(&sbodies, &cbodies);
         let general = || ends().and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared));
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
@@ -664,7 +737,7 @@ mod tests {
             let fields = [("kind", text(kind)), ("launch", int(2))].into_iter().chain(own.iter().cloned());
             Value::Object(fields.map(|(k, v)| (k.to_owned(), v)).collect())
         };
-        let ends = |rows: &[Value], choices: &[Value]| general_ends(rows, choices, &BTreeSet::new());
+        let ends = general_ends;
         let whole = [row("stop", &[("lost", int(0))]), row("exit", &[("code", int(0))])];
         let cases = [
             (vec![row("exit", &[("code", int(1))])], vec![]),

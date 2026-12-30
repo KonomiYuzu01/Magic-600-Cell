@@ -4,7 +4,7 @@ use super::*;
 use m1::{is, n, one, s, taken, Check, Outcome::{self, *}, Picture};
 use record::{effort, Act, Press, Record, Save, Sight};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use unit::{rested, UNSAVED_EXIT};
+use unit::{rested, ended_launch};
 
 mod mechanics;
 mod reader;
@@ -159,7 +159,7 @@ impl<'a> Unit<'a> {
     fn maker(&self, record: &Record<'a>, entry: &Value, act: &Check<Act<'a>>) -> Maker {
         let origin = entry.get("origin").unwrap_or(&Value::Null);
         match s(origin, "kind") {
-            Ok("macro") => return Maker::Macro,
+            Ok("macro") => return if resolved(entry) { Maker::Macro } else { Maker::Unsure },
             Ok("script") => {}
             _ => return Maker::Hand,
         }
@@ -257,8 +257,7 @@ fn boundary(unit: &Unit, commits: &[Commit], history: &Check<History>, told: &mu
     let has = |kind: &str, bad: &dyn Fn(&Value) -> bool| unit.rows.iter().any(|r| is(r, kind) && bad(r));
     if has("refused", &|r| n(r, "actions") != Ok(0)) { told.add(2, Failed, "a refused command changed something"); }
     let rested = rested(unit.log, unit.rows);
-    let ended = |r: &Value| n(r, "code").is_ok_and(|code| code == 0 || code == UNSAVED_EXIT && n(r, "launch").is_ok_and(|l| rested.contains(&l)));
-    if has("end", &|r| s(r, "fate") == Ok("unknown_outcome")) || has("exit", &|r| !ended(r)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows) {
+    if has("end", &|r| s(r, "fate") == Ok("unknown_outcome")) || has("exit", &|r| !ended_launch(r,&rested)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows) {
         told.add(2, Unprovable, "a command, an input or a launch without a known end");
     }
     let Some((scramble, seed)) = scramble.and_then(|e| Some((word(e).ok()?, n(e.get("origin")?, "seed").ok()?))) else {
@@ -292,7 +291,17 @@ fn longest_run(scramble: &[i32], words: &[Vec<i32>]) -> usize {
     let inverse: Vec<i32> = scramble.iter().rev().map(|m| -m).collect();
     let held = |size: usize| {
         let known: HashSet<&[i32]> = scramble.windows(size).chain(inverse.windows(size)).collect();
-        words.iter().any(|word| word.windows(size).any(|run| known.contains(run)))
+        words.iter().any(|word| {
+            if word.windows(size).any(|run| known.contains(run)) { return true }
+            // Keep the raw witness too. Test every reduced prefix before a later move can cancel it.
+            let mut reduced = Vec::new();
+            for &m in word {
+                if reduced.last() == Some(&-m) { reduced.pop(); continue }
+                reduced.push(m);
+                if reduced.len() >= size && known.contains(&reduced[reduced.len()-size..]) { return true }
+            }
+            false
+        })
     };
     (1..=RUN).take_while(|&size| held(size)).count()
 }
@@ -318,6 +327,11 @@ struct Share {
 
 fn enough(credits: u64, hand: u64) -> bool {
     credits >= 1 && credits >= 19 * hand
+}
+
+fn resolved(entry: &Value) -> bool {
+    entry.get("origin").is_some_and(|o| n(o,"version").is_ok_and(|v| v > 0) && s(o,"record").is_ok_and(|r| r.starts_with("macro/")))
+        && s(entry,"origin_digest").is_ok_and(digest)
 }
 
 fn share(unit: &Unit, commits: &[Commit], walk: &Walk) -> Share {
@@ -361,6 +375,9 @@ fn factors(unit: &Unit, record: &Record, bar: &Bar, commits: &[Commit], walk: &W
     }
     for commit in commits {
         let shown = commit.act.as_ref().map_err(|&outcome| outcome).and_then(|act| record.shown(commit.entry, act));
+        if commit.entry.get("origin").is_some_and(|o| is(o,"macro")) && !resolved(commit.entry) {
+            told.add(3,Unprovable,"no version proves whose macro this was");
+        }
         let why = format!("the record does not show that the result of commit {} stood on the screen", commit.number);
         told.take(3, shown, &why);
     }

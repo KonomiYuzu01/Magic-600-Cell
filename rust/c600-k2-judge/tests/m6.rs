@@ -1,6 +1,7 @@
 //! M6 and M10 with real solves and a closed world on disk. Only what would require a window, the two streams and the picture matches, is
 //! written here, as the program and the driver write it.
 mod support;
+mod attack;
 use c600_command::{CheckedFile, DocumentKind, Documents, Error, ImportPlan, LogFormat, Reserved};
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{Outcome::{self, *}, Picture};
@@ -751,6 +752,18 @@ fn build_takeover() -> Unit {
 fn takeover() -> Unit {
     static UNIT: OnceLock<Unit> = OnceLock::new();
     UNIT.get_or_init(build_takeover).clone()
+}
+
+#[test]
+fn attack_units_with_files() {
+    for (task, unit, row) in [("M6",practice(),"file.document.open"), ("M10",takeover(),"file.log.export")] {
+        let mut failed = unit.clone();
+        failed.unsent(unit.sent(row)[0]);
+        attack::pair(task,&unit.rows,&unit.driver,&failed.rows,|s,d| {
+            let judge = if task=="M6" {m6} else {m10};
+            judge(&unit.report,s,d,&unit.pictures,Ok(&unit.initial),&unit.kept).0
+        });
+    }
 }
 
 const BACKUP: &str = "files/backup.c600log";

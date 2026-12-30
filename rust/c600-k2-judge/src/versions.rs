@@ -8,6 +8,23 @@ use std::collections::{BTreeMap, BTreeSet};
 const UNSAID: &str = "unsaid";
 const MAX_DEPTH: usize = 64;
 
+/// Keep equality of macro references (including references in a worksheet) without echoing typed names.
+fn private_name(name: &str) -> String {
+    if name.starts_with("macro/") { format!("macro/{}",sha256_hex(name.as_bytes())) } else { name.to_owned() }
+}
+
+fn hide_names(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(hide_names),
+        Value::Object(fields) => for (k,v) in fields {
+            if k == "record" {
+                if let Value::String(name) = v { *name = private_name(name); }
+            } else { hide_names(v); }
+        },
+        _ => (),
+    }
+}
+
 fn merge_mark(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
     match (a, b) {
         (Some("parts"), _) | (_, Some("parts")) => Some("parts"),
@@ -25,6 +42,7 @@ struct Held {
 /// Every name stands here as its digest: the solver typed it.
 #[derive(Default)]
 pub(crate) struct Versions {
+    phases: BTreeMap<String, Value>,
     /// Provenance blocks seen in the journal, by SHA-256, for walking `parts`.
     blocks: BTreeMap<String, String>,
     /// Content pins retain the mark across a rename, another phase or a recording.
@@ -91,7 +109,7 @@ impl Versions {
         tx: &Value,
         origin: &Value,
         note_import: Option<&str>,
-        row: Value,
+        mut row: Value,
     ) -> Result<Value> {
         if let Some(list) = tx.get("blocks").and_then(Value::as_array) {
             for b in list.iter().filter_map(Value::as_str) { self.keep_block(b); }
@@ -166,7 +184,10 @@ impl Versions {
                 payload.get("letters").unwrap_or(&Value::Null)
             } else { payload };
             let pin = object([("record", text(name)), ("version", int(index.version(name))), ("digest", text(hash))]);
-            records.insert(name.to_owned(), object([("pin", pin), ("value", data.clone())]));
+            if m1::library::PHASES.contains(&name) { self.phases.insert(name.into(),pin.clone()); }
+            let mut item = object([("pin", pin), ("value", data.clone())]);
+            hide_names(&mut item);
+            records.insert(private_name(name), item);
         }
         let mut origin_digest = Value::Null;
         if source.get("kind") == Some(&text("macro")) {
@@ -176,6 +197,24 @@ impl Versions {
                 origin_digest = history::writes(&saved).find(|w| w.get("name") == source.get("record"))
                     .and_then(|w| w.get("value")?.get("object")).cloned().unwrap_or(Value::Null);
             }
+            if origin_digest == Value::Null { return Err(missing("macro origin has no recorded version")) }
+            if string(tx,"kind")? == "commit" && string(tx,"row")? != "session.undo.partial" {
+                // The host hashed the original draft. Bind that hash to the same reads with private names removed.
+                let mut reads = vec![object([("record",text(name)),("version",field(source,"version")?.clone()),("digest",origin_digest.clone())])];
+                for phase in m1::library::PHASES {
+                    reads.push(self.phases.get(phase).cloned().unwrap_or_else(||
+                        object([("record",text(phase)),("version",int(0)),("digest",text(""))])));
+                }
+                let letters = field(&row,"steps")?;
+                let command = m1::library::draft_digest(letters,reads.clone());
+                hide_names(&mut reads[0]);
+                let pins = m1::library::draft_digest(letters,reads);
+                row = extend(row,[("draft_binding",object([("command",text(&command)),("pins",text(&pins))]))]);
+            }
+            if source == origin && string(tx, "kind")? == "commit" {
+                let saved = input.object(origin_digest.as_str().ok_or_else(|| bad("macro object"))?)?;
+                ensure(word(field(field(&saved,"payload")?,"letters")?)? == string(tx,"literal")?, "macro origin differs from word")?;
+            }
         }
         pin_mark |= origin_digest.as_str().is_some_and(|d| self.imports.contains(d));
         let mark = direct.or_else(|| pin_mark.then_some("parts"));
@@ -184,6 +223,9 @@ impl Versions {
             for hash in written_hashes {
                 self.imports.insert(hash);
             }
+        }
+        if let Value::Object(fields) = &mut row {
+            if let Some(origin) = fields.get_mut("origin") { hide_names(origin); }
         }
         Ok(extend(row, [
             ("records", Value::Object(records)),
@@ -268,7 +310,8 @@ impl Versions {
         // A macro with a way of the table in it, or around it, is still that macro.
         let beside = origin.get("from").filter(|from| from.get("kind") == Some(&text("macro")));
         let origin = beside.filter(|_| origin.get("kind") == Some(&text("way"))).unwrap_or(origin);
-        let from = match (string(tx, "row")?, string(tx, "kind")?, string(origin, "kind")?) {
+        let kind = if *origin == Value::Null { "" } else { string(origin, "kind")? };
+        let from = match (string(tx, "row")?, string(tx, "kind")?, kind) {
             ("recording.convert", "record", _) => Some(self.converted(input, tx)?),
             ("macro.save", "record", _) => self.stored(input, index, tx)?,
             (_, "commit", "turn") => None,
@@ -294,15 +337,20 @@ impl Versions {
         let held = self.held.get(&sha256_hex(name.as_bytes()));
         let held = held.ok_or_else(|| bad("a conversion of a recording that does not stand before it"))?;
         let payload = field(&content, "payload")?;
-        let fits = if source.is_some() {
+        if source.is_some() {
             let given = string(field(payload, "source")?, "recording")? == held.recording;
             ensure(given, "a conversion of another recording than the one that stands before it")?;
-            true
         } else {
-            word(field(field(field(payload, "worksheet")?, "phases")?, "macro")?)? == held.literal
-        };
+            // recording.convert uses Worksheet::from_draft on the bare letters. No other phase or pin survives.
+            let letters = field(field(field(payload, "worksheet")?, "phases")?, "macro")?;
+            let empty = Value::Array(vec![]);
+            let phases = object([("prepare",empty.clone()), ("macro",letters.clone()), ("cleanup",empty.clone())]);
+            let sheet = object([("phases",phases), ("roles",empty), ("reference",Value::Null)]);
+            ensure(payload == &object([("worksheet",sheet)]), "unexpected fields in a recording draft")?;
+            ensure(word(letters)? == held.literal, "a conversion of another recording than the one in the journal")?;
+        }
         self.words.insert(held.literal.clone());
-        Ok((if fits { &held.recording } else { UNSAID }.into(), held.literal.clone()))
+        Ok((held.recording.clone(), held.literal.clone()))
     }
 
     /// A macro of a stored word pins the record and the digest of its value, and one of an entry of the history names it:
