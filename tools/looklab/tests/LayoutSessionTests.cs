@@ -12,6 +12,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> HandTests() => new (string, Action)[]
     {
         (nameof(HandOneGesture), HandOneGesture),
+        (nameof(HandNamesTheInputThatChangedIt), HandNamesTheInputThatChangedIt),
         (nameof(HandSkipsWindowChanges), HandSkipsWindowChanges),
         (nameof(HandTurnThenSwitch), HandTurnThenSwitch),
         (nameof(HandMissingParts), HandMissingParts),
@@ -56,6 +57,37 @@ internal static partial class Program
         w.Arrange(.6); w.Frame();
         Console.WriteLine($"Layout payloads: scale {host.Hand[1].Length}, divider {host.Hand[2].Length}");
         Check(host.Hand.Values.All(s => s.Length <= 512), "an ordinary step is too large");
+    }
+
+    private static void HandNamesTheInputThatChangedIt()
+    {
+        long now = 0; bool busy = false;
+        var host = new K2C1Host();
+        var w = HandWindow(host, () => busy);
+        var told = new List<long>();
+        w.Overlay.PressNow = () => now; w.Overlay.TellsPress = told.Add; w.Model.Changed += w.Overlay.LayoutChangesNow;
+        // The window hears of the change while the input is at work, and records the layout when the frame is laid out again.
+        void Change(long press, double ratio, string input)
+        {
+            w.Overlay.LayoutInput(UserEvent.Click(input));
+            now = press; w.Model.SetPairArrangement(w.Model.PairArrangement, ratio); now = 0;
+        }
+        Change(7, .6, "a"); w.Tracker.Record(); w.Frame();
+        Equal(string.Join(" ", told), "7");
+        // A key that changed nothing, and after it a change that no input made: the last press is not named for it.
+        w.Overlay.LayoutInput(UserEvent.Key("K")); w.Arrange(.65); w.Frame();
+        Equal(string.Join(" ", told), "7 0", "a press that changed nothing was named");
+        // An undo puts a stored layout back and stores nothing. Its input is not named for the next change, which nobody made.
+        now = 8; w.Press(K2C1Undo); now = 0; w.Overlay.LayoutTaken();
+        Equal(w.Model.PairRatio, .6);
+        w.Arrange(.72); w.Frame();
+        Equal(string.Join(" ", told), "7 0 0", "the input of an undo was named");
+        // Two that wait keep their own, and a drag is one step under the press that began it.
+        busy = true;
+        Change(9, .5, "c"); w.Tracker.Record();
+        Change(10, .55, "d"); w.Tracker.Record(); w.Arrange(.57);
+        busy = false; w.Frame();
+        Equal(string.Join(" ", told), "7 0 0 9 10", "steps that waited");
     }
 
     private static void HandSkipsWindowChanges()

@@ -7,7 +7,7 @@ public partial class Shell
 {
     private HostLibrary? _evidence;
     private System.Collections.Generic.Dictionary<long, long>? _downs;
-    private long _received;
+    private long _received, _dragged;
 
     // Read once, before host creation consumes the inherited pipe.
     private void BeginEvidence(HostLibrary library)
@@ -35,6 +35,13 @@ public partial class Shell
         Shown();
         chrome.HelpOpened = topic => library.EvidenceNamed(1, 0, topic);
         chrome.DensityChanged = (was, now) => library.Evidence(15, was, (ulong)now);
+        var layouts = ShellAdapters.Overlay.Session;
+        layouts.PressNow = () => _received != 0 ? _received : _dragged;
+        layouts.TellsPress = by => library.Evidence(17, by);
+        chrome.Frame.Model.Changed += layouts.LayoutChangesNow;
+        chrome.Frame.LabelsChanged += layouts.LayoutChangesNow;
+        // After everybody who hears of the new frame, the layout history among them.
+        chrome.Frame.Rebuilt += () => Callable.From(layouts.LayoutTaken).CallDeferred();
     }
 
     // Every event is heard where it comes in, before _Input: an open list takes its events there, and the editor the keys of its own rows.
@@ -49,10 +56,15 @@ public partial class Shell
         if (input is InputEventKey { Pressed: true, Echo: false } or InputEventMouseButton { Pressed: true })
         {
             _downs![code] = _received = EventLog.Now();
+            _dragged = 0;
             _evidence!.Evidence(1, _received);
             return;
         }
         _received = 0;
+        // A drag changes the layout while the pointer moves, and that is the act of the press that began it.
+        _dragged = 0;
+        if (input is InputEventMouseMotion move && (move.ButtonMask & MouseButtonMask.Left) != 0)
+            _downs!.TryGetValue(HeldInput.Button((long)MouseButton.Left), out _dragged);
         if (_downs != null && input is InputEventKey { Pressed: false } or InputEventMouseButton { Pressed: false })
             _downs.Remove(code, out _received);
         else if (input is InputEventKey { Echo: true }) _downs!.TryGetValue(code, out _received);

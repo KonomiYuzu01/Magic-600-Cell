@@ -3473,6 +3473,32 @@ class Private(Case):
 
     # -- 6 --
 
+    def test_6_a_segment_that_the_evidence_never_named_is_not_taken_for_one(self):
+        """The disk or the driver fails between the segment's folder and the row that says it. The next driver uses the same number."""
+        for fault in (OSError(28, "full"), Died()):
+            for row in range(1, 4):  # the heads of both files, and the ends
+                with self.subTest(fault=type(fault).__name__, row=row):
+                    self.setUp()
+                    calls, real, ends = [], private_record.Chain.add, private_record.replaced
+
+                    def met(step, *given):
+                        calls.append(step)
+                        if len(calls) == row:
+                            raise fault
+                        return step(*given)
+                    with mock.patch.object(private_record.Chain, "add", lambda chain, one: met(real, chain, one)), \
+                            mock.patch.object(private_record, "replaced", lambda *given: met(ends, *given)):
+                        try:
+                            self.play(self.recorded(long=True), act(press("U")))
+                        except Died:
+                            pass
+                    result = self.play(self.recorded(long=True), act(press("U")), finish())
+                    self.ends(result, "finish", "finished")
+                    named = [folder.name for folder in self.root.iterdir()]
+                    self.assertEqual((sum(name.startswith("run1.M1.1.evidence-1-") for name in named), sum(name.startswith("left-") for name in named)), (1, 1), named)
+                    self.assertEqual(result["record"], "kept")
+                    self.assertEqual(self.read(), 0)
+
     def test_r5_a_wait_that_is_given_up_is_given_up_once(self):
         """A program that never says that a result stands costs its ten seconds once and not before each action."""
         self.straight()

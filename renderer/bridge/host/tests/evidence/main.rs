@@ -138,6 +138,10 @@ fn works(told: &Told) -> Vec<Work> {
             "stop" => &["lost"],
             "press" => &["id"],
             "pressed" => &["id", "press"],
+            "dispatch" if row.get("layout_press").is_some() => {
+                assert_eq!(word(row, "row"), sha256_hex(b"work.layout.set"), "only a stored layout names the input that changed it");
+                &["id", "press", "events", "row", "previews", "look", "decision", "layout_press"]
+            }
             "dispatch" => &["id", "press", "events", "row", "previews", "look", "decision"],
             "refused" => &["id", "work", "command", "press", "actions"],
             "previews" => &["opening", "id", "order", "state", "command", "last", "actions"],
@@ -673,6 +677,10 @@ fn what_was_found_shown_and_saved_has_a_row() {
     let views: Vec<_> = of("view").iter().map(|row| (word(row, "row").to_owned(), number(row, "look"))).collect();
     assert_eq!(views, [(sha256_hex(b"analyse"), 1), (sha256_hex(b"solve"), 0)]);
     assert_eq!(["press", "was", "now"].map(|name| number(one("density"), name)), [502, 1, 0]);
+    // The first stored layout names the input that changed it, long over by then. Of the second nobody knew one, nor of the third.
+    let layouts: Vec<_> = of("dispatch").into_iter().filter(|row| word(row, "row") == sha256_hex(b"work.layout.set"))
+        .map(|row| (number(row, "press"), row.get("layout_press").and_then(Value::as_i64))).collect();
+    assert_eq!(layouts, [(0, Some(502)), (0, None), (0, None)]);
 }
 
 #[test]

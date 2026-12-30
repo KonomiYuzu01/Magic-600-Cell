@@ -15,6 +15,8 @@ left its segment as it is, open, and the next driver begins another. A record th
 only if it contradicts itself. If the disk did not take a row, or the program ended inside of one, the segment stays open, the unit rests, and the
 next driver begins another segment.
 
+A folder whose name begins with `left-` is no segment: its driver ended before the evidence knew of it.
+
 The evidence says in rows of the kind `record` what became of each segment, by `state`:
     began, goes on    segment, starts               how many frames each solve's journal had when the segment began
     kept              segment, counts, solves, files    counts: {looks, deliveries, decisions, presses} of the attempt up to here; solves: their
@@ -340,6 +342,10 @@ class Record:
                 if not (COPY.fullmatch(folder.name) and (folder.parent / JOURNAL).is_file())}
 
     def new(self) -> None:
+        # The evidence knows of no segment with this number. A folder that has it was left by a driver that died or met a full disk before it could
+        # say so. It is kept, under a name that is no segment's: with two of one number nobody could tell which one counts.
+        for left in [*self.root.glob(f"{self.name}-{self.segment}-*")]:
+            left.rename(left.with_name(f"left-{left.name}"))
         folder = self.root / f"{self.name}-{self.segment}-{secrets.token_hex(16)}"
         folder.mkdir(mode=0o700)  # for this user alone, and never one that is there already
         self.paths = self.files(folder)
