@@ -1740,6 +1740,7 @@ mod tests {
             to: Some(to),
             from,
             thread: Some(thread),
+            watch: Arc::default(),
             opening,
             failure: None,
             opened: None,

@@ -711,10 +711,17 @@ fn never_cut_history_drawn_as_whole() {
 #[test]
 fn never_a_refused_tree_told_as_cancelled_when_its_solve_closes() {
     let mut run = HostRun::open_durable("refused-a");
-    unsafe { (*run.host).watch_pose_trees(Some(Arc::new(|| panic!("on purpose")))) };
+    let ends = clock::ThreadEnds::new();
+    let mark = ends.mark();
+    unsafe {
+        (*run.host).watch_pose_trees(Some(Arc::new(move || {
+            mark();
+            panic!("on purpose")
+        })));
+    }
     let job = run.ask_pose_tree("0", false).expect("the job starts");
-    // Nothing that is asked of the host here may take the answer.
-    thread::sleep(Duration::from_millis(500));
+    // Only the worker's own end is waited for: nothing that is asked of the host here may take the answer.
+    ends.wait("the worker that fails");
     run.switch_to_fresh_jumbled("refused-b");
     let (record, why) = view_result(run.host, job).expect("the end of the job");
     assert_eq!(record.status, M6H_VIEW_STATUS_REFUSED);
