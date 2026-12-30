@@ -80,6 +80,8 @@ use crate::command_store::HistoryReader;
 use crate::place;
 use crate::types::code;
 
+#[doc(hidden)]
+pub use crate::place::{on_durable_step, on_sync_directory};
 pub use links::Version;
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
@@ -302,12 +304,14 @@ pub trait Files: Send + Sync {
     fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
         self.reached(&place.name)?;
         let folder = place.folder()?.clone();
+        let owner = place.owner.clone();
         let name = place.name.clone();
         let mut named = false;
         let written = folder.whole(&place, bytes, |new, path| {
             std::fs::rename(new, path)?;
             named = true;
-            folder.sync()
+            place::durable_step("rename", path);
+            folder.sync_readback(&name, bytes, &owner)
         });
         written.map_err(|e| match named {
             true => Error::new(
@@ -487,29 +491,41 @@ impl Root {
         bytes: &[u8],
         publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
+        struct Guard(PathBuf, c600_platform::legacy::EntryMetadata);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if c600_platform::legacy::entry_metadata(&self.0).is_ok_and(|n| place::same_temp(&self.1, None, &n)) {
+                    let _ = place::remove_file(&self.0);
+                }
+            }
+        }
         let name = &place.at.name;
         self.file(name)?;
-        let (new, mut out) =
-            place::temporary(&self.path, |p| std::fs::OpenOptions::new().write(true).create_new(true).open(p))?;
+        let open_new = |p: &Path| std::fs::OpenOptions::new().write(true).create_new(true).open(p);
+        let (new, mut out) = place::temporary(&self.path, open_new)?;
+        let _guard = Guard(new.clone(), c600_platform::legacy::entry_metadata(&new)?);
         let written = out.write_all(bytes).and_then(|()| out.sync_all());
         drop(out);
-        let done = written.and_then(|()| place.naming(|| publish(&new, &self.file(name)?)));
-        if done.is_err() {
-            let _ = std::fs::remove_file(&new);
-        }
-        done
+        written.is_ok().then(|| place::durable_step("temp_sync", &new));
+        written.and_then(|()| place.naming(|| publish(&new, &self.file(name)?)))
     }
 
     /// Makes the names in the folder last, where the file system can be asked for it. A network share cannot: the file
     /// itself is synced there, and that is all that a save has to go by.
     fn sync(&self) -> io::Result<()> {
-        if pass(Point::Syncs) == Some(false) {
-            return Err(io::Error::other("a test's folder does not sync"));
+        self.sync_confirmed().map(drop)
+    }
+    fn sync_confirmed(&self) -> io::Result<bool> {
+        (pass(Point::Syncs) != Some(false))
+            .then(|| place::sync_dir(&self.path, true))
+            .unwrap_or_else(|| Err(io::Error::other("a test's folder does not sync")))
+    }
+    fn sync_readback(&self, name: &str, bytes: &[u8], owner: &Places) -> io::Result<()> {
+        if !self.sync_confirmed()? {
+            (self.read(name)? == bytes).then_some(()).ok_or_else(|| io::Error::other("readback mismatch"))?;
+            owner.set_unconfirmed(true);
         }
-        match c600_platform::sync_directory(&self.path) {
-            Err(error) if c600_platform::no_directory_barrier(&error) => Ok(()),
-            done => done,
-        }
+        Ok(())
     }
 
     /// Writes `bytes` at `name` when nothing has it, and syncs the folder's entry then ([`Files::create`]).
@@ -525,7 +541,8 @@ impl Root {
         self.whole(place, bytes, |new, path| {
             std::fs::hard_link(new, path)?;
             std::fs::remove_file(new)?;
-            self.sync().and_then(|()| self.check()).inspect_err(|_| {
+            place::durable_step("create", path);
+            self.sync_readback(&place.at.name, bytes, &place.owner).and_then(|()| self.check()).inspect_err(|_| {
                 // In another folder the name is another file's.
                 if self.check().is_ok() {
                     let _ = std::fs::remove_file(path);
@@ -566,24 +583,31 @@ impl FilePlace {
 /// not take it from a thread that may still write; a stop does, since the export that it stops writes nothing any more.
 /// Clones are one table.
 #[derive(Clone, Default)]
-pub struct Places(Arc<Mutex<Vec<Weak<FilePlace>>>>);
+pub struct Places(Arc<Mutex<(Vec<Weak<FilePlace>>, bool)>>);
 
 impl Places {
+    pub(crate) fn set_unconfirmed(&self, v: bool) -> bool {
+        std::mem::replace(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner).1, v)
+    }
+    pub(crate) fn take_notice(&self) -> Option<(&'static str, Value)> {
+        self.set_unconfirmed(false).then(|| ("unconfirmed", text(place::UNCONFIRMED_BARRIER)))
+    }
+
     /// Reserve a new file, skipping a candidate only when its place is already held.
     pub fn acquire(&self, files: &dyn Files, name: &str) -> Result<Option<Place>, Error> {
-        Ok(self.take(files.place(name, true)?).map(|at| Place { name: name.to_owned(), at }))
+        Ok(self.take(files.place(name, true)?).map(|at| Place { name: name.to_owned(), at, owner: self.clone() }))
     }
 
     /// Takes `place`, unless something has it or may have it.
     fn take(&self, place: FilePlace) -> Option<Arc<FilePlace>> {
-        let mut places = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        places.retain(|held| held.strong_count() > 0);
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.0.retain(|held| held.strong_count() > 0);
         let free = |held: &Weak<FilePlace>| held.upgrade().is_none_or(|held| held.same(&place) == Some(false));
-        if !places.iter().all(free) {
+        if !inner.0.iter().all(free) {
             return None;
         }
         let place = Arc::new(place);
-        places.push(Arc::downgrade(&place));
+        inner.0.push(Arc::downgrade(&place));
         Some(place)
     }
 }
@@ -1179,6 +1203,7 @@ fn before(parents: &BTreeMap<String, Option<String>>, ancestor: Option<&str>, no
 // ----- the service -----
 
 /// One open document other than the live session.
+#[derive(Clone)]
 struct Doc {
     /// The number that this opening has, and no other document or opening of the store's life.
     number: u64,
@@ -1222,6 +1247,7 @@ impl Doc {
 pub struct Place {
     name: String,
     at: Arc<FilePlace>,
+    owner: Places,
 }
 
 impl Place {
@@ -1253,11 +1279,17 @@ struct Check {
 }
 
 /// What became of the drafts that the last exit left in the session's own log.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Drafts {
     opening: generation::Opening,
     /// The SHA-256 of the session's log in its solve folder, as this opening read, kept or wrote it last.
     seen: Option<String>,
+    menu: Option<c600_kernel::IdentityBlock>,
+    selected_tabs: Option<(String, Vec<crate::persist::backup::Tab>)>,
+    written_logs: BTreeMap<String, bool>,
+    written_heads: Vec<generation::Head>,
+    good: Vec<String>,
+    swept: bool,
     /// Why the last look at that log failed.
     unseen: Option<Error>,
     /// Inventory represented by the last complete restore, save or selection.
@@ -1557,6 +1589,7 @@ impl DocumentStore {
         json::object([
             ("back", names(&self.drafts.back)),
             ("kept", names(&self.drafts.kept)),
+            ("good", names(&self.drafts.good)),
             ("unread", self.drafts.opening.error().or(self.drafts.unseen.as_ref()).map_or(Value::Null, error_json)),
         ])
     }
@@ -1682,7 +1715,7 @@ impl DocumentStore {
                 taken.ok_or_else(|| refused("in use by another document, a save or an export"))?
             }
         };
-        Ok(Place { name: name.to_owned(), at })
+        Ok(Place { name: name.to_owned(), at, owner: self.places.clone() })
     }
 }
 
@@ -1995,7 +2028,7 @@ fn claim(held: &mut impl Held, make: bool) -> Result<Option<Place>, Error> {
                     .places
                     .take(at)
                     .ok_or_else(|| Error::new(layer_code::ARGUMENT_FORM, format!("`{name}` is in use")))?;
-                Ok(Place { name, at })
+                Ok(Place { name, at, owner: s.places.clone() })
             })
             .transpose()
         });
@@ -2186,6 +2219,7 @@ fn write_document(
         });
     }
     let before = saved.filter(|_| sure);
+    place.owner.set_unconfirmed(false);
     if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
@@ -2212,7 +2246,10 @@ fn write_document(
             (doc.detached, doc.link, doc.note) = (None, None, None);
             (doc.file, doc.saved, doc.sure) = (Some(place), Some(sha256), true);
         });
-        Ok(filled(store.told(current.ok().map(|()| document), Some(&file)), written))
+        Ok(filled(
+            filled(store.told(current.ok().map(|()| document), Some(&file)), written),
+            store.places.take_notice(),
+        ))
     })
 }
 
@@ -2221,8 +2258,8 @@ fn logged(held: &mut impl Held, written: Option<(&str, &[u8])>) -> Result<Value,
     let written = written.map(|(file, bytes)| (text(file), text(&sha256_hex(bytes)), Value::Bool(false)));
     let (file, sha256, dirty) = written.unwrap_or((Value::Null, Value::Null, Value::Null));
     held.with(|store| {
-        let told = store.told(Some(SESSION_DOCUMENT), None);
-        Ok(filled(told, [("made", Value::Bool(false)), ("file", file), ("sha256", sha256), ("dirty", dirty)]))
+        let fields = [("made", Value::Bool(false)), ("file", file), ("sha256", sha256), ("dirty", dirty)];
+        Ok(filled(filled(store.told(Some(SESSION_DOCUMENT), None), fields), store.places.take_notice()))
     })
 }
 
@@ -2235,8 +2272,10 @@ fn write_log(
     drafts: Option<bool>,
     written: &mut Vec<Value>,
 ) -> Result<(), Error> {
+    let hash = sha256_hex(bytes);
     let files = held.with(|s| {
-        if drafts.is_some() {
+        if let Some(dirty) = drafts {
+            s.drafts.written_logs.insert(hash.clone(), dirty);
             return Ok(s.own());
         }
         if let Some((_, hash)) = s.saved_as.as_mut().filter(|(p, _)| Arc::ptr_eq(&p.at, &place.at)) {
@@ -2244,7 +2283,6 @@ fn write_log(
         }
         Ok(s.files.clone())
     })?;
-    let hash = sha256_hex(bytes);
     let done = files.write_at(place.clone(), bytes, &mut || {
         written.push(json::object([("file", text(&place.name)), ("sha256", text(&hash))]));
     });
@@ -2274,13 +2312,16 @@ fn save_log(
     let pending = snapshot.map(|input| input.prepare(drafts.map(|_| bytes))).transpose()?;
     write_log(held, place, bytes, drafts, written)?;
     if let Some(pending) = pending {
-        pending.commit(held)?;
+        pending.commit(held, true)?;
     }
     Ok(())
 }
 
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
-    let chosen = held.with(|s| Ok(destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone()))))?;
+    let chosen = held.with(|s| {
+        s.places.set_unconfirmed(false);
+        Ok(destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone())))
+    })?;
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let (place, drafts) = match chosen {
@@ -2337,12 +2378,16 @@ fn read_drafts(bytes: &[u8]) -> Option<Vec<Option<Draft>>> {
 
 /// A recovery file is created or verified while its place is held. Skip occupied names.
 fn keep(held: &mut impl Held, kind: &str, bytes: &[u8]) -> Result<String, Error> {
-    let (files, places, name) = held.with(|s| Ok((s.own(), s.places.clone(), s.session_file.clone())))?;
-    let stem = name.strip_suffix(LOG_SUFFIX).unwrap_or(&name);
+    let name = held.with(|s| Ok(s.session_file.clone()))?;
+    let pfx = format!("{}.{kind}", name.strip_suffix(LOG_SUFFIX).unwrap_or(&name));
+    keep_named(held, &pfx, LOG_SUFFIX, kind == "unread", bytes)
+}
+fn keep_named(held: &mut impl Held, prefix: &str, suffix: &str, dedup: bool, bytes: &[u8]) -> Result<String, Error> {
+    let (files, places) = held.with(|s| Ok((s.own(), s.places.clone())))?;
     for number in 1u64.. {
-        let name = format!("{stem}.{kind}-{number}{LOG_SUFFIX}");
+        let name = format!("{prefix}-{number}{suffix}");
         let Some(place) = places.acquire(files.as_ref(), &name)? else { continue };
-        if files.create(&place, bytes)? || (kind == "unread" && files.read_at(&name, &place.at)? == bytes) {
+        if files.create(&place, bytes)? || (dedup && files.read_at(&name, &place.at)? == bytes) {
             return Ok(name);
         }
     }
@@ -2351,18 +2396,16 @@ fn keep(held: &mut impl Held, kind: &str, bytes: &[u8]) -> Result<String, Error>
 
 /// Takes the drafts out of the session's own log when nothing is unsaved: each was saved or discarded since, and none is to
 /// come back. In the session's turn.
-fn forget(held: &mut impl Held, written: &mut Vec<Value>) -> Result<(), Error> {
+fn forget(held: &mut impl Held, written: &mut Vec<Value>, allow_unconfirmed: bool) -> Result<(), Error> {
     if held.with(|s| Ok(s.private.is_some()))? {
         generation::require(held, false)?;
-        let input = held.with(|s| {
-            if s.unsaved() == 0 && s.drafts.saved_inventory != s.inventory {
-                generation::Input::take(s)
-            } else {
-                Ok(None)
-            }
-        })?;
-        if let Some(input) = input {
-            input.prepare(None)?.commit(held)?;
+        let take = |s: &mut DocumentStore| {
+            (s.unsaved() == 0 && s.drafts.saved_inventory != s.inventory)
+                .then(|| generation::Input::take(s))
+                .transpose()
+        };
+        if let Some(input) = held.with(take)?.flatten() {
+            input.prepare(None)?.commit(held, allow_unconfirmed)?;
         }
         return Ok(());
     }
@@ -2502,12 +2545,15 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
     };
     let fields = [("format", text(format)), ("file", text(&destination)), ("sha256", text(&sha256_hex(&bytes)))];
     let fields = fields.into_iter().chain(texts);
-    let answer = Value::Object(fields.map(|(key, value)| (key.to_owned(), value)).collect());
+    let mut answer = Value::Object(fields.map(|(key, value)| (key.to_owned(), value)).collect());
     unused(files.as_ref(), &destination, new)?;
     held.decide()?;
     let export = reserved.take().and_then(|e| e.downcast::<Export>().ok()).ok_or_else(cancelled)?;
+    let owner = export.place.owner.clone();
+    owner.set_unconfirmed(false);
     let mut named = false;
     let written = files.write_at(export.place, &bytes, &mut || {
+        answer = filled(answer.clone(), owner.take_notice());
         held.tell(&answer);
         named = true;
         pass(Point::Told);
@@ -2586,8 +2632,10 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
         generation::require(held, true)?;
         let mut written = Vec::new();
         for _ in 0..3 {
-            let ((live, snapshot), generation, journal) =
-                held.with(|s| Ok((s.save_input()?, s.inventory, s.by_journal)))?;
+            let ((live, snapshot), generation, journal) = held.with(|s| {
+                s.places.set_unconfirmed(false);
+                Ok((s.save_input()?, s.inventory, s.by_journal))
+            })?;
             let (open, unsaved) = (live.documents.len(), live.unsaved());
             let bytes = live.bytes();
             pass(Point::Taken);
@@ -2609,7 +2657,7 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                         );
                         return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
                     }
-                    forget(held, &mut written).map_err(|e| report(e, &written))?;
+                    forget(held, &mut written, true).map_err(|e| report(e, &written))?;
                     logged(held, None)?
                 }
                 Err(error) => return Err(report(error, &written)),
@@ -2774,9 +2822,13 @@ impl SharedDocuments {
         self.restore_with_menu(None)
     }
 
+    pub fn recover(&self) -> Result<(), Error> {
+        self.recover_with_menu(None)
+    }
+
     /// For the end of the session: takes the drafts that its log still holds out of it, once nothing is unsaved.
     pub fn forget(&self) -> Result<(), Error> {
-        in_turn(&mut self.clone(), 0, |s| forget(s, &mut Vec::new()))
+        in_turn(&mut self.clone(), 0, |s| forget(s, &mut Vec::new(), false))
     }
 }
 

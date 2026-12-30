@@ -117,6 +117,21 @@ impl SharedDocuments {
     pub fn restore_stoppable(&self, menu: Option<&IdentityBlock>, stop: &AtomicBool) -> Result<(), Error> {
         in_turn(&mut self.clone(), 0, |held| generation::restore(held, menu, stop, false))
     }
+
+    pub fn recover_with_menu(&self, menu: Option<&IdentityBlock>) -> Result<(), Error> {
+        self.recover_stoppable(menu, &AtomicBool::new(false))
+    }
+    pub fn recover_stoppable(&self, menu: Option<&IdentityBlock>, stop: &AtomicBool) -> Result<(), Error> {
+        self.recover_from(None, menu, stop)
+    }
+    pub fn recover_from(
+        &self,
+        file: Option<&str>,
+        menu: Option<&IdentityBlock>,
+        stop: &AtomicBool,
+    ) -> Result<(), Error> {
+        in_turn(&mut self.clone(), 0, |held| generation::recover(held, file, menu, stop))
+    }
 }
 
 impl Capture {
@@ -170,7 +185,7 @@ impl Capture {
         if !self.head.matches(&root)? {
             return Err(stale());
         }
-        crate::sync_directory(root.path.parent().unwrap()).map_err(storage)?;
+        place::sync_dir(root.path.parent().unwrap(), true).map_err(storage)?;
         let disk = private_disk();
         let (name, mut out) = loop {
             check_stop(stop)?;
@@ -270,20 +285,10 @@ impl Checkpoint {
         in_turn(&mut SharedDocuments(owner), 0, |held| {
             self.verify(stop)?;
             let artifact = generation::Artifact::archive(&self.name, &self.commitment, &self.root, stop)?;
-            generation::publish(
-                held,
-                &self.root,
-                artifact,
-                self.capture.generation,
-                || {
-                    check_stop(stop)?;
-                    if !self.capture.is_current() {
-                        return Err(stale());
-                    }
-                    Ok(())
-                },
-                &mut self.pending,
-            )
+            let tabs = Some(self.capture.snapshot.tabs.clone());
+            let args = ((artifact, tabs), (self.capture.generation, false), self.menu.as_ref());
+            let mut ok_cur = || (check_stop(stop)?, self.capture.is_current().then_some(()).ok_or_else(stale)).1;
+            generation::publish(held, &self.root, args, &mut ok_cur, &mut self.pending)
         })
     }
 }
