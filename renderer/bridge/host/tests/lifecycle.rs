@@ -2509,6 +2509,7 @@ fn a_caller_gets_what_it_got_before() {
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
             ("/drafts/unread", "null"),
+            ("/drafts/good", "[]"),
             ("/opening", "<varies>"),
             ("/document", "null"),
             ("/moments", "[]"),
@@ -2621,6 +2622,7 @@ fn a_failed_exit_keeps_the_session_and_its_unsaved_documents() {
                 run.drafted(&id);
                 let back = json::object([
                     ("back", Value::Array(vec![text(&id)])),
+                    ("good", Value::Array(vec![])),
                     ("kept", Value::Array(vec![])),
                     ("unread", Value::Null),
                 ]);

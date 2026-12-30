@@ -883,6 +883,10 @@ internal sealed class SessionServices
             Set.Activate(active);
             Places();
         }
+        if (_first && told.Unread is { } unread)
+        {
+            Tell(Open, "the last exit's texts were not read: " + unread, true);
+        }
         _first = false;
         Comes();
         _changed = true;
