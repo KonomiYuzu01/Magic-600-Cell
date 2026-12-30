@@ -48,7 +48,10 @@ internal sealed partial class ShellOwnView : PanelContainer
         var head = new HBoxContainer { Name = "OwnViewHead" }; head.AddChild(_mark); head.AddChild(_title);
         (_mark.MouseFilter, _title.SizeFlagsHorizontal) = (MouseFilterEnum.Pass, SizeFlags.ExpandFill);
         var all = new VBoxContainer { Name = "OwnViewColumn" }; AddChild(all);
-        foreach (Control part in new Control[] { head, buttons, _words, _sheet, _counts, _legend, _notes, _details }) all.AddChild(part);
+        // A-28: a table that is wider than the panel scrolls sideways.
+        var across = new ScrollContainer { Name = "OwnViewAcross", VerticalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsVertical = SizeFlags.ExpandFill };
+        across.AddChild(_sheet);
+        foreach (Control part in new Control[] { head, buttons, _words, across, _counts, _legend, _notes, _details }) all.AddChild(part);
         Draw += () => { if (_view.Drawing?.By is { } by) ScriptFrames.Pattern(this, by, _tokens()); };
         Refresh();
     }
@@ -128,7 +131,21 @@ internal sealed partial class ShellOwnView : PanelContainer
         {
             (this.view, this.tokens, this.drawn, this.source, Name) = (view, tokens, drawn, source, "OwnViewSheet");
             (FocusMode, MouseFilter, ClipContents) = (FocusModeEnum.All, MouseFilterEnum.Stop, true);
-            SizeFlagsVertical = SizeFlags.ExpandFill; CustomMinimumSize = new Vector2(160, 160);
+            SizeFlagsVertical = SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        }
+
+        public override Vector2 _GetMinimumSize() => new(Math.Max(160, (float)Needs().Sum()), 160);
+
+        // A cell that is not drawn whole says all of it.
+        public override string _GetTooltip(Vector2 at)
+        {
+            if (view.Drawing is not { Table: true } table) return TooltipText;
+            Font font = GetThemeFont("font", "MicroLabel"); int size = GetThemeFontSize("font_size", "MicroLabel"), column = 0; float x = 4; double[] wide = Widths(font, size);
+            while (column < wide.Length && at.X >= x + wide[column]) x += (float)wide[column++];
+            (int first, int last) = view.TableRows; int row = Enumerable.Range(first, Math.Max(0, last - first + 1)).FirstOrDefault(i => view.BoxOf(i) is { } box && at.Y >= box.Top && at.Y < box.Bottom, -1);
+            if (at.Y >= view.RowHeight && row < 0 || column >= wide.Length) return TooltipText;
+            string whole = at.Y < view.RowHeight ? table.Columns[column] : column < table.Cells[row].Length ? table.Cells[row][column] ?? "none" : "";
+            return NumberKeeper.Words(this, font, size, whole, x, (float)wide[column] - 8) == whole ? TooltipText : whole;
         }
 
         // Another drawing or other colours: room for its marks, and its inks.
@@ -138,7 +155,7 @@ internal sealed partial class ShellOwnView : PanelContainer
             if (squares.Length != marks * OwnView.Stride) { squares = new float[marks * OwnView.Stride]; boxes.InstanceCount = marks; }
             ends = new float[4 * (view.Drawing?.Edges.Count ?? 0)];
             inks = (view.Drawing?.Inks ?? Array.Empty<string>()).Select(ink => { Color c = tokens().C(ink); return (c.R, c.G, c.B); }).ToArray();
-            QueueRedraw();
+            UpdateMinimumSize(); QueueRedraw();
         }
 
         public override void _Draw()
@@ -173,15 +190,27 @@ internal sealed partial class ShellOwnView : PanelContainer
         }
 
         private OwnDrawing? measured;
-        private IReadOnlyList<int> digits = Array.Empty<int>();
+        // The longest number of each column, and its longest cell.
+        private (string Number, string Cell)[] digits = Array.Empty<(string, string)>();
+        // A cell of words takes at most this much of a table's width.
+        private const float MostWords = 240;
 
-        // The numbers' columns have their room first. A cell that does not fit is shortened, never inside a number; its whole text is in the details of its row.
+        // What each column of a table needs: its heading and its numbers whole, and its words up to a limit.
+        private double[] Needs()
+        {
+            if (view.Drawing is not { Table: true } table) return Array.Empty<double>();
+            Font font = GetThemeFont("font", "MicroLabel"); int size = GetThemeFontSize("font_size", "MicroLabel");
+            float Wide(string words) => font.GetStringSize(words, HorizontalAlignment.Left, -1, size).X + 8;
+            if (!ReferenceEquals(measured, table)) (measured, digits) = (table, table.Digits().Select((length, i) => (new string('0', length), table.Cells.Select(row => i < row.Length ? row[i] ?? "none" : "").MaxBy(cell => cell.Length) ?? "")).ToArray());
+            return table.Columns.Zip(digits, (name, column) => (double)Math.Max(Wide(name), Math.Max(Wide(column.Number), Math.Min(MostWords, Wide(column.Cell))))).ToArray();
+        }
+
+        private double[] Widths(Font font, int size) => WholeNumbers.Columns(Needs(), Size.X, font.GetStringSize(WholeNumbers.More, HorizontalAlignment.Left, -1, size).X + 8);
+
+        // The columns have what they need, and the panel scrolls sideways over them. A longer cell is shortened, never inside a number or a word; its whole text is its tooltip, and in the details of its row.
         private void Rows(OwnDrawing table, TokenSet t, Font font, int size)
         {
-            float high = (float)view.RowHeight;
-            float Wide(string words) => font.GetStringSize(words, HorizontalAlignment.Left, -1, size).X + 8;
-            if (!ReferenceEquals(measured, table)) (measured, digits) = (table, table.Digits());
-            double[] wide = WholeNumbers.Columns(digits.Select(length => length == 0 ? 0 : (double)Wide(new string('0', length))).ToArray(), Size.X, Wide(WholeNumbers.More));
+            float high = (float)view.RowHeight; double[] wide = Widths(font, size);
             void Row(IEnumerable<string?> cells, float top, Color colour)
             {
                 int at = 0; float x = 4;
@@ -210,7 +239,9 @@ internal sealed partial class ShellOwnView : PanelContainer
                 case InputEventMouseButton { Pressed: true } press:
                     (double x, double y) = (press.Position.X, press.Position.Y);
                     double turn = press.ButtonIndex switch { MouseButton.WheelUp => 1, MouseButton.WheelDown => -1, _ => 0 };
-                    if (turn != 0 && view.Drawing is { Table: true }) view.Move(0, 3 * turn * view.RowHeight);
+                    // Shift and the wheel go sideways, which is the container's.
+                    if (turn != 0 && press.ShiftPressed && view.Drawing is { Table: true }) done = false;
+                    else if (turn != 0 && view.Drawing is { Table: true }) view.Move(0, 3 * turn * view.RowHeight);
                     else if (turn != 0) view.Zoom(turn, x, y);
                     else if (press.ButtonIndex == MouseButton.Left && press.ShiftPressed) { GrabFocus(); view.DragBand(x, y); }
                     else if (press.ButtonIndex == MouseButton.Left) { GrabFocus(); view.Press(x, y, press.CtrlPressed); }

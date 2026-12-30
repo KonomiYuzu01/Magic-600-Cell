@@ -82,7 +82,7 @@ internal static class K2DraftUi
         host.RemoveChild(panel); panel.QueueFree();
         const string words = "3,094 moved pieces are not in this view; this view shows only a part of the puzzle, and moved pieces can lie outside it";
         var view = new ViewFrame("Global", frame.Tokens) { Theme = frame.Theme }; host.AddChild(view); PanelContainer note = SessionWidgets.Chip(words, frame.Tokens.C("severity.warning"), words); view.Tools.AddChild(note);
-        float whole = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X; ChromeWidgets.Shorten(note, frame.Tokens.Px("dock.width") / 2); float cut = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X;
+        float whole = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X; NumberKeeper.Wrap(note, frame.Tokens.Px("dock.width") / 2f); float cut = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X;
         Require(whole > View && cut <= View && note.TooltipText == words, fault, $"the note of a view needs {cut} px of {View}, and {whole} whole"); host.RemoveChild(view); view.QueueFree();
         GD.Print("LOOKLAB_K2_DRAFT_UI_PASS");
     }

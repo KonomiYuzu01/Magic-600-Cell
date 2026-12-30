@@ -14,7 +14,7 @@ ALSO = {
                # K2 gap package 7b: the draft's field, its preview key and the narrow preview (app/Live/K2DraftUi.cs).
                r"LOOKLAB_K2_DRAFT_UI_PASS"),
     # F2, F27 and F32: tooltips; F13, F15 and F22: the docks and the views' feet.
-    "k2-numbers": (r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS"),
+    "k2-numbers": (r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS", r"LOOKLAB_K2_WORDS_PASS texts=[1-9]\d{4} caps=[1-9]\d{2}"),
 }
 # A track that is not called must fail the count; a host that lets hover select a History entry must fail the
 # outline's check. Without the keeper of the numbers the frame shows parts of them.

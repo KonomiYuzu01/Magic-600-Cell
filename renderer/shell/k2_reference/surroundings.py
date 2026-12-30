@@ -56,7 +56,12 @@ def environment(world: Path, added: dict[str, str], machine: dict[str, str] | No
 def far(path: Path) -> Path:
     """The same path in the form that has no limit of 260 characters on Windows. The engine names its kept shaders so long that they reach it
     in a world, and pass it in the world of an entry; the program writes and reads them there, and Python does not without this form."""
-    return Path("\\\\?\\" + os.path.abspath(path)) if os.name == "nt" else path
+    if os.name != "nt":
+        return path
+    full = os.path.abspath(path)
+    if full.startswith(("\\\\?\\", "\\\\.\\")):
+        return Path(full)
+    return Path("\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full)
 
 
 def empty(world: Path) -> None:
@@ -176,7 +181,7 @@ class Search:
         return at >= 0
 
     def texts(self, given: dict[str, str]) -> list[str]:
-        return [found for place, text in given.items() for found in self.within(place, text.encode())]
+        return [found for place, text in given.items() for found in self.within(place, text.encode(errors="backslashreplace"))]
 
     def files(self, folder: Path, seen: dict[str, tuple]) -> list[str]:
         """What stands in the files of a folder. `seen` keeps for each how it looked and what was found in it."""

@@ -146,6 +146,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_reference.py"],
     # The driver of K2's solver-agent runs, on fakes: no window, network or model.
     ["tests/test_k2_driver.py"],
+    ["tests/test_k2_cuts.py"],
     # Reference script rehearsal through the real driver (channel 'script'), on fakes.
     ["tests/test_k2_rehearse.py"],
     ["tests/test_k2_pictures.py"],
@@ -703,6 +704,7 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
+    "tests/test_k2_cuts.py": 15,  # an estimate: 15 s locally
     "tests/test_k2_driver.py": 90,  # an estimate: 83 s locally beside other builds
     "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build

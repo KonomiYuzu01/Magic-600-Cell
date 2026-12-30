@@ -75,6 +75,9 @@ public sealed partial class KeyMapPanel : PanelContainer
     // The stamps the board drew last: the key, the twist, the cap's box and the stamp's centre, in the board's space.
     public IReadOnlyList<(string Key, GripKey Turn, Rect2 Box, Vector2 At)> GripStamps => board.Stamps;
 
+    // What stands on the caps under their letters: the key, all of its words, and those that its lines have room for; mark is a word before each.
+    public IEnumerable<(string Key, string Words, string Shown)> Legends(string mark = "") => board.Boxes().Where(on => on.Cap is { Label: not null, Grip: null }).Select(on => (on.Cap.Key, mark + board.Said(on.Cap), board.Shown(mark + board.Said(on.Cap), on.Box)));
+
     private void Remember()
     {
         if (grip is { Ready: true }) { gripCap = grip.Cap; gripKeys = grip.KeyMeanings; }
@@ -260,52 +263,72 @@ public sealed partial class KeyMapPanel : PanelContainer
     {
         private readonly KeyMapPanel map; public float Unit = 64;
         public readonly List<(string Key, GripKey Turn, Rect2 Box, Vector2 At)> Stamps = new();
-        public Board(KeyMapPanel map) { this.map = map; MouseFilter = MouseFilterEnum.Ignore; }
+        public Board(KeyMapPanel map) { this.map = map; MouseFilter = MouseFilterEnum.Pass; }
 
-        public override void _Draw()
+        private Font Face => GetThemeFont("font", "MicroLabel");
+        private int FaceSize => Math.Max(8, GetThemeFontSize("font_size", "MicroLabel"));
+
+        // A cap that is too small for its words has them in its tooltip.
+        public override string _GetTooltip(Vector2 at)
         {
-            TokenSet t = map.frame.Tokens; Font font = GetThemeFont("font", "MicroLabel"); int size = Math.Max(8, GetThemeFontSize("font_size", "MicroLabel"));
+            foreach ((KeyCap cap, Rect2 box) in Boxes()) if (cap is { Label: not null, Grip: null } && box.HasPoint(at)) return Shown(Said(cap), box).Contains('…') ? Said(cap) : "";
+            return "";
+        }
+
+        public IEnumerable<(KeyCap Cap, Rect2 Box)> Boxes()
+        {
             float high = Unit * .82f, gap = 3;
-            Stamps.Clear();
             for (int r = 0; r < map.Caps.Count; r++)
             {
                 float x = r is 2 ? 0 : r is 3 ? Unit * .35f : r is 4 ? Unit * .7f : r is 5 ? Unit * 2.2f : 0;
-                foreach (KeyCap cap in map.Caps[r])
+                foreach (KeyCap cap in map.Caps[r]) { yield return (cap, new Rect2(x + gap / 2, r * high + gap / 2, cap.Width * Unit - gap, high - gap)); x += cap.Width * Unit; }
+            }
+        }
+
+        public string Said(KeyCap cap) => cap.State == KeyCapState.OutOfContext && cap.Context != null && KeyMapModel.Where.TryGetValue(cap.Context, out string? place) ? cap.Label + " (" + place + ")"
+            : cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label : cap.State == KeyCapState.Armed ? EscArm.Word + " · " + cap.Label : cap.Label ?? "";
+
+        // The words have the lines under the letter that the cap is high enough for, and two at least.
+        private int Most(Rect2 box) => Math.Max(2, (int)((box.Size.Y - FaceSize * 2 - 4 - Face.GetDescent(FaceSize - 1)) / Face.GetHeight(FaceSize - 1)) + 1);
+        public string Shown(string said, Rect2 box) => NumberKeeper.Flow(Face, FaceSize - 1, said, box.Size.X - 8, Most(box));
+
+        public override void _Draw()
+        {
+            TokenSet t = map.frame.Tokens; Font font = Face; int size = FaceSize;
+            Stamps.Clear();
+            foreach ((KeyCap cap, Rect2 box) in Boxes())
+            {
+                Color colour = t.C(cap.State switch
                 {
-                    var box = new Rect2(x + gap / 2, r * high + gap / 2, cap.Width * Unit - gap, high - gap); x += cap.Width * Unit;
-                    Color colour = t.C(cap.State switch
-                    {
-                        KeyCapState.Held => "keymap.key.held", KeyCapState.Twist => "keymap.key.twist", KeyCapState.OutOfContext => "keymap.key.out_of_context",
-                        KeyCapState.Unbound => "keymap.key.unbound", _ => "keymap.key.bound",
-                    });
-                    switch (cap.State)
-                    {
-                        case KeyCapState.Held: DrawRect(box, colour with { A = .3f }); DrawRect(box, colour, false, 2); break;
-                        case KeyCapState.Twist: DrawRect(box, colour, false, 1.5f); DrawRect(box.Grow(-3), colour, false, 1); break;
-                        case KeyCapState.OutOfContext: RouteMark.Draw(this, box, true, colour, 1); break;
-                        case KeyCapState.Unbound: DrawRect(box, colour with { A = .45f }, false, 1); break;
-                        default: DrawRect(box, colour, false, 1.5f); break;
-                    }
-                    if (cap.Changed)
-                    {
-                        float corner = Math.Min(10, box.Size.Y * .3f);
-                        DrawColoredPolygon(new[] { box.End with { Y = box.Position.Y } - new Vector2(corner, 0), box.End with { Y = box.Position.Y }, box.End with { Y = box.Position.Y + corner } }, t.C("text"));
-                    }
-                    DrawString(font, box.Position + new Vector2(5, size + 2), NumberKeeper.Words(this, font, size, cap.Legend, box.Position.X + 5, box.Size.X - 8), HorizontalAlignment.Left, box.Size.X - 8, size, cap.Label == null ? colour : t.C("text"));
-                    if (cap.Grip is { } turn)
-                    {
-                        // ADR-D01.74: the cap stamps the twist's cycle over the grip's marks with the views' own mark.
-                        int radius = GripMarks.Radius(t);
-                        var at = new Vector2(box.GetCenter().X, Math.Min(box.Position.Y + size + 6 + radius, box.End.Y - radius - 1));
-                        GripMarks.Direction(this, at, turn, t);
-                        Stamps.Add((cap.Key, turn, box, at));
-                        continue;
-                    }
-                    if (cap.Label == null) continue;
-                    string said = cap.State == KeyCapState.OutOfContext && cap.Context != null && KeyMapModel.Where.TryGetValue(cap.Context, out string? place) ? cap.Label + " (" + place + ")"
-                        : cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label : cap.State == KeyCapState.Armed ? EscArm.Word + " · " + cap.Label : cap.Label;
-                    DrawMultilineString(font, box.Position + new Vector2(5, size * 2 + 4), NumberKeeper.Flow(font, size - 1, said, box.Size.X - 8, 2), HorizontalAlignment.Left, box.Size.X - 8, size - 1, 2, cap.State == KeyCapState.OutOfContext ? colour : t.C("text.dim"));
+                    KeyCapState.Held => "keymap.key.held", KeyCapState.Twist => "keymap.key.twist", KeyCapState.OutOfContext => "keymap.key.out_of_context",
+                    KeyCapState.Unbound => "keymap.key.unbound", _ => "keymap.key.bound",
+                });
+                switch (cap.State)
+                {
+                    case KeyCapState.Held: DrawRect(box, colour with { A = .3f }); DrawRect(box, colour, false, 2); break;
+                    case KeyCapState.Twist: DrawRect(box, colour, false, 1.5f); DrawRect(box.Grow(-3), colour, false, 1); break;
+                    case KeyCapState.OutOfContext: RouteMark.Draw(this, box, true, colour, 1); break;
+                    case KeyCapState.Unbound: DrawRect(box, colour with { A = .45f }, false, 1); break;
+                    default: DrawRect(box, colour, false, 1.5f); break;
                 }
+                if (cap.Changed)
+                {
+                    float corner = Math.Min(10, box.Size.Y * .3f);
+                    DrawColoredPolygon(new[] { box.End with { Y = box.Position.Y } - new Vector2(corner, 0), box.End with { Y = box.Position.Y }, box.End with { Y = box.Position.Y + corner } }, t.C("text"));
+                }
+                DrawString(font, box.Position + new Vector2(5, size + 2), NumberKeeper.Words(this, font, size, cap.Legend, box.Position.X + 5, box.Size.X - 8), HorizontalAlignment.Left, box.Size.X - 8, size, cap.Label == null ? colour : t.C("text"));
+                if (cap.Grip is { } turn)
+                {
+                    // ADR-D01.74: the cap stamps the twist's cycle over the grip's marks with the views' own mark.
+                    int radius = GripMarks.Radius(t);
+                    var at = new Vector2(box.GetCenter().X, Math.Min(box.Position.Y + size + 6 + radius, box.End.Y - radius - 1));
+                    GripMarks.Direction(this, at, turn, t);
+                    Stamps.Add((cap.Key, turn, box, at));
+                    continue;
+                }
+                if (cap.Label == null) continue;
+                // NumberKeeper.Flow ends the words where the cap does.
+                DrawMultilineString(font, box.Position + new Vector2(5, size * 2 + 4), Shown(Said(cap), box), HorizontalAlignment.Left, box.Size.X - 8, size - 1, Most(box), cap.State == KeyCapState.OutOfContext ? colour : t.C("text.dim"));
             }
         }
     }

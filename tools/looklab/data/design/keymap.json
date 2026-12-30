@@ -232,14 +232,14 @@
       "context": "preview",
       "command": "view.preview.scrub",
       "argument": "back",
-      "label": "Preview: one move back"
+      "label": "Back one move"
     },
     {
       "key": "Right",
       "context": "preview",
       "command": "view.preview.scrub",
       "argument": "forward",
-      "label": "Preview: one move forward"
+      "label": "Forward one move"
     },
     {
       "key": "F6",
