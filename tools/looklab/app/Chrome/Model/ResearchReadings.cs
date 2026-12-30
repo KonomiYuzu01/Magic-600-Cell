@@ -83,6 +83,8 @@ public sealed class ResearchDesk
     private readonly Dictionary<string, string> paths = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Name, string Sha256, string Field), string> digests = new();
     private readonly HashSet<string> known = new(StringComparer.Ordinal);
+    // The names of before, each with the one that the archive gave the file since.
+    private readonly Dictionary<string, string> renamed = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> palette = new(StringComparer.Ordinal);
     private readonly Dictionary<ulong, TaskState> ends = new();
     private Sent? running;
@@ -257,7 +259,7 @@ public sealed class ResearchDesk
         Why = null; queue.Clear(); more = true; next = 0; busy = 0; again = 0;
     }
 
-    private void Forget() { Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); digests.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); palette.Clear(); root = ""; }
+    private void Forget() { Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); digests.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); renamed.Clear(); palette.Clear(); root = ""; }
 
     private void End(string? why) { Why = why; Forget(); folder = ""; Phase = DeskPhase.Closed; paths.Clear(); }
 
@@ -332,6 +334,8 @@ public sealed class ResearchDesk
             if (name == file.Name || !known.Contains(name) && !name.Contains('/')) continue;
             Files = Files.Where(f => f.Name != file.Name).ToArray();
             for (int i = 0; i < queue.Count; i++) if (queue[i].Needs == file.Name) queue[i] = queue[i] with { Needs = name };
+            foreach (string was in renamed.Where(r => r.Value == file.Name).Select(r => r.Key).ToArray()) renamed[was] = name;
+            renamed[file.Name] = name;
             Grant(name, path, false);
         }
     }
@@ -440,6 +444,9 @@ public sealed class ResearchDesk
         return fits.Contains(words) || fits.Length != 1 ? words : fits[0];
     }
 
+    /// <summary>What a file is called now that had this name when the solver pressed.</summary>
+    public string NameNow(string name) => FileOf(Files.Any(f => f.Name == name) ? name : renamed.GetValueOrDefault(name, name));
+
     internal void Knows(IEnumerable<string> names) { int had = known.Count; known.UnionWith(names); taught |= known.Count > had; }
 
     // --- the rows ------------------------------------------------------------------------------------------------------
@@ -461,11 +468,14 @@ public sealed class ResearchDesk
     public bool Reads(string key) => running?.Ask.Key == key || queue.Any(q => q.Key == key);
 
     /// <summary>Sends a row with its arguments, or says why not.</summary>
-    public (bool Done, string Words) Do(string row, object args, string key)
+    public (bool Done, string Words) Do(string row, object args, string key) => Do(row, () => args, key);
+
+    /// <summary>The same with arguments that are made when the row goes out: the files' names may change until then.</summary>
+    public (bool Done, string Words) Do(string row, Func<object> args, string key)
     {
         if (Unavailable(row) is { } why) return (false, why);
         Why = null;
-        if (!Reads(key)) queue.Add(new Ask(row, _ => JsonSerializer.Serialize(args), key));
+        if (!Reads(key)) queue.Add(new Ask(row, _ => JsonSerializer.Serialize(args()), key));
         more = true; next = 0; Raise();
         return (true, "Research: " + (Works.TryGetValue(row, out var work) ? work.Doing : "reading"));
     }
@@ -488,8 +498,8 @@ public sealed class ResearchDesk
         {
             Ask ask = queue[0];
             ResearchFile? needs = ask.Needs == null ? null : Files.FirstOrDefault(f => f.Name == ask.Needs);
-            // An import goes out when every file has the archive's name.
-            if (ask.Needs != null && Loading) return;
+            // An import and a check go out when every file has the archive's name.
+            if ((ask.Needs != null || ask.Row == ResearchRows.CheckRun) && Loading) return;
             ResearchReply told = needs is { State: not "ready" } ? new(null, needs.Why ?? Stopped) : host.Invoke(ask.Row, ask.Args(ask.Needs));
             if (told.Error?.Contains(LaneFull, StringComparison.Ordinal) == true) { Later(); return; }
             queue.RemoveAt(0);
@@ -764,10 +774,12 @@ public sealed class LiveResearch : ResearchModel
         return (true, "opened " + Shown(fits[0]));
     }
 
-    private object CheckArgs(string claim)
+    // What the form has at the press, with each file by its name of then; the names are those of the moment in which it goes out.
+    private Func<object> CheckArgs(string claim)
     {
         string At(string field) => Field(claim, field);
-        var inputs = Inputs(claim).GroupBy(i => i.Role).ToDictionary(i => i.Key, i => desk.FileOf(i.First().File));
-        return new { group = claim[ClaimRef.Length..], checker = At("checker"), certificate = desk.FileOf(At("certificate")), inputs, level = At("level"), digest = At("digest"), puzzle = At("puzzle") };
+        string group = claim[ClaimRef.Length..], checker = At("checker"), certificate = desk.FileOf(At("certificate")), level = At("level"), digest = At("digest"), puzzle = At("puzzle");
+        var files = Inputs(claim).GroupBy(i => i.Role).ToDictionary(i => i.Key, i => desk.FileOf(i.First().File));
+        return () => new { group, checker, certificate = desk.NameNow(certificate), inputs = files.ToDictionary(i => i.Key, i => desk.NameNow(i.Value)), level, digest, puzzle };
     }
 }

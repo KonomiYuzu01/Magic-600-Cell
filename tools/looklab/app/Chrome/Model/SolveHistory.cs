@@ -198,10 +198,11 @@ public sealed class SolveHistory
         Moves.Forget(); Layout.Forget();
     }
 
-    // Once a frame, after it was drawn: at most one page is read, and none while a turn moves or a key is on its way (waits).
+    // Once a frame, after it was drawn: at most one page is read, and none while a turn moves or a key is on its way (waits). The
+    // panel draws a question at once, also then: it is on the screen as soon as the list is (Watch).
     public void Step(ISolveReader reader, bool waits)
     {
-        if (!waits && watched && Asked is { Drawn: false } asked) Asked = asked with { Drawn = true };
+        if (watched && Asked is { Drawn: false } asked) Asked = asked with { Drawn = true };
         bool changed = false;
         if (!waits && Present is { } present)
         {

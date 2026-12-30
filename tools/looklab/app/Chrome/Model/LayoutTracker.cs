@@ -26,6 +26,8 @@ public sealed class LayoutTracker
     public event Action? Restored;
     public Func<LayoutStep, bool>? Journal { get; set; }
     public Func<string, string>? Title { get; set; }
+    // The free pane that was opened, activated or moved last (FrameModel.LastFree).
+    public Func<string?>? Last { get; set; }
     public LayoutStep Current => Layout.Steps[Layout.Cursor];
     public string Capture() => string.Join(Cut, state!());
 
@@ -120,8 +122,9 @@ public sealed class LayoutTracker
                     if (ActiveChanged(bc, nc) is { } shownTab) return "Show " + Name(shownTab);
                     if (SameShape(bc, nc))
                         return ResizedPane(bc, nc) is { } sized ? "Resize " + Name(sized) : "Resize panes";
-                    string? moved = shown.FirstOrDefault(p => p != FrameModel.Pair && PathOf(bc, p) != PathOf(nc, p))
-                        ?? shown.FirstOrDefault(p => p != FrameModel.Pair);
+                    // Without the pane that moved, both arrangements are one. Where that is so of several, it is the one moved last.
+                    string[] fits = shown.Where(p => p != FrameModel.Pair && Rest(bc, p) == Rest(nc, p)).ToArray();
+                    string? moved = Last?.Invoke() is { } last && fits.Contains(last) ? last : fits.Length == 1 ? fits[0] : null;
                     return moved != null ? "Move " + Name(moved) : "Arrange panes";
                 }
             }
@@ -179,14 +182,13 @@ public sealed class LayoutTracker
         return ResizedPane(a.GetProperty("a"), b.GetProperty("a")) ?? ResizedPane(a.GetProperty("b"), b.GetProperty("b"));
     }
 
-    private static string? PathOf(JsonElement node, string pane)
+    // How the panes stand without this one, or null where it is the only one.
+    private static string? Rest(JsonElement node, string pane)
     {
         if (node.TryGetProperty("tabs", out JsonElement tabs))
-            return tabs.EnumerateArray().Any(x => x.GetString() == pane) ? "T" : null;
-        string s = node.GetProperty("split").GetString() ?? "";
-        if (PathOf(node.GetProperty("a"), pane) is { } a) return s + "A/" + a;
-        if (PathOf(node.GetProperty("b"), pane) is { } b) return s + "B/" + b;
-        return null;
+            return string.Join("\n", tabs.EnumerateArray().Select(x => x.GetString()).Where(x => x != pane)) is { Length: > 0 } left ? left : null;
+        string? a = Rest(node.GetProperty("a"), pane), b = Rest(node.GetProperty("b"), pane);
+        return a == null ? b : b == null ? a : $"{node.GetProperty("split").GetString()}({a}|{b})";
     }
 
     public bool Restore(LayoutStep? step)

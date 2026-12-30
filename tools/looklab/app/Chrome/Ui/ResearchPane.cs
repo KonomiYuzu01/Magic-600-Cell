@@ -196,7 +196,16 @@ public sealed partial class ResearchPane : VBoxContainer
         for (int i = First; i < Math.Min(lines.Count, First + count); i++) List.AddChild(Line(t, model, lines[i]));
         if (lines.Count == 0) List.AddChild(ChromeWidgets.Text(model.Nothing, "DimLabel"));
         int? away = model.Aside(lines, at, First, count);
-        if (away is { } line) aside.AddChild(Line(t, model, lines[line]));
+        if (away is { } line)
+        {
+            aside.AddChild(Line(t, model, lines[line]));
+            // Nobody sees this line, so Tab stops at nothing of it, and at its box no more once the keys have left that.
+            foreach (Control hidden in aside.FindChildren("*", "Control", true, false).OfType<Control>())
+            {
+                void Passed() => hidden.FocusMode = FocusModeEnum.None;
+                if (hidden.GetMeta("research_box", "").AsString() != at) Passed(); else hidden.FocusExited += Passed;
+            }
+        }
         if (at.Length == 0 || view.FindChildren("*", "LineEdit", true, false).OfType<LineEdit>().FirstOrDefault(b => b.GetMeta("research_box", "").AsString() == at) is not { } box) return;
         box.GrabFocus(); box.CaretColumn = caret;
         // The next stroke in a box out of sight brings its line back.
@@ -207,7 +216,7 @@ public sealed partial class ResearchPane : VBoxContainer
     // be made anew at any time; changed is what else of the form a stroke changes.
     private LineEdit Box(TokenSet t, ResearchModel model, ResearchLine line, ResearchControl control, string name, int width, string tip, Button set, Action? changed = null)
     {
-        var box = new PlainField { OwnWords = name == "ResearchNameBox", Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
+        var box = new PlainField { OwnWords = name == "ResearchNameBox" || name is "ResearchFieldCertificate" or "ResearchFieldInputs", Name = name, Text = model.Text(line, control), PlaceholderText = control.Hint ?? "", CustomMinimumSize = new Vector2(t.Px("space.4") * width, 0), TooltipText = tip };
         box.SetMeta("research_box", ResearchModel.BoxOf(line, control));
         // The inputs that nobody has named yet stand last, and a box shows where its caret is.
         if (control.Argument == LiveResearch.InputsField) box.CaretColumn = box.Text.Length;
