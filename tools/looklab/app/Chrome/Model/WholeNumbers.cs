@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
@@ -12,17 +13,12 @@ public static class WholeNumbers
     // No-break spaces hold the place of what is left out, so that nothing beside it moves.
     private const char Blank = '\u00a0';
 
-    /// <summary>The numbers of a text, each with the signs between its digits (172,440; 14.22; 10:52) and the one before them.</summary>
-    public static IEnumerable<(int From, int To)> Of(string text)
-    {
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (!char.IsAsciiDigit(text[i])) continue;
-            int from = i > 0 && text[i - 1] is '-' or '+' or '−' && (i == 1 || !char.IsLetterOrDigit(text[i - 2])) ? i - 1 : i;
-            while (i < text.Length && (char.IsAsciiDigit(text[i]) || i + 1 < text.Length && text[i] is ',' or '.' or ':' && char.IsAsciiDigit(text[i + 1]))) i++;
-            yield return (from, i);
-        }
-    }
+    // The sign, unless it stands within a word; digits, and what joins them (172,440; 14.22; 10:52; 3/5; 3–5; 2026-12-29; 0..600; 1.5e-7);
+    // then small raised digits, the unit up to its last letter (1.25x, 14.22ms, 60%, 12/s) and "+". Letters with digits after them are a name's.
+    private static readonly Regex Number = new(@"(?:(?<![\p{L}\p{N}])[-+−±])?(?>[0-9]+(?:(?:[.,:/^×+–−-]{1,2}|[eE][-+−]?)[0-9]+)*)(?>[⁰¹²³⁴-⁹⁺⁻¼-¾]*)(?>(?:/?[A-Za-zµμ°%‰′″]+(?![\p{L}\p{N}/_]))?)(?:\+(?![0-9]))?", RegexOptions.CultureInvariant);
+
+    /// <summary>The numbers of a text, each with all that is read with it: its sign, the signs between its digits and its unit.</summary>
+    public static IEnumerable<(int From, int To)> Of(string text) => Number.Matches(text).Select(number => (number.Index, number.Index + number.Length));
 
     /// <summary>What one line draws where only <paramref name="left"/> to <paramref name="right"/> of it can be seen, or null: all of it.
     /// <paramref name="width"/> measures a text; <paramref name="still"/> keeps the line as wide as it was.</summary>
@@ -35,10 +31,9 @@ public static class WholeNumbers
         {
             double room = right - width(More); int most = text.Length;
             for (to = 0; to < most;) { int half = (to + most + 1) / 2; if (width(text[..half]) <= room) to = half; else most = half - 1; }
-            foreach (var number in Of(text)) if (number.From < to && to < number.To) to = number.From;
-            to = text[..to].TrimEnd().Length;
         }
-        if (left > 0) foreach (var number in Of(text)) if (number.To <= to && width(text[..number.From]) < left - FullText.Slack && left < width(text[..number.To])) from = number.To;
+        // Nothing after this shortens the line again: what is left out goes by whole words, and a number is one.
+        if (to < text.Length || left > 0) (from, to) = FullText.Words(text, to, width, left);
         if (from == 0 && to == text.Length) return null;
         string shown = (from > 0 ? Room(width(text[..from])) : "") + text[from..to] + (to < text.Length ? More : "");
         return still ? shown + Room(whole - width(shown)) : shown;

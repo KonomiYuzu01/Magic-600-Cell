@@ -18,7 +18,7 @@ internal interface IRecordAdapter : IShellAdapter
     bool Rewards { set; }
 
     /// <summary>The words that the host has not got yet, for the question of a close or a change of the solve.</summary>
-    IReadOnlyList<string> Unsaved { get; }
+    IReadOnlyList<(string Name, string Of)> Unsaved { get; }
 }
 
 internal static partial class ShellAdapters
@@ -42,7 +42,8 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
     public string? Missing => null;
     public bool Rewards { private get; set; } = true;
     public bool InView => _window?.InView == true;
-    public IReadOnlyList<string> Unsaved => _model.Unsaved;
+    public IReadOnlyList<(string Name, string Of)> Unsaved => _model.Unsaved;
+    public Unsent Unsent => ShellAdapters.Unsent;
     /// <summary>The light of a whole solve, for the art round: called once, before the window opens. Its time is solve.light.</summary>
     internal Action? Light { get; set; }
 

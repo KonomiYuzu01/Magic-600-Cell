@@ -117,8 +117,7 @@ public sealed class LogImport
     // Why no file has the log's text.
     private static string Unfiled(HeldDocument? held) => held switch
     {
-        { File: null, PlaceWords: { } place } => place + ": open the file again or use Save as",
-        { PlaceWords: { } place } => place + ": save it first",
+        { PlaceWords: { } place } => place + ": " + (held.PlaceAct ?? "save it first"),
         { File: null } => NeverSaved,
         _ => SaveFirst,
     };

@@ -40,7 +40,7 @@ internal static partial class ShellAdapters
 /// to by the one way to the session (<see cref="SessionGate"/>).</summary>
 internal sealed class StripAdapter : IStripAdapter, IRailHost
 {
-    private const string OutOfSight = "its list stands under the Target in the steps, which are not in sight", OnALine = "press Use on one of the ways under the Target";
+    private const string OnALine = "press Use on one of the ways under the Target";
     private SolveStrip? _model;
     private RelationStrip? _strip;
     private AdapterSeat? _seat;
@@ -177,13 +177,14 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
 
     public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : command == SetupSearch.Use ? model.NoUse ?? OnALine
         : command is SolveStrip.TargetRow or SolveStrip.BufferRow ? !model.Ordinary ? SolveRail.JumbleOff : !SolveStrip.Steps(argument) ? null : command == SolveStrip.BufferRow ? SolveStrip.ChooseOne : SolveStrip.PickOne
-        : SolveStrip.Way(argument) == null ? "nothing to do for " + argument : _strip?.IsVisibleInTree() == true ? null : OutOfSight;
+        : SolveStrip.Way(argument) == null ? "nothing to do for " + argument : null;
 
-    /// <summary>A typed search is the press on its button, and a typed role is the one that its name names.</summary>
+    /// <summary>A typed search is the press on its button, whose list stands under the Target in the steps: they come into sight
+    /// first. A typed role is the one that its name names.</summary>
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (command is SolveStrip.TargetRow or SolveStrip.BufferRow) _model?.Type(command, argument);
-        else _model?.Search(SolveStrip.Way(argument)!);
+        else if (_seat is { } seat) ShellAdapters.Reveal(seat, command, () => _strip, ShellAdapters.OpenSteps, () => _model?.Search(SolveStrip.Way(argument)!));
     }
 
     string? IRailHost.Prepare() => _seat is { } seat ? seat.Prepare() : SessionRows.NoSession;

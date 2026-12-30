@@ -64,6 +64,7 @@ TALK, NEAR = 250, 10
 SETTLE = 0.25  # seconds between two actions of a list: what the first one brings needs a moment to come up
 # What the solver is told if the rest of a list stayed undone. It does not say what came up: that is the window's to say.
 UNSEEN = "What is not done was left out, because the program has put something up that you have not seen yet."
+OPENS = {"opening", "opened"}  # the rows of a launch: after either of them the files may be the program's own work
 DONE, NOTHING, PART = "done", "not done", "perhaps done, perhaps only in part"
 LISTED = "in the program's list"
 UNPROVEN = "the private record is lost"
@@ -211,7 +212,7 @@ def calls(reply: dict) -> list[dict]:
     if not all(shapes) or any(type(block.get(name)) is not kind or name in FULL and not block[name]
                               for block, shape in zip(blocks, shapes) for name, kind in shape.items()) \
             or len({one["id"] for one in found}) != len(found) or why not in ("tool_use", "end_turn") or (why == "tool_use") != bool(found):
-        raise Stop("unusable reply", f"{why} with {[block.get('type') for block in blocks]}")
+        raise Stop("unusable reply", "the blocks, call ids and stop reason do not fit")
     return found
 
 
@@ -250,11 +251,11 @@ def unready(ready: object, wanted: dict) -> list[Stop]:
     found = [Stop("sample data", "the program shows sample data")] if said.get("sample") is True else []
     others = {name: said[name] for name in ("build", "session") if type(said.get(name)) is str and said[name] != wanted[name]}
     if others:
-        found.append(Stop("wrong identity", json.dumps(others)))
+        found.append(Stop("wrong identity", "unexpected " + ", ".join(others)))
     if {name: type(value) for name, value in said.items()} != READY:
         found.append(Stop("incomplete evidence", "the program does not say what it is"))
     if type(said.get("services")) is list and (missing := [name for name in wanted["services"] if name not in said["services"]]):
-        found.append(Stop("missing service", ", ".join(missing)))
+        found.append(Stop("missing service", f"{len(missing)} required services missing"))
     return found
 
 
@@ -264,25 +265,57 @@ def unlike(facts: dict, wanted: dict) -> list[Stop]:
     silent = [name for name, value in others.items() if value is None]
     found = [Stop("incomplete evidence", f"the program does not show its {', '.join(silent)}")] if silent else []
     others = {name: value for name, value in others.items() if value is not None}
-    return ([Stop("wrong identity", f"not as sealed: {json.dumps(others)}")] if others else []) + found
+    return ([Stop("wrong identity", "not as sealed: " + ", ".join(others))] if others else []) + found
 
 
 # ---- the unit ----------------------------------------------------------------------------------------------------------
 
-def worth(reply: dict, ids: set[str]) -> tuple[str, list[str]]:
-    """As which decision `Unit.decide` counts this whole reply, and the ids of its calls. It raises where that ends the unit."""
+def worth(reply: dict, ids: set[str]) -> tuple[str, list[dict]]:
+    """Classify one whole reply for both live play and recovery."""
     why = reply.get("stop_reason")
     if why == "refusal":
         raise Stop("refusal by the model")
     if why == "schema_enforcement_failed" or why in CUT:
         return "cut off" if why in CUT else "broken", []
-    found = [one["id"] for one in calls(reply)]
-    if ids & set(found):
+    found = calls(reply)
+    if any(one["id"] in ids for one in found):
         raise Stop("unusable reply", "a call has the id of an earlier one")
     return "call" if found else "silent", found
 
 
-class Before:
+def opening_faults(ready: object, facts: dict, start: dict | None) -> list[Stop]:
+    return unready(ready, start["ready"]) + unlike(facts, start.get("shows", {})) if start else []
+
+
+def exit_faults(code: int, sent: bool, reopens: bool) -> list[Stop]:
+    if code or not sent:
+        return [Stop(UNSAVED if sent and code == UNSAVED_EXIT else "crash", f"exit code {code}")]
+    return [] if reopens else [Stop("the solver closed the program")]
+
+
+def close_faults(opened: bool, code: int | None, ended: bool) -> list[Stop]:
+    if opened and (code or ended):
+        return [Stop(UNSAVED if code == UNSAVED_EXIT and not ended else "crash", f"at the end: code {code}, ended {ended}")]
+    return []
+
+
+def key_faults(down: list | None) -> list[Stop]:
+    return [] if down == [] else [Stop("keys still down", ", ".join(down or ["nobody knows which"]))]
+
+
+class Decisions:
+    """The same counters while playing and while reading a prefix."""
+
+    def decision(self, what: str, ids: list[str]) -> None:
+        self.used["decisions"] += 1
+        self.quiet = self.quiet + 1 if what == "silent" else 0
+        self.ids.update(ids)
+
+    def silent_stop(self) -> Stop | None:
+        return Stop("two replies without a call") if self.quiet > 1 else None
+
+
+class Before(Decisions):
     """What the drivers before this one have left of an attempt, a task or an entry, by the rows of its evidence. Nothing else reads those
     rows for whoever goes on: neither the unit, nor play.py, nor the private record. What must never happen after a pause, a death or a
     restart:
@@ -319,8 +352,7 @@ class Before:
 
         sealed = next((row for row in reversed(rows) if row["kind"] == "sealed"), None)
         after = [row["kind"] for row in rows[sealed["n"]:]] if sealed else []
-        self.sealed = sealed["files"] if sealed and "opened" not in after else None  # the program's files, as long as nobody opened it again
-        self.tried = "began" in after  # a driver after the seal, which may have died while the program opened
+        self.sealed = sealed["files"] if sealed and not OPENS & {*after} else None  # the program's files, as long as nobody opened it again
 
         own = [row for row in rows if row["kind"] == "record"]
         self.recorded, self.lost = bool(own), any(row["state"] == "lost" for row in own)
@@ -331,42 +363,41 @@ class Before:
                 self.segments[row["segment"]] = (row["files"], True)
             elif row["segment"] in self.segments:
                 self.segments[row["segment"]] = (self.segments[row["segment"]][0], False)
-        self.resumes = bool(own) and own[-1]["state"] == "kept" and all(row["kind"] != "opened" for row in rows[own[-1]["n"]:])
+        self.resumes = bool(own) and own[-1]["state"] == "kept" and all(row["kind"] not in OPENS for row in rows[own[-1]["n"]:])
 
         found = self.count(rows)
         self.ends = (self.stops(here, start, reopens) if self.died else []) + (found if self.died and all(row["kind"] != "end" for row in here) else [])
-        for reason, note, so in (("two replies without a call", "", self.quiet > 1), ("incomplete evidence", UNPROVEN, self.lost)):
-            if so and all(one.reason != reason for one in self.ends):
-                self.ends.append(Stop(reason, note))
+        for stop in (self.silent_stop(), Stop("incomplete evidence", UNPROVEN) if self.lost else None):
+            if stop and all(one.reason != stop.reason for one in self.ends):
+                self.ends.append(stop)
         told = [row for row in rows if row["kind"] == "told" and row["frame"]]
         self.numbers = {"looks": sum(row["kind"] == "seen" for row in rows), "deliveries": len(told), "decisions": self.used["decisions"],
                         "presses": self.used["actions"]}
-
-    def decision(self, what: str, ids: list[str]) -> None:
-        self.used["decisions"] += 1
-        self.quiet = self.quiet + 1 if what == "silent" else 0
-        self.ids |= set(ids)
 
     def count(self, rows: list[dict]) -> list[Stop]:
         """Counts the decisions, and answers how the last reply ends the unit, if it does. A whole reply that the solver gave to the unit, not
         to the greeting or a question, is on the disk before its decision is. If its driver died in between, or somebody interrupted it, it is
         one all the same. Any other end that follows it directly is what the driver made of it, and then it is none."""
-        decided = {row["reply"] for row in rows if row["kind"] == "decision"}
         told, alone, found = False, None, []
         for row in [*rows, {"kind": "began"}]:
             kind = row["kind"]
             if kind in ("began", "end"):
-                if alone and (kind == "began" or {"interrupted", "driver died", "incomplete evidence"} & {row["reason"], *(one for one, _ in row["also"])}):
+                # A recovery may itself die while sealing a decision it
+                # counted from the reply. Its end already includes that one.
+                if alone and (kind == "began" or row.get("used", {}).get("decisions", 0) > self.used["decisions"] or
+                              {"interrupted", "driver died", "incomplete evidence"} & {row["reason"], *(one for one, _ in row["also"])}):
                     try:
-                        self.decision(*worth(alone, self.ids))
+                        what, blocks = worth(alone, self.ids)
+                        self.decision(what, [one["id"] for one in blocks])
                     except Stop as stop:
                         found = [stop]
                 told, alone = False, None
             elif kind == "told":
                 told = True
             elif kind == "decision":
+                alone = None  # a message id need not be unique across conversations
                 self.decision(row["what"], row["ids"])
-            elif kind == "reply" and told and row["reply"].get("id") not in decided:
+            elif kind == "reply" and told:
                 alone = row["reply"]
         return found
 
@@ -380,20 +411,19 @@ class Before:
             if kind == "end":
                 found, closed = [Stop(reason, note) for reason, note in ([row["reason"], row["note"]], *row["also"])], False
             elif kind == "opened":
-                opened, met = True, unready(row["ready"], start["ready"]) + unlike(row["facts"], start.get("shows", {})) if start else []
+                opened, sent, met = True, False, opening_faults(row["ready"], row["facts"], start)
             elif kind in ("seen", "became"):
                 sent = kind == "became" and (sent or bool(row["events"]))
-            elif kind == "let go" and row["outcome"] != []:
-                met = [Stop("keys still down", ", ".join(row["outcome"] or ["nobody knows which"]))]
-            elif kind == "exit":  # as `Unit.come_back` takes it
-                opened, code = False, row["code"]
-                if code or not sent or not reopens:
-                    met = [Stop(UNSAVED if code == UNSAVED_EXIT and sent else "crash" if code or not sent else "the solver closed the program",
-                                f"exit code {code}")]
-            elif kind == "closed":  # as `Unit.close` does
-                if opened and (row["code"] or row["ended"]):
-                    met = [Stop(UNSAVED if row["code"] == UNSAVED_EXIT and not row["ended"] else "crash",
-                                f"at the end: code {row['code']}, ended {row['ended']}")]
+                if "failure" in row:
+                    met = [Stop(*row["failure"])]
+                elif "exit_code" in row and row is here[-1]:  # killed before come_back wrote exit
+                    met = exit_faults(row["exit_code"], sent, reopens)
+            elif kind == "let go":
+                met = key_faults(row["outcome"])
+            elif kind == "exit":
+                opened, met = False, exit_faults(row["code"], sent, reopens)
+            elif kind == "closed":
+                met = close_faults(opened, row["code"], row["ended"])
                 opened, closed = False, True
             elif kind == "sealed" and not closed:
                 met = [Stop("program still runs", "nobody saw it end")]
@@ -412,7 +442,7 @@ def bereft(was: Before, kept) -> str | None:
     return kept.gone(was)
 
 
-class Unit:
+class Unit(Decisions):
     """A unit named `name` (`<run>/<task>/<number>`). `task` is what `check.solver_view` answers, or ENTRY, `cards` the text of
     cards.py and `start` the start state: `named`, `history` and `practice_fixture` of fixtures.py's record, in `ready` what the
     program has to say of itself, in `program` the digest of the list of its files, in `shows` what each start has to show of itself,
@@ -423,12 +453,13 @@ class Unit:
                  search: Callable[[], list[str]] = list, long: bool = False, rest: Callable[[], bool] = bool, clock=time,
                  allow_restart: bool = False, channel: str | None = None, recorder=None) -> None:
         self.name, self.task, self.start, self.window, self.evidence = name, task, start, window, evidence
-        self.search, self.long, self.rest, self.clock, self.allow_restart = search, long, rest, clock, allow_restart
+        self.search, self.long, self.rest, self.clock = search, long, rest, clock
         self.prompt, self.tools = opening(task, cards, start), tools(long)
         self.pins = {"unit": name, "channel": channel, "long": long, "limits": task["limits"], "program": start.get("program"), **{
             what: record.sha(json.dumps(value, sort_keys=True).encode())
             for what, value in (("prompt", self.prompt), ("tools", self.tools), ("start", start))}}
-        was = Before(evidence.rows, start, allow_restart or "close the program" in task["brief"])
+        self.reopens = allow_restart or "close the program" in task["brief"]
+        was = Before(evidence.rows, start, self.reopens)
         self.used, self.refused, self.quiet = was.used, was.refused, was.quiet
         self.ids, self.waiting = was.ids, []  # of every call, and the calls not yet served
         self.back, self.moments, self.unknown = was.back, was.moments, was.unknown
@@ -453,21 +484,20 @@ class Unit:
         if not (stopped and was.died) and was.rows[0]["pins"] != self.pins:
             raise Stop("damaged evidence", "it is not the unit that began")
         if stopped:
-            self.dead = Stop("driver died", was.died) if was.died else self.ends.pop()
+            # New long attempts finish sealing a known end. Short units
+            # and older evidence retain the original death ruling.
+            known = self.ends and was.rows[0].get("resume_end")
+            if known:
+                self.earlier += was.charge
+            self.dead = self.ends.pop() if known or not was.died else Stop("driver died", was.died)
             return
         self.kept(self.evidence.journal)
-        if was.sealed is not None and self.kept(self.evidence.files) != was.sealed and not (was.tried and self.started(was.sealed)):
+        if was.sealed is not None and self.kept(self.evidence.files) != was.sealed:
             raise Stop("damaged evidence", "somebody changed the program's files during the pause")
         if why := bereft(was, self.record):
             self.dead = Stop("incomplete evidence", why)
             return
         self.ends, self.earlier = [], was.active + was.charge
-
-    def started(self, sealed: dict) -> bool:
-        """Whether the program was started after this seal, by a driver that died before it could say so: play.py makes a folder for each start
-        first of all. Then the program's files are its own work."""
-        there = {path.name for path in (self.evidence.world / "events").glob("*")}
-        return bool(there - {name.split("/")[1] for name in sealed if name.startswith("events/")})
 
     # -- the evidence --
 
@@ -529,17 +559,25 @@ class Unit:
             outcome = step(*given)
         except BaseException as error:
             self.ends += [error] if isinstance(error, Stop) else []  # before the evidence, which may fail too
-            self.wrote(kind, outcome)
+            cause = {}
+            if kind == "became":
+                if isinstance(error, Stop):
+                    cause["failure"] = [error.reason, error.note]
+                elif isinstance(error, Exited):
+                    cause["exit_code"] = error.code
+                elif isinstance(error, Exception):
+                    cause["failure"] = ["driver error", fault(error)]
+            self.wrote(kind, outcome, **cause)
             del self.ends[before:]
             raise
         self.wrote(kind, outcome)
         return outcome
 
-    def wrote(self, kind: str, outcome: object) -> None:
+    def wrote(self, kind: str, outcome: object, **cause: object) -> None:
         events = self.window.went()
         self.sent = self.sent or kind == "became" and bool(events)
         if events or outcome != []:
-            self.note(kind, outcome=outcome, events=events)
+            self.note(kind, outcome=outcome, events=events, **cause)
 
     def private(self) -> list[Stop]:
         places = self.search()
@@ -548,15 +586,18 @@ class Unit:
     def meet(self, faults: list[Stop]) -> None:
         """Ends the unit if there is a fault; `end` finds the strongest of them."""
         if faults:
-            self.ends += faults[1:]
-            raise faults[0]
+            # end() appends the raised stop last. Preserve encounter order
+            # so equal-strength faults have the same winner after replay.
+            self.ends += faults[:-1]
+            raise faults[-1]
 
     def open(self) -> None:
         self.let_go()  # a driver that was killed may have held something
+        self.note("opening")  # from here on the program writes its files, also if the driver dies before it could say "opened"
         ready = self.window.open()
-        self.opened, facts = True, self.facts()
+        self.opened, self.sent, facts = True, False, self.facts()
         self.note("opened", ready=ready, facts=facts)
-        self.meet(unready(ready, self.start["ready"]) + unlike(facts, self.start.get("shows", {})) + self.private())
+        self.meet(opening_faults(ready, facts, self.start) + self.private())
         self.window.previews()  # a program that does not count them is played no further
 
     def look(self) -> bytes:
@@ -572,22 +613,14 @@ class Unit:
 
     def let_go(self) -> None:
         """No key or button is down after this, or the run stops: it would act in whatever gets the focus next."""
-        down = self.did("let go", self.window.neutral)
-        if down:
-            raise Stop("keys still down", ", ".join(down))
+        self.meet(key_faults(self.did("let go", self.window.neutral)))
 
     def come_back(self, gone: Exited) -> None:
         """Opens the program again after a clean exit, if the brief asks to close it. The exit is the solver's only if an input went
         in and nobody has seen the window since."""
         self.opened = False
         self.note("exit", code=gone.code)
-        self.let_go()
-        if gone.code == UNSAVED_EXIT and self.sent:
-            raise Stop(UNSAVED, f"exit code {gone.code}")
-        if gone.code or not self.sent:
-            raise Stop("crash", f"exit code {gone.code}")
-        if not self.allow_restart and "close the program" not in self.task["brief"]:
-            raise Stop("the solver closed the program")
+        self.meet(exit_faults(gone.code, self.sent, self.reopens))
         self.open()
 
     # -- the replies --
@@ -623,13 +656,14 @@ class Unit:
         self.proven()  # this row may be the one that the record has no place for
         return [picture, said] if picture else [said]
 
-    def spend(self, what: str, reply: dict, ids: tuple = (), **fields: object) -> None:
+    def spend(self, what: str, reply: dict, ids: list[str], **fields: object) -> None:
         """Counts a decision. A reply that comes after a limit is none. `on` is the last picture that the solver was given before it."""
         self.over()
-        self.used["decisions"] += 1
+        self.decision(what, ids)
         self.talked += 1
-        self.quiet = self.quiet + 1 if what == "silent" else 0
-        self.note("decision", what=what, reply=reply.get("id"), ids=list(ids), on=self.given, **fields)
+        self.note("decision", what=what, reply=reply.get("id"), ids=ids, on=self.given, **fields)
+        if stop := self.silent_stop():
+            raise stop
 
     CUT_OFF = "Your reply was cut off; nothing was done."
     talked = 0  # the decisions of this conversation
@@ -639,26 +673,15 @@ class Unit:
         text for the next message, or None: then its calls wait for `serve` or `drop`, in their order."""
         if self.waiting:
             raise Stop("channel failure", "a reply came before the calls of the last one had their answers")
-        why = reply.get("stop_reason")
-        if why == "refusal":  # nobody looks at what this one and the next two hold
-            raise Stop("refusal by the model")
-        if why == "schema_enforcement_failed":
-            self.spend("broken", reply)
-            return ""
-        if why in CUT:
-            self.spend("cut off", reply)
-            return self.CUT_OFF
-        found = calls(reply)
+        what, found = worth(reply, self.ids)
         ids = [one["id"] for one in found]
-        if self.ids & set(ids):
-            raise Stop("unusable reply", "a call has the id of an earlier one")
         if not found:
-            self.spend("silent", reply)
-            if self.quiet == 2:
-                raise Stop("two replies without a call")
+            self.spend(what, reply, ids)
+            if what != "silent":
+                return self.CUT_OFF if what == "cut off" else ""
             return check.marked(MESSAGES, "reminder")
         self.ids |= set(ids)  # first, so that the questions know them even if the time is over
-        self.spend("call", reply, ids, name=found[0]["name"], given=found[0]["input"])
+        self.spend(what, reply, ids, name=found[0]["name"], given=found[0]["input"])
         self.waiting = [one | {"first": one is found[0]} for one in found]
         return None
 
@@ -774,7 +797,7 @@ class Unit:
             return self.end(self.dead)
         try:
             self.until = self.clock.monotonic() + PREPARE
-            self.note("began", pins=self.pins, unknown=self.unknown,
+            self.note("began", pins=self.pins, unknown=self.unknown, resume_end=self.long,
                       code={path.name: record.sha(path.read_bytes()) for path in sorted(HERE.glob("*.py"))})
             if self.record:
                 self.note("record", **self.record.begin(self.evidence.rows))
@@ -797,10 +820,7 @@ class Unit:
         opened, self.opened = self.opened, False
         found = self.window.close()
         self.note("closed", **found)
-        if opened and found["code"] == UNSAVED_EXIT and not found["ended"]:
-            raise Stop(UNSAVED, f"at the end: {found}")
-        if opened and (found["code"] or found["ended"]):
-            raise Stop("crash", f"at the end: {found}")
+        self.meet(close_faults(opened, found["code"], found["ended"]))
 
     def seal(self) -> None:
         self.note("sealed", files=self.kept(self.evidence.files), journal=self.kept(self.evidence.journal))

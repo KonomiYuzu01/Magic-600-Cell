@@ -1707,7 +1707,7 @@ impl Run {
                 let receipt = self.receipt();
                 let [code, message] = ["code", "message"].map(|key| member(&receipt, &[key]).as_str());
                 assert_eq!(code, Some(code::NO_FRESH_PREVIEW), "{what}: {}", receipt.canonical());
-                let why = format!("the preview of {LONG} letters is still being computed");
+                let why = format!("the preview of {LONG} turns is still being computed");
                 assert!(message.is_some_and(|message| message.contains(&why)), "{what}: {message:?}");
             }
             Act::TurnKey => assert_eq!(self.press("KeyJ"), M6H_PRESS_COMMITTED, "{what}"),

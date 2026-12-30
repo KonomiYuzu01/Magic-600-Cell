@@ -156,6 +156,7 @@ public sealed partial class CapCoversList : VBoxContainer
 // row's steps. The solver picks; the list never picks, orders or stages a row itself.
 public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
 {
+    public const string HeadHint = "Click focuses; 1-9 or Enter previews; arrows step";
     private static readonly int[] Widths = { 34, 128, 128, 128, 64 };
     private readonly RepairListModel list;
     private readonly RepairSteps steps;
@@ -175,7 +176,6 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
     {
         Name = "RepairList"; this.list = list; this.steps = steps; this.scrub = scrub; this.tokens = tokens; this.stale = stale;
         FocusMode = FocusModeEnum.All; MouseFilter = MouseFilterEnum.Stop;
-        TooltipText = "Click a row to focus it; press its preview icon, 1 to 9, or Enter to preview; Left and Right step it";
         TokenSet t = tokens();
         rowHeight = Math.Max(t.Px("icon.small") + 8, (float)(t.TypeSize("ui", "micro") + 8));
         AddThemeConstantOverride("separation", t.Px("space.1"));
@@ -197,6 +197,7 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         if (list.Rows.Count > 0)
         {
             AddChild(Line(JumbleRepairs.NeutralCaption, "text.dim", "RepairOrder"));
+            AddChild(Line(HeadHint, "text.dim", "RepairHint"));
             AddChild(Row(RepairListModel.Columns, "MicroLabel", t.C("text.dim"), "RepairColumns"));
             GetNode<HBoxContainer>("RepairColumns").AddChild(ScriptList.StateGlyph(t, stale ? DiagnosticState.Pending : list.CheckState));
             scroll.AddChild(rows);
@@ -305,9 +306,11 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         {
             RepairRow row = list.Rows[i];
             bool focused = list.Focused == row.Number;
-            HBoxContainer line = Row(list.Cells(row), "ReadoutLabel", t.C(stale ? "text.dim" : focused ? "state.selected" : "text"), "RepairRow" + row.Number);
+            IReadOnlyList<string> cells = list.Cells(row);
+            HBoxContainer line = Row(cells, "ReadoutLabel", t.C(stale ? "text.dim" : focused ? "state.selected" : "text"), "RepairRow" + row.Number);
             line.CustomMinimumSize = new Vector2(0, rowHeight);
             line.MouseFilter = MouseFilterEnum.Stop;
+            line.TooltipText = RowTip(row, cells);
             int number = row.Number;
             line.GuiInput += ev =>
             {
@@ -327,6 +330,9 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         int below = Math.Max(0, list.Rows.Count - window.First - window.Count);
         if (below > 0) rows.AddChild(new Control { Name = "RepairBottomPad", CustomMinimumSize = new Vector2(0, below * rowHeight) });
     }
+
+    private static string RowTip(RepairRow row, IReadOnlyList<string> cells) =>
+        $"#{row.Number}: {cells[1]} · {cells[2]}{(row.TwoTwist ? "" : " · " + cells[3])} · ΔN {cells[4]}";
 
     // The focused row's outline follows the state roles; its steps' label shows under the rows.
     private void Refill()

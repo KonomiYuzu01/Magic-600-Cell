@@ -352,6 +352,21 @@ fn a_rollback_that_stops_and_an_unknown_fate_say_what_landed() {
     assert_eq!(fates(&works, 1), [&turns[..], &["dispatch unknown_outcome 0", "dispatch refused 0"]].concat());
 }
 
+/// A row that takes long is told as the act of the press that began it, whatever the solver pressed while it ran.
+#[test]
+fn an_act_beside_the_frame_belongs_to_the_press_that_began_it() {
+    let place = Place::new("act");
+    let told = told("act", &place);
+    let works = whole(&told);
+    receipts(&told, &works);
+    journal(&told, &place.0.join("a"));
+    let presses = told.lines.iter().filter(|row| row.get("kind").is_some_and(|kind| kind.as_str() == Some("dispatch")));
+    let presses: Vec<_> = presses.map(|row| number(row, "press")).filter(|press| *press != 0).collect();
+    assert_eq!(presses, [101, 102]);
+    let fates = fates(&works, 2);
+    assert_eq!(fates[fates.len() - 2..], ["dispatch committed 12", "dispatch committed 1"]);
+}
+
 /// Never 2: what a playback dispatches begins and ends as the solver's own commands do, and so does the playback.
 #[test]
 fn a_playbacks_children_are_told_one_by_one() {
@@ -728,7 +743,7 @@ fn a_reader_that_never_reads_delays_the_end_by_two_seconds_at_most() {
 fn the_judge_confirms_the_record() {
     let judge = std::env::var_os("C600_K2_JUDGE").expect("C600_K2_JUDGE names the judge's program");
     for (scene, folders) in
-        [("commands", &["a", "b"][..]), ("openings", &["a", "b"]), ("playback", &["a"]), ("rollback", &["a"]), ("left", &["a"])]
+        [("commands", &["a", "b"][..]), ("openings", &["a", "b"]), ("playback", &["a"]), ("rollback", &["a"]), ("act", &["a"]), ("left", &["a"])]
     {
         let place = Place::new(&format!("judge-{scene}"));
         let told = told(scene, &place);

@@ -75,14 +75,14 @@ internal static class K2DraftUi
         var model = new PreviewModel { Head = () => 1 }; var panel = new PreviewPanel(model, () => frame.Tokens, drawn: true) { Flips = true, Theme = frame.Theme }; host.AddChild(panel);
         foreach (int total in new[] { 0, 12_000 })
         {
-            model.Show(Origin.Solver, "a word of 12,286 letters", "Typed word", Enumerable.Range(1, 12_286).Select(step => "letter " + step).ToArray(), PreviewStatus.Ready, null,
+            model.Show(Origin.Solver, "a word of 12,286 turns", "Typed word", Enumerable.Range(1, 12_286).Select(step => "turn " + step).ToArray(), PreviewStatus.Ready, null,
                 Enumerable.Range(1, 12).Select(orbit => new OrbitEffect("Orbit " + orbit, 10_800, total)).ToArray(), "Protected and not moved: orbit 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11", 0, wholeOnly: true, movedTotal: 259_800);
             Require(panel.GetCombinedMinimumSize().X <= Pane, fault, $"the preview needs {panel.GetCombinedMinimumSize().X} px of {Pane}");
         }
         host.RemoveChild(panel); panel.QueueFree();
         const string words = "3,094 moved pieces are not in this view; this view shows only a part of the puzzle, and moved pieces can lie outside it";
         var view = new ViewFrame("Global", frame.Tokens) { Theme = frame.Theme }; host.AddChild(view); PanelContainer note = SessionWidgets.Chip(words, frame.Tokens.C("severity.warning"), words); view.Tools.AddChild(note);
-        float whole = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X; ChromeWidgets.Shorten(note, frame.Tokens.Px("dock.width") / 2); float cut = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X;
+        float whole = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X; NumberKeeper.Wrap(note, frame.Tokens.Px("dock.width") / 2f); float cut = ((Control)view.Tools.GetParent()).GetCombinedMinimumSize().X;
         Require(whole > View && cut <= View && note.TooltipText == words, fault, $"the note of a view needs {cut} px of {View}, and {whole} whole"); host.RemoveChild(view); view.QueueFree();
         GD.Print("LOOKLAB_K2_DRAFT_UI_PASS");
     }

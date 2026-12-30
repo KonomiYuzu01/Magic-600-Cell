@@ -16,7 +16,6 @@ internal static partial class ShellAdapters
 /// (<see cref="SessionGate"/>).</summary>
 internal sealed class DraftAdapter : IPartAdapter, IDraftHost
 {
-    private const string OutOfSight = "Steps is not in sight";
     private SolveDraft? _model;
     private DraftLine? _line;
     private AdapterSeat? _seat;
@@ -28,7 +27,7 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
 
     public string? Missing => null;
     /// <summary>What a close of the window or a switch of the solve would lose here, by name.</summary>
-    public IReadOnlyList<string> Unentered => _model?.Unentered ?? Array.Empty<string>();
+    public IReadOnlyList<(string Name, string Of)> Unentered => _model?.Unentered ?? Array.Empty<(string, string)>();
     public IReadOnlyList<string>? Steps(HostWord word) => _model?.Steps(word);
 
     public Control? Part(ChromeFrame frame, CommandRegistry registry)
@@ -98,11 +97,18 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
 
     public bool Handles(string command, string? argument) => _seat != null && SolveDraft.Handles(command, argument);
 
-    /// <summary>A question that nobody sees would wait and act later, and a field out of sight takes no key.</summary>
-    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession
-        : model.Why(command, argument) ?? ((command == SolveDraft.PolicyRow || command == SolveDraft.EditRow && argument is null) && _line?.IsVisibleInTree() != true ? OutOfSight : null);
+    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : model.Why(command, argument);
 
+    /// <summary>A question that nobody sees would wait and act later, and a field out of sight takes no key: the steps come into
+    /// sight first.</summary>
     public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (_seat is { } seat && (command == SolveDraft.PolicyRow || command == SolveDraft.EditRow && argument is null))
+            ShellAdapters.Reveal(seat, command, () => _line, ShellAdapters.OpenSteps, () => Carry(command, argument, asked));
+        else Carry(command, argument, asked);
+    }
+
+    private void Carry(string command, string? argument, UserEvent? asked)
     {
         _asked = asked;
         try { _model?.Press(command, argument); } finally { _asked = null; }

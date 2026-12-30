@@ -327,13 +327,13 @@ internal static partial class Program
         // show: the other version in the pane, and nothing else.
         Check(!sweep.ShowsDisk && sweep.Shown == "edition at exit" && DiskChoice.Line(sweep) == DiskChoice.Notice + " · " + DiskChoice.ShowsKept,
             "the pane does not begin on the contents at exit");
-        Equal(DiskChoice.ShowLabel(sweep.ShowsDisk), "Show file on disk");
+        Equal(DiskChoice.ShowLabel(sweep), "Show file on disk");
         string digest = sweep.Digest;
         string? saved = sweep.SavedDigest;
         Equal(set.Execute(DiskChoice.Row, DiskChoice.ShowWord), DiskChoice.ShowsFile + " · sweep.6cs");
         Check(sweep.ShowsDisk && sweep.Shown == "edition on disk" && DiskChoice.Line(sweep) == DiskChoice.Notice + " · " + DiskChoice.ShowsFile, "show does not show the file on disk");
         Check(sweep.Text == "edition at exit" && sweep.Digest == digest && sweep.SavedDigest == saved && sweep.DiskText == "edition on disk" && sweep.Dirty, "show changed the document");
-        Equal(DiskChoice.ShowLabel(sweep.ShowsDisk), "Show exit contents");
+        Equal(DiskChoice.ShowLabel(sweep), "Show exit contents");
         Equal(set.Execute(DiskChoice.Row, DiskChoice.ShowWord), DiskChoice.ShowsKept + " · sweep.6cs");
         Check(!sweep.ShowsDisk && sweep.Shown == "edition at exit", "a second show does not return to the contents at exit");
         // An exit before the choice keeps both versions, and the next start offers them again.

@@ -124,7 +124,7 @@ public sealed class SolveMacros
     public const int PageSize = 50;
     public const string OpenRow = "macro.base.open", SelectRow = "macro.select", AddRow = "macro.add", PhaseRow = "operation.phase.select", EmptyRow = "operation.phase.edit";
     public const string PhasePrefix = "phase:", EmptyPrefix = "empty:";
-    public const string Again = "the library is being read again", Closed = "open the Library first", NeedsMacro = "choose a macro in the Library", NoMacro = "the library has no such macro",
+    public const string Again = "the library is being read again", Shut = "the Library was closed", NeedsMacro = "choose a macro in the Library", NoMacro = "the library has no such macro",
         NamesUnread = "the names in the library are still being read", NoPhase = "choose Prepare, Core or Cleanup", NeedsPhase = "choose in the Library which phase to save",
         Empty = "this phase is empty", NoDraft = "the draft is empty", NotAsked = "look at the question again", DraftMoved = "the draft changed; look at what would be saved again",
         WentOn = "the solve went on; choose again in the History what to save";
@@ -160,6 +160,12 @@ public sealed class SolveMacros
     // Whether another panel shows the name of a macro: the library is then read for its tile, also with the dock out of sight.
     // asked: when a macro whose effect is still worked out was last looked for.
     private bool names; private long asked;
+    // Whether an export asked for a macro that is not read, with the dock out of sight: it is then read once.
+    private bool needed;
+    // The row that came while the dock was out of sight, with the steps that it may still wait and what carries it out: null, or
+    // why it does not run.
+    private (string Row, string? Argument, Action<string?> Then, int Left)? held;
+    public const int Patience = 240;
     private readonly HashSet<string> marked = new(StringComparer.Ordinal);
     private (SolveLibraryPage? Page, string Filter, IReadOnlyList<SolveMacro> Rows) matched = (null, "", Array.Empty<SolveMacro>());
     public event Action? Changed;
@@ -205,6 +211,7 @@ public sealed class SolveMacros
         bool other = now?.Opening != was?.Opening, went = !other && Asked is { Phase: null, DraftDigest: null } && now?.Head != was?.Head,
             jumble = now is { Mode: not "jumble_off" }, dropRecAsk = jumble && Asked?.DraftDigest != null,
             draws = other || went || dropRecAsk || now == null || Refused != null;
+        Action<string?>? waited = other ? held?.Then : null;
         if (other) Forget();
         (Present, Refused, Asked) = (now, went ? WentOn : null, went || dropRecAsk ? null : Asked);
         Chosen.Due();
@@ -217,13 +224,14 @@ public sealed class SolveMacros
         else if (was == null || !Library(now).Equals(Library(was))) { List.Due(); Draft.Due(); }
         else { List.Moved(); if (recDue) Draft.Due(); }
         if (draws || recDue) Safe.Raise(Changed);
+        waited?.Invoke(SessionRows.OtherSession);
     }
 
     public void Close() { Forget(); Safe.Raise(Changed); }
 
     private void Forget()
     {
-        (Present, Asked, Refused, Active, names) = (null, null, null, "Core", false);
+        (Present, Asked, Refused, Active, names, needed, held) = (null, null, null, "Core", false, false, null);
         marked.Clear(); List.Forget(); Chosen.Forget(); Draft.Forget(); Blocks.Close(); Recordings.Forget();
     }
 
@@ -238,21 +246,33 @@ public sealed class SolveMacros
         if (Present.Mode != "jumble_off") return (Array.Empty<SolveMacro>(), JumbleWhy());
         if (marked.Count > 0)
         {
-            if (!List.Stands) return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? NotRead());
+            if (!List.Stands) return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? Needed());
             SolveMacro[] found = List.Shown!.Macros.Where(m => marked.Contains(m.Record)).ToArray();
-            if (found.Length < marked.Count && !List.Whole) return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? NamesUnread);
+            if (found.Length < marked.Count && !List.Whole) { Needed(); return (Array.Empty<SolveMacro>(), List.Untold?.Why ?? NamesUnread); }
             if (found.Length > 0) return (found, null);
         }
-        return !Chosen.Stands ? (Array.Empty<SolveMacro>(), Chosen.Untold?.Why ?? NotRead())
+        return !Chosen.Stands ? (Array.Empty<SolveMacro>(), Chosen.Untold?.Why ?? Needed())
             : Chosen.Shown?.Macro is { } chosen ? (new[] { chosen }, null) : (Array.Empty<SolveMacro>(), Chosen.Shown?.Gone?.Why ?? NeedsMacro);
     }
 
     // Once a frame, after it was drawn: at most one reading, and none while the dock is out of sight (seen), a turn moves or a
-    // key is on its way (waits).
+    // key is on its way (waits). A row that waited for the reading runs then.
     public void Step(ISolveReader reader, bool seen, bool waits)
     {
+        Reads(reader, seen, waits);
+        if (held is not var (row, argument, then, left)) return;
+        string? why = seen ? Reason(row, argument) : Shut; bool unread = why is Again or NamesUnread;
+        if (seen && (waits || unread && left > 0)) { if (!waits) held = (row, argument, then, left - 1); return; }
+        held = null;
+        // Any other reason is the row's own to say as it runs.
+        then(seen && !unread ? null : why);
+        Safe.Raise(Changed);
+    }
+
+    private void Reads(ISolveReader reader, bool seen, bool waits)
+    {
         watched = seen;
-        if (!seen && (!names || !List.Wants(true))) return;
+        if (!seen && !needed && (!names || !List.Wants(true))) return;
         if (seen && Asked is { Drawn: false } question) Asked = question with { Drawn = true, At = clock() };
         if (waits || Present is not { } present) return;
         if (seen && clock() - asked >= Pace)
@@ -261,8 +281,8 @@ public sealed class SolveMacros
             if (List.Shown?.Macros.Any(macro => macro.Pending) == true) List.Again();
             if (Chosen.Shown?.Macro?.Pending == true) Chosen.Again();
         }
-        bool all = Filter.Length > 0 || Asked != null || names;
-        if (!Chosen.Wants && !Draft.Wants && !Blocks.Wants && !List.Wants(all)) return;
+        bool all = Filter.Length > 0 || Asked != null || names || held != null || needed && marked.Count > 0;
+        if (!Chosen.Wants && !Draft.Wants && !Blocks.Wants && !List.Wants(all)) { needed = false; return; }
         bool changed = Chosen.Wants ? Chosen.Step(reader, present) : Draft.Wants ? Draft.Step(reader, present) && KeepNaming() : Blocks.Wants ? KeepNaming(Blocks.Step(reader, present)) : List.Step(reader, present, all);
         // A press that only came too early was refused for the reading that ends here.
         if (Refused is Again or NamesUnread && !Chosen.Wants && !Draft.Wants && !List.Wants(all)) (Refused, changed) = (null, true);
@@ -341,7 +361,8 @@ public sealed class SolveMacros
     public string? ChosenWhy => ChosenRow != null ? null : Chosen.Stands ? NeedsMacro : Chosen.Untold?.Why ?? NotRead();
 
     private static SolvePhase Phase(SolvePhases draft, string name) => name switch { "Prepare" => draft.Prepare, "Core" => draft.Core, _ => draft.Cleanup };
-    private string NotRead() { early = true; return watched ? Again : Closed; }
+    private string NotRead() { early = true; return Again; }
+    private string Needed() { needed |= !watched; return NotRead(); }
 
     // The macro that an argument names: a row by its version and name, a name alone, or, without one, the chosen macro. It is
     // of what stands now, or there is a reason.
@@ -361,8 +382,22 @@ public sealed class SolveMacros
 
     private string? NoPhases() => Draft.Stands ? null : Draft.Untold?.Why ?? NotRead();
 
-    // Why a row cannot run now, in words, or null.
-    public string? Why(string row, string? argument)
+    // Whether the Library has to open before this row: a choice is seen there, a name and what a copy takes away are asked there, and
+    // with the dock out of sight nothing of what a row needs is read.
+    public bool Opens(string row, string? argument) => !watched && held == null && row is not (OpenRow or PhaseRow)
+        && Reason(row, argument) is var why && (why is Again or NamesUnread || why == null && row is SelectRow or LibraryModel.SaveRow or MacroBlocks.CopyRow);
+
+    // The row runs once, as soon as what it needs is read with the dock in sight: then gets null, or why it does not run. One row
+    // waits at a time, and none goes over to another solve.
+    public void Hold(string row, string? argument, Action<string?> then)
+    {
+        if (held != null) then(Again); else held = (row, argument, then, Patience);
+    }
+
+    // Why a row cannot run now, in words, or null. That the Library is closed is no reason.
+    public string? Why(string row, string? argument) => row is OpenRow or PhaseRow ? Reason(row, argument) : held != null ? NotRead() : Opens(row, argument) ? null : Reason(row, argument);
+
+    private string? Reason(string row, string? argument)
     {
         if (row == OpenRow) return null;
         if (row == PhaseRow) return argument == null || Phases.Contains(argument) ? null : NoPhase;

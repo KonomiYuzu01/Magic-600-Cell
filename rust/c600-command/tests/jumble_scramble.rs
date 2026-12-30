@@ -565,7 +565,15 @@ fn inv7_nonempty_draft_locked_orbit_and_jumble_off_refused() {
 /// ended; its undo gives that solve and its time back.
 #[test]
 fn a_jumbled_scramble_ends_the_running_time() {
+    /// No store here keeps the running time alive, and a busy machine may take over the minute that ends it.
+    struct Still;
+    impl c600_command::Clock for Still {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
     let mut f = fixture(true);
+    f.layer.set_clock(Box::new(Still));
     let before = f.layer.completion().solve;
     let started = f.call("session.timer.start", json::object([]));
     assert_eq!(started.status.code(), None, "{:?}", started.status);

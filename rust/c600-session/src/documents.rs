@@ -80,6 +80,8 @@ use crate::command_store::HistoryReader;
 use crate::place;
 use crate::types::code;
 
+pub use links::Version;
+
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
 const LOG_SUFFIX: &str = ".c600log";
 /// A `.6cs` script.
@@ -2129,15 +2131,21 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     }
     let at = self::destination(held, files.as_ref(), destination)?;
     let turns = held.with(|s| Ok(s.turns.clone()))?;
-    let (place, turn, new, own) = held.with(|s| {
-        let new = s.asks && s.holder(&at).is_none();
+    // The document that came back without this file has it again, as with an open.
+    let path = files.whole_path(destination);
+    let (place, turn, own, back, new) = held.with(|s| {
+        let back = s.documents.get(document).is_some_and(|doc| doc.link.is_some() && doc.link == path);
+        let own = back || s.holder(&at).is_some();
         let place = s.take(Some(document), destination, at)?;
-        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), new, s.asks && !new))
+        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), own, back, s.asks && !own))
     })?;
     let _turn = turn
         .or_else(|| turns.enter(number, PartialEq::eq, PATIENCE))
         .ok_or_else(|| busy("a save of this document is under way"))?;
     pass(Point::Placed);
+    if back {
+        links::attach(held, files.as_ref(), document, number, place.clone())?;
+    }
     unused(files.as_ref(), destination, new)?;
     if !session {
         return write_document(held, files.as_ref(), document, number, place, own);
@@ -2145,9 +2153,9 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     save_session(held, Some(place))
 }
 
-/// Keep a save dirty until its bytes are known. A later opening with the same id is independent. Its own file is written
-/// over only while it has what the document read or saved there, or the same text (`looks`); a caller that was told of
-/// another program's bytes in it, and writes all the same, says so with a Save As.
+/// Keep a save dirty until its bytes are known. A later opening with the same id is independent. The document's own file
+/// (`looks`) is written over only while it has what the document read or saved there, or the same text, whatever the caller
+/// says: another text in it goes only after the solver was shown it ([`SharedDocuments::choose`]).
 fn write_document(
     held: &mut impl Held,
     files: &dyn Files,
@@ -2724,9 +2732,25 @@ impl SharedDocuments {
         f(&mut Editor(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner)))
     }
 
+    /// The open document `document` with its text ([`DocumentStore::document`]), and as `disk` what its file has now:
+    /// `{"contents", "sha256"}`, `contents` null when the bytes are not UTF-8, or null when there is no file. The document's
+    /// `place` is of this look at it. For a document whose file changed, before the solver chooses ([`Self::choose`]).
+    pub fn on_disk(&self, document: &str) -> Result<Value, Error> {
+        links::look(&mut self.clone(), document)
+    }
+
+    /// The solver was shown a document that is `mark` ([`DocumentStore::mark`]) and its file with the digest `sha256`, which
+    /// has another text ([`Self::on_disk`]), and goes on with one `version` of the two. No file is written. When the document
+    /// or its file is not the one that was shown, nothing is chosen: `KN5:stale.revision_changed`.
+    pub fn choose(&self, mark: &Value, sha256: &str, version: Version) -> Result<(), Error> {
+        links::choose(&mut self.clone(), mark, sha256, version)
+    }
+
     /// Runs `work`, in which a Save As and an export do not write over a file that is there and that their document does not
     /// have: they are refused with `KN5:input.confirmation_required` and write nothing. For a caller that asks the solver
-    /// first. A file that comes to be there before an admitted export writes ends its job with the same code.
+    /// first. A file that comes to be there before an admitted export writes ends its job with the same code. A document's own
+    /// file is not asked about here: while another program's text is in it, every save of the document is refused with that
+    /// code ([`Self::choose`]).
     pub fn asking<T>(&self, work: impl FnOnce() -> T) -> T {
         struct Asks<'a>(&'a SharedDocuments);
         impl Drop for Asks<'_> {

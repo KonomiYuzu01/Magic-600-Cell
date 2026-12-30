@@ -6,6 +6,12 @@
 //! its id and with its file's name, and what the file holds says how it stands to that text ([`attach`]). So a file of
 //! places that does not read, or that is older or newer than the texts beside it, costs a document its file and never its
 //! text. It is written before the selection of the texts, and a crash between the two is such a case.
+//!
+//! A file that has another text than its document read or saved there keeps it, and the document keeps its own: no save
+//! writes over the file ([`changed`]) until the solver was shown its text ([`look`]) and chose between the two ([`choose`]).
+//! The choice writes no file and nothing that the session keeps. It stands where every text's does, in the digest that the
+//! document last read or saved, and so it needs no field of its own: a stop before the next selection of the texts leaves
+//! both as they were, and one after it leaves the choice, for the file that was shown and for no later one.
 use super::*;
 use crate::command_store::io as storage;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,18 +119,92 @@ pub(super) fn attach(
     let found = files.read_at(&place.name, &place.at).ok().map(|bytes| sha256_hex(&bytes));
     held.with(|store| {
         let doc = store.current(document, number)?;
-        doc.note = match &found {
-            None => Some(FILE),
-            Some(found) if doc.digest == *found || doc.saved.as_ref() == Some(found) => None,
-            Some(_) => Some(CHANGED),
-        };
-        doc.sure = doc.note.is_none();
-        if doc.sure {
-            doc.saved = found;
-        }
+        judge(doc, found);
         (doc.file, doc.link, doc.detached) = (Some(place), None, None);
         store.inventory += 1;
         Ok(())
+    })
+}
+
+/// Says of `doc` how its file stands to its text: the file has bytes with the digest `found`, or is not there.
+fn judge(doc: &mut Doc, found: Option<String>) {
+    doc.note = match &found {
+        None => Some(FILE),
+        Some(found) if doc.digest == *found || doc.saved.as_ref() == Some(found) => None,
+        Some(_) => Some(CHANGED),
+    };
+    doc.sure = doc.note.is_none();
+    if doc.sure {
+        doc.saved = found;
+    }
+}
+
+/// Which of the two texts a document goes on with, when its file has another one than its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    /// The document's own: the next save may write over the file while it has what was shown.
+    Text,
+    /// The file's: the document's own is given up.
+    File,
+}
+
+/// The digest and the bytes of the file of the opening `number`, which is read now, or `None` without one. The document
+/// says from here on how that file stands to it. One that is there and does not read is an error, and changes nothing.
+fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(String, Vec<u8>)>, Error> {
+    let (files, place) = held.with(|s| Ok((s.files.clone(), s.current(document, number)?.file.clone())))?;
+    let Some(place) = place else { return Ok(None) };
+    let found = match files.read_at(&place.name, &place.at) {
+        Ok(bytes) => Some((sha256_hex(&bytes), bytes)),
+        Err(error) if files.exists(&place.name)? => return Err(error),
+        Err(_) => None,
+    };
+    held.with(|s| {
+        let doc = s.current(document, number)?;
+        let was = (doc.note, doc.sure);
+        judge(doc, found.as_ref().map(|(sha256, _)| sha256.clone()));
+        let other = was != (doc.note, doc.sure);
+        s.inventory += u64::from(other);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// The document with its text and the one in its file now ([`SharedDocuments::on_disk`]).
+pub(super) fn look(held: &mut impl Held, document: &str) -> Result<Value, Error> {
+    let number = held.with(|s| s.opening(document))?;
+    in_turn(held, number, |held| {
+        let disk = present(held, document, number)?.map_or(Value::Null, |(sha256, bytes)| {
+            let contents = std::str::from_utf8(&bytes).map_or(Value::Null, text);
+            json::object([("contents", contents), ("sha256", text(&sha256))])
+        });
+        held.with(|s| Ok(filled(s.document(document)?, [("disk", disk)])))
+    })
+}
+
+/// Goes on with one of the two texts that were shown ([`SharedDocuments::choose`]).
+pub(super) fn choose(held: &mut impl Held, mark: &Value, sha256: &str, version: Version) -> Result<(), Error> {
+    let other =
+        || Error::new(layer_code::REVISION_CHANGED, "the document or its file is another than the one that was shown");
+    let document = mark.get("document").and_then(Value::as_str).ok_or_else(other)?;
+    let number = held.with(|s| s.opening(document)).map_err(|_| other())?;
+    in_turn(held, number, |held| {
+        let found = present(held, document, number)?;
+        held.with(|s| {
+            let same = s.mark(document).as_ref() == Some(mark);
+            let changed = s.current(document, number)?.note == Some(CHANGED);
+            let shown = found.filter(|(found, _)| same && changed && found == sha256);
+            let (found, bytes) = shown.ok_or_else(other)?;
+            if std::str::from_utf8(&bytes).is_err() {
+                return Err(Error::new(layer_code::ARGUMENT_FORM, "the file is no text that could be shown"));
+            }
+            let edit = s.number();
+            let doc = s.current(document, number)?;
+            if version == Version::File {
+                (doc.contents, doc.digest, doc.edit) = (Arc::new(bytes), found.clone(), edit);
+            }
+            (doc.saved, doc.sure, doc.note) = (Some(found), true, None);
+            Ok(())
+        })
     })
 }
 

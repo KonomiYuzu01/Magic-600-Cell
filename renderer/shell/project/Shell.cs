@@ -74,7 +74,7 @@ public partial class Shell : Control
     /// <summary>Brief SF2: posted keys waiting for their commit answer, by ticket.</summary>
     private readonly Dictionary<ulong, PostedKey> _posted = new();
 
-    private sealed record PostedKey(string Chord, long Qpc, bool StaticMotion, long Arming, long Posted);
+    private sealed record PostedKey(string Chord, long Qpc, bool StaticMotion, long Arming, long Posted, bool Row = false);
     /// <summary>The engine revision of the newest presentation the core confirmed.</summary>
     private ulong _shownRevision;
     /// <summary>The shown revision at which ADR-D02 last bound a sample state to the session (B5).</summary>
@@ -647,7 +647,7 @@ public partial class Shell : Control
         var code = library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket);
         if (code != HostLibrary.Ok)
         {
-            GD.PushWarning($"m6h_key_post_as {chord}: {code}: {library.LastError(_host)}");
+            Refused($"m6h_key_post_as {chord}: {code}", library.LastError(_host), key.Echo);
             _evidence?.Evidence(6, qpc);
             FollowSolve();
             return;
@@ -677,8 +677,10 @@ public partial class Shell : Control
             if (answer.Ticket == 0) break;
             Answered(library, answer);
         }
+        FollowAct(library);
+        // While a long act runs no key waits for it: the host refuses each.
         var waiting = false;
-        foreach (var posted in _posted.Values) waiting |= !posted.StaticMotion;
+        foreach (var posted in _posted.Values) waiting |= !posted.StaticMotion && _act is null;
         D02.ShellMotion.KeysAnswered(_posted.Count, waiting);
     }
 
@@ -703,7 +705,7 @@ public partial class Shell : Control
         var handled = EventLog.Now();
         if (answer.Code != HostLibrary.Ok)
         {
-            GD.PushWarning($"m6h_key_down {chord}: {answer.Code}: {library.LastError(_host)}");
+            Refused($"m6h_key_down {chord}: {answer.Code}", library.LastError(_host), false, posted.Row);
             return;
         }
         if (answer.Press == HostLibrary.PressCommitted)
@@ -2025,6 +2027,7 @@ public partial class Shell : Control
         {
             if (_hostLibrary is { } durable) EndKeys(durable);
         }
+        if (ClosesThen()) return;
         // An open file dialog goes first: the engine does not end well over it.
         if (!FileDialogs.Leaves(BeginClose))
         {

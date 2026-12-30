@@ -1170,7 +1170,9 @@ three separate marks in three fixed places (solved, lock, Next); the working orb
   reference 184, gallery 195 (limits 155, 165, 175, 200, 215). Counts on 1 December 2026, after the ADR-D02 build
   (PR 446): solve 142, script 213 and 220 in two sweeps, analyse 215, reference 179, gallery 270. The owner raised
   the three screens over their limits rather than leave the lane failing: limits 155, 235, 230, 200, 290. Cutting
-  those words is K2's fewer-words item. A screen is counted after the sweep's first press in it, so the count
+  those words is K2's fewer-words item. Counts on 29 December 2026, after K2's repairs, and with the rows that are
+  scrolled out of sight no longer counted: solve 107, script 173, analyse 222, reference 190, finish 222, gallery
+  258; limits 120, 185, 230, 200, 235, 270, of which analyse and reference stay as they were. A screen is counted after the sweep's first press in it, so the count
   includes what earlier presses left open (strip problems, History rows).
 - Time: the sweep presses about 760 buttons and takes about 230 seconds; it has its own 900-second limit in
   `lane_a5.py`, set on 1 December 2026 after runs of 411 and 423 seconds on slow CI runners. On main at 7a8c4cca it already ran past the general 120-second limit.

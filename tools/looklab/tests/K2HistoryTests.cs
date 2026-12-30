@@ -29,7 +29,7 @@ internal static partial class Program
         (nameof(K2HistAReturnIsAskedFirst), K2HistAReturnIsAskedFirst),
         (nameof(K2HistAReturnThatCannotBeSaysWhy), K2HistAReturnThatCannotBeSaysWhy),
         (nameof(K2HistATakenNameIsAskedFirst), K2HistATakenNameIsAskedFirst),
-        (nameof(K2HistALongReturnIsSaidBeforeTheWindowStandsStill), K2HistALongReturnIsSaidBeforeTheWindowStandsStill),
+        (nameof(K2HistALongReturnIsSaidBeforeItRuns), K2HistALongReturnIsSaidBeforeItRuns),
         (nameof(K2HistMarksAreOfTheStateThatStands), K2HistMarksAreOfTheStateThatStands),
         (nameof(K2HistTheShellSendsWhatTheSolverAgreedTo), K2HistTheShellSendsWhatTheSolverAgreedTo),
         (nameof(K2HistTheRowOfTheHistoryOpensThePanel), K2HistTheRowOfTheHistoryOpensThePanel),
@@ -443,19 +443,19 @@ internal static partial class Program
         history.Take(K2HistReceipt("marks page")); Equal(history.Naming, true, "a turn takes the name that is being written"); history.Take(K2HistReceipt("marks page", K2HistMark) with { Outcome = CommandOutcome.Refused }); Equal(history.Naming, true, "a refused name takes its field with it"); history.Take(K2HistReceipt("marks page", K2HistMark)); Equal(history.Naming, false, "the place is marked and the field stays");
     }
 
-    // Never: the window stands still for seconds and has not said so; or it sends a long return for a solve that has gone on.
-    private static void K2HistALongReturnIsSaidBeforeTheWindowStandsStill()
+    // Never: a return runs for seconds and the solver was not told; or it sends a long return for a solve that has gone on.
+    private static void K2HistALongReturnIsSaidBeforeItRuns()
     {
         SolvePress? Agreed(long turns, out SolveHistory history, out K2HistHost host)
         {
             (history, host) = K2HistMarked(value => K2HistFar(value, turns)); history.Press(K2HistReturn, SolveHistory.Of(6), host); history.Step(host, false);
-            Equal(history.Asked!.Text.EndsWith(" The window stands still until it is done.", StringComparison.Ordinal), turns >= SolveHistory.LongWay, "the solver agrees to a long wait unknowingly");
+            Equal(history.Asked!.Text.EndsWith(" That takes a while.", StringComparison.Ordinal), turns >= SolveHistory.LongWay, "the solver agrees to a long wait unknowingly");
             return history.Press(K2HistReturn, history.Asked!.Argument, host);
         }
         int asked = 0; string? Free() { asked++; return null; }
         Check(Agreed(SolveHistory.LongWay - 1, out SolveHistory history, out K2HistHost host) is { Row: K2HistReturn } && history.Going == null && history.Go(Free) == null, "a short return waits");
         K2HistNotSent(Agreed(3_000_000, out history, out host)!, null, "a long return before its words"); int told = 0; history.Changed += () => told++;
-        Equal((history.Going, history.Asked), ("Returning to \u201cfirst try\u201d: 3000000 turns. The window stands still until it is done.", (HistoryQuestion?)null));
+        Equal((history.Going, history.Asked), ("Returning to \u201cfirst try\u201d: 3000000 turns. That takes a while.", (HistoryQuestion?)null));
         for (int frame = 0; frame < SolveHistory.ShownFrames; frame++) { Equal(history.Go(Free), null, "frame " + frame); history.Step(host, false); Check(history.Going != null, "the words went before the return"); }
         Check(history.Go(Free) is { Row: K2HistReturn, Confirms: true } sent && (int)JsonNode.Parse(sent.Args!)!["checkpoint"]!["version"]! == 2, "the return was not sent"); Equal((asked, history.Going, history.Go(Free)), (1, (string?)null, (SolvePress?)null), "it was sent twice");
         Check(SolveHistory.ShownFrames >= 3, "a rebuilt panel takes two frames to stand");
@@ -503,7 +503,7 @@ internal static partial class Program
         Check(SolveHistory.Handles(row, null) && !Instead.Rows.Contains(row), "nothing answers the row"); Equal((history.Why(row, null), new SolveHistory().Why(row, null)), ((string?)null, (string?)null), "it is refused");
         string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
         K2P4InOrder(adapter[adapter.IndexOf("public void Execute(", StringComparison.Ordinal)..], "the row", "if (command == SolveHistory.OpenRow)", "Open(seat);", "seat.Prepare()");
-        K2P4InOrder(adapter[adapter.IndexOf("private void Open(AdapterSeat seat)", StringComparison.Ordinal)..], "the panel", "_panel?.IsVisibleInTree() == true", "seat.Frame.Say(SolveHistoryWords.Stands)", "SetFocusMode(false)", "seat.Frame.Reveal(DockSide.Right, \"history\")");
+        K2P4InOrder(adapter[adapter.IndexOf("private void Open(AdapterSeat seat)", StringComparison.Ordinal)..], "the panel", "_panel?.IsVisibleInTree() == true", "seat.Frame.Say(SolveHistoryWords.Stands)", "ShellAdapters.Reveal(seat, SolveHistory.OpenRow, () => _panel, OpenPanel, () => { });", "OpenPanel(ChromeFrame frame) => frame.Reveal(DockSide.Right, \"history\")");
     }
 
     private static void K2HistTheShellSendsWhatTheSolverAgreedTo()

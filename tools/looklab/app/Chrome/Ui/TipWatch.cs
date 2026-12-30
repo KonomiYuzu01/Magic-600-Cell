@@ -1,41 +1,74 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 
 namespace Magic600.Chrome;
 
-// K2, faults of the solver's window: a tooltip that was up, or came up under a resting pointer, stood above a palette, a menu, a
-// question or a sheet and covered what that says. The engine has no call that takes a tooltip away, so its window is found by the
-// look that the engine gives it, and freed, as the engine frees it with the pointer's next motion: one that is only hidden still
-// takes the next Escape (F27 of run 1). New ones are looked for only while an overlay is open, and one of the overlay's own
-// controls stays. The watch ends with the first one after it closed.
+// Optional hook for a tall or wide control to name the row or part under the pointer.
+public interface ITipPart { Rect2? TipPartAt(Vector2 local); }
+
+// K2 (F27, F32, A-38, A-39): one placement rule for every tooltip at open and on word change.
+// Watches SceneTree.NodeAdded permanently (zero per-frame cost while no tooltip is open); a tiny
+// non-processing input watcher clears post-Escape suppression on real pointer motion.
 public static class TipWatch
 {
     private const string Look = "TooltipPanel";
+    private static readonly TipSession session = new();
     private static ChromeOverlay? over;
     private static SceneTree? tree;
+    private static PopupPanel? shown;
+    private static TipInputWatcher? watcher;
 
     // Whether a tooltip may stand: over an open overlay only the overlay's own does.
     public static bool Stands(bool open, bool own) => !open || own;
 
-    // Takes away what is up: a question that stands in the frame itself calls this alone.
+    // Takes away what is up: Escape and an inline question call this, suppressing re-open until the pointer moves.
     public static void Clear(Node of)
     {
         if (!of.IsInsideTree()) return;
-        foreach (Window tip in of.GetTree().Root.FindChildren("*", nameof(PopupPanel), true, false).OfType<Window>().Where(IsTip)) tip.Free();
+        Watch(of.GetTree());
+        session.Cleared();
+        if (shown != null && GodotObject.IsInstanceValid(shown)) shown.Free();
+        shown = null;
+        var found = new List<Window>();
+        CollectTips(of.GetTree().Root, found);
+        foreach (Window tip in found) if (GodotObject.IsInstanceValid(tip)) tip.Free();
     }
 
-    // F32 of run 1: the engine asks a control for its tooltip once, so one that stood while a turn was made went on saying the old count.
-    // What stands says what the control under the pointer says now.
+    // F32: keeps a standing tooltip's words current and applies the same placement rule; returns in one check when none is up.
     public static void Follow(Control? hovered, Vector2 pointer)
     {
-        Window? tip = null;
-        for (Control? at = hovered; at != null && tip == null; at = at.GetParentControl())
-            if (at.GetChildCount() is > 0 and var count && at.GetChild(count - 1) is PopupPanel { Visible: true } last && IsTip(last)) tip = last;
-        if (tip?.GetChildren().OfType<Label>().FirstOrDefault() is not { } words || Now(hovered, pointer) is var now && now == words.Text) return;
-        if (now.Length == 0) { tip.Free(); return; }
-        words.Text = now; tip.ResetSize();
-        Rect2 room = tip.IsEmbedded() ? hovered!.GetTree().Root.GetVisibleRect() : DisplayServer.ScreenGetUsableRect(tip.CurrentScreen);
-        tip.Position = (Vector2I)((Vector2)tip.Position).Min(room.End - tip.Size).Max(room.Position);
+        if (tree == null && hovered is { } start && start.IsInsideTree()) Watch(start.GetTree());
+        var pt = new TipPoint(pointer.X, pointer.Y);
+        if (shown == null || !GodotObject.IsInstanceValid(shown) || !shown.Visible)
+        {
+            shown = null;
+            session.Follow(null, "", pt);
+            return;
+        }
+        PopupPanel tip = shown;
+        if (tip.GetChildren().OfType<Label>().FirstOrDefault() is not { } words) return;
+        Control? targetHovered = hovered;
+        Vector2 localPointer = pointer;
+        if (tip.GetParent() is Control owner && owner.GetWindow() is { } ownerWin && owner.GetTree().Root is { } root
+            && ownerWin != root && (hovered == null || hovered.GetWindow() != ownerWin))
+        {
+            // Owner lives in a subwindow (e.g., PopupMenu): root's hovered/pointer are stale while subwindow takes input.
+            Vector2 ownMouse = ownerWin.GetMousePosition();
+            if (!ownerWin.GetVisibleRect().HasPoint(ownMouse)) return;
+            targetHovered = ownerWin.GuiGetHoveredControl();
+            localPointer = ownMouse;
+        }
+        string now = Now(targetHovered, localPointer);
+        TipFollowAction action = session.Follow(tip.GetInstanceId(), now, pt, words.Text);
+        if (action is TipFollowAction.Keep or TipFollowAction.Ignore) return;
+        if (action == TipFollowAction.Close) { tip.Free(); return; }
+        words.AutowrapMode = TextServer.AutowrapMode.Off;
+        words.CustomMinimumSize = Vector2.Zero;
+        words.Text = now;
+        tip.ResetSize();
+        Apply(tip, targetHovered, pointer);
     }
 
     // The tooltip as the engine looks for it: the control's own, or that of the first one around it that has one.
@@ -51,25 +84,170 @@ public static class TipWatch
 
     internal static void Open(ChromeOverlay overlay)
     {
-        Closed();
         if (!overlay.IsInsideTree()) return;
         Clear(overlay);
-        (over, tree) = (overlay, overlay.GetTree()); tree.NodeAdded += Made;
+        session.Unsuppress();
+        over = overlay;
     }
 
-    private static void Closed()
+    private static void Watch(SceneTree target)
     {
-        if (tree == null) return;
-        tree.NodeAdded -= Made; (over, tree) = (null, null);
+        if (ReferenceEquals(tree, target)) return;
+        Detach();
+        tree = target;
+        tree.NodeAdded += Made;
+        watcher = new TipInputWatcher();
+        if (target.Root.IsNodeReady()) target.Root.AddChild(watcher, false, Node.InternalMode.Back);
+        else target.Root.CallDeferred(Node.MethodName.AddChild, watcher, false, (int)Node.InternalMode.Back);
     }
+
+    internal static void Detach()
+    {
+        if (tree != null) tree.NodeAdded -= Made;
+        (tree, over, shown, watcher) = (null, null, null, null);
+    }
+
+    internal static void PointerMoved(Vector2 position) => session.Moved(new TipPoint(position.X, position.Y));
 
     private static bool IsTip(Window window) => window.ThemeTypeVariation == Look;
 
-    // The engine shows it right after it made it, so it is freed at the end of the same step, before a frame is drawn.
+    private static void CollectTips(Node node, List<Window> found)
+    {
+        if (node is PopupPanel tip && IsTip(tip)) found.Add(tip);
+        for (int i = 0; i < node.GetChildCount(true); i++) CollectTips(node.GetChild(i, true), found);
+    }
+
+    private static void FreeLater(Window tip) =>
+        Callable.From(() => { if (GodotObject.IsInstanceValid(tip)) tip.Free(); }).CallDeferred();
+
+    // The engine shows a tooltip right after adding it, so rejection frees it and placement seats it before draw.
     private static void Made(Node node)
     {
-        if (node is not Window tip || !IsTip(tip)) return;
-        if (!GodotObject.IsInstanceValid(over) || !over!.IsOpen) { Closed(); return; }
-        if (!Stands(true, over.IsAncestorOf(tip))) Callable.From(() => { if (GodotObject.IsInstanceValid(tip)) tip.Free(); }).CallDeferred();
+        if (node is not PopupPanel tip || !IsTip(tip)) return;
+        bool overlayOpen = over != null && GodotObject.IsInstanceValid(over) && over.IsOpen;
+        if (!overlayOpen) over = null;
+        if (over != null)
+        {
+            if (!Stands(true, over.IsAncestorOf(tip))) { FreeLater(tip); return; }
+        }
+        // Motion inside an embedded subwindow does not reach root's watcher; refresh pointer if it moved there.
+        if (session.Suppressed && tip.GetParent() is Control parent && parent.GetWindow() is { } ownWin && parent.GetTree().Root is { } root && ownWin != root)
+        {
+            Vector2 ownMouse = ownWin.GetMousePosition();
+            if (ownWin.GetVisibleRect().HasPoint(ownMouse))
+            {
+                Vector2 inRoot = ownMouse + ScreenOrigin(ownWin) - ScreenOrigin(root);
+                session.Moved(new TipPoint(inRoot.X, inRoot.Y));
+            }
+        }
+        ulong id = tip.GetInstanceId();
+        TipOpenResult result = session.TryOpen(id, overlayOpen, over == null || over.IsAncestorOf(tip));
+        if (result.Decision == TipDecision.Reject) { FreeLater(tip); return; }
+        if (shown != null && shown != tip && GodotObject.IsInstanceValid(shown)) shown.Free();
+        shown = tip;
+        tip.TreeExiting += () => { if (shown == tip) shown = null; session.Closed(id); };
+        Callable.From(() => Apply(tip)).CallDeferred();
     }
+
+    private static void Apply(Window tip, Control? hovered = null, Vector2? at = null)
+    {
+        if (!GodotObject.IsInstanceValid(tip) || !tip.IsInsideTree() || !tip.Visible) return;
+        tip.SetFlag(Window.Flags.MousePassthrough, true);
+        tip.Unfocusable = true;
+        Label? words = tip.GetChildren().OfType<Label>().FirstOrDefault();
+        if (words != null) words.MouseFilter = Control.MouseFilterEnum.Ignore;
+        Control? owner = tip.GetParent() as Control ?? hovered;
+        if (owner == null) return;
+        Window root = owner.GetTree().Root;
+        Window ownerWin = owner.GetWindow();
+        Window hostWin = HostWindow(ownerWin);
+        Vector2 tipOrigin = tip.IsEmbedded() ? (Vector2)EmbedRoot(tip).Position : Vector2.Zero;
+        Vector2 ownerOffset = ScreenOrigin(ownerWin) - tipOrigin;
+        Vector2 hostOffset = ScreenOrigin(hostWin) - tipOrigin;
+        Vector2 rootOffset = ScreenOrigin(root) - tipOrigin;
+        Rect2 winRect = new(hostWin.GetVisibleRect().Position + hostOffset, hostWin.GetVisibleRect().Size);
+        if (!tip.IsEmbedded() && DisplayServer.ScreenGetUsableRect(tip.CurrentScreen) is { Size.X: > 0, Size.Y: > 0 } usable)
+            winRect = winRect.Intersection(usable);
+        TipRect control = VisibleRect(owner, ownerWin, ownerOffset);
+        Vector2 pointer = PointerInTipSpace(ownerWin, root, control, at, ownerOffset, rootOffset);
+        var ptr = new TipPoint(pointer.X, pointer.Y);
+        Vector2 pointerInOwner = pointer - ownerOffset;
+        TipRect? part = owner is ITipPart parts && parts.TipPartAt(owner.GetGlobalTransform().AffineInverse() * pointerInOwner) is { Size.X: > 0, Size.Y: > 0 } local
+            ? ToTipRect(new Rect2(owner.GlobalPosition + local.Position + ownerOffset, local.Size)) : null;
+        TipRect window = ToTipRect(winRect);
+        TipLayout layout = TipPlace.Place(control, new TipSize(tip.Size.X, tip.Size.Y), window, ptr, part);
+        if (layout.WrapWidth > 0 && words != null)
+        {
+            (float innerW, TipSize wrapped) = MeasureWrapped(tip, words, layout.WrapWidth);
+            words.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            words.CustomMinimumSize = new Vector2(innerW, 0);
+            layout = TipPlace.Place(control, wrapped, window, ptr, part);
+            tip.Size = new Vector2I((int)Math.Ceiling(wrapped.Width), (int)Math.Ceiling(wrapped.Height));
+        }
+        tip.Position = new Vector2I((int)Math.Round(layout.Box.Left), (int)Math.Round(layout.Box.Top));
+        session.Placed(tip.GetInstanceId(), words?.Text ?? "", layout.Box);
+    }
+
+    private static (float InnerWidth, TipSize Outer) MeasureWrapped(Window tip, Label words, double wrapWidth)
+    {
+        Vector2 chrome = tip.GetThemeStylebox("panel").GetMinimumSize() + words.GetThemeStylebox("normal").GetMinimumSize();
+        float chromeX = Math.Max(chrome.X, Math.Max(0, tip.Size.X - words.Size.X));
+        float chromeY = Math.Max(chrome.Y, Math.Max(0, tip.Size.Y - words.Size.Y));
+        float innerW = Math.Max(40f, (float)Math.Floor(wrapWidth - chromeX));
+        Font font = words.GetThemeFont("font");
+        int fontSize = words.GetThemeFontSize("font_size");
+        int spacing = words.GetThemeConstant("line_spacing");
+        TextServer.LineBreakFlag flags = TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive;
+        Vector2 text = font.GetMultilineStringSize(words.Text, words.HorizontalAlignment, innerW, fontSize, -1, flags);
+        float lineH = Math.Max(1f, font.GetHeight(fontSize));
+        int lines = Math.Max(1, (int)Math.Round(text.Y / lineH));
+        float outerW = (float)Math.Ceiling(Math.Min(wrapWidth, innerW + chromeX));
+        float outerH = (float)Math.Ceiling(text.Y + Math.Max(0, lines - 1) * spacing + chromeY);
+        return (innerW, new TipSize(outerW, outerH));
+    }
+
+    private static Vector2 PointerInTipSpace(Window ownerWin, Window root, TipRect control, Vector2? at, Vector2 ownerOffset, Vector2 rootOffset)
+    {
+        if (at is { } passed) return passed + rootOffset;
+        if (ownerWin != root)
+        {
+            Vector2 ownMouse = ownerWin.GetMousePosition();
+            if (ownerWin.GetVisibleRect().HasPoint(ownMouse)) return ownMouse + ownerOffset;
+            return new Vector2((float)(control.Left + control.Width * .5), (float)(control.Top + control.Height * .5));
+        }
+        return (session.LastPointer is { } last ? new Vector2((float)last.X, (float)last.Y) : root.GetMousePosition()) + rootOffset;
+    }
+
+    private static Window EmbedRoot(Window window)
+    {
+        while (window.IsEmbedded() && window.GetParent()?.GetWindow() is { } parent) window = parent;
+        return window;
+    }
+
+    private static Window HostWindow(Window ownerWin)
+    {
+        Window host = ownerWin;
+        while (host is Popup && host.GetParent()?.GetWindow() is { } parent) host = parent;
+        return host;
+    }
+
+    private static Vector2 ScreenOrigin(Window window) =>
+        window.IsEmbedded() ? (Vector2)EmbedRoot(window).Position + (Vector2)window.Position : (Vector2)window.Position;
+
+    private static TipRect VisibleRect(Control control, Window ownerWin, Vector2 offset)
+    {
+        Rect2 rect = control.GetGlobalRect().Intersection(ownerWin.GetVisibleRect());
+        for (Node? parent = control.GetParent(); parent is Control around; parent = parent.GetParent())
+            if (around is ScrollContainer || around.ClipContents) rect = rect.Intersection(around.GetGlobalRect());
+        return ToTipRect(new Rect2(rect.Position + offset, rect.Size));
+    }
+
+    private static TipRect ToTipRect(Rect2 r) => new(r.Position.X, r.Position.Y, r.Size.X, r.Size.Y);
+}
+
+internal sealed partial class TipInputWatcher : Node
+{
+    public override void _Ready() { SetProcess(false); SetPhysicsProcess(false); }
+    public override void _Input(InputEvent input) { if (input is InputEventMouseMotion motion) TipWatch.PointerMoved(motion.Position); }
+    public override void _ExitTree() => TipWatch.Detach();
 }

@@ -45,7 +45,9 @@
     "filter.save": "piece filter · Piece Filter · filter",
     "filter.load": "piece filter · Piece Filter · filter",
     "structure.filter.compose": "piece filter · Piece Filter · filter",
-    "protection.orbit.set": "set protected orbits · protect orbit"
+    "protection.orbit.set": "set protected orbits · protect orbit",
+    "jumble.twist.menu": "turn · twist",
+    "jumble.cap.name": "turn · twist"
   },
   "help": {
     "protection.orbit.set": "Sets the whole-orbit lock on the orbit named. Its position, identity and block locks stay as they are.",

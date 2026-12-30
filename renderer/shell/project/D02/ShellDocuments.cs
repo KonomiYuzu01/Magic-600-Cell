@@ -137,11 +137,11 @@ internal static class ShellDocuments
 
     // K2 P3: a document that was closed, and each one of an earlier session, takes its pane's body, its text and the frame's
     // registration with it, also when another document has its name now. A restored layout then shows the frame's empty pane.
-    // Whether the pane shown went.
+    // So does the pane that a script had while its file had another text (PaneOf), once the solver chose. Whether the pane shown went.
     private static bool DropClosed(ChromeFrame frame, DocumentSet set)
     {
         bool went = false;
-        foreach (string pane in Shown.Where(one => !set.Documents.Contains(one.Value)).Select(one => one.Key).ToArray())
+        foreach (string pane in Shown.Where(one => !set.Documents.Contains(one.Value) || PaneOf(one.Value) != one.Key).Select(one => one.Key).ToArray())
         {
             Shown.Remove(pane);
             Views.Remove(pane);
@@ -164,7 +164,8 @@ internal static class ShellDocuments
             return;
         }
         ShowActive(frame, set);
-        ShellAdapters.Editor.GoTo(row);
+        // A script that waits for a choice stands in a pane of its own.
+        if (at.Of.DiskText == null) ShellAdapters.Editor.GoTo(row);
     }
 
     /// <summary>K2 C5 (ADR-D01.4 item 4): shows the open script that drew, at its line (<see cref="OwnView.Where"/>), or says why not.</summary>
@@ -260,8 +261,8 @@ internal static class ShellDocuments
     }
 
     // K2: a script is shown by the live editor, whose pane is the layout's own. Sample mode, and a window whose editor did not open,
-    // have a pane for each script.
-    private static string? PaneOf(Document document) => EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here);
+    // have a pane for each script. So has a script whose file has another text (K2 A-01): there the solver reads the two and chooses.
+    private static string? PaneOf(Document document) => EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here && document.DiskText == null);
 
     // ADR-D03 D14 (ADR-D01.82; D03-E-16): in sample mode the pane of a checked log is the view of its saved state,
     // with the scrub over its history. A log whose check did not pass, a script and the session have no view, and
@@ -340,8 +341,8 @@ internal static class ShellDocuments
         body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));
         // ADR-D03 D12: Close on the comparison's block runs the row with no argument.
         body.CompareClosed += () => Run?.Invoke(LogCompare.Row, null, UserEvent.Click(CompareBoxInput));
-        // ADR-D03 D16: a button of the disk choice's bar runs the row with its word.
-        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, word, UserEvent.Click(DiskChoice.BarInput));
+        // ADR-D03 D16: a button of the disk choice's bar runs the row with its word. On the live solve it names the pane's document.
+        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, Shown.TryGetValue(pane, out Document? of) ? of.Id + ":" + word : word, UserEvent.Click(DiskChoice.BarInput));
         Bodies.Add(pane, body);
         return body;
     }

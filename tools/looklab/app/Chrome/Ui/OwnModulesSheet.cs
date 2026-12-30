@@ -5,46 +5,118 @@ using Godot;
 
 namespace Magic600.Chrome;
 
-// K2 gap 26w: the list of the program's modules, in the form of OwnChangesSheet: one line for each, with what stands in its place, the solver's
-// copies under it, and what may be pressed. The examples stand before them. It draws ModuleList and decides nothing; Escape closes it.
+// K2 gap 26w: the list of the program's modules, in the form of OwnChangesSheet: one line for each, with what stands in its place, then the solver's
+// copies, and what may be pressed. The examples stand before them. It draws ModuleList and decides nothing; Escape closes it.
+// K2 A-04: a line and its buttons have one place for as long as the window is there (KeptRows, ModuleRow.Column). A new copy comes after all others.
+// Nothing that can be pressed stands under the rows, and no line is exchanged while the pointer is on it or a button is down.
 public sealed partial class OwnModulesSheet : ChromeOverlay
 {
-    public const string SheetName = "OwnModulesSheet", RowsName = "OwnModulesRows";
+    public const string SheetName = "OwnModulesSheet", RowsName = "OwnModulesRows", Gone = "removed";
     public event Action<ModulePress>? Pressed;
 
-    public OwnModulesSheet(Func<TokenSet> tokens) : base(tokens, .5f, .12f) { Name = SheetName; }
+    // One line as it is drawn: the row that it shows, its two texts and the places of its buttons.
+    private sealed record Drawn(PanelContainer Holder, Label Name, Label Stands, VBoxContainer[] Places) { public ModuleRow? Shows { get; set; } }
 
-    public void Show(ModuleList? list, IReadOnlyList<ModuleLine> samples) { Fill(list, samples, 0); Open(); }
-    public void Refresh(ModuleList? list, IReadOnlyList<ModuleLine> samples) { if (IsOpen) Fill(list, samples, Panel.FindChildren("*", nameof(ScrollContainer), true, false).OfType<ScrollContainer>().FirstOrDefault()?.ScrollVertical ?? 0); }
+    private readonly KeptRows kept = new();
+    private readonly Dictionary<string, Drawn> drawn = new(StringComparer.Ordinal);
+    private IReadOnlyDictionary<string, ModuleRow> now = new Dictionary<string, ModuleRow>();
+    private string examples = "";
+    private VBoxContainer? rows, told;
+    private ScrollContainer? scroll;
+    private Button? all;
 
-    private void Fill(ModuleList? list, IReadOnlyList<ModuleLine> samples, int at)
+    public OwnModulesSheet(Func<TokenSet> tokens) : base(tokens, .5f, .12f) { Name = SheetName; SetProcess(false); }
+
+    public void Show(ModuleList? list, IReadOnlyList<ModuleLine> samples) { Fill(list, samples); Open(); }
+    public void Refresh(ModuleList? list, IReadOnlyList<ModuleLine> samples)
     {
-        TokenSet t = Tokens(); SessionWidgets.Clear(Panel);
-        var column = new VBoxContainer(); Panel.AddChild(column);
-        column.AddChild(ChromeWidgets.Text(OwnModules.Title, "TitleLabel", true));
-        foreach (string line in list?.Told ?? new[] { OwnModules.Reading }) { Label told = ChromeWidgets.Text(line, "DimLabel", true); told.TooltipText = line; column.AddChild(told); }
-        if (list == null) return;
-        var rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        foreach (ModuleLine line in samples.Concat(list.Lines)) rows.AddChild(Line(line, t));
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        scroll.AddChild(rows); column.AddChild(scroll);
-        // As high as its rows are in this theme, as far as the window has room.
-        scroll.CustomMinimumSize = new Vector2(0, Math.Min(rows.GetCombinedMinimumSize().Y, GetViewportRect().Size.Y * .7f));
-        Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = at; }).CallDeferred();
-        if (list.AllBack is not { } all) return;
-        column.AddChild(new HSeparator());
-        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; column.AddChild(buttons); buttons.AddChild(Button(all));
+        if (!IsOpen) return;
+        if (rows == null || list == null) Fill(list, samples); else Follow(list, samples);
     }
 
-    private Control Line(ModuleLine line, TokenSet t)
+    // The sheet as it opens: every node is new, in the theme of now, and the places that got empty close up.
+    private void Fill(ModuleList? list, IReadOnlyList<ModuleLine> samples)
     {
-        var holder = new PanelContainer { ThemeTypeVariation = "Row", CustomMinimumSize = new Vector2(0, t.Px("control.height")), TooltipText = line.Why ?? "" };
+        TokenSet t = Tokens(); SessionWidgets.Clear(Panel); drawn.Clear(); (rows, scroll, told, all) = (null, null, null, null); SetProcess(false);
+        var column = new VBoxContainer(); Panel.AddChild(column);
+        var head = new HBoxContainer(); column.AddChild(head);
+        head.AddChild(ChromeWidgets.Text(OwnModules.Title, "TitleLabel", true));
+        if (list == null) { column.AddChild(ChromeWidgets.Text(OwnModules.Reading, "DimLabel", true)); return; }
+        all = ChromeWidgets.Tool(OwnModules.AllBack, OwnModules.BackHelp); all.Pressed += () => { if (back is { } press) Safe.Raise(Pressed, press); }; head.AddChild(all);
+        // The title's line has the height of this button also while it has none.
+        head.CustomMinimumSize = new Vector2(0, all.GetCombinedMinimumSize().Y);
+        rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; scroll.AddChild(rows); column.AddChild(scroll);
+        told = new VBoxContainer(); column.AddChild(told);
+        // The examples of the other puzzle are others: the list begins anew with them.
+        string named = string.Join("\n", samples.Select(line => line.Name)); if (named != examples) kept.Clear();
+        examples = named; kept.Follow(ModuleRows.Of(samples, list.Lines).Select(row => row.Key)); kept.Sweep();
+        Follow(list, samples);
+    }
+
+    private ModulePress? back;
+
+    private void Follow(ModuleList list, IReadOnlyList<ModuleLine> samples)
+    {
+        IReadOnlyList<ModuleRow> read = ModuleRows.Of(samples, list.Lines); now = read.ToDictionary(row => row.Key, StringComparer.Ordinal); kept.Follow(read.Select(row => row.Key));
+        back = list.AllBack; all!.Visible = back != null;
+        SessionWidgets.Clear(told!); foreach (string line in list.Told) told!.AddChild(ChromeWidgets.Text(line, "DimLabel", true));
+        Lay();
+        // As high as its rows are in this theme, as far as the window has room. It never gets lower while it is open.
+        scroll!.CustomMinimumSize = new Vector2(0, Math.Max(scroll.CustomMinimumSize.Y, Math.Min(rows!.GetCombinedMinimumSize().Y, GetViewportRect().Size.Y * .7f)));
+    }
+
+    // Lines that wait for the pointer to leave them are laid once it has.
+    public override void _Process(double delta) { if (IsOpen && rows != null) Lay(); else SetProcess(false); }
+
+    private void Lay()
+    {
+        TokenSet t = Tokens(); Vector2[]? sizes = null; bool down = Input.GetMouseButtonMask() != 0, waits = false;
+        foreach (KeptRow place in kept.Rows)
+        {
+            ModuleRow? row = now.GetValueOrDefault(place.Key);
+            if (!drawn.TryGetValue(place.Key, out Drawn? line)) { drawn[place.Key] = line = Line(t, sizes ??= Sizes()); rows!.AddChild(line.Holder); }
+            else if (row == null ? line.Shows == null : line.Shows is { } shows && row.Same(shows)) { Allow(line, row); continue; }
+            else if (down || IsVisibleInTree() && line.Holder.GetGlobalRect().HasPoint(line.Holder.GetGlobalMousePosition())) { waits = true; Allow(line, row); continue; }
+            Write(line, row);
+        }
+        SetProcess(waits);
+    }
+
+    // While a line waits, a button whose press is no longer in the list stays where it is and does nothing.
+    private static void Allow(Drawn line, ModuleRow? row)
+    {
+        foreach (Button button in line.Places.SelectMany(at => at.GetChildren().OfType<Button>()))
+            button.Disabled = row?.Line.Presses.Any(press => press.Word == button.Text && line.Shows!.Line.Presses.Contains(press)) != true;
+    }
+
+    // The place of a button in each column: that of its largest word in this theme. A place without a button keeps it, so every line is as high.
+    private Vector2[] Sizes() => ModuleRow.Words.Select(words => words.Aggregate(Vector2.Zero, (size, word) =>
+    {
+        Button probe = ChromeWidgets.Tool(word, ""); Panel.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); Panel.RemoveChild(probe); probe.QueueFree();
+        return size;
+    })).ToArray();
+
+    private static Drawn Line(TokenSet t, Vector2[] sizes)
+    {
+        var holder = new PanelContainer { ThemeTypeVariation = "Row", CustomMinimumSize = new Vector2(0, t.Px("control.height")) };
         var row = new HBoxContainer(); holder.AddChild(row);
-        if (line.Under) row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("control.height"), 0), MouseFilter = MouseFilterEnum.Pass });
-        void Cell(string text, string look) { Label cell = ChromeWidgets.Text(text, look, true); cell.TooltipText = line.Why ?? text; cell.MouseFilter = MouseFilterEnum.Pass; cell.SizeFlagsHorizontal = SizeFlags.ExpandFill; row.AddChild(cell); }
-        Cell(line.Name, ""); Cell(line.Stands, "DimLabel");
-        foreach (ModulePress press in line.Presses) row.AddChild(Button(press));
-        return holder;
+        Label Cell(string look) { Label cell = ChromeWidgets.Text("", look, true); row.AddChild(cell); return cell; }
+        Label name = Cell(""), stands = Cell("DimLabel");
+        VBoxContainer[] places = sizes.Select(size => new VBoxContainer { CustomMinimumSize = size, MouseFilter = MouseFilterEnum.Pass }).ToArray();
+        foreach (VBoxContainer place in places) row.AddChild(place);
+        return new Drawn(holder, name, stands, places);
+    }
+
+    // A row that went leaves its name and its place, and nothing to press.
+    private void Write(Drawn line, ModuleRow? row)
+    {
+        if (row != null) line.Name.Text = row.Line.Name;
+        line.Stands.Text = row?.Stands ?? Gone; line.Shows = row;
+        string? why = row?.Line.Why; line.Holder.TooltipText = why ?? "";
+        foreach (Label cell in new[] { line.Name, line.Stands }) cell.TooltipText = why ?? cell.Text;
+        foreach (VBoxContainer place in line.Places) SessionWidgets.Clear(place);
+        foreach (ModulePress press in row?.Line.Presses ?? Array.Empty<ModulePress>()) line.Places[ModuleRow.Column(press)].AddChild(Button(press));
     }
 
     private Button Button(ModulePress press) { Button button = ChromeWidgets.Tool(press.Word, press.Help); button.Pressed += () => Safe.Raise(Pressed, press); return button; }

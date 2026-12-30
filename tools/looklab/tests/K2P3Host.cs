@@ -20,7 +20,7 @@ internal static partial class Program
     // so a text that comes back has another number (documents.rs, DocumentStore::number).
     private sealed class K2P3Doc
     {
-        private static readonly UTF8Encoding Strict = new(false, true);
+        public static readonly UTF8Encoding Strict = new(false, true);
         public required string Kind { get; init; }
         public required long Number { get; init; }
         public string? File, Saved;
@@ -161,10 +161,14 @@ internal static partial class Program
         public readonly Queue<(string Name, Action Does)> Posted = new();
         public void Key(string solve) => Posted.Enqueue((solve, () => Opens(solve)));
         private void Drain() { while (Posted.TryDequeue(out var one)) one.Does(); }
+        // A long act that runs beside the calls (keys.rs, long): no call waits for it, and each that needs the session is refused.
+        public string? Act;
+        public bool Waits => Act != null;
         public string? Prepare()
         {
             Calls.Add("prepare");
             if (Failing("prepare") is { } why) return why;
+            if (Act != null) return "KN7:busy.lane_full: the session is still busy with " + Act;
             Drain(); Take(); Then("prepare"); return null;
         }
         public void SettleKeys() => Prepare();
@@ -328,7 +332,9 @@ internal static partial class Program
             {
                 // A refusal of the layer is a receipt of the command, and the call was taken (m6h_invoke).
                 object? of = row == "app.exit" ? Told("session", made: false) : row.StartsWith("file.document.", StringComparison.Ordinal) && !Exclusive(row) ? Refused(given) : null;
-                Answers(new { name = "refused", error = new { code = refusal.Code, detail = refusal.Message } }, of, asks && refusal.Code == ServiceAnswers.Confirm);
+                // A document's own file is no question of a yes (services.rs, own).
+                bool mine = row == "file.document.save_as" && Docs.TryGetValue(given.GetProperty("document").GetString()!, out K2P3Doc? saving) && saving.File == given.GetProperty("destination").GetString();
+                Answers(new { name = "refused", error = new { code = refusal.Code, detail = refusal.Message } }, of, asks && !mine && refusal.Code == ServiceAnswers.Confirm);
                 receipts.Add(Whole(session.Did(row, null, outcome: "refused", args: given, code: refusal.Code, message: refusal.Message), command, of, row: row));
                 Then(call); return (true, 0, null);
             }
@@ -429,8 +435,9 @@ internal static partial class Program
                 case "file.document.save_as":
                     bool own = Arg("document") == "session"; string to = Arg("destination");
                     if (Kind(to) != (own ? "log" : Held(Arg("document")).Kind)) throw K2P3Refusal.Form(own ? "the live session is saved as a `.c600log`" : "the destination names another kind of document");
+                    if (!own && Held(Arg("document")) is { Link: { } was } back && Same(was, Place(to))) Attach(back, to);
                     Free(Arg("document"), to); Unused(own ? sessionFile : Held(Arg("document")).File, to, asks);
-                    if (!own) return Save(Arg("document"), to, asks && Held(Arg("document")).File == to);
+                    if (!own) return Save(Arg("document"), to, Held(Arg("document")).File == to);
                     Place(to); return Write(sessionFile = to);
                 case "file.log.export": Free(null, Arg("destination")); Unused(null, Arg("destination"), asks); break;
                 case "file.document.close" when Arg("document") == "session": throw K2P3Refusal.Form("the live session does not close");
@@ -489,6 +496,35 @@ internal static partial class Program
             }
         }
 
+        // The files that another program holds: they are there and do not read.
+        public readonly HashSet<string> Locked = new();
+        // Reads a document's own file, and says in the document how it stands to it (links.rs, present).
+        private (string Digest, string? Text)? Present(K2P3Doc doc)
+        {
+            if (doc.File == null) return null;
+            if (Locked.Contains(Place(doc.File))) throw K2P3Refusal.Form($"`{doc.File}` does not read: access denied");
+            Attach(doc, doc.File); if (!Disk.Raw.TryGetValue(Place(doc.File), out byte[]? there)) return null;
+            try { return (Document.Hash(there), K2P3Doc.Strict.GetString(there)); } catch (DecoderFallbackException) { return (Document.Hash(there), null); }
+        }
+        private Dictionary<string, object?> Whole(string id) { K2P3Doc doc = Held(id); Dictionary<string, object?> told = Listed(id); (told["version"], told["opening"], told["contents"]) = (1, Opening, doc.Readable ? doc.Text : null); return told; }
+        public (bool, string, string) DocumentFile(string document) => Give("file " + document, "documents", () =>
+        {
+            var found = Present(Held(document)); Dictionary<string, object?> told = Whole(document); told["disk"] = found is { } there ? new { contents = there.Text, sha256 = there.Digest } : null; return told;
+        });
+        // One of the two texts, for the document and the file that the window showed; no file is written (links.rs, choose).
+        public (bool, string, string) Choose(string expect, string digest, string version)
+        {
+            string id = JsonDocument.Parse(expect).RootElement.GetProperty("document").GetProperty("document").GetString()!;
+            return Give("choose " + version + " " + id, "documents", () =>
+            {
+                if (Stale(expect, null) is { } stale) return JsonNode.Parse(stale);
+                K2P3Doc doc = Held(id); var found = Present(doc);
+                if (doc.Note != "changed" || found is not { } there || there.Digest != digest) return new { code = "KN5:stale.revision_changed", opening = Opening, current = new { document = id } };
+                if (there.Text == null) throw K2P3Refusal.Form("the file is no text that could be shown");
+                if (version == "file") Writes(id, there.Text); else Equal(version, "text", "the version chosen");
+                (doc.Saved, doc.Note) = (there.Digest, null); return Whole(id);
+            });
+        }
         private object Save(string id, string file, bool looks = true)
         {
             K2P3Doc doc = Held(id);
@@ -537,16 +573,14 @@ internal static partial class Program
             recordings = Absent.ContainsKey("recording") ? null : Recordings.Select(one => new { name = one.Key, steps = one.Value, playable = !Unplayable.ContainsKey(one.Key), why = Unplayable.TryGetValue(one.Key, out string? why) ? new { code = "EV4:input.recording_state", message = why } : null }).ToArray(),
         });
         (bool, string, string) IServiceHost.Document(string document) => Give("document " + document, "documents", () =>
-        {
-            K2P3Doc doc = Held(document); Dictionary<string, object?> told = Listed(document); (told["version"], told["opening"], told["contents"]) = (1, Opening, doc.Readable ? doc.Text : null); return told;
-        });
+        Whole(document));
         // An edit answers no key: with one on its way it does nothing.
         public (bool, string, string) Edit(string expect, string contents)
         {
             string id = JsonDocument.Parse(expect).RootElement.GetProperty("document").GetProperty("document").GetString()!;
             return Give("edit " + id, "documents", () =>
             {
-                if (Posted.Count > 0) return new { code = "KN7:busy.lane_full", opening = Opening };
+                if (Posted.Count > 0 || Act != null) return new { code = "KN7:busy.lane_full", opening = Opening };
                 if (Refused()) throw K2P3Refusal.Form("refused once");
                 if (NoEdit is { } why) throw K2P3Refusal.Form(why);
                 if (Stale(expect, null) is { } stale) return JsonNode.Parse(stale);

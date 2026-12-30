@@ -201,22 +201,25 @@ internal static class Sweep
     {
         Rect2 window = frame.GetViewport().GetVisibleRect();
         return frame.FindChildren("*", "Control", true, false).OfType<Control>()
-            .Where(c => c.IsVisibleInTree() && c.Size.X >= 2 && c.Size.Y >= 2 && window.HasPoint(c.GetGlobalRect().GetCenter()) && !app.ParameterPanel.IsAncestorOf(c) && !app.Greybox.Canvas.IsAncestorOf(c))
+            .Where(c => c.IsVisibleInTree() && c.Size.X >= 2 && c.Size.Y >= 2 && InSight(frame, window, c) && !app.ParameterPanel.IsAncestorOf(c) && !app.Greybox.Canvas.IsAncestorOf(c))
             .Select(c => c switch { Label l => l.Text, Button b => b.Text, LineEdit e => e.Text.Length == 0 ? e.PlaceholderText : "", _ => "" }).ToArray();
+    }
+
+    // The middle of a control stands in the window, and no list or panel around it has scrolled it away: a person reads no other row.
+    private static bool InSight(ChromeFrame frame, Rect2 window, Control control)
+    {
+        Vector2 at = control.GetGlobalRect().GetCenter();
+        if (!window.HasPoint(at)) return false;
+        for (Node? up = control.GetParent(); up != null && up != frame; up = up.GetParent())
+            if (up is Control c && (c.ClipContents || c is ScrollContainer) && !c.GetGlobalRect().HasPoint(at)) return false;
+        return true;
     }
 
     private static Button[] Visible(ChromeFrame frame, LabApp app)
     {
         Rect2 window = frame.GetViewport().GetVisibleRect();
-        bool Shown(Button b)
-        {
-            if (b.GetType() != typeof(Button) || b.Disabled || !b.IsVisibleInTree() || Skipped.Contains(b.Name.ToString()) || b.Size.X < 2 || b.Size.Y < 2) return false;
-            Vector2 at = b.GetGlobalRect().GetCenter();
-            if (!window.HasPoint(at) || app.ParameterPanel.IsAncestorOf(b) || app.Greybox.Canvas.IsAncestorOf(b)) return false;
-            for (Node? up = b.GetParent(); up != null && up != frame; up = up.GetParent())
-                if (up is Control c && (c.ClipContents || c is ScrollContainer) && !c.GetGlobalRect().HasPoint(at)) return false;
-            return true;
-        }
+        bool Shown(Button b) => b.GetType() == typeof(Button) && !b.Disabled && b.IsVisibleInTree() && !Skipped.Contains(b.Name.ToString()) && b.Size.X >= 2 && b.Size.Y >= 2
+            && InSight(frame, window, b) && !app.ParameterPanel.IsAncestorOf(b) && !app.Greybox.Canvas.IsAncestorOf(b);
         return frame.FindChildren("*", "Button", true, false).OfType<Button>().Where(Shown).ToArray();
     }
 }

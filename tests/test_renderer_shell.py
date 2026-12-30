@@ -186,7 +186,7 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package, source_name in {"Services": "services", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
                                      "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
@@ -439,9 +439,10 @@ class ShellProject(unittest.TestCase):
         presses = re.findall(r'Run\?\.Invoke\((\w+), [^()]*UserEvent\.Click\("editor"\)\)', adapter)
         self.assertEqual(presses, ["NewRow", "OpenRow", "ModulesRow"])
         self.assertEqual(re.findall(r'UserEvent\.\w+\("[^"]*"\)', adapter), ['UserEvent.Click("editor")'] * 3)
-        # A script has no second, read-only copy beside the live editor.
+        # A script has no second, read-only copy beside the live editor. While its file has another text it stands in a pane of
+        # its own instead, with the bar that chooses between the two (K2 A-01).
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
-        self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here)", documents)
+        self.assertIn("EditorPlace.PaneOf(document, !sampleOn && ShellAdapters.Editor.Here && document.DiskText == null)", documents)
 
     def test_the_words_of_a_script_have_one_set_of_colours(self):
         """The eight classes of the owner's pick, from the tokens, in one class; the live editor's words are the language's."""
@@ -506,7 +507,7 @@ class ShellProject(unittest.TestCase):
         turn = shell[shell.index("private void Turn("):shell.index("private void CreateEcho()")]
         self.assertLess(turn.index("if (library.KeyPoll(_host, out var answer) != HostLibrary.Ok)"),
                         turn.index("var handled = EventLog.Now();"))
-        self.assertLess(turn.index("var handled = EventLog.Now();"), turn.index('GD.PushWarning($"m6h_key_down {chord}: {answer.Code}'))
+        self.assertLess(turn.index("var handled = EventLog.Now();"), turn.index('Refused($"m6h_key_down {chord}: {answer.Code}'))
         self.assertEqual(turn.count("_log?.Press(qpc, handled, "), 2)
         process = shell[shell.index("public override void _Process"):shell.index("private void OnFramePreDraw")]
         self.assertLess(process.index("library.Frame(_host, out var frame);"),
@@ -4581,9 +4582,9 @@ class K2P2Lifecycle(unittest.TestCase):
         confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
         self.assertEqual(confirmed.count("Send("), 2)
         self.assertEqual(self.model.count("Send("), 5)
-        self.assertIn("return Send(Resume, folder);", self.model)
+        self.assertIn("return Send(Resume, folder, start: true);", self.model)
         self.assertEqual(self.model.count(".Choose("), 1)
-        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, true)"))
+        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, drops)"))
         # Each of the two sheets makes the press's event where its own yes is pressed.
         self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
         self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)

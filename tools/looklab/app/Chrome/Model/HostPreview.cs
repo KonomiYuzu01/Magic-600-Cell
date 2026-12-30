@@ -22,6 +22,8 @@ public enum PreviewFollow { Keep, Show, Old, Drop, Done }
 /// </summary>
 public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, PreviewEnd? End, WordAtWork? Working)
 {
+    /// <summary>How many letters of the word at work are turned, and of how many, or null.</summary>
+    public (ulong Done, ulong Total)? Turned { get; init; }
     public const string NotShown = "the whole preview has not been on the screen yet, so nothing was committed; press again once it stands there";
     public const string Unread = "the session does not say which preview it holds, so nothing can be committed";
     public const string KeysFirst = "a key on its way goes first";
@@ -29,11 +31,11 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
     public const string Committed = "this preview is committed already";
     public const string WorkEnded = "the word that you saw being worked out is done or ended already, so nothing was dropped";
 
-    private static string Letters(int letters) => letters.ToString("N0", CultureInfo.InvariantCulture) + (letters == 1 ? " letter" : " letters");
-    public static string AtWork(int letters) => "a word of " + Letters(letters) + " is still being worked out, so nothing can be committed";
-    public static string WorkingOut(int letters) => "Working out " + Letters(letters);
-    public static string Ended(int letters) => "The working out of " + Letters(letters) + " has ended; nothing else was changed";
-    public static string EndedToo(int letters) => "The working out of " + Letters(letters) + " has ended with the preview";
+    private static string Turns(int turns) => turns.ToString("N0", CultureInfo.InvariantCulture) + (turns == 1 ? " turn" : " turns");
+    public static string AtWork(int turns) => "a word of " + Turns(turns) + " is still being worked out, so nothing can be committed";
+    public static string WorkingOut(int turns) => "Working out " + Turns(turns);
+    public static string Ended(int turns) => "The working out of " + Turns(turns) + " has ended; nothing else was changed";
+    public static string EndedToo(int turns) => "The working out of " + Turns(turns) + " has ended with the preview";
 
     /// <summary>One answer of m6h_preview_state, or null where it does not read.</summary>
     public static HostPreview? Read(string answer) => CommandReceipt.Tried(() =>
@@ -42,7 +44,10 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
         JsonElement root = document.RootElement, id = root.GetProperty("preview"), end = root.GetProperty("end"), work = root.GetProperty("computing");
         return new HostPreview(id.ValueKind == JsonValueKind.Null ? null : id.GetUInt64(), root.GetProperty("presented").GetBoolean(), root.GetProperty("remaining_ms").GetDouble(),
             end.ValueKind == JsonValueKind.Null ? null : new PreviewEnd(end.GetProperty("preview").GetUInt64(), end.GetProperty("state").GetString()!),
-            work.ValueKind == JsonValueKind.Null ? null : new WordAtWork(work.GetProperty("preview").GetUInt64(), work.GetProperty("letters").GetInt32()));
+            work.ValueKind == JsonValueKind.Null ? null : new WordAtWork(work.GetProperty("preview").GetUInt64(), work.GetProperty("letters").GetInt32()))
+        {
+            Turned = work.ValueKind != JsonValueKind.Null && work.TryGetProperty("done", out JsonElement done) ? (done.GetUInt64(), work.GetProperty("letters").GetUInt64()) : null,
+        };
     });
 
     private bool Is(ulong shown, string state) => End is { } end && end.Id == shown && end.State == state;
@@ -151,7 +156,7 @@ public static class HiddenEffect
     public static string? Line(long hidden, bool part)
     {
         string? count = hidden <= 0 ? null : hidden.ToString("N0", CultureInfo.InvariantCulture) + (hidden == 1 ? " moved piece is" : " moved pieces are") + " not in this view";
-        return count == null ? part ? "T" + Part[1..] : null : part ? count + "; " + Part : count;
+        return count == null ? part ? "Moved pieces can lie outside this view" : null : part ? count + "; " + Part : count;
     }
 }
 
@@ -167,7 +172,7 @@ public readonly record struct PreviewPlace(bool Visible, bool Fits, PreviewSide 
         { Fits: false } => PreviewWords.NoRoom,
         { Shown: PreviewSide.Before, Flipped: true } => "the flip is held, so the preview shows the state before the word; let go of it to see the result",
         { Shown: PreviewSide.Before } => "the preview shows only the state before the word; switch it to After to see the result",
-        _ when At < Letters => FormattableString.Invariant($"the preview stands at letter {At:N0} of {Letters:N0}; move its slider to the end to see the whole result"),
+        _ when At < Letters => FormattableString.Invariant($"the preview stands at turn {At:N0} of {Letters:N0}; move its slider to the end to see the whole result"),
         _ => null,
     };
 }

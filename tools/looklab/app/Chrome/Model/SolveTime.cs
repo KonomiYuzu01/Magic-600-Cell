@@ -81,9 +81,12 @@ public sealed class SolveTime
         Safe.Raise(Changed);
     }
 
-    public void Step(double now, bool waits)
+    /// <param name="busy">Why the session does nothing now, or null: a press that waits for it would come at a moment that the solver
+    /// did not choose, so it is refused.</param>
+    public void Step(double now, bool waits, string? busy = null)
     {
         now = Clock(now);
+        if (busy != null && pending != null) { pending = null; ShowRefusal(busy); }
         if (present is not { } at || waits || sending || inFlightJob != null) return;
         if (due || (hasReading && running && now - lastReadAt >= PollSeconds)) { ReadNow(at, now); if (present != at || due) return; }
         if (pending is not { } queued) return;

@@ -691,14 +691,14 @@ fn nothing_commits_while_a_preview_is_computed() {
         let (sent, job) = f.long(f.short_draft(LONG));
         let id = running(&sent);
         let status = f.layer.preview_status();
-        let said = json::object([("letters", int(LONG)), ("preview", int(id))]);
+        let said = json::object([("done", int(0)), ("letters", int(LONG)), ("preview", int(id))]);
         assert_eq!(at(&status, &["computing"]), &said);
         assert_eq!(
             (at(&status, &["preview"]), at(&status, &["end"])),
             (&int(old), &Value::Null),
             "the older one stays"
         );
-        let why = format!("the preview of {LONG} letters is still being computed");
+        let why = format!("the preview of {LONG} turns is still being computed");
         assert_eq!(f.layer.availability(row).unwrap_err().detail, why);
         let late = f.shell.prepare(&f.layer, row, args).unwrap();
         for (press, when) in [(early, "before"), (late, "after")] {
@@ -743,7 +743,7 @@ fn a_menu_words_commit_beside_a_computation_is_refused_before_its_letters_resolv
     let (_, job) = f.long(f.short_draft(LONG));
     let receipt = f.shell.send(&mut f.layer, press);
     let Status::Refused(error) = receipt.status else { panic!("{:?}", receipt.status) };
-    let why = format!("the preview of {LONG} letters is still being computed");
+    let why = format!("the preview of {LONG} turns is still being computed");
     assert_eq!((error.code, error.detail), (code::NO_FRESH_PREVIEW, why));
 
     let id = job.id();

@@ -898,7 +898,7 @@ internal static partial class Program
         {
             // Asked for by this window, or found by the host itself.
             var host = new K2C1Host(K2C1Studio) { Safe = !asked }; var window = new K2C1Window(host, asked);
-            Sequence(window.Said, new[] { (OverlaySession.SafeModeLine, true) }, "safe mode is not said once");
+            Equal(window.Said.Count, 0, "safe mode is said twice in the bar"); Check(window.Logged(OverlaySession.SafeModeLine), "safe mode is not logged");
             Equal(window.Shows, K2C1Shipped, "safe mode uses the solver's file"); Check(window.Overlay.SafeMode, "the window does not know of its safe mode"); Equal(window.Overlay.Digest, null, "a run in safe mode names customisations");
             Equal(window.Script(K2C1Dense), OverlaySession.SafeModeLine, "a script's change in safe mode");
             Check(!window.Overlay.Handles(OverlaySession.RetryRow, null), "safe mode has a change to try again"); window.Overlay.SessionChanged();
@@ -1096,7 +1096,7 @@ internal static partial class Program
         window.Tune(a => a.SetDisplayScale(1.25)); Equal(window.Overlay.NotKept.Single().CanKeep, true); window.Keep(); Equal((Says(host, "file", "recorded"), window.Notice, window.Overlay.NotKept.Count), ("used | -", "Kept: Display scale", 0), "the first file");
         host = new K2C1Host { Line = "a line" }; window = new K2C1Window(host); Equal(Says(host, "file", "line"), "set-aside | -"); window.Tune(a => a.SetDisplayScale(1.25)); window.Keep(); Equal((Says(host, "file"), window.Overlay.NotKept.Count), ("used", 0), "a file after the one that was set aside");
         // Safe mode reads no file, so it cannot say how the session's change stands. The window has said what it is, and says no more.
-        host = new K2C1Host(K2C1Studio) { Safe = true }; window = new K2C1Window(host); Equal(Says(host, "file", "recorded", "reason"), "safe-mode | unknown | safe mode does not read your customisations"); window.Overlay.SessionChanged(); Equal((window.Said.Count, window.Notice, window.State, window.Shows), (1, OverlaySession.SafeModeLine, null, K2C1Shipped));
+        host = new K2C1Host(K2C1Studio) { Safe = true }; window = new K2C1Window(host); Equal(Says(host, "file", "recorded", "reason"), "safe-mode | unknown | safe mode does not read your customisations"); window.Overlay.SessionChanged(); Equal((window.Said.Count, window.Notice, window.State, window.Shows), (0, "", null, K2C1Shipped)); Check(window.Logged(OverlaySession.SafeModeLine), "safe mode is not logged");
         // A key steps back just before the commit, which has to settle that step first, and cannot: the change of the press is not made, and its fields say how the step stands.
         const string changed = "your customisations changed since this step", denied = "overlay.json: access is denied", full = "the step is in this session's history: the disk is full";
         foreach (var (breaks, code, recorded, message, state) in new (Action<K2C1Host>, string, string, string, string)[]
@@ -2063,7 +2063,7 @@ internal static partial class Program
         })
             Equal(OverlaySession.AsksSafeMode(variable, shift), safe, (variable ?? "-") + " " + string.Join(",", shift));
         // Then all own changes are out, the window says so, and the file is neither read for them nor written.
-        var host = new K2C1Host(K2C1Studio); string file = host.File.Text; var window = new K2C1Window(host, safeMode: true); Equal(window.Shows, K2C1Shipped); Check(window.Said.Any(line => line.Text == OverlaySession.SafeModeLine), "safe mode is not said"); Check(window.Overlay.SafeMode, "no standing sign of it");
+        var host = new K2C1Host(K2C1Studio); string file = host.File.Text; var window = new K2C1Window(host, safeMode: true); Equal(window.Shows, K2C1Shipped); Equal(window.Said.Count, 0, "safe mode is said in the bar notice"); Check(window.Logged(OverlaySession.SafeModeLine), "safe mode is not logged"); Check(window.Overlay.SafeMode, "no standing sign of it");
         window.Tune(a => a.SetDensity("comfortable")); window.Press(OwnChanges.KeepRow); window.Press(K2C1Undo); Equal(host.File.Text, file); Sequence(host.Calls, new[] { "open safe" }, "safe mode asks the host: " + string.Join("; ", host.Calls));
         host.Safe = false; Equal(new K2C1Window(host.Reopened()).Shows, new K2C1Window(new K2C1Host(K2C1Studio)).Shows, "the next start");
     }

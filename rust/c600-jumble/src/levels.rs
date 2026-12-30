@@ -2177,7 +2177,7 @@ pub fn derive(
     mode: ProtectionMode,
     protect: &[u32],
 ) -> Result<Result<Derivation, Refusal>, EngineError> {
-    derive_claimed(ctx, base, identity, twists, mode, protect, false)
+    Ok(derive_claimed(ctx, base, identity, twists, mode, protect, false, &mut |_| true)?.expect("nothing stops it"))
 }
 
 /// [`derive`] with the base's flat claim kept flat (draft, 26 November 2026): the same requests refused, the same
@@ -2194,7 +2194,21 @@ pub fn derive_flat(
     mode: ProtectionMode,
     protect: &[u32],
 ) -> Result<Result<Derivation, Refusal>, EngineError> {
-    derive_claimed(ctx, base, identity, twists, mode, protect, true)
+    Ok(derive_flat_while(ctx, base, identity, twists, mode, protect, &mut |_| true)?.expect("nothing stops it"))
+}
+
+/// [`derive_flat`] for a caller that may lose interest: `go_on` is asked before every letter that is applied by itself,
+/// with the number of letters before it, and once it says no the answer is `None`.
+pub fn derive_flat_while(
+    ctx: &Context,
+    base: Base,
+    identity: &IdentityBlock,
+    twists: &[Twist],
+    mode: ProtectionMode,
+    protect: &[u32],
+    go_on: &mut dyn FnMut(usize) -> bool,
+) -> Result<Option<Result<Derivation, Refusal>>, EngineError> {
+    derive_claimed(ctx, base, identity, twists, mode, protect, true, go_on)
 }
 
 /// A shorter word is applied letter by letter: finding every piece's chamber costs about as much as five letters.
@@ -2257,7 +2271,9 @@ fn lattice_prefix(ctx: &Context, start: &State, twists: &[Twist]) -> Option<(Sta
     Some((State::of_lattice(ctx, start.menu_arc(), &poses, &slots), prefix_len))
 }
 
-/// [`derive`], whose derived value's claim is the base's carried along the word flat ([`derive_flat`]) when `flat`.
+/// [`derive`], whose derived value's claim is the base's carried along the word flat ([`derive_flat`]) when `flat`, while
+/// `go_on` says so ([`derive_flat_while`]).
+#[allow(clippy::too_many_arguments)]
 fn derive_claimed(
     ctx: &Context,
     base: Base,
@@ -2266,7 +2282,8 @@ fn derive_claimed(
     mode: ProtectionMode,
     protect: &[u32],
     flat: bool,
-) -> Result<Result<Derivation, Refusal>, EngineError> {
+    go_on: &mut dyn FnMut(usize) -> bool,
+) -> Result<Option<Result<Derivation, Refusal>>, EngineError> {
     let (start, claim, root) = match base {
         Base::Snapshot(snapshot) => (&snapshot.state, &snapshot.reach, None),
         Base::Derived(derived) => (&derived.state, &derived.reach, Some(&derived.lineage)),
@@ -2275,14 +2292,14 @@ fn derive_claimed(
         return Err(engine("a flat derivation needs a base whose claim is flat"));
     }
     if let Err(refusal) = ctx.check_identity(start.menu(), identity) {
-        return Ok(Err(refusal));
+        return Ok(Some(Err(refusal)));
     }
     if let Some(&p) = protect.iter().find(|&&p| p as usize >= NP) {
-        return Ok(Err(Refusal {
+        return Ok(Some(Err(Refusal {
             code: crate::codes::NAMED_OBJECT_INVALID,
             message: format!("Protected piece {p} is outside 0..{}", NP - 1),
             fact: None,
-        }));
+        })));
     }
     let mut protected = protect.to_vec();
     protected.sort_unstable();
@@ -2297,9 +2314,9 @@ fn derive_claimed(
                    refusal: Refusal,
                    certificates: Vec<Value>,
                    protection: WordProtection|
-     -> Result<Result<Derivation, Refusal>, EngineError> {
+     -> Result<Option<Result<Derivation, Refusal>>, EngineError> {
         let protection = (protection.verdict == ProtectionVerdict::Moves).then_some(protection);
-        Ok(Ok(Derivation::Refused(Refused {
+        Ok(Some(Ok(Derivation::Refused(Refused {
             base: base_digest.clone(),
             word: word.clone(),
             letters: twists.len(),
@@ -2308,7 +2325,7 @@ fn derive_claimed(
             refusal,
             certificates,
             protection,
-        })))
+        }))))
     };
 
     let strict = mode == ProtectionMode::Strict;
@@ -2316,6 +2333,9 @@ fn derive_claimed(
     let (mut state, prefix_len) =
         if guard.is_empty() { lattice_prefix(ctx, start, twists) } else { None }.unwrap_or_else(|| (start.clone(), 0));
     for (offset, twist) in twists[prefix_len..].iter().enumerate() {
+        if !go_on(prefix_len + offset) {
+            return Ok(None);
+        }
         let prefix = (prefix_len + offset) as u64 + 1;
         let outcome = state.apply_keeping_anchors(ctx, twist, guard)?;
         match outcome.status {
@@ -2404,14 +2424,14 @@ fn derive_claimed(
         claim.then(&base_digest, twists, &reached)
     };
     let lineage = root.cloned().unwrap_or_else(|| Lineage::Snapshot(base_digest.clone()));
-    Ok(Ok(Derivation::Derived(Derived {
+    Ok(Some(Ok(Derivation::Derived(Derived {
         identity: ctx.identity(state.menu()),
         derivation: Some(DerivedFrom { base: base_digest, word, letters: twists.len() }),
         lineage,
         reach,
         protection: Some(WordProtection::clear(mode, protected)),
         state,
-    })))
+    }))))
 }
 
 /// KN2.14: a raw pose table enters as a derived value with reachability open or promised, read under `menu` and

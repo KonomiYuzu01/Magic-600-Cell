@@ -54,7 +54,6 @@ import re
 import shutil
 import signal
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -154,6 +153,8 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         kept["folder"] = str(private_record.apart(Path(kept["folder"]), reached))
     start_id = task.get("start", task["id"])
     state = check.load(Path(config["start"]) / f"{start_id}.json")
+    if state.get("task") != start_id:
+        raise Stop("fixture", "the record of the start state is not for this task")
     practice = state.get("practice_fixture")  # the program opens it inside the unit's own copy, and it has to be part of that
     if practice and not (practice.startswith(f"{start_id}/") and ".." not in Path(practice).parts
                          and (Path(config["start"]) / practice).is_file()):
@@ -341,7 +342,7 @@ def channel(parts: Parts, tools: list[dict]) -> Callable[[Unit], dict]:
         environment = surroundings.environment(folder, CLIENT | {"CLAUDE_CONFIG_DIR": parts.config["login"]})
         clean({f"the client's variable {name}": f"{name}={value}" for name, value in environment.items()})
         if found := surroundings.beside(folder):
-            raise Stop("fixture", f"the client would read {found[0]} by itself")
+            raise Stop("fixture", f"the client would read {Path(found[0]).name} by itself")
         for name in ("home/roaming", "home/local", "temp"):
             (folder / name).mkdir(parents=True)
         return parts.config["client"], environment, folder
@@ -389,7 +390,13 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
     if whole.dead:
         return whole.played(None)
     whole.same()
-    plays = channel(parts, whole.tools)
+    try:
+        plays = channel(parts, whole.tools)
+    except Stop as stop:
+        if not long or stop.reason != "no reply":
+            raise
+        # The trial precedes the entry and earns no row in the task.
+        return {"unit": whole.name, "class": "paused", "reason": stop.reason, "note": stop.note, "also": [], "stops_run": False}
     if number == 1:
         surroundings.empty(parts.world)  # from the first entry's number on, whatever is there is the copy of a driver that died
     kept = parts.evidence(part, place)
@@ -402,8 +409,10 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) ->
         surroundings.prepare(place, *made)
     first = plays(parts.unit(ENTRY, place, kept, whole.back))
     lost = first.get("record") == "lost"
+    if long and first["reason"] in ("interrupted", "no reply") and not first["also"] and not lost:
+        return first | {"class": "paused", "stops_run": False}
     if first["stops_run"]:
-        return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" and not first["also"] and not lost else {})
+        return first
     if lost:  # nobody could prove the unit, however its entry ended
         return first | {"class": "infrastructure", "reason": "incomplete evidence", "note": UNPROVEN, "also": [
             *first["also"], *[[first["reason"], first["note"]]] * (first["reason"] != "incomplete evidence")]}
@@ -430,12 +439,13 @@ def play(path: Path, rest=bool, api=None, clock=time) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    asked = threading.Event()
+    asked = False
 
     def rest(*_: object) -> None:
-        if asked.is_set():
-            raise KeyboardInterrupt
-        asked.set()
+        # Both signals request the same safe boundary. Never interrupt a
+        # decision, an input or the seal of the evidence.
+        nonlocal asked
+        asked = True
     try:
         if argv[0] == "imported":
             found = private_record.imported([Path(name) for name in argv[1:]])
@@ -449,7 +459,7 @@ def main(argv: list[str]) -> int:
                 signal.signal(signal.SIGINT, rest)
                 if hasattr(signal, "SIGBREAK"):  # Windows sends only this one to a process that another one started in a group of its own
                     signal.signal(signal.SIGBREAK, rest)
-            result = play(path, asked.is_set)
+            result = play(path, lambda: asked)
     except Exception as error:
         result = {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True)}
     print(json.dumps(result, indent=1))

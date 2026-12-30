@@ -39,6 +39,10 @@ internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, 
     /// <summary>Whether a key has no answer yet. A call that writes to the session would wait for it.</summary>
     public Func<bool> Waits { get; init; } = () => false;
 
+    /// <summary>Why the session does nothing now, or null: a long act has it (<see cref="LongAct.Why"/>). It takes nothing for later
+    /// either.</summary>
+    public Func<string?> Busy { get; init; } = () => null;
+
     /// <summary>Goes over to the solve that the host has open (Shell.FollowSolve), and whether it is another one: directly after
     /// each host call that ends the keys on their way.</summary>
     public Func<bool> Follow { get; init; } = () => false;

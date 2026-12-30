@@ -19,18 +19,26 @@ internal interface IServiceHost
     (bool Taken, string Answer, string Why) OpenFolder(string folder);
     (bool Taken, string Answer, string Why) Documents();
     (bool Taken, string Answer, string Why) Document(string document);
+    /// <summary>The document with what its file has now, which is read for it.</summary>
+    (bool Taken, string Answer, string Why) DocumentFile(string document);
+    /// <summary>The document of <paramref name="expect"/> goes on with one of its two texts, <paramref name="version"/>
+    /// ("text", its own, or "file"), where its file is still the one with <paramref name="digest"/>. No file is written.</summary>
+    (bool Taken, string Answer, string Why) Choose(string expect, string digest, string version);
     /// <summary>Changes the text of the document that <paramref name="expect"/> names, where the session has it as that says.</summary>
     (bool Taken, string Answer, string Why) Edit(string expect, string contents);
     (bool Taken, string Answer, string Why) Views();
     (bool Taken, string Answer, string Why) Result(string command, string request, string digest);
     /// <summary>Sends a row for the session that <paramref name="expect"/> says the solver saw (<see cref="Expect"/>).</summary>
     SentCall Send(string row, string args, UserEvent? asked, string expect);
+    /// <summary>Whether a key or an act is on its way, so that a text that waits would only be refused once more.</summary>
+    bool Waits => false;
 }
 
 /// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
 /// its id. Copies: it is the field's refused text, which can be copied. Saved: the yes to the question loses nothing of it, since the
-/// session writes it into its log then.</summary>
-internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false)
+/// session writes it into its log then. Of: exactly what is lost, its text or how far it has come, where the name does not say it: a
+/// yes to a question is for that and for nothing that has the same name later.</summary>
+internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false, string Of = "")
 {
     public const string Lost = "This would be lost:", Kept = "This would be saved:";
     /// <summary>Whether it is a text of the solver's, and not a job, a preview or a setting of the window.</summary>
@@ -41,12 +49,12 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
         new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
 }
 
-/// <summary>A file that is there, and that a Save As, an export or a Save did not write over: the solver is asked once, and only their
-/// yes sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's. Changed:
-/// it is the document's own file, and another program or another window wrote it since; a yes then goes as a Save As to it.</summary>
-internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format, bool Changed = false, string? Payload = null)
+/// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
+/// sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's. A
+/// document's own file that changed is no such question: the solver sees its text and chooses (<see cref="DiskChoice"/>).</summary>
+internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format, string? Payload = null)
 {
-    public string Words => Changed ? $"{File} changed on disk since this document read or saved it." : $"{File} is there already.";
+    public string Words => $"{File} is there already.";
 }
 
 /// <summary>What the solver has to know before they leave. Neither words nor losses: they can go. Mark: the state that the
@@ -83,7 +91,7 @@ internal sealed class SessionServices
     internal static Func<string, string?>? UnitSaveUnsaved { get; set; }
     internal static string? StartFolder { get; set; }
     public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
-        NoStep = "a step is a whole number, counted from 0", BusyWords = "the session is busy",
+        NoStep = "a step is a whole number, counted from 0", BusyWords = Unsent.Busy,
         OtherNow = "nothing was done: the file was chosen for another solve or a closed document";
     private const string LogEnd = ".c600log", ScriptEnd = ".6cs", MacroEnd = MacroFiles.Extension;
 
@@ -149,9 +157,9 @@ internal sealed class SessionServices
     // The files that are there and that a row of this opening did not write over, in the order of their questions (Asking).
     private readonly List<Replacing> _there = new();
 
-    public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null)
+    public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host, LogImport? question = null, Unsent? unsent = null)
     {
-        (Set, _feed, _host, Question) = (set, feed, host, question ?? new LogImport());
+        (Set, _feed, _host, Question, Unsent) = (set, feed, host, question ?? new LogImport(), unsent ?? new Unsent());
         Field = new ScriptField(this);
         _seen = (long)feed.Latest;
         Enter(feed.Last?.Opening);
@@ -181,6 +189,18 @@ internal sealed class SessionServices
 
     /// <summary>The editor's code field.</summary>
     public ScriptField Field { get; }
+
+    /// <summary>The solver's texts that wait for the session, the field's among them.</summary>
+    public Unsent Unsent { get; }
+
+    /// <summary>Everything that was typed goes to the session now, as far as that takes it, before a question that is about all
+    /// texts.</summary>
+    public void Give()
+    {
+        Gather?.Invoke();
+        Field.Read();
+        Unsent.Go();
+    }
 
     /// <summary>What the window's own controls have not told of yet, each wherever it stands, also in the middle of an input method,
     /// goes to its document (<see cref="Surfaces.Settle"/>): before a question that is about all texts.</summary>
@@ -255,7 +275,7 @@ internal sealed class SessionServices
     private string? Absent(string command) => _opening == null ? SessionRows.NoSession
         : _absent.GetValueOrDefault(command.StartsWith("recording.", StringComparison.Ordinal) ? "recording" : command.StartsWith("view.", StringComparison.Ordinal) ? "views" : "documents");
 
-    private static bool OnDocument(string command) => command is Save or SaveAs or Compile or Close;
+    private static bool OnDocument(string command) => command is Save or SaveAs or Compile or Close or DiskChoice.Row;
 
     // Whether the solver ran a row of files and named none: the file dialog asks for it (Choose).
     private bool Unnamed(string command, string? argument) => command switch
@@ -310,9 +330,10 @@ internal sealed class SessionServices
     {
         switch (command)
         {
-            // Only the restore at a start finds a file that changed on disk, and the session's store has none.
+            // The solver has both texts here before a word chooses; with none of the file's there is nothing to choose.
             case DiskChoice.Row:
-                return RowWords.NotBuilt;
+                return document!.DiskText == null ? document.Held?.PlaceNote ?? DiskChoice.LiveNotChanged
+                    : argument is DiskChoice.ShowWord or DiskChoice.KeepWord or DiskChoice.FileWord ? null : DiskChoice.Words;
             // Without a file the dialog asks for one (Choose), so these rows can run.
             case Open:
                 return null;
@@ -358,6 +379,8 @@ internal sealed class SessionServices
                 return null;
             case Save when document!.Kind == DocumentKind.Session:
                 return null;
+            case Save when document!.DiskText != null:
+                return DiskChoice.LiveChooseFirst;
             default:
                 return document != null ? Set.Unavailable(document, command, argument) : Set.Unavailable(command, argument);
         }
@@ -445,6 +468,8 @@ internal sealed class SessionServices
         Question.Shown(Set.Active);
         Field.Bind();
         _changed = true;
+        // A file that did not open when it was looked at may do so now.
+        _unread |= Set.Active.Held is { Place: HeldDocument.Changed, Disk: null };
         Places();
         return null;
     }
@@ -459,34 +484,35 @@ internal sealed class SessionServices
     }
 
     /// <summary>The field's change of a script: the session gets it at once, against the text that the field showed. The document
-    /// as it is then, or why the session did not say that it has the text.</summary>
-    public (HeldDocument? Made, string? Why) Edit(HeldDocument shown, string text)
+    /// as it is then, or why the session did not say that it has the text. Busy: it has done nothing with it, and the same edit may
+    /// go again.</summary>
+    public (HeldDocument? Made, string? Why, bool Busy) Edit(HeldDocument shown, string text)
     {
         var expect = Expect.Document(shown);
         var (taken, answer, why) = _host.Edit(expect, text);
         var told = taken ? ServiceAnswers.Edited(answer) : null;
         if (told is { Code: ServiceAnswers.Busy })
         {
-            // Keys are on their way. They are answered once, and the same edit goes again: still against what the field showed.
-            _host.Prepare();
+            // Keys are on their way. They are answered once, and the same edit goes again: still against what the field showed. No call
+            // waits for an act that takes long, and Prepare says which one that is.
+            var keeps = _host.Prepare();
             (taken, answer, why) = _host.Edit(expect, text);
             told = taken ? ServiceAnswers.Edited(answer) : null;
+            if (told is { Code: ServiceAnswers.Busy })
+            {
+                return (null, keeps == null ? BusyWords : ServiceAnswers.Plain(keeps), true);
+            }
         }
         _changed = true;
         if (told?.Made is { Unreadable: null } made && made.Is(shown) && made.Digest == ServiceAnswers.Hash(text) && _opening == shown.Opening)
         {
             made = shown.At(made, text);
             Set.Hold(made);
-            return (made, null);
+            return (made, null, false);
         }
         // What the window shows may be no more.
         _unread = true;
-        return (null, !taken ? ServiceAnswers.Plain(why) : told?.Code switch
-        {
-            ServiceAnswers.Stale => SessionGate.Changed,
-            ServiceAnswers.Busy => BusyWords,
-            _ => SessionFeed.OutcomeUnknown,
-        });
+        return (null, !taken ? ServiceAnswers.Plain(why) : told?.Code == ServiceAnswers.Stale ? SessionGate.Changed : SessionFeed.OutcomeUnknown, false);
     }
 
     /// <summary>The solver gives the field's refused text up: the field shows what the session has now.</summary>
@@ -517,8 +543,7 @@ internal sealed class SessionServices
     {
         var words = new List<string>();
         var losses = new List<Loss>();
-        Gather?.Invoke();
-        Field.Read();
+        Give();
         if (decided is { Next: null })
         {
             // The decision is for nothing that came since, so the session is asked for its documents once more.
@@ -603,6 +628,12 @@ internal sealed class SessionServices
     /// whose jobs ended. It asks the host only after a receipt or a result that calls for it.</summary>
     public void Settle()
     {
+        // What waited goes before anything is read anew.
+        if (Unsent.Why != null && !_host.Waits)
+        {
+            Field.Read();
+            Unsent.Go();
+        }
         if (_opening != null)
         {
             Refresh(false);
@@ -826,9 +857,15 @@ internal sealed class SessionServices
         foreach (var one in told.Documents)
         {
             // The text is read only when it is another one.
-            if (Find(one.Id)?.Held is { } had && had.Is(one) && (had.Edit, had.Digest) == (one.Edit, one.Digest))
+            if (one.Place != HeldDocument.Changed && Find(one.Id)?.Held is { } had && had.Is(one) && (had.Edit, had.Digest) == (one.Edit, one.Digest))
             {
                 held.Add(one with { Text = had.Text });
+                continue;
+            }
+            // The file's text too, where it is another one: the solver chooses between the two. A file that does not read keeps nothing back.
+            if (one.Place == HeldDocument.Changed && _host.DocumentFile(one.Id) is (true, var both, _) && ServiceAnswers.WithFile(both, one) is { } looked)
+            {
+                held.Add(looked);
                 continue;
             }
             (taken, answer, why) = _host.Document(one.Id);
@@ -915,13 +952,9 @@ internal sealed class SessionServices
             case Open:
                 return OpenFile(rest!, asked, expect);
             case Save:
-                var saved = Saved(shown, Send(command, new { document = shown.Id }, asked, expect), command, shown.File);
-                // The file has bytes that this document neither read nor wrote, and they stay until the solver says that they go.
-                if (saved.Said && target!.Kind != DocumentKind.Session && saved.Call?.Receipt is { } kept && Meets(kept))
-                {
-                    Asking(new Replacing(SaveAs, shown, shown.File!, null, true));
-                }
-                return saved;
+                return Saved(shown, Send(command, new { document = shown.Id }, asked, expect), command, shown.File);
+            case DiskChoice.Row:
+                return Choice(target!, shown, rest!);
             case SaveAs:
                 var (destination, unnamed) = FileOf(rest!);
                 return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, false);
@@ -973,6 +1006,38 @@ internal sealed class SessionServices
             default:
                 return Send(command, new { view = rest!.Trim() }, asked, expect);
         }
+    }
+
+    // The solver looks at the other text of a document whose file changed, or goes on with one of the two. The host does it where the
+    // document and the file are still what the window shows, and writes no file: a save does.
+    private Did Choice(Document of, HeldDocument shown, string word)
+    {
+        if (word == DiskChoice.ShowWord)
+        {
+            Set.Disk(of.Id, word);
+        }
+        else
+        {
+            var disk = shown.Disk!;
+            var takes = word == DiskChoice.FileWord;
+            var (taken, answer, why) = _host.Choose(Expect.Document(shown), disk.Digest, takes ? "file" : "text");
+            var told = taken ? ServiceAnswers.Chosen(answer) : null;
+            // What the session has unsaved is another list by now, also where nobody knows what was done.
+            _moved++;
+            if (told?.Made is not { Place: null } made || !made.Is(shown) || made.Digest != (takes ? disk.Digest : shown.Digest))
+            {
+                _unread = true;
+                return new Did(!taken ? ServiceAnswers.Plain(why) : told?.Code == ServiceAnswers.Stale ? DiskChoice.Moved : SessionFeed.OutcomeUnknown);
+            }
+            Set.Hold(made);
+            if (takes && made.Kind == DocumentKind.Log)
+            {
+                _logs.Enqueue(made);
+            }
+        }
+        _changed = true;
+        Tell(DiskChoice.Row, DiskChoice.Said(word, of));
+        return default;
     }
 
     // An import from a file opens its log first. That one is shown by then, and the row asks about it as ever.
@@ -1244,11 +1309,15 @@ internal sealed class SessionServices
             return colon >= 0 ? Named(text[..colon], text[(colon + 1)..])
                 : !IsPath(text) && Find(text) is { } alone ? (alone, null) : (Set.Active, text);
         }
+        var cut = text.LastIndexOf(':');
+        if (command == DiskChoice.Row)
+        {
+            return cut >= 0 ? Named(text[..cut], text[(cut + 1)..]) : (Set.Active, text);
+        }
         if (command != Close)
         {
             return Named(text, null);
         }
-        var cut = text.LastIndexOf(':');
         return text == Discard ? (Set.Active, Discard) : cut >= 0 && text[(cut + 1)..] is Discard or "true" ? Named(text[..cut], Discard) : Named(text, null);
 
         (Document?, string?) Named(string name, string? rest) => Find(name) is { } named ? (named, rest) : (null, name);

@@ -245,6 +245,8 @@ class Program(Faulty):
     def open(self):
         fault = self.at("open")
         self.running, self.code, self.coming, self.committed = True, 0, [], 0
+        with open(self.journal.with_name("engine.log"), "ab") as file:  # a program writes files before it says that it is ready
+            file.write(b"started\n")
         return self.ready if fault is None else fault
 
     def alive(self):

@@ -386,8 +386,8 @@ public sealed class SolveDraft : IDraftSource
         if (said || stood != typed.ContainsKey(phase) || text.Length > FieldLimit) Safe.Raise(Changed);
     }
 
-    // The words that go with the solve, by name: each that was typed and that its phase does not have.
-    public IReadOnlyList<string> Unentered => Names.Where(name => typed.TryGetValue(name, out string? text) && Word(text) != null).Select(name => name + ": a typed word that is not entered").ToArray();
+    // The words that go with the solve, by name, and what exactly each is: those that were typed and that their phases do not have.
+    public IReadOnlyList<(string Name, string Of)> Unentered => Names.Where(name => typed.TryGetValue(name, out string? text) && Word(text) != null).Select(name => (name + ": a typed word that is not entered", typed[name])).ToArray();
 
     // The word that a typed text is sent as: the text itself, and plain numbers with their signs and commas inside word[...]. Nothing
     // else is guessed; what the text means is the host's to say.

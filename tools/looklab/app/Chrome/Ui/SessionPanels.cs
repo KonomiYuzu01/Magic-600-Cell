@@ -207,7 +207,7 @@ public sealed partial class CommitBar : PanelContainer
     private void FollowPosition()
     {
         if (Model.Pending is not { } p || position is null) return;
-        position.Text = $"{p.Source} · {Model.Scrub}/{p.Moves.Count} moves · #{p.Id}";
+        position.Text = $"{p.Source} · {Model.Scrub}/{p.Moves.Count} turns · #{p.Id}";
         Scrub?.SetValueNoSignal(Model.Scrub);
         if (part == null || !IsInstanceValid(part)) return;
         bool inside = Model.Scrub > 0 && Model.Scrub < p.Moves.Count && p.Status == PreviewStatus.Ready && Model.Working == null && !Model.Done;
@@ -333,14 +333,14 @@ public sealed partial class CommitBar : PanelContainer
                 var box = new SpinBox { Name = "Parameter" + i, MinValue = q.Min, MaxValue = q.Max, Step = 1, Value = q.Value, Prefix = q.Name, SizeFlagsVertical = SizeFlags.ShrinkCenter,
                     TooltipText = $"{q.Name}: {q.Min} to {q.Max}. A change rebuilds the preview." };
                 box.ValueChanged += v => { if ((int)v != q.Value) Safe.Raise(Parameter, index, (int)v); };
-                ParameterRow.AddChild(box);
+                PlainField.Keep(box.GetLineEdit()); ParameterRow.AddChild(box);
             }
             if (Parameters.Count > InlineParameters.Shown) ParameterRow.AddChild(ChromeWidgets.Text($"+{Parameters.Count - InlineParameters.Shown}", "DimLabel"));
             position = ChromeWidgets.Text("", "DimLabel"); row.AddChild(position);
             if (p.WholeOnly && p.Source == RepairPreview.Repairs) row.AddChild(ChromeWidgets.Text(RepairListModel.WholeOnly, "DimLabel"));
             else if (p.WholeOnly)
             {
-                part = ChromeWidgets.Tool("", "Preview only the letters up to here; they are checked and shown as a word of their own before you commit them");
+                part = ChromeWidgets.Tool("", "Preview only the turns up to here; they are checked and shown as a word of their own before you commit them");
                 part.Pressed += () => Send(PreviewWords.BuildRow, PreviewWords.First(Model.Scrub));
                 row.AddChild(part);
             }
@@ -582,7 +582,7 @@ public sealed partial class PreviewPanel : VBoxContainer
         if (to < p.Moves.Count) Moves.AddChild(ChromeWidgets.Text($"{p.Moves.Count - to:N0} after these", "DimLabel"));
         if (Model.Range() is { } range && p.Status == PreviewStatus.Ready)
         {
-            string summary = drawn && p.MovedTotal is int total ? $"{total:N0} pieces moved" : $"{range.Orbits} of {range.OrbitsTotal} orbits, {range.Moved:N0} of {range.Total:N0} pieces";
+            string summary = drawn && RepairPreview.MovedSummary(p) is { } counted ? counted : $"{range.Orbits} of {range.OrbitsTotal} orbits, {range.Moved:N0} of {range.Total:N0} pieces";
             Label touched = ChromeWidgets.Text(summary, "CodeLabel"); touched.Name = "PreviewRange"; touched.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             touched.TooltipText = "The range this preview touches over its whole sequence"; touched.MouseFilter = MouseFilterEnum.Pass; Effects.AddChild(touched);
         }

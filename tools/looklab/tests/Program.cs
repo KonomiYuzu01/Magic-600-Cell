@@ -528,13 +528,16 @@ internal static partial class Program
         // K2: what a solver could not see or read in a small window.
         tests.AddRange(K2RoomTests());
         tests.AddRange(K2PanelsTests()); tests.AddRange(K2NumbersTests()); tests.AddRange(K2NoticeTests());
+        tests.AddRange(A8Tests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
         tests.AddRange(K2FindTests());
+        // K2: a command opens the panel that it needs, and the fields that take plain keys.
+        tests.AddRange(K2RevealTests());
         // K2 gap package 7: the draft of the open solve.
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
-        tests.AddRange(K2EditorTests());
+        tests.AddRange(K2EditorTests()); tests.AddRange(K2EditorPanelTests());
         // K2 gap package 11: mistakes in a script and what it printed have their places.
         tests.AddRange(K2ProblemsTests());
         tests.AddRange(K2RunLeftTests());
@@ -546,6 +549,8 @@ internal static partial class Program
         // K2 gap package 9a: one of four surfaces in a second window.
         tests.AddRange(K2SurfacesTests());
         tests.AddRange(K2LastTests());
+        tests.AddRange(K2ResumeTests());
+        tests.AddRange(K2LongActTests());
         // K2 gap package 8a: the fifth layout, Finish, with the plain map of the orbits.
         tests.AddRange(K2FinishTests());
         // K2 gap package 11w: the window of a solve's record.
@@ -576,9 +581,15 @@ internal static partial class Program
         // k2-jturn: jumbling turns by hand in the live window.
         tests.AddRange(K2JTurnTests());
         // K2: small faults of an ordinary solve, before the solver run.
-        tests.AddRange(K2TidyTests());
+        tests.AddRange(K2TidyTests()); tests.AddRange(K2WholeWordsTests());
         // K2 pose tree in the window.
         tests.AddRange(K2PoseTreeTests());
+        // K2 (run 1, A-12 and A-13): no key that Local takes does nothing and says nothing.
+        tests.AddRange(K2SilentKeysTests());
+        // k2-truewords: six small untrue words (A-40 to A-45).
+        tests.AddRange(K2TrueWordsTests());
+        // K2 tips (A-38, A-39): one placement rule and list instructions in the head.
+        tests.AddRange(K2TipsTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

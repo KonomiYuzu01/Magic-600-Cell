@@ -99,7 +99,7 @@ public sealed partial class CommandPalette : ChromeOverlay
     // A host's draft rows (ADR-D02's command-rows-d02.json): each row shows the words "draft row".
     public ISet<string> DraftRows { get; } = new HashSet<string>(StringComparer.Ordinal);
     public PaletteModel Model { get; }
-    public LineEdit Query { get; } = new() { PlaceholderText = "Search commands, or > to type one", ClearButtonEnabled = true, Name = "PaletteQuery" };
+    public LineEdit Query { get; } = new PlainField { PlaceholderText = "Search commands, or > to type one", ClearButtonEnabled = true, Name = "PaletteQuery" };
     public Label Help { get; } = new() { ThemeTypeVariation = "DimLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart, Name = "PaletteHelp" };
     // The acceptance run of 8 December 2026 (A5, A7): the palette's own notice: why Enter ran nothing, or the refusal of
     // a run, under the rows and in the dumps' text while it shows. The next typing in the query takes it away.

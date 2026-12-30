@@ -256,7 +256,7 @@ internal static partial class Program
         // The routes give every key to a field that has the focus (InputRoutes), and the word stands in a field of that kind.
         Equal(InputRoutes.Place(false, false, false, true, false, true, true), InputPlace.Field);
         string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs");
-        Check(line.Contains("var field = new LineEdit {", StringComparison.Ordinal), "the field is no text field");
+        Check(line.Contains("var field = new PlainField {", StringComparison.Ordinal), "the field is no text field");
         // Enter is the field's too, an echo writes nothing, and the focus stays: no key after it goes to the puzzle.
         Check(line.Contains("NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name))", StringComparison.Ordinal) && !line.Contains("ReleaseFocus", StringComparison.Ordinal), "Enter leaves the field");
         // Only a press that opens a field goes on in it, and it takes the keyboard in one place (K2TidyAnOpenedFieldTakesTheKeys).
@@ -585,7 +585,7 @@ internal static partial class Program
     {
         string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs"), live = line[line.IndexOf("// ----- the draft of a live solve", StringComparison.Ordinal)..line.IndexOf("// ADR-D03.32 (B12)", StringComparison.Ordinal)];
         // A field is made once, and a late answer sets only a text that is another one.
-        Equal(Regex.Matches(live, "new LineEdit").Count, 1); Check(live.Contains("if (box.Field.Text != text) box.Field.Text = text;", StringComparison.Ordinal) && !live.Contains("QueueFree", StringComparison.Ordinal), "a late answer rebuilds the field");
+        Equal(Regex.Matches(live, "new PlainField").Count, 1); Check(live.Contains("if (box.Field.Text != text) box.Field.Text = text;", StringComparison.Ordinal) && !live.Contains("QueueFree", StringComparison.Ordinal), "a late answer rebuilds the field");
         // The sample's switch sends the same words as the live one.
         Check(line.Contains("word == \"Draft\" ? \"draft\" : \"live\"", StringComparison.Ordinal) && !line.Contains("\"direct\"", StringComparison.Ordinal), "the sample sends a word that the row does not take"); var sample = new OperationDraft(); Equal((sample.SetRoute("live"), sample.Route), (null, InputRoute.Direct));
         // A watched run has no line, and nothing of the host is called after its end.
@@ -670,16 +670,16 @@ internal static partial class Program
     // Never 4: a close or a switch asks although nothing would be lost, or loses a typed word without a word.
     private static void K2DraftACloseNamesATypedWordAndNothingElse()
     {
-        var host = new K2DraftHost(); void Names(string what, params string[] phases) => Sequence(host.Line.Unentered, phases.Select(phase => phase + ": a typed word that is not entered").ToArray(), what);
+        var host = new K2DraftHost(); void Names(string what, params string[] phases) => Sequence(host.Line.Unentered.Select(one => one.Name), phases.Select(phase => phase + ": a typed word that is not entered").ToArray(), what);
         Names("nothing typed"); host.Line.Press(SolveDraft.PhaseRow, "open:Core"); Names("an open field"); host.Types("Core", "word[1]"); Names("a typed word", "Core"); host.Types("Prepare", "wo"); Names("two", "Prepare", "Core");
         host.Types("Prepare", ""); host.Types("Prepare", "  "); Names("spaces", "Core"); host.Enters("Core"); host.Settle(); Names("entered"); host.Types("Core", "word[1, 2]"); host.Types("Core", "word[+1]"); Names("typed back to what the phase has");
         host.Types("Core", ""); Names("an emptied field"); host.Types("Core", "word[1, x]"); host.Enters("Core"); Names("a word that the host refused", "Core"); host.Line.Press(SolveDraft.EditRow, "drop:Core"); Names("thrown away"); host.Types("Core", "word[5]"); host.Line.Close(); Names("another solve");
         // The close of the window names each in its own question.
-        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Draft.Unentered.Select(word => new Loss(word)));", StringComparison.Ordinal), "the close is silent about a typed word");
+        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Typed());", StringComparison.Ordinal), "the close is silent about a typed word");
         // A switch of the solve has one question, with a line for each; a yes to it is enough, and nothing typed asks nothing more.
-        IReadOnlyList<string> typed = Array.Empty<string>(); const string two = @"C:\solves\two", line = "This would be lost: Core: a typed word that is not entered";
+        IReadOnlyList<Loss> typed = Array.Empty<Loss>(); const string two = @"C:\solves\two", line = "This would be lost: Core: a typed word that is not entered";
         K2P2Window Begin() { var one = new K2P2Window(); one.Life.Drops = () => typed; return one; }
-        K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { "Core: a typed word that is not entered" };
+        K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { new Loss("Core: a typed word that is not entered", Of: "word[1]") };
         foreach (var (row, argument, does) in new[] { (SessionLifecycle.Resume, two, two), (SessionLifecycle.New, SessionLifecycle.Standard, "Puzzle: Standard"), (SessionLifecycle.Practice, @"C:\f\fixture.json", @"C:\f\fixture.json") })
         {
             window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines.Where(said => said != K2FaultsKept(window.Life)), new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
@@ -687,7 +687,7 @@ internal static partial class Program
             window = Begin(); window.Text("let a = 1;"); window.Asks(row, argument); Equal((window.Life.Question!.Texts.Count, window.Life.Question.Lines[^1]), (1, line), "with an unsaved text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice with a text");
         }
         window = Begin(); window.Asks(SessionLifecycle.Reset, null); Check(!window.Life.Question!.Lines.Contains(line), "a reset leaves the typed word where it is");
-        Check(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Contains("Drops = () => ShellAdapters.Draft.Unentered", StringComparison.Ordinal), "the switch does not know of typed words");
+        Check(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Contains("Drops = ShellAdapters.Typed,", StringComparison.Ordinal), "the switch does not know of typed words");
     }
 
     // Never 5: the field of a long word gives a key to the window, and Ctrl+Z there undoes a turn. Its keys run in Godot (K2DraftUi).
@@ -701,8 +701,8 @@ internal static partial class Program
     // Only the window with such an input method shows that it stays off.
     private static void K2DraftAnInputMethodTakesNoKeyOfAWord()
     {
-        string line = Read("app/Chrome/Ui/DraftLine.cs"); K2P4InOrder(line[line.IndexOf("private PhaseBox Box(string name)", StringComparison.Ordinal)..], "the word field", "new LineEdit { Name = \"Word\" + name",
-            "field.Draw += () => { if (field.IsEditing()) field.GetWindow().SetImeActive(false); };", "if (e is InputEventMouseButton) field.QueueRedraw();", "return new(name");
+        string line = Read("app/Chrome/Ui/DraftLine.cs"); K2P4InOrder(line[line.IndexOf("private PhaseBox Box(string name)", StringComparison.Ordinal)..], "the word field", "new PlainField { Name = \"Word\" + name", "return new(name");
+        K2P4InOrder(Read("app/Chrome/Ui/PlainField.cs"), "the field", "public PlainField() => Keep(this);", "field.Draw += () => { if (", "field.IsEditing()) field.GetWindow().SetImeActive(false); };", "if (e is InputEventMouseButton) field.QueueRedraw();");
     }
 
     // A preview of the draft names its turns; any other word keeps its numbers alone.
@@ -717,7 +717,7 @@ internal static partial class Program
         foreach (int[] other in new[] { new[] { 1, -2, 3, -4 }, new[] { -2, 1, 3, 4 }, new[] { 1, -2, 3 }, Array.Empty<int>() }) { host.Writes("Prepare"); host.Writes("Cleanup"); host.Writes("Core", K2DraftHost.Turns(other)); host.Settle(); Equal(Named(word), null, string.Join(",", other)); }
         host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(Named(word with { Literal = null }), null, "an answer without the digest"); host.Mode = "jumble_on"; host.Line.Take(host.Receipt()); Equal(Named(word), null, "with Jumble on");
         // The pane shows the names that it is given, and else the numbers.
-        var run = new K2P4Preview(70); run.Preview.Take(word, new[] { "+1", "-2", "+3", "+4" }); Sequence(run.Preview.Model.Pending!.Moves, new[] { "+1", "-2", "+3", "+4" }); run.Preview.Take(word); Equal(run.Preview.Model.Pending!.Moves[1], "letter 2");
+        var run = new K2P4Preview(70); run.Preview.Take(word, new[] { "+1", "-2", "+3", "+4" }); Sequence(run.Preview.Model.Pending!.Moves, new[] { "+1", "-2", "+3", "+4" }); run.Preview.Take(word); Equal(run.Preview.Model.Pending!.Moves[1], "turn 2");
         Check(Repo(K2P4PreviewSource).Contains("preview.Take(word, ShellAdapters.Draft.Steps(word));", StringComparison.Ordinal), "the pane gets no names");
     }
 }

@@ -16,7 +16,7 @@ internal interface IMacrosAdapter : IShellAdapter
     SolveMacro? Macro(string record);
     void Redraw();
     /// <summary>What a recording that still runs is called in the question before a close or another solve, or null.</summary>
-    string? Recording { get; }
+    (string Name, string Of)? Recording { get; }
     /// <summary>Asks for the name of a macro from entries of the history: the args and the turns that the host gave.</summary>
     void Name(string args, long letters);
     (System.Collections.Generic.IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets();
@@ -57,10 +57,15 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
     public void Redraw() => _panel?.Refresh();
     public void Name(string args, long letters)
     {
-        _macros.Name(args, letters);
-        if (_seat is { } seat && _panel is { } panel) seat.Frame.RevealAndFocus(DockSide.Left, "library", panel.NameField);
+        if (_seat is not { } seat || _panel is not { } panel) return;
+        ShellAdapters.Reveal(seat, SolveMacros.OpenRow, () => _panel, OpenPanel, () =>
+        {
+            _macros.Name(args, letters);
+            ShellAdapters.Focus(panel.NameField);
+        });
     }
 
+    private static void OpenPanel(ChromeFrame frame) => frame.Reveal(DockSide.Left, "library");
 
     public void Attach(AdapterSeat seat)
     {
@@ -97,7 +102,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
         (_seat, _panel) = (null, null);
     }
 
-    public string? Recording => _macros.Recordings.Running;
+    public (string Name, string Of)? Recording => _macros.Recordings.Running;
 
     public bool Handles(string command, string? argument) =>
         SolveMacros.Handles(command, argument) || (command == SolveCrossing.OnRow && _macros.Recordings.Capturing != null);
@@ -130,7 +135,7 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
         }
         if (command == SolveMacros.OpenRow && _panel is { } panel)
         {
-            seat.Frame.RevealAndFocus(DockSide.Left, "library", panel.Filter);
+            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => ShellAdapters.Focus(panel.Filter));
             return;
         }
         if (command == SolveMacros.PhaseRow)
@@ -139,6 +144,22 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
             seat.Frame.Say(SolveMacroWords.Goes(_macros.Active));
             return;
         }
+        // Nothing is read while the Library is closed, so it opens first. The row waits there for the reading, and runs once.
+        if (_macros.Opens(command, argument))
+        {
+            ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () => _macros.Hold(command, argument, why =>
+            {
+                if (why is null) Carry(command, argument, asked);
+                else Say(seat, command, why);
+            }));
+            return;
+        }
+        Carry(command, argument, asked);
+    }
+
+    private void Carry(string command, string? argument, UserEvent? asked)
+    {
+        if (_seat is not { } seat) return;
         // The keys on their way come first: what they did is in the receipts, and a row that they changed is not asked for.
         if (seat.Prepare() is { } busy)
         {

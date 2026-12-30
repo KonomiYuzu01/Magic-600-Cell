@@ -24,6 +24,10 @@ public interface ISessionHost
     string? Command => null;
     // What the last call of InvokeOn answered, as JSON text, or null: whoever knows the row reads it.
     string? Answer => null;
+    // Whether the last call was refused because an act that takes long has the session: it did nothing, and may go again.
+    bool Busy => false;
+    // Whether the row of the last call takes long and runs on beside the frame: its receipt comes when it ends, as a job's does.
+    bool Runs => false;
     // m6h_invoke. Job: the job of a command that runs on, else 0.
     (bool Taken, ulong Job, string? Why) Invoke(string row, string args);
     // m6h_invoke_on: the same against what the window showed (Expect). Where the session shows something else by now nothing
@@ -39,7 +43,7 @@ public interface ISessionHost
 
 public enum SentState { NotSent, Running, Ended }
 
-// What a send learned: not sent, and why; running, with its job, whose receipt comes when it ends; or ended, and then its
+// What a send learned: not sent, and why; running, with its job or as an act that takes long, whose receipt comes when it ends; or ended, and then its
 // receipt, which the feed has taken, says how: Receipt, where the call's answer named its command, else the feed's last. An
 // ended call without its receipt is one whose outcome nobody knows.
 public sealed record SentCall(SentState State, ulong? Job = null, string? Why = null)
@@ -47,6 +51,8 @@ public sealed record SentCall(SentState State, ulong? Job = null, string? Why = 
     public CommandReceipt? Receipt { get; init; }
     // The host's answer to a call that says what the solver saw, as JSON text, or null.
     public string? Answer { get; init; }
+    // Not sent because a long act has the session (ISessionHost.Busy).
+    public bool Busy { get; init; }
 }
 
 // An unsaved document as an exit names it: its id, and the numbers of its opening and of its text.
@@ -136,15 +142,17 @@ public sealed class SessionGate
         feed.Received += Collect;
         (bool taken, ulong job, string? why) sent;
         string? command = null, answer = null;
+        bool busy;
         try
         {
             sent = expect == null ? host.Invoke(row, args) : host.InvokeOn(row, args, expect);
+            busy = host.Busy;
             (command, answer) = (sent.taken ? host.Command : null, expect == null ? null : host.Answer);
             host.Read();
         }
         finally { feed.Received -= Collect; }
         CommandReceipt? own = null;
-        bool ended = false, over = false;
+        bool ended = false, over = false, runs = host.Runs;
         // The call's own receipt has its command, whether read during invoke or in host.Read. A session that opens meanwhile gives the names and the numbers again.
         foreach (CommandReceipt receipt in seen)
         {
@@ -154,7 +162,7 @@ public sealed class SessionGate
             ended |= receipt.Job == sent.job;
         }
         if (own == null && !over && command != null && feed.Last?.Command == command) { own = feed.Last; ended |= own.Job == sent.job; }
-        return (!sent.taken ? new SentCall(SentState.NotSent, Why: sent.why) : sent.job != 0 && !ended ? new SentCall(SentState.Running, sent.job)
+        return (!sent.taken ? new SentCall(SentState.NotSent, Why: sent.why) { Busy = busy } : runs ? new SentCall(SentState.Running) : sent.job != 0 && !ended ? new SentCall(SentState.Running, sent.job)
             : new SentCall(SentState.Ended, sent.job != 0 ? sent.job : null) { Receipt = own }) with { Answer = answer };
     }
 

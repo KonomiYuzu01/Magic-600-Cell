@@ -261,7 +261,7 @@ public sealed partial class ConsentSheet : ChromeOverlay
 // never commits; Up and Down step the lines typed before.
 public sealed partial class CommandBar : ChromeOverlay
 {
-    public LineEdit Input { get; } = new() { Name = "CommandBarInput", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    public LineEdit Input { get; } = new PlainField { Name = "CommandBarInput", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     public LineHistory History { get; } = new();
     public event Action<string>? Entered;
     // ADR-D03 D6 (ADR-D03.36, .37): where the bar opens. With a place (the routed view's footer, on screen) it opens

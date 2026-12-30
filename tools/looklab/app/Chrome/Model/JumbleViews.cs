@@ -140,6 +140,7 @@ public sealed class CutSlice
     };
     // The refusal that Local's line tells: the last turn's, while its cap and its state stand.
     private (int Cap, ulong Revision, string Words, IReadOnlyList<int> Crossing)? told;
+    public string? Told(int? cap, ulong revision) => told is { } last && last.Cap == cap && last.Revision == revision ? last.Words : null;
 
     public void HoldSplit() => Split = true;
     public void ReleaseSplit() => Split = false;

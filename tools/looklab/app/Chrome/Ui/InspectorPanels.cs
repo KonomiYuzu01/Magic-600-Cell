@@ -115,7 +115,7 @@ public sealed partial class ValueField : HBoxContainer
     public void BeginEdit(string? start = null)
     {
         if (Editor != null || Field.IsFact) return;
-        Editor = new LineEdit { Text = start ?? Field.Display, CustomMinimumSize = Value.CustomMinimumSize, SelectAllOnFocus = start == null };
+        Editor = new PlainField { Text = start ?? Field.Display, CustomMinimumSize = Value.CustomMinimumSize, SelectAllOnFocus = start == null };
         Value.Visible = false; AddChild(Editor); Editor.GrabFocus();
         if (start != null) Editor.CaretColumn = start.Length;
         Editor.TextSubmitted += text => Type(text);
@@ -447,7 +447,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Label words = ChromeWidgets.Text(p.Text, "", true); if (dim) words.AddThemeColorOverride("font_color", t.C(colour)); if (p.At?.Code is { } code) words.TooltipText = $"{p.Text}\n{code}"; line.AddChild(words);
                 if (p.Count > 1) line.AddChild(SessionWidgets.Chip("×" + p.Count, t.C("text.dim"), $"Reported {p.Count} times"));
                 if (p.Element != null) line.AddChild(SessionWidgets.Chip(p.Element, t.C(colour), "The puzzle element this is about"));
-                line.AddChild(ChromeWidgets.Text(p.At != null && p.Line == 0 ? p.Source : $"{p.Source}:{p.Line}", "CodeLabel"));
+                line.AddChild(ChromeWidgets.Text(TextWords.Place(p), "CodeLabel"));
                 row.GuiInput += input => { if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { Found = p.Id; Refresh(); Safe.Raise(Opened, p); } };
                 List.AddChild(row);
             }

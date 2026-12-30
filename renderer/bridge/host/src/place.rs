@@ -28,6 +28,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::PiecePosition;
 use c600_render::abi::PIECES;
 
+use crate::keys::Wait;
 use crate::services::stamped;
 use crate::turns::Head;
 use crate::{with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, M6H_E_UNAVAILABLE};
@@ -142,7 +143,7 @@ pub unsafe extern "C" fn m6h_piece_places(
                 return Err((M6H_E_INVALID_ARGUMENT, format!("a piece is 0 to {}", PIECES - 1)));
             }
             let mut found = None;
-            if shell.settle_keys(false)? {
+            if shell.settle_keys(Wait::No)? {
                 if revision != shell.revision || revision != shell.assigned {
                     return Err((M6H_E_UNAVAILABLE, "the picture of these places is no longer current".to_owned()));
                 }

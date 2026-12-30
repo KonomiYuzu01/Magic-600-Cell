@@ -746,6 +746,7 @@ pub use keys::{BindingSpec, KeyMap};
 pub use layer::check::{BuiltCheck, CheckJob, CHECK_ROW};
 pub use layer::completion::{CompletionReading, Moment, MomentKind};
 pub use layer::computing::{BuiltPreview, PreviewJob};
+pub use layer::effort::{Effort, Far, Watch as EffortWatch};
 pub use layer::library::{
     LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_REPLACE_ROW, MACRO_SELECT_ROW,
 };
@@ -831,6 +832,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/computing.rs", include_bytes!("layer/computing.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
     ("c600-command/src/layer/earlier.rs", include_bytes!("layer/earlier.rs")),
+    ("c600-command/src/layer/effort.rs", include_bytes!("layer/effort.rs")),
     ("c600-command/src/layer/filter_check.rs", include_bytes!("layer/filter_check.rs")),
     ("c600-command/src/layer/filter_eval.rs", include_bytes!("layer/filter_eval.rs")),
     ("c600-command/src/layer/filter_preview.rs", include_bytes!("layer/filter_preview.rs")),

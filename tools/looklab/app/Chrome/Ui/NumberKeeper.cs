@@ -1,30 +1,42 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Godot;
 
 namespace Magic600.Chrome;
 
-// F33 of run 1: every label and button in the window ends where its room ends, with "…" and never inside a number (WholeNumbers). The room is
-// the control's own, where it clips its text, and for a number also what the parts around it let through: a dock, a view's foot or a pane that is
-// scrolled sideways. It finds the controls by itself as they come into the window, so that no panel has to think of it.
+// F33 and A-25 of run 1: every label, button and field in the window ends where its room ends, with "…", after a whole word and never inside a
+// number (WholeNumbers, FullText.Words). The room is the control's own, where it clips its text, and what the parts around it let through: a dock,
+// a view's foot or a pane that is scrolled sideways. A text that wraps does so in that room. What is left out is in the control's tooltip. It
+// finds the controls by itself as they come into the window, so that no panel has to think of it.
 // The engine draws a control's text through its translation, and what is drawn instead is given to it as one: Text, and all that reads it, stays whole.
 public sealed partial class NumberKeeper : Node
 {
     private const string Known = "number_keeper";
+    private const string Listens = Known + "_listens", Inking = Known + "_inking", Edged = Known + "_edge";
+    // The control under the pointer; its own tooltip, and the one with the whole of its cut text before that.
+    private const string Under = Known + "_under", Own = Known + "_tip", Given = Known + "_tip_given";
     private static readonly HashSet<Control> Cut = new();
-    private static readonly Dictionary<Control, (ulong Frame, (float, float) Seen)> Drawn = new();
+    private static readonly Dictionary<Control, (ulong Frame, (float Left, float Right) Seen)> Drawn = new();
     private static readonly Dictionary<Control, (float Was, float Held)> Widths = new();
     private static readonly Dictionary<Control, (ulong Frame, int Times)> Said = new();
-    private static readonly Dictionary<Control, ((string, float, (float, float), int) Asked, string? Shown)> Told = new();
+    // What was asked of each control last and what it shows, with the frame of that look where an edge around it goes through it.
+    private static readonly Dictionary<Control, ((string, float, (float, float), int) Asked, string? Shown, ulong? Edge)> Told = new();
+    // What clips the controls that are looked at; it is another one only when the control comes into the window again.
+    private static readonly Dictionary<Control, Control[]> Around = new();
     private static readonly StringName FontSize = "font_size";
     private static readonly string[] Inks = { "font_color", "font_uneditable_color" };
+    // Two edges that lie on each other can differ by this much.
+    private const float Hair = .01f;
     private static bool moved;
     private readonly HashSet<Control> edges = new();
 
     public override void _EnterTree()
     {
         SceneTree tree = GetTree(); tree.NodeAdded += Met;
+        // The window's own edge: what is wider than the window goes through it.
+        if (GetParent() is Control frame) edges.Add(frame);
         foreach (Node node in tree.Root.FindChildren("*", nameof(Control), true, false)) Met(node);
     }
 
@@ -35,8 +47,10 @@ public sealed partial class NumberKeeper : Node
         // A tooltip and a choice's list are their control's children, and say the whole text.
         (node as Popup ?? (node as OptionButton)?.GetPopup() ?? (node as MenuButton)?.GetPopup())?.SetTranslationDomain("");
         if (node is not Control control) return;
+        // Once for each control: a keeper that comes back starts with no edges, and the same call would be connected again.
+        if (control.ClipContents && control is not Container && !control.HasMeta(Edged)) { control.SetMeta(Edged, true); control.Resized += () => moved = true; }
         if (control is ScrollContainer || control.ClipContents) edges.Add(control);
-        if (Clips(control) || Flows(control) || control is LineEdit) Follow(control);
+        if (Clips(control) || Flows(control)) Follow(control);
         else if (control is Container container && !control.HasMeta(Known)) { control.SetMeta(Known, true); container.SortChildren += () => moved = true; }
     }
 
@@ -44,23 +58,53 @@ public sealed partial class NumberKeeper : Node
     {
         if (control.HasMeta(Known)) return;
         control.SetMeta(Known, true);
-        if (control is LineEdit field) { field.Draw += () => Field(field); field.FocusEntered += () => Ink(field); return; }
+        if (control is LineEdit field)
+        {
+            field.Draw += () => Field(field); field.FocusEntered += () => Ink(field);
+            // The signal comes before the control has the new theme's colours.
+            field.ThemeChanged += () => { if (!field.HasMeta(Inking) && field.HasMeta(Known + Inks[0])) Callable.From(() => Ink(field, true)).CallDeferred(); };
+        }
         control.Draw += () => Look(control, true);
-        control.TreeExited += () => { Said.Remove(control); Told.Remove(control); if (Cut.Remove(control)) Say(control, null); };
+        control.MouseEntered += () => { control.SetMeta(Under, true); Tell(control); }; control.MouseExited += () => Untell(control, true);
+        control.TreeExited += () => { Said.Remove(control); Told.Remove(control); Around.Remove(control); Untell(control, true); if (Cut.Remove(control)) Say(control, null); };
+    }
+
+    // The whole of a cut text is the first thing that its tooltip says, unless the tooltip has it already.
+    private static void Tell(Control control)
+    {
+        string whole = control is LineEdit { Text.Length: > 0 } field ? Line(field) == null ? "" : field.Text : Cut.Contains(control) ? TextOf(control) : "", said = "";
+        // One that only breaks its lines elsewhere shows all of its text.
+        if (whole.Length == 0 || control.HasMeta(Own) || whole == TextOf(control) && control.Atr(whole).Replace("\n", "") == whole.Replace("\n", "")) return;
+        for (Control? at = control; at != null && said.Length == 0 && (at == control || at.MouseFilter != Control.MouseFilterEnum.Ignore); at = at.MouseFilter == Control.MouseFilterEnum.Stop ? null : at.GetParentControl()) said = at.TooltipText;
+        if (FullText.OneLine(said).Contains(FullText.OneLine(whole), StringComparison.Ordinal)) return;
+        control.SetMeta(Own, control.TooltipText); control.TooltipText = said.Length == 0 ? whole : whole + "\n" + said; control.SetMeta(Given, control.TooltipText);
+    }
+
+    // What is drawn under the pointer is another text now, or cut elsewhere, or whole.
+    private static void Again(Control control) { if (control.HasMeta(Under)) { Untell(control); Tell(control); } }
+
+    // A tooltip that its panel changed meanwhile stays the panel's.
+    private static void Untell(Control control, bool left = false)
+    {
+        if (left) control.RemoveMeta(Under);
+        if (!control.HasMeta(Own)) return;
+        if (control.TooltipText == control.GetMeta(Given).AsString()) control.TooltipText = control.GetMeta(Own).AsString();
+        control.RemoveMeta(Own); control.RemoveMeta(Given);
     }
 
     // What moves under an edge draws nothing anew: after each frame in which something was laid out or scrolled, what an edge crosses is looked at.
     public override void _Process(double delta)
     {
         if (!moved) return;
-        moved = false; edges.RemoveWhere(edge => !IsInstanceValid(edge)); Cut.RemoveWhere(control => !IsInstanceValid(control));
-        foreach (Control control in Cut) if (TextOf(control).Any(char.IsAsciiDigit)) Look(control);
+        moved = false; ulong frame = Engine.GetProcessFrames(); edges.RemoveWhere(edge => !IsInstanceValid(edge)); Cut.RemoveWhere(control => !IsInstanceValid(control));
         foreach ((Control own, var drawn) in Drawn) if (own.IsVisibleInTree() && Window(own) != drawn.Seen) own.QueueRedraw();
         foreach (Control edge in edges)
         {
             if (!edge.IsVisibleInTree() || !Over(edge)) continue;
             float left = edge.GlobalPosition.X; Crossed(edge, left, left + edge.Size.X);
         }
+        // An edge that went through these no longer does.
+        foreach (Control control in Told.Where(told => told.Value.Edge is { } last && last != frame).Select(told => told.Key).ToArray()) if (IsInstanceValid(control)) Look(control); else Told.Remove(control);
     }
 
     // The labels and buttons that an edge goes through. What stands whole within a container's edges has nothing beyond them.
@@ -70,8 +114,7 @@ public sealed partial class NumberKeeper : Node
         {
             if (around.GetChild(i) is not Control { Visible: true } part) continue;
             float x = part.GlobalPosition.X, to = x + part.Size.X; bool cut = x < left && left < to || x < right && right < to;
-            if (cut && part is Label or Button) { Follow(part); Look(part); }
-            else if (cut && (part as LineEdit ?? (part as SpinBox)?.GetLineEdit()) is { } field) field.QueueRedraw();
+            if (cut && ((part as SpinBox)?.GetLineEdit() ?? part) is var words && words is Label or Button or LineEdit) { Follow(words); Look(words); }
             if (cut || part is not Container && x < right && left < to) Crossed(part, left, right);
         }
     }
@@ -89,38 +132,51 @@ public sealed partial class NumberKeeper : Node
     {
         Label label => label.ClipText || label.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming,
         Button button => button.ClipText || button.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming,
-        _ => false,
+        _ => control is LineEdit,
     };
     private static bool Flows(Control control) => control is Label { AutowrapMode: not TextServer.AutowrapMode.Off };
-    private static string TextOf(Control control) => control switch { Label label => label.Text, Button button => button.Text, _ => "" };
+    // An empty field shows what it is for, and that is drawn as a label's text. What one typed is Field's.
+    private static string TextOf(Control control) => control switch { Label label => label.Text, Button button => button.Text, LineEdit { Text.Length: 0 } field => field.PlaceholderText, _ => "" };
 
     /// <summary>From where to where a control can be seen, in its own pixels: what clips it around it, and the window.</summary>
     public static (float Left, float Right) Window(Control control)
     {
         Rect2 seen = control.GetViewportRect(); float left = seen.Position.X, right = seen.End.X;
-        for (Node? node = control.GetParent(); node is Control around; node = node.GetParent())
-            if (around is ScrollContainer || around.ClipContents) { float x = around.GlobalPosition.X; left = Math.Max(left, x); right = Math.Min(right, x + around.Size.X); }
+        if (!Around.TryGetValue(control, out Control[]? clips))
+        {
+            var found = new List<Control>();
+            for (Node? node = control.GetParent(); node is Control around; node = node.GetParent()) if (around is ScrollContainer || around.ClipContents) found.Add(around);
+            clips = found.ToArray(); if (Told.ContainsKey(control) || Drawn.ContainsKey(control)) Around[control] = clips;
+        }
+        foreach (Control around in clips) { float x = around.GlobalPosition.X; left = Math.Max(left, x); right = Math.Min(right, x + around.Size.X); }
         float at = control.GlobalPosition.X;
         return (left - at, right - at);
     }
 
-    private static double Wide(Font font, int size, string text) => font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
+    // One blank is measured in a row of them, as it is drawn: a width is a whole number of pixels.
+    private static double Wide(Font font, int size, string text) => text == "\u00a0" ? Wide(font, size, new string('\u00a0', 32)) / 32 : font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
 
     /// <summary>A line that a control draws itself at <paramref name="x"/>, as it can be shown in <paramref name="room"/> and between the edges.</summary>
     public static string Words(Control on, Font font, int size, string text, float x, float room = float.PositiveInfinity)
     {
-        if (!on.HasMeta(Known + "_own")) { on.SetMeta(Known + "_own", true); on.TreeExited += () => Drawn.Remove(on); }
+        if (!on.HasMeta(Known + "_own")) { on.SetMeta(Known + "_own", true); on.TreeExited += () => { Drawn.Remove(on); Around.Remove(on); }; }
         ulong frame = Engine.GetProcessFrames();
         if (!Drawn.TryGetValue(on, out var drawn) || drawn.Frame != frame) Drawn[on] = drawn = (frame, Window(on));
-        (float left, float right) = text.Any(char.IsAsciiDigit) ? drawn.Seen : (x, float.PositiveInfinity);
-        return WholeNumbers.Line(text, part => Wide(font, size, part), left - x, Math.Min(room, right - x)) ?? text;
+        return WholeNumbers.Line(text, part => Wide(font, size, part), drawn.Seen.Left - x, Math.Min(room, drawn.Seen.Right - x)) ?? text;
     }
 
-    /// <summary>Whether a mark's word at <paramref name="x"/> can be shown: one that an edge cuts is left out when it holds a number.</summary>
+    /// <summary>Whether a mark's word at <paramref name="x"/> can be shown: one that an edge cuts is left out.</summary>
     public static bool Whole(CanvasItem on, Font font, int size, string text, float x) => on is not Control own || Words(own, font, size, text, x) == text;
 
     /// <summary>A text in at most <paramref name="most"/> lines of <paramref name="room"/> pixels, as they can be shown.</summary>
-    public static string Flow(Font font, int size, string text, float room, int most) => Lines(font, size, text, 0, room, room, most, HorizontalAlignment.Left) ?? text;
+    public static string Flow(Font font, int size, string text, float room, int most) => Lines(font, size, text, 0, room, room, most, HorizontalAlignment.Left, false) ?? text;
+
+    /// <summary>A chip among others in a row: its words wrap, in a line of their own where fewer than <paramref name="least"/> pixels are left.</summary>
+    public static void Wrap(PanelContainer chip, float least)
+    {
+        Label words = chip.GetChild<Label>(0); words.AutowrapMode = TextServer.AutowrapMode.WordSmart; words.UpdateMinimumSize();
+        (chip.CustomMinimumSize, chip.SizeFlagsHorizontal) = (new Vector2(least, 0), Control.SizeFlags.ExpandFill);
+    }
 
     /// <summary>How many lines a label that wraps needs in <paramref name="room"/> pixels, and how high the first <paramref name="most"/> of them are.</summary>
     public static (int Lines, float High) Fold(Font font, int size, string text, float room, int most, int spacing)
@@ -138,40 +194,58 @@ public sealed partial class NumberKeeper : Node
         return flow;
     }
 
-    private static string? Lines(Font font, int size, string text, float left, float right, float room, int most, HorizontalAlignment side)
+    // What the engine keeps on one line.
+    private static readonly Regex Parts = new(@"[^\s\-/]+[\-/]?");
+
+    private static string? Lines(Font font, int size, string text, float left, float right, float room, int most, HorizontalAlignment side, bool folds = true)
     {
         double Of(string part) => Wide(font, size, part);
-        string whole = text;
-        // A number wider than the lines would be broken into two.
+        string whole = text; bool ended = left <= 0 && right < room && right > Of(WholeNumbers.More) && side is HorizontalAlignment.Left or HorizontalAlignment.Fill;
+        // Lines that an edge ends are as long as it lets them be. One who has scrolled sideways sees them as they are.
+        double own = folds ? room : double.PositiveInfinity; if (ended) room = right;
+        // A number that is wider than the lines would be broken into two. A name that the label itself is too narrow for goes on in the next line,
+        // and a word that only the edge leaves no room for ends there, as each does on a key's cap. No sign is wider than twice its size.
         foreach ((int from, int to) in WholeNumbers.Of(text).Reverse()) if (Of(text[from..to]) > room + FullText.Slack) text = text[..from] + WholeNumbers.More + text[to..];
-        using TextParagraph flow = Paragraph(font, size, text, room);
+        if (own > room) foreach (Match part in Parts.Matches(text).Reverse()) if (part.Length * size * 2 > room && Of(part.Value) is var wide && wide > room + FullText.Slack && wide <= own + FullText.Slack) text = text[..part.Index] + WholeNumbers.Line(part.Value, Of, 0, room) + text[(part.Index + part.Length)..];
+        if (!ended && left <= 0 && right >= room && (most <= 0 && !text.Any(char.IsAsciiDigit) || !text.Contains('\n') && Of(text) <= room)) return text == whole ? null : text;
+        TextParagraph flow = Paragraph(font, size, text, room); var numbers = WholeNumbers.Of(text).ToArray(); var begun = new List<int>();
+        // Where a line would end within a number, the number begins the next one.
+        for (int i = 0; numbers.Length > 0 && i < flow.GetLineCount(); i++)
+        {
+            Vector2I row = flow.GetLineRange(i); int at = Array.FindIndex(numbers, number => number.From > row.X && number.From < row.Y && row.Y < number.To);
+            if (at < 0) continue;
+            begun.Add(numbers[at].From); text = text[..numbers[at].From] + "\n" + text[numbers[at].From..]; numbers = WholeNumbers.Of(text).ToArray();
+            flow.Dispose(); flow = Paragraph(font, size, text, room);
+        }
+        using TextParagraph rows = flow;
         int count = flow.GetLineCount(); bool over = most > 0 && count > most;
-        if (!over && left <= 0 && right >= room) return text == whole ? null : text;
+        if (!ended && !over && left <= 0 && right >= room) return text == whole ? null : text;
         var lines = new List<string>();
         for (int i = 0; i < (over ? most : count); i++)
         {
             Vector2I part = flow.GetLineRange(i);
-            string line = (over && i == most - 1 ? text[part.X..] : text[part.X..part.Y]).Trim().Replace('\n', ' ');
+            string line = (over && i == most - 1 ? string.Concat(text[part.X..].Where((_, sign) => !begun.Contains(part.X + sign))) : text[part.X..part.Y]).Trim().Replace('\n', ' ');
             double from = side switch { HorizontalAlignment.Center => Math.Max(0, room - Of(line)) / 2, HorizontalAlignment.Right => Math.Max(0, room - Of(line)), _ => 0 };
             lines.Add(WholeNumbers.Line(line, Of, left - from, Math.Min(room, right) - from, side != HorizontalAlignment.Left) ?? line);
         }
-        return string.Join("\n", lines) is var shown && shown == text ? null : shown;
+        return string.Join("\n", lines) is var shown && shown == whole ? null : shown;
     }
 
-    // What the control shows of its text now, or null: all of it.
-    private static string? Shown(Control control, string text)
+    // What the control shows of its text now, or null: all of it. seen is from where to where it can be seen (Window).
+    private static string? Shown(Control control, string text, (float Left, float Right) seen)
     {
-        bool clips = Clips(control), digits = text.Any(char.IsAsciiDigit);
+        bool clips = Clips(control), flows = Flows(control);
         // A single sign is an icon.
-        if (text.Length < 2 || !clips && !digits || !control.IsVisibleInTree()) return null;
+        if (text.Length < 2 || !clips && !flows && seen.Left <= 0 && seen.Right >= control.Size.X || !control.IsVisibleInTree()) return null;
         Font font = control.GetThemeFont("font"); int size = control.GetThemeFontSize("font_size"); StyleBox style = control.GetThemeStylebox("normal");
-        (float left, float right) = digits ? Window(control) : (0, float.PositiveInfinity);
+        (float left, float right) = seen;
         float before = style.GetMargin(Side.Left), room = control.Size.X - style.GetMinimumSize().X; HorizontalAlignment side;
         if (control is Label label)
         {
             side = label.HorizontalAlignment;
-            if (Flows(label)) return Lines(font, size, text, left - before, right - before, room, label.MaxLinesVisible, side);
+            if (flows) return Lines(font, size, text, left - before, right - before, room, label.MaxLinesVisible, side);
         }
+        else if (control is LineEdit field) side = field.Alignment;
         else
         {
             var button = (Button)control; side = button.Alignment;
@@ -197,23 +271,27 @@ public sealed partial class NumberKeeper : Node
 
     private static void Look(Control control, bool drawn = false)
     {
-        string text = TextOf(control); string? shown;
-        var asked = (text, control.Size.X, control.IsVisibleInTree() ? Window(control) : default, control.GetThemeFontSize(FontSize));
-        if (!drawn && Told.TryGetValue(control, out var told) && told.Asked == asked) shown = told.Shown;
-        else Told[control] = (asked, shown = Shown(control, text));
+        string text = TextOf(control); string? shown; (float Left, float Right) seen = control.IsVisibleInTree() ? Window(control) : (0, float.PositiveInfinity);
+        float wide = control.Size.X;
+        ulong frame = Engine.GetProcessFrames(); ulong? edge = seen.Left > Hair && seen.Left < wide || seen.Right > 0 && seen.Right < wide - Hair ? frame : null;
+        var asked = (text, wide, seen, control.GetThemeFontSize(FontSize));
+        bool known = Told.TryGetValue(control, out var told) && told.Asked == asked;
+        // A field draws what one typed in it itself.
+        if (!drawn && !known && control is LineEdit) { control.QueueRedraw(); return; }
+        Told[control] = (asked, shown = !drawn && known ? told.Shown : Shown(control, text, seen), edge);
         if ((shown ?? text) == control.Atr(text) && (shown != null || !Cut.Contains(control))) return;
         // What is said can move what is around it, which draws the control again. More than a few times in a frame waits for the next one.
-        ulong frame = Engine.GetProcessFrames(); (ulong Frame, int Times) said = Said.GetValueOrDefault(control);
+        (ulong Frame, int Times) said = Said.GetValueOrDefault(control);
         if (said.Frame == frame && said.Times >= 4) { moved = true; return; }
         Said[control] = (frame, said.Frame == frame ? said.Times + 1 : 1);
         // Not while it is drawn: the engine would not draw it again. It is still the same frame.
-        Callable.From(() => { if (IsInstanceValid(control) && control.IsInsideTree() && TextOf(control) == text) { if (shown == null) Cut.Remove(control); else Cut.Add(control); Say(control, shown); } }).CallDeferred();
+        Callable.From(() => { if (IsInstanceValid(control) && control.IsInsideTree() && TextOf(control) == text) { if (shown == null) Cut.Remove(control); else Cut.Add(control); Say(control, shown); Again(control); } }).CallDeferred();
     }
 
-    /// <summary>What a field shows where a number does not fit, or null: its text, as the engine draws it, and always while one types in it.</summary>
+    /// <summary>What a field shows where its text does not fit, or null: its text, as the engine draws it, and always while one types in it.</summary>
     public static string? Line(LineEdit field)
     {
-        if (field.HasFocus() || field.Secret || !field.Text.Any(char.IsAsciiDigit) || field.Alignment != HorizontalAlignment.Left) return null;
+        if (field.HasFocus() || field.Secret || field.Text.Length == 0 || field.Alignment != HorizontalAlignment.Left) return null;
         Font font = field.GetThemeFont("font"); int size = field.GetThemeFontSize("font_size"); StyleBox style = field.GetThemeStylebox("normal");
         (float left, float right) = Window(field); float before = style.GetMargin(Side.Left);
         return WholeNumbers.Line(field.Text, part => Wide(font, size, part), left - before, Math.Min(field.Size.X - style.GetMinimumSize().X, right - before));
@@ -223,6 +301,7 @@ public sealed partial class NumberKeeper : Node
     private static void Field(LineEdit field)
     {
         string? shown = Line(field); bool clear = field.HasMeta(Known + Inks[0]);
+        if (field.HasMeta(Under)) Callable.From(() => { if (IsInstanceValid(field)) Again(field); }).CallDeferred();
         if (clear != (shown != null)) Callable.From(() => Ink(field)).CallDeferred();
         else if (shown != null)
         {
@@ -233,35 +312,48 @@ public sealed partial class NumberKeeper : Node
     }
 
     // A field that shows less than its text has a clear ink. Never called while the field is drawn: the engine would not draw it again.
-    private static void Ink(LineEdit field)
+    // anew: the theme gave it other colours, or its panel did, which are then the ones to draw with.
+    private static void Ink(LineEdit field, bool anew = false)
     {
         if (!IsInstanceValid(field) || !field.IsInsideTree()) return;
-        bool clear = Line(field) != null, was = field.HasMeta(Known + Inks[0]);
+        bool clear = Line(field) != null, was = field.HasMeta(Known + Inks[0]); field.SetMeta(Inking, true);
         foreach (string name in Inks)
         {
-            if (clear && !was) { Color ink = field.GetThemeColor(name); field.SetMeta(Known + name, ink); field.AddThemeColorOverride(name, ink with { A = 0 }); }
-            else if (was && !clear) { field.RemoveMeta(Known + name); field.RemoveThemeColorOverride(name); }
+            string own = Known + "_own_" + name;
+            if (was && (anew || !clear))
+            {
+                Color now = field.GetThemeColor(name);
+                if (now.A > 0) field.SetMeta(own, true); else if (field.HasMeta(own)) field.AddThemeColorOverride(name, field.GetMeta(Known + name).AsColor()); else field.RemoveThemeColorOverride(name);
+                field.RemoveMeta(Known + name);
+            }
+            if (clear && (anew || !was))
+            {
+                if (!was && field.HasThemeColorOverride(name)) field.SetMeta(own, true);
+                Color ink = field.GetThemeColor(name); field.SetMeta(Known + name, ink); field.AddThemeColorOverride(name, ink with { A = 0 });
+            }
+            else if (field.HasMeta(own)) field.RemoveMeta(own);
         }
-        field.QueueRedraw();
+        field.RemoveMeta(Inking); field.QueueRedraw();
     }
 
     private static void Say(Control control, string? shown)
     {
-        string text = TextOf(control), domain = Known + ":" + control.GetInstanceId();
+        string text = TextOf(control), domain = Known + ":" + control.GetInstanceId(); Font font = control.GetThemeFont("font"); int size = control.GetThemeFontSize(FontSize);
         // A text that gives its control the width keeps it, or what is cut would fit, and be whole and too wide again.
-        if (shown != null && !Clips(control) && !Flows(control) && !Widths.ContainsKey(control))
+        if (shown != null && !Clips(control) && !Flows(control))
         {
-            float was = control.CustomMinimumSize.X, held = Math.Max(was, control.GetMinimumSize().X);
-            Widths[control] = (was, held); control.CustomMinimumSize = control.CustomMinimumSize with { X = held };
+            float now = control.CustomMinimumSize.X, was = Widths.TryGetValue(control, out var kept) && now == kept.Held ? kept.Was : now;
+            float held = Math.Max(was, control.GetMinimumSize().X - Widest(font, size, control.Atr(text)) + Widest(font, size, text));
+            Widths[control] = (was, held); if (now != held) control.CustomMinimumSize = control.CustomMinimumSize with { X = held };
         }
-        if (shown == null)
-        {
-            if (Widths.Remove(control, out var width) && control.CustomMinimumSize.X == width.Held) control.CustomMinimumSize = control.CustomMinimumSize with { X = width.Was };
-            control.SetTranslationDomainInherited(); TranslationServer.RemoveDomain(domain);
-            return;
-        }
+        else if (Widths.Remove(control, out var width) && control.CustomMinimumSize.X == width.Held) control.CustomMinimumSize = control.CustomMinimumSize with { X = width.Was };
+        // A label has a tooltip where the pointer finds it, and takes the pointer only where its panel has it already.
+        if (shown != null && control is Label { MouseFilter: Control.MouseFilterEnum.Ignore } && control.GetParent() is Container { MouseFilter: not Control.MouseFilterEnum.Ignore }) { control.MouseFilter = Control.MouseFilterEnum.Pass; control.SetMeta(Listens, true); }
+        else if (shown == null && control.HasMeta(Listens)) { control.RemoveMeta(Listens); control.MouseFilter = Control.MouseFilterEnum.Ignore; }
+        if (shown == null) { control.SetTranslationDomainInherited(); TranslationServer.RemoveDomain(domain); return; }
         TranslationDomain words = TranslationServer.GetOrAddDomain(domain); words.Clear();
-        var one = new Translation(); one.AddMessage(text, shown); words.AddTranslation(one);
+        // An empty translation is none.
+        var one = new Translation(); one.AddMessage(text, shown.Length == 0 ? "\u00a0" : shown); words.AddTranslation(one);
         if (control.GetTranslationDomain() != domain) control.SetTranslationDomain(domain); else control.Notification((int)NotificationTranslationChanged);
     }
 }

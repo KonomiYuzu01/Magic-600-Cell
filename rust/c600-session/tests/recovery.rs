@@ -39,7 +39,7 @@ use c600_session::{
     disk::FsDisk,
     documents::{
         backup::{Capture, Writer},
-        on_points, DocumentStore, Folders, FsFiles, Places, Point, SharedDocuments,
+        on_points, DocumentStore, Folders, FsFiles, Places, Point, SharedDocuments, Version,
     },
     persist::backup::{Backup, Fs, Phase, Publication},
     Fresh, JournalStore,
@@ -1562,17 +1562,11 @@ fn a_file_that_changed_or_went_keeps_both_texts() {
         let note = if there.is_some() { "changed" } else { "file" };
         assert_eq!(stands(&docs, "a.6cs"), stand(left, FILE, true, Some(note)));
         if let Some(other) = there {
-            assert_eq!(docs.save("a.6cs").unwrap_err().code, code::CONFIRMATION_REQUIRED);
-            assert_eq!(
-                docs.asking(|| docs.clone().save_as("a.6cs", "scripts/a.6cs")).unwrap_err().code,
-                code::CONFIRMATION_REQUIRED
-            );
-            assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), (other, stand(left, FILE, true, Some(note))));
-            docs.save_as("a.6cs", "scripts/a.6cs").unwrap();
+            unwritten(&desk, &mut docs, left, other);
         } else {
             docs.save("a.6cs").unwrap();
+            assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), (left, stand(left, FILE, false, None)));
         }
-        assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), (left, stand(left, FILE, false, None)));
     }
     // The text that the session holds may be what the other program wrote.
     let desk = Desk::new();
@@ -1718,4 +1712,208 @@ fn the_path_of_a_folder_stands_in_no_log_and_no_backup() {
     back.restore().unwrap();
     assert_eq!(folders.names(), Vec::<String>::new());
     assert_eq!(stands(&back, "a.6cs"), stand("two", None, true, Some("unknown")));
+}
+
+// ----- the choice between a document's text and its file's -----
+//
+// 1. A newer file must never be written over by a Save, or by a Save As onto the document's own file however that is asked,
+//    before the solver had its text beside the tab's and kept the tab's.
+// 2. No text must be gone when the program stops between the choice and the write: the choice writes no file, and what the
+//    session keeps changes only with its next selection of the texts.
+// 3. A choice must never reach another document, another opening of the same one, or another text than it was made for.
+// 4. A file that changed again since it was shown must never be taken, or written over, as the one that was shown.
+// 5. A file that is no text, or that does not read, must never be taken as a text or given up unseen.
+
+/// No save writes over the file, which has the text `other`, and the tab keeps `left`.
+fn unwritten(desk: &Desk, docs: &mut SharedDocuments, left: &str, other: &str) {
+    let saves: [(&str, fn(&mut SharedDocuments) -> Result<Value, Error>); 3] = [
+        ("a save", |docs| docs.save("a.6cs")),
+        ("a save as that asks", |docs| docs.asking(|| docs.clone().save_as("a.6cs", "scripts/a.6cs"))),
+        ("a save as that replaces", |docs| docs.save_as("a.6cs", "scripts/a.6cs")),
+    ];
+    for (what, save) in saves {
+        assert_eq!(save(docs).unwrap_err().code, code::CONFIRMATION_REQUIRED, "{what}");
+        assert_eq!(desk.on_disk(), other, "{what}");
+        assert_eq!(stands(docs, "a.6cs"), stand(left, FILE, true, Some("changed")), "{what}");
+    }
+}
+
+/// The document as the solver is shown it: its mark, and the digest and the text of its file.
+fn shown(docs: &SharedDocuments, id: &str) -> (Value, String, Option<String>) {
+    let answer = docs.on_disk(id).unwrap();
+    let disk = answer.get("disk").unwrap();
+    let contents = disk.get("contents").unwrap().as_str().map(str::to_owned);
+    let sha256 = disk.get("sha256").unwrap().as_str().unwrap().to_owned();
+    (docs.with(|s| s.mark(id)).unwrap(), sha256, contents)
+}
+
+/// The session has `two`, and another program wrote `theirs` into the file since.
+fn parted() -> (Desk, SharedDocuments) {
+    let desk = Desk::new();
+    desk.left("two");
+    fs::write(desk.file(), "theirs").unwrap();
+    let (docs, _) = desk.start();
+    (desk, docs)
+}
+
+#[test]
+fn the_solver_has_both_texts_and_keeps_one_or_takes_the_other() {
+    // The tab's: the file is written by the save, and not by the choice.
+    let (desk, mut docs) = parted();
+    let (mark, sha256, contents) = shown(&docs, "a.6cs");
+    assert_eq!(contents.as_deref(), Some("theirs"));
+    assert_eq!(stands(&docs, "a.6cs"), stand("two", FILE, true, Some("changed")), "a look decides nothing");
+    unwritten(&desk, &mut docs, "two", "theirs");
+    docs.choose(&mark, &sha256, Version::Text).unwrap();
+    assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), ("theirs", stand("two", FILE, true, None)));
+    docs.save("a.6cs").unwrap();
+    assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), ("two", stand("two", FILE, false, None)));
+
+    // The file's: it is another text of the document, and nothing is left to be saved.
+    let (desk, mut docs) = parted();
+    let (mark, sha256, _) = shown(&docs, "a.6cs");
+    docs.choose(&mark, &sha256, Version::File).unwrap();
+    assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), ("theirs", stand("theirs", FILE, false, None)));
+    let now = docs.with(|s| s.mark("a.6cs")).unwrap();
+    assert_eq!(now.get("number"), mark.get("number"));
+    assert_ne!(now.get("edit"), mark.get("edit"));
+    docs.with(|s| s.edit("a.6cs", b"three")).unwrap();
+    docs.save("a.6cs").unwrap();
+    assert_eq!(desk.on_disk(), "three");
+}
+
+#[test]
+fn a_stop_between_the_choice_and_the_write_loses_neither_text() {
+    for version in [Version::Text, Version::File] {
+        // The program stops at once: the texts are the ones before the choice, and it is made again.
+        let (desk, docs) = parted();
+        let (mark, sha256, _) = shown(&docs, "a.6cs");
+        docs.choose(&mark, &sha256, version).unwrap();
+        drop(docs);
+        let (mut docs, _) = desk.start();
+        unwritten(&desk, &mut docs, "two", "theirs");
+        assert_eq!(shown(&docs, "a.6cs").2.as_deref(), Some("theirs"));
+
+        // The session kept the texts after the choice: it stands, for the file that was shown and no other.
+        let (mark, sha256, _) = shown(&docs, "a.6cs");
+        docs.choose(&mark, &sha256, version).unwrap();
+        docs.exit().unwrap();
+        drop(docs);
+        let (docs, _) = desk.start();
+        let (text, dirty) = if version == Version::Text { ("two", true) } else { ("theirs", false) };
+        assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), ("theirs", stand(text, FILE, dirty, None)));
+        drop(docs);
+        fs::write(desk.file(), "newest").unwrap();
+        let (mut docs, _) = desk.start();
+        unwritten(&desk, &mut docs, text, "newest");
+    }
+}
+
+#[test]
+fn a_choice_is_for_one_text_of_one_document() {
+    for version in [Version::Text, Version::File] {
+        let (desk, mut docs) = parted();
+        fs::write(desk.folder().join("b.6cs"), "b").unwrap();
+        docs.open("scripts/b.6cs").unwrap();
+        docs.with(|s| s.edit("scripts/b.6cs", b"b's own")).unwrap();
+        let (mark, sha256, _) = shown(&docs, "a.6cs");
+        let refused = |docs: &SharedDocuments, mark: &Value, what: &str| {
+            assert_eq!(docs.choose(mark, &sha256, version).unwrap_err().code, code::REVISION_CHANGED, "{what}");
+        };
+        // Another document, whose file nobody changed.
+        let other = docs.with(|s| s.mark("scripts/b.6cs")).unwrap();
+        refused(&docs, &other, "another document");
+        assert_eq!(stands(&docs, "scripts/b.6cs"), stand("b's own", Some("scripts/b.6cs"), true, None));
+        // The text was changed since.
+        docs.with(|s| s.edit("a.6cs", b"three")).unwrap();
+        refused(&docs, &mark, "another text");
+        assert_eq!(stands(&docs, "a.6cs"), stand("three", FILE, true, Some("changed")));
+        // It is another opening of the same name.
+        let (mark, ..) = shown(&docs, "a.6cs");
+        docs.close("a.6cs", true).unwrap();
+        refused(&docs, &mark, "a closed one");
+        let id = "scripts/a.6cs";
+        docs.open(id).unwrap();
+        let (mark, ..) = shown(&docs, id);
+        docs.close(id, true).unwrap();
+        docs.open(id).unwrap();
+        refused(&docs, &mark, "another opening");
+        assert_eq!(stands(&docs, id), stand("theirs", FILE, false, None));
+        assert_eq!(desk.on_disk(), "theirs");
+    }
+}
+
+#[test]
+fn a_file_that_changed_again_is_shown_again() {
+    for version in [Version::Text, Version::File] {
+        let (desk, mut docs) = parted();
+        let (mark, sha256, _) = shown(&docs, "a.6cs");
+        fs::write(desk.file(), "newest").unwrap();
+        assert_eq!(docs.choose(&mark, &sha256, version).unwrap_err().code, code::REVISION_CHANGED);
+        unwritten(&desk, &mut docs, "two", "newest");
+        // Between the choice and the save.
+        let (mark, sha256, contents) = shown(&docs, "a.6cs");
+        assert_eq!(contents.as_deref(), Some("newest"));
+        docs.choose(&mark, &sha256, version).unwrap();
+        docs.with(|s| s.edit("a.6cs", b"mine")).unwrap();
+        fs::write(desk.file(), "newer still").unwrap();
+        unwritten(&desk, &mut docs, "mine", "newer still");
+        // It went after it was shown: there is nothing to choose, and nothing to write over.
+        let (mark, sha256, _) = shown(&docs, "a.6cs");
+        fs::remove_file(desk.file()).unwrap();
+        assert_eq!(docs.choose(&mark, &sha256, version).unwrap_err().code, code::REVISION_CHANGED);
+        assert_eq!(stands(&docs, "a.6cs"), stand("mine", FILE, true, Some("file")));
+        assert_eq!(docs.on_disk("a.6cs").unwrap().get("disk"), Some(&Value::Null));
+        docs.save("a.6cs").unwrap();
+        assert_eq!(desk.on_disk(), "mine");
+    }
+    // Another program put the tab's own text there: nothing is left to choose.
+    let (desk, docs) = parted();
+    fs::write(desk.file(), "two").unwrap();
+    docs.on_disk("a.6cs").unwrap();
+    assert_eq!(stands(&docs, "a.6cs"), stand("two", FILE, false, None));
+}
+
+#[test]
+fn a_file_that_is_no_text_is_neither_taken_nor_given_up() {
+    let (desk, mut docs) = parted();
+    fs::write(desk.file(), [0xff, 0xfe]).unwrap();
+    let (mark, sha256, contents) = shown(&docs, "a.6cs");
+    assert_eq!(contents, None);
+    for version in [Version::Text, Version::File] {
+        assert_eq!(docs.choose(&mark, &sha256, version).unwrap_err().code, code::ARGUMENT_FORM);
+    }
+    assert_eq!(docs.save_as("a.6cs", "scripts/a.6cs").unwrap_err().code, code::CONFIRMATION_REQUIRED);
+    assert_eq!(stands(&docs, "a.6cs"), stand("two", FILE, true, Some("changed")));
+    docs.save_as("a.6cs", "scripts/mine.6cs").unwrap();
+    assert_eq!(stands(&docs, "a.6cs"), stand("two", Some("scripts/mine.6cs"), false, None));
+    assert_eq!(fs::read(desk.file()).unwrap(), [0xff, 0xfe]);
+}
+
+/// The folder was gone at the start and is open again: a Save As onto the file that the document had is no new file.
+#[test]
+fn a_file_that_is_found_again_by_a_save_as_is_looked_at_first() {
+    for there in ["one", "theirs"] {
+        for asks in [true, false] {
+            let desk = Desk::new();
+            desk.left("two");
+            let away = desk.tmp.0.join("away");
+            fs::rename(desk.folder(), &away).unwrap();
+            let (mut docs, folders) = desk.start();
+            assert_eq!(stands(&docs, "a.6cs"), stand("two", None, true, Some("folder")));
+            fs::rename(&away, desk.folder()).unwrap();
+            fs::write(desk.file(), there).unwrap();
+            folders.grant(&desk.folder()).unwrap();
+            let mut save = docs.clone();
+            let mut save = || save.save_as("a.6cs", "scripts/a.6cs");
+            let answer = if asks { docs.asking(save) } else { save() };
+            if there == "one" {
+                answer.unwrap();
+                assert_eq!((desk.on_disk().as_str(), stands(&docs, "a.6cs")), ("two", stand("two", FILE, false, None)));
+            } else {
+                assert_eq!(answer.unwrap_err().code, code::CONFIRMATION_REQUIRED);
+                unwritten(&desk, &mut docs, "two", "theirs");
+            }
+        }
+    }
 }

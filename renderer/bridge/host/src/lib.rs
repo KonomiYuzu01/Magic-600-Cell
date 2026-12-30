@@ -117,6 +117,7 @@ use c600_render::{DisplayTime, PaneSpec, RenderBackend};
 pub use c600_render_ffi::CoreFunctions;
 use c600_render_ffi::DllCore;
 
+pub mod acts;
 pub mod charts;
 pub mod computing;
 mod deferred;
@@ -155,6 +156,7 @@ use c600_run::meter::Amounts;
 use c600_runtime::parent::{Config as RuntimeConfig, Runtime};
 use c600_tools::modules::{Identity, ModuleRun};
 use evidence::Fate;
+use keys::{Landing, Wait};
 use preload::{ExactLoad, Preload};
 use results::{refused, Refusal, Step};
 use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
@@ -976,7 +978,8 @@ impl ShellHost {
         if self.awaiting.is_none() || device.is_err() && self.device_lost() {
             return device;
         }
-        self.settle_keys(true)?;
+        // A long input as well: the session's head is what the new picture is of.
+        self.settle_keys(Wait::End)?;
         if self.settle(deferred::Wait::Done).is_err() {
             if let Some(turns) = self.turns.as_mut() {
                 let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
@@ -1138,24 +1141,37 @@ impl ShellHost {
     /// Brief SF2: the session's `Turns` for a call that only reads it, once the batch in flight is back; keys still
     /// waiting stay queued (the frame thread reads the head its answers showed).
     fn turns_read(&mut self) -> Result<&mut Turns, Failure> {
-        self.settle_keys(true)?;
+        self.settle_keys(Wait::Short)?;
         self.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))
     }
 
-    /// Brief SF2: lands the key batch in flight (waiting for it when `wait`) and applies its outcomes in press order,
-    /// then delivers the presentation reports made meanwhile; false while the batch still runs.
-    fn settle_keys(&mut self, wait: bool) -> Result<bool, Failure> {
+    /// Brief SF2: lands the key batch in flight (waiting for it as `wait` says) and applies its outcomes in press order,
+    /// then delivers the presentation reports made meanwhile; false while the batch still runs. K2: a [`Wait::Short`]
+    /// that meets a long input is refused at once ([`keys::Long`]).
+    fn settle_keys(&mut self, wait: Wait) -> Result<bool, Failure> {
         self.check_presented();
-        let back = match self.keys.land(wait) {
-            Ok(back) => back,
+        let landing = self.keys.land(wait);
+        for (ticket, error) in std::mem::take(&mut self.keys.refused) {
+            let (code, press, engine_revision) = (M6H_E_SESSION, M6H_PRESS_NONE, self.assigned);
+            self.keys.ready.push_back(keys::Answer { ticket, code, error, press, engine_revision, row: None });
+        }
+        let (turns, done) = match landing {
+            Ok(Landing::Free) => return Ok(true),
+            Ok(Landing::Flies) => {
+                return match self.keys.long().filter(|_| wait != Wait::No) {
+                    Some(long) => Err((M6H_E_SESSION, long.refusal())),
+                    None => Ok(false),
+                }
+            }
+            Ok(Landing::Back(back)) => *back,
             Err(error) => {
                 evidence::lose();
-                self.turns = None;
+                // The next opening tells of what the worker still did, as it does after an end of the program.
+                self.retired = self.keys.away.take().map(|away| away.position);
                 self.opening = services::fresh_opening();
                 return Err((M6H_E_SESSION, error));
             }
         };
-        let Some((turns, done)) = back else { return Ok(!self.keys.flying()) };
         self.turns = Some(turns);
         for outcome in done {
             self.apply_key(outcome);
@@ -1163,6 +1179,11 @@ impl ShellHost {
         self.deliver_reports();
         self.sync_preview()?;
         Ok(true)
+    }
+
+    /// What is known of the open solve without waiting for it ([`keys::Known`]); `None` without one.
+    fn known(&mut self) -> Option<keys::Known> {
+        self.turns.as_mut().map(keys::Known::of).or_else(|| self.keys.away.clone())
     }
 
     /// Keeps a presentation report for the session's layer, and what a key pressed from now on has seen on the screen: the
@@ -1216,14 +1237,24 @@ impl ShellHost {
         }
     }
 
-    /// Brief SF2: lands the batch in flight and routes every waiting input on this thread, in order: the session then
-    /// holds every posted key, and each one's answer waits for the poll.
+    /// Brief SF2: lands the batch in flight and has every waiting input routed, in order: the session then holds every
+    /// posted key, and each one's answer waits for the poll.
     fn drain_keys(&mut self) -> Result<(), Failure> {
-        self.settle_keys(true)?;
-        if self.keys.waiting.is_empty() {
-            return Ok(());
+        self.end_keys(Wait::Short)
+    }
+
+    fn end_keys(&mut self, wait: Wait) -> Result<(), Failure> {
+        self.settle_keys(wait)?;
+        while !self.keys.waiting.is_empty() {
+            self.launch_keys()?;
+            self.settle_keys(wait)?;
         }
-        while let Some(posted) = self.keys.waiting.pop_front() {
+        Ok(())
+    }
+
+    /// Routes the first `count` waiting inputs on this thread.
+    fn route_here(&mut self, count: usize) -> Result<(), Failure> {
+        for posted in self.keys.waiting.drain(..count).collect::<Vec<_>>() {
             let ready = match &posted.input {
                 keys::Input::Down { chord, repeat, pressed, .. } => {
                     match lifecycle::before_key(self, chord, *repeat, in_text(pressed)) {
@@ -1278,6 +1309,9 @@ impl ShellHost {
         if self.turns.is_none() && !self.keys.flying() {
             return Err((M6H_E_SESSION, "no session is open".to_owned()));
         }
+        if let Some(long) = self.keys.long() {
+            return Err((M6H_E_SESSION, long.refusal()));
+        }
         let ticket = self.keys.post(key);
         if self.keys.ready.is_empty() {
             self.launch_keys()?;
@@ -1287,24 +1321,30 @@ impl ShellHost {
         Ok(())
     }
 
-    /// Brief SF2: hands the waiting inputs and `Turns` to the key worker, unless a batch is in flight.
+    /// Brief SF2: hands the waiting inputs and `Turns` to the key worker, unless a batch is in flight. A key that can undo
+    /// the start of the solve is the first of its batch, since that is judged at the head that it meets; where it does,
+    /// it is routed here.
     fn launch_keys(&mut self) -> Result<(), Failure> {
         if self.keys.flying() || self.keys.waiting.is_empty() {
             return Ok(());
         }
-        if self.keys.waiting.iter().any(|key| {
-            matches!(&key.input,
-            keys::Input::Down { chord, .. } if lifecycle::may_restore(self, chord))
-        }) {
-            return self.drain_keys();
+        let restores = |key: &keys::Posted| match &key.input {
+            keys::Input::Down { chord, .. } => lifecycle::may_restore(self, chord),
+            _ => false,
+        };
+        let mut restores = (0..).zip(&self.keys.waiting).filter(|(_, key)| restores(key)).map(|(at, _)| at).peekable();
+        let first = restores.next_if_eq(&0).is_some();
+        let count = restores.next().unwrap_or(self.keys.waiting.len());
+        if first && lifecycle::undo_crosses(self) {
+            return self.route_here(1);
         }
         self.check_presented();
         self.route();
         let turns = self.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
-        if let Err(turns) = self.keys.launch(turns) {
+        if let Err(turns) = self.keys.launch(turns, count) {
             // No worker thread: route here, as the synchronous call does.
             self.turns = Some(turns);
-            self.drain_keys()?;
+            self.route_here(count)?;
         }
         Ok(())
     }
@@ -1646,7 +1686,7 @@ impl ShellHost {
     /// ADR-D02 B17: resolves a hit on home slot `sticker` with the head the frame drew: its piece, the slot it
     /// occupies (none for a piece off the lattice) and whether the piece is on the lattice.
     fn resolve_sticker(&mut self, sticker: u32) -> Result<(u32, u32, bool), Failure> {
-        self.settle_keys(true)?;
+        self.settle_keys(Wait::Short)?;
         let head = match self.turns.as_mut() {
             Some(turns) => turns.head().map_err(|e| (M6H_E_SESSION, e))?,
             None => Head::Retained(self.kernel.solved()),
@@ -2516,7 +2556,7 @@ pub unsafe extern "C" fn m6h_slice_check(handle: *mut ShellHost, revision: u64, 
     unsafe {
         with_host(handle, |shell| {
             let mut check = None;
-            if shell.settle_keys(false)? {
+            if shell.settle_keys(Wait::No)? {
                 if revision != shell.revision || revision != shell.assigned {
                     return Err((M6H_E_UNAVAILABLE, "the slice preview's revision is no longer current".to_owned()));
                 }
@@ -3288,6 +3328,10 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
         with_host(handle, |shell| {
             shell.pressed.place = place_of(focus)?;
             let text = in_text(&shell.pressed);
+            if shell.keys.busy() {
+                shell.keys.post(keys::Input::Focus(text));
+                return Ok(());
+            }
             shell.turns()?.set_focus(text);
             Ok(())
         })
@@ -3561,8 +3605,8 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.check.clear();
             // A head whose adoption is still pending is not waited for: the control reads only revisions that frames
             // showed, and those were adopted.
-            // Brief SF2: every posted key is routed and answered before the session closes.
-            shell.drain_keys()?;
+            // Brief SF2: every posted key is routed and answered before the session closes, a long one too.
+            shell.end_keys(Wait::End)?;
             if shell.opens() {
                 lifecycle::nothing_unsaved(shell)?;
                 shell.finish_opening();
@@ -3903,7 +3947,7 @@ pub unsafe extern "C" fn m6h_status_targets(
 impl ShellHost {
     fn status_targets(&mut self, kind: u32, targets: &[u32]) -> Result<Vec<u8>, Failure> {
         // Brief SF2: the head is read once the key batch in flight is back.
-        self.settle_keys(true)?;
+        self.settle_keys(Wait::Short)?;
         let mut mask = vec![0; PIECES];
         let pieces = self.geometry.slot_piece.bytes.as_chunks::<4>().0;
         if kind == 4 {
@@ -4163,7 +4207,8 @@ pub unsafe extern "C" fn m6h_key_post_as(
 }
 
 /// Answers the oldest posted key whose routing is done (version 15, brief SF2), in press order, and applies it as
-/// [`m6h_key_down`] does; `out.ticket` is 0 when none is ready. It never waits: a batch still running answers 0. With
+/// [`m6h_key_down`] does; `out.ticket` is 0 when none is ready. A key that is refused behind an input that takes long is
+/// answered before that input. The call never waits: a batch still running answers 0. With
 /// nothing left to answer it hands the keys still waiting to the worker, so a frame that polls until 0 has handled
 /// every answer before the next batch takes the session.
 ///
@@ -4178,7 +4223,7 @@ pub unsafe extern "C" fn m6h_key_poll(handle: *mut ShellHost, out: *mut M6hKeyAn
             if out.is_null() {
                 return Err((M6H_E_INVALID_ARGUMENT, "the answer output is null".to_owned()));
             }
-            shell.settle_keys(false)?;
+            shell.settle_keys(Wait::No)?;
             let Some(answer) = shell.keys.ready.pop_front() else {
                 shell.launch_keys()?;
                 out.write(M6hKeyAnswer::default());
@@ -4246,9 +4291,10 @@ pub unsafe extern "C" fn m6h_key_row(
     }
 }
 
-/// Routes and answers every posted key before it returns (version 15, brief SF2): the batch in flight is waited for and
-/// the keys still waiting are routed on the calling thread, in order; their answers wait for [`m6h_key_poll`]. The
-/// shell calls it before a close, a reset or an import; [`m6h_close_session`] drains as well.
+/// Routes and answers every posted key before it returns (version 15, brief SF2), in order; their answers wait for
+/// [`m6h_key_poll`]. The shell calls it before a close, a reset or an import; [`m6h_close_session`] drains as well. It
+/// does not wait for an input that takes long: then it answers [`M6H_E_SESSION`] with `KN7:busy.lane_full`, as every
+/// call does that needs the session, and [`acts::m6h_act_state`] says how far that input is.
 ///
 /// # Safety
 ///
