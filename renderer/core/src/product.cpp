@@ -434,7 +434,12 @@ uint64_t Product::adopt(EngineImage image) {
 }
 
 // ABI 6: device-free, so it works during device loss; only views off the defaults are kept.
+void Product::stage_shape(const ViewShape& shape) {
+    argument(shape.layout == SA2_LAYOUT_CHAIN && shape.projection != SA2_PROJECTION_STEREOGRAPHIC,
+        "a vertex stage cannot replace a raw or Hopf layout");
+}
 void Product::set_shape(uint64_t view, const ViewShape& shape) {
+    if (stage_binding && stage_binding->view == view && stage_binding->vertex && !stage_binding->fallback) stage_shape(shape);
     // B22: a Hopf layout draws from the Hopf table, so no view takes one before the table exists.
     argument(shape.layout == SA2_LAYOUT_CHAIN || !hopf_.empty(), "a Hopf layout needs the Hopf table");
     if (shape == ViewShape{}) shapes_.erase(view);
@@ -955,6 +960,69 @@ uint32_t Product::pane_rows(uint64_t id, sa2_pane_row* rows, uint32_t capacity) 
     return count;
 }
 
+bool Product::stage_visible(const sa2_frame_input& input, const FramePlan& plan) const {
+    if (!stage_binding) return false;
+    if (plan.panes.empty()) return input.view == stage_binding->view;
+    return std::any_of(plan.panes.begin(), plan.panes.end(), [&](const auto& p) { return p.pane.view == stage_binding->view; });
+}
+void Product::stage_plan(const sa2_frame_input& input, FramePlan& plan, uint64_t frame, const Quarantine& stopped) const {
+    const auto& b = *stage_binding;
+    auto run = std::make_shared<ViewRun>();
+    auto& row = run->report;
+    row.struct_size = sizeof(row);
+    row.view = b.view;
+    row.status = b.fallback;
+    run->digests = b.digests;
+    if (!row.status && (stopped.contains(b.digests[0]) || stopped.contains(b.digests[1])))
+        row.status = SA2_VIEW_STAGE_QUARANTINED;
+    auto& draw = row.draw;
+    draw.struct_size = sizeof(draw);
+    draw.frame = frame;
+    draw.vertex_stage = b.vertex;
+    draw.fragment_stage = b.fragment;
+    draw.stopped = row.status != 0;
+    draw.allowance = uint64_t(input.viewport_width) * input.viewport_height * b.overdraw;
+    run->pickable = plan.set_ticket != 0;
+    bool found = false;
+    for (size_t i = 0; i < plan.panes.size(); ++i) {
+        const auto& p = plan.panes[i];
+        if (p.pane.view != b.view) continue;
+        argument(!found, "a staged view can appear only once in a frame");
+        found = true;
+        row.pane = uint32_t(i);
+        draw.allowance = uint64_t(p.pane.width) * p.pane.height * b.overdraw;
+        run->pickable = !(p.pane.flags & SA2_PANE_PREVIEW) && (p.source.slot || p.set_ticket);
+    }
+    // Presented identities are frame-wide. A mixed frame cannot attest to which pane showed a preview.
+    run->display = input;
+    run->display.flags &= ~SA2_FRAME_PREVIEW;
+    run->display.preview = run->display.preview_base = 0;
+    std::memset(run->display.preview_literal_digest, 0, 32);
+    plan.stage = std::move(run);
+}
+sa2_view_stage_frame Product::stage_report(uint64_t id) const {
+    const auto* record = frame(id);
+    state(record != nullptr, "stage report frame is not retained");
+    if (!record->produced) throw Failure(SA2_E_UNAVAILABLE, "stage report pending");
+    if (record->stage) return record->stage->report;
+    sa2_view_stage_frame out{};
+    out.struct_size = sizeof(out);
+    out.draw.struct_size = sizeof(out.draw);
+    out.draw.frame = id;
+    return out;
+}
+void Product::stage_lost(Quarantine& stopped) {
+    const auto ban = [&](const auto& digests) {
+        for (const auto& d : digests) if (!d.empty()) stopped.insert(d);
+    };
+    for (const auto& f : frames_) if (f.stage && !f.produced) ban(f.stage->digests);
+    if (stage_binding) {
+        ban(stage_binding->digests);
+        stage_binding->fallback = SA2_VIEW_STAGE_DEVICE_LOST;
+    }
+    stage_pending = 0;
+}
+
 void Product::commit(const sa2_frame_input& input, const FramePlan& plan, uint64_t frame, uint32_t ring) {
     auto& surface = surfaces_[input.surface];
     surface.first = input.sequence;
@@ -979,7 +1047,12 @@ void Product::commit(const sa2_frame_input& input, const FramePlan& plan, uint64
     // results.
     if (ring < unharvested_.size() && unharvested_[ring]) produced(unharvested_[ring], 0, 0, SA2_E_D3D12);
     Frame record;
-    record.input = input;
+    record.stage = plan.stage;
+    record.input = plan.stage ? plan.stage->display : input;
+    if (plan.stage && plan.stage->gpu) {
+        stage_pending = frame;
+        if (plan.stage->pickable) ++counters_.id_passes;
+    }
     record.source = {sizeof(sa2_reference_row), plan.image->pose_count, 0, plan.image->revision};
     std::memcpy(record.source.digest, plan.image->digest.data(), 32);
     record.id = frame;
@@ -1117,6 +1190,7 @@ PickPlan Product::pick_plan(uint64_t id, uint32_t x, uint32_t y) const {
         return out;
     }
     out.pass = true;
+    if (record->stage && record->stage->gpu) out.input.stage = record->stage;
     out.input.styled = record->styled;
     out.input.view_style = record->view_style;
     out.input.piece_style = record->style_version != 0;
@@ -1187,6 +1261,7 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
             return out;
         }
         out.pass = true;
+        if (record.stage && record.stage->gpu && record.stage->report.pane == i) out.input.stage = record.stage;
         out.input.styled = styled;
         out.input.view_style = record.panes[i].view_style;
         out.input.piece_style = record.style_version != 0;
@@ -1225,7 +1300,7 @@ void Product::pick_commit(uint64_t ticket, const PickPlan& plan, uint64_t fence)
         pick.state = SA2_PICK_PENDING;
         if (plan.input.reference) read_reference(plan.input.reference, fence);
         else entries_.at(plan.input.set_ticket).last_pick = fence;
-        ++counters_.id_passes;
+        if (!plan.input.stage) ++counters_.id_passes;
     }
     picks_[ticket] = pick;
 }

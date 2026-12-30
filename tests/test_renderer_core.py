@@ -299,6 +299,8 @@ ABI11 = {
     "SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);",
 }
 ABI12 = {
+    "SA2_API int32_t sa2_view_stages_set(sa2_context* ctx, uint64_t view, uint64_t vertex_stage, uint64_t fragment_stage, uint32_t overdraw, const uint32_t* vertex_arrays, uint32_t vertex_count, const uint32_t* fragment_arrays, uint32_t fragment_count);",
+    "SA2_API int32_t sa2_view_stage_report(sa2_context* ctx, uint64_t frame_id, sa2_view_stage_frame* out);",
     "SA2_API int32_t sa2_reference_create(sa2_context* ctx, uint32_t pose_count, uint64_t* out_slot);",
     "SA2_API int32_t sa2_reference_prepare(sa2_context* ctx, uint64_t slot, const sa2_engine_image* image);",
     "SA2_API int32_t sa2_reference_retire(sa2_context* ctx, uint64_t slot);",

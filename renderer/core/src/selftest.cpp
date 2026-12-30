@@ -1270,6 +1270,24 @@ void run_cpu(Suite& suite, const Options& options) {
         product.set_shape(2, sa2::ViewShape{});
         const auto pass = product.pick_plan(1, 10, 20);
         expect(pass.pass && pass.input.shape.pan_x == 12 && pass.input.shape.pan_y == -7, "an ID pass does not use its frame's pan");
+        product.stage_binding = sa2::ViewBinding{2, 11, 12, 108, {"vertex", "fragment"}};
+        auto display = first;
+        display.flags = SA2_FRAME_PREVIEW;
+        display.preview = 123;
+        display.preview_base = 1;
+        display.preview_literal_digest[5] = 9;
+        auto mixed = panes;
+        product.stage_plan(display, mixed, 2, {});
+        const auto& shown = mixed.stage->display;
+        expect(mixed.stage->report.pane == 1 && mixed.stage->report.draw.allowance == 128 * 256 * 108
+            && !shown.flags && !shown.preview && !shown.preview_base && !shown.preview_literal_digest[5],
+            "staged pane kept a presented-preview identity or charged another pane");
+        expect(!product.stage_visible(first, sa2::FramePlan{}), "hidden stage ran");
+        mixed.panes[0].pane.view = 2;
+        expect(rejects([&] { product.stage_plan(display, mixed, 3, {}); }), "staged view appeared twice");
+        sa2::Quarantine stopped;
+        product.stage_lost(stopped);
+        expect(stopped.contains("vertex") && stopped.contains("fragment"), "lost chain escaped quarantine");
         // Device loss and recovery keep it.
         product.observe_removal(int32_t(0x887A0005));
         product.set_shape(3, moved);
@@ -2030,6 +2048,16 @@ void run_cpu(Suite& suite, const Options& options) {
         bool missing = false;
         try { st::compose(st::CoreKind, {}, {"G", "D", "S"}); } catch (const std::runtime_error&) { missing = true; }
         expect(missing, "draw.hlsl without its include line was composed");
+        const std::string generated = "// m600-stage-hlsl/1 vertex " + std::string(64, 'a') + "\n\n";
+        uint32_t words = 0;
+        std::string stage_digest;
+        auto admitted = [&](const char* body) {
+            return st::generated_stage(SA2_STAGE_VERTEX, generated + body, words, stage_digest);
+        };
+        expect(admitted("precise float m600_v0 = log2(exp2(sin(cos(sqrt(abs(x))))));\n") && !words
+            && !admitted("float m600_v0 = slotCharts[0];\n") && !admitted("float m600_v0 = m600_vertex_arrays[0];\n")
+            && !admitted("while (true) {}\n") && !admitted("[unroll] for (uint m600_i0 = 0u; m600_i0 < 9u; ++m600_i0)\n"),
+            "stage generator vocabulary, loop or resource boundary");
         // C9, 1 Dec 2026: a name in a comment declares no buffer, and a stage text that could change the core's code it
         // is composed with is refused before DXC runs (isolation_refusal), with the reason as the composition error.
         const std::string commented = "// m600_fragment_arrays\nx /* m600_fragment_arrays */\n";
@@ -2165,6 +2193,7 @@ Options parse(int argc, char** argv, bool& colours, bool& error_overlay) {
         else if (arg == "--slice") options.slice = true;
         else if (arg == "--raw") options.raw = true;
         else if (arg == "--pan") options.pan = true;
+        else if (arg == "--view-stages") options.view_stages = true;
         else if (arg == "--colours") colours = true;
         else if (arg == "--error") error_overlay = true;
         else if (arg == "--hopf") options.hopf = value();
@@ -2239,6 +2268,8 @@ Options parse(int argc, char** argv, bool& colours, bool& error_overlay) {
     expect(!error_overlay || (options.mode == "warp" && options.child.empty() && !options.stages && !options.poses && !options.shape
         && !options.style && !options.panes && !options.focus && options.hopf.empty() && !options.sweep && !options.slice
         && !options.raw && !colours && options.measure.empty() && !options.prepares), "--error requires --warp, alone");
+    expect(!options.view_stages || (options.mode == "warp" && (options.debug || options.no_debug_layer) && options.child.empty()
+        && options.measure.empty() && !options.out.empty()), "--view-stages requires --warp --out with --debug or --no-debug-layer");
     // ABI 11: the view pan check runs on WARP only, alone.
     expect(!options.reference || ((options.debug || options.no_debug_layer) && options.mode == "warp" && options.child.empty() && !options.stages && !options.poses
         && !options.shape && !options.style && !options.panes && !options.focus && options.hopf.empty() && !options.sweep
@@ -2287,6 +2318,7 @@ int main(int argc, char** argv) {
         else if (options.sweep) sa2test::run_sweep(suite, options);
         else if (options.slice) sa2test::run_slice(suite, options);
         else if (options.raw) sa2test::run_raw(suite, options);
+        else if (options.view_stages) sa2test::run_view_stages(suite, options);
         else if (options.pan) sa2test::run_pan(suite, options);
         else if (colours) sa2test::run_colours(suite, options);
         else if (error_overlay) sa2test::run_error(suite, options);

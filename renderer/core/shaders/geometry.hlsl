@@ -33,7 +33,17 @@ cbuffer Constants : register(b0) {
 // ABI 10: the Hopf table (product passes only; product.hlsl defines SA2_LAYOUT). See product.h's HopfTable.
 StructuredBuffer<float4> hopfRows : register(t18);
 // ADR-D02 B22 item 1 (ADR-D02.9): the revision's chart channel, two slots to a word, chart + 1 per slot (0: none).
+#ifdef M600_PRODUCT
+StructuredBuffer<uint> slotCharts : register(t23); // t20 and t21 are the generated array bindings
+cbuffer M600ViewFrame : register(b2) {
+    uint m600Width, m600Height, m600AllowanceLow, m600AllowanceHigh;
+    float m600Time;
+    uint m600Passes, m600OriginX, m600OriginY;
+    float4 m600Viewport; // left, top relative to pane, then width, height (including pan)
+};
+#else
 StructuredBuffer<uint> slotCharts : register(t20);
+#endif
 #endif
 struct Projection {
     float4 clip;
@@ -56,8 +66,14 @@ float4 posedPoint(uint slot, float4 world) {
 }
 Projection projectWorld(float4 world) {
     world = mul(Q, world);
+#if defined(M600_PRODUCT) && defined(M600_STAGE_VERTEX)
+    float3 p;
+    if (m600_vertex(world.x, world.y, world.z, world.w, m600Time, p) != 0u || !all(isfinite(p)))
+        p = asfloat(0x7fc00000u).xxx;
+#else
     float3 p = d4 * world.xyz / (d4 - world.w);
     if ((viewFlags & 1u) != 0) p = world.xyz; // ABI 9: orthographic
+#endif
     float z = 5 - p.z;
     Projection result;
     result.clip = float4(p.x*zoom/aspect, p.y*zoom, 100.0/(100.0-0.05)*(z-0.05), z);

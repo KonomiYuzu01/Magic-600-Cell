@@ -88,6 +88,38 @@ def run_bounded(arguments, timeout, **kwargs):
     return stdout, stderr
 
 
+def view_fixtures(root, build):
+    """Run the real offline checker and generator, including both gate examples."""
+    target = build / "cargo"
+    run_bounded(["cargo", "build", "--quiet", "--locked", "--offline", "-j", "2", "--target-dir", str(target),
+                 "-p", "c600-render", "--bin", "c600-stage-hlsl"], 1200, cwd=root / "rust")
+    examples = root / "renderer" / "acceptance" / "stages"
+    heavy = build / "heavy.6cs"
+    heavy.write_text('''edition "6cs-1";
+stage fragment heavy ops 256 overdraw 108;
+export fn main(shade: Approx<P24>) -> record { b: Approx<P24>, g: Approx<P24>, r: Approx<P24> } effects [] {
+    let a = repeat(8, shade, fn(o: Approx<P24>) -> Approx<P24> {
+        return repeat(8, o, fn(i: Approx<P24>) -> Approx<P24> {
+            return approx_add(approx_mul(approx_add(approx_mul(i, ~24"0.75"), ~24"0.125"), ~24"0.75"), ~24"0.125");
+        });
+    });
+    return record { b = a, g = shade, r = a };
+}
+''', encoding="utf-8", newline="\n")
+    identify = build / "identify.6cs"
+    identify.write_text('''edition "6cs-1";
+stage fragment identify ops 6 overdraw 108 inputs [scale: 1];
+export fn main(class: Approx<P24>, scale: List<Approx<P24>>) -> record { b: Approx<P24>, g: Approx<P24>, r: Approx<P24> } effects [] {
+    let d = index(scale, 0);
+    return record { b = approx_div(approx_sub(class, ~24"400"), d),
+                    g = approx_div(approx_sub(class, ~24"200"), d), r = approx_div(class, d) };
+}
+''', encoding="utf-8", newline="\n")
+    for source in (examples / "vertex.6cs", examples / "fragment.6cs", heavy, identify):
+        run_bounded([str(target / "debug" / "c600-stage-hlsl.exe"), "--source", str(source),
+                     "--limits", str(examples / "limits.json"), "--out", str(build)], 60)
+
+
 def check_result(executable, build, mode, vectors, stages=False, poses=False, warp_mode=None, *, no_debug_layer=False):
     """warp_mode names an alone WARP check by its self-test flag (shape: ABI 6's --shape; style: ABI 7's --style; panes: ABI 8's --panes)."""
     poses = poses or warp_mode == "poses"
@@ -131,6 +163,10 @@ def check_result(executable, build, mode, vectors, stages=False, poses=False, wa
         "reference two images and moving head", "reference budget and device loss"
     ]:
         raise RuntimeError("missing WARP reference cases")
+    if warp_mode == "view-stages" and [row["name"] for row in report["checks"]] != [
+        "view stages product", "view stages WARP removal and recovery"
+    ]:
+        raise RuntimeError("missing WARP view stage cases")
     if mode == "cpu" and {check["name"] for check in report["checks"]} != CPU_CHECKS:
         raise RuntimeError("CPU check set is incomplete")
     if mode == "cpu":
@@ -161,6 +197,9 @@ def check_sources(build):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--gpu", action="store_true", help="also run the WARP and hardware checks (owner only)")
+    parser.add_argument("--view-stages", metavar="DXC_DIR", type=Path,
+                        help="check product shader stages on WARP with debug and the offline .6cs generator")
+    parser.add_argument("--warp", action="store_true", help="run the general GPU checks only on WARP")
     parser.add_argument("--stages", metavar="DXC_DIR", type=Path,
                         help="also run the WARP user-stage check with dxcompiler.dll and dxil.dll from DXC_DIR")
     parser.add_argument("--poses", action="store_true",
@@ -192,6 +231,8 @@ def main():
                         help="also run ABI 11's WARP check of a view's pan (sa2_view_pan_set)")
     parser.add_argument("--no-debug-layer", action="store_true", help="incomplete WARP evidence without the D3D12 debug layer")
     options = parser.parse_args()
+    if options.view_stages and options.gpu:
+        parser.error("--view-stages requires WARP")
     if options.no_debug_layer:
         if options.gpu:
             parser.error("--no-debug-layer cannot run hardware checks")
@@ -201,6 +242,8 @@ def main():
     # Application Control can refuse unsigned executables in system temp. Build
     # inside the repository's ignored work tree.
     parent = root / "work" / "build"
+    if options.view_stages:
+        parent = source
     # NMake's compiler probe adds a long suffix to this path in nested worktrees.
     name = f"rc-{os.getpid()}"
     build = parent / name
@@ -229,6 +272,13 @@ def main():
             check_result(executable, build, mode, vectors, no_debug_layer=options.no_debug_layer, **kwargs)
 
         check("cpu")
+        if options.view_stages:
+            for library in DXC_LIBRARIES:
+                shutil.copyfile(options.view_stages / library, build / library)
+            view_fixtures(root, build)
+            check("warp", warp_mode="view-stages")
+        if options.warp and not options.gpu:
+            check("warp")
         if options.reference:
             check("warp", warp_mode="reference")
         if options.gpu:
@@ -265,7 +315,8 @@ def main():
         if options.pan:
             check("warp", warp_mode="pan")
         summary = " (CPU, WARP and hardware)" if options.gpu else " (source/fixture only; no GPU mode run)"
-        warp = " and ".join(name for name, run in (("reference", options.reference), ("stage", options.stages), ("pose", options.poses),
+        warp = " and ".join(name for name, run in (("view stages", options.view_stages), ("general", options.warp),
+                                                   ("reference", options.reference), ("stage", options.stages), ("pose", options.poses),
                                                    ("shape", options.shape), ("style", options.style),
                                                    ("panes", options.panes), ("focus", options.focus),
                                                    ("hopf", options.hopf), ("sweep", options.sweep),

@@ -11,6 +11,8 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <optional>
 #include <vector>
 
@@ -199,7 +201,23 @@ struct PreviewImage {
 // set, after a CPU wait for upload_wait, the frame that last read the copy's
 // staging), the pose path and the resource set (0: every slot drawn, no
 // instance IDs).
+struct ViewBuffers;
+struct ViewBinding {
+    uint64_t view, vertex, fragment;
+    uint32_t overdraw;
+    std::array<std::string, 2> digests;
+    uint32_t fallback = 0;
+};
+using Quarantine = std::set<std::string>;
+struct ViewRun {
+    sa2_view_stage_frame report{};
+    std::array<std::string, 2> digests;
+    std::shared_ptr<ViewBuffers> gpu;
+    bool pickable = false;
+    sa2_frame_input display{};
+};
 struct FramePlan {
+    std::shared_ptr<ViewRun> stage;
     uint32_t copy = 0;
     bool upload = false;
     uint64_t upload_wait = 0;
@@ -224,6 +242,7 @@ struct FramePlan {
 };
 // An ID pass: the frame's camera, viewport, engine copy, resource set and (ABI 6) shape.
 struct PassInput {
+    std::shared_ptr<ViewRun> stage;
     uint64_t reference = 0;
     std::array<float, 16> camera{};
     uint32_t width = 0, height = 0, x = 0, y = 0, copy = 0, pose_count = 0;
@@ -346,6 +365,13 @@ public:
     // the next frame uploads the kept CPU image (RM.16); clears the removal
     // and the present ledger. Ticket, set and pick numbers keep counting.
     void recovered(uint64_t epoch);
+    std::optional<ViewBinding> stage_binding;
+    uint64_t stage_pending = 0;
+    static void stage_shape(const ViewShape& shape);
+    bool stage_visible(const sa2_frame_input& input, const FramePlan& plan) const;
+    void stage_plan(const sa2_frame_input& input, FramePlan& plan, uint64_t frame, const Quarantine& stopped) const;
+    sa2_view_stage_frame stage_report(uint64_t id) const;
+    void stage_lost(Quarantine& stopped);
     PresentLedger& presents() { return presents_; }
 
     void create_reference(uint64_t slot, uint32_t pose_count);
@@ -450,6 +476,7 @@ private:
         bool styled = false; ViewStyle view_style; // ADR-D02 B17 (ABI 10): the style the pane drew with, for its picks
     };
     struct Frame {
+        std::shared_ptr<ViewRun> stage;
         sa2_frame_input input{};
         sa2_reference_row source{}; // ABI 12: the state that a one-view frame drew, for its picks
         std::vector<PaneRecord> panes; // ABI 8: a composite frame's panes

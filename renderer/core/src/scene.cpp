@@ -88,6 +88,7 @@ struct ProductGpu {
     };
     // One ID pass: its constants and the one-texel readback.
     struct Pick {
+        ComPtr<ID3D12Resource> cached_ids;
         ComPtr<ID3D12CommandAllocator> allocator; ComPtr<ID3D12GraphicsCommandList> list;
         Buffer constants, read, style; uint64_t fence = 0; // style: ADR-D02 B17 (ABI 10), the styled ID pass's slot
     };
@@ -112,6 +113,7 @@ struct ProductGpu {
     ComPtr<ID3D12QueryHeap> pane_statistics;
     Buffer pane_read;
     std::array<uint32_t, SA2_RING_SLOTS> pane_count{};
+    std::array<std::optional<std::pair<UINT, D3D12_QUERY_DATA_PIPELINE_STATISTICS>>, SA2_RING_SLOTS> view_stats;
     // Preview uploads are read only by the frame in this ring slot. Reuse the slot after its frame's fence.
     struct PreviewCopy { Buffer upload; uint64_t version = 0; };
     struct PreviewBinding { std::array<D3D12_GPU_VIRTUAL_ADDRESS, 3> pose; D3D12_GPU_VIRTUAL_ADDRESS style; };
@@ -208,6 +210,16 @@ static_assert(StageStatistics + 2 * StageStatisticsBytes <= StageRowBytes);
 constexpr size_t StageWaitingRows = 4096; // sa2_interop.h: completed rows kept for sa2_stage_report
 }
 
+// Queue order protects shared eval and predicate scratch. Only the small report and the pane's IDs
+// outlive the draw. Keep the exact PSOs, descriptors and array bytes until its ready fence completes.
+struct ViewBuffers {
+    std::shared_ptr<StageAttach> attach;
+    Buffer constants, read, ids;
+    uint8_t* mapped = nullptr;
+    UINT pitch = 0;
+    bool surface = false;
+};
+
 struct Scene::Impl {
     ID3D12Device* device;
     std::optional<sb::Assets> assets; // W1..W4: S-B's readers, unchanged
@@ -250,6 +262,8 @@ struct Scene::Impl {
     uint64_t readback_capacity = 0, row_bytes = 64, lattice_bytes = 4, stride = sb::LabelBytes;
     std::unique_ptr<ProductGpu> product; // ABI 4; null until product_ready
     std::unique_ptr<StageGpu> user; // C9 U5's user stages; null until the first sa2_scene_stages attach
+    std::shared_ptr<StageAttach> view_attach;
+    std::shared_ptr<ViewRun> view_pending;
 
     Impl(ID3D12Device* attached, const SceneRecord& record) : device(attached) {
         if (record.jumbling()) {
@@ -555,9 +569,10 @@ struct Scene::Impl {
         user = std::move(s);
     }
     // Builds the attach completely before it replaces the current one, so a failure keeps the current chain.
-    void user_attach(std::shared_ptr<const stages::Chain> chain, int64_t now) {
+    void user_attach(std::shared_ptr<const stages::Chain> chain, int64_t now, bool product_view = false) {
         if (!chain) {
-            if (user) user->attached.reset();
+            if (product_view) view_attach.reset();
+            else if (user) user->attached.reset();
             return;
         }
         user_create();
@@ -589,7 +604,7 @@ struct Scene::Impl {
             device->CreateShaderResourceView(attach->arrays.resource.Get(), &view, cpu);
             cpu.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
-        user->attached = std::move(attach);
+        (product_view ? view_attach : user->attached) = std::move(attach);
     }
     // Takes ring's report row; the caller knows that its frame completed. The dump file is written only when asked
     // (sa2_stage_report) and only for the frame the dump buffer still holds.
@@ -1064,35 +1079,46 @@ struct Scene::Impl {
                       const Buffer* style = nullptr, const Buffer* style_constants = nullptr, const D3D12_RECT* area = nullptr,
                       bool clear = true, bool turning = false, const Buffer* sticker_colours = nullptr,
                       const ProductGpu::PreviewBinding* preview = nullptr, bool before = false, size_t status_pane = 0,
-                      const Placement* placed = nullptr, uint64_t reference = 0, ID3D12DescriptorHeap* depth_heap = nullptr) {
+                      const Placement* placed = nullptr, uint64_t reference = 0, ID3D12DescriptorHeap* depth_heap = nullptr,
+                      ViewRun* staged = nullptr) {
         auto& p = product_gpu();
         const auto [visible, instances] = product_set(set_ticket);
         const auto* fixed = reference ? &p.references.at(reference) : nullptr;
-        list->SetPipelineState(pipeline); list->SetGraphicsRootSignature(style ? p.styled_root.Get() : p.root.Get());
-        if (style) {
-            list->SetGraphicsRootShaderResourceView(20, preview ? preview->style : style->resource->GetGPUVirtualAddress());
-            list->SetGraphicsRootConstantBufferView(21, style_constants->resource->GetGPUVirtualAddress());
-            if (sticker_colours) list->SetGraphicsRootUnorderedAccessView(8,
-                p.status_drawn.resource->GetGPUVirtualAddress() + StatusStride * status_pane);
-        }
-        list->SetGraphicsRootConstantBufferView(0, constants_buffer.resource->GetGPUVirtualAddress());
-        // ABI 10: the Hopf table, or any live buffer while no view names the rings (the shaders read it only then).
-        list->SetGraphicsRootShaderResourceView(style ? 22 : 20, (p.hopf.resource ? p.hopf : geometry[0]).resource->GetGPUVirtualAddress());
-        // ADR-D01.52: the frame's sticker colours, or any live buffer for a pick (the ID passes never read t19).
-        list->SetGraphicsRootShaderResourceView(style ? 23 : 21, (sticker_colours ? *sticker_colours : geometry[0]).resource->GetGPUVirtualAddress());
-        // ADR-D02 B22 item 1: the copy's chart channel, or the zero buffer (no channel: each chart from Hopf coordinates).
-        list->SetGraphicsRootShaderResourceView(style ? 24 : 22, (copy.has_charts && !preview && !fixed ? copy.charts : p.no_instances).resource->GetGPUVirtualAddress());
-        // ADR-D02 B18: a turning frame reads the moving bit from the copy's piece style at t4.
-        const Buffer* srv[] = {&geometry[0], &geometry[1], &geometry[2], &geometry[3], turning ? &copy.style : &geometry[4], &copy.labels, &geometry[5]};
-        for (UINT i = 0; i < 7; ++i)
-            list->SetGraphicsRootShaderResourceView(i + 1, fixed && i == 5 ? fixed->labels :
-                preview && turning && i == 4 ? preview->style : srv[i]->resource->GetGPUVirtualAddress());
-        // t7..t16: slot -> piece, pose index, rows, lattice, destination, overlay points, straddles, offsets, visibility, instance IDs.
-        const Buffer* additional[] = {&extra[0], &copy.pose[0], &copy.pose[1], &copy.pose[2], &extra[1], &extra[2], &extra[3], &extra[4], visible, fixed ? visible : instances};
-        for (UINT i = 0; i < 10; ++i)
-            list->SetGraphicsRootShaderResourceView(i + 10, fixed && i >= 1 && i <= 3 ? fixed->pose[i - 1] :
-                preview && !before && i >= 1 && i <= 3
-                ? preview->pose[i - 1] : additional[i]->resource->GetGPUVirtualAddress());
+        // Use exactly the same bindings for compute, pass-through, fallback and the ordinary product draw.
+        auto bind_product = [&](bool compute, bool custom) {
+            const bool styled = style || custom;
+            auto* root_sig = custom ? staged->gpu->attach->chain->root.Get() : styled ? p.styled_root.Get() : p.root.Get();
+            if (compute) list->SetComputeRootSignature(root_sig); else list->SetGraphicsRootSignature(root_sig);
+            auto set_srv = [&](UINT index, D3D12_GPU_VIRTUAL_ADDRESS address) {
+                if (compute) list->SetComputeRootShaderResourceView(index, address);
+                else list->SetGraphicsRootShaderResourceView(index, address);
+            };
+            auto set_cb = [&](UINT index, const Buffer& buffer) {
+                if (compute) list->SetComputeRootConstantBufferView(index, buffer.resource->GetGPUVirtualAddress());
+                else list->SetGraphicsRootConstantBufferView(index, buffer.resource->GetGPUVirtualAddress());
+            };
+            if (styled) {
+                set_srv(20, preview ? preview->style : (style ? *style : p.no_instances).resource->GetGPUVirtualAddress());
+                set_cb(21, *style_constants);
+                if (sticker_colours && !compute) list->SetGraphicsRootUnorderedAccessView(8,
+                    p.status_drawn.resource->GetGPUVirtualAddress() + StatusStride * status_pane);
+            }
+            set_cb(0, constants_buffer);
+            set_srv(styled ? 22 : 20, (p.hopf.resource ? p.hopf : geometry[0]).resource->GetGPUVirtualAddress());
+            set_srv(styled ? 23 : 21, (sticker_colours ? *sticker_colours : geometry[0]).resource->GetGPUVirtualAddress());
+            set_srv(styled ? 24 : 22, (copy.has_charts && !preview && !fixed ? copy.charts : p.no_instances).resource->GetGPUVirtualAddress());
+            // ADR-D02 B18: a turning frame reads the moving bit from the copy's piece style at t4.
+            const Buffer* srv[] = {&geometry[0], &geometry[1], &geometry[2], &geometry[3], turning ? &copy.style : &geometry[4], &copy.labels, &geometry[5]};
+            for (UINT i = 0; i < 7; ++i)
+                set_srv(i + 1, fixed && i == 5 ? fixed->labels :
+                    preview && turning && i == 4 ? preview->style : srv[i]->resource->GetGPUVirtualAddress());
+            // t7..t16: slot -> piece, pose index, rows, lattice, destination, overlay points, straddles, offsets, visibility, instance IDs.
+            const Buffer* additional[] = {&extra[0], &copy.pose[0], &copy.pose[1], &copy.pose[2], &extra[1], &extra[2], &extra[3], &extra[4], visible, fixed ? visible : instances};
+            for (UINT i = 0; i < 10; ++i)
+                set_srv(i + 10, fixed && i >= 1 && i <= 3 ? fixed->pose[i - 1] :
+                    preview && !before && i >= 1 && i <= 3
+                    ? preview->pose[i - 1] : additional[i]->resource->GetGPUVirtualAddress());
+        };
         // ABI 8: a pane's area sets the viewport and the scissor; a composite frame clears only before its first pane.
         // ABI 11: a view's placement (its pan) sets the viewport instead; the scissor stays at the area. A zero pan
         // places the viewport at the area itself, so the viewport is the same either way.
@@ -1109,7 +1135,100 @@ struct Scene::Impl {
             list->ClearRenderTargetView(rtv, colour, 0, nullptr);
             list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
         }
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); list->DrawInstanced(sb::Vertices, sb::Cells, 0, 0);
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        if (!staged) {
+            list->SetPipelineState(pipeline);
+            bind_product(false, false);
+            list->DrawInstanced(sb::Vertices, sb::Cells, 0, 0);
+            return;
+        }
+        auto& b = *staged->gpu;
+        auto& s = *user;
+        const auto& chain = *b.attach->chain;
+        const auto allowance = staged->report.draw.allowance;
+        const auto w = UINT(rect.right - rect.left), h = UINT(rect.bottom - rect.top);
+        struct Parameters {
+            UINT width, height, low, high;
+            float seconds;
+            UINT passes, x, y;
+            float left, top, vw, vh;
+        } params{w, h, UINT(allowance), UINT(allowance >> 32), float(double(scene_qpc() - b.attach->start) / double(frequency())),
+                 staged->pickable ? 2u : 1u, UINT(rect.left), UINT(rect.top), viewport.TopLeftX - float(rect.left),
+                 viewport.TopLeftY - float(rect.top), viewport.Width, viewport.Height};
+        std::memcpy(b.mapped, &params, sizeof(params));
+        b.constants.resource->Unmap(0, nullptr);
+        b.mapped = nullptr;
+        const auto cb_address = b.constants.resource->GetGPUVirtualAddress();
+        const auto table = b.attach->heap->GetGPUDescriptorHandleForHeapStart();
+        const auto eval = s.eval.resource->GetGPUVirtualAddress();
+        ID3D12DescriptorHeap* heaps[] = {b.attach->heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        bind_product(true, true);
+        list->SetComputeRootConstantBufferView(stages::ViewConstants, cb_address);
+        list->SetComputeRootDescriptorTable(stages::ViewArrays, table);
+        list->SetComputeRootShaderResourceView(stages::ViewEval, eval);
+        list->SetComputeRootUnorderedAccessView(stages::ViewOutput, eval);
+        list->SetComputeRootUnorderedAccessView(stages::ViewRow, s.frame.resource->GetGPUVirtualAddress());
+        s.eval.state = s.frame.state = D3D12_RESOURCE_STATE_COMMON;
+        transition(list, s.frame, D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyBufferRegion(s.frame.resource.Get(), 0, zero.resource.Get(), 0, 16);
+        transition(list, s.frame, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        transition(list, s.eval, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->SetPipelineState(chain.eval.Get());
+        list->Dispatch((stages::Vertices + 63) / 64, stages::Cells, 1);
+        transition(list, s.eval, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list->SetPipelineState(chain.bound.Get());
+        list->Dispatch((stages::Triangles + 63) / 64, stages::Cells, 1);
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        barrier.UAV.pResource = s.frame.resource.Get();
+        list->ResourceBarrier(1, &barrier);
+        list->SetPipelineState(chain.decide.Get());
+        list->Dispatch(1, 1, 1);
+        transition(list, s.frame, D3D12_RESOURCE_STATE_PREDICATION | D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(b.read.resource.Get(), 0, s.frame.resource.Get(), 0, 64);
+        // Both colour and ID use the same decision and depth convention. Only this pane's depth is
+        // cleared between passes. Issue no second draw for a preview or a pane without instances.
+        const auto query = D3D12_QUERY_TYPE_PIPELINE_STATISTICS;
+        for (UINT id = 0; id < params.passes; ++id) {
+            if (id) {
+                const auto ids = p.id_heap->GetCPUDescriptorHandleForHeapStart();
+                const float black[4]{};
+                list->OMSetRenderTargets(1, &ids, FALSE, &dsv);
+                list->ClearRenderTargetView(ids, black, 1, &rect);
+                list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 1, &rect);
+            }
+            list->BeginQuery(s.statistics.Get(), query, 0);
+            bind_product(false, true);
+            list->SetGraphicsRootConstantBufferView(stages::ViewConstants, cb_address);
+            list->SetGraphicsRootDescriptorTable(stages::ViewArrays, table);
+            list->SetGraphicsRootShaderResourceView(stages::ViewEval, eval);
+            list->SetPredication(s.frame.resource.Get(), 8, D3D12_PREDICATION_OP_EQUAL_ZERO);
+            list->SetPipelineState(id ? chain.id.Get() : chain.draw[b.surface ? 1 : 0].Get());
+            list->DrawInstanced(stages::Vertices, stages::Cells, 0, 0);
+            list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+            list->EndQuery(s.statistics.Get(), query, 0);
+            list->BeginQuery(s.statistics.Get(), query, 1);
+            bind_product(false, false);
+            list->SetPredication(s.frame.resource.Get(), 8, D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
+            list->SetPipelineState(id ? (style ? p.styled_id_pso.Get() : p.id_pso.Get()) : pipeline);
+            list->DrawInstanced(stages::Vertices, stages::Cells, 0, 0);
+            list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+            list->EndQuery(s.statistics.Get(), query, 1);
+            list->ResolveQueryData(s.statistics.Get(), query, 0, 2, b.read.resource.Get(), StageStatistics + id * StageRowBytes);
+        }
+        if (staged->pickable) {
+            texture_barrier(list, p.id_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+            dst.pResource = b.ids.resource.Get();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R32_UINT, w, h, 1, b.pitch};
+            src.pResource = p.id_target.Get();
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            const D3D12_BOX box{params.x, params.y, 0, params.x + w, params.y + h, 1};
+            list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+            texture_barrier(list, p.id_target.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
     }
     void make_id_target(uint32_t width, uint32_t height) {
         auto& p = product_gpu();
@@ -1600,6 +1719,9 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
     auto& copy = p.copies[plan.copy];
     if (plan.upload) g.upload_engine(list, copy, *plan.image, plan.style, plan.charts);
     p.pane_count[ring] = 0; // ABI 8: a one-view frame
+    p.view_stats[ring].reset();
+    auto* staged = plan.stage && plan.stage->gpu ? plan.stage.get() : nullptr;
+    if (staged) staged->gpu->surface = format == DXGI_FORMAT_B8G8R8A8_UNORM;
     g.begin_status_capture(list, ring, 1, plan.status);
     std::array<float, 16> camera; std::copy(std::begin(input.camera_matrix), std::end(input.camera_matrix), camera.begin());
     // ABI 11: the view's pan places the picture in the whole target (placement; a zero pan changes nothing).
@@ -1608,7 +1730,7 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
     const auto c = g.product_constants(camera, placed.width, placed.height, plan.pose_count, drawn);
     std::memcpy(p.cb_data[ring], &c, sizeof(c));
     list->EndQuery(p.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * ring);
-    list->BeginQuery(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring);
+    if (!staged) list->BeginQuery(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring);
     const float* background = product.scene_look().background;
     std::memcpy(p.sticker_colours_data[ring], &product.sticker_colours(), sizeof(StickerColours));
     const Buffer* style = nullptr;
@@ -1616,14 +1738,15 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
         write_style(p.style_cb_data[ring], plan.view_style, plan.status, plan.roles, product.scene_look().background);
         style = plan.style ? &copy.style : &p.no_instances;
     }
+    if (staged && !style) write_style(p.style_cb_data[ring], ViewStyle{}, nullptr, nullptr, product.scene_look().background);
     g.product_draw(list, pso, p.cb[ring], copy, plan.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
-                   style, style ? &p.style_cb[ring] : nullptr, nullptr, true, plan.shape.turn != 0.0f, &p.sticker_colours[ring],
-                   nullptr, false, 0, &placed);
+                   style, (style || staged) ? &p.style_cb[ring] : nullptr, nullptr, true, plan.shape.turn != 0.0f, &p.sticker_colours[ring],
+                   nullptr, false, 0, &placed, 0, nullptr, staged);
     g.end_status_capture(list);
-    list->EndQuery(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring);
+    if (!staged) list->EndQuery(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring);
     list->EndQuery(p.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * ring + 1);
     list->ResolveQueryData(p.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * ring, 2, p.query_read.resource.Get(), ring * QueryStride);
-    list->ResolveQueryData(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring, 1, p.query_read.resource.Get(),
+    if (!staged) list->ResolveQueryData(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring, 1, p.query_read.resource.Get(),
                            ring * QueryStride + StatisticsOffset);
 }
 bool Scene::has_status_capture(uint32_t pane) const {
@@ -1653,6 +1776,7 @@ std::pair<uint64_t, uint64_t> Scene::product_results(uint32_t ring) {
     uint64_t ticks[2]{}; D3D12_QUERY_DATA_PIPELINE_STATISTICS statistics{};
     std::memcpy(ticks, static_cast<const uint8_t*>(data) + begin, sizeof(ticks));
     std::memcpy(&statistics, static_cast<const uint8_t*>(data) + begin + StatisticsOffset, sizeof(statistics));
+    if (p.view_stats[ring]) statistics = p.view_stats[ring]->second;
     D3D12_RANGE none{0, 0}; p.query_read.resource->Unmap(0, &none);
     const uint64_t elapsed = ticks[1] > ticks[0] ? ticks[1] - ticks[0] : 0;
     const auto ns = uint64_t(double(elapsed) * 1e9 / double(p.frequency));
@@ -1678,6 +1802,7 @@ std::vector<uint64_t> Scene::product_pane_evals(uint32_t ring) {
     for (uint32_t i = 0; i < p.pane_count[ring]; ++i) {
         D3D12_QUERY_DATA_PIPELINE_STATISTICS statistics{};
         std::memcpy(&statistics, static_cast<const uint8_t*>(data) + begin + i * 128, sizeof(statistics));
+        if (p.view_stats[ring] && p.view_stats[ring]->first == i) statistics = p.view_stats[ring]->second;
         out.push_back(statistics.VSInvocations);
         auto& sum = newest_frame_statistics();
         sum.vertex_evals += statistics.VSInvocations; sum.primitives += statistics.CPrimitives; sum.pixels += statistics.PSInvocations;
@@ -1703,6 +1828,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
     std::memcpy(p.sticker_colours_data[ring], &product.sticker_colours(), sizeof(StickerColours));
     const auto preview = plan.preview ? g.preview_binding(ring, *plan.preview) : ProductGpu::PreviewBinding{};
     g.begin_status_capture(list, ring, uint32_t(plan.panes.size()), plan.status);
+    p.view_stats[ring].reset();
     for (size_t i = 0; i < plan.panes.size(); ++i) {
         const auto& pane = plan.panes[i];
         const bool preview_pane = (pane.pane.flags & SA2_PANE_PREVIEW) != 0;
@@ -1726,10 +1852,15 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         }
         scene_require(pso != nullptr, "no product pipeline for the frame target's format", SA2_E_WRONG_STATE);
         const D3D12_RECT area{LONG(pane.pane.x), LONG(pane.pane.y), LONG(pane.pane.x + int64_t(pane.pane.width)), LONG(pane.pane.y + int64_t(pane.pane.height))};
-        list->BeginQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
+        auto* staged = plan.stage && plan.stage->gpu && plan.stage->report.pane == i ? plan.stage.get() : nullptr;
+        if (staged) {
+            staged->gpu->surface = surface;
+            if (!style) write_style(p.pane_style_cb_data[slot], ViewStyle{}, nullptr, nullptr, product.scene_look().background);
+        } else list->BeginQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
         g.product_draw(list, pso, p.pane_cb[slot], copy, preview_pane ? 0 : pane.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
-                       style, style ? &p.pane_style_cb[slot] : nullptr, &area, i == 0, pane.shape.turn != 0.0f, &p.sticker_colours[ring],
-                       preview_pane ? &preview : nullptr, before, i, &placed, pane.source.slot);
+                       style, (style || staged) ? &p.pane_style_cb[slot] : nullptr, &area, i == 0, pane.shape.turn != 0.0f, &p.sticker_colours[ring],
+                       preview_pane ? &preview : nullptr, before, i, &placed, pane.source.slot, nullptr, staged);
+        if (staged) continue;
         list->EndQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
         list->ResolveQueryData(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot), 1, p.pane_read.resource.Get(),
                                uint64_t(ring) * 512 + i * 128);
@@ -1744,6 +1875,25 @@ uint64_t Scene::product_pick(uint64_t ticket, const PassInput& input, ID3D12Comm
     scene_require(input.copy < EngineCopies && input.width == record.width && input.height == record.height
         && input.x < input.width && input.y < input.height, "the ID pass does not match the scene's size", SA2_E_WRONG_STATE);
     scene_require(p.picks.find(ticket) == p.picks.end(), "the pick already has GPU resources", SA2_E_WRONG_STATE);
+    if (input.stage) {
+        const auto& b = *input.stage->gpu;
+        ProductGpu::Pick pick;
+        std::tie(pick.allocator, pick.list) = g.product_list(L"SA2 cached ID read");
+        pick.cached_ids = b.ids.resource;
+        pick.read = g.buffer(256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+        const uint64_t offset = uint64_t(input.y - input.origin_y) * b.pitch + (input.x - input.origin_x) * 4;
+        pick.list->CopyBufferRegion(pick.read.resource.Get(), 0, pick.cached_ids.Get(), offset, 4);
+        auto& stored = p.picks[ticket] = std::move(pick);
+        bool submitted = false;
+        try {
+            stored.fence = g.product_submit(stored.list.Get(), queue, submitting, submitted);
+            return stored.fence;
+        } catch (...) {
+            if (!submitted) p.picks.erase(ticket);
+            g.healthy = false;
+            throw;
+        }
+    }
     g.product_set(input.set_ticket);
     // Resources first: a failure here leaves the scene usable.
     g.hopf_sync(product.hopf());
@@ -1982,6 +2132,75 @@ void Scene::resize(uint32_t width, uint32_t height) {
     g.depth = std::move(depth);
     record.width = width; record.height = height;
     if (g.product) { g.product->id_target.Reset(); g.product->id_heap.Reset(); }
+}
+void Scene::view_attach(std::shared_ptr<const stages::Chain> chain) {
+    gpu->user_attach(std::move(chain), scene_qpc(), true);
+}
+void Scene::view_prepare(const FramePlan& plan, uint32_t width, uint32_t height) {
+    auto& g = *gpu;
+    const auto& run = plan.stage;
+    if (run->report.draw.stopped) return;
+    scene_require(g.view_attach != nullptr, "no stages for this device", SA2_E_WRONG_STATE);
+    g.styled_root_create();
+    auto b = std::make_shared<ViewBuffers>();
+    b->attach = g.view_attach;
+    b->read = g.buffer(2 * StageRowBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    b->constants = g.buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (run->pickable) {
+        g.make_id_target(width, height);
+        g.styled_id_pipeline();
+        if (!plan.panes.empty()) {
+            const auto& pane = plan.panes[run->report.pane].pane;
+            width = pane.width;
+            height = pane.height;
+        }
+        b->pitch = (width * 4 + 255) & ~255u;
+        b->ids = g.buffer(uint64_t(b->pitch) * height, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    }
+    b->mapped = g.map(b->constants);
+    run->gpu = std::move(b);
+    g.view_pending = run; // also protects a submission whose close, Signal or Present fails
+}
+void Scene::view_completed(Quarantine& stopped, uint32_t ring) {
+    auto& g = *gpu;
+    auto& run = *g.view_pending;
+    auto& b = *run.gpu;
+    auto& row = run.report;
+    auto& draw = row.draw;
+    std::array<uint8_t, 2 * StageRowBytes> bytes{};
+    const D3D12_RANGE read{0, bytes.size()}, none{0, 0};
+    void* data = nullptr;
+    hr(g.device, b.read.resource->Map(0, &read, &data), "Map(view stages)");
+    std::memcpy(bytes.data(), data, bytes.size());
+    b.read.resource->Unmap(0, &none);
+    std::memcpy(&draw.bound, bytes.data() + 16, 8);
+    std::memcpy(&draw.allowance, bytes.data() + 24, 8);
+    std::memcpy(&draw.stopped, bytes.data() + 32, 4);
+    row.status = draw.stopped ? SA2_VIEW_STAGE_OVER : SA2_VIEW_STAGE_RAN;
+    if (draw.stopped) {
+        for (const auto& d : run.digests) if (!d.empty()) stopped.insert(d);
+        if (g.user->attached) {
+            const auto& digests = g.user->attached->chain->digests;
+            if (stopped.contains(digests[0]) || stopped.contains(digests[1])) g.user->attached.reset();
+        }
+    }
+    for (UINT pass = 0; pass < (run.pickable ? 2u : 1u); ++pass) {
+        D3D12_QUERY_DATA_PIPELINE_STATISTICS stats[2]{};
+        std::memcpy(stats, bytes.data() + StageStatistics + pass * StageRowBytes, sizeof(stats));
+        draw.user_pixel_invocations += stats[0].PSInvocations;
+        draw.builtin_pixel_invocations += stats[1].PSInvocations;
+        if (!pass) {
+            auto measured = stats[draw.stopped ? 1 : 0];
+            // Only eval runs the projection. Both pass-through draws consume the same positions.
+            measured.VSInvocations = stages::EvalRecords + stats[1].VSInvocations;
+            g.product_gpu().view_stats[ring] = std::make_pair(row.pane, measured);
+        }
+    }
+    b.read = {};
+    b.constants = {};
+    b.attach.reset();
+    g.view_pending.reset();
+    product.stage_pending = 0;
 }
 void Scene::stages_attach(std::shared_ptr<const stages::Chain> chain, int64_t qpc) {
     scene_require(!chain || !gpu->jumble, "user stages draw W1..W4 only", SA2_E_WRONG_STATE);

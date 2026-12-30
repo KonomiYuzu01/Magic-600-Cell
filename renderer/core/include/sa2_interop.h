@@ -255,7 +255,8 @@ SA2_API int32_t sa2_debug_counts(sa2_context* ctx, sa2_debug_counts* out);
 SA2_API int32_t sa2_debug_messages(sa2_context* ctx, char* buffer, uint32_t buffer_size);
 
 /* Device-loss probe: calls ID3D12Device5::RemoveDevice on Godot's device; on
- * a sa2_create context (ABI 5), on the core's own device only. */
+ * a sa2_create context (ABI 5), on the core's own device only. This probe
+ * waits for pending view-stage commands before injecting the loss. */
 SA2_API int32_t sa2_remove_device(sa2_context* ctx);
 
 /* GetDeviceRemovedReason of Godot's device (S_OK while the device is alive). */
@@ -1076,6 +1077,32 @@ SA2_API int32_t sa2_stage_compile(sa2_context* ctx, uint32_t kind, const char* h
 SA2_API int32_t sa2_scene_stages(sa2_context* ctx, uint64_t vertex_stage, uint64_t fragment_stage, uint32_t overdraw, const uint32_t* vertex_arrays, uint32_t vertex_count, const uint32_t* fragment_arrays, uint32_t fragment_count);
 SA2_API int32_t sa2_stage_report(sa2_context* ctx, sa2_stage_frame* out);
 SA2_API int32_t sa2_stage_release(sa2_context* ctx, uint64_t handle);
+
+/* ABI 12 additive. The trusted host supplies ONLY checker-admitted m600-stage-hlsl/1 handles, immutable
+ * arrays in generator order and its admitted allowance. Never name Global or Local. No support ceiling
+ * is advertised until the combined gate passes. One solver view, at most once per frame. Two zero
+ * handles clear that view. Replace or detach before release. Submitted frames retain their own binding.
+ * A vertex replaces the ordinary 4D projection after poses, turns and focus rotation. Raw and Hopf
+ * layouts conflict with it. A fragment replaces base sticker RGB before styling and host statuses.
+ * No staged pane can identify a committable preview, even on fallback. A stopped digest cannot be
+ * attached again in this context. Unload clears the binding. Recovery keeps a visible fallback.
+ * Query completed retained frames by ID (pending: SA2_E_UNAVAILABLE). pane is zero-based, also 0
+ * for a single view. The bound and user invocation count include the ID pass for a pickable pane.
+ * OVER means EV3:resource_limit.stage_work_exceeded. Display the stopped status on the pane. */
+#define SA2_VIEW_STAGE_NONE 0u
+#define SA2_VIEW_STAGE_RAN 1u
+#define SA2_VIEW_STAGE_OVER 2u
+#define SA2_VIEW_STAGE_QUARANTINED 3u
+#define SA2_VIEW_STAGE_DEVICE_LOST 4u
+#define SA2_VIEW_STAGE_UNAVAILABLE 5u /* could not prepare this frame's GPU resources, built-in draw */
+typedef struct sa2_view_stage_frame {
+    uint32_t struct_size, status;
+    uint64_t view;
+    uint32_t pane, reserved;
+    sa2_stage_frame draw;
+} sa2_view_stage_frame;
+SA2_API int32_t sa2_view_stages_set(sa2_context* ctx, uint64_t view, uint64_t vertex_stage, uint64_t fragment_stage, uint32_t overdraw, const uint32_t* vertex_arrays, uint32_t vertex_count, const uint32_t* fragment_arrays, uint32_t fragment_count);
+SA2_API int32_t sa2_view_stage_report(sa2_context* ctx, uint64_t frame_id, sa2_view_stage_frame* out);
 
 /* ABI 6: a view's shape (ADR-D02's build, a candidate behind the shell's --d02; on 26 November 2026 the owner asked
  * for smaller stickers at Look Lab's opening values). Additive: every ABI 5 call, struct and behaviour is unchanged,

@@ -168,10 +168,12 @@ struct Compiled {
     std::vector<std::vector<uint8_t>> dxil;
     std::string error;
 };
-Compiled compile_passes(const Dxc& library, uint32_t kind, std::string_view text) {
+Compiled compile_passes(const Dxc& library, uint32_t kind, std::string_view text, bool product = false) {
     const CoreSources core{embedded_text(embedded::geometry, embedded::geometry_size),
                            embedded_text(embedded::draw, embedded::draw_size),
-                           embedded_text(embedded::stages, embedded::stages_size)};
+                           embedded_text(embedded::stages, embedded::stages_size),
+                           product ? embedded_text(embedded::product, embedded::product_size) : std::string_view{},
+                           product ? embedded_text(embedded::styled, embedded::styled_size) : std::string_view{}};
     Compiled out;
     std::string source;
     Json source_sha = nullptr;
@@ -183,7 +185,16 @@ Compiled compile_passes(const Dxc& library, uint32_t kind, std::string_view text
         out.error = std::string("composing the pass source failed: ") + error.what();
     }
     Json::Array records;
-    for (const auto& pass : passes(kind)) {
+    static constexpr Pass view_core[] = {{"m600_view_eval", "cs_6_2"}, {"m600_bound", "cs_6_2"},
+        {"m600_decide", "cs_6_2"}, {"styledVs", "vs_6_2"}, {"styledPs", "ps_6_2"}, {"styledIdPs", "ps_6_2"}};
+    auto selected = passes(kind);
+    if (product) selected = kind == CoreKind ? std::span<const Pass>(view_core)
+        : std::span<const Pass>(view_core).subspan(kind == SA2_STAGE_VERTEX ? 0 : 4, 1);
+    for (const auto& pass : selected) {
+        if (product && std::string_view(pass.entry) == "styledVs") {
+            source.insert(0, "#define M600_CACHED 1\n");
+            source_sha = sha256(source);
+        }
         Json record{Json::Object{}};
         record["entry"] = pass.entry;
         record["profile"] = pass.profile;
@@ -224,8 +235,8 @@ Compiled compile_passes(const Dxc& library, uint32_t kind, std::string_view text
     return out;
 }
 
-ComPtr<ID3D12RootSignature> stage_root(ID3D12Device* device) {
-    D3D12_ROOT_PARAMETER params[23]{};
+ComPtr<ID3D12RootSignature> stage_root(ID3D12Device* device, bool product = false) {
+    D3D12_ROOT_PARAMETER params[30]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
     for (UINT i = 1; i <= 7; ++i) { params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; params[i].Descriptor.ShaderRegister = i - 1; }
@@ -243,7 +254,20 @@ ComPtr<ID3D12RootSignature> stage_root(ID3D12Device* device) {
     params[FrameWrite].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     params[FrameWrite].Descriptor.ShaderRegister = 3;
     D3D12_ROOT_SIGNATURE_DESC d{};
-    d.NumParameters = 23;
+    if (product) {
+        params[ViewArrays] = params[ArrayTable];
+        params[ViewEval] = params[EvalRead];
+        params[ViewOutput] = params[EvalWrite];
+        params[ViewRow] = params[FrameWrite];
+        for (UINT i = 18; i <= 24; ++i) {
+            params[i] = {};
+            params[i].ParameterType = i == 21 ? D3D12_ROOT_PARAMETER_TYPE_CBV : D3D12_ROOT_PARAMETER_TYPE_SRV;
+            params[i].Descriptor.ShaderRegister = i < 21 ? i - 3 : i == 21 ? 1 : i == 24 ? 23 : i - 4;
+        }
+        params[ViewConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[ViewConstants].Descriptor.ShaderRegister = 2;
+    }
+    d.NumParameters = product ? 30 : 23;
     d.pParameters = params;
     d.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
     ComPtr<ID3DBlob> blob, error;
@@ -344,6 +368,33 @@ int32_t Registry::compile(uint32_t kind, std::string_view text, uint64_t handle,
             for (size_t i = 0; i < 2; ++i)
                 stage.draw[i] = graphics(device, core->root.Get(), core->pass_vs, built.dxil[0], Formats[i], L"SA2 stage draw (user fragment stage)");
         }
+        if (generated_stage(kind, text, stage.words, stage.digest)) {
+            if (!view) {
+                auto common = compile_passes(*library, CoreKind, {}, true);
+                record["view_core_passes"] = common.records;
+                if (!common.ok) return fail(common.status, common.error, common.code);
+                Core made;
+                made.root = stage_root(device, true);
+                auto* root = made.root.Get();
+                made.eval = compute(device, root, common.dxil[0], L"View evaluation");
+                made.bound = compute(device, root, common.dxil[1], L"Pane raster bound");
+                made.decide = compute(device, root, common.dxil[2], L"Pane decision");
+                made.pass_vs = std::move(common.dxil[3]);
+                for (size_t i = 0; i < 2; ++i)
+                    made.draw[i] = graphics(device, root, made.pass_vs, common.dxil[4], Formats[i], L"View colour");
+                made.id = graphics(device, root, made.pass_vs, common.dxil[5], DXGI_FORMAT_R32_UINT, L"View ID");
+                view_passes = common.records;
+                view = std::move(made);
+            }
+            record["view_core_passes"] = view_passes;
+            auto pass = compile_passes(*library, kind, text, true);
+            record["view_passes"] = pass.records;
+            if (!pass.ok) return fail(pass.status, pass.error, pass.code);
+            if (kind == SA2_STAGE_VERTEX)
+                stage.view_eval = compute(device, view->root.Get(), pass.dxil[0], L"View user projection");
+            else for (size_t i = 0; i < 2; ++i)
+                stage.view_draw[i] = graphics(device, view->root.Get(), view->pass_vs, pass.dxil[0], Formats[i], L"View user colour");
+        }
     } catch (const Failure& error) {
         return fail("pipeline_failed", error.what(), error.status);
     }
@@ -361,6 +412,31 @@ void Registry::release(uint64_t handle) {
     stages.erase(handle);
 }
 
+std::shared_ptr<const Chain> Registry::view_chain(uint64_t vertex, uint64_t fragment, uint32_t overdraw,
+        std::vector<uint32_t> va, std::vector<uint32_t> fa) const {
+    const Stage* v = vertex && holds(vertex, SA2_STAGE_VERTEX) ? &stages.at(vertex) : nullptr;
+    const Stage* f = fragment && holds(fragment, SA2_STAGE_FRAGMENT) ? &stages.at(fragment) : nullptr;
+    scene_require(view && (!vertex || (v && v->view_eval)) && (!fragment || (f && f->view_draw[0])),
+        "product views require checker-generated stages of the right kind", SA2_E_INVALID_ARGUMENT);
+    scene_require(va.size() == (v ? v->words : 0) && fa.size() == (f ? f->words : 0),
+        "array length differs from the stage declaration", SA2_E_INVALID_ARGUMENT);
+    auto out = std::make_shared<Chain>();
+    out->root = view->root;
+    out->bound = view->bound;
+    out->decide = view->decide;
+    out->id = view->id;
+    out->eval = v ? v->view_eval : view->eval;
+    out->draw = f ? f->view_draw : view->draw;
+    if (v) out->digests[0] = v->digest;
+    if (f) out->digests[1] = f->digest;
+    out->vertex = vertex;
+    out->fragment = fragment;
+    out->overdraw = overdraw;
+    out->vertex_arrays = std::move(va);
+    out->fragment_arrays = std::move(fa);
+    return out;
+}
+
 std::shared_ptr<const Chain> Registry::chain(uint64_t vertex, uint64_t fragment, uint32_t overdraw,
                                               std::vector<uint32_t> vertex_arrays, std::vector<uint32_t> fragment_arrays) const {
     scene_require(core.has_value(), "no stage was compiled on this device", SA2_E_INVALID_ARGUMENT);
@@ -372,6 +448,8 @@ std::shared_ptr<const Chain> Registry::chain(uint64_t vertex, uint64_t fragment,
     chain->draw = fragment ? stages.at(fragment).draw : core->draw;
     chain->vertex = vertex;
     chain->fragment = fragment;
+    if (vertex) chain->digests[0] = stages.at(vertex).digest;
+    if (fragment) chain->digests[1] = stages.at(fragment).digest;
     chain->overdraw = overdraw;
     chain->vertex_arrays = std::move(vertex_arrays);
     chain->fragment_arrays = std::move(fragment_arrays);
