@@ -787,7 +787,7 @@ fn written_with_copies(rows: &[Value], seals: &[Value], works: &[[Value; 2]], co
         }
         body.insert("seq".into(), int(head.0 + 1));
         body.insert("at".into(), int(1000 + n));
-        let exit = body.get("code").cloned();
+        let exit = body.get("code").filter(|_| is_driver).cloned();
         let body = Value::Object(body);
         *head = (head.0 + 1, sha256_hex(body.canonical().as_bytes()));
         let line = object([("body", body), ("n", int(n + 1)), ("prev", text(&prev))]).canonical();
@@ -920,6 +920,47 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
         assert!(evidence(&paths[0], &paths[1], &folders).is_err(), "{label}");
     }
     assert_eq!(v(v(v(v(&facts, "works"), "dispatch"), "said"), "committed"), &int(0));
+    // How the copy ended stands before the last row of the program that started it. A second copy never started and told nothing.
+    let second = copy_launch + 1;
+    let ended = |by: u64, id: u64, fate: &str| row(by as usize, "outcome", [("id", int(id as usize)), ("fate", text(fate)), ("code", int(0))]);
+    let read = |own: &[Value], two: bool, early: bool| {
+        let mut rows = rows.clone();
+        let announced = rows.iter().position(|r| is(r, "copy")).unwrap();
+        let last = rows.iter().rposition(|r| is(r, "closing")).unwrap() + 1;
+        let at = if early { announced } else { last };
+        rows.splice(at..at, own.iter().cloned());
+        if two { rows.insert(announced, row(1, "copy", [("id", int(second as usize))])); }
+        let (bytes, ends) = written_with_copies(&rows, &seals, &[[int(0), int(0)]], &[(copy_launch, [int(1), int(0)])]);
+        fs::write(&paths[0], bytes).unwrap();
+        fs::write(&paths[1], ends.canonical()).unwrap();
+        evidence(&paths[0], &paths[1], &folders)
+    };
+    for fate in ["completed", "cancelled", "failed", "unknown_outcome"] {
+        assert_eq!(read(&[ended(1, copy_launch, fate)], false, false).expect(fate), facts, "{fate}");
+        assert_eq!(read(&[ended(1, second, "refused"), ended(1, copy_launch, fate)], true, false).expect(fate), facts, "{fate}");
+    }
+    let whole = || ended(1, copy_launch, "completed");
+    for (name, own, two, early, exit) in [
+        ("refused, with rows", vec![ended(1, copy_launch, "refused")], false, false, 4),
+        ("a fate that no copy has", vec![ended(1, copy_launch, "running")], false, false, 2),
+        ("an unknown copy", vec![whole(), ended(1, second, "completed")], false, false, 4),
+        ("two ends", vec![whole(), whole()], false, false, 2),
+        ("two ends that differ", vec![whole(), ended(1, copy_launch, "failed")], false, false, 2),
+        ("before the copy", vec![whole()], false, true, 4),
+        ("only one of two", vec![whole()], true, false, 4),
+        ("nothing of a silent copy", vec![], true, false, 4),
+        ("a silent copy that did not refuse", vec![whole(), ended(1, second, "completed")], true, false, 4),
+    ] {
+        assert_eq!(read(&own, two, early).expect_err(name).exit, exit, "{name}");
+    }
+    // The copy does not tell of itself.
+    let mut own = rows.clone();
+    let at = own.iter().position(|r| is(r, "copy")).unwrap() + 1;
+    own.insert(at, ended(copy_launch, copy_launch, "completed"));
+    let (bytes, ends) = written_with_copies(&own, &seals, &[[int(0), int(0)]], &[(copy_launch, [int(1), int(0)])]);
+    fs::write(&paths[0], bytes).unwrap();
+    fs::write(&paths[1], ends.canonical()).unwrap();
+    assert_eq!(evidence(&paths[0], &paths[1], &folders).expect_err("of itself").exit, 2);
 }
 
 /// Part 1 never 3: a copy that ended by a crash (no stop, no rows at all, or no opening) never looks whole.

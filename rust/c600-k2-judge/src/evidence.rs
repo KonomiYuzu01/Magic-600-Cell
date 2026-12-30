@@ -27,11 +27,13 @@ const WORKS: [&str; 2] = ["dispatch", "job"];
 /// ends with `running` when its job goes on.
 const FATES: [&str; 8] =
     ["running", "committed", "completed", "refused", "failed", "cancelled", "superseded", "unknown_outcome"];
+/// How a practice copy ends: closed, closed with the program, never started, died, or still there when the program went.
+const COPY_ENDS: [&str; 5] = ["completed", "cancelled", "refused", "failed", "unknown_outcome"];
 /// What the rows say and no other source shows, in any run: how work ended that left nothing in a journal, and which of
 /// two solves was opened first.
 const NEVER: [&str; 2] = ["works.said", "openings.order"];
 /// Who writes a row of each kind, and what it holds beside `at`, `from`, `kind`, `launch` and `seq`.
-const KINDS: [(&str, &str, &[&str]); 40] = [
+const KINDS: [(&str, &str, &[&str]); 41] = [
     ("past", "host", &["epoch","id","row","frame","order","state"]),
     ("state", "host", &["opening","end","state"]),
     ("decision","host",&["press","look"]),
@@ -56,6 +58,7 @@ const KINDS: [(&str, &str, &[&str]); 40] = [
     ("action", "host", &["id", "order", "state", "work"]),
     ("end", "host", &["fate", "id", "work"]),
     ("copy", "host", &["id"]),
+    ("outcome", "host", &["id", "fate", "code"]),
     ("ropen", "host", &["opening", "epoch"]),
     ("rclose", "host", &["opening"]),
     ("rbegin", "host", &["opening", "id", "row", "command"]),
@@ -391,6 +394,11 @@ struct HostState {
     customised: bool,
 }
 
+/// Whether the window says that this copy never started, and it told nothing. Then nobody can have counted its work.
+fn absent(outcomes: &BTreeMap<u64, bool>, id: u64, copy: &HostState) -> bool {
+    copy.head.0 == 0 && outcomes.get(&id) == Some(&true)
+}
+
 fn is_copy_of(row_launch: u64, parent: u64) -> bool {
     (row_launch >> 32) == parent && (row_launch & 0xFFFF_FFFF) > 0
 }
@@ -401,6 +409,8 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
     let mut main = HostState::default();
     let mut copies: BTreeMap<u64, HostState> = BTreeMap::new();
     let mut announced: BTreeSet<u64> = BTreeSet::new();
+    // How each practice copy ended, as the window that started it says. An earlier program does not say it.
+    let mut outcomes: BTreeMap<u64, bool> = BTreeMap::new();
     let mut missed = 0;
     loop {
         let row = rows.next()?.ok_or_else(|| unprovable(format!("launch {number} has no last row")))?;
@@ -437,7 +447,10 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 "launch" => confirm(hash(&row, "nonce")? == hash(end, "nonce")?, "a launch that the driver does not know")?,
                 "exit" => {
                     confirm(main.stopped, format!("launch {number} has no last row of the program"))?;
-                    for (&cl, copy) in &copies {
+                    let told = outcomes.is_empty() || outcomes.len() == copies.len();
+                    confirm(told, format!("a practice copy of launch {number} has no end"))?;
+                    for (&cl, copy) in copies.iter().filter(|&(cl, copy)| !absent(&outcomes, *cl, copy)) {
+                        confirm(outcomes.get(&cl) != Some(&true), format!("copy {cl} of launch {number} never started, and it has rows"))?;
                         confirm(copy.opened_any, format!("copy {cl} of launch {number} has no opening"))?;
                         confirm(copy.stopped, format!("copy {cl} of launch {number} has no last row"))?;
                     }
@@ -453,6 +466,14 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             let id = nat(&row, "id")?;
             ensure(is_copy_of(id, number) && announced.insert(id), "invalid copy launch")?;
             copies.entry(id).or_default();
+            continue;
+        }
+        if kind == "outcome" {
+            ensure(is_main, "a copy cannot tell how a copy ended")?;
+            let (id, fate) = (nat(&row, "id")?, one_of(&COPY_ENDS, &row, "fate")?);
+            nat(&row, "code")?;
+            confirm(announced.contains(&id), "the end of a practice copy that was not announced")?;
+            ensure(outcomes.insert(id, COPY_ENDS[fate] == "refused").is_none(), "a practice copy that ends twice")?;
             continue;
         }
         let host = if is_main { &mut main } else { copies.get_mut(&row_launch).unwrap() };
@@ -743,6 +764,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             .ok_or_else(|| unprovable(format!("unknown copy {cl} in launch {number}")))?;
         let same = nat(entry, "rows")? == copy.head.0 && string(entry, "last")? == copy.head.2;
         confirm(same, format!("copy {cl} of launch {number} ended at another row"))?;
+        if absent(&outcomes, cl, copy) { continue }
         let cw = required(entry, "works")?;
         let research = cw.get("research").map_or(Ok(0), |_| nat(cw, "research").map_err(|_| unprovable("no copy research count")))?;
         confirm(research == copy.research_begun, "practice research count mismatch")?;

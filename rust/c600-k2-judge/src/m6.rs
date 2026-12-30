@@ -89,8 +89,7 @@ fn general(rows: &[Value], report: &Value, prepared: u64) -> Outcome {
     let went = |e: &Value| behind(e.get("target")) || behind(e.get("partial").and_then(|p| p.get("entry")));
     let Ok(mut own) = steps(report, prepared) else { return Unprovable };
     if own.any(went) || rows.iter().any(|r| is(r, "refused") && n(r, "actions").is_ok_and(|v| v != 0)) { return Failed }
-    let open = |r: &Value| is(r, "exit") && n(r, "code") != Ok(0) || is(r, "stop") && n(r, "lost") != Ok(0)
-        || is(r, "end") && s(r, "fate") == Ok("unknown_outcome");
+    let open = |r: &Value| is(r, "exit") && n(r, "code") != Ok(0) || is(r, "stop") && n(r, "lost") != Ok(0) || m1::unended(r);
     if rows.iter().any(open) { Unprovable } else { Passed }
 }
 

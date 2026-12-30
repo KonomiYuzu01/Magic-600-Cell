@@ -366,8 +366,7 @@ fn known_exits(log: &[Value], rows: &mut [Value], choices: &[Value]) {
 
 /// G4: everything ended in a known way, and a refusal changed nothing.
 fn general_ends(rows: &[Value], choices: &[Value]) -> Result<()> {
-    known(!rows.iter().any(|r| (is(r, "end") || is(r, "rend")) && string(r, "fate").ok() == Some("unknown_outcome")
-        || is(r, "exit") && nat(r,"code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
+    known(!rows.iter().any(|r| m1::unended(r) || is(r, "exit") && nat(r,"code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
     known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")?;
     ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")
 }
@@ -818,11 +817,17 @@ mod tests {
             (vec![row("exit", &[("code", int(1))])], vec![]),
             (vec![row("stop", &[("lost", int(3))])], vec![]),
             (vec![row("end", &[("fate", text("unknown_outcome"))])], vec![]),
+            (vec![row("rend", &[("fate", text("unknown_outcome"))])], vec![]),
+            (vec![row("outcome", &[("fate", text("failed"))])], vec![]),
+            (vec![row("outcome", &[("fate", text("unknown_outcome"))])], vec![]),
             (whole.to_vec(), vec![row("press", &[("press", int(1)), ("at", int(5)), ("outcome", text("unknown"))])]),
         ];
         for n in 1..=11 {
             let task = format!("M{n}");
             passes(&task, m1::Outcome::Passed, || ends(&whole, &[])).unwrap();
+            for fate in ["completed", "cancelled", "refused"] {
+                passes(&task, m1::Outcome::Passed, || ends(&[row("outcome", &[("fate", text(fate))])], &[])).unwrap();
+            }
             for (rows, choices) in &cases {
                 assert_eq!(passes(&task, m1::Outcome::Passed, || ends(rows, choices)).unwrap_err().exit, 4, "{task}");
                 // What failed stays failed, and what is not proven stays so.

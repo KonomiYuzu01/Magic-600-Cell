@@ -539,6 +539,16 @@ fn v_at(row: &Value) -> i64 {
     row.get("at").and_then(Value::as_i64).unwrap_or(0)
 }
 
+/// A practice copy that died, or was still there when the program went, has no known end.
+#[test]
+fn line_2_needs_the_end_of_every_copy() {
+    for (fate, outcome) in [("completed", Passed), ("cancelled", Passed), ("refused", Passed), ("failed", Unprovable), ("unknown_outcome", Unprovable)] {
+        let mut played = Played::solved();
+        played.host("outcome", [("id", int((1 << 32) + 1)), ("fate", text(fate)), ("code", int(0))]);
+        assert_eq!(played.judge().lines[1], outcome, "{fate}");
+    }
+}
+
 #[test]
 fn attack_unresolved_macro() {
     let mut played = Played::solved();

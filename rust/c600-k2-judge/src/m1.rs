@@ -48,6 +48,12 @@ pub(crate) fn launch(rows:&[Value], id:u64) -> Vec<Value> {
 /// that it heard in run 1, the latest came after 393 ms. Whose the input is that comes still later, nobody knows.
 pub(crate) const LATE: u64 = 1_000_000_000;
 
+/// Whether nobody knows the end of the work or of the practice copy that this row tells of. A copy that died has none either.
+pub(crate) fn unended(r:&Value) -> bool {
+    let unknown = s(r,"fate") == Ok("unknown_outcome");
+    unknown && (is(r,"end") || is(r,"rend")) || is(r,"outcome") && (unknown || s(r,"fate") == Ok("failed"))
+}
+
 /// The launch of the driver in which a launch of the program stands. A practice copy's has the number of its parent in the upper half.
 pub(crate) fn parent(launch:u64) -> u64 { if launch >> 32 == 0 { launch } else { launch >> 32 } }
 

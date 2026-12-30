@@ -258,7 +258,7 @@ fn boundary(unit: &Unit, model: &Model, commits: &[Commit], history: &Check<Hist
     let has = |kind: &str, bad: &dyn Fn(&Value) -> bool| unit.rows.iter().any(|r| is(r, kind) && bad(r));
     if has("refused", &|r| n(r, "actions") != Ok(0)) { told.add(2, Failed, "a refused command changed something"); }
     let rested = rested(unit.log, unit.rows, unit.choices);
-    if has("end", &|r| s(r, "fate") == Ok("unknown_outcome")) || has("exit", &|r| !ended_launch(r,&rested)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows) {
+    if unit.rows.iter().any(m1::unended) || has("exit", &|r| !ended_launch(r,&rested)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows) {
         told.add(2, Unprovable, "a command, an input or a launch without a known end");
     }
     let Some((start, scramble, seed)) = scramble.and_then(|e| Some((n(e, "number").ok()?, word(e).ok()?, n(e.get("origin")?, "seed").ok()?))) else {
