@@ -20,6 +20,19 @@ pub(crate) type Check<T> = std::result::Result<T, Outcome>;
 pub(crate) fn n(r: &Value, k: &str) -> Check<u64> { nat(r, k).map_err(|_| Unprovable) }
 pub(crate) fn s<'a>(r: &'a Value, k: &str) -> Check<&'a str> { string(r, k).map_err(|_| Unprovable) }
 pub(crate) fn is(r: &Value, kind: &str) -> bool { s(r, "kind") == Ok(kind) }
+pub(crate) fn stored(e:&Value) -> bool {
+    e.get("stored_layout") == Some(&Value::Bool(true)) && s(e,"row")==Ok("work.layout.set")
+        && is(e,"layout_change") && e.get("before")==e.get("after")
+}
+pub(crate) fn by_press(route: &Value) -> bool {
+    ["press", "events"].iter().any(|key| n(route, key).is_ok_and(|id| id != 0))
+}
+
+/// A posted ticket can arrive after its dispatch. Resolve it in the same launch.
+pub(crate) fn press_number(route: &Value, posted: impl FnOnce(u64) -> Check<u64>) -> Check<u64> {
+    let ticket = if is(route,"dispatch") { n(route,"events")? } else { 0 };
+    if ticket == 0 { n(route,"press") } else { posted(ticket) }
+}
 pub(crate) fn one<'a>(mut it: impl Iterator<Item = &'a Value>) -> Check<&'a Value> {
     let r = it.next().ok_or(Unprovable)?;
     if it.next().is_some() { return Err(Contradiction) }
@@ -31,11 +44,86 @@ pub(crate) fn launch(rows:&[Value], id:u64) -> Vec<Value> {
     rows.iter().filter(|r| n(r,"launch") == Ok(id)).cloned().collect()
 }
 
+/// How long after the driver's receipt the window can still hear an input: a window that draws reads its keys later. Of the 174,000
+/// that it heard in run 1, the latest came after 393 ms. Whose the input is that comes still later, nobody knows.
+pub(crate) const LATE: u64 = 1_000_000_000;
+
+/// Whether nobody knows the end of the work or of the practice copy that this row tells of. A copy that died has none either.
+pub(crate) fn unended(r:&Value) -> bool {
+    let unknown = s(r,"fate") == Ok("unknown_outcome");
+    unknown && (is(r,"end") || is(r,"rend")) || is(r,"outcome") && (unknown || s(r,"fate") == Ok("failed"))
+}
+
+/// The launch of the driver in which a launch of the program stands. A practice copy's has the number of its parent in the upper half.
+pub(crate) fn parent(launch:u64) -> u64 { if launch >> 32 == 0 { launch } else { launch >> 32 } }
+
+/// The driver's inputs of one launch in the order in which they began, each with its receipt.
+pub(crate) struct Sent<'a>(Vec<(u64, &'a Value, Check<&'a Value>)>);
+
+/// Whether an input put nothing in, as a `wait` does.
+fn idle(receipt:&Check<&Value>) -> bool { receipt.is_ok_and(|r| s(r,"outcome")==Ok("done") && n(r,"events")==Ok(0)) }
+
+impl<'a> Sent<'a> {
+    pub(crate) fn new(driver: impl Iterator<Item=&'a Value>) -> Self {
+        let (mut presses, mut receipts) = (Vec::new(), BTreeMap::new());
+        for r in driver {
+            if is(r,"press") { presses.push(r) }
+            else if is(r,"pressed") { receipts.entry(n(r,"press").ok()).and_modify(|r| *r = Err(Contradiction)).or_insert(Ok(r)); }
+        }
+        let receipt = |p:&Value| receipts.get(&n(p,"press").ok()).copied().unwrap_or(Err(Unprovable));
+        let mut all: Vec<_> = presses.into_iter().filter_map(|p| Some((n(p,"at").ok()?, p, receipt(p)))).collect();
+        all.sort_by_key(|p| p.0);
+        Self(all)
+    }
+
+    /// The input behind what the window heard at `at`. The driver sends one after the other, so it is the last that had begun by then and
+    /// put anything in. An input that was still on when that one began leaves both of them possible.
+    pub(crate) fn behind(&self, at:u64) -> Check<&'a Value> {
+        let mut begun = self.0[..self.0.partition_point(|p| p.0 <= at)].iter().rev().filter(|(.., receipt)| !idle(receipt));
+        let &(from, press, receipt) = begun.next().ok_or(Unprovable)?;
+        if let Some(&(.., before)) = begun.next() {
+            if n(before?,"at")? > from { return Err(Unprovable) }
+        }
+        let receipt = receipt?;
+        if s(receipt,"outcome")? != "done" || at > n(receipt,"at")?.saturating_add(LATE) { return Err(Unprovable) }
+        Ok(press)
+    }
+
+    /// Whether `press` alone can have done what came at `at`: it was over by then, not long ago, and no other was on or came since.
+    fn alone(&self, press:&Value, at:u64) -> Check<()> {
+        let &(from, _, receipt) = self.0.iter().find(|p| std::ptr::eq(p.1,press)).ok_or(Unprovable)?;
+        let over = n(receipt?,"at")?;
+        if !(over..=over.saturating_add(LATE)).contains(&at) { return Err(Unprovable) }
+        for &(begun, _, receipt) in self.0.iter().filter(|p| p.0<=at && !std::ptr::eq(p.1,press) && !idle(&p.2)) {
+            if begun > from || n(receipt?,"at")? > from { return Err(Unprovable) }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the solver made what `route` names a press for: the window heard that press in `rows`, and the driver had put it in. A row
+/// without a press is nobody's. One whose press the driver does not have is not proven to be the solver's.
+pub(crate) fn by_solver(route:&Value, rows:&[Value], driver:&[Value]) -> Check<bool> {
+    if !by_press(route) { return Ok(false) }
+    let id = n(route,"launch")?;
+    let host = |kind: &'static str| rows.iter().filter(move |r| is(r,kind) && n(r,"launch")==Ok(id));
+    let press = press_number(route, |ticket| n(one(host("pressed").filter(|r| n(r,"id")==Ok(ticket)))?,"press"))?;
+    let heard = one(host("press").filter(|r| n(r,"id")==Ok(press)))?;
+    Sent::new(driver.iter().filter(|r| n(r,"launch")==Ok(parent(id)))).behind(n(heard,"at")?).map(|_| true)
+}
+
+/// The whole preview must still be on the last delivered frame at the press.
+pub(crate) fn standing(whole:&Value, frame:&Value, before:u64, id:u64, base:u64) -> Check<()> {
+    if n(whole,"seq")? >= before || n(frame,"previews")? != id || n(frame,"order")? != base { return Err(Failed) }
+    Ok(())
+}
+
 /// The solver's press behind a commit whose row names none. The code editor takes its own key before the window hears it, and the
 /// window hears the other keys of the chord (`Shell.Presses.cs`, `ShellAdapters.Editor.cs`). So of the driver's presses between the
-/// look at `lo` and the commit at `at` it is the one that put down more keys than the window `heard`. `keys` is how many a press
-/// put down, and null where the solver pressed nothing. No press there at all: the solver did not commit.
-pub(crate) fn taken<'a>(presses:impl Iterator<Item=&'a Value>, heard:&[u64], lo:u64, at:u64) -> Check<&'a Value> {
+/// look at `lo` and the commit at `at` it is the one that put down more keys than the window `heard`, if the commit did not come too
+/// late for it. `keys` is how many a press put down, and null where the solver pressed nothing. No press there at all: the solver did
+/// not commit.
+pub(crate) fn taken<'a>(presses:impl Iterator<Item=&'a Value>, mut receipts:impl Iterator<Item=&'a Value>, heard:&[u64], lo:u64, at:u64) -> Check<&'a Value> {
     let within: Vec<_> = presses.filter(|p| n(p,"at").is_ok_and(|t| lo <= t && t <= at)).collect();
     let (mut some, mut found) = (false, Vec::new());
     for (i,p) in within.iter().enumerate() {
@@ -46,7 +134,10 @@ pub(crate) fn taken<'a>(presses:impl Iterator<Item=&'a Value>, heard:&[u64], lo:
         if n(p,"keys").is_ok_and(|keys| keys > count) { found.push(*p); }
     }
     match found[..] {
-        [press] => Ok(press),
+        [press] => {
+            let sent = receipts.find(|r| r.get("press")==press.get("press")).ok_or(Unprovable)?;
+            if at > n(sent,"at")?.saturating_add(LATE) { Err(Unprovable) } else { Ok(press) }
+        }
         _ if some => Err(Unprovable),
         _ => Err(Failed),
     }
@@ -111,6 +202,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
         let initial = boundary.map_err(|_| Unprovable)?;
         let host = |k: &'static str| rows.iter().filter(move |r| is(r, k));
         let choices = |k: &'static str| driver.iter().filter(move |r| is(r, k));
+        let inputs = Sent::new(driver.iter());
         let launch = n(one(host("exit"))?,"launch")?;
         if n(report, "exit")? != 0 || n(one(host("exit"))?, "code")? != 0 || n(one(host("stop"))?, "lost")? != 0
             || rows.iter().chain(driver).any(|r| n(r, "launch") != Ok(launch)) { return Err(Unprovable) }
@@ -230,12 +322,11 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
         }
         let mut used = BTreeSet::new();
         let mut pressed = BTreeSet::new();
-        let mut input = |route: &Value, durable: Option<(u64,&Value)>| {
+        let mut input = |route: &Value, durable: Option<(u64,&Value,bool)>| {
             let ticket = if is(route,"dispatch") { n(route,"events")? } else { 0 };
-            let by = if ticket == 0 { route } else { one(host("pressed").filter(|r| n(r,"id") == Ok(ticket)))? };
-            let event = n(by,"press")?;
+            let event = press_number(route, |id| n(one(host("pressed").filter(|r| n(r,"id")==Ok(id)))?,"press"))?;
             // A press does one durable thing. The layout that the window stores beside it is not that one.
-            let once = durable.is_some() && s(route,"row") != Ok(&sha256_hex(b"work.layout.set"));
+            let once = durable.is_some_and(|(_,_,stored)| !stored);
             let editor_commit = event == 0 && ticket == 0 && durable.is_some() && is(route, "dispatch")
                 && s(route, "row") == Ok(&sha256_hex(b"operation.execute"));
             if event == 0 && !editor_commit { return Err(Unprovable) }
@@ -247,35 +338,24 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                 (n(r, "at")?, n(r, "seq")?)
             };
             let span = seen.windows(2).find(|w| match durable {
-                Some((journal,_)) => w[0].2 < journal && journal <= w[1].2,
+                Some((journal,..)) => w[0].2 < journal && journal <= w[1].2,
                 None => w[0].3 <= sent_at && sent_at < w[1].3,
             }).ok_or(Unprovable)?;
             let (lo, hi) = (span[0].3, span[1].3);
-            let cands: Vec<_> = choices("press").filter(|r| n(r,"at").is_ok_and(|t| lo <= t && t < hi)).collect();
             let press = if editor_commit {
                 let heard: Vec<_> = host("press").filter_map(|r| n(r,"at").ok()).collect();
-                taken(choices("press"), &heard, lo, sent_at)?
-            } else if cands.len() == 1 {
-                cands[0]
-            } else if cands.len() > 1 {
-                let mut narrowed = cands.into_iter().filter(|p| {
-                    n(p, "at").is_ok_and(|t| t <= sent_at)
-                        && choices("pressed").find(|s| s.get("press") == p.get("press"))
-                            .and_then(|s| n(s, "at").ok()).is_some_and(|t| sent_at <= t)
-                });
-                let only = narrowed.next().ok_or(Unprovable)?;
-                if narrowed.next().is_some() { return Err(Unprovable) }
-                only
+                taken(choices("press"), choices("pressed"), &heard, lo, sent_at)?
             } else {
-                return Err(Unprovable);
+                inputs.behind(sent_at)?
             };
+            if !(lo..hi).contains(&n(press,"at")?) { return Err(Unprovable) }
             if once && !pressed.insert(n(press,"press")?) { return Err(Failed) }
             let decision = one(choices("decision").filter(|d| d.get("decision") == press.get("decision")))?;
             let sent = one(choices("pressed").filter(|r| r.get("press") == press.get("press")))?;
             if s(sent,"outcome")? != "done" || n(sent,"events")? == 0 || sent_at < n(press,"at")?
                 || (!editor_commit && rec_seq >= n(route,"seq")?) || n(route,"at")? > hi
                 || n(decision,"at")? > n(press,"at")? { return Err(Unprovable) }
-            if let Some((_,action)) = durable {
+            if let Some((_,action,_)) = durable {
                 if n(action,"at")? > hi || n(route,"seq")? >= n(action,"seq")? { return Err(Unprovable) }
             }
             Ok((rec_seq,decision,press))
@@ -349,25 +429,52 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                 rollback = Some(key);
             }
             if let Some(u) = unit.as_mut() {
-                if n(route,"press")? == 0 && n(route,"events")? == 0 && s(e,"row")? != "operation.execute" {
-                    u.unpressed.insert(order);
-                    let layout = s(e,"row")? == "work.layout.set";
-                    // The window stores its own layout just after the press that changed it, and names none (`FlushLayout`). That press is
-                    // the last one that the window heard before, if nothing else has run since and the driver sent it.
-                    let mut by = route.clone();
-                    let heard = scoped.iter().rfind(|r| (is(r,"press") || is(r,"dispatch")) && n(r,"seq").ok()<n(route,"seq").ok());
-                    let own = match (heard,&mut by) {
-                        (Some(press),Value::Object(fields)) if layout && is(press,"press") => {
-                            fields.insert("press".into(),press.get("id").ok_or(Unprovable)?.clone());
-                            input(&by,Some((n(e,"frame")?,action))).is_ok()
+                // The window stores a layout after the press that changed it, and often without naming one. Only what the last press
+                // before it can have done, and nothing else, proves a hand layout.
+                if stored(e) {
+                    let mut check = || -> Check<()> {
+                        let frame = n(e,"frame")?;
+                        let span = seen.windows(2).find(|w| w[0].2 < frame && frame <= w[1].2).ok_or(Unprovable)?;
+                        let (lo,seq,at) = (span[0].3,n(route,"seq")?,n(route,"at")?);
+                        let heard: Vec<_> = host("press").filter(|p| n(p,"seq").is_ok_and(|v| v<seq) && n(p,"at").is_ok_and(|t| t>=lo)).collect();
+                        let last = *heard.last().ok_or(Unprovable)?;
+                        let (id,start) = (n(last,"id")?,n(last,"seq")?);
+                        for other in &heard { inputs.behind(n(other,"at")?)?; }
+                        let by = inputs.behind(n(last,"at")?)?;
+                        inputs.alone(by,at)?;
+                        // A click or a drag moves panes. A key does it only if the window names it, and Escape never does: the window
+                        // names the last key also for what it stores by itself later.
+                        let named = by_press(route);
+                        let hand = match s(by,"input")? {
+                            "click" | "drag" => true,
+                            "press" => named && s(by,"key")? != "Escape",
+                            _ => false,
+                        };
+                        if !hand || by.get("held") == Some(&Value::Bool(true)) { return Err(Unprovable) }
+                        // Another command, or work that ended meanwhile, can have changed the layout too.
+                        let mut own = BTreeSet::new();
+                        for r in scoped.iter().filter(|r| n(r,"seq").is_ok_and(|v| start<v && v<seq)) {
+                            if is(r,"dispatch") {
+                                if !named || n(r,"press")? != id { return Err(Unprovable) }
+                                own.insert(n(r,"id")?);
+                            } else if is(r,"end") && !(s(r,"work")? == "dispatch" && own.contains(&n(r,"id")?)) { return Err(Unprovable) }
                         }
-                        _ => false,
+                        let mut by = route.clone();
+                        if let (false, Value::Object(fields)) = (named, &mut by) { fields.insert("press".into(),int(id)); }
+                        if input(&by,Some((frame,action,true)))?.0 != start { return Err(Unprovable) }
+                        Ok(())
                     };
-                    u.checks.insert(order, if own { Passed } else if layout { Unprovable } else { Failed });
+                    u.checks.insert(order,check().map_or_else(|o|o, |()|Passed));
+                    continue
+                }
+                if n(route,"press")? == 0 && n(route,"events")? == 0 && s(e,"row")? != "operation.execute" {
+                    // M2 may include an incidental density change on opening a view. It cannot prove a step.
+                    if u.histories && is(e,"layout_change") && s(e,"row")? == "density.preset.set" { u.incidental.insert(order); }
+                    u.checks.insert(order,Failed);
                     continue
                 }
             }
-            let (rec_seq,decision,press) = match input(route,Some((n(e,"frame")?,action))) {
+            let (rec_seq,decision,press) = match input(route,Some((n(e,"frame")?,action,false))) {
                 Err(Failed) if library => {
                     if let Some(u) = unit.as_mut() { u.checks.insert(order,Failed); }
                     continue
@@ -390,7 +497,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                     (prepared,n(commit,"effect_size")?)
                 } else if lines.is_empty() {
                     let (draft, cap, item) = turn.ok_or(Unprovable)?;
-                    let exact = Exact::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).map_err(|_| Unprovable)?;
+                    let exact = Exact::shared().ok_or(Unprovable)?;
                     if !exact.single(cap as usize, item as usize, steps) { return Err(Failed) }
                     (draft,n(commit,"effect_size")?)
                 } else { (prepared,steps.as_array().ok_or(Unprovable)?.len() as u64) };
@@ -426,9 +533,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                     let before = rec_seq;
                     let (visible, _) = confirmed.values().filter(|(_,ack)| n(ack,"seq").is_ok_and(|t| t < before))
                         .max_by_key(|(_,ack)| n(ack,"seq").ok()).ok_or(Unprovable)?;
-                    if n(shown,"seq")? >= before || n(visible,"previews")? != id || n(visible,"order")? != base {
-                        return Err(Failed)
-                    }
+                    standing(shown,visible,before,id,base)?;
                     Ok(p)
                 };
                 match (unit.as_mut(),preview()) {

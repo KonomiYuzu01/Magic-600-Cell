@@ -1,5 +1,6 @@
 //! ES on made records: a scramble that two or three stars solve, played as the solver's own scripts, and one change for each fault.
 use c600_digest::sha256_hex;
+mod attack;
 use c600_k2_judge::{
     es::{self, Judged, Lost, Made, Model},
     m1::{Outcome::{self, *}, Picture},
@@ -86,10 +87,16 @@ fn solve(stars: &[Step]) -> Vec<i64> {
     word.collect()
 }
 
-/// The inverse of `word`, with a turn there and back after every five letters where it is not to stand there as it is.
-fn scramble(word: &[i64], plain: bool) -> Vec<i64> {
-    let inverse: Vec<i64> = word.iter().rev().map(|m| -m).collect();
+/// What the steps bring home again. As it stands it is their inverse. Otherwise a word that moves nothing stands behind that, so that no
+/// step takes the scramble back turn by turn, and after every five letters a turn there and back.
+fn scramble(steps: &[Step], plain: bool) -> Vec<i64> {
+    let mut inverse: Vec<i64> = solve(steps).into_iter().rev().map(|m| -m).collect();
     if plain { return inverse }
+    // A star three times, between turns of the cells with which each step begins, by their other letter.
+    let around: Vec<i64> = steps.iter().flat_map(|&step| solve(&[step]).into_iter().take(8)).map(|m| (m.abs() - 1 ^ 1) + 1).collect();
+    let nothing = [around.clone(), solve(&[Step::Star(22, 300); 3]), around.iter().rev().map(|m| -m).collect()].concat();
+    assert_eq!(play(&kernel().solved(), &nothing).digest(), kernel().solved().digest());
+    inverse.extend(nothing);
     let free = (1..=1200).find(|g| !inverse.iter().any(|m| m.abs() == *g)).unwrap();
     inverse.chunks(5).flat_map(|chunk| chunk.iter().copied().chain([free, -free])).collect()
 }
@@ -119,13 +126,13 @@ struct Played {
 impl Played {
     /// The solver saves a plan, plays `steps` against the scramble that `solution` solves, locks, and saves a report.
     fn new(solution: &[Step], steps: &[Step], plain: bool) -> Self {
-        let word = solve(solution);
         let mut played = Self {
             run: "run1", entries: vec![], rows: vec![], choices: vec![], pictures: vec![], log: vec![], made: BTreeMap::new(), lost: vec![],
             state: kernel().solved(), launch: 1, at: 1000, count: 100, revision: 10,
         };
+        let word = scramble(solution, plain);
         let origin = object([("kind", text("scramble")), ("length", int(word.len())), ("seed", Value::Int(SEED))]);
-        played.enter("word", "operation.execute", origin, &scramble(&word, plain), 1);
+        played.enter("word", "operation.execute", origin, &word, 1);
         played.host("opening", [("epoch", int(1)), ("opening", int(1))]);
         played.revision(1);
         played.save("plan.6cs");
@@ -457,7 +464,7 @@ fn line_2_needs_a_press_of_the_solvers_own() {
 
 #[test]
 fn line_2_finds_a_scramble_that_is_taken_back_turn_by_turn() {
-    let start = scramble(&solve(&[SMALL, MIDDLE]), false);
+    let start = scramble(&[SMALL, MIDDLE], false);
     let last = &start[start.len() - 30..];
     let turns = |back: usize| {
         let (back, again) = (last.iter().rev().take(back).map(|m| Step::Turn(-m)), last[30 - back..].iter().map(|m| Step::Turn(*m)));
@@ -465,6 +472,102 @@ fn line_2_finds_a_scramble_that_is_taken_back_turn_by_turn() {
     };
     turns(30).lines([Passed, Failed, Failed, Passed]);
     turns(3).lines([Passed, Passed, Failed, Passed]);
+    let hidden: Vec<_> = solve(&[SMALL, MIDDLE]).into_iter().take(12)
+        .flat_map(|m| [Step::Turn(m), Step::Turn(1199), Step::Turn(-1199)]).collect();
+    let played = Played::new(&[SMALL,MIDDLE], &hidden, true);
+    assert_eq!(played.judge().lines[1], Failed);
+}
+
+/// Turns that do not touch change places, and a turn by another power of its letter is the same turn. What takes the scramble back takes it
+/// back with those too.
+#[test]
+fn line_2_finds_a_scramble_that_is_taken_back_in_other_letters() {
+    let cell = |letter: i64| (letter.abs() - 1) / 2;
+    let apart = |a: i64, b: i64| cell(a) != cell(b) && play(&play(&kernel().solved(), &[a]), &[b]).digest() == play(&play(&kernel().solved(), &[b]), &[a]).digest();
+    let word = solve(&[SMALL, MIDDLE]);
+    // A turn that touches none of them stands between them, or each is written by another power of its letter.
+    let cells: BTreeMap<i64, i64> = word.iter().map(|&m| (cell(m), m)).collect();
+    let far = (0..600).map(|c| 2 * c + 1).find(|&far| cells.values().all(|&m| apart(far, m))).unwrap();
+    let others: Vec<i64> = word.chunks(5).flat_map(|chunk| chunk.iter().copied().chain([far])).collect();
+    let powers: Vec<i64> = word.iter().flat_map(|&m| if m % 2 == 0 { vec![-m, -m] } else { vec![-m] }).collect();
+    let direct = || object([("kind", text("direct"))]);
+    let said = |judged: &Judged| judged.failed.iter().any(|why| why.contains("of the scramble"));
+    for (name, taken) in [("order", &others), ("powers", &powers)] {
+        for undo in [false, true] {
+            let mut played = Played::new(&[SMALL, MIDDLE], &[], true);
+            let (first, rest) = taken.split_at(taken.len() / 2);
+            for part in [first, rest] { played.act("word", "operation.execute", direct(), part, 0); }
+            if undo { played.undo(); }
+            let judged = played.judge();
+            assert!(said(&judged) && judged.lines[1] == Failed, "{name} {undo}: {:?} {}", judged.failed, judged.facts.canonical());
+        }
+    }
+    // A turn that is taken back and comes again is none of them, however often the solver does it.
+    let mut played = Played::new(&[SMALL, MIDDLE], &[], true);
+    let there: Vec<i64> = word[..3].iter().copied().chain(word[..3].iter().rev().map(|m| -m)).collect();
+    for _ in 0..9 { played.act("word", "operation.execute", direct(), &there, 0); }
+    let judged = played.judge();
+    assert!(!said(&judged), "{:?} {}", judged.failed, judged.facts.canonical());
+    assert_eq!(v(&judged.facts, "scramble_back"), &int(3));
+}
+
+/// What `mechanics.rs` says of the turns of one cell, for each of the 600.
+#[test]
+fn the_letters_of_a_cell_are_the_turns_of_a_tetrahedron() {
+    let all: Vec<i64> = (0..600).flat_map(|c| { let (a, b) = (2 * c + 1, 2 * c + 2); [a, a, b, b, b, a, b, a, b, a, b] }).collect();
+    assert_eq!(play(&kernel().solved(), &all).digest(), kernel().solved().digest());
+    let once: Vec<i64> = (0..600).flat_map(|c| [2 * c + 1, 2 * c + 1, 2 * c + 2, 2 * c + 2]).collect();
+    assert_ne!(play(&kernel().solved(), &once).digest(), kernel().solved().digest());
+}
+
+/// The window hears a key a little after the driver's receipt. What comes much later is nobody's.
+#[test]
+fn line_2_bears_a_key_that_the_window_heard_after_its_receipt() {
+    for (by, outcome) in [(9_000_000, Passed), (3_000_000_000, Unprovable)] {
+        let mut unit = Played::solved();
+        let row = unit.rows.iter().position(|r| r.get("row") == Some(&hash("operation.execute"))).unwrap();
+        let from = unit.rows[..row].iter().rposition(|r| is(r, "press")).unwrap();
+        let start = v(&unit.rows[from], "at").as_i64().unwrap();
+        // Its receipt stays where it was, right behind it.
+        for r in unit.rows.iter_mut().filter(|r| v_at(r) >= start) { let at = v_at(r) + by; set(r, "at", Value::Int(at)); }
+        for r in unit.choices.iter_mut().filter(|r| v_at(r) > start + 10) { let at = v_at(r) + by; set(r, "at", Value::Int(at)); }
+        assert_eq!(unit.judge().lines[1], outcome, "{by}");
+    }
+}
+
+fn v_at(row: &Value) -> i64 {
+    row.get("at").and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// A practice copy that died, or was still there when the program went, has no known end.
+#[test]
+fn line_2_needs_the_end_of_every_copy() {
+    for (fate, outcome) in [("completed", Passed), ("cancelled", Passed), ("refused", Passed), ("failed", Unprovable), ("unknown_outcome", Unprovable)] {
+        let mut played = Played::solved();
+        played.host("outcome", [("id", int((1 << 32) + 1)), ("fate", text(fate)), ("code", int(0))]);
+        assert_eq!(played.judge().lines[1], outcome, "{fate}");
+    }
+}
+
+#[test]
+fn attack_unresolved_macro() {
+    let mut played = Played::solved();
+    set(played.entry(3), "origin", object([("kind",text("macro")), ("record",text("macro/unresolved")), ("version",int(8))]));
+    assert_eq!(played.judge().lines[2], Unprovable);
+}
+
+#[test]
+fn attack_long_unit() {
+    let played = Played::solved();
+    let report = object([("entries", Value::Array(played.entries.clone())), ("exit", int(0))]);
+    let mut failed = played.rows.clone();
+    set(failed.iter_mut().rfind(|r| is(r,"previews")).unwrap(),"command",hash("another word"));
+    attack::pair("ES",8,&played.rows,&played.choices,&failed,|rows,choices| {
+        let result = es::judge(&es::Unit { run:played.run, report:&report, rows, choices, pictures:&played.pictures,
+            log:&played.log, prepared:1, made:&played.made, lost:&played.lost },model());
+        // ES always reserves the final decision for a human reader.
+        if result.lines==[Passed;4] { Passed } else { result.outcome }
+    });
 }
 
 #[test]
@@ -536,6 +639,7 @@ fn line_3_counts_a_turn_that_was_taken_back() {
 fn line_3_counts_an_own_macro_by_its_factors_and_its_turns_once() {
     let mut played = Played::solved();
     set(played.entry(3), "origin", object([("kind", text("macro")), ("record", text("macro/m")), ("version", int(1))]));
+    set(played.entry(3), "origin_digest", hash("saved"));
     let judged = played.judge();
     let made = played.count(&judged, "handwork")[0];
     played.made.get_mut(&3).unwrap().block = None;
@@ -551,6 +655,7 @@ fn line_3_counts_an_own_macro_that_was_taken_back_by_its_factors() {
     let steps: Vec<Step> = stars.iter().copied().chain([Step::Star(21, 20), Step::Undo]).collect();
     let mut played = Played::new(&stars, &steps, false);
     set(played.entry(22), "origin", object([("kind", text("macro")), ("record", text("macro/m")), ("version", int(1))]));
+    set(played.entry(22), "origin_digest", hash("saved"));
     let judged = played.lines([Passed; 4]);
     assert_eq!((played.count(&judged, "credits")[0], played.count(&judged, "handwork")), (20, [1, 1]));
 }

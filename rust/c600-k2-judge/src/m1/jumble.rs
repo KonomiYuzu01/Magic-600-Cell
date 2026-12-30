@@ -82,6 +82,7 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
         displays.entry(n(shown,"id")?).or_insert(shown);
     }
     let mut requests = BTreeMap::new();
+    let mut cancelled = BTreeMap::new();
     for d in host("dispatch").filter(|r| route(r,"jumble.repair.list")) {
         let admitted = one(host("end").filter(|r| by(r,d)))?;
         if s(admitted,"fate")? == "refused" { continue }
@@ -95,6 +96,11 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
         let begin = one(host("begin").filter(|r| by(r,d)))?;
         let job = one(host("begin").filter(|r| s(r,"work")==Ok("job") && r.get("command")==begin.get("command")))?;
         if seq(named)>=seq(begin) || seq(job)<=seq(d) { lines[0]=Failed; return Ok(()) }
+        if let Some(end) = host("end").find(|r| s(r,"work")==Ok("job") && r.get("id")==job.get("id")) {
+            if s(end,"fate")?=="cancelled" && seq(job)<seq(end) && !host("rows").any(|r| r.get("command")==begin.get("command")) {
+                cancelled.insert(seq(d),seq(end));
+            }
+        }
         requests.insert(s(begin,"command")?,d);
     }
     let mut lists = BTreeMap::new();
@@ -135,7 +141,7 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
     let displayed = *displays.get(&job).ok_or(Unprovable)?;
     let cap = n(list,"look")?;
     if !live(list,request,displayed) || n(displayed,"actions")? != 0 { lines[1] = Failed; return Ok(()) }
-    let exact = Exact::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).map_err(|_| Unprovable)?;
+    let exact = Exact::shared().ok_or(Unprovable)?;
     let ctx = &exact.ctx;
     // M8 starts at the prepared crossing and two pose moves. Rebuild only from checked matrices.
     let mut state = State::new(Some(exact.menu.clone()));
@@ -165,7 +171,9 @@ pub(super) fn sentences(lines:&mut [Outcome], entries:&[Value], moved:&[&Value],
     let chosen = seq(displayed)<had.max(handed) && first
         && fresh(list,pick) && fresh(list,execute) && n(pick,"row")? > 0
         && !host("events").any(|r| seq(r)>seq(displayed) && seq(r)<seq(execute) && n(r,"id")!=Ok(job))
-        && !requests.values().any(|d| seq(d)>seq(request) && seq(d)<seq(execute));
+        // Cancelling a new computation publishes no list and does not revoke an already staged preview.
+        && !requests.values().any(|d| seq(d)>seq(request) && seq(d)<seq(execute)
+            && !(seq(d)>seq(pick) && cancelled.get(&seq(d)).is_some_and(|&end| end<seq(execute))));
     if !chosen { lines[2] = Failed; return Ok(()) }
     // The list was on its way to the solver, and nobody knows that it arrived.
     if seq(displayed)>=had { return Err(Unprovable) }

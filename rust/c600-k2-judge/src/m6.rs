@@ -89,8 +89,7 @@ fn general(rows: &[Value], report: &Value, prepared: u64) -> Outcome {
     let went = |e: &Value| behind(e.get("target")) || behind(e.get("partial").and_then(|p| p.get("entry")));
     let Ok(mut own) = steps(report, prepared) else { return Unprovable };
     if own.any(went) || rows.iter().any(|r| is(r, "refused") && n(r, "actions").is_ok_and(|v| v != 0)) { return Failed }
-    let open = |r: &Value| is(r, "exit") && n(r, "code") != Ok(0) || is(r, "stop") && n(r, "lost") != Ok(0)
-        || is(r, "end") && s(r, "fate") == Ok("unknown_outcome");
+    let open = |r: &Value| is(r, "exit") && n(r, "code") != Ok(0) || is(r, "stop") && n(r, "lost") != Ok(0) || m1::unended(r);
     if rows.iter().any(open) { Unprovable } else { Passed }
 }
 
@@ -137,20 +136,19 @@ fn route<'a>(rows: &'a [Value], row: &Value) -> Check<&'a Value> {
 }
 
 /// Whether the solver asked for a step that stands in a history. The window alone stores its own layout, and names no press for it.
-fn called(rows: &[Value], proof: &Proof, action: &Value, e: &Value) -> Check<bool> {
-    if s(e, "history")? == "none" || s(e, "row")? == "work.layout.set" { return Ok(true) }
+fn called(rows: &[Value], driver: &[Value], proof: &Proof, action: &Value, e: &Value) -> Check<bool> {
+    if s(e, "history")? == "none" || m1::stored(e) { return Ok(true) }
     if proof.checks.contains_key(&n(e, "number")?) { return pressed(proof, e) }
-    let route = route(rows, action)?;
-    Ok(n(route, "press")? != 0 || n(route, "events")? != 0)
+    m1::by_solver(route(rows, action)?, rows, driver)
 }
 
 /// Whether the solver asked for every step that came after the time `from`.
-fn all_called(rows: &[Value], report: &Value, proof: &Proof, prepared: u64, from: u64) -> Check<Outcome> {
+fn all_called(rows: &[Value], driver: &[Value], report: &Value, proof: &Proof, prepared: u64, from: u64) -> Check<Outcome> {
     for e in steps(report, prepared)? {
         let opened = one(rows.iter().filter(|r| is(r, "opening") && r.get("epoch") == e.get("epoch")))?;
         let mine = |r: &&Value| r.get("launch") == opened.get("launch") && r.get("order") == e.get("number");
         let action = one(rows.iter().filter(|r| is(r, "action")).filter(mine))?;
-        if n(action, "at")? >= from && !called(rows, proof, action, e)? { return Ok(Failed) }
+        if n(action, "at")? >= from && !called(rows, driver, proof, action, e)? { return Ok(Failed) }
     }
     Ok(Passed)
 }
@@ -248,6 +246,7 @@ fn pair(kept: &Kept, reader: &Reader) -> Check<Pair> {
 struct Takeover<'a> {
     report: &'a Value,
     rows: &'a [Value],
+    driver: &'a [Value],
     initial: &'a Value,
     kept: &'a Kept,
     proof: &'a Proof,
@@ -265,14 +264,14 @@ pub fn m10(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture
     let report = &unpreviewed(report);
     let (proof, inputs) = proven(report, rows, driver, pictures, kept.prepared);
     let pair = pair(kept, &reader);
-    let unit = Takeover { report, rows, initial, kept, proof: &proof, reader: &reader, pair: pair.as_ref().map_err(|&open| open) };
+    let unit = Takeover { report, rows, driver, initial, kept, proof: &proof, reader: &reader, pair: pair.as_ref().map_err(|&open| open) };
     let mut lines = [said(unit.exported()), said(unit.damaged()), Failed, said(unit.as_before()), Failed, said(unit.cancelled())];
     let imports = steps(report, kept.prepared).into_iter().flatten().filter(|e| s(e, "row") == Ok(IMPORT) && is(e, "import"));
     for (earlier, import) in imports.enumerate() {
         let trial = [said(unit.taken_over(import, earlier)), said(unit.there_and_back(import))];
         if score(&trial) > score(&[lines[2], lines[4]]) { [lines[2], lines[4]] = trial }
     }
-    let called = said(all_called(rows, report, &proof, kept.prepared, 0));
+    let called = said(all_called(rows, driver, report, &proof, kept.prepared, 0));
     total(lines, &[general(rows, report, kept.prepared), inputs, called])
 }
 
@@ -447,7 +446,7 @@ impl Takeover<'_> {
             if n(refusal, "actions")? != 0 { return Ok(Failed) }
         }
         let Some(first) = completed(self.rows, CHECK)?.iter().filter_map(|(_, end)| n(end, "at").ok()).min() else { return Ok(Passed) };
-        all_called(self.rows, self.report, self.proof, self.kept.prepared, first)
+        all_called(self.rows, self.driver, self.report, self.proof, self.kept.prepared, first)
     }
 }
 
@@ -541,7 +540,7 @@ impl<'a> Workshop<'a> {
             Err(open) => (Proof::default(), open),
         };
         let rows = launch(self.rows, id);
-        let called = said(all_called(&rows, &copy.report, &proof, prepared, 0));
+        let called = said(all_called(&rows, self.driver, &copy.report, &proof, prepared, 0));
         let whole = total([Passed; 6], &[general(&rows, &copy.report, prepared), inputs, called]).0;
         let runs = match self.runs(copy, id) {
             Ok(runs) => runs,
@@ -823,8 +822,8 @@ pub(crate) fn is_practice(folder: &Path) -> Result<bool> {
     Ok(row == Some(&text("session.practice")))
 }
 
-/// Replays the closed journal of a practice copy. `replay` takes no action without a noted origin, and the program notes none for the
-/// steps with which it prepares a copy. They stand before the copy first opens, and only they go without one here.
+/// Replay the practice copy with the same exception for preparation as ordinary replay.
+/// Additionally protect every prepared action against undo in the task.
 fn practised(name: &str, folder: &Path, seal: &Value, scratch: &Path) -> Result<Practice> {
     let index = File::options().read(true).write(true).create_new(true).open(scratch)?;
     let found = practised_with(name, folder, seal, index);
@@ -862,7 +861,7 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
                 actions += 1;
                 ensure(nat(tx, "order")? == actions, "discontinuous action order")?;
                 if preparing { prepared = actions }
-                let noted = if preparing { Ok((Value::Null, None)) } else { notes.origin(&frame.hash, actions) };
+                let noted = notes.origin(&frame.hash, actions, preparing);
                 let origin = noted.as_ref().map_or(Value::Null, |(origin, _)| origin.clone());
                 let row = fold.action(&mut index, tx, offset, number, class, origin)?;
                 // What takes a prepared action back has no note either, since the program takes its origin from that action.
@@ -882,6 +881,7 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
     }
     let whole = actions == nat(seal, "length")? && entries.len() as u64 == nat(seal, "frames")? && string(seal, "last")? == fold.hash;
     ensure(whole, "a practice copy ends elsewhere than its seal")?;
+    unit::known(notes.ignored() == 0, "unmatched practice origin notes")?;
     Ok(Practice {
         folder: name.to_owned(),
         genesis,

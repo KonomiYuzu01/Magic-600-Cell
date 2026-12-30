@@ -129,6 +129,13 @@ fn read_chain(bytes: &[u8], expected_fmt: &str, what: &str) -> Result<(Value, Ve
     Ok((header, bodies))
 }
 
+/// Verify a complete private chain against its independent driver seal before interpreting any row.
+pub fn sealed_rows(bytes: &[u8], seal: &Value, choices: bool) -> Result<(Value, Vec<Value>)> {
+    let (format, what) = if choices { ("c600-k2-choices-1", "private choices") } else { ("c600-k2-evidence-1", "private stream") };
+    check_seal(bytes, seal, what)?;
+    read_chain(bytes, format, what)
+}
+
 /// The rows of the driver's log. Where a driver died in the middle of a row, the rest of it ends the file, and the first row of the
 /// next driver has it as `torn`. Then nobody knows what the cut row said.
 fn read_log(ev_dir: &Path) -> Result<Vec<Value>> {
@@ -175,9 +182,29 @@ fn ended(log: &[Value], unit: &str) -> Result<(String, bool)> {
         return Err(missing(format!("the unit ended with: {other}")));
     }
     ensure(class(said[0][0]) == Some(string(last, "class")?), "the end's class is not that of its reason")?;
-    known(string(last, "record")? == "kept", "the private record was not kept")?;
+    known(string(last, "record")? == "kept" || kept_before(log, last), "the private record was not kept")?;
     let short = said[0].iter().find(|name| **name != "finish");
     Ok((short.unwrap_or(&"finish").to_string(), short.is_some()))
+}
+
+/// Whether the record was whole although the result says that it is open. A driver that died after it had kept the record left the end
+/// without a result, and the next one writes both down again without opening the program (`Unit.again`, `driver.py`). Its own seal has
+/// to show the files that the first one sealed before it kept the record.
+fn kept_before(log: &[Value], last: &Value) -> bool {
+    let state = |r: &Value, name: &str, segment| is(r, "record") && r.get("state") == Some(&text(name)) && r.get("segment") == Some(&int(segment));
+    let seal = |rows: &[Value]| rows.iter().rfind(|r| is(r, "sealed")).and_then(|r| r.get("files").cloned());
+    let Some(kept) = log.iter().rposition(|r| state(r, "kept", 1)) else { return false };
+    let from = log[..kept].iter().rposition(|r| is(r, "began")).unwrap_or(0);
+    let (first, again) = (&log[from..kept], &log[kept + 1..]);
+    let ends: Vec<_> = first.iter().filter_map(|r| ["end", "closed", "sealed"].into_iter().find(|kind| is(r, kind))).collect();
+    let same = again.iter().all(|r| match r.get("kind").and_then(Value::as_str) {
+        Some("began" | "opening" | "opened") => false,
+        Some("closed") => r.get("code") == Some(&Value::Null) && r.get("ended") == Some(&Value::Bool(false)),
+        Some("record") => state(r, "open", 0),
+        _ => true,
+    });
+    last.get("record") == Some(&text("open")) && ends.ends_with(&["end", "closed", "sealed"]) && same
+        && again.iter().any(|r| state(r, "open", 0)) && seal(first).is_some() && seal(first) == seal(again)
 }
 
 /// Who played the unit, by the log and by `unit.json` beside it. Only a rehearsal of a time when the log did not say it yet may have it
@@ -205,6 +232,23 @@ fn keys(action: &Value) -> Option<Value> {
     }
 }
 
+/// The rows of the inputs that began while a key was down. A key is down from its `hold` to its `release`, or until the driver let go
+/// of everything after a reply (`let_go`, `driver.py`), which it writes down where anything was.
+fn held(log: &[Value]) -> BTreeSet<u64> {
+    let (mut down, mut held) = (BTreeSet::new(), BTreeSet::new());
+    for (r, row) in log.iter().zip(1..) {
+        if is(r, "let go") && r.get("outcome") == Some(&Value::Array(vec![])) { down.clear() }
+        let Some(action) = r.get("action").filter(|_| is(r, "input")) else { continue };
+        if !down.is_empty() { held.insert(row); }
+        match (string(action, "do"), string(action, "key")) {
+            (Ok("hold"), Ok(key)) => _ = down.insert(key),
+            (Ok("release"), Ok(key)) => _ = down.remove(key),
+            _ => (),
+        }
+    }
+    held
+}
+
 pub(crate) fn safe_rel(rel: &str) -> Result<&Path> {
     let p = Path::new(rel);
     ensure(!rel.is_empty() && !p.is_absolute() && !rel.contains(':') && !rel.starts_with(['/', '\\'])
@@ -219,6 +263,9 @@ pub(crate) fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
 }
 
 pub(crate) fn check_imported(report: &Value) -> Result<()> {
+    if report.get("ignored_notes").is_some() {
+        known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")?;
+    }
     let rows: Vec<&Value> = list(report, "entries")?.iter().filter(|e| e.get("row").is_some()).collect();
     if rows.len() as u64 != nat(report, "actions")? { return Err(missing("replay report does not cover all actions")); }
     let mut logs = BTreeSet::new();
@@ -249,6 +296,16 @@ pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Res
     Ok(())
 }
 
+/// What the solver's part has that is new says where it came from. A note that does not know it proves no work of the solver's.
+fn check_origins(entries: &[Value], prepared: u64) -> Result<()> {
+    for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
+        let back = matches!(string(e, "kind")?, "undo" | "redo" | "rollback_step");
+        let from = e.get("origin").is_some_and(|origin| origin != &Value::Null);
+        known(back || from, &format!("nobody knows where action {} came from", nat(e, "number")?))?;
+    }
+    Ok(())
+}
+
 fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
     let (mut map, mut at, mut count, mut hasher) = (BTreeMap::from([((0u64, sha256_hex(b"")), 0u64)]), 0usize, 0u64, Sha256::new());
     while bytes.len() >= at + 40 {
@@ -268,27 +325,48 @@ fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
 pub(crate) fn is(r: &Value, kind: &str) -> bool { r.get("kind") == Some(&text(kind)) }
 
 /// The launches that ended over unsaved text because the driver closed the program for a rest of the unit (`UNSAVED_EXIT`,
-/// `driver.py`). Each launch of the stream has its `opened` in the log. Where one has none, nothing says which is which.
-pub(crate) fn rested(log: &[Value], rows: &[Value]) -> BTreeSet<u64> {
-    let opened: Vec<usize> = (0..log.len()).filter(|&at| is(&log[at], "opened")).collect();
-    let launches = rows.iter().filter(|r| is(r, "launch")).count();
-    if opened.len() != launches { return BTreeSet::new() }
-    let ends = opened.iter().skip(1).copied().chain([log.len()]);
-    let over = opened.iter().zip(ends).map(|(&from, to)| &log[from..to]);
+/// `driver.py`). A start of the program is an `opening`, or an `opened` of a driver that did not write the other yet. It is the launch
+/// that the driver's `choices` name for a row between it and the next one. Where they name none, as many starts as launches are the
+/// same one after the other. Otherwise some start did not become a launch, or nobody wrote it down, and nobody knows which is which.
+pub(crate) fn rested(log: &[Value], rows: &[Value], choices: &[Value]) -> BTreeSet<u64> {
+    let mut starts = Vec::new();
+    let mut opening = false;
+    for (at, r) in log.iter().enumerate() {
+        if is(r, "opening") || is(r, "opened") && !opening { starts.push(at) }
+        opening = is(r, "opening") || opening && !is(r, "opened");
+    }
+    let same = starts.len() == rows.iter().filter(|r| is(r, "launch")).count();
+    let launch = |from: usize, to: usize, nth: u64| {
+        let own = choices.iter().filter(|r| nat(r, "row").is_ok_and(|row| from < row as usize && row as usize <= to));
+        let told: BTreeSet<_> = own.filter_map(|r| nat(r, "launch").ok()).collect();
+        if told.is_empty() { Some(nth).filter(|_| same) } else { told.first().copied().filter(|_| told.len() == 1) }
+    };
+    let ends = starts.iter().skip(1).copied().chain([log.len()]);
     let rest = |part: &[Value]| {
         let mut ends = part.iter().filter(|r| matches!(r.get("kind").and_then(Value::as_str), Some("exit" | "end" | "closed")));
         ends.next().is_some_and(|r| is(r, "end") && r.get("class") == Some(&text("paused")))
             && ends.next().is_some_and(|r| is(r, "closed") && r.get("code") == Some(&int(UNSAVED_EXIT)) && r.get("ended") == Some(&Value::Bool(false)))
     };
-    over.zip(1..).filter(|(part, _)| rest(part)).map(|(_, launch)| launch).collect()
+    starts.iter().zip(ends).zip(1..).filter(|((&from, to), _)| rest(&log[from..*to]))
+        .filter_map(|((&from, to), nth)| launch(from, to, nth)).collect()
+}
+
+pub(crate) fn ended_launch(r: &Value, rests: &BTreeSet<u64>) -> bool {
+    nat(r, "code").is_ok_and(|code| code == 0
+        || code == UNSAVED_EXIT && nat(r, "launch").is_ok_and(|launch| rests.contains(&launch)))
+}
+
+/// Project only verified driver rests to normal exits for the task judges, after the raw stream matched ends.
+fn known_exits(log: &[Value], rows: &mut [Value], choices: &[Value]) {
+    let rests = rested(log, rows, choices);
+    for row in rows.iter_mut().filter(|r| is(r,"exit") && ended_launch(r, &rests)) {
+        if let Value::Object(fields) = row { fields.insert("code".into(), int(0)); }
+    }
 }
 
 /// G4: everything ended in a known way, and a refusal changed nothing.
-fn general_ends(rows: &[Value], choices: &[Value], rested: &BTreeSet<u64>) -> Result<()> {
-    let ended = |r: &Value| nat(r, "code").is_ok_and(|code| code == 0
-        || code == UNSAVED_EXIT && nat(r, "launch").is_ok_and(|launch| rested.contains(&launch)));
-    known(!rows.iter().any(|r| (is(r, "end") || is(r, "rend")) && string(r, "fate").ok() == Some("unknown_outcome")
-        || is(r, "exit") && !ended(r) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
+fn general_ends(rows: &[Value], choices: &[Value]) -> Result<()> {
+    known(!rows.iter().any(|r| m1::unended(r) || is(r, "exit") && nat(r,"code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
     known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")?;
     ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")
 }
@@ -299,24 +377,25 @@ fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -
     if overall == m1::Outcome::Passed && task != "ES" { ends() } else { Ok(()) }
 }
 
-/// Whether what the window heard at `at` came from an input of the solver: the driver's last press before it put something in.
-/// `choices` are those of one launch.
-fn sent(choices: &[&Value], at: u64) -> bool {
-    let last = choices.iter().rfind(|r| is(r, "press") && nat(r, "at").is_ok_and(|t| t <= at));
-    last.is_some_and(|press| choices.iter().any(|r| is(r, "pressed") && r.get("press") == press.get("press") && nat(r, "events").is_ok_and(|n| n > 0)))
-}
-
 /// G5: every commit has one press of the solver of its own. What contradicts that is found first, also behind a commit of which
 /// something is missing.
 fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64) -> Result<()> {
     let (mut used, mut rollback, mut open) = (BTreeSet::new(), None::<(String, u64)>, None);
+    // The rows of each launch: the program's, the driver's and its inputs.
+    let mut launches = BTreeMap::new();
+    for r in rows { launches.entry(nat(r, "launch")?).or_insert_with(|| (Vec::new(), Vec::new())).0.push(r) }
+    for r in choices { if let Some(own) = launches.get_mut(&nat(r, "launch")?) { own.1.push(r) } }
+    let launches: BTreeMap<_, _> = launches.into_iter().map(|(id, (own, mine))| {
+        let sent = m1::Sent::new(mine.iter().copied());
+        (id, (own, mine, sent))
+    }).collect();
     let mut commit = |e: &Value| -> Result<()> {
         let (order, name) = (nat(e, "number")?, string(e, "row")?);
         ensure(string(e, "caller")? == "shell", "a caller other than the window")?;
         let gone = |what: &str| missing(format!("no {what}"));
         let opened = rows.iter().find(|r| is(r, "opening") && r.get("epoch") == e.get("epoch")).ok_or_else(|| gone("opening"))?;
         let launch = nat(opened, "launch")?;
-        let own: Vec<&Value> = rows.iter().filter(|r| nat(r, "launch").ok() == Some(launch)).collect();
+        let (own, mine, sent) = launches.get(&launch).ok_or_else(|| gone("launch"))?;
         let find = |test: &dyn Fn(&Value) -> bool| own.iter().copied().find(|r| test(r));
         let act = find(&|r| is(r, "action") && nat(r, "order").ok() == Some(order)).ok_or_else(|| gone("action row"))?;
         ensure(act.get("state") == e.get("after"), "another state than the replay's")?;
@@ -333,25 +412,28 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
             rollback = Some(key);
         }
         let ticket = nat(route, "events")?;
-        let press = if ticket == 0 { nat(route, "press")? } else {
-            nat(find(&|r| is(r, "pressed") && nat(r, "id").ok() == Some(ticket)).ok_or_else(|| gone("posted key"))?, "press")?
-        };
+        let press = m1::press_number(route, |id| m1::n(m1::one(own.iter().copied()
+            .filter(|r| is(r,"pressed") && nat(r,"id").ok()==Some(id)))?, "press")).map_err(|_| gone("posted key"))?;
         // The window stores its layout beside the input that changed it, or some time after it and names none then. It uses no press up.
-        let stored = name == "work.layout.set" && e.get("before") == e.get("after");
+        let stored = m1::stored(e);
         if press != 0 {
             ensure(stored || used.insert((launch, 0, press)), "a press that another commit has")?;
-            return known(find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).is_some(), "no row of its press");
+            let at = find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).and_then(|r| nat(r, "at").ok());
+            return known(at.is_some_and(|at| sent.behind(at).is_ok()), "a press that the driver did not put in");
         }
-        let mine: Vec<&Value> = choices.iter().filter(|r| nat(r, "launch").ok() == Some(launch)).collect();
         let at = nat(route, "at")?;
         let heard: Vec<u64> = own.iter().filter(|r| is(r, "press")).filter_map(|r| nat(r, "at").ok()).collect();
         if ticket == 0 && stored {
-            return known(heard.iter().any(|&t| t <= at && sent(&mine, t)), "a layout that was stored before any input of the solver");
+            // Before any input this is only the window's opening layout. A `wait` or a `move` puts down nothing that could change it.
+            let puts = |r: &Value| is(r, "press") && r.get("keys") != Some(&Value::Null) && nat(r, "at").is_ok_and(|t| t <= at);
+            if !heard.iter().any(|&t| t <= at) && !mine.iter().any(|r| puts(r)) { return Ok(()) }
+            return known(heard.iter().any(|&t| t <= at && sent.behind(t).is_ok()), "a layout that was stored before any input of the solver");
         }
         ensure(ticket == 0 && name == "operation.execute", "no press of the solver")?;
         // The code editor's own key.
         let lo = mine.iter().filter(|r| is(r, "look")).filter_map(|r| nat(r, "at").ok()).filter(|&t| t <= at).max().unwrap_or(0);
-        match m1::taken(mine.into_iter().filter(|r| is(r, "press")), &heard, lo, at) {
+        let receipts = mine.iter().copied().filter(|r| is(r, "pressed"));
+        match m1::taken(mine.iter().copied().filter(|r| is(r, "press")), receipts, &heard, lo, at) {
             Ok(press) => ensure(used.insert((launch, 1, nat(press, "press")?)), "a press that another commit has"),
             Err(m1::Outcome::Failed) => Err(bad("no press of the solver")),
             _ => Err(missing("the window named no press")),
@@ -398,6 +480,13 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
 
         let ev_dir = if unit_folder.join("evidence/log-1.jsonl").is_file() { unit_folder.join("evidence") } else { unit_folder.to_path_buf() };
         let log = read_log(&ev_dir)?;
+        let mut calls = BTreeSet::new();
+        for decision in log.iter().filter(|r| is(r,"decision") && r.get("ids").is_some()) {
+            for id in list(decision,"ids")? {
+                let id = id.as_str().ok_or_else(|| bad("invalid client call number"))?;
+                ensure(!id.is_empty() && calls.insert(id), "a client call used twice")?;
+            }
+        }
         let began = log.iter().find(|r| string(r, "kind").ok() == Some("began")).ok_or_else(|| missing("missing began row"))?;
         let (unit_name, prog) = (string(field(began, "pins")?, "unit")?.to_owned(), string(field(began, "pins")?, "program")?);
         v.unit = Some(unit_name.clone());
@@ -412,7 +501,8 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         (v.end, short) = (Some(end), early);
         if log.iter().any(|r| string(r, "kind").ok() == Some("record") && string(r, "state").ok() == Some("lost")) { return Err(missing("private record was lost")); }
         let sealed_row = log.iter().rev().find(|r| string(r, "kind").ok() == Some("sealed")).ok_or_else(|| missing("missing closing sealed row"))?;
-        let kept = log.iter().rev().find(|r| string(r, "kind").ok() == Some("record") && string(r, "state").ok() == Some("kept"))
+        let mut segments = log.iter().filter(|r| is(r,"record") && string(r,"state").ok()==Some("kept"));
+        let kept = segments.next_back()
             .ok_or_else(|| missing("missing kept private record row"))?;
         let seg = nat(kept, "segment")?;
         if seg != 1 { return Err(missing("private record is not a single unbroken segment")); }
@@ -422,33 +512,70 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let world = opts.world.map(PathBuf::from)
             .or_else(|| cfg.as_ref().and_then(|c| c.get("world")).and_then(Value::as_str).map(PathBuf::from))
             .unwrap_or_else(|| if unit_folder.join("world").is_dir() { unit_folder.join("world") } else { unit_folder.to_path_buf() });
-        let rec_dir = opts.record.map(PathBuf::from).or_else(|| {
-            let base = cfg.as_ref()?.get("record")?.get("folder")?.as_str()?;
+        let rec_dir = if let Some(path) = opts.record { path.to_owned() }
+        else if let Some(base) = cfg.as_ref().and_then(|c| c.get("record")?.get("folder")?.as_str()) {
             let pref = format!("{}.evidence-{seg}-", unit_name.replace('/', "."));
-            fs::read_dir(base).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&pref)))
-        }).unwrap_or_else(|| if unit_folder.join("record").is_dir() { unit_folder.join("record") } else { unit_folder.to_path_buf() });
+            let mut candidates = fs::read_dir(base)?.collect::<io::Result<Vec<_>>>()?.into_iter()
+                .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&pref)));
+            let path = candidates.next().ok_or_else(|| missing("missing private segment"))?.path();
+            known(candidates.next().is_none(), "ambiguous private segment")?;
+            path
+        } else if unit_folder.join("record").is_dir() { unit_folder.join("record") } else { unit_folder.to_path_buf() };
 
         let (ends_p, stream_p, choices_p) = (ev_dir.join(format!("ends-{seg}.json")), rec_dir.join("stream.jsonl"), rec_dir.join("choices.jsonl"));
         let (ends_b, stream_b, choices_b) = (read_capped(&ends_p, 1 << 20, "ends file")?, read_capped(&stream_p, 256 << 20, "private stream")?, read_capped(&choices_p, 256 << 20, "private choices")?);
         let kept_f = field(kept, "files")?;
         check_seal(&ends_b, field(kept_f, "ends")?, "ends file")?;
-        check_seal(&stream_b, field(kept_f, "stream")?, "private stream")?;
-        check_seal(&choices_b, field(kept_f, "choices")?, "private choices")?;
+        let (shdr, mut sbodies) = sealed_rows(&stream_b, field(kept_f, "stream")?, false)?;
+        let (chdr, mut cbodies) = sealed_rows(&choices_b, field(kept_f, "choices")?, true)?;
+        // On resume ends is rewritten. The two chains must still start with every previously kept byte.
+        for row in segments {
+            known(nat(row, "segment")? == seg, "a change of private segment")?;
+            for (name, bytes) in [("stream", &stream_b), ("choices", &choices_b)] {
+                let seal = field(field(row, "files")?, name)?;
+                let (len, _) = pair(seal).ok_or_else(|| missing("invalid segment prefix"))?;
+                let prefix = bytes.get(..len as usize).ok_or_else(|| missing("short segment prefix"))?;
+                check_seal(prefix, seal, name)?;
+                ensure(prefix.last() == Some(&b'\n'), "incomplete kept segment")?;
+            }
+        }
 
         let ends = json::parse(&ends_b).map_err(|_| bad("invalid JSON in ends file"))?;
         known(string(&ends, "format")? == "c600-k2-ends-1", "unknown ends format")?;
-        let (shdr, sbodies) = read_chain(&stream_b, "c600-k2-evidence-1", "private stream")?;
-        let (chdr, mut cbodies) = read_chain(&choices_b, "c600-k2-choices-1", "private choices")?;
         ensure(field(&ends, "header")? == &shdr && ["attempt", "build", "fixture", "unit"].iter().all(|k| field(&chdr, k).ok() == field(&shdr, k).ok()), "header mismatch across record files")?;
         let want_att = sha256_hex(format!("{}.evidence-{seg}", unit_name.replace('/', ".")).as_bytes());
         ensure(string(&shdr, "unit")? == unit_name && string(&shdr, "attempt")? == want_att, "private record belongs to another unit or attempt")?;
         ensure(string(&shdr, "build")? == prog, "private record belongs to another run")?;
         known(string(&shdr, "fixture")? == start_files, "the start facts are those of another start")?;
         if let Some(kind) = evidence::foreign(&sbodies) { return Err(missing(format!("the program wrote rows that this judge does not know: {kind}"))); }
+        let mut numbered = BTreeSet::new();
+        let mut inputs = BTreeSet::new();
+        for choice in &cbodies {
+            let kind = string(choice, "kind")?;
+            match kind {
+                "look" | "delivery" | "decision" | "press" | "pressed" => {
+                    let id = nat(choice, if kind == "pressed" { "press" } else { kind })?;
+                    ensure(id > 0 && numbered.insert((kind, id)), "a repeated choice number")?;
+                }
+                "dropped" => (),
+                _ => return Err(missing("unknown driver choice")),
+            }
+            if kind == "press" { ensure(inputs.insert(nat(choice,"row")?), "an input row was used twice")?; }
+        }
+        known(log.iter().filter(|r| is(r,"input")).all(|r| nat(r,"n").is_ok_and(|n| inputs.contains(&n))),
+            "a driver input without its press")?;
+        let held = held(&log);
         for press in cbodies.iter_mut().filter(|r| string(r, "kind").ok() == Some("press")) {
             let row = nat(press, "row").ok().and_then(|n| log.get((n as usize).wrapping_sub(1)));
-            let put = row.filter(|r| string(r, "kind").ok() == Some("input")).and_then(|r| keys(r.get("action")?));
-            if let (Some(put), Value::Object(own)) = (put, press) { own.insert("keys".into(), put); }
+            let input = row.filter(|r| is(r,"input")).and_then(|r| r.get("action")).ok_or_else(|| missing("no input for a driver press"))?;
+            let down = Some(Value::Bool(held.contains(&nat(press, "row")?)));
+            let own = [("keys", keys(input)), ("input", input.get("do").cloned()), ("key", input.get("key").cloned()), ("held", down)];
+            if let Value::Object(press) = press {
+                for (name, to) in own {
+                    press.remove(name);
+                    if let Some(to) = to { press.insert(name.into(), to); }
+                }
+            }
         }
         for l in list(&ends, "launches")? {
             let w = field(l, "works")?;
@@ -469,10 +596,17 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             let sj = pair(seal).ok_or_else(|| missing("unreadable seal of the solve journal"))?.1;
             ensure(sj == string(&end_solves[i], "journal")?, "closing sealed journal disagrees with ends")?;
             check_seal(&read_capped(&folder.join("journal"), 256 << 20, "solve journal")?, seal, "solve journal")?;
+            let notes = folder.join(c600_session::NOTES);
+            if let Some(seal) = sealed_f.get(&format!("{rel}/{}",c600_session::NOTES)) {
+                check_seal(&read_capped(&notes, 256 << 20, "origin notes")?, seal, "origin notes")?;
+            } else {
+                known(!notes.try_exists()?, "origin notes without a closing seal")?;
+            }
             folders.push(folder);
             rels.push(rel);
         }
         let (ev_out, lost) = if task == "ES" { evidence::evidence_to_exit(&stream_p, &ends_p, &folders)? } else { (crate::evidence(&stream_p, &ends_p, &folders)?, vec![]) };
+        known_exits(&log, &mut sbodies, &cbodies);
         if field(&ev_out, "works")?.get("dispatch") == Some(&Value::Null) || field(&ev_out, "works")?.get("job") == Some(&Value::Null) {
             return Err(missing("unconfirmed work counts in evidence"));
         }
@@ -511,6 +645,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             .ok_or_else(|| bad("start prepared entry missing in replay"))?;
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
         check_targets(entries, prepared, history)?;
+        check_origins(entries, prepared)?;
 
         let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES");
         let (mut pictures, mut unm) = (Vec::new(), Vec::new());
@@ -538,7 +673,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         } else if judged { return Err(missing("no handoff of matched pictures was given")); }
 
         // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
-        let ends = || general_ends(&sbodies, &cbodies, &rested(&log, &sbodies));
+        let ends = || general_ends(&sbodies, &cbodies);
         let general = || ends().and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared));
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
@@ -659,22 +794,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_key_is_down_until_it_is_let_go() {
+        let input = |what: &str, key: &str| object([("kind", text("input")), ("action", object([("do", text(what)), ("key", text(key))]))]);
+        let let_go = |still: &[&str]| object([("kind", text("let go")), ("outcome", Value::Array(still.iter().map(|key| text(key)).collect()))]);
+        let click = || input("click", "left");
+        let log = [
+            click(), input("hold", "Shift"), click(), let_go(&["Shift"]), click(), let_go(&[]), click(), // 7
+            input("hold", "Shift"), input("hold", "K"), input("release", "K"), click(), input("release", "Shift"), click(),
+        ];
+        assert_eq!(held(&log), BTreeSet::from([3, 5, 9, 10, 11, 12]));
+    }
+
+    #[test]
     fn nothing_passes_over_an_end_that_nobody_knows() {
         let row = |kind: &str, own: &[(&str, Value)]| {
             let fields = [("kind", text(kind)), ("launch", int(2))].into_iter().chain(own.iter().cloned());
             Value::Object(fields.map(|(k, v)| (k.to_owned(), v)).collect())
         };
-        let ends = |rows: &[Value], choices: &[Value]| general_ends(rows, choices, &BTreeSet::new());
+        let ends = general_ends;
         let whole = [row("stop", &[("lost", int(0))]), row("exit", &[("code", int(0))])];
         let cases = [
             (vec![row("exit", &[("code", int(1))])], vec![]),
             (vec![row("stop", &[("lost", int(3))])], vec![]),
             (vec![row("end", &[("fate", text("unknown_outcome"))])], vec![]),
+            (vec![row("rend", &[("fate", text("unknown_outcome"))])], vec![]),
+            (vec![row("outcome", &[("fate", text("failed"))])], vec![]),
+            (vec![row("outcome", &[("fate", text("unknown_outcome"))])], vec![]),
             (whole.to_vec(), vec![row("press", &[("press", int(1)), ("at", int(5)), ("outcome", text("unknown"))])]),
         ];
         for n in 1..=11 {
             let task = format!("M{n}");
             passes(&task, m1::Outcome::Passed, || ends(&whole, &[])).unwrap();
+            for fate in ["completed", "cancelled", "refused"] {
+                passes(&task, m1::Outcome::Passed, || ends(&[row("outcome", &[("fate", text(fate))])], &[])).unwrap();
+            }
             for (rows, choices) in &cases {
                 assert_eq!(passes(&task, m1::Outcome::Passed, || ends(rows, choices)).unwrap_err().exit, 4, "{task}");
                 // What failed stays failed, and what is not proven stays so.

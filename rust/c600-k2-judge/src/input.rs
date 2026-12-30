@@ -114,13 +114,23 @@ impl Notes {
                 return Err(missing(format!("the origin of action {order} has two notes")));
             }
         }
-        let (origin, import) = found
-            .filter(|(origin, _)| *origin != Value::Null)
-            .ok_or_else(|| missing(format!("the origin of action {order} is not recorded")))?;
-        check_origin(&origin)?;
+        let (origin, import) = found.ok_or_else(|| missing(format!("the origin of action {order} is not recorded")))?;
+        if origin != Value::Null { check_origin(&origin)?; }
         self.counted += 1;
         Ok((origin, import))
     }
+}
+
+/// The same calendar and precision as the writer. Never compare the date to this machine's clock.
+fn utc(stamp: &str) -> bool {
+    let b = stamp.as_bytes();
+    if b.len() != 20 || [b[4], b[7], b[10], b[13], b[16], b[19]] != *b"--T::Z" { return false }
+    let number = |from, to| b[from..to].iter().try_fold(0u32, |n, x| x.is_ascii_digit().then(|| 10*n + u32::from(x-b'0')));
+    let (Some(y), Some(m), Some(d)) = (number(0,4), number(5,7), number(8,10)) else { return false };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m { 2 => 28 + u32::from(leap), 4|6|9|11 => 30, 1..=12 => 31, _ => 0 };
+    y >= 1970 && (1..=days).contains(&d) && number(11,13).is_some_and(|h| h < 24)
+        && [14,17].into_iter().all(|i| number(i,i+2).is_some_and(|n| n < 60))
 }
 
 /// The order, the digest, the origin and optional import mark of a line, with or without its end.
@@ -133,7 +143,7 @@ fn note(line: &[u8]) -> Option<(u64, String, Value, Option<String>)> {
     };
     let fits = note.as_object()?.len() == 5 + usize::from(import.is_some())
         && note.canonical().as_bytes() == line
-        && note.get("utc")?.as_str()?.len() == 20
+        && utc(note.get("utc")?.as_str()?)
         && note.get("v")? == &Value::Int(1);
     let order = u64::try_from(note.get("order")?.as_i64()?).ok()?;
     fits.then_some((order, note.get("digest")?.as_str()?.to_owned(), note.get("origin")?.clone(), import))
@@ -184,7 +194,11 @@ impl Input {
     }
 
     // Notes are separate, fallible evidence. Do not guess an origin from the row.
-    pub fn origin(&mut self, hash: &str, order: u64) -> Result<(Value, Option<String>)> {
+    pub fn origin(&mut self, hash: &str, order: u64, preparing: bool) -> Result<(Value, Option<String>)> {
+        // The host removes notes of the initial practice setup before opening the copy.
+        if preparing && !self.notes.as_ref().is_some_and(|notes| notes.lines.binary_search_by_key(&order, |p| p.0).is_ok()) {
+            return Ok((Value::Null, None));
+        }
         self.notes.as_mut().ok_or_else(|| missing("missing origin notes"))?.origin(hash, order)
     }
 
@@ -198,8 +212,9 @@ fn check_origin(origin: &Value) -> Result<()> {
     let fields = match string(origin, "kind")? {
         "turn" | "typed" | "workspace" | "repair" | "import" => 1,
         "macro" => {
-            ensure(string(origin, "record")?.starts_with("macro/"), "macro origin")?;
-            nat(origin, "version")?;
+            ensure(string(origin, "record")?.strip_prefix("macro/").is_some_and(|name| !name.is_empty()), "macro origin")?;
+            if origin.get("version").is_none_or(|v| *v==Value::Null) { return Err(missing("macro origin has no version")) }
+            ensure(nat(origin, "version")? > 0, "macro version")?;
             3
         }
         "script" => {

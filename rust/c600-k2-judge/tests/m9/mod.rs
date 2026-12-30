@@ -205,6 +205,55 @@ fn m9_a_whole_unit_passes() {
 }
 
 #[test]
+fn attack_real_files() {
+    for (name, verdict, expected) in [("good","pass",0), ("bad","fail",2)] {
+        let p = unit(&format!("m9-attack-{name}"), "m9", Check {verdict, ..GOOD});
+        assert_eq!(p.verdict("whole.json").0,expected);
+        for path in [p.record_dir.join("stream.jsonl"),p.record_dir.join("choices.jsonl"),p.unit_dir.join("evidence/log-1.jsonl")] {
+            let bytes = fs::read(&path).unwrap();
+            attack::changes(&bytes,|kind,i,edited| {
+                fs::write(&path,edited).unwrap();
+                let opts = c600_k2_judge::UnitOptions { world:Some(&p.world_dir), record:Some(&p.record_dir), handoff:Some(&p.handoff_file) };
+                let out = p.root.join("mutation.json");
+                let result = c600_k2_judge::unit(&p.unit_dir,&p.start_file,&out,opts);
+                assert!(matches!(result,Err(f) if matches!(f.exit,2|4)), "{name} {kind} row {i}");
+                fs::remove_file(out).unwrap();
+            });
+            fs::write(&path,bytes).unwrap();
+        }
+    }
+}
+
+/// The whole unit again after each change of a row, with everything closed over it as the driver does. Only what gives back the rows of
+/// the good unit can pass.
+#[test]
+fn attack_real_files_that_were_sealed_again() {
+    let whole = unit("m9-again-good", "m9", GOOD);
+    let good = [whole.record_dir.join("stream.jsonl"), whole.record_dir.join("choices.jsonl")].map(|path| bodies(&path).1);
+    // The run failed, or a file that its report counts has no row.
+    let mut count = 0;
+    for (name, code) in [("failed", 2), ("open", 4)] {
+        let p = unit(&format!("m9-again-{name}"), "m9", if code == 2 { Check { verdict: "fail", ..GOOD } } else { GOOD });
+        if code == 4 { p.edit(|stream, _, _| stream.retain(|r| !is(r, "rfile") || r.get("state") != Some(&hash(NAMED[3])))) }
+        let twin = [p.record_dir.join("stream.jsonl"), p.record_dir.join("choices.jsonl")].map(|path| bodies(&path).1);
+        assert_eq!(p.verdict("twin.json").0, code, "{name}");
+        for (file, rows) in twin.iter().enumerate() {
+            attack::edits(rows, 6, |what, i, edited| {
+                // A record without the first or the last row of its launch has no end that could be sealed.
+                if edited == good[file] || matches!(what, "omit") && (is(&rows[i], "launch") || is(&rows[i], "exit")) { return }
+                p.edit(|stream, choices, _| {
+                    (*stream, *choices) = (twin[0].clone(), twin[1].clone());
+                    if file == 0 { *stream = edited } else { *choices = edited }
+                });
+                count += 1;
+                let (now, said) = p.verdict(&format!("edited-{count}.json"));
+                assert!(matches!(now, 2 | 4), "{name} {file} {what} row {i}: {said}");
+            });
+        }
+    }
+}
+
+#[test]
 fn m9_the_run_is_bound_to_the_imported_files() {
     // The import left out a claim file and says so, and then it says that there was one more than the rows tell.
     for (tag, count, wanted) in [("m9-left-out", 4, "FPPPP"), ("m9-untold", 5, "UPPPP")] {

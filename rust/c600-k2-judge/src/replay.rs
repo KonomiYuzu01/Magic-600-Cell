@@ -12,6 +12,8 @@ pub(crate) struct Fold<'a> {
     labels: Vec<i32>,
     exact: Option<Exact>,
     poses: Option<Poses>,
+    partial_word: Option<(u64, Vec<i32>)>,
+    entrance: Option<Entrance>,
     on: bool,
     pub hash: String,
     epoch: u64,
@@ -24,6 +26,15 @@ pub(crate) struct Fold<'a> {
     strict: bool,
     /// The policy that each action set which set one.
     policies: Vec<(u64, String)>,
+}
+
+/// An entrance and its inverse change mode only. Discard this proof on any other mechanical step.
+struct Entrance {
+    parent: u64,
+    order: u64,
+    witness: Value,
+    full: String,
+    jumble: String,
 }
 
 fn orbits(tx: &Value) -> Result<Vec<usize>> {
@@ -67,6 +78,8 @@ impl<'a> Fold<'a> {
             labels,
             exact: None,
             poses: None,
+            partial_word: None,
+            entrance: None,
             on: false,
             epoch,
             epochs: HashSet::from([epoch]),
@@ -187,9 +200,13 @@ impl<'a> Fold<'a> {
             entry = prior.entry;
             ensure(entry != 0 && applied > 0 && applied <= prior.applied, "partial undo outside the head entry")?;
             applied = prior.applied - applied;
-            let original = letters(self.kernel, &index.action(entry)?)?;
+            if self.partial_word.as_ref().is_none_or(|(at,_)| *at != entry) {
+                self.partial_word = Some((entry,letters(self.kernel, &index.action(entry)?)?));
+            }
+            let original = &self.partial_word.as_ref().unwrap().1;
             ensure(
-                original[applied as usize..prior.applied as usize].iter().rev().map(|m| -*m).eq(moves.iter().copied()),
+                original.get(applied as usize..prior.applied as usize)
+                    .is_some_and(|suffix| suffix.iter().rev().map(|m| -*m).eq(moves.iter().copied())),
                 "partial undo differs from head suffix",
             )?;
         }
@@ -208,6 +225,16 @@ impl<'a> Fold<'a> {
     fn cross(&mut self, index: &mut Index, action: &Value, undo: bool, again: bool) -> Result<()> {
         let exit = string(action, "kind")? == "exit";
         ensure(self.on == (exit != undo), "wrong crossing direction")?;
+        let order = nat(action,"order")?;
+        if let Some(proof) = &mut self.entrance {
+            if (if undo { order == proof.order } else { index.head == proof.parent })
+                && field(action,"crossing")? == &proof.witness {
+                proof.order = order;
+                self.on = !self.on;
+                return Ok(())
+            }
+        }
+        self.entrance = None;
         self.pin()?;
         let exact = self.exact.as_ref().unwrap();
         let first = self.poses.is_none();
@@ -224,6 +251,12 @@ impl<'a> Fold<'a> {
             ensure(poses.project(exact, false)? == self.labels, "crossing labels do not agree with poses")?;
         }
         self.on = !self.on;
+        if !exit && !undo && !again {
+            self.entrance = Some(Entrance {
+                parent: index.head, order, witness: field(action,"crossing")?.clone(),
+                full: self.hash.clone(), jumble: poses.hash(exact),
+            });
+        }
         if exit {
             let record = field(action, "crossing")?;
             ensure(
@@ -345,6 +378,7 @@ impl<'a> Fold<'a> {
                 "inverse payload",
             )?;
         }
+        if mechanical && original != "crossing" { self.entrance = None; }
         let effect = match original {
             "commit" => self.full(index, action, undo, &locks)?,
             "crossing" | "exit" => {
@@ -363,7 +397,9 @@ impl<'a> Fold<'a> {
         if mechanical {
             self.state += 1;
             index.move_head(tx, effect.entry, effect.applied)?;
-            self.hash = if self.on {
+            self.hash = if let Some(proof) = &self.entrance {
+                if self.on { proof.jumble.clone() } else { proof.full.clone() }
+            } else if self.on {
                 self.poses.as_ref().unwrap().hash(self.exact.as_ref().unwrap())
             } else {
                 labels_hash(&self.labels)
@@ -426,6 +462,8 @@ impl<'a> Fold<'a> {
         }
         Ok(object([
             ("home",Value::Object(home)),
+            ("stored_layout", Value::Bool(string(tx,"row")? == "work.layout.set" && history == "layout"
+                && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]))),
             ("orbits",field(tx,"orbits")?.clone()),
             ("frame", int(frame)),
             ("number", field(tx, "order")?.clone()),
