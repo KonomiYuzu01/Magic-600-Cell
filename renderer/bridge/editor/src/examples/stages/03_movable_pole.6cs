@@ -1,0 +1,62 @@
+edition "6cs-1";
+# Compactified stereographic projection maps S^3 smoothly into a 3-ball around a one-number movable pole without spikes.
+# It teaches monotone stereographic unfolding r' = R*r_s/(1+r_s): sliding pole_turn turns caps inside out without fold-back.
+# In binary32, 4 Newton steps give 4D norm and 6 steps give 3D radius within 2e-7 past 0.05 (~0.015% of S^3 excluded at the pole).
+# Change pole_turn (~24"0" for +w, ~24"0.75", or ~24"1" for +x) to slide the pole, and ball_radius (~24"1.75" or ~24"2.5") to resize.
+stage vertex movable_pole ops 68 overdraw 108;
+
+export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {
+    let pole_turn = ~24"0.75";
+    let ball_radius = ~24"2.25";
+    let x_sq = approx_mul(x, x);
+    let y_sq = approx_mul(y, y);
+    let z_sq = approx_mul(z, z);
+    let w_sq = approx_mul(w, w);
+    let xy_sq = approx_add(x_sq, y_sq);
+    let zw_sq = approx_add(z_sq, w_sq);
+    let norm_sq = approx_add(xy_sq, zw_sq);
+    let origin_guard = exclude(norm_sq, ~24"0.000244140625");
+    # Four Newton steps refine ||(x, y, z, w)|| to within 2e-7 in binary32 on the mesh.
+    let norm = repeat(4, ~24"1", fn(guess: Approx<P24>) -> Approx<P24> {
+        let quotient = approx_div(norm_sq, guess);
+        let sum = approx_add(guess, quotient);
+        return approx_mul(~24"0.5", sum);
+    });
+    let unit_x = approx_div(x, norm);
+    let unit_y = approx_div(y, norm);
+    let unit_z = approx_div(z, norm);
+    let unit_w = approx_div(w, norm);
+    let turn_sq = approx_mul(pole_turn, pole_turn);
+    let pole_den = approx_add(~24"1", turn_sq);
+    let twice_turn = approx_add(pole_turn, pole_turn);
+    let pole_x = approx_div(twice_turn, pole_den);
+    let pole_w_num = approx_sub(~24"1", turn_sq);
+    let pole_w = approx_div(pole_w_num, pole_den);
+    let x_cos = approx_mul(pole_w, unit_x);
+    let w_sin = approx_mul(pole_x, unit_w);
+    let turned_x = approx_sub(x_cos, w_sin);
+    let x_sin = approx_mul(pole_x, unit_x);
+    let w_cos = approx_mul(pole_w, unit_w);
+    let turned_w = approx_add(x_sin, w_cos);
+    let pole_gap = approx_sub(~24"1", turned_w);
+    let pole_guard = exclude(pole_gap, ~24"0.00390625");
+    let tx_sq = approx_mul(turned_x, turned_x);
+    let uy_sq = approx_mul(unit_y, unit_y);
+    let uz_sq = approx_mul(unit_z, unit_z);
+    let txy_sq = approx_add(tx_sq, uy_sq);
+    let r3_sq = approx_add(txy_sq, uz_sq);
+    let r3_part = approx_mul(~24"0.875", r3_sq);
+    let r3_seed = approx_add(~24"0.125", r3_part);
+    # Six Newton steps refine sqrt(1 - turned_w^2) to compactify stereographic radius r_s / (1 + r_s).
+    let r3 = repeat(6, r3_seed, fn(rad_guess: Approx<P24>) -> Approx<P24> {
+        let rad_quot = approx_div(r3_sq, rad_guess);
+        let rad_sum = approx_add(rad_guess, rad_quot);
+        return approx_mul(~24"0.5", rad_sum);
+    });
+    let compact_den = approx_add(pole_gap, r3);
+    let factor = approx_div(ball_radius, compact_den);
+    let out_x = approx_mul(factor, turned_x);
+    let out_y = approx_mul(factor, unit_y);
+    let out_z = approx_mul(factor, unit_z);
+    return record { x = out_x, y = out_y, z = out_z };
+}
