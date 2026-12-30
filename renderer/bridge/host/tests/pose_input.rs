@@ -1,5 +1,7 @@
 //! Tests and real-state proofs for `c600_shell_host::panels::pose_input` (K2 V1-04).
 
+mod clock;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -851,7 +853,15 @@ fn cooperative_cancellation_and_host_job_slot() {
 
     // Rule 7: PoseTreeJobs replaces waiting request, caps live jobs at <=2, and computes only the latest one's tree.
     let jobs = PoseTreeJobs::new(Arc::clone(&s.ctx), M6H_JOB_VIEW);
-    let t0 = Instant::now();
+    let (gate, pass) = clock::Gate::new();
+    assert!(jobs
+        .submit_work(70, "gate".into(), move |_, _| {
+            pass.block();
+            Err(PoseInputRefusal::EngineError("gate".into()))
+        })
+        .unwrap()
+        .is_none());
+    gate.wait_arrived("pose tree worker entered gated job 70");
     let first = PoseTreeRequest {
         piece: 0,
         word: vec![ia_twist(s, 0, 0); 2000].into(),
@@ -859,7 +869,9 @@ fn cooperative_cancellation_and_host_job_slot() {
         factor: TreeFactor::Left,
         eval_budget: None,
     };
-    assert!(jobs.submit(71, first).unwrap().is_none());
+    gate.check_call("submit 71 waited for running worker", || {
+        assert!(matches!(jobs.submit(71, first).unwrap(), Some(PoseTreeAnswer::Replaced { job: 70, by: 71 })));
+    });
     let second = PoseTreeRequest {
         piece,
         word: Arc::from(vec![cap0[j1].clone()]),
@@ -867,26 +879,18 @@ fn cooperative_cancellation_and_host_job_slot() {
         factor: TreeFactor::Left,
         eval_budget: None,
     };
-    assert!(matches!(jobs.submit(72, second).unwrap(), Some(PoseTreeAnswer::Replaced { job: 71, by: 72 })));
-    assert!(t0.elapsed() < Duration::from_millis(200));
+    gate.check_call("submit 72 waited for running worker", || {
+        assert!(matches!(jobs.submit(72, second).unwrap(), Some(PoseTreeAnswer::Replaced { job: 71, by: 72 })));
+    });
     assert!(jobs.jobs().len() <= 2);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut got_e2 = false;
-    while Instant::now() < deadline {
-        if let Some(ans) = jobs.take_answer() {
-            match ans {
-                PoseTreeAnswer::Ready(done) => {
-                    assert_eq!(done.job, 72);
-                    assert_eq!(done.tree.drawing().0.len(), 2);
-                    got_e2 = true;
-                    break;
-                }
-                other => panic!("unexpected answer: {other:?}"),
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(got_e2);
+    gate.release("submit waited for running worker");
+    let done = clock::wait_until("pose tree job 72 ready", || match jobs.take_answer() {
+        Some(PoseTreeAnswer::Ready(done)) => Ok(done),
+        Some(other) => panic!("unexpected answer: {other:?}"),
+        None => Err(jobs.jobs().len()),
+    });
+    assert_eq!(done.job, 72);
+    assert_eq!(done.tree.drawing().0.len(), 2);
 }
 
 #[test]
@@ -1147,15 +1151,18 @@ fn v1c_07_provenance_loop_checks_cancel_and_slot_drop_does_not_wait() {
     assert!(got_last);
     assert!(events <= 2, "V1C-07: burst produced {events} replies instead of <= 2");
 
-    // 2. Dropping while running a heavy word returns immediately without joining.
+    // 2. Dropping while running a held job returns immediately without joining.
+    let _ = (heavy_word, solved);
     let jobs2 = PoseTreeJobs::new(Arc::clone(&s.ctx), M6H_JOB_VIEW);
-    let heavy =
-        PoseTreeRequest { piece: 0, word: heavy_word, start: solved, factor: TreeFactor::Left, eval_budget: None };
-    jobs2.submit(1, heavy).unwrap();
-    std::thread::sleep(Duration::from_millis(15));
-    let t0 = Instant::now();
-    drop(jobs2);
-    assert!(t0.elapsed() < Duration::from_millis(50), "V1C-07: drop waited {:?}", t0.elapsed());
+    let (gate, pass) = clock::Gate::new();
+    jobs2
+        .submit_work(1, "held".into(), move |_, _| {
+            pass.block();
+            Err(PoseInputRefusal::EngineError("gate".into()))
+        })
+        .unwrap();
+    gate.wait_arrived("pose tree worker entered job 1");
+    gate.did_not_wait("V1C-07: drop waited for running worker", || drop(jobs2));
 }
 
 /// Release-build measurement (Rule 13 / V1C-14): genuine replayed workloads only, shared progress-checked witness

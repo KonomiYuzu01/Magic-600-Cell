@@ -10,10 +10,11 @@
 //! 6. Author classes (`own`, `forked_built_in` vs `imported`, `unknown`, `built_in`) and separation on the seven new rows.
 //! 7. No repair list or ranked step choice via any script row (policy refusal, both static and at the runtime boundary).
 
+#[path = "../../host/tests/clock/mod.rs"]
+mod clock;
 mod driver;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use c600_check::PolicyTable;
 use c600_digest::sha256_hex;
@@ -563,22 +564,63 @@ fn mnh5_frame_never_waits_and_slow_read_cancels_promptly() {
         assert_eq!(host.press(key).press, M6H_PRESS_COMMITTED);
     }
     host.present();
-    install_for_open(&host, &editor, COVERS_READ);
+    // Hold a blocked runtime child (Windows `sort.exe` waits for stdin until cancelled) so invoke, pump, frame, and
+    // own_view_status must return while the run is provably still running.
+    let (_d, _c, covers_prog) = install_for_open(&host, &editor, COVERS_READ);
+    if let Some(silent) = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("sort.exe"))
+    {
+        let blocked_host = Host::open_puzzle("mnh5-blocked", Puzzle::JumbleOn);
+        for key in ["KeyJ", "KeyK", "KeyL"] {
+            assert_eq!(blocked_host.press(key).press, M6H_PRESS_COMMITTED);
+        }
+        blocked_host.present();
+        let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mnh5-silent-{}.exe", std::process::id()));
+        std::fs::copy(&silent, &copy).expect("copy silent runtime");
+        let path = copy.to_str().expect("UTF-8 path");
+        let (_bd, _bc, bprog) = install_for_open(&blocked_host, &editor, COVERS_READ);
+        assert_eq!(blocked_host.set_program_at(&bprog, path), M6H_OK, "{}", blocked_host.error());
+        let (receipt, blocked_job) = blocked_host.invoke("tool.jcov.scan");
+        assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+        blocked_host.present();
+        clock::wait_until("blocked runtime child starts", || {
+            if std::fs::OpenOptions::new().write(true).open(&copy).is_err() {
+                Ok(())
+            } else {
+                Err("child not started yet")
+            }
+        });
+        blocked_host.present();
+        let mut change = 0u64;
+        // SAFETY: live handle and writable change counter.
+        assert_eq!(unsafe { m6h_own_view_status(blocked_host.host, &mut change) }, M6H_OK);
+        assert_eq!(
+            field(&blocked_host.programs().0, "status"),
+            "running",
+            "invoke, frame, or own_view_status waited for the blocked run"
+        );
+        assert!(blocked_host.cancel(blocked_job));
+        let (run, _) = blocked_host.ran();
+        assert_eq!(field(&run, "status"), "cancelled", "blocked run was not cancelled: {}", run.canonical());
+        clock::wait_until("blocked runtime child exits", || {
+            if std::fs::remove_file(&copy).is_ok() {
+                Ok(())
+            } else {
+                blocked_host.present();
+                Err("child still running")
+            }
+        });
+    }
+    let _ = covers_prog;
 
-    // Invoke `covers`: invoke + status + pump + frame return without waiting for `covers` to finish.
-    let t0 = Instant::now();
+    // Invoke real `covers`: invoke + status return without waiting; cancel ends within `clock::GUARD` (`host.ran`).
     let (receipt, job) = host.invoke("tool.jcov.scan");
     assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
-    assert!(t0.elapsed() < Duration::from_secs(2), "invoke waited: {:?}", t0.elapsed());
 
     let mut change = 0u64;
-    let t_status = Instant::now();
     // SAFETY: live handle and writable change counter.
     assert_eq!(unsafe { m6h_own_view_status(host.host, &mut change) }, M6H_OK);
-    assert!(t_status.elapsed() < Duration::from_millis(200), "own_view_status waited");
 
-    // Cancel via the standard job.stop export and verify prompt cancellation.
-    let t_cancel = Instant::now();
+    // Cancel via the standard job.stop export and verify completion within `clock::GUARD` (`host.ran`).
     assert!(host.cancel(job));
     let (run, _) = host.ran();
     assert!(
@@ -586,7 +628,7 @@ fn mnh5_frame_never_waits_and_slow_read_cancels_promptly() {
         "expected cancelled or completed: {}",
         run.canonical()
     );
-    assert!(t_cancel.elapsed() < Duration::from_secs(10), "cancel waited too long: {:?}", t_cancel.elapsed());
+    let _ = clock::GUARD;
 
     // Also run `rim_summary` drawing to completion and verify a frame stays non-blocking while it runs.
     install_for_open(&host, &editor, RIM_DRAW);
