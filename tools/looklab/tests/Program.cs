@@ -483,6 +483,8 @@ internal static partial class Program
         tests.AddRange(K2P3Tests());
         tests.AddRange(K2FilesTests());
         tests.AddRange(K2FaultsATests());
+        // K2, D-088, D-089 and D-106: what a crash, an unknown end or an undo across a new solve leaves.
+        tests.AddRange(K2LeftMixTests());
         // K2 wiring package P7-05: cap cell notation and named repair columns.
         tests.AddRange(K2P7NameTests());
         // K2 wiring package P4: the view, the lost focus, and what the window lets go of.

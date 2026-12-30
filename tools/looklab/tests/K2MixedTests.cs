@@ -111,6 +111,13 @@ internal static partial class Program
         public SentCall Send(string row, string args, UserEvent asked, string expect) => gate.Send(row, args, asked, expect);
         public HostPreview? Preview() => HostPreview.Read(state);
         public string? Held() => Away;
+        // What the solve's history says, and what the pending preview is of: the host's own state names it, unless a test does.
+        public Func<SolveTold<SolveHistoryPage>?>? Heads;
+        public string? Origin;
+        public SolveTold<SolveHistoryPage>? Head() => Heads?.Invoke();
+        public string? PreviewResult(ulong id) => $"{{\"type\":\"preview\",\"preview\":{id},\"stale\":false,\"value\":null,\"effect\":{{\"origin\":" + (Origin ?? JsonNode.Parse(state)!["origin"]?.ToJsonString() ?? "null") + "}}";
+        // Another window staged the scramble, and went.
+        public void Staged() { Shows(K2MixScramble, steps[++at]); ((ISessionHost)this).Read(); }
         public void Tell() => Told++;
 
         // One step of the mix and one frame of the host, for as long as it goes on.
@@ -185,7 +192,7 @@ internal static partial class Program
     private static void K2MixedACommitThatIsNotKnownIsNotSaid()
     {
         (K2MixHost host, SessionLifecycle life, SolveMix mix, _) = K2MixBegin(); host.Refuses[K2MixCommit] = "KN5:unknown_outcome.commit_fate: the commit's end is not known"; host.Run(mix);
-        Equal(mix.At, MixAt.Unknown); Equal(life.Mixing!.Title, "It is not known whether the solve is mixed"); Sequence(life.Mixing!.Answers, new[] { SessionLifecycle.CloseWord }, "an unknown end offers a second mix");
+        Equal(mix.At, MixAt.Unknown); Equal(life.Mixing!.Title, "It is not known whether the solve is mixed"); Sequence(life.Mixing!.Answers, new[] { "[" + SessionLifecycle.Exit + "]", SessionLifecycle.CloseWord }, "an unknown end offers a second mix");
         int calls = host.Calls.Count; mix.Again(K2P2Press); mix.Step(); Equal(host.Calls.Count, calls, "an unknown end is mixed again");
         // The receipt is lost, and the preview says committed.
         (host, life, mix, _) = K2MixBegin(); host.Bends = (row, step) => { if (row == K2MixCommit) step["receipts"]!["receipts"] = new JsonArray(); return step; }; host.Run(mix);

@@ -219,6 +219,8 @@ internal sealed class SessionLifecycle
     private string? questioned, practised, copy;
     // The solver's yes gives texts up right now: no other row begins.
     private bool choosing;
+    // When the history of this opening is asked next for a mix that another window left in the middle (StepMix), or null.
+    private double? looks;
     // The frame of the last try to read what the host went over to.
     private ulong tried;
     // Whether the start names no session and has not asked for the last solve yet, and the steps of its opening.
@@ -254,6 +256,9 @@ internal sealed class SessionLifecycle
     /// <summary>The mix of the solve that was made last, while it runs or the solver has not answered how it ended, or null. It goes
     /// with the opening that it is for (<see cref="Adopt"/>).</summary>
     public SolveMix? Mix { get; private set; }
+    /// <summary>Whether the host left the last solve by itself (<see cref="Follows"/>): nobody was asked then about what the window
+    /// held of it.</summary>
+    public bool ByHost { get; private set; }
     /// <summary>The practice copy's window beside this one, or null where none may start.</summary>
     public PracticeWindow? Beside { get; set; }
     /// <summary>Whether this window was started for a practice copy. It opens that copy and nothing else.</summary>
@@ -306,7 +311,7 @@ internal sealed class SessionLifecycle
         host = null;
         Open = OpenSolve.None;
         ModeChanged = null;
-        (practised, copy, Named, Unread, Mix, plain) = (null, null, null, null, null, false);
+        (practised, copy, Named, Unread, Mix, plain, looks) = (null, null, null, null, null, false, null);
         Opens(null);
         Decline();
     }
@@ -322,7 +327,7 @@ internal sealed class SessionLifecycle
             if (now.Puzzle != wasMode) ModeChanged?.Invoke(wasMode, now.Puzzle);
             return;
         }
-        Mix = null;
+        (Mix, ByHost, looks) = (null, !anew, Open.IsOpen && !Measured && !InCopy ? 0 : null);
         Decline();
         Changed();
     }
@@ -563,7 +568,7 @@ internal sealed class SessionLifecycle
         if (mix == null) return call;
         // Asked about texts or once more, the solver still wants the solve mixed. Only the solve that this very press made is.
         if (call.End == SolveEnd.Asked) Question = Question! with { Mix = mix, Lines = Tells(command, questioned, Question.Drops, mix) };
-        else if (call.End == SolveEnd.Switched && Mixer is { } window) Mix = new SolveMix(window, Mixers[puzzle!], mix, asked);
+        else if (call.End == SolveEnd.Switched && Mixer is { } window) (Mix, looks) = (new SolveMix(window, Mixers[puzzle!], mix, asked), null);
         return call;
     }
 
@@ -584,7 +589,7 @@ internal sealed class SessionLifecycle
     private IReadOnlyList<string> Tells(string command, string? given, IReadOnlyList<Loss> drops, MixWish? mix = null) => (command switch
     {
         New => new[] { PuzzleOf(given) == Jumbling ? "Puzzle: Jumbling" : "Puzzle: Standard", mix == null ? "" : "Mixed: " + (WayOf(PuzzleOf(given) ?? Standard) ?? MixWay.Standard).Words(mix.Turns ?? MixWish.Usual, mix.Seed),
-            Open.IsOpen ? $"The open solve stays as it is. {Label(Resume)} opens it again from {Open.Folder}." : "" }.Where(line => line.Length > 0).ToArray(),
+            Open.IsOpen ? "The open solve stays as it is. " + Reopens : "" }.Where(line => line.Length > 0).ToArray(),
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),
@@ -630,7 +635,8 @@ internal sealed class SessionLifecycle
         get
         {
             if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
-            string? why = mix.Why is { } said ? Plain(said) : null, left = mix.Left is { } still ? (mix.UsesDraft ? "The scramble still stands in the draft: " : "The staged scramble could not be cleared: ") + Plain(still) : null;
+            string? why = mix.Why is { } said ? Plain(said) : null, still = mix.UsesDraft ? "The scramble still stands in the draft" : "The staged scramble could not be cleared",
+                left = mix.Left is not { } kept ? null : kept.Length == 0 ? still + "." : still + ": " + Plain(kept);
             var (title, lines, answers) = mix.At switch
             {
                 MixAt.Mixed => ("The solve is mixed", new[] { left }, new[] { ClearWord, CloseWord }),
@@ -638,8 +644,25 @@ internal sealed class SessionLifecycle
                 MixAt.Failed or MixAt.Stopped => ("The solve is there and still solved", new[] { why, left }, new[] { MixWord, CloseWord }),
                 _ => ("Mixing", new[] { mix.Words, mix.Status, mix.Held }, new[] { StopWord }),
             };
+            // The host only reads this solve until it is opened again, which its own window cannot do. The next start opens it.
+            if (!mix.Live && mix.Shut) (lines, answers) = (lines.Append(Reopens).ToArray(), answers.SkipLast(1).Append(Label(Exit)).Append(CloseWord).ToArray());
             return new SolveQuestion(SolveAsks.Mix, New, title, lines.OfType<string>().ToArray(), answers);
         }
+    }
+
+    // How the open solve is opened again.
+    private string Reopens => $"{Label(Resume)} opens it again from {Open.Folder}.";
+
+    /// <summary>One frame of the window. A solve whose mix another window left in the middle is asked about once after each opening
+    /// (<see cref="SolveMix.Found"/>), but not in a measured run or a practice copy.</summary>
+    public void StepMix()
+    {
+        if (Mix == null && looks is { } due && Mixer is { } window && window.Now >= due)
+        {
+            looks = window.Now + SolveMix.Patience;
+            if (window.Head() is { } head) (looks, Mix) = (null, SolveMix.Found(window, head));
+        }
+        Mix?.Step();
     }
 
     /// <summary>The solver has the answer about the mix, and nothing of it is asked any more.</summary>

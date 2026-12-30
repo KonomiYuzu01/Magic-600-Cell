@@ -236,7 +236,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _sheet.Framed = () =>
         {
             _time?.Step(Now, seat.Waits(), seat.Busy());
-            lifecycle.Mix?.Step();
+            lifecycle.StepMix();
             if (lifecycle.Mix is { Live: false } && seat.Frame.OpenOverlay is null)
             {
                 Mixes(seat, lifecycle);
@@ -396,7 +396,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         {
             lifecycle.Unmix();
             _sheet?.Close();
-            seat.Frame.Say("Mixed: " + mix.Words, false);
+            seat.Frame.Say(mix.Words is { } words ? "Mixed: " + words : "Mixed", false);
         }
         else if (mix.Live || seat.Frame.OpenOverlay is not { } other || other == _sheet)
         {
@@ -516,6 +516,10 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                     Callable.From(() => Mixes(seat, lifecycle)).CallDeferred();
                 }
                 break;
+            // The question comes back where the close is taken back.
+            case SolveAsks.Mix when word == lifecycle.Label(SessionLifecycle.Exit):
+                seat.Run(SessionLifecycle.Exit, null, pressed);
+                break;
             case SolveAsks.Mix when word != SessionLifecycle.CloseWord && pressed is { } again:
                 lifecycle.Mix?.Again(again);
                 break;
@@ -567,8 +571,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     // them. The shell forgets that session's preview, keys, jobs and history and takes the next one over (AdapterSeat.Switched).
     private void Switched(AdapterSeat seat, SessionLifecycle lifecycle)
     {
+        // Where the host left the solve by itself, nobody said yes to losing a typed word: it goes along into the same phase.
+        var typed = lifecycle.ByHost ? ShellAdapters.Draft.Typed : Array.Empty<(string, string)>();
         Clear(seat, lifecycle);
         seat.Switched(lifecycle.Open.EngineRevision);
+        ShellAdapters.Draft.Type(typed);
     }
 
     private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)
@@ -624,6 +631,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             ? library.Answer(_seat.Host) : null;
         public string? PreviewResult(ulong id) => !_seat.Waits() && _seat.Library is { } library && library.PreviewResult(_seat.Host, id) == HostLibrary.Ok
             ? library.Answer(_seat.Host) : null;
+        public SolveTold<SolveHistoryPage>? Head() => !_seat.Waits() && _seat.Library is { } library && _seat.Feed.Last?.Moment is { } present
+            && library.SolveRead(_seat.Host, SolveRequests.History(false, 1), present) is var answer && !_seat.Follow() ? answer as SolveTold<SolveHistoryPage> : null;
         public string? Held() => _seat.Why(D02.ShellPreview.CommitRow, null);
         // The sheet may be closing right now, or another one opening.
         public void Tell() => Callable.From(_tells).CallDeferred();

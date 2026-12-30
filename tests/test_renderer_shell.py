@@ -4849,7 +4849,7 @@ class SolveState(unittest.TestCase):
                          + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
 
     def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
-        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
         self.assertEqual(solve_state.Reader().wrong(self.ledger), [], "renderer/shell/solve-state.json says of these what the "
                                                                       "code does not do")
 

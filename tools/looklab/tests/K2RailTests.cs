@@ -39,6 +39,7 @@ internal static partial class Program
         (nameof(K2RailAQuestionGoesWithItsState), K2RailAQuestionGoesWithItsState),
         (nameof(K2RailFinishedIsSaidFromTheExactAnswer), K2RailFinishedIsSaidFromTheExactAnswer),
         (nameof(K2RailAnOrbitThatTheHostToldOfIsSaid), K2RailAnOrbitThatTheHostToldOfIsSaid),
+        (nameof(K2RailAPressReadsAsAFrameDoes), K2RailAPressReadsAsAFrameDoes),
         (nameof(K2RailWithJumbleOnItIsOffAndSaysWhy), K2RailWithJumbleOnItIsOffAndSaysWhy),
         (nameof(K2RailItReadsOnceForAState), K2RailItReadsOnceForAState),
         (nameof(K2RailTheSampleIsAsItWas), K2RailTheSampleIsAsItWas),
@@ -279,6 +280,18 @@ internal static partial class Program
         Equal(K2RailOpen(one => one.Home(33, all)).Rail.Finished, null, "an old solve is announced"); host = K2RailOpen(one => { one.Home(33, all - 1); one.Home(7, Atlas.Orbits[7].Pieces); }); host.Change(() => host.Orbit = 7); K2RailFrames(host); Equal(host.Rail.Finished, null, "a switch to a finished orbit is announced");
         host.Home(9, Atlas.Orbits[9].Pieces); host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, null, "an orbit that is not worked on is announced");
         host = K2RailOpen(one => one.Home(33, all - 1)); host.Home(33, all); host.Opening = "o2"; host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, null, "another solve's number made it finished");
+    }
+
+    // D-098: a press that comes before the next frame reads the roles itself. What follows from them is the same as in a frame: the
+    // orbit that is worked on now is the one that can become finished, a locked one is not said, and the rail is drawn anew.
+    private static void K2RailAPressReadsAsAFrameDoes()
+    {
+        int own = Atlas.Orbits[33].Pieces, seven = Atlas.Orbits[7].Pieces;
+        K2RailHost host = K2RailOpen(one => one.Home(33, own - 1)); host.Change(() => host.Orbit = 7); int drawn = 0; host.Rail.Changed += () => drawn++;
+        host.Rail.Lock(9); Check(!host.Rail.Due && drawn > 1, "the press reads and draws nothing"); host.Rail.Answer(false); K2RailFrames(host);
+        host.Home(7, seven); host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, 7, "the orbit that was finished after the press is missed");
+        host = K2RailOpen(one => one.Home(33, own - 1)); host.Home(33, own); host.Rail.Take(host.Receipt()); K2RailFrames(host); Equal(host.Rail.Finished, 33);
+        host.Change(() => host.Locked.Add(33)); host.Rail.Lock(9); host.Rail.Answer(false); K2RailFrames(host); Equal(host.Rail.Finished, null, "a locked orbit is still said to be finished");
     }
 
     // Never 5, for an orbit that is not worked on, or that was finished while nobody saw the rail. The host tells of it by the commit

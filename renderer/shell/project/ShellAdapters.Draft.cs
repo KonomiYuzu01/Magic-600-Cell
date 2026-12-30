@@ -28,6 +28,12 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
     public string? Missing => null;
     /// <summary>What a close of the window or a switch of the solve would lose here, by name.</summary>
     public IReadOnlyList<(string Name, string Of)> Unentered => _model?.Unentered ?? Array.Empty<(string, string)>();
+    /// <summary>The typed words with their phases, for a switch that nobody was asked about (<see cref="LifecycleAdapter"/>).</summary>
+    public IReadOnlyList<(string Phase, string Text)> Typed => _model?.Typed ?? Array.Empty<(string, string)>();
+    public void Type(IReadOnlyList<(string Phase, string Text)> words)
+    {
+        foreach (var (phase, text) in words) _model?.Type(phase, text);
+    }
     public IReadOnlyList<string>? Steps(HostWord word) => _model?.Steps(word);
 
     public Control? Part(ChromeFrame frame, CommandRegistry registry)

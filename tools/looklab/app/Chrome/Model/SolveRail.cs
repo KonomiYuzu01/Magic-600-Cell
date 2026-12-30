@@ -197,6 +197,12 @@ public sealed class SolveRail : IRailSource
     public void Step(bool seen, bool waits)
     {
         if (!seen || waits || Off || !Due || present is not { } at) return;
+        Reads(at);
+    }
+
+    // One reading, by a frame or by a press, and all that follows from it.
+    private void Reads(SolveMoment at)
+    {
         bool changed = roles.Wants ? roles.Step(host, at) : counts.Step(host, at);
         if (!Due && present == at) { Finish(); changed = true; }
         if (changed) Safe.Raise(Changed);
@@ -281,7 +287,7 @@ public sealed class SolveRail : IRailSource
     private SolveRoles? Settled(string row)
     {
         string? opening = present?.Opening, why = host.Prepare();
-        if (why == null && present?.Opening == opening && !Off && roles.Wants && present is { } at) { roles.Step(host, at); if (roles.Wants) why = Moved; }
+        if (why == null && present?.Opening == opening && !Off && roles.Wants && present is { } at) { Reads(at); if (roles.Wants) why = Moved; }
         why = present?.Opening != opening ? SessionRows.OtherSession : Off ? JumbleOff : present == null ? SessionRows.NoSession : why ?? (roles.Shown == null ? roles.Untold?.Why ?? NotRead : null);
         if (why == null) return roles.Shown;
         host.Say(row, why);

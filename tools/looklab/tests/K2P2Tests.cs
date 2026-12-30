@@ -580,7 +580,7 @@ internal static partial class Program
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
         Check(Regex.IsMatch(adapter, @"lifecycle\.Changed = \(\) => Switched\(seat, lifecycle\);") && adapter.IndexOf("lifecycle.Changed = ", StringComparison.Ordinal) < adapter.IndexOf("lifecycle.Start()", StringComparison.Ordinal), "a change of the solve does not change the window at once");
         Check(!adapter.Contains("_opened", StringComparison.Ordinal) && !adapter.Contains("public void Step(", StringComparison.Ordinal), "the adapter keeps a switch to be served later");
-        Check(Regex.IsMatch(adapter, @"private void Switched\(AdapterSeat seat, SessionLifecycle lifecycle\)\s*\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(lifecycle\.Open\.EngineRevision\);\s*\}"), "the earlier solve's marks and picks stand while the shell takes the next one over");
+        Check(Regex.IsMatch(adapter, @"private void Switched\(AdapterSeat seat, SessionLifecycle lifecycle\)\s*\{\s*//[^\n]*\s*var typed = [^\n]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(lifecycle\.Open\.EngineRevision\);\s*ShellAdapters\.Draft\.Type\(typed\);\s*\}"), "the earlier solve's marks and picks stand while the shell takes the next one over");
     }
 
     // Read 2, P2-02, -04 and -07: where the shell asks that function. First in every frame and for every input, and again
