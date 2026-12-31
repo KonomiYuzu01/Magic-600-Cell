@@ -600,6 +600,8 @@ internal static partial class Program
         tests.AddRange(K2TipsTests());
         // K2 group B (Q9.4): F1 cursor reference, wrong-name suggestions, find/replace, wrapping.
         tests.AddRange(K2LookupTests());
+        // k2-small: six small things in the window.
+        tests.AddRange(K2SmallTests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

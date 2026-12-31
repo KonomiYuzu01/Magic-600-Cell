@@ -112,6 +112,7 @@ public sealed class SolveOrbit(SeedTable table, IRailHost host, Action<string, s
     private OrbitPart? part;
     private bool due = true;
     private int changes;
+    private int cursor = -1;
     private string? untold;
 
     public event Action? Changed;
@@ -147,7 +148,7 @@ public sealed class SolveOrbit(SeedTable table, IRailHost host, Action<string, s
             if (now is { Mode: not "jumble_off" } && was?.Mode == "jumble_off") Orbit = null;
             Empty();
         }
-        else if ((now.Epoch, now.Identity, now.State, now.Digest) != (was.Epoch, was.Identity, was.State, was.Digest)) { Chosen = null; Again(); }
+        else if ((now.Epoch, now.Identity, now.State, now.Digest) != (was.Epoch, was.Identity, was.State, was.Digest)) { Chosen = null; cursor = -1; Again(); }
         // The pages that are in cannot go on over any change, and a reading that failed may succeed now.
         else if (due || untold != null) Again();
         Safe.Raise(Changed);
@@ -155,7 +156,7 @@ public sealed class SolveOrbit(SeedTable table, IRailHost host, Action<string, s
 
     public void Close() { present = null; Empty(); Safe.Raise(Changed); }
 
-    private void Empty() { (Lines, Left, Chosen) = (null, null, null); Again(); }
+    private void Empty() { (Lines, Left, Chosen, cursor) = (null, null, null, -1); Again(); }
     private void Again() { changes++; (due, untold, part, making) = (true, null, null, new()); }
 
     // Once a frame, after it was drawn: at most one page, and none while the page is out of sight (seen), a turn moves or a key
@@ -180,7 +181,51 @@ public sealed class SolveOrbit(SeedTable table, IRailHost host, Action<string, s
     public void Choose(OrbitLine line)
     {
         if (due || Lines?.Contains(line) != true) { host.Say(SolveStrip.TargetRow, SolveRail.Moved); return; }
+        int at = IndexOf(line.Position);
+        if (at >= 0) cursor = at;
         Pick(Chosen?.Position == line.Position ? null : new OrbitPlace(line.Position, line.Piece));
+    }
+
+    private int IndexOf(int position)
+    {
+        if (Lines is not { } lines) return -1;
+        for (int i = 0; i < lines.Count; i++) if (lines[i].Position == position) return i;
+        return -1;
+    }
+
+    private int CurrentIndex(IReadOnlyList<OrbitLine> lines) =>
+        Chosen is { } place && IndexOf(place.Position) is >= 0 and int found ? found : cursor >= 0 && cursor < lines.Count ? cursor : -1;
+
+    // Steps the marked position by `by` (arrows: by 1 or by 1 row) and marks it as a click does.
+    public int? StepKey(int by)
+    {
+        if (due) { host.Say(SolveStrip.TargetRow, SolveRail.Moved); return null; }
+        if (Lines is not { Count: > 0 } lines) return null;
+        int at = CurrentIndex(lines);
+        int next = at < 0 ? (by < 0 ? lines.Count - 1 : 0) : Math.Clamp(at + by, 0, lines.Count - 1);
+        cursor = next;
+        Pick(new OrbitPlace(lines[next].Position, lines[next].Piece));
+        return next;
+    }
+
+    // Jumps to the start or end of the list (Home / End) and marks it as a click does.
+    public int? JumpEnd(bool last)
+    {
+        if (due) { host.Say(SolveStrip.TargetRow, SolveRail.Moved); return null; }
+        if (Lines is not { Count: > 0 } lines) return null;
+        int next = last ? lines.Count - 1 : 0;
+        cursor = next;
+        Pick(new OrbitPlace(lines[next].Position, lines[next].Piece));
+        return next;
+    }
+
+    // Enter does what a click does on the marked line.
+    public void Enter()
+    {
+        if (due) { host.Say(SolveStrip.TargetRow, SolveRail.Moved); return; }
+        if (Lines is not { Count: > 0 } lines) return;
+        int at = CurrentIndex(lines);
+        Choose(lines[at >= 0 ? at : 0]);
     }
 
     // The place of the sticker that the solver picked in a view, or null: they picked another one, or none.

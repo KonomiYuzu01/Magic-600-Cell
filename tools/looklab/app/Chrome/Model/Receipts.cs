@@ -401,6 +401,9 @@ public sealed class SessionFeed
         using JsonDocument args = J.Parse(receipt.Args);
         // A recording's name and what goes with it stay two arguments.
         if (RecordingCall.Of(row, args.RootElement) is { } call) return call.Line(row);
+        // A prepared preview shows its turn or word as the window writes it elsewhere, never raw packed JSON.
+        if (row == PreviewWords.BuildRow && args.RootElement.TryGetProperty("draft", out JsonElement draft))
+            return CallLine.Echo(row, PreviewDraft(draft));
         var given = new List<string>();
         foreach (CommandArgument argument in command.Arguments)
             if (argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef") && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null && !Packed(value))
@@ -412,6 +415,86 @@ public sealed class SessionFeed
 
     // The arrangement of a step of the hand, which the window packs itself (OverlaySession.Pack): nobody gives or reads it.
     private static bool Packed(JsonElement value) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("hand1", out _);
+
+    // Formats operation.preview's draft operand as the window writes turns and words elsewhere, never raw packed JSON.
+    private static string? PreviewDraft(JsonElement draft)
+    {
+        if (draft.ValueKind != JsonValueKind.Object) return draft.ValueKind == JsonValueKind.String ? draft.GetString() : null;
+        if ((draft.TryGetProperty("letters", out JsonElement list) || draft.TryGetProperty("repair", out list)) && list.ValueKind == JsonValueKind.Array)
+        {
+            var shown = new List<string>();
+            foreach (JsonElement entry in list.EnumerateArray())
+                if (PreviewLetter(entry) is { } turn) shown.Add(turn);
+            return shown.Count == 0 ? null : string.Join(" ", shown);
+        }
+        if (draft.TryGetProperty("recipe", out JsonElement recipe) && recipe.ValueKind == JsonValueKind.Array)
+        {
+            var moves = new List<int>();
+            bool allWords = true;
+            foreach (JsonElement step in recipe.EnumerateArray())
+            {
+                if (step.ValueKind == JsonValueKind.Object && step.TryGetProperty("kind", out JsonElement kind) && kind.GetString() == "word"
+                    && step.TryGetProperty("moves", out JsonElement stepMoves) && stepMoves.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement m in stepMoves.EnumerateArray())
+                        if (m.TryGetInt32(out int letter)) moves.Add(letter);
+                }
+                else allWords = false;
+            }
+            if (allWords)
+            {
+                const int cap = 16;
+                string body = string.Join(", ", moves.Take(cap).Select(m => m.ToString("+0;-0", CultureInfo.InvariantCulture)));
+                return moves.Count <= cap ? $"word[{body}]" : $"word[{body}, \u2026] ({SolveHistory.Counted(moves.Count, "turn")})";
+            }
+            return SolveHistory.Counted(recipe.GetArrayLength(), "step");
+        }
+        if (draft.TryGetProperty("record", out JsonElement record) && record.ValueKind == JsonValueKind.String)
+            return record.GetString() switch
+            {
+                "solving/draft" => "draft",
+                "solving/draft/prepare" => "Prepare",
+                "solving/draft/core" => "Core",
+                "solving/draft/cleanup" => "Cleanup",
+                "jumble/scramble" => "scramble",
+                var other => other,
+            };
+        if (draft.TryGetProperty("macro", out JsonElement macro) && macro.ValueKind == JsonValueKind.Object
+            && macro.TryGetProperty("record", out JsonElement macroRecord) && macroRecord.ValueKind == JsonValueKind.String)
+        {
+            string name = macroRecord.GetString()!;
+            return "macro " + (name.StartsWith("macro/", StringComparison.Ordinal) ? name["macro/".Length..] : name);
+        }
+        if (draft.TryGetProperty("part", out JsonElement part) && part.ValueKind == JsonValueKind.Object
+            && part.TryGetProperty("first", out JsonElement first) && first.TryGetInt64(out long turns))
+            return "first " + SolveHistory.Counted(turns, "turn");
+        return null;
+    }
+
+    private static string? PreviewLetter(JsonElement entry)
+    {
+        if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("cap", out JsonElement capEl)
+            || !capEl.TryGetInt32(out int cap) || cap < 0 || cap >= CapLayout.Caps) return null;
+        if (entry.TryGetProperty("letter", out JsonElement bind))
+        {
+            if (bind.ValueKind == JsonValueKind.Number && bind.TryGetInt32(out int direct)) return new Letter(cap, direct).ToString();
+            if (bind.ValueKind == JsonValueKind.Object)
+            {
+                if (bind.TryGetProperty("request", out JsonElement req) && req.ValueKind == JsonValueKind.String)
+                {
+                    string text = req.GetString()!.TrimEnd('\r', '\n');
+                    int bar = text.LastIndexOf('|');
+                    if (bar >= 0 && int.TryParse(text[(bar + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int parsed))
+                        return new Letter(cap, parsed).ToString();
+                }
+                if (bind.TryGetProperty("item", out JsonElement itemEl) && itemEl.TryGetInt32(out int item))
+                    return new Letter(cap, item).ToString();
+            }
+        }
+        if (entry.TryGetProperty("item", out JsonElement flatItem) && flatItem.TryGetInt32(out int flat))
+            return new Letter(cap, flat).ToString();
+        return CapNaming.Cell(cap);
+    }
 
     public const string OutcomeUnknown = "its outcome is unknown";
 

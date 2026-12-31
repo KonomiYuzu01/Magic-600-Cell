@@ -1334,6 +1334,7 @@ public sealed class ShellChrome
             console = new FeedbackPanel(Feed.Console, FeedbackPanel.Kind.Console, () => frame.Tokens) { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
             console.Input.Visible = false;
             console.Copies = left => { var said = left.Copy(DisplayServer.ClipboardSet); frame.Say(said, said == RunLeft.Gone); };
+            console.Saves = left => { if (ShellAdapters.Macros.NameWord(left.Text, left.Text == null ? RunLeft.Gone : null) is { } why) frame.Say(why, true); };
             place.AddChild(console);
         };
         frame.SetContent("console", place);

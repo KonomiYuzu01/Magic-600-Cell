@@ -49,6 +49,24 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>
         new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
+
+    /// <summary>The lines of a question's losses: each heading once above its items.</summary>
+    public static IEnumerable<string> Lines(IReadOnlyList<Loss> things) =>
+        Under(things).SelectMany(part => part.Things.Select(one => one.Words).Prepend(part.Heading));
+
+    /// <summary>Whether <paramref name="line"/> is one of the loss headings (<see cref="Lost"/> or <see cref="Kept"/>).</summary>
+    public static bool IsHeading(string line) => line == Lost || line == Kept;
+
+    /// <summary>Drops heading items in <paramref name="rows"/> whose heading already appears in <paramref name="above"/>, so a heading never appears twice.</summary>
+    public static IEnumerable<T> WithoutRepeatHeadings<T>(IEnumerable<string> above, IEnumerable<T> rows, Func<T, string?> headingOf)
+    {
+        var seen = new HashSet<string>(above.Where(IsHeading), StringComparer.Ordinal);
+        foreach (var one in rows)
+        {
+            if (headingOf(one) is { } heading && IsHeading(heading) && !seen.Add(heading)) continue;
+            yield return one;
+        }
+    }
 }
 
 /// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes

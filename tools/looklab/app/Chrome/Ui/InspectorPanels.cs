@@ -311,9 +311,11 @@ public sealed partial class FeedbackPanel : VBoxContainer
     public Func<string, IReadOnlyList<string>>? Completer { get; set; }
     // K2: copies what a run left, whole: by Copy on the first line of it, or by the key that copies on any. Null: a console without a host.
     public Action<RunLeft>? Copies { get => copies; set { copies = value; Refresh(); } }
+    // k2-small: opens the Library's naming question filled with a word that a script gave back.
+    public Action<RunLeft>? Saves { get => saves; set { saves = value; Refresh(); } }
     // Q9.4: wrong-name replacement offers ("did you mean ...") for live Problems rows.
     public ProblemFixes Fixes { get; set; } = ProblemFixes.Current;
-    private Action<RunLeft>? copies;
+    private Action<RunLeft>? copies, saves;
     private static readonly IReadOnlyDictionary<ConsoleKind, (string Icon, string Colour)> RowShapes = new Dictionary<ConsoleKind, (string, string)>
     {
         [ConsoleKind.Echo] = ("console.echo", "text.dim"), [ConsoleKind.Typed] = ("console.typed", "accent.strong"), [ConsoleKind.Result] = ("console.result", "severity.ok"),
@@ -397,7 +399,14 @@ public sealed partial class FeedbackPanel : VBoxContainer
         Label words = left == null ? ChromeWidgets.Text(body, "CodeLabel", true) : ChromeWidgets.Clipped(new RunLine(copies!), body, "CodeLabel"); if (kind is ConsoleKind.Echo) words.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(words);
         if (left == null) return line;
         ((RunLine)words).Holds(left, leads);
-        if (leads) { Button copy = ChromeWidgets.Tool(RunLeft.Word, RunLeft.Help); copy.Name = "CopyResult"; copy.Pressed += () => copies!(left); line.AddChild(copy); }
+        if (leads)
+        {
+            Button copy = ChromeWidgets.Tool(RunLeft.Word, RunLeft.Help); copy.Name = "CopyResult"; copy.Pressed += () => copies!(left); line.AddChild(copy);
+            if (saves != null && left.IsWord)
+            {
+                Button save = ChromeWidgets.Tool("Save to Library", "Save this word as a macro in the Library"); save.Name = "SaveResult"; save.Pressed += () => saves(left); line.AddChild(save);
+            }
+        }
         return line;
     }
 

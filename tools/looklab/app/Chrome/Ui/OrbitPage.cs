@@ -92,8 +92,9 @@ internal sealed partial class OrbitLines : Control
     public OrbitLines(SolveOrbit page, Func<TokenSet> tokens, ScrollContainer scroll)
     {
         this.page = page; this.tokens = tokens; this.scroll = scroll; Name = OrbitPageView.LinesName; SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        FocusMode = FocusModeEnum.All;
         TooltipText = Press;
-        MouseExited += () => Hover(-1); scroll.GetVScrollBar().ValueChanged += _ => QueueRedraw(); scroll.Resized += QueueRedraw;
+        MouseExited += () => Hover(-1); FocusEntered += QueueRedraw; FocusExited += QueueRedraw; scroll.GetVScrollBar().ValueChanged += _ => QueueRedraw(); scroll.Resized += QueueRedraw;
     }
 
     private IReadOnlyList<OrbitLine> Rows => page.Lines ?? Array.Empty<OrbitLine>();
@@ -107,10 +108,35 @@ internal sealed partial class OrbitLines : Control
     {
         TooltipText = hovered >= 0 && hovered < Rows.Count ? Rows[hovered].Text + "\n" + Press : Press;
     }
+    private void Show(int row) => scroll.ScrollVertical = (int)VirtualRows.Into(scroll.ScrollVertical, row, tokens().Px("row.height"), scroll.Size.Y);
     public void Refresh() { CustomMinimumSize = new Vector2(0, Rows.Count * tokens().Px("row.height")); Retip(); QueueRedraw(); }
 
     public override void _GuiInput(InputEvent @event)
     {
+        if (@event is InputEventKey { Pressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false } key)
+        {
+            int? moved = key.Keycode switch
+            {
+                Key.Left or Key.Up => page.StepKey(-1),
+                Key.Right or Key.Down => page.StepKey(1),
+                Key.Home => page.JumpEnd(false),
+                Key.End => page.JumpEnd(true),
+                _ => null,
+            };
+            if (key.Keycode is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End)
+            {
+                AcceptEvent();
+                if (moved is { } atRow) Show(atRow);
+                return;
+            }
+            if (key.Keycode is Key.Enter or Key.KpEnter)
+            {
+                AcceptEvent();
+                if (!key.Echo) page.Enter();
+                return;
+            }
+            return;
+        }
         if (@event is not InputEventMouse at) return;
         int row = (int)(at.Position.Y / tokens().Px("row.height")); bool on = row >= 0 && row < Rows.Count;
         if (@event is InputEventMouseMotion) Hover(on ? row : -1);
@@ -129,5 +155,7 @@ internal sealed partial class OrbitLines : Control
             bool own = page.Chosen?.Position == rows[i].Position;
             if (own || i == hovered) DrawRect(new Rect2(1, i * high + 1, Size.X - 2, high - 2), t.C(own ? "strip.link" : "panel.border"), false, 1);
         }
+        if (HasFocus())
+            DrawRect(new Rect2(0, scroll.ScrollVertical, Size.X, Math.Max(high, Math.Min(Size.Y, scroll.Size.Y))), t.C("focus.ring"), false, t.Px("focus.width"));
     }
 }

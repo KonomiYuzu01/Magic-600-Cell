@@ -26,6 +26,7 @@ public sealed partial class SolveMacrosPanel : VBoxContainer, INarrow
     private float tall;
     private TokenSet? measured;
     private (int First, int Count) built;
+    private (string Key, string Word)? askedFor;
     private bool stale = true;
 
     public LineEdit Filter { get; } = new() { Name = "MacrosFilter", PlaceholderText = "Search by name", ClearButtonEnabled = true, SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -258,11 +259,14 @@ public sealed partial class SolveMacrosPanel : VBoxContainer, INarrow
     // The question for a name. The field keeps what is typed; a new question begins with an empty one.
     private void Naming()
     {
-        bool stood = naming.Visible; MacroNaming? asked = macros.Asked;
+        MacroNaming? asked = macros.Asked;
+        (string Key, string Word)? next = asked == null ? null : (asked.Key, asked.Word);
+        bool fresh = next != askedFor;
+        askedFor = next;
         naming.Visible = asked != null;
         SessionWidgets.Clear(answers);
         if (asked == null) { NameField.Text = ""; return; }
-        if (!stood) { NameField.Text = asked.Name; NameField.CallDeferred(Control.MethodName.GrabFocus); }
+        if (fresh) { NameField.Text = asked.Name; NameField.CallDeferred(Control.MethodName.GrabFocus); }
         yes = ChromeWidgets.Tool("", ""); yes.Name = "MacroSave"; yes.Pressed += Save; answers.AddChild(yes); Ask();
         Button no = ChromeWidgets.Tool(SolveMacroWords.Stay, "Save nothing"); no.Name = "MacroStay"; no.Pressed += macros.Stay; answers.AddChild(no);
     }

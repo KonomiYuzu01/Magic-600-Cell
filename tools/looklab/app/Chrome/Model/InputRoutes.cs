@@ -31,7 +31,7 @@ public enum InputPlace { Nowhere, View, Panel, OwnPanel, Field, Editor, Menu, Di
 
 public enum InputTo { Nobody, Window, Panel, Field, Editor, Menu, Dialog }
 
-public enum PressOn { View, Panel, Menu, Dialog }
+public enum PressOn { View, Panel, Menu, Dialog, Rail }
 
 // What a key is. Single: a letter or a digit without Ctrl, Alt or Meta. Accept: Enter, which presses a focused control.
 // ViewOnly: bound in the views and nowhere else. Means: something would have run had a view been chosen.
@@ -96,6 +96,9 @@ public sealed class InputRoutes
 
     // Whether being there gives up the view that was chosen.
     public static bool EndsChoice(InputPlace place) => place is not (InputPlace.View or InputPlace.Menu or InputPlace.Nowhere);
+
+    // Whether a pointer press there gives up the view that was chosen: a view, its menu and a cell of the rail keep it.
+    public static bool EndsChoice(PressOn on) => on is not (PressOn.View or PressOn.Menu or PressOn.Rail);
 
     // A letter or a digit by its name in the key map or, on another layout, by its place on the keyboard.
     public static bool Single(bool ctrl, bool alt, bool meta, string name, string? code) => !ctrl && !alt && !meta

@@ -472,6 +472,7 @@ public sealed partial class ChromeFrame : Control
     private Control? seam;
     // One control along the head of the locked pair, over both views: the orbit rail (ADR-D01.64). It adds no dock.
     public void SetPairHead(Control? control) { pairHead = control; dirty = true; }
+    public bool OnRailCell(Vector2 at) => pairHead is OrbitRail rail && rail.OnCell(GetCanvasTransform().AffineInverse() * at);
     private Control? pairHead;
     // Whether Global and Local sit side by side, so the seam runs down.
     public bool PairSideBySide => Model.PairArrangement == "side";
