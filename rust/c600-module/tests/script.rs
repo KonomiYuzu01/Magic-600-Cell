@@ -5,12 +5,12 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use c600_check::Grant;
+use c600_check::{Grant, PolicyTable};
 use c600_digest::sha256;
 use c600_library::SOURCE;
 use c600_module::code::{DEPENDENCY_MISSING, NOT_GRANTED};
 use c600_module::fork::*;
-use c600_module::{Candidate, Entry, Identity, Modules, Refusal};
+use c600_module::{Candidate, Entry, HostPolicy, Identity, Modules, Refusal};
 use c600_run::provenance::{hex, Author, Profile};
 use support::*;
 
@@ -691,4 +691,31 @@ fn a_name_that_is_being_written_is_found_only_in_the_quotes_of_an_import() {
     assert_eq!((naming("", 0), naming("\u{e9}", 1), naming("a", 9)), (None, None, None));
     assert_eq!(headed(&format!("{head}import c \"cy")).as_deref(), Some("m"));
     assert_eq!((headed(""), headed("edition \"6cs-1\";\nmodule")), (None, None));
+}
+
+/// A host that reproduces the verdicts of an older table gives them for a script with imports too.
+#[test]
+fn a_script_with_imports_is_checked_under_the_hosts_own_table() {
+    let text = "edition \"6cs-1\";\nmodule m requires [];\nimport p \"protection\";\n\n\
+                export command go() -> Text effects [preview, snapshot] {\n    \
+                let n = length(p.position_lock(list<Nat>(1)).labels);\n    \
+                return receipt_id(propose(word[1], target(\"operation.preview\")));\n}\n\n\
+                export fn said() -> Text effects [] { return \"m\"; }\n";
+    let script = Script::read(text.as_bytes()).unwrap();
+    let assembled =
+        script.assemble(Author::Own, &Stands::new(), contract(), checker()).unwrap_or_else(|why| panic!("{why:?}"));
+    let host = |table: PolicyTable| {
+        Modules::new(Identity::full(), contract(), checker(), Grant::none())
+            .with_policy(Some(HostPolicy::v1().with_table(table)))
+    };
+    let check = |host: &Modules, function: &str| {
+        host.check_script(&assembled, &[entry(function, Author::Own, Profile::Solving)])
+    };
+    let (before, now) = (host(PolicyTable::v2().unwrap()), host(PolicyTable::v3().unwrap()));
+    assert!(check(&now, "go").is_ok());
+    assert_eq!(check(&before, "go").unwrap_err().code, NOT_GRANTED);
+    // What both admit names the table that admitted it.
+    let (old, new) = (check(&before, "said").unwrap(), check(&now, "said").unwrap());
+    assert_eq!(old.digest, new.digest);
+    assert_ne!(old.reference, new.reference);
 }

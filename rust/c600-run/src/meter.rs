@@ -143,6 +143,14 @@ pub struct Stop {
     live: Option<u128>,
 }
 
+impl Stop {
+    /// Whether the run's own step budget ended here, and not a child's cap or another dimension. That step debited
+    /// nothing, so it can be charged again after a [`Meter::share`].
+    pub fn is_out_of_steps(&self) -> bool {
+        self.code == code::STEPS && self.scope == ROOT
+    }
+}
+
 /// Why a run was interrupted (KN7.6). The interpreter observes it before each operation (DET.56).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interruption {
@@ -161,11 +169,13 @@ pub struct Scope {
     pub live: u128,
     /// Admitted memory not yet turned into an owner or released.
     pub reserved: u128,
+    /// The cap on steps that a child asked for, which no share raises.
+    asked: Option<u128>,
 }
 
 impl Scope {
     fn new(name: &str, limits: Amounts) -> Scope {
-        Scope { name: name.to_string(), limits, used: Amounts::default(), live: 0, reserved: 0 }
+        Scope { name: name.to_string(), limits, used: Amounts::default(), live: 0, reserved: 0, asked: None }
     }
 
     fn current(&self, dim: Dim) -> u128 {
@@ -214,7 +224,6 @@ pub struct Child {
     scope: usize,
     at: String,
     requested: Amounts,
-    effective: Amounts,
 }
 
 /// A child's ledger entry (DET.60).
@@ -242,6 +251,8 @@ pub struct Summary {
     pub live_after_cleanup: u128,
     pub rows: Vec<Row>,
     pub children: Vec<ChildRecord>,
+    /// How many shares of steps the run had beyond its budget ([`Meter::share`]).
+    pub shares: u64,
 }
 
 /// The meter of one run.
@@ -255,6 +266,7 @@ pub struct Meter {
     record: bool,
     rows: Vec<Row>,
     children: Vec<ChildRecord>,
+    shares: u64,
 }
 
 const ROOT: usize = 0;
@@ -270,6 +282,7 @@ impl Meter {
             record: true,
             rows: Vec::new(),
             children: Vec::new(),
+            shares: 0,
         }
     }
 
@@ -359,6 +372,24 @@ impl Meter {
             scope.used.memory = scope.used.memory.max(scope.live);
         }
         Ok(())
+    }
+
+    /// Gives the run `steps` more steps beyond its budget (KN7.7, OV-11), after a step that failed at the root's limit
+    /// ([`Stop::is_out_of_steps`]). Each open child gets what it would have had under the raised limits: its own cap
+    /// still bounds it, and a child without one has the whole remainder. No other dimension changes.
+    pub fn share(&mut self, steps: u128) {
+        self.shares += 1;
+        // The row of the failed step: the operation comes again.
+        if self.record {
+            self.rows.pop();
+        }
+        let mut more = steps;
+        for &s in &self.active {
+            let scope = &mut self.scopes[s];
+            let raised = scope.limits.steps.saturating_add(more).min(scope.asked.unwrap_or(u128::MAX));
+            more = raised - scope.limits.steps;
+            scope.limits.steps = raised;
+        }
     }
 
     /// The stop of an interruption observed before an operation (DET.56, KN7.6). It ends the whole run.
@@ -474,10 +505,10 @@ impl Meter {
             *requested.slot(dim) = cap.unwrap_or(left);
             *effective.slot(dim) = requested.get(dim).min(left);
         }
-        self.scopes.push(Scope::new(name, effective));
+        self.scopes.push(Scope { asked: caps[0], ..Scope::new(name, effective) });
         let scope = self.scopes.len() - 1;
         self.active.push(scope);
-        Child { scope, at: name.to_string(), requested, effective }
+        Child { scope, at: name.to_string(), requested }
     }
 
     /// Closes a child scope with its body's result: the size of the owner it returned to the parent, or its stop.
@@ -519,10 +550,13 @@ impl Meter {
         };
         self.active.pop();
         let scope = &self.scopes[c];
+        // A share may have raised the child's steps, and with them what an omitted cap stands for.
+        let mut requested = child.requested;
+        requested.steps = scope.asked.unwrap_or(scope.limits.steps);
         self.children.push(ChildRecord {
             at: child.at,
-            requested: child.requested,
-            effective: child.effective,
+            requested,
+            effective: scope.limits,
             outcome,
             code,
             stop,
@@ -560,12 +594,18 @@ impl Meter {
             live_after_cleanup: root.live,
             rows: self.rows,
             children: self.children,
+            shares: self.shares,
         }
     }
 
     /// The row of the last admitted operation, when rows are kept.
     fn last_row(&mut self) -> Option<&mut Row> {
         self.record.then(|| self.rows.last_mut().expect("a charge precedes every release"))
+    }
+
+    /// How many shares of steps the run has had ([`Meter::share`]).
+    pub fn shares(&self) -> u64 {
+        self.shares
     }
 
     /// The root's current live memory (owners plus unowned reservations).

@@ -142,7 +142,14 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
 /// <summary>The newest run of a program, as m6h_own_view_read has it. <paramref name="View"/> is what the host says that it is
 /// for the panel: "drawn" when it drew the drawing, "none" when its program draws and there is no drawing of this run, and
 /// null when it is another program's and the panel says and does nothing about it.</summary>
-public sealed record OwnRun(ulong Job, string Row, string Status, string? View, string? Code, string? Detail);
+public sealed record OwnRun(ulong Job, string Row, string Status, string? View, string? Code, string? Detail)
+{
+    public OwnStand? Stands { get; init; }
+}
+
+/// <summary>Where a run stands still at a limit (the owner's answer of 31 December 2026, Q9.7): the number of the share that a press gives it, and
+/// what one run may take, in the host's words.</summary>
+public sealed record OwnStand(ulong Share, string Detail);
 
 /// <summary>The script that waits for the solver's click: the number of this wait, its row, the name of the parameter that the
 /// click fills, what that is (piece, place, orbit, cell or cap), and the inputs that it has.</summary>
@@ -269,7 +276,10 @@ public sealed class OwnView
         JsonElement run = document.RootElement.GetProperty("run"), shown = document.RootElement.GetProperty("drawing");
         static string? Text(JsonElement of, string name) => of.GetProperty(name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
         Run = run.ValueKind == JsonValueKind.Null ? null : new OwnRun(run.GetProperty("job").GetUInt64(), Text(run, "row")!, Text(run, "status")!,
-            Text(run, "view"), Text(run, "code"), Text(run, "detail"));
+            Text(run, "view"), Text(run, "code"), Text(run, "detail"))
+        {
+            Stands = run.TryGetProperty("stands", out JsonElement stands) && stands.ValueKind == JsonValueKind.Object ? new OwnStand(stands.GetProperty("share").GetUInt64(), Text(stands, "detail")!) : null,
+        };
         JsonElement asks = document.RootElement.GetProperty("asks"), again = document.RootElement.GetProperty("again");
         Asks = asks.ValueKind == JsonValueKind.Null ? null : new OwnAsk(asks.GetProperty("number").GetUInt64(), Text(asks, "row")!, Text(asks, "name")!, Text(asks, "kind")!,
             asks.GetProperty("given").EnumerateArray().Select(one => (one[0].GetString()!, one[1].GetInt64())).ToArray());
@@ -295,7 +305,42 @@ public sealed class OwnView
     }
 
     /// <summary>The session or the host is gone: nothing of it stays, and its next answer is read whatever its number.</summary>
-    public void Forget() { Clear(); (Run, Asks, Last, Gift, Inputs) = (null, null, null, null, null); seen = default; change = 0; Fit(); }
+    public void Forget() { Clear(); (Run, Asks, Last, Gift, Inputs, Share, stood) = (null, null, null, null, null, null, default); seen = default; change = 0; Fit(); }
+
+    // ---- a run that stands still at a limit
+
+    public const string ShareWord = "Run on", ShareTip = "Run on and Stop are in Script panel 1.";
+    /// <summary>How long a question stands before a press can be the answer to it, in seconds: the second press of two quick ones was
+    /// for the question before.</summary>
+    public const double ShareSettle = .4;
+    // The question that is shown: its run, its number, since when it is shown, and whether the solver gave this share.
+    private (ulong Job, ulong Share, double Since, bool Given) stood;
+
+    /// <summary>The run that stands still, whatever its program is, or null. It stands until the solver gives it a share or stops it.</summary>
+    public OwnRun? Standing => Run is { Status: "running", Stands: not null } run ? run : null;
+
+    /// <summary>Which run stands, at what, and what a press does; null while none stands.</summary>
+    public string? StandsText => Standing is { Stands: { } stands } run ? $"{Name(run.Row)} stands still: {stands.Detail}. {ShareWord} gives it as many again." : null;
+
+    /// <summary>Whether a press gives a share now. A given share is not given twice, however long the host takes.</summary>
+    public bool CanShare => Asked is { } asked && asked == (stood.Job, stood.Share) && !stood.Given;
+    private (ulong Job, ulong Share)? Asked => Standing is { Stands: { } stands } run ? (run.Job, stands.Share) : null;
+
+    /// <summary>The share that the solver gave and the host has not had yet: the run and the share's number.</summary>
+    public (ulong Job, ulong Share)? Share { get; private set; }
+
+    /// <summary>Once a frame, after <see cref="Follow"/>: a question that was not shown before stands from now on.</summary>
+    public void Stood(double now) { if (Asked is { } asked && asked != (stood.Job, stood.Share)) stood = (asked.Job, asked.Share, now, false); }
+
+    /// <summary>The solver pressed the button. Nothing else gives a share.</summary>
+    public void GiveShare(double now)
+    {
+        if (!CanShare || now - stood.Since < ShareSettle) return;
+        (Share, stood.Given) = (Asked, true);
+    }
+
+    /// <summary>The press went to the host. One that it did not take gave nothing, so the solver may press again.</summary>
+    public void TookShare(bool given) { Share = null; stood.Given = given; }
 
     // ---- what a script waits for
 
@@ -545,8 +590,11 @@ public sealed class OwnView
 
     public bool Busy => Run is { Status: "running", View: not null };
 
-    /// <summary>The job name for <see cref="SessionJobs.Named"/> while busy: "view:&lt;job&gt;" for a pose tree, else "&lt;job&gt;".</summary>
-    public string? BusyJob => !Busy ? null : (Run!.Row == PoseTreeRow ? "view:" : "") + Run.Job.ToString(CultureInfo.InvariantCulture);
+    /// <summary>Whether Stop has a run to stop here: one that draws, or one that stands still.</summary>
+    public bool Stops => Busy || Standing != null;
+
+    /// <summary>The job name for <see cref="SessionJobs.Named"/> while it can be stopped: "view:&lt;job&gt;" for a pose tree, else "&lt;job&gt;".</summary>
+    public string? BusyJob => !Stops ? null : (Run!.Row == PoseTreeRow ? "view:" : "") + Run.Job.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>Why <c>program.again</c> in command search is closed, or null.</summary>
     public string? NoAgain => Asks is { } asks ? asks.Text
@@ -567,11 +615,12 @@ public sealed class OwnView
     {
         var said = new List<Said>();
         if (Asks is { } asks) said.Add(new("asks", asks.Text + ".", asks.More));
+        if (StandsText is { } stands) said.Add(new("asks", stands));
         static string S(int n, string one, string many) => OwnDrawing.Count(n) + " " + (n == 1 ? one : many);
         if (Run is { View: not null } run)
         {
             string name = Name(run.Row);
-            if (run.Status == "running") said.Add(new("busy", name + " is running" + (Drawing == null ? "." : "; this is the drawing before it.")));
+            if (run.Status == "running" && Standing == null) said.Add(new("busy", name + " is running" + (Drawing == null ? "." : "; this is the drawing before it.")));
             else if (run.Status == "failed") said.Add(new("error", $"{name} drew nothing: {run.Detail}", run.Code));
             else if (run.Status == "void") said.Add(new("error", $"{name} drew nothing that holds: {run.Detail}", run.Code));
             else if (run is { Status: "completed", View: "none" }) said.Add(new("info", name + " drew nothing this time."));

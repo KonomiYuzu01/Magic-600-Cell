@@ -491,7 +491,8 @@ fn a_strangers_module_stays_one_when_it_is_changed_renamed_and_saved_again() {
     assert_eq!(field(&desk.version("rings", 1), "origin"), "imported");
 }
 
-/// What an own tool may not do itself, it may not do through an own module either: a preview from what it read of the state.
+/// An own tool may read the state and prepare a preview in one command (OV-9), with its own text and the built-in modules only.
+/// A module of the library is a text beside it, so that takes the right away.
 #[test]
 fn an_own_module_gives_a_script_no_right() {
     let desk = Desk::new("library-rights");
@@ -507,10 +508,10 @@ fn an_own_module_gives_a_script_no_right() {
     let alone = source("mine", "", &format!("fn count() -> Nat {reads}\n{}", both("count()")));
     desk.save(&source("counts", "", &format!("export fn count() -> Nat {reads}"))).unwrap();
     let through = source("mine", "import c \"counts@1\";\n", &both("c.count()"));
-    let code = |why: Result<Value, String>| field(&parse(&why.unwrap_err()), "code").to_owned();
-    let (alone, through) = (code(desk.check(&alone)), code(desk.check(&through)));
-    assert!(alone.contains("not_granted"), "{alone}");
-    assert_eq!(alone, through);
+    desk.check(&alone).unwrap_or_else(|why| panic!("{why}"));
+    let why = desk.check(&through).unwrap_err();
+    assert!(field(&parse(&why), "code").contains("not_granted"), "{why}");
+    assert!(why.contains("uses module `counts`"), "{why}");
 }
 
 // What is not saved, and why. The archive stays as it was, to the byte.

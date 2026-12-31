@@ -41,7 +41,8 @@ RTE.24, RTE.82).
 - **ADR-L06.9** The form is capability separation (owner, 14 November 2026, LQ21; LG3.13, BND.39, RTE.24). A program
   in the solving profile either reads state-derived data or prepares previews, never both, apart from the fixed
   declassifiers that LQ2's joint setting enables. A tool that needs both uses such a declassifier or is split into a
-  reading tool and a previewing tool. LX-3's remaining checks are LP3 acceptance checks.
+  reading tool and a previewing tool. On 600-cell-Full one command of the solver's own tool may do both, and its preview
+  says that it read the state (owner, 31 December 2026). LX-3's remaining checks are LP3 acceptance checks.
 
 ## What this record does not decide
 

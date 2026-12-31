@@ -268,16 +268,17 @@ impl Modules {
         self.check_with_origin(self.policy(), manifest, lock, files, entries, None).map_err(|(error, _)| error)
     }
 
-    /// Checks a script with imports as [`Modules::check`] checks a draft, under the policy that knows the copies in it. An
-    /// entry has the class of the whole ([`Assembled::author`]) where that is less trusted than its own.
+    /// Checks a script with imports as [`Modules::check`] checks a draft, under the set's own policy with the copies that are
+    /// in the script. An entry has the class of the whole ([`Assembled::author`]) where that is less trusted than its own.
     pub fn check_script(&self, script: &Assembled, entries: &[Entry]) -> Result<Candidate, Refusal> {
-        let (package, policy) = (&script.package, Some(&script.policy));
+        let package = &script.package;
+        let policy = self.policy().map(|policy| policy.clone().with_copies_of(&script.policy));
         let entry = |entry: &Entry| Entry { author: least(entry.author, script.author), ..entry.clone() };
         let entries: Vec<_> = entries.iter().map(entry).collect();
         let own = script.used.iter().filter(|used| used.version.is_some());
         let called = own.map(|used| (used.module.clone(), used.called())).collect();
         let came = Came { evidence: script.origin, called };
-        self.check_with_origin(policy, &package.manifest, &package.lock, &package.files, &entries, came)
+        self.check_with_origin(policy.as_ref(), &package.manifest, &package.lock, &package.files, &entries, came)
             .map_err(|(error, _)| error)
     }
 

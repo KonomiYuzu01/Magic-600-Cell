@@ -19,6 +19,7 @@ public sealed unsafe partial class HostLibrary
         "m6h_program_ends",
         "m6h_restore_program",
         "m6h_known_text",
+        "m6h_run_share",
     };
 
     /// <summary>
@@ -95,6 +96,11 @@ public sealed unsafe partial class HostLibrary
             return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)Program("m6h_known_text"))(host, db, (nuint)d.Length);
         }
     }
+
+    /// <summary>Gives the run <paramref name="job"/> that stands still at a limit one more share of it, for one press of the solver.
+    /// <paramref name="share"/> is the number that the run's answer names, so a press for an earlier question gives nothing.</summary>
+    public int RunShare(IntPtr host, ulong job, ulong share) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, int>)Program("m6h_run_share"))(host, job, share);
 
     private IntPtr Program(string export)
     {

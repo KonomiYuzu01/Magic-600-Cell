@@ -531,6 +531,28 @@ fn agt03_manual_setup_preserves_a_later_program_label() {
     assert_eq!(entries("tools"), [text("run"), text("list")]);
 }
 
+/// A draft of several words read the state when the program of one of them did (owner, 31 December 2026, Q9.5): the label
+/// that stands for the preview says so, whichever word comes first.
+#[test]
+fn a_draft_with_one_word_of_a_program_that_read_the_state_says_so() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    let read = PROGRAM.replace("imported", "own").replace(r#""entry":"run""#, r#""entry":"reader""#);
+    let read = read.replace(r#""profile""#, r#""depends":{"choices":[],"read_state":"yes"},"profile""#);
+    f.write(RECORD_ROW, stored("blind", PROGRAM));
+    f.write(RECORD_ROW, stored("reader", &read));
+    f.write(EDIT, edit("Prepare", reference("blind")));
+    f.write(EDIT, edit("Core", reference("blind")));
+    for (core, told) in [("blind", None), ("reader", Some(Value::Bool(true)))] {
+        f.write(EDIT, edit("Core", reference(core)));
+        assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+        f.layer.run_jobs();
+        let source = f.layer.preview().unwrap().source.as_ref().expect("program origin");
+        assert_eq!(source.get("program").unwrap().get("entry"), Some(&text("run")));
+        assert_eq!(source.get("read_state"), told.as_ref(), "{core}: {}", source.canonical());
+    }
+}
+
 #[test]
 fn agt04_target_tracks_the_restored_state() {
     let mut f = fixture();

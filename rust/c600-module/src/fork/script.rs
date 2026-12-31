@@ -136,6 +136,7 @@ pub struct Misplaced {
 #[derive(Debug)]
 pub struct Assembled {
     pub package: Materialized,
+    /// What the copies in the package descend from; the set that checks it brings the table.
     pub(crate) policy: HostPolicy,
     pub(crate) origin: Option<[u8; 32]>,
     /// What the imports use, then what the own modules among them use ([`Used::through`]), each text of these once.

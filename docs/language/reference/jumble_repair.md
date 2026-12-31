@@ -16,5 +16,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("repair_list")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `94be7ecde93daa98fc468292f75ffb862ed82a7baab37b4688d61bf406850a45` line 4, column 1 (bytes 52..677)

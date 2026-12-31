@@ -655,7 +655,7 @@ public static class SolveMacroWords
             "typed" or "recorded" or "imported" => of.Kind, _ => MacroFiles.UnknownSource,
         };
         return string.Join(" \u00b7 ", new[] { kind, imp == null || (of.Kind == "imported" && imp == "imported") ? null : imp,
-            of.Program && of.Kind != "program" ? "a program had a part in it" : null, of.Ways > 0 ? $"with {SolveHistory.Counted(of.Ways, "way")} of the program's table" : null }.Where(part => part != null));
+            of.Program && of.Kind != "program" ? "a program had a part in it" : null, of.ReadState ? "read the state" : null, of.Ways > 0 ? $"with {SolveHistory.Counted(of.Ways, "way")} of the program's table" : null }.Where(part => part != null));
     }
 
     // A macro as the host gives it: where it is from, its length, when it was saved, its version, why the draft does not take it,

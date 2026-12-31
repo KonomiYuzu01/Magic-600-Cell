@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c` line 4, column 1 (bytes 44..329)
 
 ## `export fn reconstructs(m: List, l: List, r: List) -> Bool`
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c` line 11, column 1 (bytes 331..1626)
 
 ## `export fn v2(x: Q5) -> Int`
@@ -37,7 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c` line 32, column 1 (bytes 1628..2092)
 
 ## `export fn kval(x: List) -> Int`
@@ -47,7 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c` line 47, column 1 (bytes 2094..2730)
 
 ## `export fn dist(x: List) -> Int`
@@ -57,7 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c` line 64, column 1 (bytes 2732..2841)
 
 ## `export fn branch(x: List) -> Int`
@@ -67,7 +67,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c` line 68, column 1 (bytes 2843..3006)
 
 ## `export fn pose_tree(m: List) -> Record`
@@ -77,7 +77,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c` line 76, column 1 (bytes 3008..3308)
 
 ## `fn neg(x: Q5) -> Q5`

@@ -17,5 +17,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Preview("operation.preview")]
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `f81077ffb143f2e667886bd113fb44ba50ab7f00627666234c49d889a9fdcc8a` line 4, column 1 (bytes 52..264)

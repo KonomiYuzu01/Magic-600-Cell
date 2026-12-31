@@ -409,7 +409,17 @@ fn the_ends_that_are_kept_have_bounds() {
     let mut ends = Ends::default();
     let push = |ends: &mut Ends, output: &str| {
         let (program, left) = (program.clone(), Left::of(output));
-        ends.push(RunEnd { job: 7, program, script: None, filled: Vec::new(), control: false, status: "completed", left, why: None });
+        ends.push(RunEnd {
+            job: 7,
+            program,
+            script: None,
+            filled: Vec::new(),
+            control: false,
+            shares: [0; 2],
+            status: "completed",
+            left,
+            why: None,
+        });
     };
     let kept = |ends: &Ends, after: u64| -> Vec<(i64, String, i64)> {
         let Json::Array(ends) = ends.after(after) else { panic!("no list") };
