@@ -5,7 +5,8 @@
 //! objects that they cite, and what that code read of them: where the session stands after each action, what its lists of
 //! the two histories say, and every state that its undo and redo reach from there. The start state's object is the solved
 //! state's, which the test writes itself. The first version of this file, of the last commit before the change, holds the
-//! code that wrote them (`write_the_fixtures`); run now, it would keep what the later code writes.
+//! code that wrote them (`write_the_fixtures`); run now, it would keep what the later code writes. A third journal,
+//! `an-arrangement-by-hand`, holds no such reading: `backup.rs` compares its solve, its copy and its log.
 
 mod common;
 
