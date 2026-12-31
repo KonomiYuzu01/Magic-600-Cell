@@ -123,7 +123,7 @@ internal static partial class Program
         Check(WindowShell("ShellChrome").Contains("Seat keys turn "), "the named cap has no role");
         const string call = "operation.preview.cancel(\"4294967300\")";
         Equal(K2RunLeftCopied(new RunLeft(call, null)).Text, call);
-        RecordRow cancelled = ConsoleRecord.Of(call, null, K2KeysRegistry()); Equal((cancelled.What, cancelled.Form, cancelled.Again), ("Cancel preview: 4294967300", call, null), "the call lost its number");
+        RecordRow cancelled = ConsoleRecord.Of(call, null, K2KeysRegistry()); Equal((cancelled.What, cancelled.Form, cancelled.Again), ("Cancel preview", call, null), "the window's own number is read out, or the call lost it");
     }
 
     private static void Window1Fields()
