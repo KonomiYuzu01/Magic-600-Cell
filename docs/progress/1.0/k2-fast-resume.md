@@ -28,7 +28,7 @@ The rule for anything that touches saves or recovery: these come first, and each
 
 | | Never | Test |
 | --- | --- | --- |
-| N1 | The opening shows a state that the replay turn by turn does not reach. | |
+| N1 | The opening shows a state that the replay turn by turn does not reach. | `c600-kernel/tests/compose.rs`: `a_composed_word_is_the_word_played_turn_by_turn`, `stars_between_the_steps_keep_their_place` |
 | N2 | A journal with one wrong letter, one wrong digest or one missing action opens as an intact solve, wherever in the solve it stands, also inside a stretch that its word repeats. | |
 | N3 | A commit that moves a protected orbit is let through, under Net or under Strict, because its word was composed and not walked. | |
 | N4 | The history, the undo or the redo is shorter than before the closing, or the last commit is lost. | |

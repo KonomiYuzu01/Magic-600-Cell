@@ -102,6 +102,7 @@
 
 pub mod archive;
 pub mod completion;
+mod compose;
 mod engine;
 pub mod exact;
 pub mod json;
@@ -110,6 +111,7 @@ pub mod parallel;
 pub mod request;
 mod structure;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -151,11 +153,12 @@ pub const PROTECTED_MESSAGE: &str =
     "Protected orbit would move. Remove that protection explicitly or choose a different macro.";
 
 /// The sources of the kernel and its adapter, hashed into [`build`].
-pub const SOURCES: [(&str, &[u8]); 13] = [
+pub const SOURCES: [(&str, &[u8]); 14] = [
     ("c600-kernel/Cargo.toml", include_bytes!("../Cargo.toml")),
     ("c600-kernel/src/archive.rs", include_bytes!("archive.rs")),
     ("c600-kernel/src/bin/c600-oracle-adapter.rs", include_bytes!("bin/c600-oracle-adapter.rs")),
     ("c600-kernel/src/completion.rs", include_bytes!("completion.rs")),
+    ("c600-kernel/src/compose.rs", include_bytes!("compose.rs")),
     ("c600-kernel/src/engine.rs", include_bytes!("engine.rs")),
     ("c600-kernel/src/exact.rs", include_bytes!("exact.rs")),
     ("c600-kernel/src/json.rs", include_bytes!("json.rs")),
@@ -1006,25 +1009,35 @@ impl Kernel {
 
     /// The effect of a recipe, with star nets from the star cache.
     pub fn effect(&self, recipe: &Recipe) -> Result<Effect, Error> {
-        Ok(self.effect_while(recipe, &mut || true)?.expect("nothing stops it"))
+        Ok(self.effect_while(NonZeroUsize::MIN, recipe, &mut || true)?.expect("nothing stops it"))
     }
 
-    /// [`Kernel::effect`], which asks `go_on` before every letter of a word step and every star, and gives up with `None`
-    /// once it says no. The star cache is held for one star at a time, so a long word on one thread does not hold up
-    /// another thread's effect.
-    fn effect_while(&self, recipe: &Recipe, go_on: &mut dyn FnMut() -> bool) -> Result<Option<Effect>, Error> {
+    /// [`Kernel::effect`] on up to `threads` threads, which asks `go_on` on this one before every letter of a word step
+    /// and every star, and gives up with `None` once it says no. Word steps that follow each other are composed
+    /// together ([`compose`]), and stars come from the star cache, which is held for one star at a time, so a long word
+    /// on one thread does not hold up another thread's effect.
+    fn effect_while(
+        &self,
+        threads: NonZeroUsize,
+        recipe: &Recipe,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Effect>, Error> {
         self.same_model(&recipe.model_id)?;
         let mut map: Vec<i32> = (0..SLOTS as i32).collect();
         let mut scratch = Vec::new();
-        for step in &recipe.steps {
+        let mut steps = recipe.steps.iter().peekable();
+        while let Some(step) = steps.next() {
             match step {
                 Step::Word(word) => {
-                    for &m in word {
-                        if !go_on() {
-                            return Ok(None);
-                        }
-                        let (source, destination) = self.model.pairs(m);
-                        engine::apply(&mut map, source, destination, &mut scratch);
+                    let mut word = Cow::Borrowed(&word[..]);
+                    // No more letters at once than one step may have, which bounds what the search for repeats holds.
+                    let follows =
+                        |step: &&Step, length| matches!(step, Step::Word(w) if length + w.len() <= engine::MAX_WORD);
+                    while let Some(Step::Word(next)) = steps.next_if(|step| follows(step, word.len())) {
+                        word.to_mut().extend_from_slice(next);
+                    }
+                    if !compose::play(&self.model, &word, &mut map, threads, go_on) {
+                        return Ok(None);
                     }
                 }
                 Step::Star(star) => {
@@ -1294,9 +1307,23 @@ impl Kernel {
         protected: &ProtectedSet,
         go_on: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Derivation>, Error> {
+        self.derive_on(NonZeroUsize::MIN, mode, base, recipe, protected, go_on)
+    }
+
+    /// [`Kernel::derive_while`] with up to `threads` threads on a long word, for a caller that has the machine to itself,
+    /// as an opening has. The answer is the same for every number of threads, and `go_on` is asked on this thread.
+    pub fn derive_on(
+        &self,
+        threads: NonZeroUsize,
+        mode: ProtectionMode,
+        base: &Snapshot,
+        recipe: &Recipe,
+        protected: &ProtectedSet,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Derivation>, Error> {
         self.same_model(base.model_id())?;
         self.same_set(protected)?;
-        let Some(effect) = self.effect_while(recipe, go_on)? else { return Ok(None) };
+        let Some(effect) = self.effect_while(threads, recipe, go_on)? else { return Ok(None) };
         let (protection, certificates) = match mode {
             ProtectionMode::Net => {
                 let certificates = self.certificates(&effect.source, &effect.destination, protected);
