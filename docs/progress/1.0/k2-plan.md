@@ -290,7 +290,9 @@ of the program. So:
 
 ## The formal runs on the owner's machine
 
-- Run 1 and run 2 run locally on the owner's machine (Windows, RTX 4080 Super). Their results are actual
+- Run 1 ran on the RTX 4080 Super machine; run 2 runs on the owner's RTX 4070 laptop, after unscored trials of both
+  long units on the RTX 4080 Super
+  ([decision](../../wiki/decisions/owner-decisions-2026-12-31-72-hours.md)). Their results are actual
   Windows/DirectX evidence for that build. Performance claims still need the PresentMon gate.
 - The owner starts each run from commands the integrator gives, after a read-only preflight. The integrator does not
   attach to the owner's computer.
