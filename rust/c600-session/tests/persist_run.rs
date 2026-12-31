@@ -1174,6 +1174,7 @@ fn freeze_03_a_summary_with_children_and_a_source_range_round_trips() {
         live_after_cleanup: 0,
         rows: Vec::new(),
         children: vec![child],
+        shares: 0,
     };
     let key = Job::new(NOTHING, "main", &[]).key(Vec::new());
     let result = exact(&Ending::Run { summary: &summary, output: None }, &[]);

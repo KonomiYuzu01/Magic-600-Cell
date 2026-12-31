@@ -256,6 +256,28 @@ fn b3_a_preview_label_names_its_program_and_author_class() {
     assert_eq!(distinct.len(), 3, "each source gets its own label");
 }
 
+/// Owner, 31 December 2026 (Q9.5): the label of a program's word says that the program read the state, by its block alone.
+/// Every other label is as it was: a program that read none, a block that does not record it, and a typed word.
+#[test]
+fn a_preview_label_says_that_its_program_read_the_state() {
+    let made = |read_state: bool| {
+        let producer = Producer {
+            contract: contract(),
+            checker: None,
+            author: Author::Own,
+            module: sha256(b"module m\n"),
+            entry: "go".into(),
+            profile: Profile::Solving,
+        };
+        provenance::canonical(&provenance::program(&producer, read_state, &[]))
+    };
+    let shown = |block: &[u8]| json::parse(label(block, &BTreeMap::new()).as_bytes()).unwrap();
+    assert_eq!(shown(&made(true)).get("read_state"), Some(&Value::Bool(true)));
+    for block in [made(false), manual(), imported_macro(), b"\xff".to_vec()] {
+        assert_eq!(shown(&block).get("read_state"), None, "{}", String::from_utf8_lossy(&block));
+    }
+}
+
 /// B3, the read's minors on BND.21 and determinism: a word commit whose block is missing reads `unknown`, never `none`
 /// or `own`; a kept part whose text does not have its key's digest reads `unknown`; a run record given twice with
 /// different blocks counts once as `unknown`, in either order, so a forged duplicate cannot hide a class.

@@ -49,6 +49,14 @@
 //! refuses a piece outside 0 to 177,119, `KN2:input.named_object_invalid`; the charge stays, as for a refused
 //! proposal. The tariff is [`positions_tariff`].
 //!
+//! `positions` and `labels` also answer in portions (owner, 31 December 2026), which a policy table opens for
+//! observation only (`c600_check::PolicyTable::in_portions`): the argument is `record { from: Nat, limit: Nat }`, a
+//! place and at most how many, 1 to [`JOURNAL_PAGE_LIMIT`], and `T` is `record { entries: L, next: Int }`, where `L` is
+//! what the row answers for a list. A portion holds the pieces, or the slots, `from`, `from` + 1 and so on in the order
+//! of their numbers; `next` is where the next portion begins, or -1 after the last one. A `from` behind the last number
+//! answers an empty portion. A run reads one revision, so its portions, each from the `next` of the one before, hold
+//! every number once.
+//!
 //! # `labels`
 //!
 //! A program reads the row as `read_snapshot<T>("labels", slots)`. `slots` is a list of integers, such as a
@@ -468,6 +476,53 @@ pub fn named_slots(arg: &[u8]) -> Option<Vec<i64>> {
     integers(arg)
 }
 
+/// The declared list of a read's answer, and for a read in portions whether `next` is declared before it. None for a
+/// record that is no portion.
+fn portion_type(ty: &QTy) -> Option<(&QTy, Option<bool>)> {
+    let Ty::Record(fields) = &ty.ty else { return Some((ty, None)) };
+    let [(one, first), (two, second)] = &fields[..] else { return None };
+    match (one.as_str(), two.as_str()) {
+        _ if ty.display => None,
+        ("entries", "next") if *second == exact(Ty::Int) => Some((first, Some(false))),
+        ("next", "entries") if *first == exact(Ty::Int) => Some((second, Some(true))),
+        _ => None,
+    }
+}
+
+/// The numbers that a read names, and where the next portion begins: those of its list, or for a read in portions
+/// `limit` of 0 to `count` - 1 from `from` on. None for an argument of another form.
+fn asked(arg: &[u8], in_portions: bool, count: usize) -> Option<(Vec<i64>, i64)> {
+    if !in_portions {
+        return Some((integers(arg)?, -1));
+    }
+    let Json::Object(fields) = provenance::parse(arg)? else { return None };
+    let number = |key: &str| u64::try_from(exact_int(fields.get(key)?)?).ok();
+    let (from, limit) = (number("from")?, number("limit")?);
+    if fields.len() != 2 || !(1..=JOURNAL_PAGE_LIMIT).contains(&limit) {
+        return None;
+    }
+    let count = count as i64;
+    let from = i64::try_from(from).unwrap_or(count).min(count);
+    let end = (from + limit as i64).min(count);
+    Some(((from..end).collect(), if end < count { end } else { -1 }))
+}
+
+/// The answer of a read: its list, or in portions the list with `next` in the declared order.
+fn portioned(list: Value, next: i64, next_first: Option<bool>) -> Value {
+    match next_first {
+        None => list,
+        Some(false) => Value::record(vec![("entries", list), ("next", Value::int(next))]),
+        Some(true) => Value::record(vec![("next", Value::int(next)), ("entries", list)]),
+    }
+}
+
+/// `tariff` with the room for what a portion adds to its list.
+fn portion_tariff(tariff: RowTariff, next_first: Option<bool>) -> RowTariff {
+    let empty = || Value::list(Vec::new());
+    let more = portioned(empty(), (SLOTS - 1) as i64, next_first).size() - empty().size();
+    RowTariff { result_bound: tariff.result_bound.saturating_add(more), ..tariff }
+}
+
 /// The logical size of an empty answer, and what one record adds to an answer at most: a record whose integers all
 /// have the largest magnitude a field holds, 259,799 (no piece, position or orbit reaches it), with
 /// [`MAX_PIECE_STICKERS`] slots in `home` and in `slots`.
@@ -519,22 +574,24 @@ pub fn labels_tariff(slots: usize) -> RowTariff {
 }
 
 /// The tariff of a `positions` read, or the refusal that costs the read's step only: `LG2:type.mismatch` for another
-/// declared type, `KN5:input.argument_form` for an argument that is not a list of integers.
+/// declared type, `KN5:input.argument_form` for an argument that is not a list of integers, or not a portion's record.
 pub fn positions_read_tariff(arg: &[u8], ty: &QTy) -> Result<RowTariff, &'static str> {
-    declared_fields(ty).ok_or(TYPE_MISMATCH)?;
-    let pieces = named_pieces(arg).ok_or(code::ARGUMENT_FORM)?;
-    Ok(positions_tariff(pieces.len()))
+    let (list, page) = portion_type(ty).ok_or(TYPE_MISMATCH)?;
+    declared_fields(list).ok_or(TYPE_MISMATCH)?;
+    let (pieces, _) = asked(arg, page.is_some(), PIECES).ok_or(code::ARGUMENT_FORM)?;
+    Ok(portion_tariff(positions_tariff(pieces.len()), page))
 }
 
 /// The tariff of a `labels` read, or the refusal that costs the read's step only: `LG2:type.mismatch` for a declared
 /// type other than `List<Nat>` or `List<Int>`, `KN5:input.argument_form` for an argument that is not a list of
-/// integers.
+/// integers, or not a portion's record.
 pub fn labels_read_tariff(arg: &[u8], ty: &QTy) -> Result<RowTariff, &'static str> {
-    if !whole_list(ty) {
+    let (list, page) = portion_type(ty).ok_or(TYPE_MISMATCH)?;
+    if !whole_list(list) {
         return Err(TYPE_MISMATCH);
     }
-    let slots = named_slots(arg).ok_or(code::ARGUMENT_FORM)?;
-    Ok(labels_tariff(slots.len()))
+    let (slots, _) = asked(arg, page.is_some(), SLOTS).ok_or(code::ARGUMENT_FORM)?;
+    Ok(portion_tariff(labels_tariff(slots.len()), page))
 }
 
 /// One record of the answer, its fields in `order`.
@@ -554,26 +611,28 @@ fn record(row: &PiecePosition, order: &[Field]) -> Value {
 /// The answer of a `positions` read at `layer`'s head, with [`positions_read_tariff`]'s refusals, the layer's refusal
 /// with Jumble on and the kernel's refusal of a piece outside 0 to 177,119.
 pub fn positions<S: Store>(layer: &CommandLayer<S>, arg: &[u8], ty: &QTy) -> Result<Value, &'static str> {
-    let order = declared_fields(ty).ok_or(TYPE_MISMATCH)?;
-    let pieces = named_pieces(arg).ok_or(code::ARGUMENT_FORM)?;
+    let (list, page) = portion_type(ty).ok_or(TYPE_MISMATCH)?;
+    let order = declared_fields(list).ok_or(TYPE_MISMATCH)?;
+    let (pieces, next) = asked(arg, page.is_some(), PIECES).ok_or(code::ARGUMENT_FORM)?;
     let rows = layer.positions(&pieces).map_err(|error| error.code)?;
-    Ok(Value::list(rows.iter().map(|row| record(row, &order)).collect()))
+    Ok(portioned(Value::list(rows.iter().map(|row| record(row, &order)).collect()), next, page))
 }
 
 /// The answer of a `labels` read at `layer`'s head, with [`labels_read_tariff`]'s refusals, the refusal with Jumble on
 /// that [`CommandLayer::positions`] gives, and the refusal of a slot outside 0 to 259,799. A read changes nothing.
 pub fn labels<S: Store>(layer: &CommandLayer<S>, arg: &[u8], ty: &QTy) -> Result<Value, &'static str> {
-    if !whole_list(ty) {
+    let (list, page) = portion_type(ty).ok_or(TYPE_MISMATCH)?;
+    if !whole_list(list) {
         return Err(TYPE_MISMATCH);
     }
-    let slots = named_slots(arg).ok_or(code::ARGUMENT_FORM)?;
+    let (slots, next) = asked(arg, page.is_some(), SLOTS).ok_or(code::ARGUMENT_FORM)?;
     if layer.jumbled().is_some() {
         return Err(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
     }
     let labels = layer.snapshot().labels();
     let label = |slot: &i64| usize::try_from(*slot).ok().and_then(|slot| labels.get(slot)).map(|&l| Value::int(l));
     let answer: Option<Vec<Value>> = slots.iter().map(label).collect();
-    answer.map(Value::list).ok_or(code::NAMED_OBJECT_INVALID)
+    answer.map(|labels| portioned(Value::list(labels), next, page)).ok_or(code::NAMED_OBJECT_INVALID)
 }
 
 /// The `effect` row's query: KN2.4's `effect`.

@@ -28,9 +28,14 @@ So long work needs its own rules for admission and cancellation, and a budget un
   within the grant (H15.7); exhausting the budget cannot become completion.
   A research job with digest-pinned input finishes after a commit; its result reaches a newer revision only by a re-run
   or a lemma-justified exact transport under KN7.5 and ONE.19 (owner, 6 November 2026, LQ4).
+  A script's run in the program that reaches its own step limit is not cut off at once. It stands with what it has until the
+  solver gives it another share or ends it, and only the end is the cut-off (owner, 31 December 2026; OV-11).
 - **ADR-L08.3** Every job has an explicit deterministic budget of steps, kernel cost, memory and output. Seconds are a
   display unit, never a budget unit (KN7.7, DET.18). A wall-clock safety stop may exist as a machine limit. It is never
   in the reproducibility key, and it has its own code, because it is not a budget (KN7.10).
+  A run that stands may get as many steps again, or as much time again, once for each press of the solver and never without
+  one. Each share is one more explicit grant. The run's record counts them, and a repeat with the same number of shares of
+  steps stops at the same place (owner, 31 December 2026; OV-11).
 - **ADR-L08.4** Every kernel call declares its cost before admission, as a function of its inputs only. A cache hit is
   charged as a miss (KN7.8, DET.23). Memory is counted in logical units (KN7.9). DET.54 to DET.60 now draft the
   operation schedule, admission order, ownership lifetimes, canonical output accounting and serial child meters.

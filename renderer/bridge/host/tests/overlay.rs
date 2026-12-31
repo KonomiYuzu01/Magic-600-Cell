@@ -1389,6 +1389,13 @@ fn hand_journal_is_small_and_reopens_in_safe_mode() {
     assert_eq!(read(&again), told(0, Value::Null));
     // What the solver arranges by hand is no step: the redo still stands after it, and the next opening has it.
     store(&again, "AAAAYWJj");
+    // The window keeps it by this answer (`CommandReceipt.KeptLayout`): committed, and no history changed.
+    // SAFETY: a live handle; the newest number is not asked for.
+    again.ok(unsafe { c600_shell_host::results::m6h_receipts(again.host, 0, ptr::null_mut()) });
+    let told_last = field(&again.answer(), "receipts").as_array().unwrap().last().unwrap().clone();
+    let history = field(&told_last, "history");
+    let says = [field(&told_last, "row"), field(&told_last, "outcome"), field(&history, "changed"), field(&history, "how")];
+    assert_eq!(says, [string("work.layout.set"), string("committed"), string("none"), Value::Null]);
     assert_eq!(read(&again), told(0, string("AAAAYWJj")));
     drop(again);
     let again = Run::again(&folder, 1);

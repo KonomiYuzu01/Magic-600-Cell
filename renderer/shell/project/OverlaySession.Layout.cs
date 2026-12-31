@@ -127,9 +127,7 @@ public sealed partial class OverlaySession
             string? data = !hand ? Pack(tracker.Current, step) : Pack(step, step) is { } kept ? HandMark + kept : null;
             TellsPress?.Invoke(by);
             var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
-            // What is arranged by hand is kept and stands in no history; a run is a step of the layout's.
-            if (sent?.Receipt is not { Outcome: CommandOutcome.Committed } done || (hand ? done.Changed != HistoryChange.None
-                : done is not { Changed: HistoryChange.Workspace, Way: HistoryWay.Step }))
+            if (sent?.Receipt?.KeptLayout(hand) != true)
             {
                 _pending.Clear();
                 // What stands in the window by the solver's own hand stays there.

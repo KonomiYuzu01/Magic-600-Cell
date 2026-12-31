@@ -1442,6 +1442,7 @@ impl DocumentStore {
         files: Box<dyn Files>,
         session_file: &str,
     ) -> DocumentStore {
+        let _ = place::started();
         DocumentStore {
             model: Model { kernel, table, profile: None },
             history: Arc::new(history),
@@ -1500,7 +1501,8 @@ impl DocumentStore {
     }
 
     /// Lets a session that converts to no log, one with Jumble on, exit with its journal alone (K2 P3): for a host whose
-    /// session keeps its journal in a lasting folder. No log keeps the open documents then, so unsaved ones stop the exit.
+    /// session keeps its journal in a lasting folder. When the solve has its own folder (`set_session_files`), unsaved
+    /// documents are kept in `saves/` as texts generations; otherwise unsaved documents stop the exit.
     pub fn exit_by_journal(&mut self) {
         self.by_journal = true;
     }
@@ -2393,14 +2395,24 @@ fn save_log(
 
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
     let notice = Notice::default();
-    let chosen = held.with(|s| Ok(destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone()))))?;
+    let (chosen, journal) =
+        held.with(|s| Ok((destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone())), s.by_journal)))?;
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
+    let unsaved = live.unsaved();
+    let (bytes, left_out) = match live.written() {
+        Err(error) if chosen.is_none() && journal && error.code == layer_code::ROW_NOT_BUILT => {
+            let Some(input) = snapshot else { return Err(error) };
+            pass(Point::Taken);
+            input.prepare(None)?.commit(held, Some(&notice))?;
+            return logged(held, None, &notice);
+        }
+        other => other?,
+    };
     let (place, drafts) = match chosen {
         Some(place) => (place, None),
-        None => (claim(held, true)?.unwrap(), Some(live.unsaved() > 0)),
+        None => (claim(held, true)?.unwrap(), Some(unsaved > 0)),
     };
-    let (bytes, left_out) = live.written()?;
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, (&mut Vec::new(), &notice))?;
     let answer = logged(held, Some((&place.name, &bytes)), &notice)?;
@@ -2722,14 +2734,24 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
             let mut unwritten = Value::Null;
             let answer = match bytes {
                 Err(error) if journal && error.code == layer_code::ROW_NOT_BUILT => {
-                    if unsaved > 0 {
-                        let detail = format!(
-                            "this session has no log to keep unsaved documents ({unsaved}): save or close them first"
-                        );
-                        return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
+                    if let Some(input) = snapshot {
+                        if unsaved > 0 || held.with(|s| Ok(s.drafts.saved_inventory != s.inventory))? {
+                            input
+                                .prepare(None)
+                                .and_then(|pending| pending.commit(held, Some(&notice)))
+                                .map_err(|e| report(e, &written))?;
+                        }
+                        logged(held, None, &notice)?
+                    } else {
+                        if unsaved > 0 {
+                            let detail = format!(
+                                "this session has no log to keep unsaved documents ({unsaved}): save or close them first"
+                            );
+                            return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
+                        }
+                        forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
+                        logged(held, None, &notice)?
                     }
-                    forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
-                    logged(held, None, &notice)?
                 }
                 Err(error) => return Err(report(error, &written)),
                 Ok(bytes) => {

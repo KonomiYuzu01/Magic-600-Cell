@@ -21,8 +21,8 @@ internal sealed record ToldInventory(HeldDocument Session, string? Active, IRead
 /// dropped an unsaved text.</summary>
 internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded, string Without = "");
 
-/// <summary>What an exit kept: the log that has every unsaved document, or null where only the journal is certain, how many
-/// documents were open, and the log that it could not write, with the reason.</summary>
+/// <summary>What an exit kept: the log that has every unsaved document, or null where the session converts to no log and keeps
+/// every open document with the solve, how many documents were open, and the log that it could not write, with the reason.</summary>
 internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why);
 
 /// <summary>What is unsaved now, as the host says it to an exit that was for another state: what the next exit has to say.</summary>
@@ -71,8 +71,10 @@ internal static class ServiceAnswers
     public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>
     {
         var file = of.GetProperty("file").GetString();
-        // A log that was written has a digest, and nothing in it is unsaved.
-        if (of.GetProperty("document").GetString() != SessionServices.SessionId || file != null && (Digest(of) == null || of.GetProperty("dirty").GetBoolean()))
+        // A log that was written has a digest, and nothing in it is unsaved. An exit without a log, which the host refuses where it cannot
+        // keep the texts with the solve, tells of no log at all: none that was written, and none that was not.
+        if (of.GetProperty("document").GetString() != SessionServices.SessionId || (file != null ? Digest(of) == null || of.GetProperty("dirty").GetBoolean()
+            : Digest(of) != null || IsTrue(of, "dirty") || of.GetProperty("unwritten").ValueKind != JsonValueKind.Null))
         {
             return null;
         }

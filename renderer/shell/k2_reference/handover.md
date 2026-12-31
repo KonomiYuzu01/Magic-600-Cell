@@ -13,13 +13,18 @@ scripts may make here, each with its result type written out, and one that draws
 what you need from it, and change it. A read whose type is written differently is refused, so copy the type too.
 What stands behind a # is a comment. The only loop is `repeat(times, start, fn(state) -> state)`: the state is a record that you hand on. The
 fields of a record stand in the order in which its type names them. A function
-is `fn`, a command that you can run is `export command`, and a drawing is `export view`. A run ends after 2,097,152 steps or 60 seconds,
-so go through groups and counts, not through a hundred thousand pieces one by one.
-A script either reads the state of the puzzle or prepares a preview, never both. So write two: the reader works out what to do and returns it
-as a list of numbers, you copy its result (the Copy button beside it gives the whole value as a script writes it), and the builder takes that list and
-calls `propose(word, target("operation.preview"))`. The builder may still read what does not depend on the state, on the standard puzzle
-`effect`, `orbits` and `setups`, so numbers of places are enough for it. You look at the preview and commit it yourself. One builder can join many parts into one word with `concat`, so one preview can do the work of a hundred
-or more. A script can import the program's own modules but not another file of yours, so copy the functions that you need again.
+is `fn`, a command that you can run is `export command`, and a drawing is `export view`. A run stands still after 2,097,152 steps or 60 seconds:
+one press of Run on in Script panel 1 gives it as many again, and Stop ends it. Go through groups and counts, not through a hundred thousand
+pieces one by one.
+A long answer can be read in portions, at most 4,096 entries at a time. On the standard puzzle `positions` and `labels` take
+`record { from = 0, limit = 1000 }` in place of the list and answer `record { entries, next }`: at most so many entries from that number on, and in
+`next` where the next portion begins, or -1 after the last one. A script that reads them so only observes: it prepares no preview and returns no word.
+On the standard puzzle one command of your own may read the state, work out a word and prepare its preview with
+`propose(word, target("operation.preview"))`. The preview then says that the script read the state. You look at it and commit it yourself. A run
+prepares one preview, and `concat` joins many parts into one word, so one preview can do the work of a hundred or more. On the jumbling puzzle
+a script reads or draws, and prepares no preview. A copy of a built-in tool, and a script of yours that uses one, either reads or prepares, never both, and an imported
+script prepares nothing. The Copy button beside a result gives the whole value as a script writes it, so you can hand it to another script.
+A script can import the program's own modules but not another file of yours, so copy the functions that you need again.
 After the program was closed, or another solve was open, a script has to be opened, checked and activated again before it runs.
 Plans, notes and reports are documents too: a new script document takes any text, whether it is a program or not, and `file.document.save_as`
 keeps it under a name. Save after every change. What is not saved is gone when the program closes. Opening another solve closes the
@@ -75,6 +80,8 @@ What your scripts can read of the state: `heights` (each exact pose off the latt
 its two heights), `height_counts` (how many pieces have which height), `units` (the units with their members), `rim_summary` (for every cap
 its status and what lies along its rim), `covers` (for one cap that can turn, the 80 caps that meet it; a blocked cap gives the status `error`), `straddlers` (for one cap the pieces across its
 cut), `nu` (defined only on the lattice), `protection`, `replay` (what a word of turns does step by step, without doing it) and `journal`.
+`heights`, `units` and `rim_summary` can be read in portions with `record { from = 0, limit = 100 }`, and `covers` and `straddlers` with
+`record { cap = 7, from = 0, limit = 100 }`: the answer is the same with its long list cut, and `next` says where the next portion begins.
 `snapshot<Jumbling>()` gives the whole state, and `project`, `digest`, `compare`, `derive`, `reachability` and `check` work on it. For exact
 numbers there are the type `Q5` and the modules `quadratic`, `trees`, `orbits`, `recipes`, `seeds` and `words`. The reads for
 positions, labels, effects and setups belong to the standard puzzle and are refused here. So are the program's own jumble modules, the check

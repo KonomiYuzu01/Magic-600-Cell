@@ -34,9 +34,9 @@
 //!   case on a verdict takes `unknown` alone (LG2.1, LG2.9). A fault of a declared sum type is an [`IrError`].
 //! - The flow rule (BND.33) stays off until LQ2 sets it, so the checker never emits `LG3:capability.flow_refused`
 //!   (CT-BND-24, CT-ERR-15). [`separation`] computes how capability separation sees a program (BND.41).
-//! - [`PolicyTable`] loads OV-5's policy table version 2 and its base tier. [`admit_under`] applies version 2 to
-//!   own, forked, imported and unknown tools in the solving profile and reports a capability separation refusal
-//!   with [`NOT_GRANTED`]. The interim [`Policy`] and [`admit`] serve records that name the interim table and hosts
+//! - [`PolicyTable`] loads OV-5's policy table, version 3 or the version 2 before it, and its base tier. [`admit_on`]
+//!   applies it to own, forked, imported and unknown tools in the solving profile on the puzzle of the session and
+//!   reports a capability separation refusal with [`NOT_GRANTED`]; [`admit_under`] names no puzzle. The interim [`Policy`] and [`admit`] serve records that name the interim table and hosts
 //!   that still use it. Tool authoring and research use [`admit`] with [`PolicyTable::policy`] (BND.60).
 //! - Static success never replaces the engine's run-time checks (LG3.10).
 
@@ -94,8 +94,8 @@ mod policy;
 mod stage;
 
 pub use policy::{
-    admit_fork_under, admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable,
-    PreviewRule, Reads, Ruling, TierEntry, TierItem, BASE_TIER_V2, TABLE_V2,
+    admit_fork_under, admit_on, admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable,
+    PreviewRule, Reads, Ruling, TierEntry, TierItem, BASE_TIER_V2, TABLE_V2, TABLE_V3,
 };
 pub use stage::{admit_stage, CheckedStage, StageAdmission, StageLimits, STAGE_RULE_VIOLATION};
 
@@ -416,6 +416,9 @@ pub struct Admission {
     /// The open cells of chapter 07's grant table that the entry touches. The checker fills none of them by
     /// inference, in either direction (BND.59); the caller must not read an admission as their answer.
     pub open_cells: Vec<&'static str>,
+    /// The first module, by name, that the entry uses a function of and that is neither the entry's own nor shipped: with
+    /// one, no run of the entry both reads the state and prepares a preview (OV-9). Only [`admit_on`] looks for it.
+    pub foreign: Option<String>,
 }
 
 impl Admission {
@@ -493,6 +496,7 @@ pub fn admit(
             diagnostics: report.diagnostics,
             separation: Separation::default(),
             open_cells: Vec::new(),
+            foreign: None,
         });
     }
     let summary = report
@@ -557,7 +561,7 @@ pub fn admit(
             diagnostics.push(d);
         }
     }
-    Ok(Admission { diagnostics, separation, open_cells })
+    Ok(Admission { diagnostics, separation, open_cells, foreign: None })
 }
 
 fn entry_fn<'p>(program: &'p Program, module: &str, function: &str) -> Option<&'p Function> {
@@ -639,6 +643,7 @@ pub fn admit_built_in(
             diagnostics: report.diagnostics,
             separation: Separation::default(),
             open_cells: Vec::new(),
+            foreign: None,
         });
     }
     let f = entry_fn(program, module, function).ok_or_else(|| IrError(format!("no function `{module}.{function}`")))?;
@@ -807,7 +812,7 @@ pub fn admit_built_in(
             refuse(NOT_GRANTED, &path, note.into());
         }
     }
-    Ok(Admission { diagnostics, separation, open_cells: Vec::new() })
+    Ok(Admission { diagnostics, separation, open_cells: Vec::new(), foreign: None })
 }
 
 /// What the built-in column checks a body against (chapter 07 section 8; LB3.5): for the entry, the words and the
