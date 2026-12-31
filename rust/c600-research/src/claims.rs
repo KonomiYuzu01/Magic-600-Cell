@@ -16,9 +16,10 @@
 //! [`scope_phrase`] of what the run covered, and the order in which several checks count is the one the window reads a
 //! run by. The words on the screen are ADR-D02.46's, which the window has; this module adds none.
 //!
-//! The page says what the run was about beside the verdict: its pinned input, each checker, each certificate and the
-//! start state the checker read. A run cannot tell for which sentence it was made: that the certificate says what the
-//! sentence says is the solver's own statement, made by attaching the run.
+//! Beside the verdict stands whether its checks read the run's start state (`start`), and the page says what the run was
+//! about: its pinned input, each checker, each certificate and the start state the checker read. A run cannot tell for
+//! which sentence it was made: that the certificate says what the sentence says is the solver's own statement, made by
+//! attaching the run.
 //!
 //! # Nothing goes back into a solve
 //!
@@ -44,7 +45,7 @@
 
 use std::collections::BTreeMap;
 
-use c600_checkers::Verdict;
+use c600_checkers::{CheckReport, Verdict};
 use c600_command::{code, Error, RecordValue, WorkspaceRecord};
 use c600_digest::sha256_hex;
 use c600_evidence::scope_phrase;
@@ -233,7 +234,9 @@ fn unknown(id: &str) -> Error {
 
 /// A claim's page: `state` is `there`, `put_away` or `damaged`. `record` is the record itself, and `claims` the digest
 /// of its present sentence and assumptions, which a check of them names. `verdict` has a kind, the scope of a check that
-/// decided, the checker's own claim, code and reason, and lines that say why. `checked` says what the run was about, and
+/// decided, the checker's own claim, code and reason, and lines that say why. `start` stands beside a pass or a fail:
+/// `read` when the checks that gave it read the run's start state, `not read` when one of them did not and its
+/// certificate speaks for itself only; it is null beside every other verdict. `checked` says what the run was about, and
 /// is null unless there is a run made for this very sentence. `links` gives the state of what each link leads to and
 /// `tried` that of each line's run: `there`, `put_away`, `damaged` or `missing`.
 ///
@@ -244,11 +247,12 @@ pub fn page(records: &Records, held: &dyn Held, id: &str) -> Result<Json, Error>
         Err(reason) => {
             let nothing = ["record", "claims", "checked", "links", "tried"].map(|name| (name.to_owned(), Json::Null));
             let mut page = BTreeMap::from(nothing);
-            page.extend(entry(id, Err(&reason), not_checked(Vec::new())));
+            page.extend(entry(id, Err(&reason), Answer::none(&[])));
             return Ok(Json::Object(page));
         }
     };
-    let (verdict, checked) = verdict(records, held, &record);
+    let answer = answer(records, held, &record);
+    let checked = answer.checked.clone();
     let state =
         |link: &str| Json::object([("link", Json::text(link)), ("state", Json::text(link_state(records, held, link)))]);
     let links = texts(&record, "links").unwrap_or_default().into_iter().map(state).collect();
@@ -257,7 +261,7 @@ pub fn page(records: &Records, held: &dyn Held, id: &str) -> Result<Json, Error>
         None => Json::Null,
     };
     let tried = items(&record, "tried").unwrap_or_default().iter().map(run_state).collect();
-    let mut page = entry(id, Ok(&record), verdict);
+    let mut page = entry(id, Ok(&record), answer);
     page.extend([
         ("claims".to_owned(), Json::text(&claims(&record))),
         ("checked".to_owned(), checked),
@@ -269,22 +273,22 @@ pub fn page(records: &Records, held: &dyn Held, id: &str) -> Result<Json, Error>
 }
 
 /// Every claim of the store in the order of the numbers, those put away and those damaged among them: `id`, `state`,
-/// `reason` (a damaged one's), `revision`, `sentence` and the verdict as the page gives it. A record under this name
-/// that has no claim's number is listed last, as damaged. A claim whose making was undone is not listed.
+/// `reason` (a damaged one's), `revision`, `sentence`, `verdict` and `start` as the page gives them. A record under this
+/// name that has no claim's number is listed last, as damaged. A claim whose making was undone is not listed.
 pub fn list(records: &Records, held: &dyn Held) -> Json {
     let mut ids: Vec<&str> = records.keys().filter_map(|name| name.strip_prefix(RECORD)).collect();
     ids.sort_by_key(|id| (number(id).unwrap_or(i64::MAX), *id));
     let rows = ids.into_iter().filter_map(|id| {
         Some(Json::Object(match stored(records, id)? {
-            Ok(record) => entry(id, Ok(&record), verdict(records, held, &record).0),
-            Err(reason) => entry(id, Err(&reason), not_checked(Vec::new())),
+            Ok(record) => entry(id, Ok(&record), answer(records, held, &record)),
+            Err(reason) => entry(id, Err(&reason), Answer::none(&[])),
         }))
     });
     Json::List(rows.collect())
 }
 
 /// What a page and a row of the list share.
-fn entry(id: &str, record: Result<&Json, &str>, verdict: Json) -> BTreeMap<String, Json> {
+fn entry(id: &str, record: Result<&Json, &str>, answer: Answer) -> BTreeMap<String, Json> {
     let member = |name: &str| record.ok().and_then(|record| record.get(name)).cloned().unwrap_or(Json::Null);
     BTreeMap::from([
         ("id".to_owned(), Json::text(id)),
@@ -292,7 +296,8 @@ fn entry(id: &str, record: Result<&Json, &str>, verdict: Json) -> BTreeMap<Strin
         ("reason".to_owned(), record.err().map_or(Json::Null, Json::text)),
         ("revision".to_owned(), member("revision")),
         ("sentence".to_owned(), member("sentence")),
-        ("verdict".to_owned(), verdict),
+        ("verdict".to_owned(), answer.verdict),
+        ("start".to_owned(), answer.start),
     ])
 }
 
@@ -343,68 +348,84 @@ fn decided(kind: Json, scope: Option<&str>, lines: Vec<String>) -> Json {
     Json::Object(out)
 }
 
-/// The verdict of a claim's check, and what its run was about (null when there is no run for this very sentence).
-fn verdict(records: &Records, held: &dyn Held, record: &Json) -> (Json, Json) {
-    let without = |line: &str| (not_checked(vec![line.to_owned()]), Json::Null);
+/// What a claim's check says: the verdict, whether the checks that gave it read the run's start state, and what the run
+/// was about. The last two are null when no run speaks for this very sentence.
+struct Answer {
+    verdict: Json,
+    start: Json,
+    checked: Json,
+}
+
+impl Answer {
+    /// No run speaks for the claim; the lines say why.
+    fn none(lines: &[&str]) -> Answer {
+        let lines = lines.iter().map(|line| (*line).to_owned()).collect();
+        Answer { verdict: not_checked(lines), start: Json::Null, checked: Json::Null }
+    }
+}
+
+fn answer(records: &Records, held: &dyn Held, record: &Json) -> Answer {
     let check = |name: &str| record.get("check").and_then(|check| check.get(name)).and_then(Json::as_text);
-    let Some(name) = check("run") else { return (not_checked(Vec::new()), Json::Null) };
+    let Some(name) = check("run") else { return Answer::none(&[]) };
     if check("claims") != Some(claims(record).as_str()) {
-        return without(CHANGED);
+        return Answer::none(&[CHANGED]);
     }
     let sha = name.strip_prefix(RUN).unwrap_or_default();
-    match held.run(sha) {
-        Some(HeldRun::Ran(run)) if sha256_hex(run.bytes()) == sha => (said(run), about(name, run)),
-        Some(HeldRun::Ran(_)) => without("The run that is there is not the one the claim names."),
-        Some(HeldRun::Recorded) => {
-            without("The run is only a record of an earlier launch; it has to be reproduced first.")
+    Answer::none(&[match held.run(sha) {
+        Some(HeldRun::Ran(run)) if sha256_hex(run.bytes()) == sha => {
+            let (verdict, start) = said(run);
+            return Answer { verdict, start: start.map_or(Json::Null, Json::text), checked: about(name, run) };
         }
-        None if there(records, name).is_some() => {
-            without("The run's record is there, but the run could not be read from it.")
-        }
-        None => without("The run is not there."),
-    }
+        Some(HeldRun::Ran(_)) => "The run that is there is not the one the claim names.",
+        Some(HeldRun::Recorded) => "The run is only a record of an earlier launch; it has to be reproduced first.",
+        None if there(records, name).is_some() => "The run's record is there, but the run could not be read from it.",
+        None => "The run is not there.",
+    }])
 }
 
 /// What a run's checks said together, by the window's rule for a run: a stop is no verdict; then the first check that
 /// failed; then a check without a report; then the first that does not apply; and only then, when every check has the
 /// same answer and there is one, that answer. A check that read a start state other than the run's pinned input says
 /// nothing about it, as [`CheckRun::result_at`] has it, and takes the whole verdict away.
-fn said(run: &CheckRun) -> Json {
+///
+/// Beside a verdict of checks that decided stands whether they read that input: `read`, or `not read` for a certificate
+/// that speaks for itself only. A failure is the one check's that failed; any other answer is every check's.
+fn said(run: &CheckRun) -> (Json, Option<&'static str>) {
+    let open = |lines: Vec<String>| (not_checked(lines), None);
     match run.reading() {
         Det30::Complete => {}
-        Det30::NotRun => return not_checked(vec!["the check did not run".into()]),
-        Det30::Open(code) => return not_checked(vec![format!("open: {code}")]),
+        Det30::NotRun => return open(vec!["the check did not run".into()]),
+        Det30::Open(code) => return open(vec![format!("open: {code}")]),
         Det30::CutOff { covered } => {
             let kind = Json::object([("kind", Json::text("cut_off")), ("covered", nat_text(covered))]);
-            return decided(kind, None, vec![format!("covered {covered}")]);
+            return (decided(kind, None, vec![format!("covered {covered}")]), None);
         }
     }
     let reports: Vec<_> = run.children().iter().filter_map(|child| child.report.as_ref()).collect();
-    let bound: Vec<_> = reports.iter().map(|report| run.input().bound_by(report)).collect();
-    if bound.contains(&Some(false)) {
-        return not_checked(vec!["A check read a start state other than the run's input.".into()]);
+    let bound = |report: &CheckReport| run.input().bound_by(report);
+    if reports.iter().any(|report| bound(report) == Some(false)) {
+        return open(vec!["A check read a start state other than the run's input.".into()]);
     }
     let silent = run.children().iter().find(|child| child.report.is_none());
     let first = |wanted: fn(&Verdict) -> bool| reports.iter().find(|report| wanted(&report.verdict));
     let deciding = match (first(|verdict| matches!(verdict, Verdict::Fail { .. })), silent) {
         (None, Some(child)) => {
             let code = child.code.map(|code| format!("code: {code}"));
-            return not_checked(["a check reached no report".to_owned()].into_iter().chain(code).collect());
+            return open(["a check reached no report".to_owned()].into_iter().chain(code).collect());
         }
         (failed, _) => failed.or(first(|verdict| matches!(verdict, Verdict::NotApplicable { .. }))).or(reports.first()),
     };
     let Some(report) = deciding else {
-        return not_checked(vec!["the check reached no report".into()]);
+        return open(vec!["the check reached no report".into()]);
     };
     let kind = report_json(report).get("verdict").cloned().unwrap_or(Json::Null);
-    if matches!(report.verdict, Verdict::NotApplicable { .. }) {
-        return decided(kind, None, Vec::new());
-    }
-    let mut lines = Vec::new();
-    if bound.contains(&None) {
-        lines.push("A check read no start state; it is about its certificate only.".into());
-    }
-    decided(kind, Some(&scope_phrase(&covered(run).covers, &[])), lines)
+    let read = match report.verdict {
+        Verdict::NotApplicable { .. } => return (decided(kind, None, Vec::new()), None),
+        Verdict::Fail { .. } => bound(report) == Some(true),
+        Verdict::Pass => reports.iter().all(|report| bound(report) == Some(true)),
+    };
+    let verdict = decided(kind, Some(&scope_phrase(&covered(run).covers, &[])), Vec::new());
+    (verdict, Some(if read { "read" } else { "not read" }))
 }
 
 /// What a run was about: its pinned input and, for each check, its checker, its certificate and the start state the

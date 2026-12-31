@@ -298,6 +298,14 @@ fn verdict(records: &Records, held: &Runs, id: &str) -> (String, Vec<String>) {
     (text_at(&page, &["verdict", "kind"]).to_owned(), lines.collect())
 }
 
+/// Whether the checks that gave the verdict read the run's start state, which the page and the list say alike.
+fn start_of(records: &Records, held: &Runs, id: &str) -> Json {
+    let (page, listed) = (shown(records, held, id), list(records, held));
+    let row = items(&listed).iter().find(|row| text_at(row, &["id"]) == id).expect("a row");
+    assert_eq!(at(&page, &["start"]), at(row, &["start"]));
+    at(&page, &["start"]).clone()
+}
+
 fn refused<T>(result: Result<T, Error>) -> Error {
     match result {
         Ok(_) => panic!("accepted"),
@@ -624,6 +632,7 @@ fn a_claim_without_a_check_is_not_checked() {
     let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
     assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), vec![]));
     assert_eq!(at(&shown(&records, &held, &id), &["checked"]), &Json::Null);
+    assert_eq!(start_of(&records, &held, &id), Json::Null);
 }
 
 /// The verdict of a finished run is the checker's own word, with its scope and what the run was about.
@@ -652,8 +661,8 @@ fn a_finished_run_made_for_the_sentence_gives_the_checkers_own_verdict() {
         ),
     ]);
     assert_eq!(at(&shown, &["checked"]), &expected);
-    let lines = items(at(&shown, &["verdict", "lines"]));
-    assert_eq!(lines, [t("A check read no start state; it is about its certificate only.")]);
+    assert_eq!(items(at(&shown, &["verdict", "lines"])), []);
+    assert_eq!(start_of(&records, &held, "c1"), t("not read"), "it is about its certificate only");
 }
 
 /// A run whose checker read the pinned start names it; one whose checker read another start says nothing about the
@@ -672,25 +681,48 @@ fn a_run_counts_only_for_the_start_its_checker_read() {
         }
         kernel.state_from_labels(labels).expect("a state")
     };
-    let certificate = expansion(&word, 1, &word_sha(&word), Some((&start, solved.digest(), end.digest())));
-    let on = |digest: &str| {
-        let checks = vec![Check::new(CheckerKind::Expansion, certificate.clone(), vec![("start", start.clone())])];
+    let replay = |to: &str| {
+        let certificate = expansion(&word, 1, &word_sha(&word), Some((&start, solved.digest(), to)));
+        Check::new(CheckerKind::Expansion, certificate, vec![("start", start.clone())])
+    };
+    let on = |digest: &str, checks: Vec<Check>| {
         let input = Pinned::stated("labels", digest, identity_json(&loaded().full_identity()));
         run_job(CheckJob { checks, input, budget: WIDE }, &Cancel::new())
     };
 
-    let (held, run) = Runs::of(on(solved.digest()));
+    let (held, run) = Runs::of(on(solved.digest(), vec![replay(end.digest())]));
     let records = checked_by(&run);
     assert_eq!(verdict(&records, &held, "c1"), ("pass".into(), vec![]));
     let page = shown(&records, &held, "c1");
     let first = &items(at(&page, &["checked", "checks"]))[0];
     assert_eq!(text_at(first, &["start"]), solved.digest());
+    assert_eq!(start_of(&records, &held, "c1"), t("read"));
 
-    let (held, run) = Runs::of(on(end.digest()));
+    // One check that read it does not speak for another that did not.
+    let (held, run) = Runs::of(on(solved.digest(), vec![replay(end.digest()), short_check(&[1])]));
+    let records = checked_by(&run);
+    assert_eq!(verdict(&records, &held, "c1"), ("pass".into(), vec![]));
+    assert_eq!(start_of(&records, &held, "c1"), t("not read"));
+
+    // A failure is one check's: what the others read is nothing to it.
+    let astray = || replay(solved.digest());
+    for (checks, start) in [
+        (vec![astray()], "read"),
+        (vec![short_check(&[1]), astray()], "read"),
+        (vec![replay(end.digest()), wrong_check(2)], "not read"),
+    ] {
+        let (held, run) = Runs::of(on(solved.digest(), checks));
+        let records = checked_by(&run);
+        assert_eq!(verdict(&records, &held, "c1"), ("fail".into(), vec![]));
+        assert_eq!(start_of(&records, &held, "c1"), t(start));
+    }
+
+    let (held, run) = Runs::of(on(end.digest(), vec![replay(end.digest())]));
     let report = held.ran[&run].children()[0].report.clone().expect("a report");
     assert_eq!(report.verdict, Verdict::Pass, "the certificate replays from its own start");
     let line = "A check read a start state other than the run's input.";
     assert_eq!(verdict(&checked_by(&run), &held, "c1"), ("not_checked".into(), vec![line.into()]));
+    assert_eq!(start_of(&checked_by(&run), &held, "c1"), Json::Null);
 }
 
 /// Every other state of a run in the model: failed, not applicable, cut off, not run, stopped by the solver, one check of
@@ -732,7 +764,9 @@ fn a_run_that_failed_was_stopped_or_did_not_finish_never_reads_as_passed() {
         let records = checked_by(&name);
         let (shown_kind, lines) = verdict(&records, &held, "c1");
         assert_eq!(shown_kind, kind, "{state}");
-        assert_eq!(lines.is_empty(), expected.is_empty() && kind != "fail", "{state}: {lines:?}");
+        assert_eq!(lines, expected, "{state}");
+        let start = if kind == "fail" { t("not read") } else { Json::Null };
+        assert_eq!(start_of(&records, &held, "c1"), start, "{state}");
         if expected.is_empty() {
             let report = held.ran[&name].children().iter().rev().find_map(|child| child.report.as_ref());
             let own = c600_research::record::report_json(report.expect("a report"));
@@ -743,8 +777,6 @@ fn a_run_that_failed_was_stopped_or_did_not_finish_never_reads_as_passed() {
             } {
                 assert_eq!(at(&page, &["verdict", member]), value, "{state}: the checker's own {member}");
             }
-        } else {
-            assert_eq!(lines, expected, "{state}");
         }
         let page = shown(&records, &held, "c1");
         let mut all = Vec::new();
@@ -791,6 +823,7 @@ fn a_check_stands_for_the_very_sentence_and_assumptions_it_was_made_for() {
     let now = |records: &Records| {
         let (kind, lines) = verdict(records, &held, "c1");
         let checked = at(&shown(records, &held, "c1"), &["checked"]) != &Json::Null;
+        assert_eq!(start_of(records, &held, "c1") != Json::Null, checked);
         assert_eq!(lines == [CHANGED], !checked, "{lines:?}");
         (kind, checked)
     };
@@ -1491,6 +1524,7 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
         assert!(!reason.is_empty() && !reason.contains("someone") && reason.len() < 200, "{what}: {reason}");
         assert_eq!(at(&page, &["record"]), &Json::Null, "{what}");
         assert_eq!(text_at(&page, &["verdict", "kind"]), "not_checked", "{what}");
+        assert_eq!(start_of(&records, &held, &id), Json::Null, "{what}");
         let refusal = refused(edit(&records, &Runs::default(), &id, 2, &sentence("x")));
         assert_eq!(refusal.code, code::PERSISTENCE_FORMAT, "{what}");
         assert!(refusal.detail.contains(reason), "{what}: {}", refusal.detail);
