@@ -161,6 +161,13 @@ internal static partial class Program
         PaneRect Whole(Places of) { Place[] views = of.Views.ToArray(); int x = views.Min(v => v.At.X), y = views.Min(v => v.At.Y); return new(x, y, views.Max(v => v.At.Right) - x, views.Max(v => v.At.Bottom) - y); }
         Equal(Whole(with), Whole(without), "the third view takes room from its neighbours"); Equal(with.Views.Count(), 3); Equal(with.Faults().Count, 0, string.Join("\n", with.Faults()));
         foreach (Place view in with.Views) Check(view.At.Width >= 200 && view.At.Height >= 128, "a view is too small: " + view.At);
+        // Where the pair stands in two seats, one of them on the dial, there is still one further view, and it takes no room from the dial.
+        foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, plain))) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
+        {
+            PlanWindow at = K0Window(size); PlanFit fit = plans.Fit(plans.Of(room, jumble), at, beside); Places places = plans.Lay(fit, at, style); string where = $"{name}, {room}, Jumble {jumble}, {size}";
+            Equal(places.All.Count(place => place.Parts.Contains(Parts.Further)), room == Room.Solve ? 1 : 0, where + ": further views"); Equal(places.Faults().Count, 0, where + ": " + string.Join("; ", places.Faults()));
+            if (places.Of(Parts.Further) is { } third) Equal(third.On, null, where + ": the further view stands on " + third.On);
+        }
     }
 
     private static void K0T2EveryPlanStandsInEveryWindow()

@@ -261,9 +261,14 @@ public sealed class PlanSet
     {
         private readonly PlanSet set; private readonly PlanFit fit; private readonly double text; private readonly IPartStyle style; private readonly Func<string, bool>? stands;
         private readonly bool overViews;
+        // The seat of the pair that the third view opens in: where the pair has two, the one that stands on nothing.
+        private readonly PlanLeaf? beside;
         private readonly List<Place> places = new(); private readonly List<PlanLeaf> drawers = new(); private PlanLeaf? band;
         public Layout(PlanSet set, PlanFit fit, double text, IPartStyle style, Func<string, bool>? stands)
-        { (this.set, this.fit, this.text, this.style, this.stands) = (set, fit, text, style, stands); overViews = fit.Tree.Leaves().Any(leaf => leaf.Seat == Seats.Views); }
+        { (this.set, this.fit, this.text, this.style, this.stands) = (set, fit, text, style, stands); PlanLeaf[] views = fit.Tree.Leaves().Where(leaf => leaf.Seat == Seats.Views).ToArray(); overViews = views.Length > 0; beside = views.FirstOrDefault(Free(fit.Tree).Contains) ?? views.FirstOrDefault(); }
+
+        // The leaves that stand on nothing.
+        private static IEnumerable<PlanLeaf> Free(PlanNode node) => node switch { PlanLeaf leaf => new[] { leaf }, PlanOn on => Free(on.Base), _ => node.Nodes.SelectMany(Free) };
 
         private int Px(double size) => (int)Math.Floor(size * text);
         private bool Over(PlanNode node) => overViews && node is PlanLeaf { Seat: Seats.Band };
@@ -302,7 +307,8 @@ public sealed class PlanSet
             string shape = fit.Shapes.GetValueOrDefault(leaf.Seat, leaf.Shape);
             var seat = new Seat(leaf.Seat, on != null ? SeatKind.OnPoint : Seats.Kind(leaf.Seat));
             string[] shown = leaf.Parts.Where(part => stands == null || Seats.Stays(leaf.Seat) || stands(part)).ToArray();
-            if (leaf.Seat == Seats.Views && shape == Beside)
+            if (shape == Beside && !ReferenceEquals(leaf, beside)) shape = leaf.Shape;
+            if (shape == Beside)
             {
                 // The third view opens in the place of the views, which then stand one over the other.
                 int half = (at.Width - Px(Gap)) / 2;
