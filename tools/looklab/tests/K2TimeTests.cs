@@ -122,23 +122,23 @@ internal static partial class Program
         public void Unsay(Func<string, bool> match) { Unsaid++; Said.RemoveAll(s => match(s.StartsWith("! ", StringComparison.Ordinal) ? s[2..] : s)); }
     }
 
-    // Never 1: The time starts by itself: at the start, at a turn, at an undo, after the computer woke up.
+    // Never 1 (updated for Q13.4): The time never starts at open, on view/layout receipts, on a script press, or after sleep;
+    // the first mechanical act starts it once unless stopped by hand.
     private static void K2TimeNeverStartsByItself()
     {
         var host = new K2TimeHost("s1", 0, seconds: 0, running: false);
         host.Model.Step(0, false);
-        Equal((host.Sent.Count, host.Model.Running), (0, false), "timer started at open");
-        // Ordinary turn and undo must never start the timer.
-        host.Solve.Turn(); host.Take(); host.Model.Step(1, false);
-        host.Solve.Turn(how: "undo", row: "session.undo"); host.Take(); host.Model.Step(2, false);
-        Equal((host.Sent.Count, host.Model.Running), (0, false), "timer started at turn or undo");
-        // Press without solver event must never start it either.
+        Equal((host.Sent.Count, host.Model.Running, host.Model.Waiting), (0, false, true), "timer started at open");
+        // Looking / layout / non-act receipts and script presses must never start the timer.
+        host.Solve.Did("orbit.switch"); host.Take(); host.Model.Step(1, false);
+        host.Solve.Did("layout.apply"); host.Take(); host.Model.Step(2, false);
+        Equal((host.Sent.Count, host.Model.Running), (0, false), "timer started at non-act receipt");
         host.Model.Press(SolveTime.ToggleRow, null, 3);
         Equal((host.Sent.Count, host.Model.Running), (0, false), "timer started without solver action");
-        // Start explicitly, then simulate computer sleep (wake +120s): host reports interrupted and paused; window must stay paused and never restart.
-        host.Model.Press(SolveTime.ToggleRow, UserEvent.Key("T"), 10);
-        host.Model.Step(10, false);
-        Equal((host.Sent.Count, host.Model.Running), (1, true), "explicit start");
+        // First turn starts it once (Q13.4).
+        host.Solve.Turn(); host.Take(); host.Model.Step(4, false);
+        Equal((host.Sent.Count, host.Model.Running), (1, true), "first turn auto-start");
+        // Simulate computer sleep (wake +120s): host reports interrupted and paused; window must stay paused and never restart on idle frames.
         host.Seconds = 12; host.Running = false; host.Since = null; host.Interrupted = true; host.Notice = SolveTime.InterruptedNotice;
         host.Model.Step(130, false);
         Equal((host.Sent.Count, host.Model.Running, host.Model.Text(130)), (1, false, "0:12"), "timer restarted after wake-up");
@@ -269,17 +269,15 @@ internal static partial class Program
         host.Solve.Open("s1", 1); host.Take();
         for (int i = 0; i < 100; i++) host.Model.Step(i, false);
         Equal(host.Reads, 1, "reads after opening while paused");
-        // Ordinary twists, layout changes, orbit switches and refused commands: 0 reads.
-        for (int i = 0; i < 10; i++) { host.Solve.Turn(); host.Take(); host.Model.Step(100 + i, false); }
+        // Non-act receipts and refused commands: 0 reads.
         host.Solve.Did("orbit.switch"); host.Take(); host.Model.Step(115, false);
         host.Solve.Did("layout.apply"); host.Take(); host.Model.Step(120, false);
         host.Solve.Did("session.timer.start", "refused"); host.Take(); host.Model.Step(125, false);
-        Equal(host.Reads, 1, "ordinary receipts caused solve.time reads");
-        // Start timer: 1 read. Then 29 seconds of frames: 0 reads. At 30s: +1 read. At 60s: +1 read.
-        host.Model.Press(SolveTime.ToggleRow, UserEvent.Key("T"), 130);
-        host.Model.Step(130, false);
-        Equal(host.Reads, 2, "read after start");
-        for (double t = 130.5; t < 160.0; t += 0.5) host.Model.Step(t, false);
+        Equal(host.Reads, 1, "non-act receipts caused solve.time reads");
+        // First turn auto-starts (+1 read); 9 subsequent turns while running: 0 reads.
+        for (int i = 0; i < 10; i++) { host.Solve.Turn(); host.Take(); host.Model.Step(130 + i * 0.1, false); }
+        Equal(host.Reads, 2, "read after first-act start and subsequent turns");
+        for (double t = 131.5; t < 160.0; t += 0.5) host.Model.Step(t, false);
         Equal(host.Reads, 2, "reads before 30s elapsed");
         host.Seconds = 40;
         host.Model.Step(160.0, false);
@@ -289,11 +287,12 @@ internal static partial class Program
         host.Seconds = 70;
         host.Model.Step(190.0, false);
         Equal(host.Reads, 4, "read at 60s while running");
-        // Stop timer: +1 read; 100 more seconds paused: 0 reads.
+        // Stop timer by hand: +1 read; 100 more seconds paused and turns while stopped by hand: 0 reads.
         host.Model.Press(SolveTime.ToggleRow, UserEvent.Key("T"), 195);
         host.Model.Step(195, false);
         Equal(host.Reads, 5, "read after stop");
-        for (double t = 196; t <= 300; t += 1) host.Model.Step(t, false);
+        for (int i = 0; i < 5; i++) { host.Solve.Turn(); host.Take(); host.Model.Step(196 + i, false); }
+        for (double t = 201; t <= 300; t += 1) host.Model.Step(t, false);
         Equal(host.Reads, 5, "reads while paused after stop");
         // Mixing (operation.execute) and undo over mixing: +1 read each.
         host.Solve.Turn(row: "operation.execute", source: "invoke"); host.Take();
@@ -319,10 +318,13 @@ internal static partial class Program
         host.Model.Press(SolveTime.ToggleRow, UserEvent.Key("T"), 1);
         host.Model.Step(1, false);
         Check(host.Model.Tooltip.Contains(SessionTimer.Certifies, StringComparison.Ordinal), "running older tooltip dropped Certifies: " + host.Model.Tooltip);
-        // Normal solve tooltip keeps Certifies too.
+        // Normal solve tooltip keeps Certifies too (with first-act hint while waiting, and plain Certifies while running).
         var fresh = new K2TimeHost("s2", 1, seconds: 0, running: false);
         fresh.Model.Step(0, false);
-        Equal(fresh.Model.Tooltip, SessionTimer.Certifies, "normal solve tooltip");
+        Equal(fresh.Model.Tooltip, SolveTime.WaitingHint + ". " + SessionTimer.Certifies, "waiting solve tooltip");
+        fresh.Model.Press(SolveTime.ToggleRow, UserEvent.Key("T"), 1);
+        fresh.Model.Step(1, false);
+        Equal(fresh.Model.Tooltip, SessionTimer.Certifies, "running normal solve tooltip");
         // Time stands nowhere in the record window, sentence of a finished solve, or saved record file (ADR-D01.71).
         foreach (string file in new[] { "tools/looklab/app/Chrome/Model/SolveRecord.cs", "tools/looklab/app/Chrome/Ui/RecordView.cs", "renderer/shell/project/ShellAdapters.Record.cs" })
         {
@@ -399,11 +401,11 @@ internal static partial class Program
         host.Model.Press(SolveTime.ToggleRow, UserEvent.Key("T"), 5);
         host.Model.Step(5, false);
         Equal((host.Model.Text(5), host.Model.Hint), ("0:00", "Counted since 2026-12-26"));
-        // Stays "Counted since <day>" after pause on the same solve.
+        // Stays "Counted since <day>" and says stopped by hand after manual pause on the same solve.
         host.Seconds = 7;
         host.Model.Press(SolveTime.ToggleRow, UserEvent.Key("T"), 12);
         host.Model.Step(12, false);
-        Equal((host.Model.Text(12), host.Model.Hint), ("0:07", "Counted since 2026-12-26"));
+        Equal((host.Model.Text(12), host.Model.Hint), ("0:07", "Counted since 2026-12-26; " + SolveTime.StoppedHint));
         // A fresh solve whose time was kept from the start has no "Counted since" hint.
         var fresh = new K2TimeHost("new", 1, seconds: 0, running: false);
         fresh.Model.Step(0, false);

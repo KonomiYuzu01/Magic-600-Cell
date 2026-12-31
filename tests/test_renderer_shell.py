@@ -2721,7 +2721,7 @@ class D02Documents(unittest.TestCase):
         editor = text(PROJECT / "Editor" / "EditorPanel.cs")
         self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
         self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
-        self.assertIn("public void Typed() => _services?.Field.Read();", adapter)
+        self.assertIn("public void Typed() => _services?.Field.Typed();", adapter)
 
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
@@ -4613,15 +4613,15 @@ class K2P2Lifecycle(unittest.TestCase):
         run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
         self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
                       'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
-        # Without that press only the row that needs none is sent: session.resume, and the solve that the start names.
+        # Without that press only rows that need none are sent: session.resume, session.practice when nothing is lost (B-42), and the solve that the start names.
         self.assertIn("if (command is Resume or Exit)", run)
-        self.assertEqual(run.count("Send("), 1)
+        self.assertEqual(run.count("Send("), 2)
         self.assertLess(run.index("Confirmed("), run.index("Send(command, given)"))
         self.assertEqual(self.model.count(" Confirmed("), 2)
         # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
         confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
         self.assertEqual(confirmed.count("Send("), 2)
-        self.assertEqual(self.model.count("Send("), 5)
+        self.assertEqual(self.model.count("Send("), 6)
         self.assertIn("return Send(Resume, folder, start: true);", self.model)
         self.assertEqual(self.model.count(".Choose("), 1)
         self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, drops)"))

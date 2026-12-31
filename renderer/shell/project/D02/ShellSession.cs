@@ -185,7 +185,13 @@ internal static class ShellSession
         json.WriteStartObject("timer");
         json.WriteBoolean("cell", InTree(timerControl));
         json.WriteBoolean("running", timer.Running);
-        if (liveTime != null) json.WriteString("text", liveTime.Text(Now()));
+        if (liveTime != null)
+        {
+            json.WriteString("text", liveTime.Text(Now()));
+            json.WriteBoolean("waiting", liveTime.Waiting);
+            json.WriteBoolean("stopped", liveTime.StoppedByHand);
+            if (liveTime.Hint is { } hint) json.WriteString("hint", hint);
+        }
         else json.WriteString("text", SessionTimer.Text(timer.Elapsed(Now())));
         json.WriteString("row", timer.Row);
         json.WriteEndObject();

@@ -33,7 +33,7 @@ internal static partial class Program
         private TextFound One(TextAsk ask)
         {
             Most = Math.Max(Most, Interlocked.Increment(ref now)); lock (Read) Read.Add(ask.Digest);
-            began.Release(); bool went = go.Wait(TimeSpan.FromMilliseconds(500)); Interlocked.Decrement(ref now);
+            began.Release(); bool went = go.Wait(TimeSpan.FromSeconds(20)); Interlocked.Decrement(ref now);
             if (Fails?.Invoke(ask) is { } why) throw new InvalidOperationException(why);
             return new TextFound(ask, went ? "read " + ask.Text : "stood", ask.Candidate ? "candidate of " + ask.Text : null);
         }
@@ -48,10 +48,10 @@ internal static partial class Program
     private static void K2EditorALongTextHoldsNoFrame()
     {
         var reads = new K2EditorReads(); TextAsk ask = K2EditorText(new string('a', 200_000)); int frame = Environment.CurrentManagedThreadId;
-        var clock = System.Diagnostics.Stopwatch.StartNew(); reads.Checks.Ask(ask); IReadOnlyList<TextFound> early = reads.Checks.Take(ask);
-        Check(clock.ElapsedMilliseconds < 250 && early.Count == 0, $"the frame waited {clock.ElapsedMilliseconds} ms for the check of a long text");
+        reads.Checks.Ask(ask); Equal(reads.Checks.Take(ask).Count, 0, "the frame waited for the check of a long text");
         reads.Began(); Check(reads.Checks.Busy, "a check that runs is not known"); reads.Go(); reads.Idle();
-        Equal(reads.Checks.Take(ask).Count, 1, "the answer of a long text"); Equal(reads.Checks.Take(ask).Count, 0, "an answer is taken twice");
+        // The read stood until the line before: a frame that had waited for it would have the answer of a read that was never let go.
+        Check(reads.Checks.Take(ask).Single().Diagnosis == "read " + ask.Text, "the answer of a long text"); Equal(reads.Checks.Take(ask).Count, 0, "an answer is taken twice");
         int worker = 0; var other = new TextChecks(one => { worker = Environment.CurrentManagedThreadId; return new TextFound(one, ""); }); other.Ask(ask); for (int at = 0; other.Busy && at < 4000; at++) Thread.Sleep(5);
         Check(worker != 0 && worker != frame, "the check runs in the frame's own thread");
     }

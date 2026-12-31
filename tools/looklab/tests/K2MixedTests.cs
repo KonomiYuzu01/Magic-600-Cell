@@ -82,6 +82,7 @@ internal static partial class Program
             return true;
         }
 
+        public SessionFeed Feed => feed;
         public bool Open => true;
         public string? Command { get; private set; }
         public string? Answer { get; private set; }
@@ -312,6 +313,7 @@ internal static partial class Program
         foreach (var (row, argument) in new[] { (SessionLifecycle.Practice, @"C:\fixtures\f1.json"), (SessionLifecycle.Reset, (string?)null) })
         {
             (_, SessionLifecycle life) = K2P2Open(); var host = new K2MixHost("mixed"); life.Mixer = host;
+            if (row == SessionLifecycle.Practice) life.Drops = () => new[] { new Loss("draft word") };
             Equal(life.Run(row, argument, UserEvent.Key("Enter")).End, SolveEnd.Asked, row); Equal((life.Question!.Puzzle, life.Question!.Mix), (null, null), row);
             Equal(life.Choose(life.Question!, SessionLifecycle.Standard, new MixWish()), null, row + " takes the choice"); Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched, row); Equal((life.Mix, host.Calls.Count), (null, 0), row + " is mixed");
         }

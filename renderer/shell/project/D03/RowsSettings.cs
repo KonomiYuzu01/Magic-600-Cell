@@ -17,6 +17,22 @@ public sealed class RowsSettings : IShellRows
     /// <summary>Writes the settings after a change that is no change of the appearance panel's.</summary>
     internal static Action? Kept { get; private set; }
 
+    /// <summary>B-40: edits contrast, motion or piece buttons; a script's change (<paramref name="asked"/> == null) stays
+    /// for this run only, while a change by hand persists.</summary>
+    internal static void Edit(string path, UserEvent? asked, AppearancePanel panel, Action<Appearance> change, bool rebuild, bool scene)
+    {
+        if (asked == null && ShellAdapters.Overlay.Session.Settings is { } own)
+        {
+            own.Script(path, panel.Look, () => panel.Edit(change, rebuild, scene));
+        }
+        else
+        {
+            ShellAdapters.Overlay.Session.Settings?.ByHand(path);
+            panel.Edit(change, rebuild, scene);
+            Kept?.Invoke();
+        }
+    }
+
     /// <summary>Reads the settings and writes them after each change of the appearance, an undo's too. The window lays them
     /// (<see cref="OwnSettings.Lay"/>) once its appearance is followed.</summary>
     internal static OwnSettings Follow(ChromeFrame frame, AppearancePanel appearance, SessionFeed feed, OverlaySession overlay)

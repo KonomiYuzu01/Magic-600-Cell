@@ -353,6 +353,7 @@ public sealed class ShellChrome
             "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : "it takes no argument here; type what you look for",
             PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" or "workspace.reset" => null,
+            SessionLifecycle.Exit => null,
             "menu.context.open" when contextMenus != null => null,
             "target.current.set" when pickedTarget != null && argument == null => null,
             // K2 P4-09: Reset view is the window's own in every start, so it asks no switch.
@@ -697,7 +698,11 @@ public sealed class ShellChrome
                 case "workspace.set":
                     if (!frame.SelectWorkspace(argument!.Substring(argument.IndexOf(':') + 1))) frame.Say("No workspace is named " + argument, true);
                     break;
-                case "motion.reduced.set": appearance.Edit(a => a.ReducedMotion = argument == null ? !a.ReducedMotion : argument == "on", true, false); break;
+                case SessionLifecycle.Exit:
+                    if (asked == null) frame.Say($"{registry.Commands[command].Label}: {SessionGate.SolverOnly}", true);
+                    else ShellAdapters.Lifecycle.Leave();
+                    break;
+                case "motion.reduced.set": RowsSettings.Edit("reduced_motion", asked, appearance, a => a.ReducedMotion = argument == null ? !a.ReducedMotion : argument == "on", true, false); break;
                 case "theme.select" when argument == "preset.next": NextPreset(); break;
                 case "theme.select": appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;
                 case "density.preset.set": NextDensity(); break;
@@ -868,7 +873,7 @@ public sealed class ShellChrome
             if (Tuning != null) Tuning.DefaultMarks = true;
             KeySettings? KeysNow() => keyMap == null ? null : new KeySettings(sample != null ? sample.Scripts.Preset : keySets?.Name ?? KeySets.Default, keyMap.Disclosure.On, keyMap.Disclosure.Default,
                 sample != null, sample?.Scripts.Overrides.Bindings.Count ?? 0, sample?.Scripts.Overrides.Radials.Count ?? 0);
-            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme);
+            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme, id => overlay.Settings?.IsRunOnly(id) == true);
             commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;
             if (keyMap != null) { keyMap.Settings = () => KeysNow()!; keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith); }
             RowsA.ShowSetting = picked =>
@@ -883,7 +888,7 @@ public sealed class ShellChrome
         void RunEntry(string command, string? argument, string from) =>
             ExecuteAt(command, argument, null, command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click(from) with { Saw = menuSaw });
         helpCard.Learn += link => { RunEntry(link.Command, link.Argument, "help card"); learnPane.Select(link.TopicId); };
-        if (ShellJumble.On) learnPane.Command += Execute;
+        if (ShellJumble.On) learnPane.Command += (command, argument) => RunEntry(command, argument, "learn pane");
         radial.Chosen += entry => RunEntry(entry.Command, entry.Argument, "radial menu");
         radial.Let += menu => frame.Say(RadialHold.Let(menu.Label));
         if (contextMenu != null) contextMenu.Chosen += entry => RunEntry(entry.Command, entry.Argument, "context menu");
@@ -965,7 +970,7 @@ public sealed class ShellChrome
         {
             if (what == "preset") NextPreset();
             // ADR-D03 A3: with D02 on, the gallery's ask runs the high contrast row (CR-D03-1).
-            else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) Execute(RowsA.ContrastRow, null);
+            else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) ExecuteAt(RowsA.ContrastRow, null, null, UserEvent.Click("gallery"));
             else if (what == "contrast") appearance.Edit(a => a.HighContrast = !a.HighContrast, true, false);
             else if (what == "character") appearance.Edit(a => a.OtherCharacter = !a.OtherCharacter, true, false);
             else NextDensity();
