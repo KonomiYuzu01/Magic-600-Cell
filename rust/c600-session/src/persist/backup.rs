@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use c600_command::{
-    code, identity_json, Error, Kind, Note, Profile, RecordValue, Recorded, Table, Transaction,
-    TransactionKind as Action, UndoClass, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
+    code, identity_json, Error, Note, Profile, RecordValue, Recorded, StepHistory, Table, Transaction,
+    TransactionKind as Action, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
 };
 use c600_digest::{hex, sha256, sha256_hex};
 use c600_kernel::{
@@ -532,7 +532,15 @@ impl Scan {
         check(*held == kind, "conflicting record object roles")?;
         Ok(true)
     }
-    fn frames(&mut self, b: &Backup<'_>, mut bytes: &[u8], job: &Job<'_>) -> Result<()> {
+    /// Follows the journal's frames in `bytes`. `value` reads a record object by its name, for the one value that says
+    /// where its action stands.
+    fn frames(
+        &mut self,
+        b: &Backup<'_>,
+        mut bytes: &[u8],
+        job: &Job<'_>,
+        value: &mut dyn FnMut(&str) -> Result<Vec<u8>>,
+    ) -> Result<()> {
         check(!bytes.is_empty(), "empty journal member")?;
         while !bytes.is_empty() {
             job.check()?;
@@ -569,14 +577,22 @@ impl Scan {
                     if !self.measuring {
                         b.charge("archive_events", self.events.len() as u64 + 1)?;
                     }
+                    let mut cited = None;
                     for v in record_values(&mut form) {
                         if self.reference(v, Use::Value)? {
+                            cited = v.get(OBJECT).and_then(Value::as_str).map(str::to_owned);
                             // Parse the transaction's structure without materialising all its values at once.
                             // Each actual value is checked separately below, against its own digest.
                             *v = RecordValue { payload: Value::Null, provenance: String::new() }.to_json();
                         }
                     }
-                    let t = Transaction::from_json(&form).ok_or_else(|| bad("invalid command action"))?;
+                    let mut t = Transaction::from_json(&form).ok_or_else(|| bad("invalid command action"))?;
+                    if let Some(name) = cited.filter(|_| t.keeps_an_arrangement()) {
+                        let bytes = value(&name)?;
+                        digest(sha256_hex(&bytes) == name, "record object digest")?;
+                        let held = json::parse(&bytes).ok().and_then(|v| RecordValue::from_json(&v));
+                        t.records[0].value = Some(held.ok_or_else(|| bad("invalid record value"))?);
+                    }
                     self.action(b, t, sha256(payload))?;
                 }
             }
@@ -632,22 +648,18 @@ impl Scan {
                 self.events[target as usize - 1].letters
             }
             _ => {
-                let history = match (t.kind, self.table.row(&t.row)) {
-                    (Action::Workspace, Some(row)) => match (row.kind, row.undo) {
-                        (Kind::Workspace, UndoClass::Layout) => Some(true),
-                        (Kind::Workspace, UndoClass::Workspace) => Some(false),
-                        _ => None,
-                    },
-                    _ => Some(false),
+                for side in t.ends(&self.table) {
+                    match side {
+                        StepHistory::Moves => self.moves.cut(&self.events, &writes),
+                        StepHistory::Layout => self.layout.cut(&self.events, &writes),
+                    }
+                }
+                let own = match t.stands_in(&self.table) {
+                    Some(StepHistory::Moves) => Some(&mut self.moves),
+                    Some(StepHistory::Layout) => Some(&mut self.layout),
+                    None => None,
                 };
-                if history != Some(true) {
-                    self.layout.cut(&self.events, &writes)
-                }
-                if history != Some(false) {
-                    self.moves.cut(&self.events, &writes)
-                }
-                if let Some(layout) = history {
-                    let cursor = if layout { &mut self.layout } else { &mut self.moves };
+                if let Some(cursor) = own {
                     cursor.redo.clear();
                     cursor.undo.push(order);
                 }
@@ -1298,7 +1310,7 @@ impl<'a> Source<'a> {
             )
             .map_err(|e| bad(format!("journal frame at {at}: {e}")))?;
             b.charge("record_decoded", bytes.len() as u64)?;
-            s.frames(b, &bytes, job)?;
+            s.frames(b, &bytes, job, &mut |name| self.object(b, name))?;
             plan.capture(b, Part::new(JOURNAL, index, at), &bytes, job)?;
             index += 1;
             at += bytes.len() as u64;
@@ -1619,6 +1631,7 @@ impl Plan {
                 p.index,
             )
         });
+        let values: BTreeMap<_, _> = parts.iter().filter(|p| p.role == OBJECT).map(|p| (p.decoded(), *p)).collect();
         let mut next: BTreeMap<&str, u64> = BTreeMap::new();
         let mut objects = BTreeSet::new();
         let mut note_bytes = 0;
@@ -1643,7 +1656,11 @@ impl Plan {
                         exact(*input, &mut live, "selected journal prefix")?;
                         digest(live == bytes, "foreign recovery journal")?;
                     }
-                    s.frames(b, &bytes, job)?;
+                    s.frames(b, &bytes, job, &mut |name| {
+                        let p = values.get(name).ok_or_else(|| bad("missing record object"))?;
+                        let stored = slice(file, p.offset, count(p.blob(), "stored_bytes")? as usize)?;
+                        codec::read_blob(p.blob(), &stored).map_err(refusal)
+                    })?;
                     JOURNAL.to_owned()
                 }
                 OBJECT => {
@@ -2416,7 +2433,7 @@ impl Index {
         while s.prefix.end < src.prefix.end {
             job.check()?;
             let bytes = journal::member(src.journal.as_mut(), src.prefix.end - s.prefix.end, 1).map_err(storage)?;
-            if let Err(e) = s.frames(b, &bytes, job) {
+            if let Err(e) = s.frames(b, &bytes, job, &mut |name| src.object(b, name)) {
                 // Only a malformed frame can leave a partly applied action.
                 if e.code != code::BY_USER {
                     *self = Self::new();
