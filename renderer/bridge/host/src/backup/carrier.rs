@@ -243,6 +243,13 @@ fn entry(file: &Path) -> io::Result<Option<EntryMetadata>> {
     }
 }
 
+/// Whether `now` is the file that was looked at as `then`, with the contents of that time. Its marks do not count: a
+/// synchronising program changes them when it fetches a file or sends one off.
+fn same(now: Option<&EntryMetadata>, then: Option<&EntryMetadata>) -> bool {
+    let unmarked = |entry: &EntryMetadata| EntryMetadata { attributes: None, changed: None, ..*entry };
+    now.map(unmarked) == then.map(unmarked)
+}
+
 fn plain_files() -> Fs {
     Fs::new(PLACES.clone(), research::SOLVE.single)
 }
@@ -380,7 +387,7 @@ impl BackupDisk for Carrier<'_> {
         let seen = &self.told.seen;
         seen.replaced.store(stood.borrow().is_some(), Ordering::Relaxed);
         self.told.step(Act::Replace, || {
-            if entry(destination)? != *stood.borrow() {
+            if !same(entry(destination)?.as_ref(), stood.borrow().as_ref()) {
                 refusal.replace(Some(super::changed()));
                 return Err(io::Error::other("another file is there"));
             }

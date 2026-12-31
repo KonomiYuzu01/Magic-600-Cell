@@ -874,6 +874,29 @@ fn a_file_that_comes_while_the_copy_is_written_stays() {
     }
 }
 
+/// What another program may change of an earlier backup without another file having its name: a synchronising program marks
+/// a file that it fetched, and that is still the backup which was looked at.
+#[cfg(unix)]
+#[test]
+fn an_earlier_backup_whose_marks_change_meanwhile_gives_way() {
+    use std::os::unix::fs::PermissionsExt;
+    let ground = Ground::new();
+    let (folder, run) = (ground.folder("usb"), Run::new());
+    run.create(&ground.solves.join("first"), "jumble-off");
+    run.turns(1);
+    run.backs_up(&folder);
+    run.turns(1);
+    let file = folder.join(FILE);
+    let marks = Arc::new(move |act, _: &Path| match act {
+        Act::Replace => fs::set_permissions(&file, fs::Permissions::from_mode(0o600)),
+        _ => Ok(()),
+    });
+    backup::watch(&folder, Some(marks));
+    let told = run.backs_up(&folder);
+    backup::watch(&folder, None);
+    assert_eq!(at(&told, "manifest/replaced"), &Value::Bool(true));
+}
+
 /// The folder is moved away while the copy is written, as a drive is, and another one may come in its place: neither has a
 /// backup after that, and the solver is told that it was the folder.
 #[test]
@@ -1105,7 +1128,10 @@ fn a_link_in_a_backup_folder_leads_nowhere() {
         let before = all(&folder);
         assert_eq!(run.no_backup(&folder), "link", "{what}");
         assert!(run.stays_away(&folder, None).contains("m6h:backup.link"), "{what}");
-        assert_eq!(run.refused(&folder).0, backup::LINK, "{what}");
+        let (code, words) = run.refused(&folder);
+        assert_eq!(code, backup::LINK, "{what}");
+        // What a link leads to may be the solver's only copy: they are sent to another folder, and told to remove nothing.
+        assert!(words.contains("choose another folder") && !words.contains("remove"), "{what}: {words}");
         assert_eq!(all(&folder), before, "{what}");
         fs::remove_file(&file).unwrap();
     };

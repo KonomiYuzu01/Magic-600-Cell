@@ -161,7 +161,9 @@ const STOPPED: &str = "the backup was stopped, and none was written";
 const IN_USE: &str = "another save, or a copy that was just stopped, still has this file: start again in a moment";
 
 fn linked() -> String {
-    format!("the file {FILE} in the folder is a link or has a second name: remove it or choose another folder")
+    format!(
+        "this folder can not be used, because its file {FILE} is a link or has a second name: choose another folder"
+    )
 }
 
 fn other() -> String {

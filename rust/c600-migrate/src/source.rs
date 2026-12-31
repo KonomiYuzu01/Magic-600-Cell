@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use c600_digest::{hex, sha256, Sha256};
 use c600_platform::legacy::{
-    entry_metadata, handle_metadata, is_sharing_violation, listed_metadata, open_guarded, open_legacy_lock,
-    DirectoryWatch, EntryMetadata, WatchReport,
+    self, is_sharing_violation, open_guarded, open_legacy_lock, DirectoryWatch, EntryMetadata, WatchReport,
 };
 
 const DATABASE: &str = "session.sqlite3";
@@ -209,6 +208,26 @@ fn is_shm(name: &OsStr) -> bool {
     } else {
         name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(SHM))
     }
+}
+
+/// The source stage judges every reparse point as it judges a link, also a file that a synchronising program keeps: only to
+/// read one can make that program change it, and the source stays as it is.
+fn untouched(mut entry: EntryMetadata) -> EntryMetadata {
+    entry.link |= entry.reparse_point();
+    entry.regular &= !entry.link;
+    entry
+}
+
+fn entry_metadata(path: &Path) -> io::Result<EntryMetadata> {
+    legacy::entry_metadata(path).map(untouched)
+}
+
+fn handle_metadata(file: &File) -> io::Result<EntryMetadata> {
+    legacy::handle_metadata(file).map(untouched)
+}
+
+fn listed_metadata(entry: &fs::DirEntry) -> io::Result<EntryMetadata> {
+    legacy::listed_metadata(entry).map(untouched)
 }
 
 fn inspect(path: &Path) -> Result<EntryMetadata, Refusal> {
