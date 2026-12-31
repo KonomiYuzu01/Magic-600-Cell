@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 
 namespace Magic600.Chrome;
@@ -10,7 +11,8 @@ namespace Magic600.Chrome;
 // decided here: Show is the one call for it.
 public sealed record OwnStageTold(string State, string Name, string Source, string Text, string Code, int Line, int Column, string Detail);
 
-public sealed record OwnStageState(bool Open, string? Map, string? Colour, OwnStageTold? Told);
+// Asked is about the newest request until its stage is in the view; Drawn is about the stages in the view or their stop.
+public sealed record OwnStageState(bool Open, string? Map, string? Colour, OwnStageTold? Asked, OwnStageTold? Drawn);
 
 // The host's calls, each with null or the reason why it did not work.
 public interface IOwnStageHost
@@ -38,6 +40,9 @@ public sealed class OwnStageView
 
     public bool IsOpen { get; private set; }
     public OwnStageState? State { get; private set; }
+
+    // Counts the openings: what was sent to an earlier opening says nothing about this one.
+    public int Openings { get; private set; }
     public bool HasSlot { get; private set; } = true;
     public bool Fits { get; private set; } = true;
 
@@ -50,7 +55,7 @@ public sealed class OwnStageView
         if (!IsOpen)
         {
             if (host.OpenOwn() is { } closed) return closed;
-            IsOpen = true;
+            (IsOpen, Openings) = (true, Openings + 1);
         }
         _failed = host.Ask(name, text);
         Follow(host, true);
@@ -61,17 +66,24 @@ public sealed class OwnStageView
     {
         if (!IsOpen) return;
         host.CloseOwn();
+        Closed();
+    }
+
+    private void Closed()
+    {
         (IsOpen, State, _read, _failed, HasSlot, Fits) = (false, null, null, null, true, true);
         Safe.Raise(Changed);
     }
 
-    // Reads the host's answer once a step while the view is open. The same words again change nothing.
+    // Reads the host's answer once a step while the view is open. The same words again change nothing. The host closes
+    // the view with its solve, also where another solve takes its place: then it is closed here too.
     public void Follow(IOwnStageHost host, bool always = false)
     {
         if (!IsOpen) return;
         string? read = host.State();
         if (!always && read == _read) return;
         (_read, State) = (read, read == null ? null : Parse(read));
+        if (State is { Open: false }) { Closed(); return; }
         Safe.Raise(Changed);
     }
 
@@ -82,24 +94,30 @@ public sealed class OwnStageView
         Safe.Raise(Changed);
     }
 
-    // The pane's one line. A place in the text stands before the words of the checker.
+    // The pane's words: about the newest request, and below them that the view lost its stages where it did.
     public string Line => !IsOpen ? "" : !HasSlot ? NoSlotWords : !Fits ? NoRoomWords : _failed ?? State switch
     {
         null => UnreadWords,
-        { Told: null } => BuiltInWords,
-        { Told: { Line: > 0 } t } => string.Create(CultureInfo.InvariantCulture, $"{t.Name}, line {t.Line}: {t.Text}"),
-        { Told: { } t } => t.Text,
+        { Asked: { } asked, Drawn: { } drawn } when Lost(drawn) => $"{Words(asked)}\n{Words(drawn)}",
+        { } state => (state.Asked ?? state.Drawn) is { } told ? Words(told) : BuiltInWords,
     };
+
+    // A place in the text stands before the words of the checker.
+    private static string Words(OwnStageTold told) =>
+        told.Line > 0 ? string.Create(CultureInfo.InvariantCulture, $"{told.Name}, line {told.Line}: {told.Text}") : told.Text;
+
+    private static bool Lost(OwnStageTold drawn) => drawn.State is not ("shown" or "waiting");
 
     // What the compiler or the core said, for whoever asks for it.
-    public string? Detail => State?.Told is { Detail.Length: > 0 } t ? t.Detail : null;
+    public string? Detail => new[] { State?.Asked?.Detail, State?.Drawn?.Detail }.FirstOrDefault(d => d?.Length > 0);
 
-    public OwnStageTone Tone => !CanDraw || _failed != null || State == null ? OwnStageTone.Warning : State.Told?.State switch
-    {
-        null or "shown" or "waiting" => OwnStageTone.Quiet,
-        "checking" or "compiling" => OwnStageTone.Busy,
-        _ => OwnStageTone.Warning,
-    };
+    public OwnStageTone Tone => !CanDraw || _failed != null || State == null || State.Drawn is { } drawn && Lost(drawn) ? OwnStageTone.Warning
+        : State.Asked?.State switch
+        {
+            null => OwnStageTone.Quiet,
+            "checking" or "compiling" => OwnStageTone.Busy,
+            _ => OwnStageTone.Warning,
+        };
 
     public static OwnStageState? Parse(string json)
     {
@@ -108,11 +126,14 @@ public sealed class OwnStageView
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
             static string? Name(JsonElement held) => held.ValueKind == JsonValueKind.Object ? held.GetProperty("name").GetString() : null;
-            var told = root.GetProperty("told");
-            string Text(string field) => told.GetProperty(field).GetString() ?? "";
+            static OwnStageTold? Told(JsonElement told)
+            {
+                string Text(string field) => told.GetProperty(field).GetString() ?? "";
+                return told.ValueKind == JsonValueKind.Null ? null : new(Text("state"), Text("name"), Text("source"), Text("text"), Text("code"),
+                    told.GetProperty("line").GetInt32(), told.GetProperty("column").GetInt32(), Text("detail"));
+            }
             return new(root.GetProperty("open").GetBoolean(), Name(root.GetProperty("vertex")), Name(root.GetProperty("fragment")),
-                told.ValueKind != JsonValueKind.Object ? null : new(Text("state"), Text("name"), Text("source"), Text("text"), Text("code"),
-                    told.GetProperty("line").GetInt32(), told.GetProperty("column").GetInt32(), Text("detail")));
+                Told(root.GetProperty("asked")), Told(root.GetProperty("view")));
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or System.Collections.Generic.KeyNotFoundException or FormatException)
         {

@@ -1781,3 +1781,69 @@ fn write_stagebook_pictures() {
         fs::write(&light_path, &light_png).unwrap_or_else(|e| panic!("cannot write {}: {e}", light_path.display()));
     }
 }
+
+/// Prints U per frame (both passes) of the built-in map and of the three maps, for sizes of a pane and zooms.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn measure_pane_overdraw() {
+    let examples = load_all_examples(&gate_limits());
+    let mesh = load_mesh(CELL_SHRINK);
+    let sizes = [(276u32, 650u32), (320, 480), (640, 360), (500, 500), (960, 600), (1280, 720), (2560, 1440)];
+    let zooms = [1.0f32, 1.5, 2.0, 4.0, 8.0];
+    for (name, vertex) in [("built-in", None), ("01", Some(0)), ("02", Some(1)), ("03", Some(2))] {
+        for (camera, q) in [("start", identity4()), ("pole", portrait_camera(2, &mesh, &examples))] {
+            let vertex = vertex.map(|i: usize| &examples[i]);
+            let costs = std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..6usize)
+                    .map(|worker| {
+                        let (mesh, q) = (&mesh, &q);
+                        scope.spawn(move || {
+                            let mut costs = vec![0u64; sizes.len() * zooms.len()];
+                            for cell in (worker..TOTAL_CELLS).step_by(6) {
+                                let m = compose_cols(q, &mesh.frames[cell]);
+                                let points: Vec<_> =
+                                    mesh.unique_base.iter().map(|&(_, v)| project_point(vertex, apply_cols(&m, v))).collect();
+                                for tri in mesh.corner_to_unique.chunks_exact(3) {
+                                    let at = |i: usize| points[tri[i] as usize];
+                                    let (Some(a), Some(b), Some(c)) = (at(0), at(1), at(2)) else { continue };
+                                    for (i, &(width, height)) in sizes.iter().enumerate() {
+                                        let surface = Surface { width, height };
+                                        for (j, &zoom) in zooms.iter().enumerate() {
+                                            costs[i * zooms.len() + j] += 2 * count(surface, &placed([a, b, c], surface, zoom));
+                                        }
+                                    }
+                                }
+                            }
+                            costs
+                        })
+                    })
+                    .collect();
+                workers.into_iter().map(|w| w.join().unwrap()).reduce(|a, b| a.iter().zip(&b).map(|(a, b)| a + b).collect())
+            })
+            .unwrap();
+            for (i, &(width, height)) in sizes.iter().enumerate() {
+                let row: Vec<_> = (0..zooms.len()).map(|j| format!("{:>6}", costs[i * zooms.len() + j] / 1_000_000)).collect();
+                eprintln!("{name:>8} {camera:>5} {width:>4}x{height:<4} M pixels at zoom {zooms:?}: {}", row.join(" "));
+            }
+        }
+    }
+}
+
+/// `m600_count`'s classification of a triangle at a zoom of the opening one.
+fn placed(points: [[f32; 3]; 3], surface: Surface, zoom: f32) -> Triangle {
+    let (width, height) = (surface.width as f32, surface.height as f32);
+    let clip = points.map(|p| {
+        let w = 5.0 - p[2];
+        [p[0] * CAMERA_ZOOM * zoom / (width / height), p[1] * CAMERA_ZOOM * zoom, 100.0 / 99.95 * (w - 0.05), w]
+    });
+    let all = |test: &dyn Fn(&[f32; 4]) -> bool| clip.iter().all(test);
+    if all(&|c| c[0] > c[3]) || all(&|c| c[0] < -c[3]) || all(&|c| c[1] > c[3]) || all(&|c| c[1] < -c[3])
+        || all(&|c| c[2] < 0.0) || all(&|c| c[2] > c[3])
+    {
+        return Triangle::Outside;
+    }
+    if clip.iter().any(|c| c[2] < 0.0 || c[3] <= 0.0) {
+        return Triangle::CrossesNear;
+    }
+    Triangle::Placed(clip.map(|c| [(c[0] / c[3] * 0.5 + 0.5) * width, (0.5 - c[1] / c[3] * 0.5) * height]))
+}

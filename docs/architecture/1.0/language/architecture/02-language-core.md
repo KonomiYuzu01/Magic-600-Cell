@@ -594,7 +594,8 @@ workspace, and live bindings are derived values.
   the version named by an existing run is refused. Source syntax, IR and module formats remain later freezes under
   the data-core-only freeze (owner, 6 November 2026, LQ10), rather than being fixed by this chapter's conceptual tables.
 - **LG5.12 [D]** `stage` is a module kind under LG2.24, with the separate checker and rules of RPI.68 to RPI.76.
-  It uses the same syntax family selected after LX-8 and the `.6cs` source extension of LG5.1.
+  It uses the same syntax family selected after LX-8 and the `.6cs` source extension of LG5.1. Behind a header that
+  ends with `glsl;` the body is GLSL, which lowers to the same definition (RPI.68; owner, 31 December 2026).
 
 ## 6. Error codes added by this chapter
 

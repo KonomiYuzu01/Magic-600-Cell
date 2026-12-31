@@ -3,8 +3,8 @@
 A **stage** is a pure, display-only 600 Cell Script (`.6cs`) module that defines a 4D-to-3D projection or an opaque
 colour for a view ([chapter 10](../architecture/1.0/language/architecture/10-renderer-platform.md), RPI.68 to RPI.80).
 The host checks a stage and translates its checked definition into portable HLSL (`m600-stage-hlsl/1`), and the CPU
-reference evaluates the same definition in IEEE binary32 (RPI.68, RPI.69, RPI.74, RPI.78). Raw shader text has no upload
-path. Stages are checked and evaluated headless, and the window can draw one map and one colour in a view of your own
+reference evaluates the same definition in IEEE binary32 (RPI.68, RPI.69, RPI.74, RPI.78). A stage can be written in GLSL
+(below); its text is read by the program itself and never handed to a compiler. Stages are checked and evaluated headless, and the window can draw one map and one colour in a view of your own
 (below). No control opens that view yet.
 
 ## The two stage kinds
@@ -29,7 +29,8 @@ Every stage declares `ops` (`stage_ops` or `fragment_ops`) and `overdraw` (RPI.7
 and sums operation weights along the expanded chain: `repeat(count, init, fn ...)` charges `count` times its body, and
 `display_if(cond, then, else)` charges its condition, its own weight and the dearer branch. Under the renderer gate's
 [`limits.json`](../../renderer/acceptance/stages/limits.json), tier 1 weighs 1 per operation with `max_ops` 256,
-`max_overdraw` 108, `max_loop_count` 8 and `max_loop_depth` 2. Exceeding a checker bound refuses the stage; exceeding a
+`max_overdraw` 108, `max_loop_count` 8 and `max_loop_depth` 2. Your own view has the same bounds and also opens tiers 2
+and 3, whose functions weigh 4 each ([its limits](../../renderer/bridge/host/src/own_stage_limits.json)). Exceeding a checker bound refuses the stage; exceeding a
 host plan ceiling gives `EV3:resource_limit.display_plan_ceiling` (RPI.71).
 
 Static counts cannot bound fragment invocations when triangles overlap. Before any fragment runs, a frame with a user
@@ -39,6 +40,38 @@ falls back to the built-in chain with `EV3:resource_limit.stage_work_exceeded` a
 the session (`EV3:input.stage_quarantined`), as a device fault also does (RPI.72, RPI.77). Host compile failures give
 `EV3:input.stage_compile_failed` (RPI.78). Production ceilings wait for an unrelaxed gate run (RPI.79). The compiler for
 the graphics card ships with the program (owner, 18 November 2026).
+
+## Writing a stage in GLSL
+
+End the header with `glsl;` and write the rest of the file in GLSL:
+
+```glsl
+stage vertex my_map ops 20 overdraw 108 glsl;
+
+const float SIZE = 2.0;
+
+vec3 main(vec4 p, float t) {
+    exclude(1.5 - p.w, 0.001);
+    return SIZE * p.xyz / (1.5 - p.w);
+}
+```
+
+- **A map** is `vec3 main(vec4 p)`, with `p` the 4D point after the view's rotation. **A colour** is
+  `vec3 main(vec3 p, float class, float shade)`, with `p` the place in the view. Both may take `float t`, the time in
+  seconds; name only what you use.
+- **You can use** `float`, `int`, `bool`, `vec2` to `vec4` and `mat2` to `mat4`; the operators, parts such as `p.zyx`,
+  constants and functions of your own; `if`, `? :`, an early `return`, and `for (int i = 0; i < 6; i++)` with a fixed
+  number of rounds, at most 8 and two loops deep.
+- **The functions** are `abs`, `acos`, `asin`, `atan`, `ceil`, `clamp`, `cos`, `cross`, `degrees`, `distance`, `dot`,
+  `exp`, `exp2`, `floor`, `fract`, `inversesqrt`, `length`, `log`, `log2`, `max`, `min`, `mix`, `mod`, `normalize`,
+  `pow`, `radians`, `reflect`, `sign`, `sin`, `smoothstep`, `sqrt`, `step`, `tan`, `transpose`, and `exclude(value,
+  radius)` in a map.
+- **There is no** picture to read, array, `uniform`, `in`, `out`, `discard`, `while`, `#define` or function that calls
+  itself. An `int` counts and picks parts, and keeps the value it starts with.
+- The program counts the work and says so when `ops` is too small. Mistakes are shown at their place in the text.
+
+Two examples belong together: the map [angle ball](../../renderer/bridge/editor/src/examples/glsl/01_angle_ball.6cs) and the
+colour [angle rings](../../renderer/bridge/editor/src/examples/glsl/02_angle_rings.6cs), a ruler of 36-degree steps from the pole.
 
 ## Your own view
 
@@ -62,8 +95,8 @@ The checker refuses rule violations with `LG2:type.stage_rule_violation` (and ba
   closures or function values, collections, sum types, big integers, non-`P24` precision, decimals that are not exact
   finite binary32 values, non-literal or out-of-range `index(array, i)`, `exclude` outside vertex stages or without a
   positive exact literal radius, and entry parameters outside the stage kind's host binding.
-- **Unenabled tiers:** tier 2 (`approx_sqrt`) and tier 3 (`approx_sin`, `approx_cos`, `approx_exp2`, `approx_log2`) wait
-  for RPI.36's error rules; tier 1 (`approx_add`, `approx_sub`, `approx_mul`, `approx_div`, `approx_neg`, `approx_abs`,
+- **Tiers:** tier 2 (`approx_sqrt`) and tier 3 (`approx_sin`, `approx_cos`, `approx_exp2`, `approx_log2`) are open in your
+  own view, with the error rules of RPI.70, and closed under the renderer gate's limits; tier 1 (`approx_add`, `approx_sub`, `approx_mul`, `approx_div`, `approx_neg`, `approx_abs`,
   `approx_less`, `approx_and`, `approx_not`, `display_if`, `index`, `exclude`) is open today.
 
 ## Beginning from an example

@@ -370,6 +370,13 @@ with the archive checksums of LX-5's crate run. The archives are vendored in `ve
   workspace, preview or view. Each refusal is `LG2:type.stage_rule_violation`, apart from a base-type mismatch
   (`LG2:type.mismatch`). A program that calls a stage function or holds one as a value is refused there, `admit` and
   `admit_built_in` refuse a stage function as a run's entry, and the interpreter loads no stage module.
+- GLSL in a stage (RPI.68; owner, 31 December 2026). Behind a header that ends with `glsl;` the file is GLSL.
+  `c600-syntax/src/glsl.rs` lexes, parses and lowers it to the same stage functions, so the checker, the CPU reference
+  and the HLSL generator know nothing of it. Vectors and matrices become their parts, an `if` a `display_if` for each
+  value it changes, a `for` a `repeat` over a record, and functions without an operation of their own are written out
+  (`c600-render/tests/stage_glsl.rs` holds each against the same sums in Rust). What nothing reads is left out, and an
+  operation is written at its only use up to a fixed depth, so `ops` counts little more than the text asks for. The
+  editor's completion offers the text's names and GLSL's functions (`c600-editor/tests/glsl_stage.rs`).
   `admit_stage(program, module, entry, limits)` alone makes a `CheckedStage`: it adds the entry's rules (exported,
   takes every declared array, returns `record { x, y, z }` in a vertex stage and `record { r, g, b }` in a fragment
   stage) and the host's `StageLimits` (enabled tiers, RM.38's weights, the loop count and nesting bounds, and the
