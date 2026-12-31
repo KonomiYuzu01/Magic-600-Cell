@@ -70,7 +70,7 @@ use c600_jumble_tool::word::Alphabet as JumbleAlphabet;
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{IdentityBlock, Kernel, ProtectedSet, ProtectionMode, Puzzle as KernelPuzzle, Snapshot};
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
-use c600_module::fork::{Script, Stands};
+use c600_module::fork::{Script, Stands, Used};
 use c600_module::{
     resolve, verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Manifest, ModuleSets, RunContext,
     FULL_MODEL_ID,
@@ -213,8 +213,11 @@ struct Held {
     workers: Vec<Worker>,
     /// How many sessions the host began: the token of the open one, by which the panel knows a new session.
     sessions: u64,
-    /// The solver's copies in the place of shipped modules, as the overlay has them.
+    /// The solver's copies in the place of shipped modules, and the versions of the library that may be used, as the overlay
+    /// has them.
     stands: Arc<Stands>,
+    /// Which texts of other authors may run.
+    permits: Arc<overlay::Permits>,
     setups: Arc<Setups>,
 }
 
@@ -281,8 +284,21 @@ impl Bench {
     }
 
     /// Takes over what the overlay has in the place of shipped modules, at each change.
-    pub(crate) fn stand(&self, stands: Stands) {
-        self.lock().stands = Arc::new(stands);
+    pub(crate) fn stand(&self, stands: Stands, permits: overlay::Permits) {
+        let mut held = self.lock();
+        (held.stands, held.permits) = (Arc::new(stands), Arc::new(permits));
+    }
+
+    /// Stops the text of another author with `digest` from now on.
+    pub(crate) fn recall(&self, digest: &str) {
+        let mut held = self.lock();
+        let mut permits = overlay::Permits::clone(&held.permits);
+        permits.recall(digest);
+        (held.stands, held.permits) = (Arc::new(permits.withhold(&held.stands)), Arc::new(permits));
+    }
+
+    pub(crate) fn permits(&self) -> Arc<overlay::Permits> {
+        self.lock().permits.clone()
     }
 
     pub(crate) fn stands(&self) -> Arc<Stands> {
@@ -405,6 +421,8 @@ struct Installed {
     publishes: bool,
     /// The shipped modules that it imports by name, each with the digest of the copy that it was checked with.
     uses: Vec<(String, Option<String>)>,
+    /// Its own text and the versions of the library that it is made of, with what the solver agreed to for each.
+    leans: Vec<overlay::Lean>,
     /// The puzzle/menu identity this installed version was checked for.
     identity: Identity,
 }
@@ -419,6 +437,11 @@ impl Installed {
         } else {
             None
         }
+    }
+
+    /// Why it does not run: the solver's consent for a text of another author in it does not hold, or not for what it asks.
+    fn unagreed(&self, permits: &overlay::Permits) -> Option<LayerError> {
+        permits.refusal(&self.leans).map(|why| LayerError::new(NOT_GRANTED, why))
     }
 
     /// Why it does not run: another text of an import is in use than at its check. The solver checks it again; nothing takes
@@ -528,8 +551,11 @@ struct Flight {
     path: PathBuf,
     /// The opening of the session that the run started in, for the changes of the shell that it may stage.
     launch: Option<overlay::Launch>,
-    /// Whether the layer ended the job while the run went on: the run is stopped, and its end counts for nothing.
+    /// Whether the layer ended the job while the run went on, or the program did ([`Flight::refused`]): the run is stopped, and
+    /// its end counts for nothing.
     over: bool,
+    /// Why the program ended the run: the solver took back their consent for a text in it. The job ends once the run has.
+    refused: Option<LayerError>,
     /// What the ended run left, while a worker computes the preview of its word. The run goes on until the preview is there or
     /// is none, so its end says which.
     waiting: Option<Box<Waiting>>,
@@ -965,6 +991,10 @@ impl Programs {
             return Err(differs("what it imports is not what it was active with".to_owned()));
         }
         let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
+        let texts = script.iter().flat_map(|script| &script.used).flat_map(Used::all);
+        let root = (module, &*written, class);
+        let leans = overlay::leans(&self.bench.permits(), root, texts, &stands, (&verified.program, &report));
+        let leans = leans.map_err(|why| (M6H_E_HOST, format!("{NOT_GRANTED}: {why}")))?;
         let expected = modules.active(module);
         let activation = modules
             .activate_module(module, expected, candidate.digest, CheckReference(candidate.reference.0))
@@ -1009,6 +1039,7 @@ impl Programs {
                 reads,
                 publishes,
                 uses: uses.clone(),
+                leans: leans.clone(),
                 identity: session_identity.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
@@ -1255,7 +1286,7 @@ fn literal_type(ty: &QTy) -> Option<String> {
 
 /// The entries that a check of `module` covers, in the module's order: its exported commands and views, or its
 /// exported functions when it has neither (the editor library's rule).
-fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
+pub(crate) fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
     let functions = || program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
     let runnable: Vec<String> = functions()
         .filter(|f| f.exported && matches!(f.kind, FnKind::Command | FnKind::View))
@@ -1279,7 +1310,7 @@ fn only_reads(summary: &c600_check::Summary) -> bool {
 }
 
 /// Whether a value of type `ty` may hold a word. A type that says nothing of its parts may.
-fn may_hold_word(ty: &Ty) -> bool {
+pub(crate) fn may_hold_word(ty: &Ty) -> bool {
     match ty {
         Ty::Word | Ty::MenuWord | Ty::CompressedWord | Ty::Var(_) | Ty::Fn(_) | Ty::Named { .. } => true,
         Ty::Record(fields) => fields.iter().any(|(_, field)| may_hold_word(&field.ty)),
@@ -1404,9 +1435,18 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
             }
         }
     }
+    if !flight.over {
+        // The solver took a consent back while the run went on.
+        if let Some(error) = flight.program.unagreed(&turns.programs.bench.permits()) {
+            (flight.over, flight.stands.question) = (true, None);
+            flight.stop.ask();
+            turns.programs.ended(&flight, failure(&error), Some(error.clone()), None, Left::default());
+            flight.refused = Some(error);
+        }
+    }
     if let Some(waiting) = flight.waiting.take() {
         if flight.over {
-            turns.finish_job(flight.job, Err(cancelled()));
+            turns.finish_job(flight.job, Err(flight.refused.take().unwrap_or_else(cancelled)));
             return Ok(None);
         }
         return land(turns, flight, waiting);
@@ -1451,7 +1491,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
                 let error = ran.err().unwrap_or_else(cancelled);
                 turns.programs.ended(&flight, "failed", Some(error), None, Left::default());
             }
-            turns.finish_job(flight.job, Err(cancelled()));
+            turns.finish_job(flight.job, Err(flight.refused.take().unwrap_or_else(cancelled)));
             return Ok(None);
         }
         return finish(turns, flight, ran);
@@ -1466,8 +1506,11 @@ fn look(turns: &mut Turns, program: &Installed) {
     }
 }
 
-/// Why the run `flight` is void now: what it stood on changed, or another text of an import is in use.
+/// Why the run `flight` is void now: what it stood on changed, another text of an import is in use, or a consent is gone.
 fn void(turns: &mut Turns, flight: &Flight) -> Result<Option<LayerError>, String> {
+    if let Some(why) = flight.program.unagreed(&turns.programs.bench.permits()) {
+        return Ok(Some(why));
+    }
     let outdated = outdated(turns, flight);
     Ok(flight.basis.changed(&Basis::of(turns)?, true).or(outdated))
 }
@@ -1837,6 +1880,9 @@ fn ready(turns: &Turns, job: &ProgramJob) -> Result<Installed, LayerError> {
         );
         return Err(LayerError::new(IDENTITY_MISMATCH, detail));
     }
+    if let Some(why) = program.unagreed(&turns.programs.bench.permits()) {
+        return Err(why);
+    }
     if let Some(why) = program.outdated(&turns.programs.bench.stands(), MODULE_NOT_CHECKED) {
         return Err(why);
     }
@@ -1916,9 +1962,14 @@ fn launch(
     let pad = Pad::new(published.clone());
     let bench = turns.programs.bench.clone();
     let past = bench.past();
+    let (consents, leans) = (bench.permits(), program.leans.clone());
     let work = move || {
         let mut runtime = runtime;
         let ran = catch_unwind(AssertUnwindSafe(|| {
+            // Another window of the program may have taken a consent back.
+            if let Some(why) = consents.reread(&leans) {
+                return Err(LayerError::new(NOT_GRANTED, why));
+            }
             execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox, easel.as_ref(), pad)
         }))
         .unwrap_or_else(|_| Err(LayerError::new(RUNTIME_LOST, "the run panicked")));
@@ -1955,6 +2006,7 @@ fn launch(
         path,
         launch,
         over,
+        refused: None,
         waiting: None,
         stands: Box::default(),
         messages,

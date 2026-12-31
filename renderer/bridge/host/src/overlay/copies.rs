@@ -15,6 +15,8 @@
 //!   name, once the language takes it with all that it imports ([`shelve`]). The program keeps the versions in memory
 //!   ([`Overlay::library`]) beside the copies in use: they are read at the first lay, and again beside the frame by each job
 //!   that looks at the archive. A script names the version in its own text, so no save changes what an importer uses.
+//! - **Packages of other authors** and what the solver agreed to of them: [`packages`]. Whatever uses the library asks
+//!   [`Permits`] first, so [`Known`] has the two together.
 //! - **Nothing goes away by itself.** Each text that was kept stays in the archive, whatever the overlay names. A version that
 //!   the solver removes is only taken off the library: the scripts of closed solves and the saved runs may name it, which
 //!   nobody sees here, so the archive keeps its text and [`restore`] brings it back. In safe mode nothing is read or written
@@ -45,8 +47,13 @@ use c600_run::provenance::Author;
 use c600_tools::tool::{checker, contract};
 
 use super::{held, layer, live_tools, refresh, refuse, text, File, Overlay, OVERLAY_VERSION};
+use packages::LastRead;
+pub(crate) use packages::{leans, Lean, Permits};
+
 use crate::computing::Worker;
 use crate::{Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGUMENT};
+
+mod packages;
 
 /// How long the class of a script that was just saved may take to be written down, which another thread does.
 const WRITTEN: Duration = Duration::from_secs(2);
@@ -140,20 +147,29 @@ impl Overlay {
         }
     }
 
-    /// The versions of the solver's library as they were read last. The first call reads them.
-    fn library(&self) -> Arc<Stands> {
-        let mut library = self.jobs.library.lock().unwrap_or_else(PoisonError::into_inner);
+    /// The versions of the solver's library and the consents as they were read last. The first call reads them.
+    fn known(&self) -> Arc<Known> {
+        let mut known = self.jobs.known.lock().unwrap_or_else(PoisonError::into_inner);
         let read = || match self.store.as_ref().map(Store::archive) {
-            Some(Ok(archive)) => archive.library().map_or_else(|why| unread(&why), |library| versions(&library)),
-            Some(Err(why)) => unread(&why),
-            None => unread(NOT_READ),
+            Some(Ok(archive)) => match archive.library() {
+                Ok(library) => {
+                    let library = versions(&library);
+                    Known { permits: Permits::of(&archive, &library), library }
+                }
+                Err(why) => Known::none(&why),
+            },
+            Some(Err(why)) => Known::none(&why),
+            None => Known::none(NOT_READ),
         };
-        Arc::clone(library.get_or_insert_with(|| Arc::new(read())))
+        Arc::clone(known.get_or_insert_with(|| Arc::new(read())))
     }
 
-    /// The copies of the file in force that are in use, whole, and why another one is not, with the solver's library.
-    pub(super) fn stands(&self) -> Stands {
-        let (Some(store), Some(laid)) = (&self.store, &self.laid) else { return Stands::new() };
+    /// The copies of the file in force that are in use, whole, and why another one is not, with the solver's library: what may
+    /// be used of it by the consents, which come beside.
+    pub(super) fn stands(&self) -> (Stands, Permits) {
+        let (Some(store), Some(laid)) = (&self.store, &self.laid) else {
+            return (Stands::new(), Permits::closed("your customisations are not in force yet"));
+        };
         let whole = |tool: &Tool| {
             let kept = kept(&store.archive()?.line(&tool.module, &tool.digest)?)?;
             Ok(Stand { digest: tool.digest.clone(), kept })
@@ -164,8 +180,30 @@ impl Overlay {
         });
         let mut stands: Stands =
             dropped.chain(laid.tools.iter().map(|(place, tool)| (place.clone(), whole(tool)))).collect();
-        stands.extend(self.library().iter().map(|(name, stand)| (name.clone(), stand.clone())));
-        stands
+        let known = self.known();
+        let permits = known.permits_after(self.jobs.recalled.keys());
+        stands.extend(permits.withhold(&known.library));
+        (stands, permits)
+    }
+}
+
+/// What the program has in memory of the archive beside the copies in use.
+struct Known {
+    /// Every version of the library, also those that may not run.
+    library: Stands,
+    permits: Permits,
+}
+
+impl Known {
+    fn none(why: &str) -> Known {
+        Known { library: unread(why), permits: Permits::closed(why) }
+    }
+
+    /// The permits with the texts stopped that the solver took a consent back for since the disk was read.
+    fn permits_after<'a>(&self, recalled: impl IntoIterator<Item = &'a String>) -> Permits {
+        let mut permits = self.permits.clone();
+        recalled.into_iter().for_each(|digest| permits.recall(digest));
+        permits
     }
 }
 
@@ -209,13 +247,15 @@ struct Told {
     answer: Result<Value, String>,
     /// Whether the disk has another state of the overlay by now than the program.
     moved: bool,
-    /// The solver's library, where the job read it.
-    library: Option<Arc<Stands>>,
+    /// The solver's library and the consents, where the job read them.
+    known: Option<Arc<Known>>,
+    /// The digest of the text that the solver agreed to with this job, now that the disk has the consent.
+    agreed: Option<String>,
 }
 
 impl From<Result<Value, String>> for Told {
     fn from(answer: Result<Value, String>) -> Told {
-        Told { answer, moved: false, library: None }
+        Told { answer, moved: false, known: None, agreed: None }
     }
 }
 
@@ -239,8 +279,14 @@ pub(super) struct Jobs {
     waits: VecDeque<(Asked, Work)>,
     done: VecDeque<(Asked, Told)>,
     watch: Option<WorkerWatch>,
-    /// [`Overlay::library`]; `None` until it is asked for.
-    library: Mutex<Option<Arc<Stands>>>,
+    /// [`Overlay::known`]; `None` until it is asked for.
+    known: Mutex<Option<Arc<Known>>>,
+    /// The texts that the solver agrees to with a job whose answer was not taken yet, each with the job's number.
+    agreeing: BTreeMap<String, u64>,
+    /// The texts whose consent was taken back, each with the number of the job that writes it down. Only a later consent takes
+    /// one off, whatever became of that job.
+    recalled: BTreeMap<String, u64>,
+    last_read: LastRead,
 }
 
 impl Drop for Jobs {
@@ -298,22 +344,27 @@ fn take(shell: &mut ShellHost) -> Result<Value, Failure> {
     jobs.turn();
     let done = if settled { jobs.done.pop_front() } else { None };
     let waits = jobs.runs.is_some() || !jobs.done.is_empty();
-    let (number, Told { mut answer, moved, library }) = match &done {
+    let (number, Told { mut answer, moved, known, agreed }) = match &done {
         None => (Value::Null, Ok(Value::Null).into()),
         Some((asked, told)) => (Value::Int(asked.number as i64), told.clone()),
     };
+    if let Some((asked, _)) = &done {
+        jobs.agreeing.retain(|_, by| *by != asked.number);
+        jobs.recalled.retain(|recalled, by| agreed.as_ref() != Some(recalled) || *by > asked.number);
+    }
     let into = done.and_then(|(asked, _)| asked.into);
     if into.is_some_and(|of| of.as_ref().map(Arc::as_ptr) != now.as_ref().map(Arc::as_ptr)) {
         answer = Err("another solve is open now, so this text is not given; ask for it again".to_owned());
     }
-    if let Some(library) = library {
-        let had =
-            held(shell)?.jobs.library.lock().unwrap_or_else(PoisonError::into_inner).replace(Arc::clone(&library));
-        if !had.is_some_and(|had| same(&had, &library)) {
+    if let Some(known) = known {
+        let jobs = &held(shell)?.jobs;
+        let had = jobs.known.lock().unwrap_or_else(PoisonError::into_inner).replace(Arc::clone(&known));
+        let permits = known.permits_after(jobs.recalled.keys());
+        if !had.is_some_and(|had| same(&had.library, &known.library)) || *shell.bench.permits() != permits {
             let mut stands = Stands::clone(&shell.bench.stands());
             stands.retain(|name, _| !name.contains('@'));
-            stands.extend(library.iter().map(|(name, stand)| (name.clone(), stand.clone())));
-            shell.bench.stand(stands);
+            stands.extend(permits.withhold(&known.library));
+            shell.bench.stand(stands, permits);
         }
     }
     if moved {
@@ -329,6 +380,17 @@ fn take(shell: &mut ShellHost) -> Result<Value, Failure> {
     ]))
 }
 
+/// The digest of a text as a request has it, with `sha256:` before it or without; empty for anything else.
+fn of_a_text(digest: &str) -> String {
+    let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
+    let is = digest.len() == 64 && digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if is {
+        digest.to_owned()
+    } else {
+        String::new()
+    }
+}
+
 /// Answers `request` ([`super::m6h_overlay_copies`]).
 pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure> {
     let request = json::parse(request.as_bytes()).ok();
@@ -337,6 +399,7 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
     let names: Vec<&str> = fields.into_iter().flat_map(BTreeMap::keys).map(String::as_str).collect();
     let (module, digest) = (word("module"), word("digest"));
     let what = word("do");
+    let text_of = of_a_text(&digest);
     let job: Box<dyn FnOnce(Ground) -> Told + Send> = match (&*what, names.as_slice()) {
         ("stands", ["do"]) => return Ok(standing(&shell.bench.stands(), None)),
         ("stands", ["do", "text"]) => return Ok(standing(&shell.bench.stands(), Some(&word("text")))),
@@ -365,6 +428,25 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
             let written = word("text");
             Box::new(move |on| after(&on, save(&on, &written)))
         }
+        ("package", ["do", "text"]) => {
+            let file = word("text");
+            Box::new(move |on| packages::package(&on, &file).into())
+        }
+        ("agree" | "withdraw", ["digest", "do"]) if text_of.is_empty() => {
+            return Err((M6H_E_INVALID_ARGUMENT, "`digest` is not the SHA-256 of a text".to_owned()));
+        }
+        ("agree", ["digest", "do"]) => {
+            let digest = text_of.clone();
+            Box::new(move |on| {
+                let answer = packages::agree(&on, &digest);
+                let agreed = answer.as_ref().is_ok_and(|answer| answer.get("agreed") == Some(&Value::Bool(true)));
+                Told { agreed: agreed.then_some(digest), ..after(&on, answer) }
+            })
+        }
+        ("withdraw", ["digest", "do"]) => {
+            let digest = text_of.clone();
+            Box::new(move |on| after(&on, packages::withdraw(&on, &digest)))
+        }
         ("remove", ["do", "name"]) => {
             let (name, open) = (word("name"), open_scripts(shell));
             // The program keeps no list of the modules that recordings name, so of the copies only a file that was set aside
@@ -390,6 +472,15 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
     let now = layer(shell).map(|layer| Arc::clone(layer.instance()));
     let into = matches!(&*what, "copy" | "text").then_some(now);
     let number = held(shell)?.jobs.give(what == "list", into, Box::new(move || job(ground)));
+    let has = shell.bench.permits().has_consent(&text_of);
+    let jobs = &mut held(shell)?.jobs;
+    if what == "agree" {
+        jobs.agreeing.insert(text_of, number);
+    } else if what == "withdraw" && (has || jobs.agreeing.contains_key(&text_of)) {
+        // The text stops now. The disk has it once the job is done.
+        jobs.recalled.insert(text_of.clone(), number);
+        shell.bench.recall(&text_of);
+    }
     Ok(json::object([("version", Value::Int(OVERLAY_VERSION)), ("number", Value::Int(number as i64))]))
 }
 
@@ -401,8 +492,11 @@ struct Ground {
     /// The copies in use, by their shipped modules.
     tools: BTreeMap<String, Tool>,
     judged: Judged,
-    /// The copies in use and the library as the program has them in memory.
+    /// The copies in use and the library as the program has them in memory, without the versions that may not run.
     stands: Arc<Stands>,
+    /// The texts whose consent was taken back in this sitting.
+    recalled: Vec<String>,
+    last_read: LastRead,
     /// The folder of the workspace record in which the open session has its texts looked up ([`crate::programs`]), where that
     /// is not the account's: a measured run and a practice copy have one of their own.
     texts: Option<PathBuf>,
@@ -429,6 +523,8 @@ impl Ground {
             tools: laid.tools.clone(),
             judged: overlay.judged.clone(),
             stands,
+            recalled: overlay.jobs.recalled.keys().cloned().collect(),
+            last_read: Arc::clone(&overlay.jobs.last_read),
             texts,
             saved: scripts.into_iter().filter(|script| !script.unsaved).map(|script| script.digest).collect(),
             stop,
@@ -453,6 +549,27 @@ impl Ground {
         Ok((library, stands))
     }
 
+    /// The permits for `library`, all its versions as the archive has them now.
+    fn permits(&self, library: &Stands) -> Permits {
+        let mut permits =
+            self.archive.as_ref().map_or_else(|why| Permits::closed(why), |archive| Permits::of(archive, library));
+        self.recalled.iter().for_each(|digest| permits.recall(digest));
+        permits
+    }
+
+    /// The copies in use with what may be used of `library`.
+    fn open(&self, library: &Stands) -> Stands {
+        self.over(self.permits(library).withhold(library))
+    }
+
+    /// The copies in use with `versions` in the place of those of the program's memory.
+    fn over(&self, versions: Stands) -> Stands {
+        let mut stands = Stands::clone(&self.stands);
+        stands.retain(|name, _| !name.contains('@'));
+        stands.extend(versions);
+        stands
+    }
+
     /// The version that a caller names by [`versioned`] and its digest.
     fn version(&self, (name, digest): (&str, &str)) -> Result<Kept, String> {
         match self.library()?.1.remove(name) {
@@ -473,8 +590,9 @@ impl Ground {
 
 /// `answer` with the library as it is after it: also a write that is refused may have changed a part.
 fn after(on: &Ground, answer: Result<Value, String>) -> Told {
-    let library = on.library().ok().map(|(_, stands)| Arc::new(stands));
-    Told { library, ..answer.into() }
+    let known =
+        |(_, library): (Library, Stands)| Some(Known { permits: Permits::of(on.archive().ok()?, &library), library });
+    Told { known: on.library().ok().and_then(known).map(Arc::new), ..answer.into() }
 }
 
 fn list(on: Ground) -> Told {
@@ -540,9 +658,8 @@ fn list(on: Ground) -> Told {
         Err(why) => ((Vec::new(), Library::new()), Some(why)),
     };
     let read = why.as_ref().map_or_else(|| versions(&library), |why| unread(why));
-    let mut stands = Stands::clone(&on.stands);
-    stands.retain(|name, _| !name.contains('@'));
-    stands.extend(read.iter().map(|(name, stand)| (name.clone(), stand.clone())));
+    let permits = why.as_ref().map_or_else(|| on.permits(&read), |why| Permits::closed(why));
+    let stands = on.over(permits.withhold(&read));
     let told = mended.iter().chain(&why).map(|line| text(line)).collect();
     let modules = catalogue().iter().filter(|(_, row)| row.ruling.is_ok()).map(|(name, _)| text(name)).collect();
     let answer = json::object([
@@ -551,32 +668,40 @@ fn list(on: Ground) -> Told {
         ("modules", Value::Array(modules)),
         ("entries", Value::Array(file.tools.iter().enumerate().map(entry).collect())),
         ("copies", Value::Array(copies)),
-        ("library", shelf(&library, &stands)),
+        ("library", shelf(&library, &read, &permits, &stands)),
+        ("consents", permits.list(&read)),
         ("take", Value::Array(takes(&stands))),
         ("told", Value::Array(told)),
     ]);
-    Told { answer: Ok(answer), moved, library: Some(Arc::new(read)) }
+    // What this sitting stopped is laid over it by whoever takes it in.
+    let known = Known { permits: permits.of_the_disk(), library: read };
+    Told { answer: Ok(answer), moved, known: Some(Arc::new(known)), agreed: None }
 }
 
 /// The solver's library for the window: each module with its versions, those that were removed too, and which versions use it.
-fn shelf(library: &Library, stands: &Stands) -> Value {
-    let (class, last) = (classes(stands), newest(stands));
+/// `read` has all that can be read, and `stands` what `permits` lets be used of it.
+fn shelf(library: &Library, read: &Stands, permits: &Permits, stands: &Stands) -> Value {
+    // Whose a version is stays known where it may not run.
+    let (origin, class, last) = (classes(read), classes(stands), newest(stands));
     let number = |number: u32| Value::Int(number.into());
     let version = |module: &str, of: u32, version: &Version| {
-        let class = class.get(&versioned(module, of));
+        let (name, class) = (versioned(module, of), class.get(&versioned(module, of)));
+        let origin = origin.get(&name).and_then(|class| class.as_ref().ok());
         // Of a removed one it is said why it cannot be brought back, since none can be used.
         let (saved, why) = match &version.removed {
             Some(removed) => (removed.saved, removed.why.as_ref()),
             None => (version.held.as_ref().ok().map(|made| made.saved), class.and_then(|class| class.as_ref().err())),
         };
         let why = why.map(String::as_str);
+        let kept = read.get(&name).and_then(|stand| stand.as_ref().ok());
         json::object([
             ("version", number(of)),
             ("digest", text(&version.digest)),
             ("removed", Value::Bool(version.removed.is_some())),
             ("saved", saved.map_or(Value::Null, Value::Int)),
-            ("origin", class.and_then(|class| class.as_ref().ok()).map_or(Value::Null, |class| text(class.name()))),
+            ("origin", origin.map_or(Value::Null, |class| text(class.name()))),
             ("reason", why.map_or(Value::Null, text)),
+            ("consent", kept.map_or(Value::Null, |stand| permits.of_version(&stand.kept, stands))),
         ])
     };
     let mut used: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
@@ -742,7 +867,11 @@ fn keep(on: &Ground, of: (&str, &str), changed: &str) -> Result<Value, String> {
 /// module that it names. Its class is the one that the workspace record has for it, and stays with the version.
 fn save(on: &Ground, written: &str) -> Result<Value, String> {
     let archive = on.archive()?;
+    let library = on.library()?.1;
+    let permits = on.permits(&library);
     let why = match found(on, written)? {
+        // The solver agreed to these very bytes as another author's.
+        Finding::Came(Came::Own) if permits.has_consent(&sha256_hex(written.as_bytes())) => Ok(Ingress::Import),
         Finding::Came(Came::Own) => Ok(Ingress::Local),
         Finding::Came(Came::Imported { .. }) => Ok(Ingress::Import),
         Finding::Came(Came::Forked { lineage, .. }) => {
@@ -759,10 +888,7 @@ fn save(on: &Ground, written: &str) -> Result<Value, String> {
         let why = "your copy of a module of the program has this name; give yours another";
         return Err(format!("{name} was not saved: {why}"));
     }
-    let mut stands = Stands::clone(&on.stands);
-    stands.retain(|name, _| !name.contains('@'));
-    stands.extend(on.library()?.1);
-    let shelved = shelve(&kept, &stands).map_err(|why| why.words)?;
+    let shelved = shelve(&kept, &on.over(permits.withhold(&library))).map_err(|why| why.words)?;
     let (number, saved) = archive.save(&own(&kept)[0], &shelved.uses)?;
     Ok(json::object([
         ("version", Value::Int(OVERLAY_VERSION)),

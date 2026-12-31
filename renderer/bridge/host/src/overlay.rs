@@ -62,6 +62,7 @@ use crate::turns::{self, Puzzle};
 use crate::{evidence, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 
 mod copies;
+pub(crate) use copies::{leans, Lean, Permits};
 
 /// The version field of every JSON object this module answers.
 pub const OVERLAY_VERSION: i64 = 1;
@@ -957,8 +958,8 @@ fn write(
         let overlay = held(shell)?;
         overlay.enforce(laid, true);
         overlay.unseen = Some(at.or_else(|| overlay.unseen.take().flatten()));
-        let stands = overlay.stands();
-        shell.bench.stand(stands);
+        let (stands, permits) = overlay.stands();
+        shell.bench.stand(stands, permits);
     }
     Ok(written?)
 }
@@ -998,8 +999,8 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
             let overlay = held(shell)?;
             overlay.enforce(next, unreadable.is_none());
             overlay.unseen = Some(None);
-            let stands = overlay.stands();
-            shell.bench.stand(stands);
+            let (stands, permits) = overlay.stands();
+            shell.bench.stand(stands, permits);
         }
     }
     if let Some(product) = product {
@@ -1296,6 +1297,9 @@ pub unsafe extern "C" fn m6h_overlay_open(
             overlay.store = Some(store);
             overlay.tell(None, true);
             shell.bench.account_in(folder);
+            // Until the lay nobody has read what the solver agreed to.
+            let (stands, permits) = held(shell)?.stands();
+            shell.bench.stand(stands, permits);
             let view = refresh(shell, None)?;
             shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();
             Ok(())
@@ -1675,7 +1679,7 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///
 /// | request | answer |
 /// |---|---|
-/// | `{"do": "list"}` | `{"version", "safe_mode", "modules", "entries", "copies", "library", "take", "told"}` |
+/// | `{"do": "list"}` | `{"version", "safe_mode", "modules", "entries", "copies", "library", "consents", "take", "told"}` |
 /// | `{"do": "copy", "module"}` or with `digest` | a new copy of a shipped module or of a copy: `{"version", "module", "digest", "replaces", "line", "text", "told"}` |
 /// | `{"do": "text", "module", "digest"}` | the same of a copy that is there, or of a version of the library, whose `module` is `cycles@3` and whose answer has the module's name |
 /// | `{"do": "check", "module", "digest"}` or with `text` | whether it, or the changed `text`, may take the place: `{"version", "module", "replaces", "fits", "reason", "exports"}` |
@@ -1683,6 +1687,9 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// | `{"do": "save", "text"}` | saves the text of a script as the next version of the module that it names: `{"version", "module", "number", "digest", "origin", "told"}` |
 /// | `{"do": "remove", "name"}` | removes a file that was set aside, or a version by its digest that no other one and no open script uses, and answers the list |
 /// | `{"do": "restore", "name", "version", "digest"}` | brings a removed version back with its number and its text, and answers the list |
+/// | `{"do": "package", "text"}` | what the file of a package of another author has and asks for: `{"version", "id", "title", "author", "file", "module", "digest", "digest_matches", "capabilities", "entries": [{"name", "kind", "asks"}], "consent"}` |
+/// | `{"do": "agree", "digest"}` | saves the module of the package that was read last, or finds it in the library, and writes the solver's consent down: `{"version", "module", "number", "digest", "agreed", "told"}` |
+/// | `{"do": "withdraw", "digest"}` | takes the consent back: `{"version", "digest", "told"}` |
 ///
 /// - `modules` are the names of the shipped modules that may be copied. `entries` is what the overlay names, each as
 ///   `{"replaces", "module", "digest", "in_use", "reason"}`: with a reason the shipped module works in its place.
@@ -1691,11 +1698,19 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///   is what it was copied from, its parent first and the shipped module last. `outdated` says that the shipped module has
 ///   another text by now. `reason` says why it cannot be used, and is null for one that can.
 /// - `library` is each module that was saved, as `{"name", "versions": [{"version", "digest", "removed", "saved", "origin",
-///   "reason"}], "used_by": [{"name", "version", "on", "newest"}]}`. `saved` is in seconds since 1970. `origin` is the class of
-///   the version with all that it uses, `own` or `imported`, and null where `reason` says why it cannot be used. `used_by` has
-///   each version of another module that imports the version `on` of this one. A version with `removed` true was removed: it
+///   "reason", "consent"}], "used_by": [{"name", "version", "on", "newest"}]}`. `saved` is in seconds since 1970. `origin` is
+///   the class of the version with all that it uses, `own` or `imported`, and null where one of these does not read. `reason`
+///   says why it cannot be used. `used_by` has each version of another module that imports the version `on` of this one. A version with `removed` true was removed: it
 ///   cannot be used and has no `origin`, its number is never given again, and `reason` says why it cannot be brought back, and
 ///   is null for one that can.
+/// - `consent` is null for a module that the solver wrote. For one of another author it is `{"digest", "id", "title", "author",
+///   "capabilities", "agreed", "withdrawn", "reason"}`: the digest of the text, which `agree` and `withdraw` take, what the
+///   package said of itself, the words that the consent has, or that the text asks for where there is none, the two times in
+///   seconds since 1970, and why nothing of it may run now, or null. `consents` has the same for each consent that is there,
+///   with the `versions` that it is for, such as `rings@1`.
+/// - The digest in `agree` and `withdraw` is the SHA-256 of the text, with `sha256:` before it or without. A withdrawal stops
+///   the text with the call itself, a run of it with the next frame. `agreed` is false where the module was saved and the
+///   consent was not; `told` says why. The program keeps one package that it read, until the next one.
 /// - `take` has, for the newest version of each module and each module of which it imports an earlier version than the newest,
 ///   `{"name", "module", "from", "to", "edit": {"start", "end", "text"}, "reason"}`: the edit of its text that takes the
 ///   newest, with places in Unicode scalars. `reason` says why the text would be refused after that edit alone.

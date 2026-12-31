@@ -9,14 +9,11 @@ use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_module::fork::catalogue;
 use c600_shell_editor::*;
-use c600_shell_host::overlay::{m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_preview};
+use c600_shell_host::overlay::{m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_preview};
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
 
-const PRODUCT: &str = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
-    "theme": {"families": {"instrument": {"contrast": [0, 1]}}, "densities": ["default"], "scenes": ["solving"], "roles": [],
-    "scale": [0.5, 4]}}"#;
 /// What `power(word[1, 3], 2)` is as shipped, and in the copy of these tests.
 const TWICE: [i64; 4] = [1, 3, 1, 3];
 const ONCE: [i64; 2] = [1, 3];
@@ -60,8 +57,6 @@ impl Desk {
         let host = Host::open(name);
         let user = fresh(&format!("{name}-user"));
         host.account(&user);
-        // SAFETY: a live handle and readable bytes.
-        host.ok(unsafe { m6h_overlay_lay(host.host, PRODUCT.as_ptr(), PRODUCT.len()) }, "lay the overlay");
         Desk { host, editor: Editor::new(), name: name.to_owned(), user }
     }
 

@@ -11,60 +11,10 @@ use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_module::fork::{catalogue, Ingress, Kept};
 use c600_shell_editor::*;
-use c600_shell_host::overlay::{
-    m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview,
-};
+use c600_shell_host::overlay::{m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_preview};
 use c600_shell_host::*;
+use driver::desk::*;
 use driver::*;
-
-const PRODUCT: &str = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
-    "theme": {"families": {"instrument": {"contrast": [0, 1]}}, "densities": ["default"], "scenes": ["solving"], "roles": [],
-    "scale": [0.5, 4]}}"#;
-const NAMED: &str = "tool.mine.named";
-
-fn text(text: &str) -> Value {
-    Value::String(text.to_owned())
-}
-
-fn request(what: &str, more: &[(&str, &str)]) -> Value {
-    let all = [("do", what)].into_iter().chain(more.iter().copied());
-    Value::Object(all.map(|(name, value)| (name.to_owned(), text(value))).collect())
-}
-
-fn rows(value: &Value, key: &str) -> Vec<Value> {
-    let list = value.get(key).and_then(Value::as_array);
-    list.unwrap_or_else(|| panic!("no list `{key}` in {}", value.canonical())).to_vec()
-}
-
-fn number(value: &Value, key: &str) -> i64 {
-    value.get(key).and_then(Value::as_i64).unwrap_or_else(|| panic!("no number `{key}` in {}", value.canonical()))
-}
-
-fn source(module: &str, imports: &str, body: &str) -> String {
-    format!("edition \"6cs-1\";\nmodule {module} requires [];\n{imports}\n{body}")
-}
-
-/// A module whose `go` gives its word `times` times.
-fn cycles(times: u32) -> String {
-    let body = format!("export fn go(x: Word) -> Word effects [] {{\n    return w.power(x, {times});\n}}\n");
-    source("cycles", "import w \"words\";\n", &body)
-}
-
-/// A module `name` that passes the call on to what `of` names.
-fn passes(name: &str, of: &str) -> String {
-    let body = "export fn go(x: Word) -> Word effects [] {\n    return c.go(x);\n}\n";
-    source(name, &format!("import c \"{of}\";\n"), body)
-}
-
-/// The solver's script with one command, which calls `go` of what `of` names.
-fn caller(of: &str) -> String {
-    let body = "export command named() -> Word effects [] {\n    return c.go(word[1, 3]);\n}\n";
-    source("mine", &format!("import c \"{of}\";\n"), body)
-}
-
-fn times(times: usize) -> Vec<i64> {
-    [1, 3].repeat(times)
-}
 
 /// `source` after the edit that `offer` has, as the window applies it: its places count Unicode scalars.
 fn edited(source: &str, offer: &Value) -> String {
@@ -72,187 +22,6 @@ fn edited(source: &str, offer: &Value) -> String {
     let letters: Vec<char> = source.chars().collect();
     let (start, end) = (number(edit, "start") as usize, number(edit, "end") as usize);
     letters[..start].iter().chain(&field(edit, "text").chars().collect::<Vec<_>>()).chain(&letters[end..]).collect()
-}
-
-/// The program with an open session, the account's folder and the panel's editor.
-struct Desk {
-    host: Host,
-    editor: Editor,
-    name: String,
-    /// The account's folder.
-    user: String,
-}
-
-impl Desk {
-    fn new(name: &str) -> Desk {
-        Desk::over(name, &fresh(&format!("{name}-user")), false)
-    }
-
-    /// A start of the program over the account's folder `user`.
-    fn over(name: &str, user: &str, safe_mode: bool) -> Desk {
-        let host = Host::open(name);
-        // SAFETY: a live handle and readable bytes.
-        unsafe {
-            let code = m6h_overlay_open(host.host, user.as_ptr(), user.len(), u32::from(safe_mode));
-            host.ok(code, "the account's folder");
-            host.ok(m6h_overlay_lay(host.host, PRODUCT.as_ptr(), PRODUCT.len()), "lay the overlay");
-        }
-        let mut editor = std::ptr::null_mut();
-        // The window's text field counts Unicode scalars. SAFETY: a writable handle.
-        assert_eq!(unsafe { m6e_create(M6E_UNITS_SCALAR, &mut editor) }, M6E_OK);
-        Desk { host, editor: Editor(editor), name: name.to_owned(), user: user.to_owned() }
-    }
-
-    fn call(&self, request: &Value) -> Value {
-        let request = request.canonical();
-        // SAFETY: a live handle and readable bytes.
-        self.host.ok(unsafe { m6h_overlay_copies(self.host.host, request.as_ptr(), request.len()) }, &request);
-        self.host.answer()
-    }
-
-    /// The answer to `request`, which the host works out beside the frame, or its refusal.
-    fn ask(&self, request: &Value) -> Result<Value, String> {
-        let number = self.call(request).get("number").cloned();
-        for _ in 0..20_000 {
-            let taken = self.call(&self::request("take", &[]));
-            if taken.get("number") == number.as_ref() {
-                return match taken.get("refused").and_then(Value::as_str) {
-                    None => Ok(taken.get("answer").unwrap().clone()),
-                    Some(why) => Err(why.to_owned()),
-                };
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        panic!("no answer to {}", request.canonical());
-    }
-
-    /// Writes `source`, which came by `route`, into a script of the session and saves that as `name`: the script's document.
-    fn write(&self, name: &str, source: &str, route: &str) -> String {
-        let (made, _) = self.host.invoke_with("file.document.new", r#"{"kind":"script"}"#);
-        let id = field(made.get("document").expect("a document"), "document").to_owned();
-        // The editor shows the new empty script.
-        self.host.came(&sha256_hex(b""), "typed", "");
-        self.host.edit_script(&id, source);
-        self.host.came(&sha256_hex(source.as_bytes()), route, "");
-        let folder = fresh(&format!("{}-{name}", self.name));
-        std::fs::create_dir_all(&folder).unwrap();
-        let to = text(&format!("{}/{name}.6cs", self.host.grant(&folder)));
-        let args = json::object([("document", text(&id)), ("destination", to)]);
-        self.host.document_row("file.document.save_as", &args);
-        self.host.came(&sha256_hex(b""), "typed", "");
-        id
-    }
-
-    /// Ends the script `id`, so that the session has it no longer.
-    fn end(&self, id: &str) {
-        self.host.document_row("file.document.close", &json::object([("document", text(id))]));
-    }
-
-    /// The solver writes `source` and saves it as a module: the answer of that.
-    fn save(&self, source: &str) -> Result<Value, String> {
-        self.save_from(source, "typed")
-    }
-
-    fn save_from(&self, source: &str, route: &str) -> Result<Value, String> {
-        let id = self.write("module", source, route);
-        let saved = self.ask(&request("save", &[("text", source)]));
-        self.end(&id);
-        saved
-    }
-
-    fn list(&self) -> Value {
-        self.ask(&request("list", &[])).unwrap_or_else(|why| panic!("{why}"))
-    }
-
-    /// The row of the module `name` in the list's library.
-    fn row(&self, name: &str) -> Value {
-        let all = rows(&self.list(), "library");
-        all.iter().find(|row| field(row, "name") == name).unwrap_or_else(|| panic!("no {name}")).clone()
-    }
-
-    /// The version `number` of the module `name` in the list's library.
-    fn version(&self, name: &str, number: i64) -> Value {
-        let all = rows(&self.row(name), "versions");
-        all.into_iter().find(|one| self::number(one, "version") == number).expect("a version")
-    }
-
-    fn remove(&self, name: &str, number: i64) -> Result<Value, String> {
-        self.ask(&request("remove", &[("name", field(&self.version(name, number), "digest"))]))
-    }
-
-    /// The answer to bringing the version `number` of `name` back, which has the digest `digest`.
-    fn restore(&self, name: &str, number: i64, digest: &str) -> Result<Value, String> {
-        let of =
-            [("do", text("restore")), ("name", text(name)), ("version", Value::Int(number)), ("digest", text(digest))];
-        self.ask(&json::object(of))
-    }
-
-    /// What the host has for the script `source`, as the panel asks for it.
-    fn stands(&self, source: &str) -> Value {
-        self.call(&request("stands", &[("text", source)]))
-    }
-
-    /// Gives `source` and what the host has for it to the editor.
-    fn show(&self, source: &str) {
-        self.host.text(field(&self.editor.set_text(source), "digest"));
-        let stands = self.stands(source).canonical();
-        // SAFETY: a live handle and readable bytes.
-        let code = unsafe { m6e_set_modules(self.editor.0, stands.as_ptr(), stands.len()) };
-        assert_eq!(code, M6E_OK, "{}", self.editor.error());
-    }
-
-    fn check(&self, source: &str) -> Result<Value, String> {
-        self.show(source);
-        match self.editor.check() {
-            (M6E_OK, answer) => Ok(parse(&answer)),
-            (_, why) => Err(why),
-        }
-    }
-
-    /// Checks and activates `source`: the check's answer.
-    fn install(&self, source: &str) -> Value {
-        let checked = self.check(source).unwrap_or_else(|why| panic!("{why}"));
-        let expected = checked.get("active").and_then(Value::as_str).map(unhex);
-        let (candidate, reference) = (unhex(field(&checked, "candidate")), unhex(field(&checked, "reference")));
-        let code = self.editor.activate(field(&checked, "module"), expected, candidate, reference);
-        let program = self.editor.ok(code, "activate").get("program").expect("the active program").clone();
-        assert_eq!(self.host.set_program(&program), M6H_OK, "{}", self.host.error());
-        for entry in rows(&program, "entries") {
-            let entry = entry.as_str().unwrap();
-            let _ = self.host.register(field(&program, "module"), entry, entry, "");
-        }
-        checked
-    }
-
-    fn run(&self) -> (Value, Value) {
-        let (receipt, _) = self.host.invoke(NAMED);
-        assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
-        self.host.ran()
-    }
-
-    /// The word that the script's run gives, which is the open preview then.
-    fn word(&self) -> Vec<i64> {
-        let (run, result) = self.run();
-        assert_eq!(field(&run, "status"), "completed", "{}", run.canonical());
-        assert_eq!(field(&result, "state"), "preview", "{}", result.canonical());
-        rows(&result, "word").iter().map(|letter| letter.as_i64().unwrap()).collect()
-    }
-
-    /// Every file of the archive, by its name.
-    fn files(&self) -> Vec<(String, Vec<u8>)> {
-        let modules = Path::new(&self.user).join("modules");
-        let mut files = Vec::new();
-        for (folder, before) in [(modules.clone(), ""), (modules.join("removed"), "removed/")] {
-            for entry in std::fs::read_dir(folder).into_iter().flatten().map(Result::unwrap) {
-                if entry.path().is_file() {
-                    let name = format!("{before}{}", entry.file_name().to_string_lossy());
-                    files.push((name, std::fs::read(entry.path()).unwrap()));
-                }
-            }
-        }
-        files.sort();
-        files
-    }
 }
 
 /// The versions of a module's row in the list, each with whether it was removed.
@@ -445,6 +214,8 @@ fn a_copy_in_use_reaches_a_script_through_a_version_only_by_a_new_check() {
 fn a_strangers_module_makes_the_whole_a_strangers() {
     let desk = Desk::new("library-stranger");
     assert_eq!(field(&desk.save_from(&cycles(2), "imported").unwrap(), "origin"), "imported");
+    // It is not used before the solver agreed to it (`packages.rs` has the tests of that).
+    desk.agree(&cycles(2)).unwrap();
     // The solver's own module over it, and one over that.
     for (name, of) in [("near", "cycles@1"), ("far", "near@1")] {
         assert_eq!(field(&desk.save(&passes(name, of)).unwrap(), "origin"), "imported", "{name}");
@@ -669,6 +440,7 @@ fn a_strangers_module_is_one_after_a_removal_and_back() {
     desk.remove("cycles", 1).unwrap();
     desk.restore("cycles", 1, field(&had, "digest")).unwrap();
     assert_eq!(field(&desk.version("cycles", 1), "origin"), "imported");
+    desk.agree(&cycles(2)).unwrap();
     assert_eq!(field(&desk.save(&passes("near", "cycles@1")).unwrap(), "origin"), "imported");
 }
 

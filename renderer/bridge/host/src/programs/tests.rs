@@ -404,6 +404,7 @@ fn the_ends_that_are_kept_have_bounds() {
         wants: Vec::new(),
         unfilled: None,
         uses: Vec::new(),
+        leans: Vec::new(),
         identity: Identity::full(),
     };
     let mut ends = Ends::default();

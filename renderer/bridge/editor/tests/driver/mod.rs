@@ -6,6 +6,7 @@
 
 #[path = "../../../tests/common/mod.rs"]
 mod common;
+pub mod desk;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use c600_kernel::Kernel;
 use c600_render::FakeCore;
 use c600_shell_editor::*;
 use c600_shell_host::lifecycle::m6h_lifecycle;
-use c600_shell_host::overlay::m6h_overlay_open;
+use c600_shell_host::overlay::{m6h_overlay_lay, m6h_overlay_open};
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
 use c600_shell_host::programs::*;
@@ -28,6 +29,11 @@ use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, previews, Shim};
+
+/// What the program ships, for the customisations to lie over.
+pub const PRODUCT: &str = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
+    "theme": {"families": {"instrument": {"contrast": [0, 1]}}, "densities": ["default"], "scenes": ["solving"], "roles": [],
+    "scale": [0.5, 4]}}"#;
 
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
@@ -137,10 +143,19 @@ impl Host {
         run
     }
 
-    /// Opens the account's folder, as the window does once: the customisations and the record of texts.
+    /// Opens the account's folder and puts what it has in force, as the window does once: the customisations, the solver's
+    /// library with their consents, and the record of texts.
     pub fn account(&self, folder: &str) {
+        self.account_in(folder, false);
+    }
+
+    pub fn account_in(&self, folder: &str, safe_mode: bool) {
         // SAFETY: a live handle and readable bytes.
-        self.ok(unsafe { m6h_overlay_open(self.host, folder.as_ptr(), folder.len(), 0) }, "the account's folder");
+        unsafe {
+            let code = m6h_overlay_open(self.host, folder.as_ptr(), folder.len(), u32::from(safe_mode));
+            self.ok(code, "the account's folder");
+            self.ok(m6h_overlay_lay(self.host, PRODUCT.as_ptr(), PRODUCT.len()), "lay the overlay");
+        }
     }
 
     /// Runs a row of the solver's own solves (`m6h_lifecycle`): what the window shows of the solve that is open then.
