@@ -12,6 +12,7 @@ use c600_session::persist::codec::{
 use c600_session::persist::codes::{CANON, DIGEST, FORMAT, PROVENANCE, VERSION};
 use c600_session::persist::{record, Refusal};
 
+use crate::paths::Paths;
 use crate::zip::{self, require, Member};
 
 const FORMAT_NAME: &str = "C600-MIGRATE";
@@ -28,7 +29,7 @@ const RECORD_SUFFIX: &str = ".json";
 const LABEL_SUFFIX: &str = ".labels";
 const NAMED_RECORDS: [&str; 5] = [SESSION, PATHS, MACROS, KEYMAP, WORKSPACE];
 const BLOB_FIELDS: [&str; 5] = ["stored", "decoded", "stored_bytes", "decoded_bytes", "encoding"];
-const LABEL_COUNT: usize = 259_800;
+pub(crate) const LABEL_COUNT: usize = 259_800;
 pub const CHECKPOINT_REPLAY: &str = "PS3:input.checkpoint_replay";
 
 /// Producer metadata supplied by the converter.
@@ -66,15 +67,24 @@ pub struct PackageContent<'a> {
     pub conversion: &'a Json,
 }
 
-/// The model-bound operations needed to check Full recipe paths. Each replay starts from solved labels.
+/// The model-bound operations needed to check Full recipe paths.
 pub trait Replay {
     fn model_id(&self) -> &str;
 
     /// Expand the FP.12 steps in execution order. The package checks the count and digest of the expansion.
     fn expand_recipe(&self, steps: &Json) -> Result<Vec<i32>, Refusal>;
 
-    /// Replay the expanded events in order and return the full labels and the state hashes at event boundaries.
-    fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal>;
+    /// Replay the expanded events in order from these labels, or from solved without them, and return the full labels and
+    /// the state hashes at event boundaries.
+    fn replay_from(&self, labels: Option<&[i32]>, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal>;
+
+    /// [`Replay::replay_from`] solved.
+    fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+        self.replay_from(None, recipe_events)
+    }
+
+    /// A check of a whole session begins, which replays at most this many events in all.
+    fn begins(&self, _events: usize) {}
 
     /// The full collateral effect of FP.12 steps, for checking a saved 0.4 macro's claims (PS3.3). `None` when this
     /// replay cannot compute effects; a claim that cannot be checked then fails.
@@ -95,7 +105,7 @@ pub struct Collateral {
 
 pub struct ReplayedPath {
     pub labels: Vec<i32>,
-    /// The solved state's SHA-256 followed by one SHA-256 after each event.
+    /// The SHA-256 of the state at which the replay starts, followed by one SHA-256 after each event.
     pub boundary_sha256: Vec<String>,
 }
 
@@ -775,7 +785,16 @@ fn check_checkpoints<'a>(
     require(field(main_path, "head")? == field(manifest, "head_event_id")?, CHECKPOINT_REPLAY)?;
     let by_id = event_index(events)?;
     let mut checkpoints = Vec::new();
-    let mut covered = BTreeSet::new();
+    let mut paths = replay.map(|replay| {
+        let head =
+            |payload: &Json| target(records, payload.get("path")?).ok()?.1.get("payload")?.get("head")?.as_text();
+        let known = |head| by_id.get_key_value(head).map(|(id, _)| *id);
+        let heads = states.iter().filter_map(|(payload, _)| head(payload)).map(known);
+        Paths::new(replay, heads, |id| known(by_id[id].get("parent")?.as_text()?))
+    });
+    let mut replayed = 0u128;
+    // The letters of the whole path to each event that a path holds: in the result, every path counts in full.
+    let mut path_letters = BTreeMap::from([(None, 0u128)]);
     let mut replayed_letters = 0u128;
     for (position, (payload, labels)) in states.into_iter().enumerate() {
         require(
@@ -798,18 +817,20 @@ fn check_checkpoints<'a>(
         require(field(path, "root")? == root && field(path, "events")? == events, FORMAT)?;
         require(position != 0 || index.named.get(PATHS).is_some_and(|sha| sha == key), FORMAT)?;
         let head = text(path, "head")?;
-        let mut at = if head.is_empty() { None } else { Some(head) };
+        let point = (!head.is_empty()).then_some(head);
+        let mut start = point;
         let mut chain = Vec::new();
-        while let Some(id) = at {
+        // An event that an earlier path holds is checked, and so is everything before it.
+        while let Some(id) = start.filter(|id| !path_letters.contains_key(&Some(*id))) {
             let event = *by_id.get(id).ok_or_else(|| Refusal::new(FORMAT))?;
-            covered.insert(id);
-            chain.push(event);
-            at = field(event, "parent")?.as_text();
+            chain.push((id, event));
+            start = field(event, "parent")?.as_text();
         }
         chain.reverse();
 
         let mut words = Vec::new();
-        for event in &chain {
+        let mut letters = path_letters[&start];
+        for &(id, event) in &chain {
             let (_, recipe) = target(records, field(event, "value")?)?;
             require(text(recipe, "format")? == "c600-recipe", FORMAT)?;
             let recipe = field(recipe, "payload")?;
@@ -827,15 +848,26 @@ fn check_checkpoints<'a>(
                         && field(recipe, "expansion")? == &digest_ref("recipe_expansion", &hex(&hash.finish())),
                     DIGEST,
                 )?;
-                replayed_letters += word.len() as u128;
-                charge("archive_replay", replayed_letters)?;
-                words.push(word);
+                replayed += word.len() as u128;
+                charge("archive_replay", replayed)?;
+                letters += word.len() as u128;
+                words.push((id, word));
             }
+            path_letters.insert(Some(id), letters);
         }
+        replayed_letters += letters;
 
         let state_sha256 = sha256_hex(labels);
-        if let Some(replay) = replay {
-            verify_replay(replay, &words, &chain, labels, &state_sha256)?;
+        if let Some(paths) = &mut paths {
+            let events: Vec<_> = words.iter().map(|(id, word)| (*id, word.as_slice())).collect();
+            let agrees = |id: &str, pre: &str, post: &str| {
+                let is = |name, sha| by_id[id].get(name) == Some(&digest_ref("labels", sha));
+                is("pre", pre) && is("post", post)
+            };
+            if paths.digest(point).is_none() {
+                paths.follow(start, &events, agrees).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
+            }
+            require(paths.digest(point) == Some(state_sha256.as_str()), CHECKPOINT_REPLAY)?;
         }
         let state = field(payload, "state")?;
         require(exact_fields(state, &["digest", "data"]), FORMAT)?;
@@ -853,7 +885,7 @@ fn check_checkpoints<'a>(
             preferences_sha256: preferences(records, field(payload, "preferences")?)?.to_owned(),
         });
     }
-    require(covered.len() == by_id.len(), FORMAT)?;
+    require(path_letters.len() == by_id.len() + 1, FORMAT)?;
     Ok((checkpoints, replayed_letters))
 }
 
@@ -888,29 +920,4 @@ fn check_steps(steps: &Json) -> Result<(), Refusal> {
         }
     }
     Ok(())
-}
-
-fn verify_replay(
-    replay: &dyn Replay,
-    words: &[Vec<i32>],
-    events: &[&Json],
-    labels: &[u8],
-    state_sha256: &str,
-) -> Result<(), Refusal> {
-    let words: Vec<_> = words.iter().map(Vec::as_slice).collect();
-    let result = replay.replay(&words).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
-    require(result.boundary_sha256.len() == events.len() + 1, CHECKPOINT_REPLAY)?;
-    for (event, hashes) in events.iter().zip(result.boundary_sha256.windows(2)) {
-        require(
-            field(event, "pre")? == &digest_ref("labels", &hashes[0])
-                && field(event, "post")? == &digest_ref("labels", &hashes[1]),
-            CHECKPOINT_REPLAY,
-        )?;
-    }
-    require(
-        result.boundary_sha256.last().is_some_and(|sha| sha == state_sha256)
-            && labels.len() == result.labels.len() * 4
-            && labels.chunks_exact(4).zip(result.labels).all(|(bytes, label)| bytes == label.to_le_bytes()),
-        CHECKPOINT_REPLAY,
-    )
 }

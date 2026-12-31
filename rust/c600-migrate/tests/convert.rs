@@ -492,8 +492,9 @@ fn i2_negative_event_ids_and_parents_fail_the_affected_paths() {
     assert_branch_unoffered(&conversion);
 }
 
+/// The replay limit counts each event once, when it is replayed, whether its path is offered or not.
 #[test]
-fn c4_live_head_snapshot_does_not_add_replay_letters_to_unoffered_paths() {
+fn c4_the_replay_limit_counts_what_is_replayed() {
     const EXPANSION: usize = 3_000_000;
     struct BudgetReplay;
     impl Replay for BudgetReplay {
@@ -506,38 +507,44 @@ fn c4_live_head_snapshot_does_not_add_replay_letters_to_unoffered_paths() {
             Ok(if word == [43] { vec![43; EXPANSION] } else { word })
         }
 
-        fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+        fn replay_from(&self, labels: Option<&[i32]>, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
             // Use the real boundary witness without executing the synthetic expansion.
             let words: Vec<_> =
                 recipe_events.iter().map(|&word| if word.len() == EXPANSION { &word[..1] } else { word }).collect();
-            model().replay(&words)
+            model().replay_from(labels, &words)
         }
     }
 
-    let sql = format!(
-        "UPDATE events SET primitive_count='{EXPANSION}' WHERE id=2;
-         WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n<33)
-         INSERT INTO snapshots SELECT printf('mismatch-%02d', n), 2, labels, hash, prefs, created
-         FROM snapshots CROSS JOIN copies WHERE name='Solved root';"
-    );
-    let database = edited_database(ABANDONED, &sql);
-    let refusal = convert(
-        &database,
-        None,
-        Some(&database),
-        &[],
-        Options { raw_copy: true, include_logs: false },
-        producer(),
-        CREATED,
-        &BudgetReplay,
-    )
-    .err()
-    .expect("expected archive replay limit");
+    // 34 more snapshots with the labels of another state: all of them at event 2, or each behind an event of its own that
+    // turns as event 2 does.
+    let saved = |place: &str, also: &str| {
+        let sql = format!(
+            "UPDATE events SET primitive_count='{EXPANSION}' WHERE id=2;
+             WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n<34)
+             INSERT INTO events SELECT 100+n, parent, recipe, pre, post, certificate, primitive_count, stars,
+             total_primitives, total_stars, depth, created, note, assistance FROM events CROSS JOIN copies WHERE id=2;
+             WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n<34)
+             INSERT INTO snapshots SELECT printf('mismatch-%02d', n), {place}, labels, hash, prefs, created
+             FROM snapshots CROSS JOIN copies WHERE name='Solved root'; {also}"
+        );
+        let database = edited_database(ABANDONED, &sql);
+        let options = Options { raw_copy: true, include_logs: false };
+        convert(&database, None, Some(&database), &[], options, producer(), CREATED, &BudgetReplay)
+            .map(|converted| converted.outcomes)
+    };
+    // No event behind one that the replay contradicts is replayed at all.
+    let behind = "UPDATE events SET parent=2 WHERE id>100; UPDATE events SET post=pre WHERE id=2;";
+    for outcomes in [saved("2", ""), saved("100+n", behind)] {
+        let outcomes = outcomes.unwrap();
+        let recorded = outcomes.iter().filter(|outcome| outcome.item.starts_with("checkpoint:mismatch-"));
+        assert_eq!(recorded.filter(|outcome| outcome.status == "recorded").count(), 34);
+    }
+    let refusal = saved("100+n", "").err().expect("expected archive replay limit");
     assert_eq!(refusal.code, SIZE);
     let limit = refusal.limit.unwrap();
     assert_eq!(limit.row, "archive_replay");
-    // One five-letter live head and 34 attempted branch paths of 3,000,002 letters each.
-    assert_eq!(limit.attempted, "102000073");
+    // One five-letter live head and 34 branches of 3,000,000 letters each.
+    assert_eq!(limit.attempted, "102000005");
 }
 
 #[test]

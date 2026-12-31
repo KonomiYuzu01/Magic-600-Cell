@@ -236,10 +236,10 @@ impl Replay for Counted<'_> {
         self.1.course.goes_on().map_err(|_| Refused::new(BY_USER))?;
         self.0.expand_recipe(recipe)
     }
-    fn replay(&self, events: &[&[i32]]) -> Result<ReplayedPath, Refused> {
+    fn replay_from(&self, labels: Option<&[i32]>, events: &[&[i32]]) -> Result<ReplayedPath, Refused> {
         let turns = &self.1.course.turns;
         turns[1].store(events.len() as u64, Ordering::Relaxed);
-        let replayed = self.0.replay_while(events, &mut |done| {
+        let replayed = self.0.replay_while(labels, events, &mut |done| {
             turns[0].store(done as u64, Ordering::Relaxed);
             self.1.step(ImportStep::Replaying).map_err(|_| Refused::new(BY_USER))
         });

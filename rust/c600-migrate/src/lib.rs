@@ -27,6 +27,7 @@
 pub mod convert;
 pub mod import;
 pub mod package;
+mod paths;
 pub mod publish;
 pub mod replay;
 pub mod report;

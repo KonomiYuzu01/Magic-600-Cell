@@ -31,14 +31,19 @@ impl KernelReplay {
 }
 
 impl KernelReplay {
-    /// [`Replay::replay`], which asks `goes_on` before each event with the number of events that are done, so that a
+    /// [`Replay::replay_from`], which asks `goes_on` before each event with the number of events that are done, so that a
     /// caller can count them and end the replay.
     pub fn replay_while(
         &self,
+        labels: Option<&[i32]>,
         recipe_events: &[&[i32]],
         goes_on: &mut dyn FnMut(usize) -> Result<(), Refusal>,
     ) -> Result<ReplayedPath, Refusal> {
-        let mut state = self.kernel.solved();
+        let mut state = match labels {
+            Some(labels) => self.kernel.state_from_labels(labels.to_vec()),
+            None => Some(self.kernel.solved()),
+        }
+        .ok_or_else(|| Refusal::new(CHECKPOINT_REPLAY))?;
         let mut boundary_sha256 = vec![state.digest().to_owned()];
         let protected = ProtectedSet::none();
         for (done, &word) in recipe_events.iter().enumerate() {
@@ -98,7 +103,7 @@ impl Replay for KernelReplay {
         Ok(Some(Collateral { net_sha256: effect.net_sha256, support }))
     }
 
-    fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
-        self.replay_while(recipe_events, &mut |_| Ok(()))
+    fn replay_from(&self, labels: Option<&[i32]>, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+        self.replay_while(labels, recipe_events, &mut |_| Ok(()))
     }
 }

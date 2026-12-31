@@ -108,7 +108,7 @@ fn a_replay_ends_at_the_event_at_which_its_caller_says_so() {
     let events: [&[i32]; 3] = [&[1], &[2], &[3]];
     let asked = Cell::new(0);
     let stopped = Refusal::new("test:stopped");
-    let end = model.replay_while(&events, &mut |done| {
+    let end = model.replay_while(None, &events, &mut |done| {
         assert_eq!(done, asked.replace(done + 1));
         if done == 2 {
             Err(stopped.clone())
@@ -117,7 +117,7 @@ fn a_replay_ends_at_the_event_at_which_its_caller_says_so() {
         }
     });
     assert_eq!(end.err(), Some(stopped));
-    let whole = model.replay_while(&events, &mut |_| Ok(())).unwrap();
+    let whole = model.replay_while(None, &events, &mut |_| Ok(())).unwrap();
     assert_eq!(whole.labels, model.replay(&events).unwrap().labels);
 }
 
