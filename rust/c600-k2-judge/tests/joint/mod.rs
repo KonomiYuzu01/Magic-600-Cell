@@ -318,6 +318,10 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         }
         test("wrong conjugate",2,Failed,&alter("word","steps",Value::Array(vec![int(1)])),rows);
         test("no single origin",2,Unprovable,&alter("word","origin",Value::Null),rows);
+        // A note that knows no origin and no import does not say that the solver made it here.
+        for name in ["macro.add","setup.row.use"] {
+            test("nobody knows who chose it",1,Unprovable,&alter(name,"origin",Value::Null),rows);
+        }
         test("release then relock",3,Failed,&alter("macro.add","orbits",Value::Array(vec![])),rows);
         test("automatic target",4,Failed,report,&zero("target.current.set"));
         let mut commit_target = report.clone();
@@ -346,6 +350,9 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         test("intervening turn",2,Failed,&alter("recording.convert","kind",text("turn")),rows);
         test("unsaid",3,Failed,&alter("macro.save","recording",text("unsaid")),rows);
         test("import",3,Failed,&alter("macro.save","import",text("whole")),rows);
+        for (name,line) in [("recording.convert",3),("macro.save",3),("macro.add",4)] {
+            test("nobody knows who made it",line,Unprovable,&alter(name,"origin",Value::Null),rows);
+        }
         test("automatic convert",3,Failed,report,&zero("recording.convert"));
         test("automatic save",3,Failed,report,&zero("macro.save"));
         test("no library add",4,Failed,report,&zero("macro.add"));

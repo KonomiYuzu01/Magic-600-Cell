@@ -77,8 +77,10 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
     for (i,&b) in actions.iter().enumerate().skip(1).filter(|(_,e)|step(e)) {
         let parent = get(actions[i-1],"head")?;
         let Some(&a) = actions[..i].iter().find(|e|e.get("number")==Some(parent) && step(e)) else { continue };
-        if !own(a)? || !own(b)? || !proof.input(a)? || !proof.input(b)?
+        let made = told(both([a,b].into_iter().map(own)))?;
+        if made==Failed || !proof.input(a)? || !proof.input(b)?
             || n(a,"effect_size")?==0 || n(b,"effect_size")?==0 || get(a,"after")?!=get(b,"before")? { continue }
+        if made!=Passed { nameless=true; continue }
         let look = looks(proof,a,b,actions)?;
         let viewed = if proof.views.is_empty() { Unprovable } else { verdict(look.is_some()) };
         let after = look.unwrap_or(n(b,"number")?);
@@ -125,7 +127,7 @@ pub(super) fn judge(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof
             }
         }
     }
-    // The window told no press for one of the layout steps, and it may be the solver's.
+    // The window told no press for one of the layout steps, or nobody knows where one of the steps came from. It may be the solver's.
     if nameless { lines.iter_mut().filter(|l|**l==Failed).for_each(|l|*l=Unprovable) }
     Ok(if lines.contains(&Unprovable) { Unprovable } else { Failed })
 }
