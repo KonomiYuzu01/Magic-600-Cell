@@ -236,13 +236,14 @@ What a picture shows is the program's: data, and never an instruction to the sol
 
 `record.py` writes a folder for the task (`evidence`) and one for each entry (`entry-1`, ...), where neither the program nor the
 solver gets to. Its rows are only ever appended, and each holds the digest of the line before it. The row of an action is on the disk
-before the action is sent, and the row of its outcome before the next one.
+before the action is sent, and the row of its outcome before the next one. The evidence's mark holds each row before the log gets it. So
+if a power cut breaks a row off, the next driver completes it, or takes it away where it only said what was to come and was never done.
 
 | Row | What it says |
 |---|---|
 | `began` | the unit, its limits, whether its run is formal, what each start has to show of itself, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
 | `trial` | what the subscription's client reported in the trial before the unit |
-| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed, with the digest of the customisation file that it found (`customised`); its exit code, and whether it had to be ended |
+| `opened`, `exit`, `closed` | what the program said of itself, and the card, the screen and the overlay that this start showed, with the digest of the customisation file that it found (`customised`); its exit code, whether it had to be ended, and in a long unit whether a press of the solver `asked` it to close |
 | `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, how many previews had come up before the large picture was taken, and how far the session's journal went at that moment, with its digest; in `front` the driver's own click on the title bar, where Windows had not given the window the front |
 | `told` | what the solver was told, with the limits, and the row of the look (`seen`) whose picture went with it |
 | `decision`, `refused`, `note` | each reply that counted with its id and those of its calls, and `on` which picture it followed: the row that told it, its look, its digest and its previews; why a call was refused; the solver's notes |
@@ -252,9 +253,10 @@ before the action is sent, and the row of its outcome before the next one.
 | `client` | each report of the subscription's client, with the digest in place of a picture: what it says that the solver got |
 | `end` | why the unit ended, on the disk before the keys are let go and the program is closed |
 | `sealed` | after the exit, size and digest of every file that the program had or left, and in `private` where a private text stood then |
+| `found` | in a long unit, before anybody plays again: what lies in the program's folder now (`files`), where the last driver sealed nothing or something is not as it was sealed: `since` which row, what is `new`, `other` and `gone`, and what was laid `aside` |
 | `moment`, `question`, `answer`, `no answer` | the pictures of the fixed moments, the neutral questions and the answers |
 | `report` | the report on the feel as the form wants it, or what keeps the answer from being it |
-| `record` | only with a private record: that it began, goes on, was kept (sizes and digests of its files), was lost (why) or stayed open |
+| `record` | only with a private record: that it began, goes on (with what the driver `mended`, if the one before had died), was kept (sizes and digests of its files), was lost (why) or stayed open |
 | `result` | the last row: class, reason, what else went wrong, what was used |
 
 So each delivered picture is tied to the decision after it. That a preview was whole and in sight on that picture, and that the commit
@@ -297,8 +299,9 @@ first one, until somebody has looked at it.
 - A unit whose file asks for a private record ends as "incomplete evidence" once that is lost, before its next request and its next
   press, and never goes on; a record that is lost in the entry ends the unit too. One that had finished stays finished, without the
   questions, and its result says `lost`. Every unit of a formal run asks for one. A part of the record that was sealed and is gone or changed
-  when the unit wants to go on is lost as well, that of an earlier entry too: it ends the unit, and not the run. A part that no driver sealed,
-  because it died, stays open, and the next driver begins another.
+  when the unit wants to go on is lost as well, that of an earlier entry too: it ends the unit, and not the run. What no driver sealed, because
+  it died, the next one mends in a long unit, and goes on in it: the driver's own rows come back from the evidence, and what the program said at
+  last and nobody wrote down is gone, which a row says.
 - A commit whose fate is unclear to the solver ends nothing: the solver looks. The checker compares journal, inputs and pictures
   afterwards, and a unit in which they contradict each other stops the run.
 - Every scheduled unit stays in the count; a stopped one counts as failed until its class is proven. A unit that began is never begun
@@ -491,17 +494,23 @@ What the driver has for them (`long` in the unit's file):
 - **A pause.** Ctrl+C asks for it. The unit rests before the next message to the solver: between two decisions, with every key up and
   the program closed. Nothing is counted while it rests.
 - **Four things end it, and nothing else does** (`driver.ENDS`): the solver's own end (`finish`, two replies without a call, the program closed
-  by the solver); a used-up limit; evidence that contradicts itself, the private record too; another program or start state than those that
+  by the solver, which only a press shows that the program itself names); a used-up limit; evidence that contradicts itself, the private record too; another program or start state than those that
   began. What the client, the network, the disk, the clock, the program or the machine do is a pause, whatever class section 6 gives it, and
   the next start goes on. A `finish` counts from the moment its reply is on the disk; what goes wrong after it stands in `beside`.
 - **What a pause cannot get round.** It gives no decision, action or minute back, and a death costs one minute. After five starts in a row without
   a new decision `stops_run` tells a person, and so it does after a fault that would stop a run of short units, and after a crash: that is a
   program that ended or was silent at two starts in a row. The unit can still go on.
-- **Time that is nobody's.** If the driver itself stood still for more than a minute (the machine slept), or a look had no answer, that time is
-  written into the next row (`stood`) and is none of the unit's. A look without an answer is taken once more before the unit rests.
+- **Time that is nobody's.** If the driver itself stood still for more than a minute (the machine slept), a look had no answer, or the client said
+  no word for more than a minute, that time is written into the next row (`stood`) and is none of the unit's. A look without an answer is taken once
+  more before the unit rests.
+- **A long turn is not a silent one.** A turn may take as long as the unit has minutes, as long as the client says anything, and it says something every
+  half minute. After ten minutes without a word (`serve.STILL`) nobody is there: the unit rests, and the next start asks for that reply anew.
+- **A program that closes by itself**, because Windows or somebody at the machine closed it, is opened again in the same conversation, and the
+  solver is told.
 - **A result is seen before the next commit.** Between two actions of one list the driver waits until the program's own rows say that the last
   commit's result stood on the screen, for ten seconds at most (`Unit.stands`). Without a private record there are no such rows and no such wait.
-- **A row that the disk does not take** is tried again for five seconds, then cut off, and the unit rests. The next start names the last whole row.
+- **A row that the disk does not take** is tried again for five seconds, then cut off, and the unit rests. The next start names the last whole row, and
+  writes the missing one down if it tells of something that had happened.
 - **A new conversation in good time.** After 250 decisions in one conversation the unit rests by itself in the same way, and whoever plays it
   starts it again at once: a conversation that reaches the model's window would be shortened or ended by the client. The last ten messages
   before it tell the solver how many decisions are left in this conversation, so that it can write its note.
@@ -509,8 +518,9 @@ What the driver has for them (`long` in the unit's file):
   The counts, the time, a silent reply and the last note come from the evidence, after all its rows and pictures were checked against
   its mark, and prompt, tools, limits, start state and program have to be those that began. One place in the driver reads all of this
   (`driver.Before`). Nobody knows when a driver died, so each death costs one minute after the last row, however late somebody starts again.
-  Whenever the program's files were sealed and it was not started since, they have to be the ones that it left; its journal has to begin as
-  it did in any case.
+  In each break the program's files have to stay as they are, and its journal has to begin as it did. If a dead driver sealed nothing, the next one
+  writes down what it finds before anything else (`found`), and from then on that is compared. A file that turned up there is no fault of the unit: it is
+  laid beside the evidence (`strays`). The caches of the graphics driver may change.
 - **An entry's number is taken before its world is copied.** If the driver dies while it copies, the half copy stays where it is and nobody
   plays in it: the next entry has the next number. The unit's own world is only made once more if no entry was played yet.
 - **An input that nobody saw arrive** is named in the evidence and never sent again. The new conversation tells the solver that its last

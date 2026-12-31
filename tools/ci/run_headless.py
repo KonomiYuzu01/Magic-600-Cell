@@ -147,6 +147,8 @@ CHECKS: list[list[str]] = [
     # The driver of K2's solver-agent runs, on fakes: no window, network or model.
     ["tests/test_k2_driver.py"],
     ["tests/test_k2_cuts.py"],
+    # What run 2 on the owner's laptop must never meet: each case, and the test that holds it. On fakes.
+    ["tests/test_k2_run2.py"],
     # Reference script rehearsal through the real driver (channel 'script'), on fakes.
     ["tests/test_k2_rehearse.py"],
     # Fault drill for K2's long-unit driver, on fakes: no window, network or model.

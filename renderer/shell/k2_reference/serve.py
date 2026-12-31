@@ -43,9 +43,13 @@ META = "io.modelcontextprotocol/"
 CALL = "claudecode/toolUseId"  # where the client's call names the block that it comes from
 INFO = {"name": SERVER, "version": "1"}
 PATIENCE = 120  # seconds without a word until the client has to show its tools, a reply for a call, or a call for a reply
-# Seconds without any word in the middle of a turn: a client that lives says something every half minute, also while the solver thinks. In a unit that
-# goes on it has as long to show its tools and to make a call, and then the unit rests: a client that is silent is the same, wherever it falls silent.
+# Seconds without any word in the middle of a turn, and not the length of a turn. A turn may take as long as it needs: a client that lives says something
+# every half minute, also while the solver thinks and while it shortens the conversation (in 1,500 turns of run 1 it was never silent for more than 30
+# seconds, and no turn took more than 109), and each word of any kind starts this time anew. Only the unit's own minutes end a turn that speaks. After
+# so long a silence nobody is there any more: the unit rests, nothing of the turn was done or counted, and the next start asks for the reply anew. In
+# a unit that goes on the client has as long to show its tools and to make a call: one that is silent is the same, wherever it falls silent.
 STILL = 600
+QUIET = 60  # and from here on the silence is the client's or the network's, and none of the solver's time in a unit that goes on
 GRACE = 5  # seconds without a word after the notice of a used-up quota; the reply that such a notice may come with begins sooner
 # Beside the unit's tools a client may have this one, which only ends its own conversation.
 HARMLESS = "EndConversation"
@@ -289,15 +293,18 @@ class Talk:
     def until(self, port: Unit | Words) -> None:
         """Carries everything between client and port, until the port raises something or has no more to tell."""
         text, since = None, self.clock.monotonic()  # what the port says to the last reply, if that had no call
-        waiting, still = False, None  # since when nothing at all has come
+        waiting, still, free = False, None, 0.0  # since when nothing at all has come, and how much of it was taken from nobody's time
         while True:
             try:
                 kind, what = self.inbox.get(timeout=0.2)
             except queue.Empty:
                 kind = what = ""
-            port.in_time()
             now = self.clock.monotonic()
-            still = None if kind else now if still is None else still
+            still, free = (None, 0.0) if kind else (now if still is None else still, free)
+            if self.goes_on and isinstance(port, Unit) and still is not None and self.turning and now - still > QUIET:
+                port.nobodys(now - still - free)
+                free = now - still
+            port.in_time()
             if still is not None and self.turning and now - still >= STILL:
                 raise Stop("no reply", self.quota[0] if self.quota else "the client stands still in the middle of a turn")
             if kind == "gone":

@@ -153,6 +153,8 @@ class Window:
         command, environment, folder, ready = self.program()
         self.clean()
         line = self.record and self.record.launch()
+        if self.record and not line:
+            raise Stop("incomplete evidence", "the private record did not take the start of the program")
         try:
             if before_start is not None:
                 before_start()

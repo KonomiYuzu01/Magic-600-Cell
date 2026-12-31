@@ -31,7 +31,7 @@ import check  # noqa: E402
 import fixtures  # noqa: E402
 import spend  # noqa: E402
 from driver import Stop  # noqa: E402
-from record import sha  # noqa: E402
+from record import HELD, sha  # noqa: E402
 
 # The variables that a program gets from the machine. None of them names a person, the computer or a private folder.
 KEPT = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
@@ -41,7 +41,6 @@ KEPT = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS", "NUMB
 NAMING = ("USERNAME", "USERDOMAIN", "COMPUTERNAME", "USERPROFILE", "ONEDRIVE")
 FOLDERS = ("events", "files", "home/roaming", "home/local", "temp")
 TIME = 1_767_225_600  # of every file at the start: 1 January 2026, in seconds since 1970
-HELD = re.compile(r"/(DXCache|D3DSCache)/", re.I)  # the graphics driver's own caches, which it keeps to itself until the program closes
 SETTINGS = ("settings.json", "settings.local.json", "CLAUDE.md")  # with one of these a sign-in changes what the client does
 # What a client looks for in its working folder and in all folders above it, and tells the solver of by itself.
 BESIDE = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude", ".mcp.json", ".git")
@@ -165,11 +164,16 @@ class Search:
         self.first = self.texts(given) + self.files(folder, {})
 
     def at(self, world: Path, command: list[str], added: dict[str, str], given: dict[str, str]) -> Callable[[], list[str]]:
-        """The search for one start of a unit: the world is looked at in every call, and in it what is new since the last one."""
+        """The search for one start of a unit: the world is looked at in every call, and in it what is new since the last one. `closed` of it is the
+        look at a world whose program has ended: then nobody else holds a cache, and one that cannot be read is said too."""
         first = self.first + self.texts({"the command": "\n".join([*command, str(world)]), **given, **{
             f"the variable {name}": f"{name}={value}" for name, value in environment(world, added).items()}})
         seen: dict[str, tuple] = {}
-        return lambda: sorted({*first, *self.files(world, seen)})
+
+        def looks(closed: bool = False) -> list[str]:
+            return sorted({*first, *self.files(world, seen, closed)})
+        looks.closed = lambda: looks(True)
+        return looks
 
     def within(self, place: str, data: bytes) -> list[str]:
         low = data.lower()
@@ -197,8 +201,9 @@ class Search:
     def texts(self, given: dict[str, str]) -> list[str]:
         return [found for place, text in given.items() for found in self.within(place, text.encode(errors="backslashreplace"))]
 
-    def files(self, folder: Path, seen: dict[str, tuple]) -> list[str]:
-        """What stands in the files of a folder. `seen` keeps for each how it looked and what was found in it."""
+    def files(self, folder: Path, seen: dict[str, tuple], closed: bool = True) -> list[str]:
+        """What stands in the files of a folder. `seen` keeps for each how it looked and what was found in it. Until its program has `closed` a cache
+        that cannot be read is only looked at again next time."""
         found, folder = [], far(folder)
         for path in sorted(folder.rglob("*")):
             name = path.relative_to(folder).as_posix()
@@ -216,7 +221,7 @@ class Search:
             except FileNotFoundError:  # it is gone again
                 continue
             except OSError:
-                if HELD.search(name) and not self.within("", name.encode()):
-                    continue  # looked at again next time, and at the latest once the program has closed
+                if not closed and HELD.search(name) and not self.within("", name.encode()):
+                    continue
                 found.append(f"{'a file' if self.within('', name.encode()) else name} cannot be read")
         return found

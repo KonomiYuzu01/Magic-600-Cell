@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import errno
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import k2_drill as drill  # noqa: E402  (it puts the driver's folder on the path)
 import driver  # noqa: E402
 import play  # noqa: E402
+import private_record  # noqa: E402
 import record  # noqa: E402
 import serve  # noqa: E402
 import spend  # noqa: E402
@@ -30,7 +32,8 @@ import window  # noqa: E402
 NAMED = ("slow-reply-after-the-quota", "no-result-after-a-silent-reply", "a-rest-after-a-silent-reply", "a-changed-world-and-a-death-before-the-start",
          "ctrl-c-in-the-last-look", "long-paths", "938-head-in-place", "1272+1374-death-then-an-action-without-a-row",
          "a-death-between-the-reply-and-the-decision", "a-program-that-hangs-while-it-closes", "half-a-row-and-no-room", "a-window-that-hangs-for-two-minutes",
-         "a-program-that-is-dead-at-the-next-start-too", "silent-clients-in-a-row")
+         "a-program-that-is-dead-at-the-next-start-too", "silent-clients-in-a-row", "a-changed-file-after-a-death",
+         "a-program-that-closes-by-itself", "a-file-that-turned-up-and-a-death", "a-turn-of-three-hours")
 
 
 def tearDownModule() -> None:
@@ -162,7 +165,7 @@ class Short(Case):
     def test_the_four_ends(self) -> None:
         """The driver's table of them and the drill's, which was written down for itself."""
         self.assertEqual({reason for reasons in drill.MAY_END.values() for reason in reasons} - {"Damaged", "incomplete evidence"},
-                         driver.OVER - {"two replies without a call", "the solver closed the program", "closed over unsaved text"})
+                         driver.OVER - {"two replies without a call"})
         self.assertEqual([reason for reason in drill.QUIET if driver.REASONS[reason][1]], ["interrupted"])
         self.assertEqual(drill.MOST_IDLE, driver.STARTS)
 
@@ -348,6 +351,52 @@ class Red(Case):
         run = self.planted()
         run.state.files["unit/evidence/log-4.jsonl"] = 0, b""
         self.red(run, drill.evidence, "log-4.jsonl is empty")
+
+    def test_a_finished_unit_that_the_judge_would_refuse(self) -> None:
+        """Its record is open, has another segment or another count, or lacks an end that no row tells of; or a row names one that nobody can read."""
+        def named(run: drill.Run, file: str) -> str:
+            return next(name for name in run.state.files if name.startswith("rec/trial.EJ.1.evidence-1-") and name.endswith(f"/{file}.jsonl"))
+
+        def ends(change) -> drill.Run:
+            """The ends say something else, and the seal fits them."""
+            run, name = self.planted(), "unit/evidence/ends-1.json"
+            there = json.loads(run.state.files[name][1])
+            change(there["launches"])
+            run.state.files[name] = 0, json.dumps(there).encode()
+            self.rows(run, "record")[-1]["files"]["ends"] = [len(run.state.files[name][1]), drill.digest_of(run.state.files[name][1])]
+            return run
+        for change, words in ((lambda all_: all_[0].update(exit=None), "another end in the stream"), (lambda all_: all_[1]["works"].update(dispatch=None), "nobody says"),
+                              (lambda all_: all_.pop(), "the stream has the launches"), (lambda all_: all_[0]["producers"]["host"].update(rows=1), "count other rows")):
+            with self.subTest(words):
+                self.red(ends(change), drill.private, words)
+        run = self.planted()
+        run.state.sittings[-1].answer["record"] = "open"
+        self.red(run, drill.private, "its private record is 'open'")
+        run = self.planted()
+        self.lose(run, self.rows(run, "opening")[0])
+        self.red(run, drill.private, "the stream has the launches")
+        run = self.planted()
+        run.state.files[named(run, "stream").replace("evidence-1-", "evidence-2-")] = run.state.files[named(run, "stream")]
+        self.red(run, drill.private, "has the segments [1, 2]")
+        run = self.planted()
+        self.rows(run, "began")[1]["torn"] = [[4, "0" * 64]]
+        self.red(run, drill.evidence, "names a row that nobody can read")
+
+    def test_a_driver_that_mends_badly(self) -> None:
+        """It says nothing of the launch whose end nobody saw, or it cuts off more than it has to. (A row of the evidence that it forgets is as if the
+        driver had died before it: `Rows` in test_k2_run2.py holds that.)"""
+        real = private_record.Record.mend
+        tail = private_record.tail
+
+        def greedy(data: bytes, since: int) -> tuple:
+            bodies, whole = tail(data, since)
+            return (bodies[:-1], data[:whole - 1].rfind(b"\n") + 1) if len(bodies) > 1 and bodies[-1]["from"] == "host" else (bodies, whole)
+        for where, name, bad, words in ((private_record.Record, "mend", lambda *given: real(*given) | {"launch": None}, "nobody says that the end of launch"),
+                                        (private_record, "tail", greedy, "was kept and is another one now")):
+            with self.subTest(name):
+                dies = drill.Fault("die_after", where=lambda place: (place.part, place.sitting, place.op, place.target, place.phase.split(" ")[0]) == (
+                    "task", 2, "write", "choices", "became"))
+                self.assertIn(words, self.runs(lambda run: [mock.patch.object(where, name, bad)], dies, sitting=2))
 
     def test_a_lost_or_changed_row_of_the_private_record(self) -> None:
         for file in ("stream", "choices"):

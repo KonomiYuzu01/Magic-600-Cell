@@ -349,7 +349,11 @@ def opening_faults(ready: object, facts: dict, start: dict | None) -> list[Stop]
     return unready(ready, start["ready"]) + unlike(facts, start.get("shows", {})) if start else []
 
 
-def exit_faults(code: int, sent: bool, reopens: bool) -> list[Stop]:
+def exit_faults(code: int, sent: bool, reopens: bool, asked: bool = True) -> list[Stop]:
+    """`asked`: whether the solver closed the program. A unit that goes on asks the program for that, because it also ends in good order if Windows or
+    a person at the machine closes it, and that is no end of the solver's: the program is opened again, and the solver is told."""
+    if not asked and sent and code in (0, UNSAVED_EXIT):
+        return []
     if code or not sent:
         return [Stop(UNSAVED if sent and code == UNSAVED_EXIT else "crash", f"exit code {code}")]
     return [] if reopens else [Stop("the solver closed the program")]
@@ -394,7 +398,8 @@ class Before(Decisions):
     of one, for which ENDS holds."""
 
     def __init__(self, rows: list[dict], start: dict | None = None, reopens: bool = True, goes_on: bool = False) -> None:
-        self.rows, self.goes_on, last = rows, goes_on, rows[-1] if rows else {"kind": None, "active": 0.0}
+        # `found` tells of the program's folder and of nothing that a driver did: whatever the last one left is as it was before that row.
+        self.rows, self.goes_on, last = rows, goes_on, next((row for row in reversed(rows) if row["kind"] != "found"), {"kind": None, "active": 0.0})
         self.ended = last["kind"] == "result" and last["class"] != "paused"
         # What the evidence says of a driver that died, or None if the last one wrote down its result.
         self.died = None if last["kind"] in (None, "result") else f"after row {last['n']}" + (
@@ -410,16 +415,18 @@ class Before(Decisions):
         self.unknown = action["n"] if action and not any(
             row["kind"] == "became" and row["outcome"] is not None for row in rows[action["n"]:]) else None
 
-        here = rows[max((number for number, row in enumerate(rows) if row["kind"] == "began"), default=0):]
+        here = [row for row in rows[max((number for number, row in enumerate(rows) if row["kind"] == "began"), default=0):] if row["kind"] != "found"]
         timed = any(row["kind"] == "told" for row in here) and all(row["kind"] != "end" for row in here)
         # Nobody knows when a driver died. Its last row is the one witness, so each death costs the same minute after it.
         self.active, self.charge = last["active"], ACTION if self.died and timed else 0
 
-        sealed = next((row for row in reversed(rows) if row["kind"] == "sealed"), None)
-        after = [row["kind"] for row in rows[sealed["n"]:]] if sealed else []
-        self.sealed = sealed["files"] if sealed and not OPENS & {*after} else None  # the program's files, as long as nobody opened it again
+        since = max((row["n"] for row in rows if row["kind"] in OPENS), default=0)
+        there = next((row for row in reversed(rows) if row["kind"] in ("sealed", "found")), None)
+        self.sealed = there["files"] if there and there["n"] > since else None  # the program's files, as long as nobody opened it again
+        self.closing = next((row for row in reversed(rows) if row["kind"] == "sealed"), None)  # the last one, whatever came after it
         # What the last driver could not write down any more, for the next one to say.
-        self.left = self.died or ("nobody sealed the files of the program" if rows and self.sealed is None and any(row["kind"] in OPENS for row in here) else None)
+        self.left = self.died or ("nobody sealed the files of the program" if any(row["kind"] in OPENS for row in here) and not (
+            self.closing and self.closing["n"] > since) else None)
 
         own = [row for row in rows if row["kind"] == "record"]
         self.recorded, self.lost = bool(own), any(row["state"] == "lost" for row in own)
@@ -428,12 +435,14 @@ class Before(Decisions):
         for row in own:
             if row["state"] == "kept":
                 self.segments[row["segment"]] = (row["files"], True)
+            elif "mended" in row:
+                self.segments[row["segment"]] = (row["mended"]["files"], False)
             elif row["segment"] in self.segments:
                 self.segments[row["segment"]] = (self.segments[row["segment"]][0], False)
         self.resumes = bool(own) and own[-1]["state"] == "kept" and all(row["kind"] not in OPENS for row in rows[own[-1]["n"]:])
 
         found = self.count(rows)
-        self.ends = (self.stops(here, start, reopens) if self.died else []) + (found if self.died and all(row["kind"] != "end" for row in here) else [])
+        self.ends = (self.stops(here, start, reopens, goes_on) if self.died else []) + (found if self.died and all(row["kind"] != "end" for row in here) else [])
         for stop in (self.silent_stop(), Stop("incomplete evidence", UNPROVEN) if self.lost else None):
             if stop and all(one.reason != stop.reason for one in self.ends):
                 self.ends.append(stop)
@@ -479,7 +488,7 @@ class Before(Decisions):
         return found or ([Stop("finish", said)] if self.goes_on and said is not None else [])
 
     @staticmethod
-    def stops(here: list[dict], start: dict | None, reopens: bool) -> list[Stop]:
+    def stops(here: list[dict], start: dict | None, reopens: bool, goes_on: bool = False) -> list[Stop]:
         """All that had stopped a driver which died, as far as its rows show it: its last `end`, and each fault in a row after that, or in any
         row if there is no `end`."""
         found, opened, sent, closed = [], False, False, False
@@ -493,12 +502,12 @@ class Before(Decisions):
                 sent = kind == "became" and (sent or bool(row["events"]))
                 if "failure" in row:
                     met = [Stop(*row["failure"])]
-                elif "exit_code" in row and row is here[-1]:  # killed before come_back wrote exit
-                    met = exit_faults(row["exit_code"], sent, reopens)
+                elif "exit_code" in row and row is here[-1]:  # killed before come_back wrote exit, and so before it asked
+                    met = exit_faults(row["exit_code"], sent, reopens, not goes_on)
             elif kind == "let go":
                 met = key_faults(row["outcome"])
             elif kind == "exit":
-                opened, met = False, exit_faults(row["code"], sent, reopens)
+                opened, met = False, exit_faults(row["code"], sent, reopens, row.get("asked", True))
             elif kind == "closed":
                 met = close_faults(opened, row["code"], row["ended"])
                 opened, closed = False, True
@@ -548,8 +557,8 @@ class Unit(Decisions):
         self.ends, self.dead = [], None
         self.said = None  # the statement of a `finish` that was counted: from there on nothing but this can end the unit
         self.gap = None  # why a row did not get to the disk: none comes after it, and the next driver goes on from the last one that did
-        self.forfeit = was.lost  # whether the private record contradicts itself
-        self.stood, self.noted = 0.0, 0.0  # the seconds that looks without an answer have cost, and what the evidence has of all lost time
+        self.forfeit, self.recorded = was.lost, was.recorded  # whether the private record contradicts itself, and whether there is one
+        self.stood, self.noted = 0.0, 0.0  # the seconds that looks without an answer and a silent client have cost, and what the evidence has of all lost time
         self.since, self.starts, self.fell = self.used["decisions"], 0, False  # of `Tally` (play.py): how many starts in a row did nothing, and whether the program failed the last one
         self.lacks = was.left
         self.found = []  # where a private text stood once the program had closed
@@ -557,6 +566,7 @@ class Unit(Decisions):
         self.report = None  # whether the report on the feel is there, once it was asked for
         self.facts = dict  # what the start that has just been shows of itself
         self.same = lambda: None  # raises if the program's files are not those that it was sealed with
+        self.stored, self.closing = None, None  # what the program's folder held when the last driver left it, until it is opened, and the last row that sealed it
         self.record = recorder  # the attempt's private record (private_record.py), if the unit's file asks for one
         if recorder:
             recorder.goes_on = self.goes_on
@@ -583,14 +593,40 @@ class Unit(Decisions):
             self.dead = self.ends.pop() if known or not was.died else Stop("driver died", was.died)
             return
         self.kept(self.evidence.journal)
-        if was.sealed is not None and self.kept(self.evidence.files) != was.sealed:
-            raise Stop("damaged evidence", "somebody changed the program's files during the pause")
+        self.stored, self.closing = was.sealed, was.closing
+        self.differs()
         if why := bereft(was, self.record):
             self.dead, self.forfeit = Stop("incomplete evidence", why), True
             return
         self.ends, self.earlier = [], was.active + was.charge
 
     # -- the evidence --
+
+    def differs(self) -> tuple[dict, dict]:
+        """The program's files as they lie there now, and the names in which they differ from what the evidence has of them. Between two starts of the
+        program nobody has anything to do in its folder: if a file of it is another one or is gone, nobody can prove the unit any more. The graphics
+        driver's caches are no part of what the unit did, and a file more says nothing of those that were there."""
+        files, known = self.kept(self.evidence.files), self.stored if self.stored is not None else self.closing["files"] if self.closing else {}
+        names = {"new": sorted(files.keys() - known), "other": sorted(name for name in files.keys() & known if files[name] != known[name]),
+                 "gone": sorted(known.keys() - files)}
+        if self.stored is not None and any(not record.HELD.search(name) for name in names["other"] + names["gone"]):
+            raise Stop("damaged evidence", "somebody changed the program's files during the pause")
+        return files, names
+
+    def stock(self) -> None:
+        """Looks at the program's folder before anybody plays in it or in a copy of it, and once more before the program is opened there: an entry may
+        have been played in between. If its last driver sealed nothing, a row says what lies there, and from then on that is compared too. What
+        turned up in it goes into a folder beside the evidence, after the row that names it: so it is not lost if the driver dies in between."""
+        if self.dead or not self.evidence.count:
+            return
+        files, names = self.differs()
+        if self.stored is not None and not any(names.values()):
+            return
+        strays = {name: files.pop(name) for name in names["new"]} if self.stored is not None else {}
+        self.note("found", files=files, since=self.closing["n"] if self.closing else None, **names, **({"aside": strays} if strays else {}))
+        self.stored = files
+        if strays:
+            self.kept(self.evidence.aside, [*strays])
 
     def ruled(self, reason: str, failure: type) -> str:
         """The reason that a failure of this class is for the unit, at a step that has this `reason` for it. Where the unit goes on, the evidence is
@@ -608,7 +644,7 @@ class Unit(Decisions):
             raise Stop(self.ruled("damaged evidence", error.__class__), fault(error)) from None
 
     def note(self, kind: str, **fields: object) -> str:
-        """Writes a row. `stood` is the time that was lost since the last one and that is none of the unit's (`Steady`, `look`)."""
+        """Writes a row. `stood` is the time that was lost since the last one and that is none of the unit's (`Steady`, `nobodys`)."""
         if self.gap:
             raise Stop("incomplete evidence", self.gap)
         active, stood = round(self.seconds(), 3), round(self.stood + getattr(self.clock, "stood", 0.0), 3)
@@ -640,6 +676,11 @@ class Unit(Decisions):
 
     def rest_of_time(self) -> float:
         return self.task["limits"]["minutes"] * 60 - self.seconds()
+
+    def nobodys(self, lost: float) -> None:
+        """So many seconds that have just passed are none of the solver's. The next row says how many."""
+        self.stood, self.until = self.stood + lost, self.until + lost
+        self.began = None if self.began is None else self.began + lost
 
     def in_time(self) -> None:
         """The one deadline of whatever happens now, which every wait, request and event keeps: `until`."""
@@ -704,6 +745,9 @@ class Unit(Decisions):
             raise faults[-1]
 
     def open(self) -> None:
+        if self.stored is not None:
+            self.stock()
+            self.stored = None  # from here on the program writes there
         self.let_go()  # a driver that was killed may have held something
         if getattr(self.window, "_opening_hook", False):
             # Write "opening" right before the process launches, not before clipboard/record setup.
@@ -725,9 +769,7 @@ class Unit(Decisions):
                 return self.window.see()
             except Stop as stop:
                 if self.goes_on and stop.reason == "no answer from the program":
-                    lost = self.clock.monotonic() - began
-                    self.stood, self.until = self.stood + lost, self.until + lost
-                    self.began = None if self.began is None else self.began + lost
+                    self.nobodys(self.clock.monotonic() - began)
                     if more:
                         continue
                 raise
@@ -749,10 +791,11 @@ class Unit(Decisions):
 
     def come_back(self, gone: Exited) -> None:
         """Opens the program again after a clean exit, if the brief asks to close it. The exit is the solver's only if an input went
-        in and nobody has seen the window since."""
+        in and nobody has seen the window since; in a unit that goes on only if the program itself names the press that it closed at."""
         self.opened = False
-        self.note("exit", code=gone.code)
-        self.meet(exit_faults(gone.code, self.sent, self.reopens))
+        asked = not self.goes_on or bool(self.record and self.record.asked())
+        self.note("exit", code=gone.code, **({"asked": asked} if self.goes_on else {}))
+        self.meet(exit_faults(gone.code, self.sent, self.reopens, asked))
         self.open()
 
     # -- the replies --
@@ -979,16 +1022,19 @@ class Unit(Decisions):
         there. No picture comes after this, so a finding is written down and takes no unit's end from it."""
         files, journal = self.kept(self.evidence.files), self.kept(self.evidence.journal)
         try:
-            self.found = self.search()
+            self.found = getattr(self.search, "closed", self.search)()
         except (Exception, KeyboardInterrupt) as error:
             self.found, self.halted = [f"nobody could look: {fault(error)}"], isinstance(error, KeyboardInterrupt)
         self.note("sealed", files=files, journal=journal, private=self.found)
 
     def put_away(self) -> None:
         """Closes the private record, now that the program has ended and before the questions. Without it no unit rests. If a row of the evidence is
-        missing, the record knows of less than happened, and its segment stays open."""
+        missing, the record knows of less than happened, and its segment stays open. If the driver before had the unit's end and died, its segment is
+        mended and closed too: a unit that has its end has its proof."""
         if self.gap:
             return
+        if self.dead and self.goes_on and self.record and self.recorded and not self.forfeit:
+            self.note("record", **self.record.begin(self.evidence.rows))
         if self.record and (state := self.record.close(self.used)):
             self.note("record", **state)
         if self.became()["class"] == "paused":

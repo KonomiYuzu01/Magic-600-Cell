@@ -1072,7 +1072,7 @@ class Pauses(Case):
                 self.setUp()
                 self.killed(kind, **more)
                 self.assertEqual(self.rows("end"), [])
-                if reason in driver.OVER:
+                if reason in driver.OVER and kind != "exit":  # nobody here says that a press of the solver closed it; k2_drill.py has a program that does
                     self.over(reason)
                 else:
                     self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
@@ -1086,12 +1086,25 @@ class Pauses(Case):
         self.assertRaises(Died, self.play, unit, act(press("U")), ask=ask)
         self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
 
+    def meddled(self):
+        """The next driver sees it before anybody plays, and writes nothing down."""
+        rows = len(self.rows())
+        self.assertRaisesRegex(Stop, "somebody changed the program's files during the pause", self.unit, long=True)
+        self.assertEqual(len(self.rows()), rows)
+
     def test_k2_r1_03_a_seal_is_compared_whenever_there_is_one(self):
-        layout = lambda: (self.world / "session" / "layout").write_text("somebody else's")
+        def begins():
+            self.setUp()
+            layout("the program's own")
+
+        def layout(text="somebody else's"):
+            (self.world / "session").mkdir(parents=True, exist_ok=True)
+            (self.world / "session" / "layout").write_text(text)
+        stray = lambda: (self.world / "session" / "turned-up").write_text("nobody's")
         for kinds in (("sealed",), ("sealed", "question"), ("result",), ("result", "began")):
-            for changes in (False, True):
-                with self.subTest(kinds, changes=changes):
-                    self.setUp()
+            for changes in (None, stray, layout):
+                with self.subTest(kinds, changes=changes and changes.__name__):
+                    begins()
                     if len(kinds) == 1:
                         self.killed(kinds)
                     elif kinds == ("sealed", "question"):
@@ -1101,20 +1114,24 @@ class Pauses(Case):
                         self.killed("result")
                         self.killed("began")
                     self.assertEqual(self.rows()[-1]["kind"], kinds[-1])
-                    if changes:
+                    if changes is layout:
                         layout()
-                        self.assertRaisesRegex(Stop, "somebody changed the program's files", self.unit, long=True)
-                    else:
-                        self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
-        self.setUp()  # the events folder predates the launch and proves nothing about who wrote a file
+                        self.meddled()
+                        continue
+                    if changes:  # a file that turned up is none of the program's: it is laid aside before the program could read it, and says nothing
+                        stray()
+                    self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+                    self.assertFalse((self.world / "session" / "turned-up").exists())
+                    self.assertEqual([path.read_text() for path in (self.folder / "strays").rglob("turned-up")], ["nobody's"] if changes else [])
+        begins()  # the events folder predates the launch and proves nothing about who wrote a file
         self.killed("result")
         self.killed("began")
         (self.world / "events" / "2").mkdir(parents=True)
         layout()
-        self.assertRaisesRegex(Stop, "somebody changed the program's files", self.unit, long=True)
+        self.meddled()
         for kind in ("opening", "opened"):  # but the next driver had started the program, and died before it could say more: the files are the program's
             with self.subTest(kind):
-                self.setUp()
+                begins()
                 self.killed("result")
                 self.killed(kind)
                 layout()
@@ -1249,6 +1266,8 @@ class Pauses(Case):
     def test_a_unit_goes_on_only_as_it_began(self):
         def paused():
             self.setUp()
+            (self.world / "session").mkdir(parents=True)
+            (self.world / "session" / "layout").write_text("the program's own")
             self.ends(self.play(self.unit(long=True, rest=lambda: bool(self.program.done)), act(press("U"))), "paused")
         for change, words in (
                 (dict(limits={"decisions": 99}), "not the unit"), (dict(state=start(history=4)), "not the unit"), (dict(task="M7"), "not the unit"),
@@ -3526,13 +3545,13 @@ class Private(Case):
         self.assertAlmostEqual(began[1] - began[0], driver.SETTLE + driver.RESULT, delta=0.1)
         self.assertAlmostEqual(began[2] - began[1], driver.SETTLE, delta=0.1)
 
-    def test_6_a_segment_that_cannot_begin_says_nothing_of_the_one_before(self):
+    def test_6_a_segment_that_cannot_begin_is_none(self):
         recorder = private_record.Record(self.root, "run1.M1.1.evidence", self.folder / "evidence", {"build": "a" * 64}, {}, self.world)
         recorder.goes_on = True
-        before = mock.Mock(numbers={}, segment=1, starts={}, resumes=False)  # the first segment was sealed, and the program was opened after it
+        before = mock.Mock(numbers={}, segment=0, starts={}, resumes=False)
         with mock.patch.object(recorder, "new", side_effect=OSError(28, "full")), mock.patch.object(private_record, "Before", return_value=before) as read:
             said = recorder.begin([])
-        self.assertEqual((said["state"], said["segment"], recorder.segment), ("open", 0, 1))
+        self.assertEqual((said["state"], said["segment"], recorder.segment), ("open", 0, 0))
         read.assert_called_once_with([], goes_on=True)  # it counts the rows as the unit does
 
     def test_r5_the_next_press_waits_until_the_last_result_stands(self):
@@ -3781,10 +3800,10 @@ class Private(Case):
             self.assertEqual([row["decision"] for row in self.choices("decision")], [1, 2, 3])  # each number once
             self.assertEqual([row["look"] for row in self.choices("look")], list(range(1, len(self.rows("seen")) + 1)))
 
-    def test_a_driver_that_dies_leaves_its_segment_open(self):
-        """And with half a row at its end. The next one begins a segment of its own, and nobody touches what the first one left."""
+    def test_a_driver_that_dies_leaves_its_segment_to_the_next_one(self):
+        """And with half a row at its end, or with the place of one that a power cut left without its text. The next driver mends it and goes on in it."""
         self.straight()
-        for torn in (b"", b'{"body":{"at"'):
+        for torn in (b"", b'{"body":{"at"', bytes(99)):
             self.setUp()
             unit = self.recorded(long=True)
 
@@ -3795,15 +3814,19 @@ class Private(Case):
             self.assertRaises(Died, unit.played, talk)
             stream = self.place() / "stream.jsonl"
             stream.write_bytes(stream.read_bytes() + torn)
-            left = {path: path.read_bytes() for path in [*self.place().iterdir(), self.folder / "evidence" / "ends-1.json"]}
+            left = {path: path.read_bytes().removesuffix(torn) for path in self.place().iterdir()}
             self.assertIn(self.read(), (2, 4))
             result = self.play(self.recorded(long=True), act(press("R")), finish())
             self.ends(result, "finish", "finished")
-            self.assertEqual({path: path.read_bytes() for path in left}, left)
-            self.assertEqual((self.states(), result["record"]), (["began", "began", "kept"], "open"))
-            self.assertEqual(json.loads((self.folder / "evidence" / "ends-2.json").read_bytes())["solves"][0]["start"], 2)
-            self.assertEqual([row["decision"] for row in self.choices("decision", segment=2)], [2, 3])
-            self.assertEqual((self.read(segment=2), self.read() in (2, 4)), (0, True))
+            self.assertTrue(all(path.read_bytes().startswith(data) for path, data in left.items()))
+            self.assertEqual((self.states(), result["record"], len(list(self.root.iterdir()))), (["began", "goes on", "kept"], "kept", 1))
+            mended = self.rows("record")[1]["mended"]
+            self.assertEqual((mended["cut"], mended["added"], mended["launch"]), ({"stream": len(torn), "choices": 0}, 0, 1))
+            ends = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
+            self.assertEqual([(one["exit"], one["works"]["dispatch"] is None) for one in ends["launches"]], [(None, True), (0, False)])
+            self.assertEqual(ends["solves"][0]["start"], 0)  # as when the segment began: the record holds all of the attempt
+            self.assertEqual([row["decision"] for row in self.choices("decision")], [1, 2, 3])
+            self.assertEqual(self.read(), 4)  # everything fits, and nobody saw the end of the first launch
         self.setUp()  # a unit that cannot go on says that its record was left open
         self.assertRaises(Died, self.play, self.recorded(), self.die)
         result = self.play(self.recorded(), finish())
@@ -3855,11 +3878,13 @@ class Private(Case):
             self.assertEqual(self.states(), ["began", "kept", "goes on"])
             if harm:
                 self.changed(name)
-            else:  # the segment itself was never sealed again, and may end anywhere
+            else:  # what came after the seal may end inside of a row, and the evidence has it still
                 self.sealed(name).write_bytes(self.sealed(name).read_bytes()[:-3])
             result = self.play(self.recorded(long=True), finish())
             self.assertEqual((result["reason"], result["record"], self.states()[3:]),
-                             ("incomplete evidence", "lost", ["lost"]) if harm else ("finish", "open", ["began", "kept"]))
+                             ("incomplete evidence", "lost", ["lost"]) if harm else ("finish", "kept", ["goes on", "kept"]))
+            if not harm:
+                self.assertEqual([row["decision"] for row in self.choices("decision")], [1, 2, 3])
 
     def test_k2_r1_04_a_file_that_cannot_be_read_just_now_ends_nothing(self):
         self.paused()
@@ -3879,13 +3904,82 @@ class Private(Case):
         self.assertEqual((result["reason"], result["record"], self.states(), self.read()), ("finish", "kept", ["began", "kept", "goes on", "kept"], 0))
 
     def test_k2_r1_06_a_reply_without_its_decision_loses_no_record(self):
-        """The segment of the dead driver may lack its last decision, and the next one counts on from it."""
+        """The record may lack the last decision of the dead driver, of which nothing was done, and the next one counts on from it."""
         self.straight()
         unit = self.recorded(long=True)
         self.assertRaises(Died, unit.played, lambda: (unit.begin(), unit.note("reply", reply=fakes.reply([act(press("U"))], next(NUMBERS))), self.die()))
         result = self.play(self.recorded(long=True), finish())
-        self.assertEqual((result["reason"], result["record"], result["used"]["decisions"]), ("finish", "open", 2))
-        self.assertEqual([row["decision"] for row in self.choices("decision", segment=2)], [2])
+        self.assertEqual((result["reason"], result["record"], result["used"]["decisions"]), ("finish", "kept", 2))
+        self.assertEqual([row["decision"] for row in self.choices("decision")], [2])
+
+    def test_the_launch_without_an_end_is_named_whoever_mended_it(self):
+        """Also if the program had closed already, and the driver died before the ends said so; and if the next one died as well, right before its row."""
+        self.straight()
+        for closed, dies in itertools.product((False, True), (False, True)):
+            with self.subTest(closed=closed, dies=dies):
+                self.setUp()
+                unit = self.recorded(long=True, **{"rest": lambda: bool(self.program.done)} if closed else {})
+                with mock.patch.object(private_record.Record, "exit", lambda *given: self.die()) if closed else contextlib.nullcontext():
+                    self.assertRaises(Died, self.play, unit, act(press("U")), *() if closed else (self.die,))
+                if dies:
+                    real = private_record.Record.begin
+                    with mock.patch.object(private_record.Record, "begin", lambda *given: (real(*given), self.die())):
+                        self.assertRaises(Died, self.play, self.recorded(long=True))
+                result = self.play(self.recorded(long=True), finish())
+                self.assertEqual((result["reason"], result["record"], self.rows("record")[1]["mended"]["launch"]), ("finish", "kept", 1))
+
+    def test_a_segment_that_contradicts_the_evidence_is_not_mended(self):
+        """Only what a death or a power cut leaves is mended: a missing end. A row that the evidence does not have, a row that was changed, a folder that is gone, or
+        another whole line behind the break is somebody's work, and ends the unit. Nothing is written to the record then."""
+        self.straight()
+        for harm in ("gone", "changed", "one more", "more behind the break", "twice"):
+            with self.subTest(harm):
+                self.setUp()
+                self.assertRaises(Died, self.play, self.recorded(long=True), act(press("U")), self.die)
+                path = self.place() / "choices.jsonl"
+                lines = path.read_bytes().splitlines(True)
+                if harm == "gone":
+                    shutil.rmtree(self.place())
+                elif harm == "changed":
+                    path.write_bytes(b"".join(lines).replace(b'"outcome":"done"', b'"outcome":"undone"'))
+                elif harm == "one more":
+                    body = json.loads(lines[-1])["body"] | {"kind": "press", "press": 2, "seq": 99}
+                    path.write_bytes(b"".join(lines) + canon({"body": {name: body[name] for name in ("at", "from", "kind", "launch", "press", "seq")},
+                                                              "n": len(lines), "prev": record.sha(lines[-1][:-1])}) + b"\n")
+                elif harm == "more behind the break":
+                    path.write_bytes(b"".join(lines[:-2]) + lines[-2][:9] + b"\n" + lines[-1])
+                else:
+                    shutil.copytree(self.place(), self.root / f"run1.M1.1.evidence-1-{'0' * 32}")
+                kept = {one: one.read_bytes() for one in self.root.rglob("*.jsonl")}
+                result = self.play(self.recorded(long=True), finish())
+                self.ends(result, "incomplete evidence", "infrastructure")
+                self.assertEqual((self.states(), result["record"], result["stops_run"]), (["began", "lost"], "lost", False))
+                self.assertEqual({one: one.read_bytes() for one in self.root.rglob("*.jsonl")}, kept)
+
+    def test_a_segment_that_lost_all_since_the_last_answer_is_whole_again(self):
+        """A power cut takes what was not on the disk yet. The rows of the driver come back from the evidence, each once, however much of them is missing, and
+        also if the next driver dies as it puts them back."""
+        self.straight()
+        for lost, dies in itertools.product((1, 4, 7), (False, True)):
+            with self.subTest(lost=lost, dies=dies):
+                self.setUp()
+                self.assertRaises(Died, self.play, self.recorded(long=True), act(press("U"), press("R")), self.die)
+                path = self.place() / "choices.jsonl"
+                whole = [{name: value for name, value in body.items() if name != "at"} for body in self.choices()]
+                path.write_bytes(b"".join(path.read_bytes().splitlines(True)[:-lost]) + bytes(3))
+                if dies:
+                    real, puts = private_record.Chain.put, []
+
+                    def put(chain, body):
+                        puts.append(body) or len(puts) > 1 and self.die()
+                        real(chain, body)
+                    with mock.patch.object(private_record.Chain, "put", put):
+                        self.assertRaises(Died, self.play, self.recorded(long=True))
+                result = self.play(self.recorded(long=True), finish())
+                self.assertEqual((result["reason"], result["record"], self.states()), ("finish", "kept", ["began", "goes on", "kept"]))
+                self.assertEqual([{name: value for name, value in body.items() if name != "at"} for body in self.choices()][:len(whole)], whole)
+                at = [body["at"] for body in self.choices() if body["launch"] == 1]
+                self.assertEqual((at, self.read()), (sorted(at), 4))
 
     def test_a_program_that_crashes_leaves_its_launch_unprovable(self):
         unit = self.recorded()
@@ -4063,17 +4157,20 @@ for row in json.loads(sys.argv[1]):
         seat.close()
         start = (["game.exe"], {"A": "b", "M600_EVIDENCE": "1 5"}, self.folder, {"pass_fds": (5,)})
         self.assertEqual(calls, ["launch", start, "closed", ("exit", 0), "launch", start, "closed", ("exit", 7)])
-        calls.clear()  # a lost record, or none, starts the program as ever
-        for kept in (mock.Mock(launch=lambda: None), None):
-            seat.record, api.exit = kept, None
-            seat.open()
-            api.exit = 0
-            seat.close()
-        self.assertEqual(calls, [(["game.exe"], {"A": "b"}, self.folder)] * 2)
+        calls.clear()  # no record starts the program as ever, and a lost one does not start it at all: nothing of it could be proved
+        seat.record, api.exit = None, None
+        seat.open()
+        api.exit = 0
+        seat.close()
+        self.assertEqual(calls, [(["game.exe"], {"A": "b"}, self.folder)])
+        seat.record = mock.Mock(launch=lambda: None)
+        with self.assertRaises(Stop) as stopped:
+            seat.open(lambda: calls.append("opening"))
+        self.assertEqual((stopped.exception.reason, len(calls)), ("incomplete evidence", 1))
         api.start = mock.Mock(side_effect=OSError)  # a program that does not start leaves no open end
         seat.record = mock.Mock(launch=lambda: line)
         self.assertRaises(OSError, seat.open)
-        self.assertEqual(calls[2:], ["closed"])
+        self.assertEqual(calls[1:], ["closed"])
 
 
 class Play(Case):

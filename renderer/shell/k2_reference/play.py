@@ -415,6 +415,7 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock, ta
     whole = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world), long=long, rest=rest)
     if tally:
         tally.of(whole)
+    whole.stock()
     asked, played = set(), False  # the moments about which an entry was asked already, and whether there was one
     for number in itertools.count(1):
         part, place = f"entry-{number}", parts.world.with_name(f"{parts.world.name}-entry-{number}")

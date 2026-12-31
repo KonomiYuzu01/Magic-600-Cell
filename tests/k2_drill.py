@@ -126,9 +126,13 @@ def keys(*names: str) -> list[tuple]:
     return [("key", name, True) for name in names] + [("key", name, False) for name in reversed(names)]
 
 
+# Three keys at which the fake program closes: with which code, and by which press of the solver, or 0 where it closes by itself, as it does when
+# Windows or a person asks its window to.
+CLOSES = {"Q": (0, 7), "W": (driver.UNSAVED_EXIT, 7), "X": (0, 0), "Y": (driver.UNSAVED_EXIT, 0)}
+
 # The events of each action, written down by hand and not asked of window.events.
 EVENTS = {json.dumps(action, sort_keys=True): events for action, events in (
-    *((press(name), keys(name)) for name in ("U", "R", "F", "P", "Enter", "L")), (press("S", "Ctrl"), keys("Ctrl", "S")),
+    *((press(name), keys(name)) for name in ("U", "R", "F", "P", "Enter", "L", *CLOSES)), (press("S", "Ctrl"), keys("Ctrl", "S")),
     (HOLD, [("key", "Shift", True)]), (RELEASE, [("key", "Shift", False)]), (WAIT, []), (MOVE, [at(5, 6)]),
     (TYPE, [("letter", 104, True), ("letter", 104, False), ("letter", 105, True), ("letter", 105, False)]),
     (CLICK, [at(10, 20), ("button", "left", True), ("button", "left", False)]), (SCROLL, [at(30, 40), ("wheel", -1), ("wheel", -1)]),
@@ -177,10 +181,10 @@ def same(place: Place, fault: str) -> tuple | None:
                 it. A look, a picture, a read, a clock and a word of the client change nothing until a row says it. As one count: the moves of a
                 drag after its first; what comes before the first picture and after the end in the second conversation and the third; an entry's
                 calls in each entry; a fresh file that nobody has put into its place, for it is written again; the rows `client`, which no later
-                driver reads; the mark, which is one row behind or not, whatever row it is; and each kind of row of the private record, whose
-                segment nobody goes on in after a death.
-    truncated   What was written before is as after a death; of the cut-off rest only its length and digest are kept. So once for each file, part and
-                sitting. Each reply of the client is cut off in its middle, and one of each kind before its last event.
+                driver reads; the mark that names a row which is there, whatever row it is; and the mark before a row and a row of the private
+                record, each for each kind of row, because the next driver mends them by what the evidence says.
+    truncated   What was written before is as after a death; what is left of a row is healed by its kind. So once for each file, part and sitting, and in a
+                log for each kind of row. Each reply of the client is cut off in its middle, and one of each kind before its last event.
     os_error    The system refuses this file for LASTS seconds, longer than the driver tries again. What follows is the driver's own doing, which
                 depends on the kind of row that it is about, at the evidence's own log on the row, and at a read on the line of code that wanted
                 the file. A call that is no file's fails once.
@@ -197,14 +201,14 @@ def same(place: Place, fault: str) -> tuple | None:
     if fault == "die_after":
         if kind not in CHANGES or place.op == "open rb+":
             return None
-        if target == "choices":
+        if target == "choices" or target == "mark" and place.nth == 1 and place.inside:
             return (place.part, about, target)
         if fresh or target in ("frame", "mark") or place.inside and about == "client" or place.part == "start":
             return (*(where if not fresh else ()), *call)
         return each
     if fault == "truncated":
         if kind == "file_write" and place.op != "open rb+" or kind == "file_copy":
-            return (*(where if not fresh else ()), kind, target)
+            return (*(where if not fresh else ()), kind, target) if target != "log" else (place.part, about, kind, target)
         return (each if place.op == "begin" else (place.part, *call, place.phase)) if kind == "client_reply" and place.op in ("begin", "end") else None
     if fault == "os_error":
         if kind == "file_read":
@@ -398,7 +402,7 @@ FILES = [(re.compile(form), name) for form, name in (
     (r"unit/unit\.json", "the unit's file"), (r"unit/starts\..*", "the starts"), (r"spend/units/[^/]*\.program\..*|spend/programs/.*", "seal"), (r"spend/units/.*", "mark"),
     (r"spend/ledger\.jsonl", "ledger"), (r"spend/head\..*", "head"), (r"rec/.*/stream\.jsonl", "stream"), (r"rec/.*/choices\.jsonl", "choices"),
     (r"worlds/[^/]*-client-\d+/(.*)", None), (r"worlds/.*/journal", "journal"), (r"worlds/.*/(ready\.json|previews|godot\.log)", None),
-    (r"worlds/.*", "a file of the world"), (r"program/.*", "a file of the program"), (r"made/.*", "the start state"), (r".*", "other"))]
+    (r"worlds/.*", "a file of the world"), (r"unit/strays/.*", "stray"), (r"program/.*", "a file of the program"), (r"made/.*", "the start state"), (r".*", "other"))]
 
 
 @functools.lru_cache(maxsize=256)
@@ -538,7 +542,13 @@ class Host:
         self.row("action", **number, order=self.order, state=post)
         self.row("end", **number, fate="committed")
 
-    def stop(self) -> None:
+    def stop(self, by: int = 0) -> None:
+        """The program closes: at a press of the solver, whose number it names, or `by` nobody that it knows of."""
+        self.works["dispatch"] += 1
+        number, exits = {"id": self.works["dispatch"], "work": "dispatch"}, record.sha(b"app.exit")
+        self.row("begin", **number, command=record.sha(b"an exit"), opening=1)
+        self.row("dispatch", id=number["id"], press=by, events=0, row=exits, previews=0, look=0, decision=0)
+        self.row("end", **number, fate="completed")
         self.row("closing", opening=1)
         self.row("stop", lost=0)
         if self.line:
@@ -640,10 +650,10 @@ class Windows:
                 path.write_bytes(fakes.frame(record="command_session", identity=fakes.FULL, session="deep", start="0" * 64))
         return self.gone(self)
 
-    def ends(self, code: int) -> None:
+    def ends(self, code: int, by: int = 0) -> None:
         if self.exit is None:
             with self.probe.unseen():
-                self.host.stop()
+                self.host.stop(by)
             self.exit, self.host = code, None
 
     def killed(self) -> None:
@@ -734,6 +744,9 @@ class Windows:
         """What the program makes of a key that was let go."""
         self.tag += 1
         if type(key) is int or key in ("Shift", "Ctrl"):
+            return
+        if key in CLOSES:
+            self.ends(*CLOSES[key])
             return
         with self.probe.unseen():
             if key == "P":
@@ -857,6 +870,8 @@ class Client:
         self.after = turn
         events = [("report", {"type": "stream_event", "event": event, "parent_tool_use_id": None}) for event in fakes.stream(whole, spend.MODEL)]
         self.words += [("", turn["think"])] if "think" in turn else []
+        for _ in range(turn.get("thinks", 0)):  # it thinks for so many half minutes, and says so after each
+            self.words += [("", 30), ("", ("report", {"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 900}))]
         self.words += [("sleep", turn["sleep"])] if "sleep" in turn else []
         self.words.append(("begin", events[:len(events) // 2]))
         self.words += [("quota", self.quota("rejected"))] if "slow" in turn else []
@@ -1051,10 +1066,11 @@ class Run:
         def search(looks, world, command, added, given):
             real = REAL.at(looks, world, command, added, given)
 
-            def looked():
+            def looked(look=real):
                 if run.probe.at("program_look", "search") == "interrupt":
                     raise KeyboardInterrupt
-                return real()
+                return look()
+            looked.closed = lambda: looked(real.closed)
             return looked
 
         def box():
@@ -1145,6 +1161,17 @@ class Run:
         """Every file that lay there after the last sitting."""
         return {name: data for name, (_, data) in self.state.files.items()}
 
+    def taken_back(self, name: str, whole: bytes) -> bytes:
+        """The stream of a dead driver without its last row, if that is a `launch` of the driver, and the next driver's `record` row names exactly those
+        bytes as cut. The program was never started then: the driver died before `opening`, and `proven` holds launches against openings."""
+        start = whole.rfind(b"\n", 0, -1) + 1
+        body, part = json.loads(whole[start:])["body"], name.split("/")[1].rsplit("-", 2)[0].split(".")[-1]
+        with contextlib.suppress(record.Damaged, OSError, IndexError):
+            cut = [row["mended"]["cut"]["stream"] for row in record.read(self.unit / part)[0] if row["kind"] == "record" and row.get("mended")]
+            if (body["from"], body["kind"]) == ("driver", "launch") and len(whole) - start in cut:
+                return whole[:start]
+        return whole
+
     def look(self) -> None:
         """Reads after a sitting what is new on the disk, and holds what was kept before against what is there now."""
         found, before = {}, self.state.files
@@ -1162,10 +1189,16 @@ class Run:
         self.state.files = found
         for name, (_, data) in before.items():
             now = found.get(name, (None, None))[1]
+            if now is None and name.startswith("rec/"):  # a segment that the evidence never came to know of is kept under a name that is no segment's
+                now = found.get(f"rec/left-{name[4:]}", (None, None))[1]
             if re.fullmatch(r"unit/.*/(log-\d+\.jsonl|frames/.*\.png)|rec/.*\.jsonl|spend/ledger\.jsonl", name) and now is not data:
-                if now is None:
+                # A row that a death cut off is completed or taken away by the next driver, and a log may also get the one row that was being written.
+                whole = data if name.endswith(".png") else data[:data.rfind(b"\n") + 1]
+                if now is not None and name.endswith("/stream.jsonl") and not now.startswith(whole):
+                    whole = self.taken_back(name, whole)
+                if now is None and whole:
                     self.damaged.append(f"{name} was kept and is gone")
-                elif not now.startswith(data) or name.startswith("unit/") and now != data:
+                elif whole and now is not None and (not now.startswith(whole) or name.startswith("unit/") and now[len(whole):].count(b"\n") > 1):
                     self.damaged.append(f"{name} was kept and is another one now")
         sitting = self.state.sittings[-1]
         for part in sorted({name.split("/")[1] for name in found if re.match(r"unit/.*/", name)}):
@@ -1177,7 +1210,11 @@ class Run:
             for frame in {row["frame"] for row in self.rows.get(part, ()) if row.get("frame")}:
                 if digest_of(found.get(f"unit/{part}/frames/{frame}.png", (None, b""))[1]) != frame:
                     self.damaged.append(f"{part}: the picture {frame} is missing or another one")
-            sitting.rows[part] = had, len(self.rows.get(part, ()))
+            rows, before_ = self.rows.get(part, ()), next((one for one in reversed(self.state.sittings[:-1]) if part in one.rows), None)
+            if before_ and had < len(rows) and rows[had]["kind"] not in ("began", "found"):  # the row that the sitting before was writing as it died
+                had += 1
+                before_.rows[part] = before_.rows[part][0], had
+            sitting.rows[part] = had, len(rows)
 
     def checked(self) -> list[str]:
         """What does not hold, each with the name of its check."""
@@ -1216,6 +1253,7 @@ class Run:
 # network, the disk, the clock, the program or the machine do, and what kills the driver, is a pause, and the next start goes on. So no fault that the
 # drill makes at a place may end the unit without `finish`. A named case that uses up a limit says itself which of the other ends it may have (`Run.may`).
 MAY_END = {"its own finish": ("finish",), "a used-up limit": ("decisions used up", "actions used up", "minutes used up"),
+           "the solver closed the program": ("the solver closed the program", "closed over unsaved text"),
            "evidence that contradicts itself": ("damaged evidence", "Damaged", "incomplete evidence"),  # the last one is a private record's
            "another program or start state": ("wrong identity", "sample data")}
 MOST_IDLE = 5  # so many starts in a row without a new decision, and a person is told
@@ -1450,6 +1488,8 @@ def texts(run: Run) -> Iterator[str]:
                     outcomes.append(row["outcome"])
                 elif kind == "left out":
                     late = " " + UNSEEN
+                elif kind == "exit":
+                    late = " The program closed and is open again."
                 elif kind == "question":
                     name = row["moment"]
                     text = words("report") if name == "the end" else words("moment" if row["frame"] else "whole") + " " + words("questions")
@@ -1558,9 +1598,11 @@ def evidence(run: Run) -> Iterator[str]:
         name, answer = f"trial.EJ.1.{part}", last.answer or {}
         if found != rows:
             yield f"{part}: record.py reads other rows than there are"
-        if not any(sitting.died for sitting in run.state.sittings):  # c600-k2-judge proves nothing of a unit with a log that is empty or ends inside of a row
-            yield from (f"{path} is empty or ends inside of a row, and no driver died" for path, data in files.items()
+        # c600-k2-judge proves nothing of a unit with a log that is empty or ends inside of a row, or with a row that names such an end.
+        if run.end() == "finish":
+            yield from (f"{path} is empty or ends inside of a row" for path, data in files.items()
                         if re.fullmatch(rf"unit/{part}/log-\d+\.jsonl", path) and not data.endswith(b"\n"))
+            yield from (f"{part}: row {row['n']} names a row that nobody can read" for row in rows if "torn" in row)
         if part == "evidence" and answer.get("head") and len(set(last.rows.get(part, (0, 0)))) == 2 and (answer["head"] != head or torn):
             yield f"{part}: its last row is not the one that play.py named"
         mark = json.loads(files.get(f"spend/units/{name}.json", b'{"rows": 0, "head": ""}'))
@@ -1580,6 +1622,37 @@ def evidence(run: Run) -> Iterator[str]:
 KEPT = {"seen": "look", "told": "delivery", "decision": "decision", "input": "press", "became": "pressed", "left out": "dropped"}
 
 
+def proven(run: Run, rows: list[dict]) -> Iterator[str]:
+    """What c600-k2-judge asks of the record of a unit that came to its end, before it looks at a single action: one segment that was closed, whose files are
+    those that the last row about it names, whose ends count each launch to the row, and an end of each launch. Only of a launch at a death, or at
+    a fault of the disk, may the end be missing, and then a row says so."""
+    if (state := run.state.sittings[-1].answer.get("record")) != "kept":
+        yield f"the unit is finished, and its private record is {state!r}"
+        return
+    files = run.files
+    folder = next(path.rpartition("/")[0] for path in files if path.startswith("rec/trial.EJ.1.evidence-1-") and path.endswith("/stream.jsonl"))
+    seal = next(row for row in reversed(rows) if row["kind"] == "record" and row["state"] == "kept")["files"]
+    ends = json.loads(files["unit/evidence/ends-1.json"])
+    for name, path in (("stream", f"{folder}/stream.jsonl"), ("choices", f"{folder}/choices.jsonl"), ("ends", "unit/evidence/ends-1.json")):
+        if seal[name] != [len(files[path]), digest_of(files[path])]:
+            yield f"{path} is not what the last row of the record names"
+    unseen = {row["mended"]["launch"] for row in rows if "mended" in row}
+    said = [json.loads(line).get("body") for line in files[f"{folder}/stream.jsonl"].split(b"\n")[1:-1]]
+    numbers = [body["launch"] for body in said if body["kind"] == "launch"]
+    if numbers != list(range(1, len(ends["launches"]) + 1)) or len(numbers) != sum(row["kind"] == "opening" for row in rows):
+        yield f"the stream has the launches {numbers}, the ends {len(ends['launches'])}, and the evidence {sum(row['kind'] == 'opening' for row in rows)}"
+    for number, launch in enumerate(ends["launches"], 1):
+        own = [body for body in said if body["launch"] == number]
+        if own[-1]["kind"] != "exit" or own[-1]["code"] != launch["exit"] or any(one["at"] > two["at"] for one, two in zip(own, own[1:]) if one["from"] == two["from"]):
+            yield f"launch {number} has another end in the stream than in the ends"
+        if number not in unseen and (launch["exit"] is None or None in launch["works"].values()):
+            yield f"nobody says that the end of launch {number} is missing"
+        for who, count in (("driver", launch["producers"]["driver"]), ("host", launch["producers"]["host"])):
+            mine = [body for body in own if body["from"] == who]
+            if (who == "driver" or number not in unseen) and (count["rows"], count["last"]) != (mine[-1]["seq"], digest_of(canon(mine[-1]))):
+                yield f"the ends count other rows of the {who} in launch {number}"
+
+
 def private(run: Run) -> Iterator[str]:
     """The private record's files are chains without a gap; its rows of the driver are those of the evidence, and its rows of the program are
     those that the program handed over. A row may be missing only at a death, and only the last one."""
@@ -1590,8 +1663,10 @@ def private(run: Run) -> Iterator[str]:
         # A driver that died before its row said that a segment began has left a folder with the first lines at most, and the next one made another.
         folders = sorted({int(path.split("/")[1].split("-")[-2]): path.rpartition("/")[0] for path in sorted(
             files, key=lambda path: files[path].count(b"\n")) if path.startswith(f"rec/trial.EJ.1.{part}-") and path.endswith("/stream.jsonl")}.items())
-        if [number for number, _ in folders] != list(range(1, len(folders) + 1)):
+        if len(folders) > 1 or [number for number, _ in folders] != list(range(1, len(folders) + 1)):
             yield f"{part}: its private record has the segments {[number for number, _ in folders]}"
+        if part == "evidence" and run.end() == "finish":
+            yield from proven(run, rows)
         for segment, folder in folders:
             for file, into in (("stream", streams), ("choices", kept)):
                 before = ""
@@ -1612,7 +1687,7 @@ def private(run: Run) -> Iterator[str]:
             for count, (kind, n) in enumerate(some):
                 if at_ < len(got) and got[at_][0] == kind and got[at_][1] in (n, None):
                     at_ += 1
-                elif not (cut and count == len(some) - 1):
+                elif not (cut and count == len(some) - 1 and number == len(want)):  # what one driver could not write down any more the next one has
                     if not any(row["kind"] == "record" and "why" in row for row in rows):
                         yield f"{part}: the private record has no {kind} of row {n}"
                     return
@@ -1748,17 +1823,57 @@ def when(part: str, sitting: int, kind: str, target: str = "", phase: str = "", 
         and target in ("", place.target) and phase in ("", place.phase)
 
 
-def tampered(drill: Drill, file: str, *faults: Fault, after: int = 1, end: bool = False) -> Run:
+def changed(run: Run, file: str) -> None:
+    path = next(run.folder / name for name in sorted(run.files) if re.fullmatch(file, name))
+    data = path.read_bytes()
+    path.write_bytes(data[:-9] + bytes([data[-9] ^ 1]) + data[-8:] if len(data) > 9 else data + b"x")
+
+
+def tampered(drill: Drill, file: str, *faults: Fault, after: int = 1, end: bool = False, **more: Any) -> Run:
     """Somebody changes a file during a break. The unit must not go on as if nothing had happened."""
     def change(run: Run) -> None:
         if len(run.state.sittings) == after:
-            path = next(run.folder / name for name in sorted(run.files) if re.fullmatch(file, name))
-            data = path.read_bytes()
-            path.write_bytes(data[:-9] + bytes([data[-9] ^ 1]) + data[-8:] if len(data) > 9 else data + b"x")
-    run = drill.run(*faults, between=change)
+            changed(run, file)
+    run = drill.run(*faults, between=change, **more)
     run.found = [f"nobody saw that {file} was changed"] if run.end() == "finish" else [
         what for what in run.found if what.startswith("the fault never fell")]
     return run
+
+
+def meddles(run: Run, does: Callable[[], None]) -> list:
+    """Somebody does this while the entry of the second start is played, and so after the driver has looked at the task's folder."""
+    real = driver.Unit.played
+
+    def played(unit, talk, *more):
+        if unit.task is driver.ENTRY and unit.evidence.count == 0 and len(run.state.sittings) == 2:
+            with run.probe.unseen():
+                does()
+        return real(unit, talk, *more)
+    return [mock.patch.object(driver.Unit, "played", played)]
+
+
+PLAN, CACHE, STRAY = "files/plan.6cs", "home/local/DXCache/a.bin", ("session/desktop.ini", b"[.ShellClassInfo]")
+
+
+def strayed(drill: Drill, *faults: Fault, sittings: int = 3, rows: int = 1, during: bool = False, **more: Any) -> Run:
+    """A file turns up in the program's folder in the first break, or `during` the entry of the second start. Nobody has changed anything of the unit,
+    so it goes on. The file lies beside the evidence from then on, a row names it, and neither the program nor a copy of the folder gets it."""
+    def put(run: Run) -> None:
+        (run.world / STRAY[0]).write_bytes(STRAY[1])
+
+    run = drill.run(*faults, **more, **({"plant": lambda run: meddles(run, lambda: put(run))} if during else {
+        "between": lambda run: len(run.state.sittings) == 1 and put(run)}))
+    named = [row["aside"] for row in run.rows["evidence"] if row["kind"] == "found"]
+    but(run, f"{rows} rows that name the file", named == [{STRAY[0]: [len(STRAY[1]), digest_of(STRAY[1])]}] * rows)
+    but(run, "the file beside the evidence", STRAY[1] in [data for name, data in run.files.items() if re.fullmatch(r"unit/strays/\d+/" + STRAY[0], name)])
+    but(run, "no such file in a world", not [name for name in run.files if name.startswith("worlds/") and name.endswith("desktop.ini")])
+    return expects(run, sittings=sittings)
+
+
+def cached(run: Run) -> Run:
+    """A cache of the graphics driver was another one after the break. The unit goes on, and a row says so."""
+    found = [row for row in run.rows["evidence"] if row["kind"] == "found"]
+    return but(expects(run, sittings=3), "one row that names the cache", [(row["other"], row["gone"], "aside" in row) for row in found] in ([([CACHE], [], False)], [([], [CACHE], False)]))
 
 
 def beside(run: Run, reason: str, ended_: bool = False, stops: bool = False) -> Run:
@@ -1785,6 +1900,12 @@ def bounded(run: Run) -> Run:
     return but(expects(run, sittings=MOST_IDLE + 4), "a person who is told from the fifth start on", says == [False] * (MOST_IDLE - 1) + [True] * 2)
 
 
+def reopened(run: Run) -> Run:
+    """The program closed, and nobody had asked for it. It is open again in the same conversation, and the solver was told."""
+    said = [row for row in run.rows["evidence"] if row["kind"] == "exit"]
+    return but(expects(run, sittings=3), "an exit that nobody asked for", len(said) == 1 and said[0].get("asked") is False)
+
+
 def left(run: Run) -> Run:
     """A row did not get to the disk. The next driver says so, and goes on from the last whole one: the action was never sent, and nobody says that it was."""
     began = [row for row in run.rows["evidence"] if row["kind"] == "began"]
@@ -1807,6 +1928,10 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
     "slow-reply-after-the-quota": lambda drill: expects(drill.run(turns=turned(2, slow=100), limits=LIMITS | {"minutes": 60}), sittings=3),
     "a-long-thought": lambda drill: expects(drill.run(turns=turned(3, think=590), limits=LIMITS | {"minutes": 60}), sittings=3),
     "a-late-result": lambda drill: expects(drill.run(turns=turned(1, late=590), limits=LIMITS | {"minutes": 60}), sittings=3),
+    "a-turn-of-three-hours": lambda drill: but(expects(run := drill.run(turns=turned(3, thinks=360), limits=LIMITS | {"minutes": 300}), sittings=3),
+                                               "three hours that are the solver's", lost(run) == 0 and run.state.sittings[-1].answer["minutes"] > 180),
+    "a-turn-that-takes-longer-than-the-unit-has": lambda drill: expects(drill.run(turns=turned(3, thinks=360), may="a used-up limit"), "minutes used up"),
+    "a-client-that-is-silent-near-the-end-of-the-time": lambda drill: slept(drill.run(turns=turned(3, think=590), limits=LIMITS | {"minutes": 8}), 590),
     "no-result-after-a-silent-reply": lambda drill: expects(drill.run(Fault("silence", where=SILENT)), sittings=3),
     "a-rest-after-a-silent-reply": lambda drill: expects(drill.run(Fault("signal", where=SILENT)), sittings=3),
     "a-new-conversation-after-a-silent-reply": lambda drill: expects(drill.run(talk=(2, 1))),
@@ -1857,6 +1982,17 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
     "a-program-that-is-dead-at-the-next-start-too": lambda drill: but(expects(run := drill.run(Fault("crash", where=when("task", 1, "draw", phase="became press U")), Fault(
         "crash", where=when("entry", 2, "draw", nth=1))), sittings=5), "a crash at the second start alone", (told(run, 1), told(run, 2)) == (
             ("paused", "no answer from the program", False), ("paused", "crash", True))),
+    # a program that closes in the middle of a unit: by itself, or at a press of the solver
+    "a-program-that-closes-by-itself": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("X"))]))),
+    "a-program-that-closes-by-itself-over-a-text": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("Y"))]))),
+    "a-solver-that-closes-the-program": lambda drill: expects(drill.run(turns=turned(0, calls=[act(press("Q"))]), may="the solver closed the program"),
+                                                              "the solver closed the program", sittings=1),
+    "a-solver-that-closes-the-program-and-a-death": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 1, "write", "log", "exit")), turns=turned(
+        0, calls=[act(press("Q"))]), may="the solver closed the program"), "the solver closed the program", sittings=2),
+    "a-solver-that-closes-over-a-text-and-a-death": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 1, "write", "log", "exit")), turns=turned(
+        0, calls=[act(press("W"))]), may="the solver closed the program"), "closed over unsaved text", sittings=2),
+    "a-program-that-closes-by-itself-and-a-death": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 1, "write", "log", "exit")), turns=turned(0, calls=[
+        act(press("X"))]))),
     # what somebody changes during a break
     "a-changed-world": lambda drill: tampered(drill, r"worlds/world/session/journal"),
     "a-changed-picture": lambda drill: tampered(drill, r"unit/evidence/frames/.*"),
@@ -1867,6 +2003,21 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
     "a-changed-world-and-a-death-before-the-start": lambda drill: tampered(drill, r"worlds/world/session/journal", Fault(
         "die_after", where=when("task", 2, "write", "stream")), after=2),
     # what else
+    # the program's folder in a break: what was in it is compared after each pause, also after one without a seal, and what turned up in it is laid aside
+    "a-changed-file": lambda drill: tampered(drill, f"worlds/world/{PLAN}", leaves=(PLAN,)),
+    "a-changed-file-after-a-death": lambda drill: tampered(drill, f"worlds/world/{PLAN}", DEATH(), Fault("silence", where=when("task", 2, "init")), after=2, leaves=(PLAN,)),
+    "a-changed-file-after-two-deaths": lambda drill: tampered(drill, f"worlds/world/{PLAN}", DEATH(), Fault("die_after", where=when(
+        "entry", 2, "write", "log", "began")), after=2, leaves=(PLAN,)),
+    "a-changed-file-while-the-entry-is-played": lambda drill: tampered(drill, f"worlds/world/{PLAN}", after=0, leaves=(PLAN,), plant=lambda run: meddles(
+        run, lambda: changed(run, f"worlds/world/{PLAN}"))),
+    "a-death-and-nothing-was-changed": lambda drill: but(expects(run := drill.run(DEATH(), leaves=(PLAN,)), sittings=3), "one row of what lay there", [
+        (row["other"], row["gone"], "aside" in row) for row in run.rows["evidence"] if row["kind"] == "found"] == [([], [], False)]),
+    "a-file-that-turned-up": lambda drill: strayed(drill),
+    "a-file-that-turned-up-while-the-entry-was-played": lambda drill: strayed(drill, during=True),
+    "a-file-that-turned-up-and-a-death": lambda drill: strayed(drill, Fault("die_after", where=when("task", 2, "write", "log", "found")), sittings=4, rows=2),
+    "a-file-that-turned-up-and-nobody-can-move": lambda drill: strayed(drill, Fault("os_error", where=when("task", 2, "write", "stray", "found")), sittings=4, rows=2),
+    "a-cache-that-changed": lambda drill: cached(drill.run(leaves=(CACHE,), between=lambda run: len(run.state.sittings) == 1 and changed(run, f"worlds/world/{CACHE}"))),
+    "a-cache-that-is-gone": lambda drill: cached(drill.run(leaves=(CACHE,), between=lambda run: len(run.state.sittings) == 1 and (run.world / CACHE).unlink())),
     "ctrl-c-in-the-last-look": lambda drill: halted(drill.run(Fault("interrupt", where=when("task", 3, "search", phase="closed")))),
     "long-paths": lambda drill: expects(drill.run(leaves=(f"session/{'d' * 120}/{'e' * 120}/journal", f"home/{'f' * 200}/{'g' * 90}"))),
     # what the logs of the first drill showed, by its own numbers
@@ -1910,6 +2061,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--case")
     parser.add_argument("--pair", type=int)
     parser.add_argument("--named")
+    parser.add_argument("--fault", help="only the single cases of these faults, with commas between them")
     parser.add_argument("--rows", action="store_true")
     given = parser.parse_args(argv)
     began, drill = time.monotonic(), Drill()
@@ -1926,11 +2078,19 @@ def main(argv: list[str]) -> int:
             *((f"--case {place.number}:{fault}", functools.partial(drill.single, place, fault)) for place, fault in drill.cases),
             *((f"--named {name}", functools.partial(make, drill)) for name, make in NAMED.items()),
             *((f"--pair {index}", functools.partial(drill.pair, index)) for index in range(PAIRS))]
-        if given.case:
+        if given.fault:
+            kinds = given.fault.split(",")
+            if unknown := {*kinds} - {*FAULTS}:
+                raise SystemExit(f"there is no {', '.join(sorted(unknown))}")
+            jobs = [(f"--case {place.number}:{fault}", functools.partial(drill.single, place, fault)) for place, fault in drill.cases if fault in kinds][part - 1::whole]
+        elif given.case:
             number, _, fault = given.case.partition(":")
             jobs = [(f"--case {given.case}", functools.partial(drill.single, drill.places[int(number) - 1], fault))]
         elif given.pair is not None or given.named:
-            jobs = [job for job in jobs if job[0] in (f"--pair {given.pair}", f"--named {given.named}")]
+            asked = {f"--named {name}" for name in given.named.split(",")} if given.named else {f"--pair {given.pair}"}
+            jobs = [job for job in jobs if job[0] in asked]
+            if len(jobs) != len(asked):  # a name that nobody knows would have no failure to show
+                raise SystemExit(f"there is no {', '.join(sorted(asked - {name for name, _ in jobs}))}")
         elif whole > 1:
             jobs = jobs[part - 1::whole]
         failed, ends, count, last = 0, Counter(), Counter(), time.monotonic()

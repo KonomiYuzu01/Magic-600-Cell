@@ -1,15 +1,19 @@
 """The evidence of a unit: what the driver writes down while it plays, for somebody who was not there (packet.md, section 5).
 
-    log-1.jsonl, log-2.jsonl ...   one for each time that the driver began, with rows that are only ever appended
+    log-1.jsonl, log-2.jsonl ...   one for each time that the driver began, and another one where one gets long, with rows that are only ever appended
     frames/<sha256>.png            every picture that the driver took
 
 Each row holds the SHA-256 of the line before it, across the files too, so nothing can be changed, put in or left out without the
-rows after it saying so. What a cut-off write left stays where it is, and the first row of the next file names it. The folder
-lies where neither the program nor the solver gets to. It says what happened and judges nothing: that is the checker's work.
+rows after it saying so. The folder lies where neither the program nor the solver gets to. It says what happened and judges nothing: that
+is the checker's work.
 
 The number of rows and the digest of the last one stand in a second place too, the unit's mark beside the spending ledger, which is
 written after each row and which every later line of the ledger holds (spend.py). Only with it is it certain that no row is missing
 at the end. After a crash between the two writes the evidence is one row longer, and that row counts.
+
+Before a row is written the mark holds the whole of it, as `next`. So nobody has to guess what a write said that a power cut broke off: the next
+driver completes the row if it tells of something that had happened, and takes it away if it only said what was to come (ANNOUNCES), because
+nothing comes before its row is on the disk (`heal`). What is cut off and has no such mark is of an older driver: it stays, and the next row names it.
 
 Standard library only.
 """
@@ -20,6 +24,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -31,6 +36,12 @@ import spend  # noqa: E402
 
 # The session's journal, whose records are frames: the length, its complement, the text and the text's digest (journal.rs).
 JOURNAL = "journal"
+HELD = re.compile(r"/(DXCache|D3DSCache)/", re.I)  # the graphics driver's own caches, which it keeps to itself until the program closes
+
+
+LOG = 32 << 20  # the bytes of one log: whoever reads it takes 64 MiB at most, and one start of a unit that plays for days has more than that
+# The rows that say what comes next, or that the next driver writes anew. If the last write was one of these, it was never done.
+ANNOUNCES = {"began", "record", "found", "opening", "input", "told", "question", "sent", "asked", "end", "sealed", "result"}
 
 
 class Damaged(Exception):
@@ -83,6 +94,41 @@ def read(folder: Path, head: str | None = None) -> tuple[list[dict], str, list]:
     return rows, before, torn
 
 
+def heal(folder: Path, mark: Path) -> None:
+    """Makes the last log end with a whole row, by what the mark says of the row that was being written. If anything else stands there, nothing is
+    changed: `read` and the mark say what is wrong. Whoever dies in here leaves what the next one can heal in the same way."""
+    if not mark.exists():
+        return
+    try:
+        line = json.loads(spend.data(mark))["next"].encode("ascii")
+        row = json.loads(line)
+        kind, before = row["kind"], row["before"]
+    except (ValueError, KeyError, TypeError, AttributeError):  # no row was being written, or the mark itself is damaged, and that is said later
+        return
+    logs = [*itertools.takewhile(Path.exists, (folder / f"log-{number}.jsonl" for number in itertools.count(1)))]
+    there = [spend.data(path) for path in logs[-2:]]
+    whole_ = there[-1][:there[-1].rfind(b"\n") + 1] if there else b""
+    rest, last = there[-1][len(whole_):] if there else b"", whole_ or (there[0] if len(there) > 1 else b"")
+    if (sha(last[last.rfind(b"\n", 0, -1) + 1:]) if last else "") != before or not line.startswith(rest.rstrip(b"\0")) or len(rest) > len(line):
+        return  # the row is there already, or this is not what was left of it. A power cut may leave the place of a row with nothing but zeros in it
+    given = b"" if kind in ANNOUNCES else line
+    if not (rest or given or there and not whole_):
+        return
+    path = logs[-1] if logs else folder / "log-1.jsonl"
+    if not whole_ and not given:  # whoever reads an empty log has to think that a row was lost
+        spend.retry_busy(path.unlink)
+        return
+
+    def write() -> None:
+        with open(path, "rb+" if logs else "xb") as file:
+            file.seek(len(whole_))
+            file.write(given)
+            file.truncate()
+            file.flush()
+            os.fsync(file.fileno())
+    spend.retry_busy(write)
+
+
 def pictures(folder: Path, rows: list[dict]) -> None:
     """Every picture that a row names is there and unchanged."""
     for name in {row["frame"] for row in rows if row.get("frame")}:
@@ -100,6 +146,7 @@ class Evidence(spend.Tail):
         (folder / "frames").mkdir(parents=True, exist_ok=True)
         mark.parent.mkdir(parents=True, exist_ok=True)
         self.folder, self.world, self.mark = folder, world, mark
+        heal(folder, mark)
         self.rows, self.before, self.torn = read(folder)
         self.count = len(self.rows)
         try:
@@ -113,16 +160,22 @@ class Evidence(spend.Tail):
             raise Damaged("the rows are not those that the unit's mark names")
         self.unmarked = self.count != last["rows"]
         pictures(folder, self.rows)
-        super().__init__(next(path for number in itertools.count(1) if not (path := folder / f"log-{number}.jsonl").exists()), 0,
-                         Damaged("somebody else wrote to the log"))
+        self.another()
         self.grown = next((row["journal"] for row in reversed(self.rows) if row.get("journal")), [0, sha(b"")])
+
+    def another(self) -> None:
+        """The rows go into a new log from here on."""
+        super().__init__(next(path for number in itertools.count(1) if not (path := self.folder / f"log-{number}.jsonl").exists()), 0,
+                         Damaged("somebody else wrote to the log"))
 
     def put(self, kind: str, **fields: object) -> str:
         """Appends a row, and answers its digest once it is on the disk. If the disk does not take it in time, there is no such row. The mark alone
-        may stay one row behind, as after a death: the row counts, and the mark is moved on before the next one."""
-        self.settle()
+        may stay one row behind, as after a death: the row counts, and the mark is moved on with the next one."""
         row = {"before": self.before, "n": self.count + 1, "at": round(time.time(), 3), "kind": kind, **fields}
         line = json.dumps(row | ({"torn": self.torn} if self.torn else {}), allow_nan=False).encode("ascii") + b"\n"
+        if self.size and self.size + len(line) > LOG:
+            self.another()
+        spend.replaced(self.mark, {"rows": self.count, "head": self.before, "next": line.decode("ascii")})
         self.append(line)
         self.count, self.before, self.torn, self.unmarked = self.count + 1, sha(line), [], True
         with contextlib.suppress(OSError):
@@ -182,3 +235,20 @@ class Evidence(spend.Tail):
                 data = spend.data(path)
                 found[path.relative_to(root).as_posix()] = [len(data), sha(data)]
         return dict(sorted(found.items()))
+
+    def aside(self, names: list[str]) -> None:
+        """Moves files out of the program's folder into a new one beside the evidence, `strays/<number>`. Each is whole there before it is gone here."""
+        from surroundings import far
+        root = next(path for number in itertools.count(1) if not (path := self.folder.with_name("strays") / str(number)).exists())
+        for name in names:
+            of, to = far(self.world / name), far(root / name)
+            to.parent.mkdir(parents=True, exist_ok=True)
+            data = spend.data(of)
+
+            def write(to=to, data=data) -> None:
+                with open(to, "wb") as file:
+                    file.write(data)
+                    file.flush()
+                    os.fsync(file.fileno())
+            spend.retry_busy(write)
+            spend.retry_busy(of.unlink)
