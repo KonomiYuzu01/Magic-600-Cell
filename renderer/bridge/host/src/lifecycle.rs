@@ -28,6 +28,7 @@ use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
+pub mod import;
 mod last;
 mod openings;
 use openings::Ground;

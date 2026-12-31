@@ -77,8 +77,10 @@ pub const M6H_JOB_VIEW: u32 = 1;
 pub const M6H_JOB_RESEARCH: u32 = 2;
 /// The solve that is being opened beside the open one ([`crate::lifecycle::m6h_lifecycle_start`]).
 pub const M6H_JOB_OPENING: u32 = 3;
+/// The 0.4 solve that is being imported ([`crate::lifecycle::import::m6h_import_start`]).
+pub const M6H_JOB_IMPORT: u32 = 4;
 /// The owners' names, by their code.
-pub const OWNERS: [&str; 4] = ["session", "view", "research", "opening"];
+pub const OWNERS: [&str; 5] = ["session", "view", "research", "opening", "import"];
 
 // ----- the extension modules' refusal
 
