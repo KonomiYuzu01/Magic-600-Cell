@@ -76,10 +76,54 @@ model of the kernel takes 0.34 s and is loaded before, with the host.
    changed is refused.
 4. **Words are played ahead of the replay by other threads** (`c600-command/src/layer/ahead.rs`). What a word does to the stickers does not depend on the
    state before it, so it can be ready when its action comes. The replay itself stays on one thread, action after action: it compares the recipe with
-   the one that was played, applies it, and checks permissions, digests and records as before. Up to four threads play ahead, one core is left to the
-   window, and all of them end with the replay. A live preview or commit uses none.
+   the one that was played, applies it, and checks permissions, digests and records as before. Up to four threads play ahead. On more than two cores
+   one core is left to the window; on two cores the opening uses both. All of them end with the replay, and a live preview or commit uses none.
 
 Every action is still replayed, and every recorded digest is still compared with a digest that is worked out from the labels.
+
+## 5. What it gave
+
+The made solve of section 3, on the machine of section 3, after each change of section 4.
+
+| | Before | Change 1 | Changes 1 and 2 | All four |
+| --- | ---: | ---: | ---: | ---: |
+| The replay, whole | 80.2 s | 24.6 s | 16.8 s | 6.5 s |
+| of it 619 commits | 60.3 s | 13.6 s | | 4.8 s |
+| of it 61 undos and 61 redos | 11.5 s | 2.5 s | | 0.9 s |
+| of it 1,236 targets | 8.1 s | 8.1 s | 0.5 s | 0.5 s |
+| Reading, checking and parsing the journal, in all | 3.8 s | 3.8 s | 3.8 s | 1.3 s |
+| **`session.resume`, whole** | **87.0 s** | | | **9.1 s** |
+| `session.resume`, the second time in one process | 85.2 s | | | 10.6 s |
+| Closing it, with the host's own control of the journal | 85.3 s | | | 10.8 s |
+| Most memory of the process | 2,663 MiB | | | 2,660 MiB |
+
+The column "Changes 1 and 2" is today's program on one core, where no other thread helps.
+
+| The replay today | One core | Two cores | Four cores |
+| --- | ---: | ---: | ---: |
+| | 16.8 s | 11.9 s | 6.5 s |
+
+- **Less than a fifth:** 9.1 s of 87.0 s is about a tenth, and a fifth would be 17.4 s.
+- **Less than 15 s on the machine of the 83.33 s:** not measured there. If the ratio holds, it is about 9 s. The commands are at the head of
+  `renderer/bridge/host/tests/k2_fast_resume.rs`.
+- **The agreement at full size:** the journal of the made solve was written by the program as it was before any of this. The new opening worked out the
+  digests of its 741 new states again and found the recorded one each time.
+
+One commit (N8), with its preview and the frame that shows it: the middle of nine, on a thirtieth of the solve.
+
+| Word | Before | After |
+| --- | ---: | ---: |
+| One turn | 6.8 ms | 7.3 ms |
+| The longest commit of the schedule, 239,400 turns | 873 ms | 148 ms |
+| As many turns without any repeat | 1,280 ms | 1,358 ms |
+
+In three runs the middle for one turn was 6.8 to 7.8 ms before and 7.2 to 7.6 ms after, which is no difference. The last row was 1,280 to 1,354 ms
+before, so the search for repeats costs a word that has none 6 % at most.
+
+A jumbled solve of 727 twists, committed one by one, as many as the longest start state of [k2-expert-units.md](k2-expert-units.md) has, opens in
+13.7 s (`a_scrambled_jumbled_solve_opens` in `c600-session/tests/persist_jumble.rs`). Its twists are replayed by the jumbling engine, which was not
+changed. A lead for later: in 40 samples of its replay about a fifth of the time went into the table of all poses that the check for a finished solve
+builds after an action (`follow_poses` in `c600-command/src/layer/completion.rs`).
 
 ## 6. No checkpoint
 
@@ -88,3 +132,18 @@ earlier revision), PS1.29 (labels alone do not show that a state is reachable) a
 again), and that needs the owner. No clause has to change for what is described here.
 
 What is left of the opening is mostly the digests of the states (741 of them, 5 ms each) and the words that repeat nothing.
+
+## 7. What ran, and what did not
+
+- Ran, on Linux without a window: every test of `c600-kernel`, `c600-session` and `c600-command`; every test of the host (`c600-shell-host`), those of the
+  lifecycle and the openings among them; the kernel's differential oracle (`tests/test_kernel_oracle.py`); the language package and scan checks. Tests
+  that need a file that cannot be read or written ran as a user that is not root.
+- Nine host tests fail on Linux, and none of them by this change. Four need Windows itself: `program_initial_start_requires_checked_runtime`,
+  `program_restart_requires_checked_runtime`, `a_script_that_draws_nothing_leaves_the_panel_to_a_tree` and
+  `repair6_script_holds_panel_and_takes_over_from_tree`. Five fail in the same way in the program before this change:
+  `the_saves_are_a_folder_of_the_session_and_no_other` in `services.rs`, and in `solves.rs` `a_solve_that_is_open_somewhere_is_marked`,
+  `an_entry_says_only_what_was_looked_at`, `only_the_folder_of_the_solves_is_read` and
+  `last::a_solve_that_does_not_open_is_told_and_nothing_takes_its_place`.
+- Did not run: anything on Windows or with a window, the opening on the owner's desktop or on the laptop of run 2, and a solve that a person or an
+  agent made over many hours.
+- The change is on a critical path, so it needs its one read by somebody who did not write it before it merges.
