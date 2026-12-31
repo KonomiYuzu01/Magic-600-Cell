@@ -611,7 +611,7 @@ class ChromeOpening(unittest.TestCase):
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions }", chrome)
         # ADR-D03 C23: a drawn Local has its own line; one that is not drawn says so and names no gesture.
-        self.assertIn('        if (Frame.LocalDrawn)\n            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));\n'
+        self.assertIn('        if (Frame.LocalDrawn)\n            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session), ViewLines.Zoom(HostLibrary.Local));\n'
                       '        else\n            Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);\n', chrome)
         self.assertIn("public Rect2I LocalOpening() => Pixels(Frame.LocalOpening);", chrome)
         program = text(ROOT / "tools" / "looklab" / "tests" / "Program.cs")
@@ -1207,7 +1207,7 @@ class GripKeycapsRun(unittest.TestCase):
                       for n, cap in enumerate(carried)]
             legend = "whole outline: bound here" + (" · corner mark: changed meaning since the grip frame changed"
                                                     if changed else "")
-            keycaps = dict(shown=shown, header=f"Key set: default · pointer over Local · no modifier held · grip: cap C151, "
+            keycaps = dict(shown=shown, header=f"Key set: default · with Local chosen · no modifier held · grip: cap C151, "
                            f"frame {frame}", legend=legend, grip=carried, stamps=stamps)
             return {"do": step, "grip": dict(cap=150, frame=frame, keys=keys), "keycaps": keycaps}
 
@@ -1218,7 +1218,7 @@ class GripKeycapsRun(unittest.TestCase):
         self.assertEqual(check(dumps, {}, "wj-ia-300"), [])
         dumps[2]["keycaps"]["grip"][0]["changed"] = True
         dumps[2]["keycaps"]["stamps"][1]["x"] = 500
-        dumps[4]["keycaps"]["header"] = "Key set: default · pointer over Local · no modifier held"
+        dumps[4]["keycaps"]["header"] = "Key set: default · with Local chosen · no modifier held"
         dumps[3]["keycaps"]["shown"] = True
         problems = check(dumps, {}, "wj-ia-300")
         self.assertTrue(any("marks ['J', 'K', 'L'], not the re-bound keys ['K', 'L']" in p for p in problems))

@@ -81,8 +81,6 @@ internal static partial class Program
         Check(player.Contains("case CapMapControl map when CapLayout.Clicked(wanted) is int cap && map.CellRect(cap) is Rect2 cell:", StringComparison.Ordinal), "click_text does not find cap map cells");
         // The map draws what it drew: each cell's N_c numeral.
         Check(Read("app/Chrome/Ui/CapMapControl.cs").Contains("Map.Numeral(", StringComparison.Ordinal), "the cap map no longer draws N_c");
-        // The mode cell shows no glyph stand-in ("J", as the views' marks read) without the icon font.
-        Check(Read("app/Chrome/Ui/ChromeFrame.cs").Contains("if (ChromeIcons.Glyph(modeGlyph) != null)", StringComparison.Ordinal), "the mode cell still shows its glyph's stand-in");
     }
 
     // A10: Local read "Cut slice at cap 0 (blocked)" before any cap was named.
@@ -203,7 +201,7 @@ internal static partial class Program
         Check(keys.Resolve("Shift+Slash", new[] { Keymap.Global }) is { Command: "help.open", Argument: HelpCatalog.Keys }, "Shift+/ is not the key list");
         Check(Read("app/Live/SampleMount.cs").Contains("new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys }", StringComparison.Ordinal), "the sample's key map still holds F1");
         string shell = RunFixRepo("renderer/shell/project/ShellChrome.cs");
-        Check(shell.Contains("keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys };", StringComparison.Ordinal) && shell.Contains("keyMap = sample.Keys;", StringComparison.Ordinal), "the two modes' key maps differ");
+        Check(shell.Contains("keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, ", StringComparison.Ordinal) && shell.Contains("keyMap = sample.Keys;", StringComparison.Ordinal), "the two modes' key maps differ");
         Check(shell.Contains("Key map: hold {keyMap?.ShowKey", StringComparison.Ordinal), "the top bar's words do not follow the key map's key");
         // Local's hint still names the palette's own key in sample mode, routed from F1's binding.
         Check(shell.Contains("string? taken = keymap.Bindings.FirstOrDefault(b => b.Command == \"help.open\" && b.Argument == null)?.Key;", StringComparison.Ordinal), "the hint's route lost F1");
@@ -216,10 +214,10 @@ internal static partial class Program
         string shell = RunFixRepo("renderer/shell/project/ShellChrome.cs");
         Check(shell.Contains("palette.Closed += () => frame.Unsay(line => line.EndsWith(KeyNotice.Separator + registry.Commands[\"command.find\"].Label, StringComparison.Ordinal));", StringComparison.Ordinal), "the palette's notice stays after it closes");
         var cell = new SessionCellModel();
-        cell.Update(new SessionFacts(0, 0, 0, null, null, null, "sample session", "600-cell-Full sample", null, Sample: true), false, false);
+        cell.Update(new SessionFacts(0, 0, 0, null, null, null, "sample session", "600-cell-Full sample", null, Sample: true));
         foreach (string name in new[] { "revision", "state hash" })
             Check(cell.Facts().Single(f => f.Name == name) is { Value: SessionCellModel.SampleWord, Waiting: true }, "the sample's " + name);
-        cell.Update(new SessionFacts(0, 0, 0, null, null, null, null, null, null), false, false);
+        cell.Update(new SessionFacts(0, 0, 0, null, null, null, null, null, null));
         Check(cell.Facts().Single(f => f.Name == "revision") is { Value: SessionCellModel.Waits, Waiting: true }, "outside the sample a fact no longer waits for its row");
         Check(RunFixRepo("renderer/shell/project/D02/ShellSession.cs").Contains("Sample: sampleOn", StringComparison.Ordinal), "the shell does not say the facts are the sample's");
         var moves = new MoveHistory();

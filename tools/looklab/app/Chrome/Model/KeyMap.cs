@@ -48,7 +48,7 @@ public static class KeyMapModel
     public const string Host = "host";
     public static readonly IReadOnlyDictionary<string, string> Where = new Dictionary<string, string>
     {
-        ["global-view"] = "pointer over Global", ["local-view"] = "pointer over Local", ["editor"] = "in the editor", ["preview"] = "a preview is open", [Host] = "this window",
+        ["global-view"] = "with Global chosen", ["local-view"] = "with Local chosen", ["editor"] = "in the editor", ["preview"] = "a preview is open", [Host] = "this window",
     };
 
     // K2 P2 (the owner's pick B1.7): the same where the keys follow the view that was chosen and not the pointer.
@@ -157,7 +157,7 @@ public static class KeyMapModel
             if (here is { } binding) return Cap(IsTwist(binding.Command) ? KeyCapState.Twist : KeyCapState.Bound, Label(binding, registry), binding.Context);
             if (host != null && host.TryGetValue(full, out string? own)) return Cap(KeyCapState.Bound, own, Host);
             if (seats != null && plain && seats.OfKey(k.Key) is { } entry) return Cap(KeyCapState.Bound, entry.Label, SeatKeys.Context) with { Legend = k.Legend + " " + entry.Glyph };
-            // Bound, but not where the pointer is: the cap says where it acts.
+            // Bound, but not in the chosen place: the cap says where it acts.
             if (keymap.Bindings.FirstOrDefault(b => b.Key == full) is { } other) return Cap(KeyCapState.OutOfContext, Label(other, registry), other.Context);
             return Cap(KeyCapState.Unbound, null, null);
         }).ToArray()).ToArray();

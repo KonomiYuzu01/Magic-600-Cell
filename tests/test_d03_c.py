@@ -103,7 +103,7 @@ class BasePick(unittest.TestCase):
         cell = selection // 433 if selection is not None else 0
         if anchors is None:
             anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}
-        status = (self.c.hover_name({"piece": hover, "sticker": hover, "slot": hover}) + "  ·  J K L: twist"
+        status = (self.c.hover_name({"piece": hover, "sticker": hover, "slot": hover}) + "  ·  revision 3"
                   if hover is not None else "nothing hovered")
         return {"do": step, "sample": True, "lines": [["frame", words] for words in said],
                 "pick": {"selection": sel, "hover": hov, "asked": 3, "hits": 2, "misses": 1, "stale": 0, "dropped": 0},
@@ -468,15 +468,16 @@ class PaneMarks(unittest.TestCase):
         self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
 
     def good(self) -> list[dict]:
-        order = [self.c.PRACTICE, self.c.EXPLORE, self.c.COLOURS]  # Global's order: the session's marks, then Explore's
         dumps = []
         for i, step in enumerate(self.c.MARKS_STEPS):
             wanted = self.c.MARKS_WANTED.get(i) or self.c.MARKS_WANTED.get(i - 1 if i - 1 in self.c.MARKS_WANTED else 3, set())
-            frame = [w for w in order if w in wanted]
+            frame = sorted(wanted)
+            explore, practice = self.c.MARKS_BAND.get(i) or self.c.MARKS_BAND.get(i - 1 if i - 1 in self.c.MARKS_BAND else 3)
             rows = [{"pane": "preview", "words": list(frame)}] if i >= 3 else []
             if i >= 12:
                 rows.append({"pane": "document", "words": list(frame)})
-            dumps.append({"do": step, "sample": True, "d03": {"c_views": {
+            dumps.append({"do": step, "sample": True, "explore": {"on": explore, "band": explore},
+                          "session": {"practice": {"on": practice, "band": practice}}, "d03": {"c_views": {
                 "outline": {"revision": 1}, "frame_marks": frame, "pane_marks": rows}}})
         return dumps
 
@@ -493,8 +494,6 @@ class PaneMarks(unittest.TestCase):
 
     def test_the_marks_words_are_the_models_own(self):
         model = LAB / "app" / "Chrome" / "Model"
-        self.assertIn(f'"{self.c.EXPLORE}"', text(model / "Explore.cs"))
-        self.assertIn(f'"{self.c.PRACTICE}"', text(model / "SessionCells.cs"))
         self.assertIn(f'"{self.c.COLOURS}"', text(model / "ColourMark.cs"))
 
     def test_a_good_run_passes(self):
@@ -504,7 +503,8 @@ class PaneMarks(unittest.TestCase):
         cases = {
             "the preview pane's head is not shown": lambda d: d[5]["d03"]["c_views"].update(pane_marks=[]),
             "pane's head carries": lambda d: d[10]["d03"]["c_views"]["pane_marks"][0]["words"].pop(),
-            "Global's frame-wide marks are": lambda d: d[14]["d03"]["c_views"]["frame_marks"].append(self.c.EXPLORE),
+            "Global's frame-wide marks are": lambda d: d[14]["d03"]["c_views"]["frame_marks"].append("another"),
+            "the band says": lambda d: d[7]["explore"].update(band=False),
             "the revision moved": lambda d: d[7]["d03"]["c_views"]["outline"].update(revision=2),
             "outside sample mode": lambda d: d[2].update(sample=False),
         }
@@ -519,7 +519,7 @@ class PaneMarks(unittest.TestCase):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         self.assertIn("PanelContainer chip = MarkChip(tokens, ShowLabels, new ViewMark(glyph, text, colourToken, tooltip));", frame)
         self.assertIn("PanelContainer chip = ViewFrame.MarkChip(Tokens, Labels, mark);", frame)
-        self.assertIn("public static readonly IReadOnlyList<string> PaneMarkSlots = new[] { ExploreState.Slot, PracticeMark.Slot, ColourMark.Slot };", frame)
+        self.assertIn("public static readonly IReadOnlyList<string> PaneMarkSlots = new[] { ColourMark.Slot };", frame)
         head = frame[frame.index('var paneMarks = new HBoxContainer { Name = "PaneMarks"'):]
         self.assertLess(head.index("tabs.AddChild(paneMarks);"), head.index("tabs.AddChild(new BindingChip(active, binding));"))
         self.assertIn("Global.MarksChanged += QueuePaneMarks;", frame)
@@ -1513,7 +1513,7 @@ class CaptureViews(unittest.TestCase):
         self.assertIn('choose.Name = "Scope" + scope;', text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
         self.assertIn('ViewName = name; Name = name + "Frame";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         clicks = [step.get("click_control") or step.get("hover_control") for step in self.script["steps"] if "click_control" in step or "hover_control" in step]
-        self.assertEqual(clicks, ["DockRail_history_sample", "HistoryEntry1", "HistoryEntry3", "GlobalFrame", "DockRail_inspector", "ScopeGlobal"])
+        self.assertEqual(clicks, ["DockRail_history_sample", "HistoryEntry1", "HistoryEntry3", "DockRail_inspector", "ScopeGlobal"])
         # The d03-ui lane holds the entry's name on a followed dock.
         check = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertIn("history.List.FindChild(HistoryPanel.EntryName(0), true, false) is Label named && named.Text == moves.Entries[0].Name", check)
@@ -3264,11 +3264,11 @@ class C23ViewLines(unittest.TestCase):
         # The Python mirror the window run uses agrees with the model's rules.
         c = imported("d03_c")
         self.assertEqual((c.LINES_CAP, c.LINES_JOIN), (96, "  \u00b7  "))
-        self.assertEqual((c.gestures_kept(c.LINES_POINTER + c.LINES_KEYS), c.gestures_kept(c.LINES_POINTER)), (5, 5))
+        self.assertEqual(c.gestures_kept(c.LINES_POINTER), 5)
         self.assertEqual((c.gestures_kept(c.LINES_POINTER, 15), c.gestures_kept(c.LINES_POINTER, 14), c.gestures_kept([])), (1, 0, 0))
-        self.assertEqual([c.gesture_icon(words) for words in c.LINES_POINTER + c.LINES_KEYS],
+        self.assertEqual([c.gesture_icon(words) for words in c.LINES_POINTER + ["Enter: next"]],
                          ["gesture.drag", "gesture.drag", "gesture.wheel", "gesture.drag", "gesture.click", "gesture.click",
-                          "gesture.drag", "bind.key", "bind.key"])
+                          "gesture.drag", "bind.key"])
         self.assertEqual([c.zoom_words(1, None), c.zoom_words(1, 14.2), c.zoom_words(2, None), c.zoom_words(1.1 ** 3, 55.65),
                           c.zoom_words(.5, 14.2), c.zoom_words(16, 14.222), c.zoom_words(16, 18), c.zoom_words(1, .5)],
                          [None, None, "zoom \u00d72", "zoom \u00d71.33", "zoom \u00d70.5", "zoom \u00d716 asked, \u00d714.2 drawn",
@@ -3306,8 +3306,9 @@ class C23ViewLines(unittest.TestCase):
         quoted = lambda words: "{ " + ", ".join(f'"{word}"' for word in words) + " }"
         self.assertIn("public static readonly string[] Pointer = " + quoted(c.LINES_POINTER[:4]) + ";", lines)
         self.assertIn("public static readonly string[] WithSession = " + quoted(c.LINES_POINTER[4:]) + ";", lines)
-        self.assertIn("public static readonly string[] TwistKeys = " + quoted(c.LINES_KEYS) + ";", lines)
-        self.assertIn("(pointer ? Pointer : Array.Empty<string>()).Concat(pointer && session ? WithSession : Array.Empty<string>()).Concat(keys ? TwistKeys : Array.Empty<string>()));", lines)
+        # The keys stand in the row of key caps at the bottom, once for the whole window (the owner's Q2.2).
+        self.assertNotIn("TwistKeys", lines)
+        self.assertIn("(pointer ? Pointer : Array.Empty<string>()).Concat(pointer && session ? WithSession : Array.Empty<string>()));", lines)
         self.assertIn("ShellJumble.On ? (ShellJumble.Zoom.Target(view), ShellShape.ZoomLimit(view)) : (1, null);", lines)
         # The words are true to the shell's input: the drags' bindings, the pan, the wheel, the pick and the menu.
         camera = text(PROJECT / "D02" / "ShellCamera.cs")
@@ -3334,11 +3335,11 @@ class C23ViewLines(unittest.TestCase):
         self.assertIn("shape[3] = (float)Math.Min(zoom * factor, CoreZoomMax);", shape)
         chrome = text(PROJECT / "ShellChrome.cs")
         describe = chrome[chrome.index("    private void DescribeViewLines()"):chrome.index("    private void Describe()")]
-        for line in ("Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),",
+        for line in ("Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session),",
                      'ViewValues.Join(Revision is { } shown ? "revision " + shown.ToString(CultureInfo.InvariantCulture) : null, '
                      'ViewLines.Zoom(HostLibrary.View)));',
                      'Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);',
-                     "Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));",
+                     "Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session), ViewLines.Zoom(HostLibrary.Local));",
                      'Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);',
                      "if (_linesSaid == LinesNow()) return;"):
             self.assertIn(line, describe)
@@ -3363,8 +3364,8 @@ class C23ViewLines(unittest.TestCase):
         for step, do in enumerate(c.LINES_STEPS):
             asked = c.LINES_ASKED.get(step) or c.LINES_ASKED.get(step + 1) or (1, 1)
             lines, status, screen = {}, {}, []
-            for view, factor, keys, most in (("Global", asked[0], c.LINES_KEYS, 55.65), ("Local", asked[1], [], limit)):
-                every = c.LINES_POINTER + keys
+            for view, factor, most in (("Global", asked[0], 55.65), ("Local", asked[1], limit)):
+                every = c.LINES_POINTER
                 shown = [[c.gesture_icon(words), words] for words in every[:c.gestures_kept(every)]]
                 lines[view] = {"row": True, "shown": shown, "glyphs": len(shown) if glyphs else 0, "all": c.LINES_JOIN.join(every),
                                "zoom": {"asked": factor, "limit": most}}
@@ -3409,7 +3410,7 @@ class C23ViewLines(unittest.TestCase):
         self.assertTrue(any(problem.startswith("step 3: Global's gesture row shows")
                             for problem in broken(lambda d: lines(d, 3, "Global")["shown"].append(["gesture.click", "right click: menu"]))))
         self.assertTrue(any(problem.startswith("step 3: Global's row names")
-                            for problem in broken(lambda d: lines(d, 3, "Global").update(all=c.LINES_JOIN.join(c.LINES_POINTER)))))
+                            for problem in broken(lambda d: lines(d, 3, "Global").update(all=c.LINES_JOIN.join(c.LINES_POINTER[:-1])))))
         self.assertTrue(any(problem.startswith("step 7: Local's row draws 3 glyphs") for problem in broken(lambda d: lines(d, 7, "Local").update(glyphs=3))))
         self.assertTrue(any(problem.startswith("step 9: Global's status line still carries ['drag: turn view']")
                             for problem in broken(lambda d: status(d, 9).update(Global="nothing hovered" + c.LINES_JOIN + "drag: turn view" + c.LINES_JOIN + "revision 0"))))

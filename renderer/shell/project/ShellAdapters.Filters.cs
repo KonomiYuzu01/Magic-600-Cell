@@ -96,6 +96,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _filter.Forget();
         if (_seat is { } seat)
         {
+            seat.Frame.States.Say(Special.Filter, null);
             seat.Feed.Received -= Received;
             seat.Frame.Recoloured -= Redraw;
             seat.Frame.Rebuilt -= Dress;
@@ -223,11 +224,13 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         if (sign != _signed)
         {
             _signed = sign;
+            // Q1.4: the band above the views says it, and its button shows every piece again.
+            _seat?.Frame.States.Say(Special.Filter, StateBand.Filter(sign), () => Pressed(host => _filter.Everything(host), UserEvent.Click("focus layer band")));
             Dress();
         }
     }
 
-    // Both views say that a focus layer is on, and whether their picture is of an earlier state.
+    // While a focus layer is on, both views have the button for the pieces outside it.
     private void Dress()
     {
         foreach (var old in _signs.Where(GodotObject.IsInstanceValid))
@@ -251,7 +254,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             entry.SetMeta(Sign, true);
             entry.Pressed += Open;
         }
-        if (_signed is not var (text, token, more))
+        if (_signed == null)
         {
             return;
         }
@@ -261,10 +264,6 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             {
                 continue;
             }
-            var chip = SessionWidgets.Chip(text, seat.Frame.Tokens.C(token), more);
-            chip.Name = Sign;
-            view.Tools.AddChild(chip);
-            _signs.Add(chip);
             if (Look is not { } look)
             {
                 continue;

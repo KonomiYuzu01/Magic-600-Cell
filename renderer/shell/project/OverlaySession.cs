@@ -281,7 +281,7 @@ public sealed partial class OverlaySession
         foreach (OverlayLeft entry in left) window.Feed.Console.Log(Line(entry));
         if (_notice != null) window.Feed.Console.Log(_notice);
         window.Feed.Jobs.Changed += JobsChanged;
-        // Safe mode is already shown by its chip in the top bar, whose tooltip holds SafeModeLine; Console keeps the line.
+        // Safe mode is already said by the band above the views, in SafeModeLine; Console keeps the line.
         string? said = SafeMode ? null : _notice ?? (left.Count == 0 ? null : left.Count == 1 ? Line(left[0]) : left.Count + " customisations are not in use; the Console says why");
         _notice = null;
         // A warning of the start itself keeps its place; the Console has every line.

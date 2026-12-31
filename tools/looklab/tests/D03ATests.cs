@@ -807,28 +807,22 @@ internal static partial class Program
         Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
     }
 
-    // A14 (ADR-D03.30, ADR-D03.36; the read of block 3): the contexts a key is resolved in. As it was: the host's, the
-    // hovered view's, the view hovered last, the global context. Where the host names the routed view's context and no
-    // view is hovered and none was, that context stands in, so X resolves to its row on a rail cell from the first
-    // press; a hovered view, or the view hovered last, still comes first.
+    // The owner's Q2.2 (it changes ADR-D01.19 and ADR-D03.36): a key is resolved in the host's contexts, then the view that was chosen,
+    // then the global context. The pointer has no part in it.
     private static void D03A14AViewKeyOnARailCellBeforeAnyHover()
     {
-        static string Chain(IEnumerable<string>? host, string? hovered, string? focused, string? routed = null) => string.Join(" ", Keymap.Chain(host, hovered, focused, routed));
-        Equal(Chain(null, null, null), "global", "the chain with nothing hovered");
-        Equal(Chain(new[] { "editor" }, "local-view", "global-view"), "editor local-view global-view global", "the chain as it was");
-        Equal(Chain(null, "global-view", "global-view"), "global-view global", "a view hovered now and last is named once");
-        Equal(Chain(null, null, null, "global-view"), "global-view global", "the routed view stands in");
-        Equal(Chain(new[] { "editor" }, null, null, "global-view"), "editor global-view global", "the host's contexts still come first");
-        Equal(Chain(null, "local-view", null, "global-view"), "local-view global", "a hovered view comes before the routed one");
-        Equal(Chain(null, null, "local-view", "global-view"), "local-view global", "the view hovered last comes before the routed one");
+        static string Chain(IEnumerable<string>? host, string? chosen) => string.Join(" ", Keymap.Chain(host, chosen));
+        Equal(Chain(null, null), "global", "the chain with no view chosen");
+        Equal(Chain(new[] { "editor" }, "local-view"), "editor local-view global", "the host's contexts come first");
+        Equal(Chain(null, "global-view"), "global-view global", "the chosen view");
 
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
             registry.AddRows(Read(rows));
         Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
-        Check(keys.Resolve("X", Keymap.Chain(null, null, null)) == null, "X runs a row with no view context");
-        Equal(keys.Resolve("X", Keymap.Chain(null, null, null, "global-view"))?.Command, BlockKeys.ProtectRow, "X with the routed view standing in");
-        // No key means one thing in the global context and another over Global, so the stand-in changes no key's row.
+        Check(keys.Resolve("X", Keymap.Chain(null, null)) == null, "X runs a row with no view context");
+        Equal(keys.Resolve("X", Keymap.Chain(null, "global-view"))?.Command, BlockKeys.ProtectRow, "X with Global chosen");
+        // No key means one thing in the global context and another in Global, so the choice changes no other key's row.
         foreach (Binding binding in keys.Bindings.Where(b => b.Context == "global-view"))
             Check(keys.Bindings.All(other => other.Key != binding.Key || other.Context != Keymap.Global), binding.Key + " is bound in the global context and over Global");
     }

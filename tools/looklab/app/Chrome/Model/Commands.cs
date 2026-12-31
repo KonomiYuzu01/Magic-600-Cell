@@ -115,22 +115,19 @@ public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEnt
 }
 
 // The default keymap (ADR-D01.19 to ADR-D01.21): single keys scoped by context, and the radial menus. A key is
-// looked up in the hovered view's context first and then in the global one, so a view key and a command key
+// looked up in the chosen view's context first and then in the global one, so a view key and a command key
 // never collide. User overrides are a second file of the same form, applied over the defaults.
 public sealed class Keymap
 {
     public const string Global = "global";
 
-    // The contexts a key is resolved in, first to last (ADR-D01.19): the host's, the hovered view's, the view hovered
-    // last, then the global context. `routed` is the context of the view a key goes to where no view is hovered and
-    // none was (ADR-D03.36: Global); null leaves that step out, as it was before ADR-D03.
-    public static IReadOnlyList<string> Chain(IEnumerable<string>? host, string? hovered, string? focused, string? routed = null)
+    // The contexts a key is resolved in, first to last (ADR-D01.19 as the owner's answer Q2.2 changes it): the host's, the chosen
+    // view's, then the global context.
+    public static IReadOnlyList<string> Chain(IEnumerable<string>? host, string? chosen)
     {
         var chain = new List<string>();
         if (host != null) chain.AddRange(host);
-        if (hovered != null) chain.Add(hovered);
-        if (focused != null && !chain.Contains(focused)) chain.Add(focused);
-        if (hovered == null && focused == null && routed != null && !chain.Contains(routed)) chain.Add(routed);
+        if (chosen != null) chain.Add(chosen);
         chain.Add(Global);
         return chain;
     }
@@ -235,7 +232,7 @@ public sealed class Keymap
         return new RadialEntry(command, argument, label);
     }
 
-    // The first context of the chain that binds the key wins: the hovered view, then the focused one, then global.
+    // The first context of the chain that binds the key wins: the chosen view, then global.
     public Binding? Resolve(string key, IEnumerable<string> contexts)
     {
         foreach (string context in contexts)

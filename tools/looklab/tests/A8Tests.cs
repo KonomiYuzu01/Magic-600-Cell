@@ -23,8 +23,8 @@ internal static partial class Program
         var model = new FrameModel(); model.Bring("steps");
         var row = K2PanelsRow(model, 960, A8Panel(960, false), A8Panel(960, true));
         Equal(row.Left, 0, "Library must fold beside S1 at 960x600");
-        K2P4InOrder(A8Frame, "a rail lights only a mounted panel", "private void SideDock(", "if (width == 0) return;",
-            "p.Id == shown", "dockTabs[open.Id].Tab.SetPressedNoSignal(true)");
+        K2P4InOrder(A8Frame, "a rail lights only a mounted panel", "private void SideDock(", "if (width == 0 || open == null",
+            "private PanelContainer SideBox(", "dockTabs[open.Id].Tab.SetPressedNoSignal(true)");
         Check(!A8Frame.Contains("button.SetPressedNoSignal(shown == panel.Id)"), "a rail lights before the widths are known");
     }
 
@@ -104,19 +104,16 @@ internal static partial class Program
         Check(model.PressRail(DockSide.Right, "slot.1", true), model.Refusal ?? ""); Equal(model.Docks[DockSide.Right].Open, null); Equal(Fit(960), (true, false));
         // A command that opens a panel shows it too.
         model.RevealDock(DockSide.Right, "slot.1", true); Equal(Fit(960), (false, true)); model.RevealDock(DockSide.Left, "library", true); Equal(Fit(960), (true, false));
-        // Alone, each panel has its room in every layout from the least window up. Only the steps beside a layout of panes can
-        // take it, and then the frame says so at each press.
+        // Alone, each panel has its room in every layout from the least window up. Where only the steps beside a layout of panes can
+        // take it, the panel lies over the views (Q2.1).
         foreach (var (name, layout) in K2PanelsLayouts().Where(one => !one.Name.EndsWith(" with the steps", StringComparison.Ordinal)))
         foreach (int height in new[] { 600, 720 })
         for (int width = 960; width <= 1600; width += 4)
         foreach (bool draws in new[] { false, true })
             Check(K2PanelsRow(layout, width, A8Panel(width, draws, 0, height), null).Left > 0 && K2PanelsRow(layout, width, null, A8Panel(width, draws, 0, height)).Right > 0,
                 $"{name} {width}x{height}: no room for a panel alone (draws: {draws})");
-        int asks = model.Asks; model.PressRail(DockSide.Right, "slot.1", true, away: true); Equal(model.Asks, asks + 1, "a press that no one hears");
-        K2P4InOrder(A8Frame, "a panel without room is not told", "private void TellNoRoom()", "asksHeard == Model.Asks) return;", "away.Contains(side)", "needs a wider window", "private HBoxContainer SideRail(");
-        Check(K2P4Body(A8Frame, "private void Build()").Contains("TellNoRoom();"), "no one asks for it");
-        K2P4InOrder(A8Frame, "the frame does not tell the press that a panel has no room", "!away.Contains(side)) return false;", "away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left)",
-            "Model.PressRail(side, panel.Id, Folds(side), away.Contains(side))");
+        K2P4InOrder(K2P4Body(A8Frame, "private void Build()"), "a panel that was asked for and has no room is not shown", "away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left)", "Model.Asked is { } asked && away.Remove(asked)", "overLeft = true; else overRight = true;");
+        K2P4InOrder(A8Frame, "the frame does not tell the press that a panel has no room", "Model.PressRail(side, panel.Id, Folds(side) && !Sizes.Pinned(Workspace, panel.Id), away.Contains(side))");
     }
 
     private static void A8Release()
@@ -183,10 +180,10 @@ internal static partial class Program
 
     private static void A8Round()
     {
-        Equal(FrameFit.SideDockWidth(184, 1280, 720, .16, true), 82, "a fractional panel loses its last pixel");
-        Equal(FrameFit.SideDockWidth(184, 1440, 720, .16, false), 92, "an exact half gains a pixel");
-        Equal(FrameFit.SideDockWidth(184, 1296, 600, .16, true), 69, "an exact width gains a pixel from two divisions");
-        Equal(FrameFit.SideDockWidth(230, 1920, 1080, .16, false), 230);
+        Equal(FrameFit.SideDockWidth(184, 1280, 720, .16), 82, "a fractional panel loses its last pixel");
+        Equal(FrameFit.SideDockWidth(184, 1440, 720, .16), 92, "an exact half gains a pixel");
+        Equal(FrameFit.SideDockWidth(184, 1296, 600, .16), 69, "an exact width gains a pixel from two divisions");
+        Equal(FrameFit.SideDockWidth(230, 1920, 1080, .16), 230);
     }
 
     private static void A8Refusal()

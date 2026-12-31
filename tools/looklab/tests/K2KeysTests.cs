@@ -171,8 +171,8 @@ internal static partial class Program
         views.Take(ViewChoice.Global); Equal((views.Chosen, views.Last, told), (ViewChoice.Global, ViewChoice.Global, 3));
         Equal(ViewChoice.Context(null), null); Equal(ViewChoice.Context(ViewChoice.Global), "global-view"); Equal(ViewChoice.Context(ViewChoice.Local), "local-view");
         // With no view chosen the key map's chain holds no view, wherever the pointer is.
-        Sequence(Keymap.Chain(null, ViewChoice.Context(null), null), new[] { Keymap.Global });
-        Sequence(Keymap.Chain(null, ViewChoice.Context(ViewChoice.Local), null), new[] { "local-view", Keymap.Global });
+        Sequence(Keymap.Chain(null, ViewChoice.Context(null)), new[] { Keymap.Global });
+        Sequence(Keymap.Chain(null, ViewChoice.Context(ViewChoice.Local)), new[] { "local-view", Keymap.Global });
     }
 
     private static void K2KeysAMeasuredRunKeepsItsKeys()
@@ -180,10 +180,9 @@ internal static partial class Program
         var views = new ViewChoice(kept: true); Equal(views.Chosen, ViewChoice.Global);
         views.End(); Equal(views.Chosen, ViewChoice.Global, "a run with nobody before it lost its view");
         views.Take(ViewChoice.Local); views.End(); Equal(views.Chosen, ViewChoice.Local);
-        // Its keys go where they went, to the view under the pointer, and choosing moves no focus.
+        // Its keys go to the view that is chosen, as in every window (Q2.2), and choosing moves no focus.
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
-        Check(frame.Contains("private ViewChoice? Made => choice is { Kept: false } ? choice : null;", StringComparison.Ordinal)
-            && frame.Contains("if (!chosen.Kept && IsInsideTree()) GetViewport().GuiReleaseFocus();", StringComparison.Ordinal), "a measured run's keys or focus moved");
+        Check(frame.Contains("if (!choice.Kept && IsInsideTree()) GetViewport().GuiReleaseFocus();", StringComparison.Ordinal), "a measured run's focus moved");
     }
 
     private static Keymap K2Keys(CommandRegistry registry) => Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
@@ -416,7 +415,7 @@ internal static partial class Program
         // The frame's rows, its border and its notices follow the choice; a letter that a panel left is not run either.
         K2P4InOrder(K2P4Body(frame, "public bool Press(string key)\n    {"), "a letter that a panel left", "bool waits = OpenOverlay == null && KeysWait && InputRoutes.Single(key);", "if (!waits && ", "HostKeys.TryGetValue(",
             "if (waits) { KeyWaits?.Invoke(key); return false; }", "Keys?.Resolve(key, KeyContexts())");
-        Check(frame.Contains("ViewChoice.Context(made.Chosen), null)", StringComparison.Ordinal) && frame.Contains("view.SetFocused(chosen.Chosen == view.ViewName);", StringComparison.Ordinal), "the frame does not follow the choice");
+        Check(frame.Contains("ViewChoice.Context(choice.Chosen))", StringComparison.Ordinal) && frame.Contains("view.SetFocused(choice.Chosen == view.ViewName);", StringComparison.Ordinal), "the frame does not follow the choice");
         Check(chrome.Contains("Routes = new WindowInput(frame, () => keyMap, () => Tuning, WindowInput.Measured);", StringComparison.Ordinal), "the window has no choice");
         K2P4InOrder(chrome, "the rows", "case ViewChoice.GlobalRow: Routes.Choose(ViewChoice.Global); break;", "case ViewPanes.LocalRow when argument == ViewChoice.Choose: frame.LocalHide.Set(false); Routes.Choose(ViewChoice.Local); break;", "case ViewPanes.LocalRow: frame.LocalHide.Toggle();");
     }

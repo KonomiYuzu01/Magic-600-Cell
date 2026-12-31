@@ -227,7 +227,7 @@ internal static partial class Program
     private static void K2PieceThePointerStaysThePuzzles()
     {
         string input = Repo(K2P4Shell + "Shell.Input.cs"), strip = Read("app/Chrome/Ui/PieceButtonsUi.cs");
-        K2P4InOrder(input, "a press on a button", "var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);", "if (beside) drawn = null;", "else if (over == null && !onMap && _frame.ViewUnder", "else if (!IsMenu(over)) Views.End();", "drawn != null && !onMap ? PressOn.View : PressOn.Panel;");
+        K2P4InOrder(input, "a press on a button", "var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);", "if (beside) drawn = null;", "else if (over == null && !onMap && _frame.ViewUnder", "else if (!IsMenu(over) && !_frame.KeepsChoice(down.Position)) Views.End();", "drawn != null && !onMap ? PressOn.View : PressOn.Panel;");
         // Such a press belongs to no view up to its release, whatever the pointer does; the next one is the view's again.
         var routes = new InputRoutes(); Check(!routes.Press(1, PressOn.Panel, null, false) && !routes.Dragging, "the view turns under a button"); Equal(routes.Release(1), null, "the release is a click in the view"); Check(routes.Press(1, PressOn.View, "Global", false) && routes.Dragging, "the view lost its own press"); Equal(routes.Release(1), "Global");
         // The wheel and the other buttons are not asked about it.

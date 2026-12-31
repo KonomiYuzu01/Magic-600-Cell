@@ -409,7 +409,8 @@ public sealed partial class ComponentGallery : VBoxContainer
         var chips = new HFlowContainer(); chips.AddThemeConstantOverride("h_separation", t.Px("space.3")); body.AddChild(chips);
         foreach (var role in new[] { ("committed", "state.committed"), ("preview", "state.preview"), ("script", "script.frame"), ("selection", "state.selected"), ("pending", "state.pending"), ("stale", "state.stale"), ("protected", "state.protected") })
             chips.AddChild(SessionWidgets.Chip(role.Item1, t.C(role.Item2), "The accent with this one role in " + t.Theme.Name));
-        foreach (string key in new[] { "Ctrl", "Enter", "F9" }) chips.AddChild(ChromeWidgets.KeyCap(key));
+        // A narrow pane can cut one at its edge: the pointer on it says the whole.
+        foreach (string key in new[] { "Ctrl", "Enter", "F9" }) { Control cap = ChromeWidgets.KeyCap(key); (cap.TooltipText, cap.MouseFilter) = (key, MouseFilterEnum.Pass); chips.AddChild(cap); }
         var revision = new Readout("SampleReadout", "readout.revision", "A readout cell: revision", tokens); revision.Set("r 0142"); chips.AddChild(revision);
         chips.AddChild(new GalleryDraw("lamp", "severity.ok", 1, tokens) { TooltipText = "Lamp: ready" });
         chips.AddChild(new GalleryDraw("lamp", "severity.warning", 1, tokens) { TooltipText = "Lamp: waiting" });

@@ -183,10 +183,10 @@ class LadderPane(unittest.TestCase):
                       "LearnPane.TryRow;", rows)
         self.assertRegex(rows, r"public string\? Unavailable\(string command, string\? argument\)\s*\{\s*if \(!Handles"
                                r"\(command, argument\)\)\s*\{\s*return null;")
-        # Try runs session.practice through the shell's own row path unless the views carry the practice mark.
+        # Try runs session.practice through the shell's own row path unless the band above the views names a practice copy.
         self.assertIn('private const string Practice = "session.practice"', rows)
         self.assertIn("ShellChrome.Run?.Invoke(Practice, null);", rows)
-        self.assertIn("PracticeMark.Slot", rows)
+        self.assertIn("frame.States.Has(Special.Practice)", rows)
         # The pane is asked of the frame by its id: a pane outside the shown layout is out of the scene tree, so a
         # search of the tree made both rows unavailable from every layout but Learn's (the capture lane's first play).
         self.assertIn("private static LearnPane? FindPane() => Find<ChromeFrame>()?.PaneContent(Learn) as LearnPane;", rows)
@@ -974,8 +974,8 @@ class LadderScript(unittest.TestCase):
             sys.path.remove(str(SHELL))
         card = next(row for row in load(LEARN / "levels.json")["levels"] if row["id"] == "LV3")["card"]
         task = next(row for row in load(LEARN / "fixtures.json")["fixtures"] if row["id"] == "lv3-residual")["task"]
-        on = {"on": True, "global": 1, "local": 1}
-        off = {"on": False, "global": 0, "local": 0}
+        on = {"on": True, "band": True}
+        off = {"on": False, "band": False}
 
         def dump(do, learn, practice, lines):
             row = {"do": do, "lines": [["frame", line] for line in lines], "session": {"practice": practice}}
@@ -1003,7 +1003,7 @@ class LadderScript(unittest.TestCase):
     def test_the_expectation_passes_a_good_run_and_names_each_fault(self):
         d03_e, good = self.dumps()
         self.assertEqual(d03_e.expect_ladder(good, {}, None), [])
-        d03_e, no_mark = self.dumps(practice_after={"on": True, "global": 0, "local": 0})
+        d03_e, no_mark = self.dumps(practice_after={"on": True, "band": False})
         self.assertTrue(any("practice" in problem for problem in d03_e.expect_ladder(no_mark, {}, None)))
         d03_e, silent = self.dumps(task_said=False)
         self.assertEqual(d03_e.expect_ladder(silent, {}, None), ["Try did not say the fixture's task"])
@@ -1018,7 +1018,7 @@ class LadderScript(unittest.TestCase):
                       "TextServer.AutowrapMode.WordSmart, SizeFlagsHorizontal = SizeFlags.ExpandFill }", frame)
         self.assertIn("if (task != null && Workspace != taskNotIn && !focus)", frame)
         self.assertIn("CheckTaskLine(frame, fault);", text(LAB / "app" / "Live" / "D03UiE.cs"))
-        d03_e, twice = self.dumps(second={"on": True, "global": 2, "local": 2})
+        d03_e, twice = self.dumps(second={"on": False, "band": False})
         self.assertTrue(any("second Try" in problem for problem in d03_e.expect_ladder(twice, {}, None)))
 
     def test_q6_the_ladder_writes_its_card_and_task_only_while_the_pane_is_shown(self):

@@ -107,7 +107,7 @@ internal sealed class WindowInput
         var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);
         if (beside) drawn = null;
         else if (over == null && !onMap && _frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);
-        else if (!IsMenu(over)) Views.End();
+        else if (!IsMenu(over) && !_frame.KeepsChoice(down.Position)) Views.End();
         var on = over != null ? (IsMenu(over) ? PressOn.Menu : PressOn.Dialog) : drawn != null && !onMap ? PressOn.View : PressOn.Panel;
         var own = (MouseButtonMask)(1 << ((int)down.ButtonIndex - 1));
         return _routes.Press((long)down.ButtonIndex, on, drawn, (down.ButtonMask & ~own & (MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle)) != 0);
@@ -124,7 +124,8 @@ internal sealed class WindowInput
 
     /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
     internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at);
-    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at);
+    // The record's panel, or a side panel's drawer: both lie over the views, and what is done there is not the view's.
+    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OnDrawer(at);
 
     internal void EndDrag() => _routes.EndDrag();
 

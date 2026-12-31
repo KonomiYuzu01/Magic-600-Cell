@@ -5,7 +5,8 @@ using System.Linq;
 namespace Magic600.Chrome;
 
 // K2 P2: who gets a key or a drag, by the owner's picks of 25 December 2026 (B1.3, B1.5, B1.6, B1.7). They stand over
-// ADR-D01.19, ADR-D03.30 and ADR-D03.50 (keys went to the view under the pointer) and over ADR-D03.53 (with nothing open
+// ADR-D01.19, ADR-D03.30 and ADR-D03.50 (keys went to the view under the pointer; since the owner's answer Q2.2 of 31 December 2026
+// they do so nowhere any more, in a measured run and in Look Lab neither) and over ADR-D03.53 (with nothing open
 // the first Esc readied the stop of a job, also while a preview stood).
 //
 //   the keyboard is ...            | letter, digit          | Enter      | Esc        | every other key
@@ -96,6 +97,10 @@ public sealed class InputRoutes
 
     // Whether being there gives up the view that was chosen.
     public static bool EndsChoice(InputPlace place) => place is not (InputPlace.View or InputPlace.Menu or InputPlace.Nowhere);
+
+    // Whether a press outside the views leaves the choice where it is: on a cell of the orbit rail and on the band of special states,
+    // since neither takes a key (Q2.2).
+    public static bool PressKeepsChoice(bool railCell, bool band) => railCell || band;
 
     // A letter or a digit by its name in the key map or, on another layout, by its place on the keyboard.
     public static bool Single(bool ctrl, bool alt, bool meta, string name, string? code) => !ctrl && !alt && !meta

@@ -20,7 +20,7 @@ internal sealed class PastAdapter : IPastHost
     public bool Handles(string command, string? arg) => PastView.Handles(command, arg);
     public string? Unavailable(string command, string? arg) => _view.Unavailable(command, arg, _seat?.Feed.Last != null);
     public void Take(CommandReceipt receipt) => _view.Take(receipt, this);
-    public void Closed() { _view.CloseSolve(this); DropPane(); }
+    public void Closed() { _view.CloseSolve(this); DropPane(); Tell(); }
     public void SelectionChanged(long? entry) => _view.Select(entry, this, UserEvent.Click("history"));
     public void Step(bool waits) => _view.Step(this, waits);
     public PaneRect? StageRect() => _panel?.StageRect();
@@ -29,7 +29,7 @@ internal sealed class PastAdapter : IPastHost
     public void Attach(AdapterSeat seat, Func<long, (int? Step, int Total)> describe, Func<long?> selected, Func<long?> present)
     { (_seat, _describe, _selected, _present) = (seat, describe, selected, present); _view.Changed += Sync; seat.Frame.Model.Changed += LayoutChanged; if (seat.Feed.Last is { } last) _view.Take(last, this); }
     public void Detach()
-    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); (_seat, _describe, _selected, _present) = (null, null, null, null); }
+    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); Tell(); (_seat, _describe, _selected, _present) = (null, null, null, null); }
 
     public void Execute(string command, string? arg, UserEvent? asked)
     {
@@ -49,7 +49,9 @@ internal sealed class PastAdapter : IPastHost
 
     private void DropPane() { if (_panel == null) return; _seat?.Frame.RemovePane(HistoryViews.Pane); if (GodotObject.IsInstanceValid(_panel)) _panel.QueueFree(); _panel = null; }
     private void LayoutChanged() { if (!_openingPane && _view.IsOpen && _seat is { } s && !s.Frame.Model.IsOpen(HistoryViews.Pane)) { _view.Close(this, UserEvent.Click("pane close")); DropPane(); } }
-    private void Sync() { if (!_view.IsOpen) DropPane(); else _panel?.Refresh(); }
+    private void Sync() { if (!_view.IsOpen) DropPane(); else _panel?.Refresh(); Tell(); }
+    // Q1.4: the band above the views says that one view shows the past, and of when.
+    private void Tell() => _seat?.Frame.States.Say(Special.Past, StateBand.Past(_view.IsOpen, _view.IsOpen ? _view.HeadLine(_describe ?? (_ => (null, 0))) : ""), () => Execute(HistoryViews.CloseRow, null, UserEvent.Click("band")));
 
     public string? OpenView(string view, string source, UserEvent? asked) => _seat is not { } seat ? SessionRows.NoSession
         : PastView.NotOpened(seat.Send(HistoryViews.OpenRow, $"{{\"view\":\"{view}\",\"source\":{{\"built_in\":\"{source}\"}}}}", asked));

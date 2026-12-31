@@ -167,7 +167,7 @@ internal static partial class Program
     {
         static int Words(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 
-        // A-41: safe mode is said by the chip alone (2 words in the bar, down from 2 + 8 = 10), with the sentence as its tooltip and in Console.
+        // A-41, as Q1.4 changes it: safe mode is said once, by the band above the views, and its line is in Console.
         foreach (bool asked in new[] { true, false })
         {
             var host = new K2C1Host(K2C1Studio) { Safe = !asked };
@@ -177,8 +177,8 @@ internal static partial class Program
             Check(window.Logged(OverlaySession.SafeModeLine), "safe mode line left Console");
         }
         string overlayAdapter = Repo("renderer/shell/project/ShellAdapters.Overlay.cs");
-        Check(overlayAdapter.Contains("SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, \"severity.warning\", OverlaySession.SafeModeLine)", StringComparison.Ordinal), "safe mode chip or tooltip missing");
-        Check(Words(OwnChanges.SafeChip) < Words(OwnChanges.SafeChip) + Words(OverlaySession.SafeModeLine), "safe mode bar words did not shrink");
+        Check(overlayAdapter.Contains("StateBand.SafeMode(Session.SafeMode, OverlaySession.SafeModeLine)", StringComparison.Ordinal), "the band does not say safe mode");
+        Check(StateBand.SafeMode(true, OverlaySession.SafeModeLine) is { } safe && safe.Words == OverlaySession.SafeModeLine && !safe.Tip.Contains(safe.Words, StringComparison.Ordinal), "the band says safe mode twice");
 
         // A-40: Resume says "No other solve in this folder." while a solve is open elsewhere, and "No solve yet." only when none is open.
         var empty = new SolveFolders(); empty.Look(); empty.Take(K2SolvesPage(empty, 0));

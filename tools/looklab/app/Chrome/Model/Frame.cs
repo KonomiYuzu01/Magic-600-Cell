@@ -66,9 +66,7 @@ public sealed class FrameModel
     // The side whose panel an act opened last. Where the window has no room for both side panels this one stays and the other gives
     // way (FrameFit.SidePanels). It is the window's own, and no part of an arrangement.
     public DockSide? Asked { get; private set; }
-    // How often a panel was asked for, so that the frame answers each time where even the panel alone has no room.
-    public int Asks { get; private set; }
-    private void Ask(DockSide side) { Asked = side; Asks++; }
+    private void Ask(DockSide side) => Asked = side;
     public event Action? Changed;
 
     private bool Refuse(string reason) { Refusal = reason; Safe.Raise(Changed); return false; }
@@ -163,6 +161,16 @@ public sealed class FrameModel
         dock.Revealed = null;
         if (dock.Open != id) Ask(side);
         return ToggleDock(side, id);
+    }
+
+    // Q2.1: the drawer over the views closes. The arrangement keeps its panel, which a wider window shows beside the views again.
+    public bool PutAway(DockSide side)
+    {
+        DockState dock = Docks[side];
+        if (dock.Revealed == null && Asked != side) return false;
+        dock.Revealed = null; if (Asked == side) Asked = null;
+        Refusal = null; Safe.Raise(Changed);
+        return true;
     }
 
     public bool ShowDock(DockSide side, string? id)

@@ -142,9 +142,9 @@ internal static partial class Program
     private static void K2RoomTheNarrowLibraryIsWhole()
     {
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), panel = Read("app/Chrome/Ui/SolveMacrosPanel.cs");
-        K2P4InOrder(frame, "the dock tells the panel", "FrameFit.SideDockContentLeast(Tokens.Px(\"dock.width\"))", "if (open.Content.Content is INarrow fits) { fits.Narrow(folds && width < FrameFit.SideDockContentLeast(");
+        K2P4InOrder(frame, "the dock tells the panel", "if (open.Content.Content is INarrow fits) fits.Narrow(width < FrameFit.SideDockContentLeast(");
         // The part that any line of it may take is less than the least dock by hand has at the reference window.
-        int dock = 230, least = FrameFit.SideDockWidth(dock, 1280, 720, .16, true); Check(.38 * dock <= least, $"a line of {.38 * dock} in a dock of {least}");
+        int dock = 230, least = FrameFit.SideDockWidth(dock, 1280, 720, .16); Check(.38 * dock <= least, $"a line of {.38 * dock} in a dock of {least}");
         K2P4InOrder(panel, "a name that is cut has no tooltip", "TooltipText = name + \"\\n\" + detail", "holder.TooltipText += \"\\n\" + SolveMacroWords.Effect(macro);", "(name.TooltipText, name.MouseFilter) = ");
         K2P4InOrder(panel, "a saved recording pushes the phases out of sight", "\"MicroLabel\", narrow); recLine.AddChild(told);", "if (narrow) told.CustomMinimumSize = new Vector2(Most, 0);", "place: narrow ? null : \"draft\", textSize: !narrow);");
         K2P4InOrder(panel, "the narrow list has one row", "scroll.CustomMinimumSize = new Vector2(0, tall);", "if (narrow) scroll.CustomMinimumSize = new Vector2(0, 2 * tall);"); Equal(Regex.Matches(panel, @"Fit\((naming, below|recTools, recLine|copy)\);").Count, 3, "a part does not fit the narrow dock");

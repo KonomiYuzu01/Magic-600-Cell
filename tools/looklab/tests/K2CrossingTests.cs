@@ -331,7 +331,7 @@ internal static partial class Program
         Equal(JumbleTint.Mode(settings), TintMode.ContactClass, "contact classes should arm on jumble_on");
         slot.Follow(JumbleState.Off(6), docks: false);
         Equal(JumbleTint.Mode(settings), TintMode.None, "contact classes still armed after jumble_off");
-        Equal(JumbleChrome.ModeCell(JumbleState.Off(6)), null, "mode cell still shown in jumble_off");
+        Equal(StateBand.Jumble(JumbleState.Off(6)), null, "the band still names Jumble in jumble_off");
 
         // Live ShellFilter uses SolveFilter's single mode guard; ShellCards follows Feed.Changed and ShellChrome drops preview slice and raw view on puzzle switch.
         string filterUi = Repo("renderer/shell/project/D02/ShellFilter.cs");

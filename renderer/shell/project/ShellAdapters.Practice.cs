@@ -25,14 +25,14 @@ internal static partial class ShellAdapters
 }
 
 /// <summary>Gives <see cref="PracticeWindow"/> the host's worker and this window's place on the screen, and keeps the one line under
-/// Local: a button that runs session.practice, or, in a copy, the words that say what it is.</summary>
+/// Local, a button that runs session.practice. In a copy the band above the views says what it is.</summary>
 internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
 {
-    private const string LineName = "PracticeCopyLine", ButtonName = "PracticeCopy", CopyTip = "Macros, roles, filters and scripts stay with the solve.";
+    private const string ButtonName = "PracticeCopy";
     // One for the program: a copy that runs is not forgotten when the frame or the host is another one.
     private readonly PracticeWindow _window;
     private AdapterSeat? _seat;
-    private ((string Words, bool Runs)? Line, string? Why)? _shown;
+    private (string? Line, string? Why)? _shown;
 
     public PracticeAdapter() => _window = new(Prepared, start => new CopyProcess(start));
 
@@ -82,21 +82,20 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     {
         if (_seat is not { } seat) return;
         var line = PracticeWindow.Own || For(false) is not null ? _window.Line(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) : null;
-        if (line is { Words: PracticeWindow.TryWords } && D02.ShellLocal.Plan.Jumble && D02.ShellJumble.Host?.Naming.Named == null) line = null;
-        var why = line is { Runs: true } ? seat.Why(SessionLifecycle.Practice, null) : null;
+        if (line == PracticeWindow.TryWords && D02.ShellLocal.Plan.Jumble && D02.ShellJumble.Host?.Naming.Named == null) line = null;
+        var why = line is not null ? seat.Why(SessionLifecycle.Practice, null) : null;
         if (_shown == (line, why)) return;
         _shown = (line, why);
         var local = seat.Frame.Local;
-        ViewLine.Set(local, LineName, line is { Runs: false } says ? says.Words : null, CopyTip, seat.Frame.Tokens.C("text.dim"));
         var button = local.Readouts.GetNodeOrNull<Button>(ButtonName);
-        if (button is null && line is { Runs: true })
+        if (button is null && line is not null)
         {
             button = ChromeWidgets.Tool("", "");
             (button.Name, button.AutowrapMode, button.Alignment) = (ButtonName, TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left);
             button.Pressed += () => _seat?.Run(SessionLifecycle.Practice, null, UserEvent.Click("practice line"));
             local.Readouts.AddChild(button);
         }
-        if (button is not null) (button.Visible, button.Text, button.Disabled, button.TooltipText) = (line is { Runs: true }, line?.Words ?? "", why is not null, why ?? "");
+        if (button is not null) (button.Visible, button.Text, button.Disabled, button.TooltipText) = (line is not null, line ?? "", why is not null, why ?? "");
     }
 
     (ulong Job, string? Why) ICopyHost.Begin(string request) =>
