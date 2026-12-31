@@ -94,7 +94,7 @@ internal sealed class PieceAdapter : IPieceAdapter
         var (views, panes, _) = seat.Panes(model);
         // Another sticker of the piece, or one in the other view, moves the buttons as another view does.
         var seen = HashCode.Combine(views, picked.View, picked.Sticker);
-        if (_buttons.Follow((place.Piece, adopted), seen, held, on, Now, () => Beside(panes, model, slots, picked, strip.Room))) strip.Show(_buttons.Box);
+        if (_buttons.Follow((place.Piece, adopted), seen, held, on, Now, () => strip.Placed(room => Beside(panes, model, slots, picked, room)))) strip.Show(_buttons.Box);
     }
 
     private static double Now => Time.GetTicksUsec() / 1e6;
@@ -132,8 +132,11 @@ internal sealed class PieceAdapter : IPieceAdapter
             return;
         }
         // The button names its own piece, also while the opened orbit's page has a position chosen, which the bare row would take.
+        var (frame, said, own) = (seat.Frame, seat.Frame.Said, button == PieceButton.Target && ShellAdapters.Strip.Ordinary);
         if (button == PieceButton.Target && ShellAdapters.Strip.Ordinary) ShellAdapters.Strip.NamePiece(piece, () => D02.ShellPick.NowAt(_adopted)?.Piece == piece);
         else seat.Run(PieceButtons.Row(button), PieceButtons.Argument(button, piece), UserEvent.Click("piece buttons"));
+        // Q3.1: a row counts its button's use itself; here none ran.
+        if (own && !CallResult.Refused(said, (frame.Said, frame.Message, frame.MessageWarns))) frame.Tokens.ButtonNames.Use(PieceButtons.Row(button));
     }
 
     // K2 task M3: the key of the Target takes the selected piece home. The page of an opened orbit has it while a position is chosen

@@ -410,9 +410,16 @@ public sealed partial class ChromeFrame : Control
     // Contexts the host adds in front of the view contexts, such as "preview" while a preview waits.
     public Func<IEnumerable<string>>? Contexts { get; set; }
     private Control? strip, topStrip;
-    // Labels are off by default (ADR-D01.44): tabs and marks show icons, and every word stays in a tooltip.
-    private bool labels;
-    public bool Labels { get => labels; set { if (labels != value) { labels = value; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); } } }
+    // Labels are off by default (ADR-D01.44): marks show icons, and every word stays in a tooltip. Q3.1: the switch in the bar is the
+    // setting "Names of buttons": always, or what that was before.
+    private bool labels; private string unlabelled = ButtonNames.Word(ButtonNameMode.UntilKnown);
+    public bool Labels { get => labels; set { if (labels != value) Tokens.ButtonNames.SetMode(value ? ButtonNames.Word(ButtonNameMode.Always) : unlabelled); } }
+    private void FollowNames()
+    {
+        if (!IsInstanceValid(this)) return;
+        bool always = Tokens.ButtonNames.Mode == ButtonNameMode.Always; if (!always) unlabelled = ButtonNames.Word(Tokens.ButtonNames.Mode);
+        if (labels != always) { labels = always; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); }
+    }
     public event Action? LabelsChanged;
     private readonly Dictionary<string, (string Text, string Colour, string Tip)> badges = new(StringComparer.Ordinal);
     // A count on a dock panel's button, shown while the panel is collapsed too (ADR-D01.27).
@@ -488,7 +495,7 @@ public sealed partial class ChromeFrame : Control
 
     public ChromeFrame(TokenSet tokens, WorkspaceSet workspaces)
     {
-        Tokens = tokens; Workspaces = shipped = workspaces; Workspace = workspaces.Order[0];
+        Tokens = tokens; Workspaces = shipped = workspaces; Workspace = workspaces.Order[0]; tokens.ButtonNames.Changed += FollowNames; FollowNames();
         Name = "ChromeFrame";
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         Model.Changed += () =>
@@ -598,8 +605,10 @@ public sealed partial class ChromeFrame : Control
     // can be dragged without the control under the pointer being replaced.
     public void ApplyTokens(TokenSet tokens, bool rebuild = true)
     {
+        if (!ReferenceEquals(tokens.ButtonNames, Tokens.ButtonNames)) { Tokens.ButtonNames.Changed -= FollowNames; tokens.ButtonNames.Changed += FollowNames; }
         if (tokens.Density != Tokens.Density) NoteLayoutChange();
         Tokens = tokens;
+        FollowNames();
         if (rebuild) { Build(); return; }
         Theme = ChromeTheme.Build(tokens); Notice.AddThemeColorOverride("font_color", NoticeInk); SeatNotice();
         Safe.Raise(Recoloured);
@@ -1192,7 +1201,7 @@ public sealed partial class ChromeFrame : Control
     {
         var focusOwner = IsInsideTree() ? GetViewport().GuiGetFocusOwner() : null;
         if (focusOwner != null && !dockPanels.Any(panel => panel.Content.IsAncestorOf(focusOwner))) focusOwner = null;
-        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear(); paneGroups.Clear(); layoutCells.Clear();
+        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear(); paneGroups.Clear(); layoutCells.Clear(); this.rails.Clear();
         // C21: what changed since the frame was last laid out, before the bar that says it is made.
         changes?.See(LayoutFacts());
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
@@ -1218,6 +1227,7 @@ public sealed partial class ChromeFrame : Control
         Vector2 size = Window; FrameFit.SidePanel? left = focus ? null : Wanted(DockSide.Left), right = focus ? null : Wanted(DockSide.Right);
         HBoxContainer[] docks = focus ? Array.Empty<HBoxContainer>() : new[] { SideRail(DockSide.Left), SideRail(DockSide.Right) };
         foreach (HBoxContainer dock in docks) middle.AddChild(dock);
+        NameRails(size, window.GetThemeStylebox("panel").GetMinimumSize().X, left, right);
         int rails = (int)Math.Ceiling(docks.Sum(dock => dock.GetCombinedMinimumSize().X) + window.GetThemeStylebox("panel").GetMinimumSize().X);
         int room = size.X > 0 ? FrameFit.SideRoom(size.X, rails, left, right) : int.MaxValue / 2;
         (int leftWidth, int rightWidth, paneLeast) = FrameFit.SidePanels(room, left, right, CentreLeast, Model.Asked);
@@ -1312,9 +1322,9 @@ public sealed partial class ChromeFrame : Control
             if (!shipped.InBar(id) && id != Workspace) continue;
             bool modified = id == Workspace && WorkspaceModified;
             Button tab = ChromeWidgets.Tool(Workspaces.Names[id] + (modified ? " •" : ""), Hint("Workspace: " + Workspaces.Names[id] + (modified ? " (rearranged)" : ""), "workspace.set", "layout:" + id), true, "TabButton");
-            if (!Labels && ChromeIcons.Glyph("workspace." + id) != null) ChromeIcons.Apply(tab, "workspace." + id, Tokens.Px("icon.medium"));
+            if (ChromeIcons.Glyph("workspace." + id) != null) ChromeIcons.NamedPlace(tab, "workspace." + id, Tokens, Tokens.Px("icon.medium"), id, Workspaces.Names[id], modified ? " •" : "");
             tab.SetPressedNoSignal(id == Workspace); tab.SetMeta("workspace", id);
-            tab.Pressed += () => { if (!SelectWorkspace(id)) dirty = true; };
+            tab.Pressed += () => { if (!Used(SelectWorkspace(id), id)) dirty = true; };
             row.AddChild(tab);
         }
         // C19: the layouts the user saved follow the presets, by their names.
@@ -1393,8 +1403,8 @@ public sealed partial class ChromeFrame : Control
             lamp.AddThemeColorOverride("font_color", Tokens.C("severity.error")); lamp.Pressed += () => Safe.Raise(AlertPressed);
             row.AddChild(lamp);
         }
-        Button words = ChromeWidgets.Tool("", Labels ? "Labels are on: click for icons alone" : "Labels are off: click to show them", true); words.Name = "LabelsToggle";
-        ChromeIcons.Apply(words, "labels", Tokens.Px("icon.small")); words.SetPressedNoSignal(Labels); words.Pressed += () => Labels = !Labels; row.AddChild(words);
+        Button words = ChromeWidgets.Tool("", Labels ? "The names of buttons are always shown: click to change it" : "Click to always show the names of buttons", true); words.Name = "LabelsToggle";
+        ChromeIcons.Named(words, "labels", Tokens, Tokens.Px("icon.small"), "labels", "Names"); words.SetPressedNoSignal(Labels); words.Pressed += () => { Tokens.ButtonNames.Use("labels"); Labels = !Labels; }; row.AddChild(words);
         if (modeCell != null)
         {
             var cell = new PanelContainer { Name = "ModeCell", ThemeTypeVariation = "Chip", TooltipText = modeTip };
@@ -1416,7 +1426,29 @@ public sealed partial class ChromeFrame : Control
         tools.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
         void FitTools() => right.CustomMinimumSize = new Vector2(Math.Min(tools.GetCombinedMinimumSize().X, tracks.Size.X * .8f), 0);
         tracks.Resized += FitTools; tools.MinimumSizeChanged += FitTools;
+        NameGroup.On(tracks, null, null, row, tools);
         return bar;
+    }
+
+    // Q3.1: an act of the frame's own button was a use of it, where the act was carried out.
+    private bool Used(bool done, params string[] places) { if (done) foreach (string place in places) Tokens.ButtonNames.Use(ChromeIcons.PlaceKey(place)); return done; }
+
+    // Both rails have their names or neither: where that takes nothing from the side panels and the centre, and each rail fits the window.
+    // What the centre needs in truth is known once it stands there, and then the names go again if they push the window's edge out.
+    private readonly List<(Control Rail, NameGroup Names)> rails = new(); private bool railNames; private float railsNamed;
+    private bool RailsFit() => railNames && root!.GetCombinedMinimumSize().X - rails.Sum(rail => rail.Rail.GetCombinedMinimumSize().X) + railsNamed <= Window.X + .5f;
+    private void NameRails(Vector2 window, float edge, FrameFit.SidePanel? left, FrameFit.SidePanel? right)
+    {
+        railNames = false; if (window.X <= 0 || rails.Count == 0) return;
+        float bare = rails.Sum(rail => rail.Rail.GetCombinedMinimumSize().X); Vector2[] named = rails.Select(rail => rail.Names.Named()).ToArray();
+        ((int, int, int) Widths, int Left) With(float wide)
+        {
+            int room = FrameFit.SideRoom(window.X, (int)Math.Ceiling(wide + edge), left, right); var widths = FrameFit.SidePanels(room, left, right, CentreLeast, Model.Asked);
+            return (widths, room - widths.Left - widths.Right - CentreLeast(widths.Pane));
+        }
+        var with = With(railsNamed = named.Sum(rail => rail.X));
+        railNames = with.Left >= 0 && with.Widths == With(bare).Widths && named.All(rail => rail.Y <= window.Y - 2 * Tokens.Px("bar.height"));
+        foreach (var rail in rails) { rail.Names.Now(); root!.MinimumSizeChanged += rail.Names.Queue; }
     }
 
     private Control PanelBody(DockPanel panel)
@@ -1469,13 +1501,14 @@ public sealed partial class ChromeFrame : Control
         // a row that opens the panel) shows the panel over the fold. K2: the icon of a panel that is not on the screen is not lit.
         foreach (DockPanel panel in dockPanels.Where(p => p.Side == side))
         {
-            Button button = ChromeWidgets.Tool(panel.Glyph, panel.Title, true); ChromeIcons.Apply(button, panel.Glyph, Tokens.Px("icon.medium"));
+            Button button = ChromeWidgets.Tool(panel.Glyph, panel.Title, true); ChromeIcons.NamedPlace(button, panel.Glyph, Tokens, Tokens.Px("icon.medium"), "dock." + panel.Id, panel.Title);
             button.SetMeta("dock_panel", panel.Id);
             button.Name = "DockRail_" + panel.Id.Replace('.', '_'); // a script's click_control finds the rail button by name
-            button.Pressed += () => Model.PressRail(side, panel.Id, Folds(side), away.Contains(side));
+            button.Pressed += () => Used(Model.PressRail(side, panel.Id, Folds(side), away.Contains(side)), "dock." + panel.Id);
             buttons.AddChild(button); dockTabs[panel.Id] = (button, panel.Title);
-            if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Ignore; badge.Position = new Vector2(Tokens.Px("rail.width") * .55f, 0); button.AddChild(badge); }
+            if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Ignore; button.AddChild(badge); badge.AnchorLeft = badge.AnchorRight = .5f; badge.OffsetLeft = Tokens.Px("rail.width") * .05f; }
         }
+        rails.Add((rail, NameGroup.On(rail, null, RailsFit)));
         row.AddChild(rail);
         return row;
     }
@@ -1532,8 +1565,8 @@ public sealed partial class ChromeFrame : Control
             Button tab = ChromeWidgets.Tool(panel.Title, panel.Title, true, "TabButton");
             tab.SetPressedNoSignal(state.Open == panel.Id); tab.SetMeta("dock_panel", panel.Id);
             tab.Name = "DockTab_" + panel.Id.Replace('.', '_'); // a script's click_control finds the tab by name
-            tab.Pressed += () => Model.ToggleDock(DockSide.Bottom, panel.Id);
-            if (!Labels) ChromeIcons.Apply(tab, panel.Glyph, Tokens.Px("icon.small"));
+            tab.Pressed += () => Used(Model.ToggleDock(DockSide.Bottom, panel.Id), "dock." + panel.Id);
+            ChromeIcons.NamedPlace(tab, panel.Glyph, Tokens, Tokens.Px("icon.small"), "dock." + panel.Id, panel.Title);
             tabs.AddChild(tab); dockTabs[panel.Id] = (tab, panel.Title);
             if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Pass; tabs.AddChild(badge); }
         }
@@ -1638,12 +1671,12 @@ public sealed partial class ChromeFrame : Control
         split.DragEnded += () => { if (!Model.SetPairArrangement(Model.PairArrangement, Math.Clamp(Ratio(split), .2, .8))) dirty = true; };
         TellDrag(split);
         int icon = Tokens.Px("icon.small");
-        Button arrange = ChromeWidgets.Tool("", side ? "Stack Global over Local" : "Put Global and Local side by side"); ChromeIcons.Apply(arrange, side ? "pair.stacked" : "pair.side", icon);
-        arrange.Pressed += () => Model.SetPairArrangement(side ? "stacked" : "side", Model.PairRatio);
-        Button maximise = ChromeWidgets.Tool("", Hint(Model.PairMaximised ? "Restore the other panes" : "Maximise the pair", "workspace.set", "layout:maximise"), true); ChromeIcons.Apply(maximise, Model.PairMaximised ? "pair.restore" : "pair.maximise", icon);
-        maximise.SetPressedNoSignal(Model.PairMaximised); maximise.Pressed += () => Model.SetPairMaximised(!Model.PairMaximised);
+        Button arrange = ChromeWidgets.Tool("", side ? "Stack Global over Local" : "Put Global and Local side by side"); ChromeIcons.NamedPlace(arrange, side ? "pair.stacked" : "pair.side", Tokens, icon, side ? "stacked" : "side", "");
+        arrange.Pressed += () => Used(Model.SetPairArrangement(side ? "stacked" : "side", Model.PairRatio), "side", "stacked");
+        Button maximise = ChromeWidgets.Tool("", Hint(Model.PairMaximised ? "Restore the other panes" : "Maximise the pair", "workspace.set", "layout:maximise"), true); ChromeIcons.NamedPlace(maximise, Model.PairMaximised ? "pair.restore" : "pair.maximise", Tokens, icon, Model.PairMaximised ? "restore" : "maximise", "");
+        maximise.SetPressedNoSignal(Model.PairMaximised); maximise.Pressed += () => Used(Model.SetPairMaximised(!Model.PairMaximised), "maximise", "restore");
         Button focus = ChromeWidgets.Tool("", Hint(Model.FocusMode ? "Leave focus mode" : "Focus mode: only the pair", "workspace.set", "layout:focus"), true); ChromeIcons.Apply(focus, "workspace.set", Tokens, icon, "focus");
-        focus.SetPressedNoSignal(Model.FocusMode); focus.Pressed += () => Model.SetFocusMode(!Model.FocusMode);
+        focus.SetPressedNoSignal(Model.FocusMode); focus.Pressed += () => Used(Model.SetFocusMode(!Model.FocusMode), "focus");
         Local.Tools.AddChild(arrange); Local.Tools.AddChild(maximise); Local.Tools.AddChild(focus);
         if (pairHead == null) return split;
         // The head over the pair (the rail) scrolls in its part and gives way before the views' openings do.
@@ -1700,7 +1733,7 @@ public sealed partial class ChromeFrame : Control
         }
         // ADR-D01.42: the shown free view names its source beside the close button.
         if (panes.TryGetValue(active, out Pane? bound) && bound.Binding is { } binding) tabs.AddChild(new BindingChip(active, binding));
-        Button close = ChromeWidgets.Tool("", "Close " + PaneName(active)); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); paneHead.AddChild(close);
+        Button close = ChromeWidgets.Tool("", "Close " + PaneName(active)); ChromeIcons.Apply(close, "view.close", Tokens, Tokens.Px("icon.small")); close.Pressed += () => { if (Model.Close(active)) Tokens.ButtonNames.Use("view.close"); }; paneHead.AddChild(close);
         var body = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipContents = true };
         group.AddChild(body);
         if (OpenGround && panes.TryGetValue(active, out Pane? drawn) && drawn.Openings != null) body.ThemeTypeVariation = "FrameOpen";
@@ -1916,6 +1949,8 @@ internal sealed partial class FitColumn : Container
         if (lines != null) ends[child] = lines;
         if (main) this.main = child;
     }
+
+    public bool IsMain(Control part) => part == main;
 
     private List<Control> Parts() => GetChildren().OfType<Control>().Where(c => c.Visible && !c.IsSetAsTopLevel()).ToList();
 

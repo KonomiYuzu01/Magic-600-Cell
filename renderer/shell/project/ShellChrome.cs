@@ -712,6 +712,9 @@ public sealed class ShellChrome
             }
             // K2 P2: whichever call of the host the row made, the keys on their way may have ended with it.
             turns?.FollowSolve();
+            // Q3.1: a press of the row's button or key that was carried out: its short name goes when it is known.
+            if (ButtonNames.IsUse(asked) && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns)))
+                ButtonNames.Record(look.ButtonNames, registry.Faces, command, argument);
             // K2 P1: a call that went to the session is echoed from its receipt, so one that still runs is not echoed yet; any
             // other by its handler's result. The receipt of a key that was on its way says nothing of this call.
             sentBefore += besides;
@@ -1019,16 +1022,17 @@ public sealed class ShellChrome
         bar.ShowCheck = ShellJumble.Watched;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
-        var find = SessionWidgets.RowTool("command.find", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, (_, _) => palette.Open());
+        void Pressed(string command, string? argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));
+        var find = SessionWidgets.RowTool("command.find", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, Pressed);
         find.Name = "FindButton";
         HelpTopics.Mark(find, "command.find");
         // ADR-D01.74: the shortcuts button pins the key map, or lets it go, as a short press of its key does.
         string KeysTip() => $"Key map: hold {keyMap?.ShowKey ?? keymap.KeysFor("help.open", HelpCatalog.Keys)} to see it, press it shortly to pin it";
-        var help = SessionWidgets.RowTool("help.open", KeysTip(), frame.Tokens, Execute, HelpCatalog.Keys);
+        var help = SessionWidgets.RowTool("help.open", KeysTip(), frame.Tokens, Pressed, HelpCatalog.Keys);
         help.Name = "ShortcutsButton";
         HelpTopics.Mark(help, "help.open");
         keysTaken += k => { find.TooltipText = $"Find a command ({k.KeysFor("command.find", null)})"; help.TooltipText = KeysTip(); };
-        var preset = SessionWidgets.RowTool("theme.select", $"Next of the six presets ({keymap.KeysFor("theme.select", "preset.next")})", frame.Tokens, (_, _) => NextPreset(), "preset.next", "preset.next");
+        var preset = SessionWidgets.RowTool("theme.select", $"Next of the six presets ({keymap.KeysFor("theme.select", "preset.next")})", frame.Tokens, Pressed, "preset.next", "preset.next");
         preset.Name = "PresetButton";
         HelpTopics.Mark(preset, "theme.select");
         _revision = new Readout("RevisionReadout", "readout.revision", "Engine revision, counted since this opening", () => frame.Tokens);

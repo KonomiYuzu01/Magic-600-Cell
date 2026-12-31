@@ -93,12 +93,12 @@ public sealed partial class LayerKeys : HBoxContainer
         foreach (var layer in picks ? FocusLayers.Layers : Array.Empty<(string Id, string Key, string Icon, string Name)>())
         {
             Button key = ChromeWidgets.Tool("", $"Pick {layer.Name.ToLowerInvariant()} ({keyOf(layer.Id)})", true); key.Name = "Layer" + layer.Id;
-            ChromeIcons.Apply(key, layer.Icon, tokens().Px("icon.small"));
-            string id = layer.Id; key.Pressed += () => { Layers.SetPick(id); Refresh(); };
+            ChromeIcons.Named(key, layer.Icon, tokens(), tokens().Px("icon.small"), layer.Icon, layer.Name);
+            string id = layer.Id; key.Pressed += () => { tokens().ButtonNames.Use(layer.Icon); Layers.SetPick(id); Refresh(); };
             keys[id] = key; AddChild(key);
         }
-        cycle = ChromeWidgets.Tool("", ""); cycle.Name = "LayerCycle"; ChromeIcons.Apply(cycle, "layer.cycle", tokens().Px("icon.small"));
-        cycle.Pressed += () => { if (cycles != null) cycles(Layers); else Layers.Cycle(); };
+        cycle = ChromeWidgets.Tool("", ""); cycle.Name = "LayerCycle"; ChromeIcons.Named(cycle, "layer.cycle", tokens(), tokens().Px("icon.small"), "layer.cycle", "Others");
+        cycle.Pressed += () => { if (cycles == null || Layers.Leads) tokens().ButtonNames.Use("layer.cycle"); if (cycles != null) cycles(Layers); else Layers.Cycle(); };
         AddChild(cycle); AddChild(mode); AddChild(predicates);
         Layers.Changed += Refresh; TreeExiting += () => Layers.Changed -= Refresh;
         Refresh();
@@ -310,10 +310,10 @@ public sealed partial class ComponentGallery : VBoxContainer
             string id = page.Id; tab.Pressed += () => ShowPage(id); head.AddChild(tab);
         }
         head.AddChild(new VSeparator());
-        foreach (var ask in new[] { ("preset", "preset.next", "Next of the six presets: family and scene look"), ("contrast", "contrast.high", "High contrast on or off"),
-            ("character", "character.swap", "Draw this family the other family's way, to compare"), ("density", "density.next", "Next density") })
+        foreach (var ask in new[] { ("preset", "preset.next", "Preset", "Next of the six presets: family and scene look"), ("contrast", "contrast.high", "Contrast", "High contrast on or off"),
+            ("character", "character.swap", "Character", "Draw this family the other family's way, to compare"), ("density", "density.next", "Density", "Next density") })
         {
-            string what = ask.Item1; head.AddChild(SessionWidgets.Tool(ask.Item2, ask.Item3, t, () => Safe.Raise(Asked, what)));
+            string what = ask.Item1; head.AddChild(SessionWidgets.Named(ask.Item2, ask.Item3, ask.Item4, t, () => Safe.Raise(Asked, what)));
             head.GetChild(head.GetChildCount() - 1).Name = "Ask" + what;
         }
         said.SizeFlagsHorizontal = SizeFlags.ExpandFill; said.HorizontalAlignment = HorizontalAlignment.Right; head.AddChild(said);
@@ -503,7 +503,7 @@ public sealed partial class ComponentGallery : VBoxContainer
             var row = new PanelContainer { ThemeTypeVariation = "Row", Name = "Motion" + entry.Id.Replace('.', '_') }; body.AddChild(row);
             var line = new HBoxContainer(); line.AddThemeConstantOverride("separation", t.Px("space.3")); row.AddChild(line);
             MotionEntry played = entry;
-            Button play = SessionWidgets.Tool("motion.play", "Play " + entry.Id, t, () => Play(played)); play.Name = "Play"; line.AddChild(play);
+            Button play = SessionWidgets.Named("motion.play", "Play", "Play " + entry.Id, t, () => Play(played)); play.Name = "Play"; line.AddChild(play);
             Label id = ChromeWidgets.Text(entry.Id, "CodeLabel"); id.CustomMinimumSize = new Vector2(t.Px("control.height") * 5, 0); line.AddChild(id);
             var words = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; line.AddChild(words);
             words.AddChild(ChromeWidgets.Text(entry.Meaning, "", true));

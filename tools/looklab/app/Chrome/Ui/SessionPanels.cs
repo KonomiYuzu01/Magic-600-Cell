@@ -44,8 +44,16 @@ internal static class SessionWidgets
     {
         Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
         ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place, textSize);
-        if (text != null) { button.Text = text; button.RemoveThemeFontOverride("font"); }
+        if (text != null) { IconMark.Drop(button); button.Text = text; button.RemoveThemeFontOverride("font"); }
         button.Pressed += pressed;
+        return button;
+    }
+
+    // Q3.1: an icon button that is no command row, with its short name. Its icon is its key, and a press is a use.
+    public static Button Named(string icon, string word, string tooltip, TokenSet tokens, Action pressed)
+    {
+        Button button = Tool(icon, tooltip, tokens, () => { tokens.ButtonNames.Use(icon); pressed(); });
+        ChromeIcons.Named(button, icon, tokens, tokens.Px("icon.small"), icon, word);
         return button;
     }
 
@@ -1043,7 +1051,7 @@ public sealed partial class HistoryPanel : VBoxContainer
         Label label = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill; label.TooltipText = name; words.AddChild(label);
         if (detail.Length > 0) words.AddChild(ChromeWidgets.Text(detail, "MicroLabel", true));
         line.AddChild(words);
-        Button here = rollRow is { } rolled ? Gate(SessionWidgets.FaceTool(rolled.Command, "Roll to here", t, roll), rolled.Command, rolled.Argument) : SessionWidgets.Tool("history.roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(here);
+        Button here = rollRow is { } rolled ? Gate(SessionWidgets.FaceTool(rolled.Command, "Roll to here", t, roll), rolled.Command, rolled.Argument) : SessionWidgets.Named("history.roll", "Roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(here);
         return holder;
     }
 }

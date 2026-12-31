@@ -431,14 +431,14 @@ public sealed partial class FeedbackPanel : VBoxContainer
             foreach (Severity severity in Enum.GetValues<Severity>())
             {
                 (string icon, string colour) = Shapes[severity];
-                Button filter = ChromeWidgets.Tool("", $"Show {severity.ToString().ToLowerInvariant()} rows ({Model.Count(severity)})", true); ChromeIcons.Apply(filter, icon, t.Px("icon.small"));
+                Button filter = ChromeWidgets.Tool("", $"Show {severity.ToString().ToLowerInvariant()} rows ({Model.Count(severity)})", true); ChromeIcons.Named(filter, icon, t, t.Px("icon.small"), icon, severity switch { Severity.Error => "Errors", Severity.Warning => "Warnings", _ => "Notes" });
                 filter.AddThemeColorOverride("font_color", t.C(colour)); filter.AddThemeColorOverride("font_pressed_color", t.C(colour));
                 filter.SetPressedNoSignal(!Model.Hidden.Contains(severity)); filter.SetMeta("severity", (int)severity);
-                filter.Toggled += on => Model.Filter(severity, on);
+                filter.Toggled += on => { t.ButtonNames.Use(icon); Model.Filter(severity, on); };
                 bar.AddChild(filter); bar.AddChild(ChromeWidgets.Text(Model.Count(severity).ToString(), "MicroLabel"));
             }
             bar.AddChild(new VSeparator());
-            Button last = SessionWidgets.Tool("problems.last", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
+            Button last = SessionWidgets.Named("problems.last", "Last error", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
             // Outside the virtual rows so reading a whole message never changes their offsets.
             var detail = new ReadText
             {
@@ -518,7 +518,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Label state = ChromeWidgets.Text(armed ? EscArm.Word : task.State == TaskState.Running ? $"{task.Progress * 100:0}%" : task.State.ToString().ToLowerInvariant(), "MicroLabel");
                 if (armed) { state.Name = "TaskArmed"; state.AddThemeColorOverride("font_color", t.C("severity.warning")); }
                 line.AddChild(state);
-                if (task.State == TaskState.Running) line.AddChild(SessionWidgets.Tool("task.cancel", Model.ArmsFirst ? EscArm.CancelTip : "Cancel this task (Esc cancels the latest)", t, () => Model.Cancel(task.Id)));
+                if (task.State == TaskState.Running) line.AddChild(SessionWidgets.Named("task.cancel", "Cancel", Model.ArmsFirst ? EscArm.CancelTip : "Cancel this task (Esc cancels the latest)", t, () => Model.Cancel(task.Id)));
                 // ADR-D03 D7 (ADR-D03.54): a stopped job offers Rerun where its host can run it again. The glyph is the
                 // restart glyph until the art line draws the row's own.
                 if (Model.CanRerun(task))

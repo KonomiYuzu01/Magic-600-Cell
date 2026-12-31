@@ -192,7 +192,7 @@ public static class PanelTabs
         // button there has not seen the press, so the click stopped nothing (the capture lane's d03-c-panels scene,
         // 7 December 2026).
         if (standing != null) { standing.TooltipText = stops; return; }
-        Button cancel = SessionWidgets.Tool("task.cancel", stops, tokens(), () => states.Ask(id, PanelStates.Cancel));
+        Button cancel = SessionWidgets.Named("task.cancel", "Cancel", stops, tokens(), () => states.Ask(id, PanelStates.Cancel));
         // Cancel takes the keyboard focus, so the keyboard reaches it beside the tab.
         cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;
         beside.AddChild(cancel); beside.MoveChild(cancel, tab.GetIndex() + 1);

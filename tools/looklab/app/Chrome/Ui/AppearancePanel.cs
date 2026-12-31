@@ -77,6 +77,8 @@ public sealed partial class AppearancePanel : ScrollContainer
         foreach (Setting setting in SettingsList.Of(Look, null, false, StartTheme))
             if (setting.Differs && setting.Panel == SettingsList.AppearancePanel && column.FindChild(setting.Control, true, false) is Control control && control.GetParent() is HBoxContainer row)
                 row.AddChild(MarkOf(setting, tokens));
+        if (Look.ButtonNames.Mode != ButtonNameMode.UntilKnown && column.FindChild(SettingsList.ChoiceControl("Names of buttons"), true, false) is Control namesControl && namesControl.GetParent() is HBoxContainer namesRow)
+            namesRow.AddChild(MarkOf(new Setting("appearance.names", SettingsList.AppearanceArea, "Names of buttons", SettingsList.AppearancePanel, SettingsList.ChoiceControl("Names of buttons"), ButtonNames.ModeLabels[Array.IndexOf(ButtonNames.Modes, ButtonNames.Word(Look.ButtonNames.Mode))], ButtonNames.ModeLabels[0]), tokens));
     }
 
     private Control Row(string label, Control control)
@@ -121,6 +123,11 @@ public sealed partial class AppearancePanel : ScrollContainer
         var reduced = new CheckButton { Name = "ReducedMotion", Text = "Reduced motion", ButtonPressed = Look.ReducedMotion, TooltipText = "Every motion shows its static equivalent at once" };
         reduced.Toggled += on => Edit(a => a.ReducedMotion = on, false, false);
         Place(reduced);
+        Choice("Names of buttons", ButtonNames.Modes, ButtonNames.ModeLabels, ButtonNames.Word(Look.ButtonNames.Mode), id => Edit(a => a.ButtonNames.SetMode(id), true, false));
+        Button showAgain = ChromeWidgets.Tool("Show them again", "Set every button's use count back to zero so its short name shows again");
+        showAgain.Name = "ButtonNamesReset"; showAgain.FocusMode = FocusModeEnum.All;
+        showAgain.Pressed += () => Edit(a => a.ButtonNames.Reset(), true, false);
+        Place(showAgain);
         if (marks)
         {
             // K2 SM-01: one switch for all the small marks and one for each occasion; the row reward.set sets the same.

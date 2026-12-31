@@ -39,6 +39,7 @@ public sealed class RowsSettings : IShellRows
         static bool Held() => Input.IsMouseButtonPressed(MouseButton.Left);
         Kept = () => { waits = Held(); Say(own.Keep(appearance.Look, !waits)); };
         appearance.Changed += (_, _) => Kept();
+        appearance.Look.ButtonNames.Changed += () => Kept?.Invoke();
         // What is kept in the customisations goes from this file.
         overlay.Changed += () => Kept?.Invoke();
         SceneTree tree = frame.GetTree();

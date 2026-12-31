@@ -29,8 +29,8 @@ internal sealed class OwnSettings
     public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
     public const int Version = 1;
     private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
-        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Worn = "look/";
-    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons", Rest }).ToArray();
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Worn = "look/";
+    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons", Rest, Names }).ToArray();
 
     private enum Found { None, Good, Damaged, Held }
     private readonly string _path;
@@ -114,6 +114,8 @@ internal sealed class OwnSettings
         };
         foreach (var (occasion, _) in Occasions.Each) values["marks/" + occasion] = Json(look.MarkOn(occasion));
         foreach (var cue in look.Sound.Cues) values[Cues + cue.Key] = Json(cue.Value);
+        if (look.ButtonNames.Mode != ButtonNameMode.UntilKnown) values[Names] = "\"" + ButtonNames.Word(look.ButtonNames.Mode) + "\"";
+        foreach (var use in look.ButtonNames.Counts) values[Uses + use.Key] = use.Value.ToString(CultureInfo.InvariantCulture);
         if (!rests) foreach (var (path, value) in _kept!.Where(entry => entry.Key.StartsWith(Worn, StringComparison.Ordinal))) values[path] = value;
         else if (Given?.Invoke() is { } given)
         {
@@ -140,6 +142,8 @@ internal sealed class OwnSettings
     {
         if (path == "sound/level") { look.Sound.Level = value?.GetValue<int>(); return; }
         if (path == Rest) { FilterRest.Set(look, value!.GetValue<string>()); return; }
+        if (path == Names) { look.ButtonNames.SetMode(value!.GetValue<string>()); return; }
+        if (path.StartsWith(Uses, StringComparison.Ordinal)) { look.ButtonNames.SetCount(path[Uses.Length..], value!.GetValue<int>()); return; }
         bool on = value!.GetValue<bool>();
         if (path == "sound/on") look.Sound.Muted = !on;
         else if (path.StartsWith(Cues, StringComparison.Ordinal)) look.Sound.Set(path[Cues.Length..], on);
@@ -152,7 +156,11 @@ internal sealed class OwnSettings
 
     // ----- the file -----
 
-    private static bool Fits(string path, JsonNode? value) => path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way) : path == "sound/level"
+    private static bool Fits(string path, JsonNode? value) => path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String
+        : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way)
+        : path == Names ? value is JsonValue mode && mode.TryGetValue(out string? name) && ButtonNames.IsMode(name)
+        : path.StartsWith(Uses, StringComparison.Ordinal) ? value is JsonValue used && used.GetValueKind() == JsonValueKind.Number && used.TryGetValue(out int n) && n is >= 1 and <= ButtonNames.KnownAfter
+        : path == "sound/level"
         ? value is null || value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && number.TryGetValue(out int level) && level is >= 0 and <= SoundChoice.Loudest
         : value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
 
@@ -160,8 +168,9 @@ internal sealed class OwnSettings
     private static IEnumerable<(string Path, JsonNode? Value, bool Fits)> Entries(JsonObject root)
     {
         IEnumerable<string> cues = root["sound"] is JsonObject sound && sound["cues"] is JsonObject set ? set.Select(cue => cue.Key).Where(SoundChoice.IsCue) : Array.Empty<string>();
+        IEnumerable<string> uses = root["button_uses"] is JsonObject used ? used.Select(u => u.Key).Where(ButtonNames.IsKey).Take(ButtonNames.MaxEntries) : Array.Empty<string>();
         IEnumerable<string> worn = root["look"] is JsonObject look ? look.Select(line => Worn + line.Key) : Array.Empty<string>();
-        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(worn))
+        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(uses.Select(use => Uses + use)).Concat(worn))
         {
             JsonNode? at = root; bool there = true, fits = true;
             foreach (string name in path.Split('/'))
@@ -172,6 +181,7 @@ internal sealed class OwnSettings
             if (there) yield return (path, at, fits && Fits(path, at));
         }
         if (root["sound"] is JsonObject parts && parts.TryGetPropertyValue("cues", out JsonNode? all) && all is not JsonObject) yield return (Cues, all, false);
+        if (root.TryGetPropertyValue("button_uses", out JsonNode? counts) && counts is not JsonObject) yield return (Uses, counts, false);
         if (root.TryGetPropertyValue("look", out JsonNode? lines) && lines is not JsonObject) yield return (Worn, lines, false);
     }
 
@@ -236,6 +246,7 @@ internal sealed class OwnSettings
             if (text == null) another |= group.Remove(names[^1]);
             else if (!group.ContainsKey(names[^1]) || !JsonNode.DeepEquals(group[names[^1]], value)) { group[names[^1]] = value; another = true; }
         }
+        if (root["button_uses"] is JsonObject emptyUses && emptyUses.Count == 0) another |= root.Remove("button_uses");
         string part = _path + ".part";
         try
         {
