@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use c600_kernel::json::{self, Value};
-use c600_shell_host::own_views::m6h_own_view_read;
+use c600_shell_host::own_views::{m6h_own_view_read, m6h_own_view_status};
 use c600_shell_host::programs::m6h_run_share;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
@@ -133,6 +133,16 @@ fn turn(host: &Host) {
     host.present();
 }
 
+/// The number of what the views' panel is told, which the window asks for once a frame, and the question that it reads there.
+fn panel(host: &Host) -> (u64, Value) {
+    let mut change = 0;
+    // SAFETY: a live handle and a writable number.
+    host.ok(unsafe { m6h_own_view_status(host.host, &mut change) }, "status");
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_own_view_read(host.host) }, "own view");
+    (change, host.answer().get("run").and_then(|run| run.get("stands")).expect("a run").clone())
+}
+
 /// The run stands with all it has, each press gives one share, and the record says how many there were. A repeat needs as
 /// many.
 #[test]
@@ -158,7 +168,11 @@ fn each_press_gives_one_share_and_the_record_has_the_count() {
         assert_eq!(share(&host, job, 2), M6H_E_HOST);
         assert_eq!(share(&host, job, 0), M6H_E_HOST);
         assert_eq!(host.programs().0.get("stands"), Some(&question));
+        let shown = panel(&host);
+        assert_eq!(shown.1, question);
         assert_eq!(share(&host, job, 1), M6H_OK, "{}", host.error());
+        let goes_on = panel(&host);
+        assert!(goes_on.0 != shown.0 && goes_on.1 == Value::Null, "the panel still shows the question");
         assert_eq!(share(&host, job, 1), M6H_E_HOST, "one press gives one share");
         assert_eq!(share(&host, job, 2), M6H_E_HOST, "no share is given before the run asks for it");
         let second = stands(&host, job);

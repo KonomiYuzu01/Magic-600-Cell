@@ -1370,6 +1370,7 @@ fn give_share(turns: &mut Turns, job: u64, share: u64) -> Result<(), LayerError>
     let given = if question.limit == Limit::Steps { &flight.stop.steps } else { &flight.stop.time };
     given.fetch_add(1, Ordering::SeqCst);
     let _ = question.answer.send(());
+    turns.programs.views.changed();
     Ok(())
 }
 

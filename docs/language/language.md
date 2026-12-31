@@ -83,7 +83,8 @@ uses a different alphabet.
   (LG3.4).
 - **Run within a budget.** Every run is metered, and a job that runs out stops with a typed outcome, never with an
   empty or negative answer it did not finish (KN7). At the limit of its steps or its time a script's run first stands with
-  what it has: one press of the solver gives it as much again, and the solver's stop ends it (OV-11).
+  what it has: one press of the solver ("Run on" in Script panel 1) gives it as much again, and the solver's stop ends it
+  (OV-11).
 - **Run on route RT1.** The language's own interpreter runs over the typed IR, in a runtime process of its own, with
   the engine and the interpreter's host in Rust (LQ8, LQ9; RTE.17, RTE.21).
 

@@ -13,16 +13,17 @@ scripts may make here, each with its result type written out, and one that draws
 what you need from it, and change it. A read whose type is written differently is refused, so copy the type too.
 What stands behind a # is a comment. The only loop is `repeat(times, start, fn(state) -> state)`: the state is a record that you hand on. The
 fields of a record stand in the order in which its type names them. A function
-is `fn`, a command that you can run is `export command`, and a drawing is `export view`. A run ends after 2,097,152 steps or 60 seconds,
-so go through groups and counts, not through a hundred thousand pieces one by one.
+is `fn`, a command that you can run is `export command`, and a drawing is `export view`. A run stands still after 2,097,152 steps or 60 seconds:
+one press of Run on in Script panel 1 gives it as many again, and Stop ends it. Go through groups and counts, not through a hundred thousand
+pieces one by one.
 A long answer can be read in portions, at most 4,096 entries at a time. On the standard puzzle `positions` and `labels` take
 `record { from = 0, limit = 1000 }` in place of the list and answer `record { entries, next }`: at most so many entries from that number on, and in
 `next` where the next portion begins, or -1 after the last one. A script that reads them so only observes: it prepares no preview and returns no word.
 On the standard puzzle one command of your own may read the state, work out a word and prepare its preview with
 `propose(word, target("operation.preview"))`. The preview then says that the script read the state. You look at it and commit it yourself. A run
 prepares one preview, and `concat` joins many parts into one word, so one preview can do the work of a hundred or more. On the jumbling puzzle
-a script reads or draws, and prepares no preview. A copy of a built-in tool either reads or prepares, never both, and an imported script prepares
-nothing. The Copy button beside a result gives the whole value as a script writes it, so you can hand it to another script.
+a script reads or draws, and prepares no preview. A copy of a built-in tool, and a script of yours that uses one, either reads or prepares, never both, and an imported
+script prepares nothing. The Copy button beside a result gives the whole value as a script writes it, so you can hand it to another script.
 A script can import the program's own modules but not another file of yours, so copy the functions that you need again.
 After the program was closed, or another solve was open, a script has to be opened, checked and activated again before it runs.
 Plans, notes and reports are documents too: a new script document takes any text, whether it is a program or not, and `file.document.save_as`
