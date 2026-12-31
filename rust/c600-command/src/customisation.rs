@@ -23,6 +23,9 @@
 //!   customisations are not in use. Otherwise a layout choice alone can be stepped independently. A settings step
 //!   requires one of its two settings, and a protected settings entry keeps its way back even across intervening
 //!   layout choices.
+//! - A piece filter is no part of the overlay. A run may ask for one ([`FilterAsk`]) and for nothing beside it: the
+//!   window then does what a press on the preset's or the saved filter's own button does, which stages and counts a
+//!   draft, and the solver applies it. A key may be bound to such a press ([`Operation::BindFilter`]).
 //! - The host takes each live step once ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step))
 //!   and reports the current file ([`CommandLayer::set_overlay`](crate::CommandLayer::set_overlay)). Replay rebuilds
 //!   the latest settings and selection independently and never asks the host to publish.
@@ -31,7 +34,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use c600_kernel::json::{self, Value};
+use c600_kernel::ORBITS;
 
+use crate::filter::{FILTER_LOAD_ROW, FILTER_PRESETS, FILTER_PRESET_ROW};
 use crate::receipt::{code, digest, Error};
 use crate::store::{Transaction, TransactionKind};
 use crate::table::Row;
@@ -92,6 +97,113 @@ pub(crate) fn native(row: &Row) -> bool {
     row.overlay.is_none() && CUSTOMISATION_ROWS.contains(&row.id.as_str())
 }
 
+/// A press on a preset of the piece filter or on a saved filter, which a script may ask for or bind to a key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FilterAsk {
+    /// One of [`FILTER_PRESETS`] for an orbit, or for the working orbit of the moment.
+    Preset { preset: String, orbit: Option<u8> },
+    Load { name: String },
+}
+
+/// The word that stands for the working orbit where an orbit is named.
+const WORKING: &str = "working";
+
+impl FilterAsk {
+    /// The filter that a run asks for: `Ok(None)` when none of `operations` asks for one. A run asks for one filter and
+    /// changes nothing else, so that the solver never confirms a filter as a part of something else.
+    pub fn in_run(operations: &Value) -> Result<Option<FilterAsk>, String> {
+        let list = operations.as_array().unwrap_or_default();
+        let asks = |value: &&Value| {
+            value.as_object().and_then(|fields| fields.get("op")?.as_str()).is_some_and(|op| {
+                matches!(op, "filter_preset" | "filter_load")
+            })
+        };
+        match (list.iter().filter(asks).count(), list) {
+            (0, _) => Ok(None),
+            (1, [one]) => {
+                let fields = one.as_object().filter(|fields| fields.get("version") == Some(&Value::Int(1)));
+                let read = fields.and_then(|fields| {
+                    let (ask, own) = FilterAsk::from_fields(fields, fields.get("op")? == &Value::String("filter_load".into()))?;
+                    (fields.len() == own + 2).then_some(ask)
+                });
+                read.map(Some).ok_or_else(|| {
+                    format!("a filter needs one of {} and an orbit from 0 to 34, or a saved name", FILTER_PRESETS.join(", "))
+                })
+            }
+            _ => Err("a run that asks for a filter asks for one filter and changes nothing else".to_owned()),
+        }
+    }
+
+    /// The filter that `fields` name, and how many fields that takes.
+    fn from_fields(fields: &BTreeMap<String, Value>, saved: bool) -> Option<(FilterAsk, usize)> {
+        if saved {
+            // A key's argument has no `|`, so neither has a name here.
+            let name = fields.get("name").and_then(line).filter(|name| !name.contains('|') && name.trim() == name)?;
+            return Some((FilterAsk::Load { name }, 1));
+        }
+        let preset = fields.get("preset")?.as_str().filter(|preset| FILTER_PRESETS.contains(preset))?.to_owned();
+        match fields.get("orbit") {
+            None => Some((FilterAsk::Preset { preset, orbit: None }, 1)),
+            Some(orbit) => {
+                let orbit = nat(Some(orbit)).filter(|orbit| *orbit < ORBITS as u64)? as u8;
+                Some((FilterAsk::Preset { preset, orbit: Some(orbit) }, 2))
+            }
+        }
+    }
+
+    /// Reads what [`FilterAsk::argument`] writes for `row`, and nothing else.
+    pub fn read(row: &str, argument: &str) -> Option<FilterAsk> {
+        let ask = match row {
+            FILTER_PRESET_ROW => {
+                let (preset, orbit) = argument.split_once(' ')?;
+                let orbit = match orbit {
+                    WORKING => None,
+                    named => Some(named.strip_prefix('O')?.parse().ok().filter(|orbit| usize::from(*orbit) < ORBITS)?),
+                };
+                FILTER_PRESETS.contains(&preset).then(|| FilterAsk::Preset { preset: preset.to_owned(), orbit })?
+            }
+            FILTER_LOAD_ROW => {
+                let fields = json::object([("name", Value::String(argument.to_owned()))]);
+                FilterAsk::from_fields(fields.as_object()?, true)?.0
+            }
+            _ => return None,
+        };
+        (ask.argument() == argument).then_some(ask)
+    }
+
+    /// The row that the press runs.
+    pub fn row(&self) -> &'static str {
+        match self {
+            FilterAsk::Preset { .. } => FILTER_PRESET_ROW,
+            FilterAsk::Load { .. } => FILTER_LOAD_ROW,
+        }
+    }
+
+    /// The row's argument as the command line takes it: `unsolved-in-orbit O33`, `orbit working` or the saved name.
+    pub fn argument(&self) -> String {
+        match self {
+            FilterAsk::Preset { preset, orbit: Some(orbit) } => format!("{preset} O{orbit:02}"),
+            FilterAsk::Preset { preset, orbit: None } => format!("{preset} {WORKING}"),
+            FilterAsk::Load { name } => name.clone(),
+        }
+    }
+
+    /// What a key with this press is called.
+    pub fn label(&self) -> String {
+        match self {
+            FilterAsk::Preset { preset, orbit } => {
+                let what = match preset.as_str() {
+                    "unsolved-in-orbit" => "Unsolved in ",
+                    "orientation-wrong-in-orbit" => "Turned wrong in ",
+                    _ => "Only ",
+                };
+                format!("{what}{}", orbit.map_or("the working orbit".to_owned(), |orbit| format!("O{orbit:02}")))
+            }
+            FilterAsk::Load { name } => format!("Filter: {name}"),
+        }
+    }
+}
+
 /// One change that a script asks for, in its closed form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -113,6 +225,12 @@ pub enum Operation {
         context: String,
         chord: String,
         target: String,
+    },
+    /// A key that presses a preset or a saved filter.
+    BindFilter {
+        context: String,
+        chord: String,
+        ask: FilterAsk,
     },
     Unbind {
         context: String,
@@ -165,6 +283,11 @@ impl Operation {
                     3,
                 )
             }
+            op @ ("bind_preset" | "bind_load") => {
+                let (ask, own) = FilterAsk::from_fields(fields, op == "bind_load")?;
+                let context = fields.get("context").and_then(context)?;
+                (Operation::BindFilter { context, chord: line("chord")?, ask }, 2 + own)
+            }
             "unbind" => {
                 (Operation::Unbind { context: fields.get("context").and_then(context)?, chord: line("chord")? }, 2)
             }
@@ -199,6 +322,12 @@ impl Operation {
             Operation::Bind { context, chord, target } => {
                 Some(json::object([("chord", text(chord)), ("context", text(context)), ("target", text(target))]))
             }
+            Operation::BindFilter { context, chord, ask } => Some(json::object([
+                ("argument", Value::String(ask.argument())),
+                ("chord", text(chord)),
+                ("context", text(context)),
+                ("target", Value::String(ask.row().to_owned())),
+            ])),
             Operation::Unbind { context, chord } => {
                 Some(json::object([("chord", text(chord)), ("context", text(context))]))
             }
@@ -245,14 +374,18 @@ fn nat(value: Option<&Value>) -> Option<u64> {
 ///   the version of [`OVERLAY_RECORD`].
 /// - `DensityPresetId`: one of [`DENSITIES`]. `ThemeFamilyId`: lower-case letters, digits, `-` and `_`.
 /// - `ThemeSeedKnobs`: an object with one knob or more, each a whole number of millionths.
-/// - `BindingEdits`: a list of one to [`OPERATIONS`] edits, each `{"chord", "context", "target"}` or, for a key that is
+/// - `BindingEdits`: a list of one to [`OPERATIONS`] edits, each `{"chord", "context", "target"}`, for a key that
+///   presses a filter `{"argument", "chord", "context", "target"}` as [`FilterAsk`] writes the two, or, for a key that is
 ///   taken away, `{"chord", "context"}`.
 pub(crate) fn form(ty: &str, value: &Value) -> Option<bool> {
     let edit = |value: &Value| {
         value.as_object().is_some_and(|fields| {
             let given = |name: &str| fields.get(name).is_some_and(|value| line(value).is_some());
             let target = fields.contains_key("target");
-            fields.len() == 2 + usize::from(target)
+            let word = |name: &str| fields.get(name).and_then(Value::as_str);
+            let argument = fields.contains_key("argument");
+            fields.len() == 2 + usize::from(target) + usize::from(argument)
+                && (!argument || word("target").zip(word("argument")).and_then(|(row, at)| FilterAsk::read(row, at)).is_some())
                 && given("chord")
                 && fields.get("context").and_then(context).is_some()
                 && (!target || given("target"))

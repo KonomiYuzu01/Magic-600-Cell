@@ -261,6 +261,18 @@ fn customisation_template_checks_and_runs_in_the_host() {
             r#"{"chord":"F8","context":"global","op":"bind","target":"filter.open","version":1}"#,
         ),
         (r#"unbind("global", "F8")"#, r#"{"chord":"F8","context":"global","op":"unbind","version":1}"#),
+        (
+            r#"bind_preset("global", "Ctrl+F8", "orbit", 33)"#,
+            r#"{"chord":"Ctrl+F8","context":"global","op":"bind_preset","orbit":33,"preset":"orbit","version":1}"#,
+        ),
+        (
+            r#"bind_preset_here("global", "Ctrl+F9", "orbit")"#,
+            r#"{"chord":"Ctrl+F9","context":"global","op":"bind_preset","preset":"orbit","version":1}"#,
+        ),
+        (
+            r#"bind_load("global", "Ctrl+F11", "near cap 1")"#,
+            r#"{"chord":"Ctrl+F11","context":"global","name":"near cap 1","op":"bind_load","version":1}"#,
+        ),
         ("key_defaults()", r#"{"op":"key_defaults","version":1}"#),
         (r#"key_name("Mine")"#, r#"{"name":"Mine","op":"key_name","version":1}"#),
         (r#"theme_select("dark")"#, r#"{"family":"dark","op":"theme_select","version":1}"#),
@@ -279,8 +291,39 @@ fn customisation_template_checks_and_runs_in_the_host() {
     let (_, ran, result) = customise(&host, &editor, &with_command(&body), "tried");
     assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
     let mut expected: Vec<&str> = calls.iter().map(|(_, record)| *record).collect();
-    expected.push(calls[7].1);
+    expected.push(r#"{"op":"key_defaults","version":1}"#);
     assert_eq!(operations(&result), expected);
+}
+
+/// A script asks for a preset or a saved filter: the result names the press for the window, once, and nothing is staged,
+/// written or turned. Beside anything else that the run asks for, it is refused whole.
+#[test]
+fn a_script_asks_for_a_filter_and_the_window_presses_it() {
+    let (host, editor) = (customisable("c2-filter"), Editor::new());
+    for (body, command, argument) in [
+        (r#"return filter_preset("unsolved-in-orbit", 33);"#, "filter.preset", "unsolved-in-orbit O33"),
+        (r#"return filter_preset_here("orbit");"#, "filter.preset", "orbit working"),
+        (r#"return filter_load("near cap 1");"#, "filter.load", "near cap 1"),
+    ] {
+        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+        assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
+        let asked = result.get("filter").expect("the filter");
+        assert_eq!((field(asked, "command"), field(asked, "argument")), (command, argument), "{}", result.canonical());
+        assert_eq!(result.get("customisation"), Some(&Value::Null), "{}", result.canonical());
+        assert_eq!(result.get("word"), Some(&Value::Null), "{}", result.canonical());
+    }
+    for body in [
+        "let a = density(\"compact\");\n    return filter_load(\"near cap 1\");",
+        "let a = filter_load(\"near cap 1\");\n    return density(\"compact\");",
+        "let a = filter_load(\"near cap 1\");\n    return filter_preset(\"orbit\", 3);",
+        "return filter_preset(\"orbit\", 35);",
+        "return filter_preset(\"solved\", 3);",
+        "return bind(\"global\", \"Ctrl+F8\", \"filter.preset\");",
+    ] {
+        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+        let filter = result.get("filter").cloned().unwrap_or(Value::Null);
+        assert_eq!(filter, Value::Null, "{body}: {} {}", ran.canonical(), result.canonical());
+    }
 }
 
 /// A run that stages changes is one proposal and no word: it makes no preview of the puzzle, it writes nothing, and the

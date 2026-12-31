@@ -1977,6 +1977,65 @@ fn a_change_comes_from_a_run_of_the_open_session() {
     assert_eq!(run.ran(&answer).unwrap(), number + 1, "a rejected job issues no number");
 }
 
+/// A run that asks for a filter names the press for the window and stages nothing. A run of a replaced version or of an
+/// earlier opening, and one that asks for anything beside the filter, asks for nothing.
+#[test]
+fn a_filter_comes_from_a_run_of_the_version_and_the_opening_in_use() {
+    let (run, _) = scripted("c2-filter-run");
+    let answer = |operations: &str| field(&json::parse(script(operations).as_bytes()).unwrap(), "customisation");
+    let preset = r#"{"op": "filter_preset", "orbit": 33, "preset": "unsolved-in-orbit", "version": 1}"#;
+    let one = answer(preset);
+    let closure = field(&one, "closure").as_str().unwrap().to_owned();
+    // SAFETY: the fixture holds the only reference to this idle host.
+    let job = || launched(unsafe { &mut *run.host }, CHECK).unwrap();
+    let ask = |answer: &Value, job| {
+        // SAFETY: as above.
+        match asked(unsafe { &mut *run.host }, answer, job) {
+            Ok(Asked::Filter(ask)) => Ok((ask.row(), ask.argument())),
+            Ok(Asked::Changes(_)) => panic!("a filter is no change of the shell"),
+            Err((_, why)) => Err(why),
+        }
+    };
+    run.activate("customise", &closure, CHECK);
+    let journal = run.journal("one");
+    assert_eq!(ask(&one, job()), Ok(("filter.preset", "unsolved-in-orbit O33".to_owned())));
+
+    for beside in [r#"{"op": "density", "preset": "compact", "version": 1}"#, preset] {
+        for both in [format!("{preset}, {beside}"), format!("{beside}, {preset}")] {
+            assert!(ask(&answer(&both), job()).unwrap_err().contains("changes nothing else"), "{both}");
+        }
+    }
+    let late = job();
+    run.activate("customise", &"0".repeat(64), CHECK);
+    assert!(ask(&one, late).unwrap_err().contains("run it again"), "a replaced version");
+    assert_eq!((run.journal("one"), run.file()), (journal, None));
+    run.activate("customise", &closure, CHECK);
+    let late = job();
+    run.enter("two");
+    run.enter("one");
+    run.activate("customise", &closure, CHECK);
+    assert!(ask(&one, late).unwrap_err().contains("another opening or epoch"));
+    assert_eq!(run.file(), None);
+}
+
+/// A key that a script bound to a filter's press is the window's: the file says the row, the argument and what the key is
+/// called, the host's own router leaves the key alone, and undo takes it back.
+#[test]
+fn a_filters_key_is_the_windows() {
+    let (run, _) = scripted("c2-filter-key");
+    let bound = f8_op(r#""bind_preset", "preset": "orbit""#);
+    run.apply(&bound, None).unwrap();
+    let file = Overlay::parse(&run.file().unwrap()).unwrap();
+    let key = file.keymap.iter().find(|held| held.key == "F8").unwrap();
+    assert_eq!((key.command.as_str(), key.argument.as_deref()), ("filter.preset", Some("orbit working")));
+    assert_eq!(key.label.as_deref(), Some("Only the working orbit"));
+    assert_eq!(run.recorded(), string("in-use"));
+    run.press(UNDO);
+    assert_eq!(run.recorded(), string("in-use"));
+    let file = run.file().map(|text| Overlay::parse(&text).unwrap());
+    assert!(file.is_none_or(|file| file.keymap.iter().all(|held| held.key != "F8")));
+}
+
 /// A session with the layouts `solve` alone, as a program without the others lays them.
 fn lay_without_learn(run: &Run) -> Value {
     let product = json::parse(PRODUCT.as_bytes()).unwrap();

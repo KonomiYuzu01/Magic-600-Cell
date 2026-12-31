@@ -21,6 +21,10 @@ internal interface IFiltersAdapter : IShellAdapter
     /// <summary>The working orbit that the host has, or null.</summary>
     int? Orbit { get; }
 
+    /// <summary>A script asked for a preset or a saved filter: the press on its button, made for the solver, who applies what the
+    /// panel then counts. The answer is the line that says so, or why nothing happened.</summary>
+    string Ask(string command, string? argument);
+
     /// <summary>Whether the host was told what is selected now: a run that begins before that reads another choice.</summary>
     bool Told { get; }
 }
@@ -301,6 +305,22 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _ => null,
     };
 
+    public string Ask(string command, string? argument)
+    {
+        string? why = _seat == null || _panel == null ? SessionRows.NoSession
+            : command is not (SolveFilterRows.Preset or SolveFilterRows.Load) ? "a script asks for a preset or a saved filter only"
+            : !Handles(command, argument) ? "the piece filter is off in Jumbling"
+            : Unavailable(command, argument);
+        if (why == null)
+        {
+            Execute(command, argument, UserEvent.Click("script input"));
+            why = _filter.Problem;
+        }
+        var line = RowWords.Plain(why) ?? $"filter ready: {argument}. Press Apply in the Focus layer panel";
+        _seat?.Frame.Say(line, why != null);
+        return line;
+    }
+
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (_seat is not { } seat || _panel is not { } panel)
@@ -355,7 +375,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         Open();
     }
 
-    // "unsolved-in-orbit O30", or without the orbit where exactly one is chosen on the panel.
+    // "unsolved-in-orbit O30", with "working" for the working orbit, or without the orbit where exactly one is chosen on the panel.
     private (string Name, int Orbit, string? Not) Preset(string? argument)
     {
         var words = (argument ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -367,6 +387,10 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         if (words.Length == 1)
         {
             return _filter.NoPreset is { } not ? (words[0], 0, not) : (words[0], _filter.Orbits.First(), null);
+        }
+        if (words[1] == "working")
+        {
+            return _filter.Now?.WorkingOrbit is { } working ? (words[0], working, null) : (words[0], 0, "Set a working orbit first");
         }
         return words[1].Length == 3 && words[1][0] is 'O' or 'o' && int.TryParse(words[1].AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var orbit) && orbit < SolveFilter.OrbitCount
             ? (words[0], orbit, null) : (words[0], 0, "orbits are O00 to O34");

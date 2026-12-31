@@ -42,7 +42,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use c600_command::customisation::{Operation, OverlayStep, Run, Staged};
+use c600_command::customisation::{FilterAsk, Operation, OverlayStep, Run, Staged};
 use c600_command::keys::keymap::bindable;
 use c600_command::{code, CommandLayer, Status, Table};
 use c600_input::{BindingSpec, ChordIntent};
@@ -541,11 +541,8 @@ pub fn completed(shell: &mut ShellHost, answer: &Value, launch: Launch) -> Resul
     let mut run = answer.as_object().ok_or_else(|| malformed("not what a run answers"))?.clone();
     let operations = run.remove("operations").ok_or_else(|| malformed("not what a run answers"))?;
     let operations = Operation::list(&operations).map_err(|message| malformed(&message))?;
-    let run = Run::from_json(&Value::Object(run));
-    let run = run.ok_or_else(|| malformed("the run of your own program that asks for them is not named whole"))?;
-    let Launch { at, reference } = launch.check(place(shell))?;
-    let done = Completed { version: Active { closure: run.closure.clone(), reference }, operations, run };
-    in_use(&live_tools(shell), &done)?;
+    let (at, version, run) = own_run(shell, run, launch)?;
+    let done = Completed { version, operations, run };
     let overlay = held(shell)?;
     overlay.last_run += 1;
     let mut runs = overlay.runs.take().filter(|(of, _)| *of == at).map(|(_, runs)| runs).unwrap_or_default();
@@ -557,12 +554,51 @@ pub fn completed(shell: &mut ShellHost, answer: &Value, launch: Launch) -> Resul
     Ok(overlay.last_run)
 }
 
-/// Refuses the run `done` when the session uses another version of its module, or none that the host knows.
-fn in_use(tools: &LiveTools, done: &Completed) -> Result<(), Failure> {
-    match tools.modules.get(&done.run.module).is_some_and(|now| now.as_ref() == Some(&done.version)) {
+/// What a completed run of the solver's own program asked for.
+pub enum Asked {
+    /// Changes of the shell, by the number of [`completed`].
+    Changes(u64),
+    /// A filter. Nothing is staged for it here: the window presses the filter's own button for the solver, who applies
+    /// what it shows.
+    Filter(FilterAsk),
+}
+
+/// Takes what a run asked for. `answer` and `launch` are [`completed`]'s, and so is the refusal of a run of another
+/// version, opening or epoch.
+pub fn asked(shell: &mut ShellHost, answer: &Value, launch: Launch) -> Result<Asked, Failure> {
+    let mut run = answer.as_object().cloned().unwrap_or_default();
+    let operations = run.remove("operations").unwrap_or(Value::Null);
+    match FilterAsk::in_run(&operations).map_err(|message| (M6H_E_INVALID_ARGUMENT, message))? {
+        None => completed(shell, answer, launch).map(Asked::Changes),
+        Some(ask) => {
+            shell.drain_keys()?;
+            own_run(shell, run, launch).map(|_| Asked::Filter(ask))
+        }
+    }
+}
+
+/// The run that `run` names, with the opening and epoch that it belongs to and the version that ran. It is refused when
+/// the session went on to another of them since.
+fn own_run(
+    shell: &mut ShellHost,
+    run: BTreeMap<String, Value>,
+    launch: Launch,
+) -> Result<(Place, Active, Run), Failure> {
+    let run = Run::from_json(&Value::Object(run));
+    let unnamed = "the script's changes: the run of your own program that asks for them is not named whole";
+    let run = run.ok_or_else(|| (M6H_E_INVALID_ARGUMENT, unnamed.to_owned()))?;
+    let Launch { at, reference } = launch.check(place(shell))?;
+    let version = Active { closure: run.closure.clone(), reference };
+    in_use(&live_tools(shell), &run, &version)?;
+    Ok((at, version, run))
+}
+
+/// Refuses `run` when the session uses another version of its module, or none that the host knows.
+fn in_use(tools: &LiveTools, run: &Run, version: &Active) -> Result<(), Failure> {
+    match tools.modules.get(&run.module).is_some_and(|now| now.as_ref() == Some(version)) {
         true => Ok(()),
         false => {
-            let module = &done.run.module;
+            let module = &run.module;
             Err(refuse(format!("another version of {module} is in use since this run; run it again")))
         }
     }
@@ -1512,7 +1548,7 @@ fn script(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<(P
     let runs = overlay.runs.as_ref().filter(|(of, _)| *of == at);
     let done = runs.and_then(|(_, runs)| runs.get(&number));
     let done = done.ok_or_else(|| refuse("this run is not one of the open session; run it again"))?;
-    in_use(&tools, done)?;
+    in_use(&tools, &done.run, &done.version)?;
     let product = overlay.product.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
     let store = overlay.store()?;
     let product = overlay.with(product, &tools, store.overlay());

@@ -11,7 +11,8 @@
 //!
 //! - no key goes to a commit row, to a row of its family, to a twist or a grip, or to a row of [`KEPT_ROWS`], and none
 //!   of their keys goes away, moves or is taken by another row, in any context and under every declared keyboard layout;
-//! - a key goes only to a view row that takes no argument, or to an entry that a language module registered for looking.
+//! - a key goes only to a view row that takes no argument, to an entry that a language module registered for looking, or
+//!   to a press on a filter's own button ([`FilterAsk`]).
 //!   That is checked at every place whose key does something else after the change, whatever the file had there.
 //!
 //! The journal names an overlay by the digest of its [`content`]: the file's own digest also covers its link to the
@@ -19,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_command::customisation::{Change, Entry, Operation, OverlayStep, Parts, Run};
+use c600_command::customisation::{Change, Entry, FilterAsk, Operation, OverlayStep, Parts, Run};
 use c600_command::keys::keymap::{bindable, Guard};
 use c600_command::keys::{BindingSpec, RoutingClass};
 use c600_command::table::Table;
@@ -171,7 +172,9 @@ fn field(operation: &Operation) -> Option<String> {
         Operation::Density { .. } => "theme.density".to_owned(),
         Operation::ThemeSelect { .. } => "theme.family".to_owned(),
         Operation::ThemeTune { family, knob, .. } => format!("theme.knobs.{family}.{knob}"),
-        Operation::Bind { context, chord, .. } | Operation::Unbind { context, chord } => key_field(context, chord),
+        Operation::Bind { context, chord, .. }
+        | Operation::BindFilter { context, chord, .. }
+        | Operation::Unbind { context, chord } => key_field(context, chord),
         _ => return None,
     })
 }
@@ -257,12 +260,16 @@ impl Draft<'_> {
                     self.overlay.keymap.retain(|held| !at(held, context, key));
                     return Ok(());
                 }
-                self.bind(context, key, target);
+                self.bind(context, key, target, None);
+            }
+            Operation::BindFilter { context, chord: key, ask } => {
+                self.key(context, key)?;
+                self.bind(context, key, ask.row(), Some(ask));
             }
             Operation::Unbind { context, chord: key } => {
                 self.key(context, key)?;
                 if self.ships(context, key) {
-                    self.bind(context, key, "");
+                    self.bind(context, key, "", None);
                 } else if self.overlay.keymap.iter().any(|held| at(held, context, key)) {
                     self.overlay.keymap.retain(|held| !at(held, context, key));
                 } else {
@@ -313,9 +320,9 @@ impl Draft<'_> {
             || (context == GLOBAL && self.product.router.iter().flatten().any(routed))
     }
 
-    fn bind(&mut self, context: &str, key: &str, command: &str) {
+    fn bind(&mut self, context: &str, key: &str, command: &str, ask: Option<&FilterAsk>) {
         let (key, context, command) = (key.to_owned(), context.to_owned(), command.to_owned());
-        let binding = Binding { key, context, command, argument: None, label: None };
+        let binding = Binding { key, context, command, argument: ask.map(FilterAsk::argument), label: ask.map(FilterAsk::label) };
         match self.overlay.keymap.iter_mut().find(|held| at(held, &binding.context, &binding.key)) {
             Some(held) => *held = binding,
             None => self.overlay.keymap.push(binding),
@@ -373,7 +380,7 @@ fn check_keys(
             return Err(format!("{key} stays with {row}"));
         }
         // What the program came with goes back to its key, also a row that a script binds no key to.
-        let Some((row, _)) = is.as_ref().filter(|_| scripted.is_some() && is != does(shipped.get(at).copied())) else {
+        let Some((row, argument)) = is.as_ref().filter(|_| scripted.is_some() && is != does(shipped.get(at).copied())) else {
             continue;
         };
         if was == is && !asks(context, key) {
@@ -384,7 +391,11 @@ fn check_keys(
         if guard.keeps_row(row) {
             return Err(format!("{row} keeps its shipped keys"));
         }
-        if !shown || !(row.starts_with(TOOL) || bindable(&table, row)) {
+        // A filter's key stages what its button stages: it applies nothing.
+        if argument.as_ref().is_some_and(|argument| FilterAsk::read(row, argument).is_some()) {
+            continue;
+        }
+        if argument.is_some() || !shown || !(row.starts_with(TOOL) || bindable(&table, row)) {
             return Err(format!("a script binds no key to {row}: it takes an argument or does more than show"));
         }
     }
