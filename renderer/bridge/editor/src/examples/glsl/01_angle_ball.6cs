@@ -1,0 +1,24 @@
+edition "6cs-1";
+# The whole puzzle as a solid ball. The distance from the middle is the angle from the pole, so equal steps
+# in the picture are equal angles on the sphere. The point opposite the pole becomes the whole rim, so the
+# stickers within 20 degrees of it are left out: each would stretch around the ball.
+# Change POLE_TURN (in radians) to put other caps in the middle. Pair with 02_angle_rings.
+stage vertex angle_ball ops 86 overdraw 108 glsl;
+
+const float PI = 3.14159265;
+const float BALL = 3.125;
+const float POLE_TURN = 0.0;
+
+vec2 turned(vec2 v, float angle) {
+    return vec2(cos(angle) * v.x - sin(angle) * v.y, sin(angle) * v.x + cos(angle) * v.y);
+}
+
+vec3 main(vec4 p) {
+    p = normalize(p);
+    p.xw = turned(p.xw, POLE_TURN);
+    exclude(1.0 + p.w, 0.0625);
+    float side = length(p.xyz);
+    float angle = atan(side, p.w);
+    float stretch = side > 0.001 ? angle / side : 1.0;
+    return p.xyz * stretch * BALL / PI;
+}

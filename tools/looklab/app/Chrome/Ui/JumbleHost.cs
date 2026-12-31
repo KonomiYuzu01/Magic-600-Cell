@@ -903,9 +903,7 @@ public sealed partial class JumbleHost
         if (!Samples && !state.Mode && Naming.Named != null) Naming.Unname();
         Entry.Follow(state, Samples);
         ShowLayerKeys();
-        frame.SetModeCell(JumbleChrome.ModeCell(state), state.LatticeFlag
-            ? "Jumble is on, and every piece's pose is on the lattice"
-            : "Jumble is on, and some pieces are off the lattice: N and the solving numerals are undefined");
+        frame.States.Say(Special.Jumble, StateBand.Jumble(state), () => frame.RunRow(SolveCrossing.OffRow));
         // Tier 1 says what is unavailable while Jumble is on (ADR-D02.25): the named cap's line and the inspected cap's.
         Inspect.State = state;
         if (GodotObject.IsInstanceValid(CapMap))
@@ -930,15 +928,11 @@ public sealed partial class JumbleHost
         Safe.Raise(Changed);
     }
 
-    // The Jumble mark on a view's border while Jumble is on: a notched-corner glyph with its word, never colour alone.
-    // B27: then Global's projection chain (ADR-D02.8) and the exposed faces' unavailable state (ADR-D02.25).
+    // The band above the views says that Jumble is on (Q1.4). While it is, a view's border has B27: Global's projection chain (ADR-D02.8) and the exposed faces' unavailable state (ADR-D02.25).
     public void Marks(ViewFrame view)
     {
-        if (JumbleChrome.Marked(Source.State, new[] { view.ViewName }).Count != 0)
-        {
-            view.AddMark(JumbleChrome.Mark, JumbleChrome.MarkWords, "accent.strong", "Jumble is on: this view shows the jumbled puzzle");
+        if (Source.State.Mode)
             foreach (ViewMark mark in JumbleViews.BorderMarks(Source.State, view.ViewName, Chart != null ? Chart() : null)) view.AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip);
-        }
         // B21: Local's raw view names its caption and the antipode chart; C3/C4 finding F6: whenever Local draws the raw
         // view, Jumble's mode on or off (the raw view's Home acts at any cap Local draws).
         if (view.ViewName == "Local" && Raw != null && Raw() is { } raw)

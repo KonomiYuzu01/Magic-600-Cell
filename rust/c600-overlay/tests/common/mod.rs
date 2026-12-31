@@ -84,7 +84,7 @@ pub const PRODUCT: &str = r#"{
     "session.redo": "commit", "layout.undo": "commit", "layout.redo": "commit", "operation.execute": "commit",
     "twist.apply": "commit", "jumble.twist.menu": "commit", "view.reset": "view", "settings.show": "workspace",
     "operation.phase.append_twist": "workspace", "display.frame.toggle": "view", "camera.rotate": "view",
-    "session.new": "commit"
+    "session.new": "commit", "filter.preset": "workspace", "filter.load": "workspace"
   },
   "theme": {
     "families": {"instrument": {"contrast": [0, 1]}, "atlas": {"contrast": [0, 1], "tone": [-1, 1]}},

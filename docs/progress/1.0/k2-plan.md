@@ -145,8 +145,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - No new effect, IR version or policy row; shaders still compile offline.
 - Its cost is kept down (owner, 11 December 2026): one pull request, checked by CI's fast tier and the sprint read
   only; no Codex, Gemini, GCP or API spend; one builder at a time; the existing checks run with an overlay and in safe
-  mode instead of a new suite; no sitting or run of its own. If it outgrows about 10,000 lines or a week, the
-  integrator proposes moving the panel view and then the tool forks after 1.0. Checks, model and effort are never cut.
+  mode instead of a new suite; no sitting or run of its own. No part of it moves
+  behind 1.0 (owner, 31 December 2026: [1.0's scope is not cut](../../wiki/decisions/owner-decisions-2026-12-31-adr-round.md)).
+  Checks, model and effort are never cut.
 - Done when the six flows and every reference script pass with an overlay and in safe mode, a damaged overlay never
   stops startup, and a frame-rate check with a heavy overlay passes on the owner's machine in the next sitting there.
 
@@ -290,7 +291,9 @@ of the program. So:
 
 ## The formal runs on the owner's machine
 
-- Run 1 and run 2 run locally on the owner's machine (Windows, RTX 4080 Super). Their results are actual
+- Run 1 ran on the RTX 4080 Super machine; run 2 runs on the owner's RTX 4070 laptop, after unscored trials of both
+  long units on the RTX 4080 Super
+  ([decision](../../wiki/decisions/owner-decisions-2026-12-31-72-hours.md)). Their results are actual
   Windows/DirectX evidence for that build. Performance claims still need the PresentMon gate.
 - The owner starts each run from commands the integrator gives, after a read-only preflight. The integrator does not
   attach to the owner's computer.

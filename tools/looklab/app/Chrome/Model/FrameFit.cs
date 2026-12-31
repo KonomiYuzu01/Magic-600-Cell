@@ -106,12 +106,10 @@ public static class FrameFit
     // width over ReferenceWidth times its height over ReferenceHeight (each at most 1), so a smaller window takes a
     // larger part of the docks' width than of the views'. A side panel that would be narrower than SideDockLeast of its
     // token width folds to its rail instead.
-    // The owner's pick O-2 (1) at ADR-D03's A4 (7 December 2026): a panel the person opens by hand over the fold (B31)
-    // scales with the window like the automatic ones, down to SideDockHandFloor of its token width; narrower than
-    // SideDockLeast of its token width, its contents keep that least width and scroll sideways inside it.
+    // The owner's answer Q2.1 of 31 December 2026 (it takes the place of O-2, and changes ADR-D03.12): a panel that a person opens over
+    // the fold is not narrowed with the window. It lies over the views in a drawer of a readable width (Drawer).
     public const int ReferenceWidth = 1920, ReferenceHeight = 1080;
     public const double SideDockLeast = .5;
-    public const double SideDockHandFloor = .25;
 
     // The window's room against the reference window: 1 at the reference size and above, less below it.
     public static double Room(float windowWidth, float windowHeight) => ScaledWidth(1, windowWidth, windowHeight);
@@ -129,22 +127,24 @@ public static class FrameFit
         windowWidth > 0 && (windowWidth < below
             || tokenWidth * Room(windowWidth, windowHeight) < tokenWidth * SideDockLeast);
 
-    // A side dock's shown panel, at most `share` of a known window width (ChromeFrame.DockShare): its token width times
-    // the room; shown by hand over the fold (B31, O-2), never less than SideDockHandFloor of its token width.
-    public static int SideDockWidth(int tokenWidth, float windowWidth, float windowHeight, double share, bool overFold)
-    {
-        if (windowWidth <= 0) return tokenWidth;
-        double width = ScaledWidth(tokenWidth, windowWidth, windowHeight);
-        if (overFold) width = Math.Max(width, tokenWidth * SideDockHandFloor);
-        return (int)Math.Ceiling(Math.Min(width, windowWidth * share));
-    }
+    // A side dock's shown panel, at most `share` of a known window width (ChromeFrame.DockShare): its token width times the room.
+    public static int SideDockWidth(int tokenWidth, float windowWidth, float windowHeight, double share) =>
+        windowWidth <= 0 ? tokenWidth : (int)Math.Ceiling(Math.Min(ScaledWidth(tokenWidth, windowWidth, windowHeight), windowWidth * share));
 
-    // O-2: the least width a side panel's contents keep; in a narrower panel they scroll sideways (DockScroll).
+    // The width at which a side panel's words can be read, and a drawing seen.
+    public static int Readable(int tokenWidth) => Math.Max(DrawingLeast, (int)Math.Ceiling(tokenWidth * DrawingShare));
+
+    // The drawer over the views: a readable width, or what the person dragged it to where that is more. Some of the views stays in sight
+    // beside it, as wide as a view's least, for the click that closes it.
+    public static int Drawer(int windowWidth, int rails, int tokenWidth, int dragged) =>
+        Math.Max(1, Math.Min(Math.Max(Readable(tokenWidth), dragged), windowWidth - rails - MinViewWidth));
+
+    // The least width a side panel's contents keep; in a narrower panel they scroll sideways (DockScroll).
     public static int SideDockContentLeast(int tokenWidth) => (int)Math.Ceiling(tokenWidth * SideDockLeast);
 
     // K2, 28 December 2026: a side panel that holds a script's or the program's drawing has DrawingLeast pixels in every window, or
     // DrawingShare of the dock's token width where the display's scale makes that more. The solver drags its edge: no further in than
-    // that, and no further out than the views and the panes allow. Every other side panel opens by the rules above, O-2 among them, and
+    // that, and no further out than the views and the panes allow. Every other side panel opens by the rules above, and
     // since run 1 (F13) its edge is dragged too: in to its contents' least width, or to the rule's where that is less.
     public const int DrawingLeast = 300;
     public const double DrawingShare = 1.3;
@@ -165,7 +165,7 @@ public static class FrameFit
             int narrow = Math.Min(rule, SideDockContentLeast(tokenWidth));
             return new SidePanel(dragged > 0 ? Math.Max(narrow, dragged) : rule, narrow, rule, false);
         }
-        int least = Math.Max(DrawingLeast, (int)Math.Ceiling(tokenWidth * DrawingShare));
+        int least = Readable(tokenWidth);
         return new SidePanel(Math.Max(least, dragged), least, least, true);
     }
 
@@ -202,15 +202,6 @@ public static class FrameFit
     // The bottom dock's open panel: its token height, at most BottomDockShare of a known window height.
     public static int BottomDockBody(int tokenHeight, float windowHeight) =>
         windowHeight > 0 ? (int)Math.Min(tokenHeight, Math.Floor(windowHeight * BottomDockShare)) : tokenHeight;
-
-    // A menu starts below its field and spans the visible dock, even when the field's row scrolls sideways.
-    // The menu owns the scroll for any items that do not fit.
-    public static PaneRect? DropDown(PaneRect window, PaneRect dock, int below, int row, int padding)
-    {
-        if (Clip(new PaneRect(dock.X, below, dock.Width, window.Bottom - below), window) is not { } room) return null;
-        int rows = (room.Height - padding) / Math.Max(1, row);
-        return rows < 1 ? null : room with { Height = rows * row + padding };
-    }
 
     /// <summary>
     /// D02-CU-03: where a script's drawing over a view may go: the view's drawn opening inside its slot, in the slot's

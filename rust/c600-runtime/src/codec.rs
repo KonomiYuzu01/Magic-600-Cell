@@ -2118,8 +2118,9 @@ pub const PHASES: [&str; 6] = ["steps", "kernel_cost", "memory", "output", "effe
 
 /// The stop codes the meter and the interpreter raise themselves. A host adds its own refusal codes. LP2's menu words
 /// (LB1.8; draft) add the code of a letter outside the pinned menu, and its trace keys (LB1.10; draft) the code of a
-/// key under another header than the pinned relation's.
-pub const STATIC_CODES: [&str; 18] = [
+/// key under another header than the pinned relation's. A computed letter (LG2.15) adds the literal's own code, for an
+/// index that no letter has.
+pub const STATIC_CODES: [&str; 19] = [
     meter::code::STEPS,
     meter::code::KERNEL_COST,
     meter::code::MEMORY,
@@ -2136,6 +2137,7 @@ pub const STATIC_CODES: [&str; 18] = [
     interp::code::NONCANONICAL_VALUE,
     interp::code::HOST_EXHAUSTED,
     interp::code::INCOMPATIBLE_ALPHABET,
+    interp::code::INVALID_LITERAL,
     interp::code::KEY_CONTRACT_MISMATCH,
     interp::code::VERDICT_REQUIRED,
 ];
@@ -2315,6 +2317,7 @@ pub fn encode_summary(s: &Summary, e: &mut Enc) {
         e.u128(c.returned_memory);
         e.u128(c.live_after_return);
     }
+    e.u64(s.shares);
 }
 
 pub fn decode_summary(d: &mut Dec, codes: &Codes) -> Result<Summary, Malformed> {
@@ -2351,7 +2354,8 @@ pub fn decode_summary(d: &mut Dec, codes: &Codes) -> Result<Summary, Malformed> 
             live_after_return: d.u128()?,
         });
     }
-    Ok(Summary { outcome, code, stop, used, live_before_cleanup, live_after_cleanup, rows, children })
+    let shares = d.u64()?;
+    Ok(Summary { outcome, code, stop, used, live_before_cleanup, live_after_cleanup, rows, children, shares })
 }
 
 /// The transfer forms of LB1.10's jumbling relation and of its trace keys over menu letters (LP2 draft). LP3's protocol

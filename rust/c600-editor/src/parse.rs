@@ -85,7 +85,7 @@ pub fn parse(document: &Document, edition: &str) -> Parse {
     Parse { subject, file, outline, diagnostics }
 }
 
-/// The outline of a parsed file: imports, declarations, holes and comments, in source order.
+/// The outline of a parsed file: imports, declarations, a stage's functions in GLSL, holes and comments, in source order.
 pub(crate) fn outline(file: &ParsedFile, digest: &str) -> Vec<OutlineItem> {
     let range = |s: Span| SourceRange::new(digest, s.start, s.end);
     let mut items = Vec::new();
@@ -115,6 +115,17 @@ pub(crate) fn outline(file: &ParsedFile, digest: &str) -> Vec<OutlineItem> {
                 exported: t.exported,
                 recovered_kind: None,
             },
+        });
+    }
+    let glsl = file.module.as_ref().and_then(|m| m.stage.as_ref()).and_then(|s| s.glsl.as_ref());
+    for f in glsl.iter().flat_map(|g| g.functions()) {
+        items.push(OutlineItem {
+            kind: OutlineKind::Fn,
+            range: range(f.span),
+            name: Some(f.name.to_owned()),
+            name_range: Some(range(f.name_span)),
+            exported: f.exported,
+            recovered_kind: None,
         });
     }
     for r in &file.recovered {

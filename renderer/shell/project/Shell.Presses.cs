@@ -124,11 +124,13 @@ public partial class Shell
     }
 
     /// <summary>A key that the session had nothing for: the first key of its group says what it waits for, a key that only ended the
-    /// group says so, and so does a turning key with Ctrl still down from the key before.</summary>
+    /// group says so, and so does a turning key with Ctrl still down from the key before. An Undo or a Redo that the session carried out is a
+    /// use of the button that has this key (Q3.1).</summary>
     private void SayOfNothing(uint press, MotionKey key)
     {
         if (press != HostLibrary.PressNone && key.Chord == KeyGroup.First) _group.Close();
         if (_chrome?.Frame is not { } frame) return;
+        if (press == HostLibrary.PressOther) frame.Tokens.ButtonNames.UseKey(key.Chord);
         if (key.Second) frame.Unsay(said => said == KeyGroup.Waits);
         if (press != HostLibrary.PressNone) return;
         if (key.Second) { if (KeyGroup.Ended(key.Chord) is { } ended) frame.Say(ended, true); }

@@ -33,7 +33,7 @@ from record import JOURNAL, sha  # noqa: E402
 
 ROOT = check.ROOT
 KERNEL = ROOT / "rust" / "c600-kernel"
-TABLES = {"commands": "docs/progress/1.0/command-table.json", "policy": "rust/c600-check/policy/table-v2.json",
+TABLES = {"commands": "docs/progress/1.0/command-table.json", "policy": "rust/c600-check/policy/table-v3.json",
           "base tier": "rust/c600-check/policy/base-tier-v2.json"}
 OVERLAY = "overlay"  # beside the build in the program's folder, and in a unit's world
 

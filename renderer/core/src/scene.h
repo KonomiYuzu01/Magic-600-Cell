@@ -83,6 +83,10 @@ public:
     // first attach (the eval buffer, the frame row, its readback and the statistics queries) and the chain's arrays;
     // a failure leaves the chain as it was. A null chain detaches. qpc is the attach time, t = 0.
     void stages_attach(std::shared_ptr<const stages::Chain> chain, int64_t qpc);
+    void view_attach(std::shared_ptr<const stages::Chain> chain);
+    void view_prepare(const FramePlan& plan, uint32_t width, uint32_t height);
+    void view_completed(Quarantine& stopped, uint32_t ring);
+    void test_view_buffers(uint64_t frame, uint64_t* out);
     bool stages_use(uint64_t handle) const; // the attached chain names the handle
     // After record_draw drew ring's frame with the chain: the frame's number, for its report row.
     void stage_frame(uint32_t ring, uint64_t frame);

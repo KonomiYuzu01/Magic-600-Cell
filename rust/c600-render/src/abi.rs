@@ -69,6 +69,17 @@ impl Status {
     }
 }
 
+/// `SA2_STAGE_RECORD_BYTES`: the smallest buffer for a stage's compile record.
+pub const STAGE_RECORD_BYTES: usize = 65536;
+/// `SA2_VIEW_STAGE_*`. Every status but `NONE` and `RAN` means that the built-in picture was drawn instead.
+pub const VIEW_STAGE_NONE: u32 = 0;
+pub const VIEW_STAGE_RAN: u32 = 1;
+pub const VIEW_STAGE_OVER: u32 = 2;
+pub const VIEW_STAGE_QUARANTINED: u32 = 3;
+pub const VIEW_STAGE_DEVICE_LOST: u32 = 4;
+pub const VIEW_STAGE_UNAVAILABLE: u32 = 5;
+pub const VIEW_STAGE_REPEATED: u32 = 6;
+
 pub const TICKET_PENDING: i32 = 0;
 pub const TICKET_READY: i32 = 1;
 pub const TICKET_CANCELLED: i32 = 2;
@@ -335,6 +346,29 @@ rows! {
         viewport_height: u32,
         x: u32,
         y: u32,
+    }
+
+    /// `sa2_stage_frame`: the work bound of one draw with stages. `stopped` is 1 when the built-in draw replaced it.
+    Sa2StageFrame {
+        struct_size: u32,
+        stopped: u32,
+        frame: u64,
+        bound: u64,
+        allowance: u64,
+        vertex_stage: u64,
+        fragment_stage: u64,
+        user_pixel_invocations: u64,
+        builtin_pixel_invocations: u64,
+    }
+
+    /// `sa2_view_stage_frame`: what became of a view's stages in one frame, with a `VIEW_STAGE_*` status.
+    Sa2ViewStageFrame {
+        struct_size: u32,
+        status: u32,
+        view: u64,
+        pane: u32,
+        reserved: u32,
+        draw: Sa2StageFrame,
     }
 
     /// The exact state bound at submission. Zero slot means live.

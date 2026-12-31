@@ -43,6 +43,12 @@ pub fn map<T: Send>(count: usize, job: impl Fn(usize) -> T + Sync) -> Vec<thread
     results.into_iter().map(|slot| ran(slot).expect("every index is taken once")).collect()
 }
 
+/// How many threads help one that works beside a window that goes on: the machine's available parallelism less that one
+/// and the window's, but one at least and `most` at most.
+pub fn helpers(most: usize) -> usize {
+    thread::available_parallelism().map_or(1, NonZeroUsize::get).saturating_sub(2).clamp(1, most)
+}
+
 /// A job's value; a job that panicked panics here with its payload.
 pub fn taken<T>(result: thread::Result<T>) -> T {
     result.unwrap_or_else(|payload| resume_unwind(payload))

@@ -2,6 +2,22 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The four new window styles are passed
+
+Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): all four drawings are passed; still pictures of the whole program come next, and the styles go into the product directly after the round of the ADR changes.
+
+## [2026-12-31] decision | The round of the ADR changes
+
+Recorded in [owner-decisions-2026-12-31-adr-round](decisions/owner-decisions-2026-12-31-adr-round.md): one round with one check, and the five points that the second picks left open.
+
+## [2026-12-31] decision | The last drawings of the four new styles
+
+Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): the expanded Graphite style is final, the bold one is drawn once more without the machine, and both Paper styles gain exact geometry, detail and shaders.
+
+## [2026-12-31] decision | 72 hours of full work
+
+Recorded in [owner-decisions-2026-12-31-72-hours](decisions/owner-decisions-2026-12-31-72-hours.md): the order of the work up to 3 January 2027, the shares, cloud sessions for headless work, how USD 223 of Claude API credit is used, and that the formal run 2 moves to the owner's RTX 4070 laptop.
+
 ## [2026-12-31] decision | The six window styles
 
 Recorded in [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): three of the four new styles are picked with changes, the bold Graphite style is drawn anew, and one last drawing each comes before the art round.

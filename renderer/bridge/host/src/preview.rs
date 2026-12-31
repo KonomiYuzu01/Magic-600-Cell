@@ -21,7 +21,7 @@ use crate::keys::Wait;
 use crate::turns::{binding, Head, Turns};
 use crate::view::FRAME_NOTES;
 use crate::{
-    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
+    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, OWN, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
 };
 
 pub mod effect;
@@ -889,6 +889,8 @@ pub unsafe extern "C" fn m6h_preview_report(handle: *mut ShellHost) -> i32 {
                             "Preview after"
                         } else if row.view == LOCAL.0 {
                             "Local"
+                        } else if row.view == OWN.0 {
+                            "Own"
                         } else {
                             "Global"
                         };
@@ -925,7 +927,8 @@ pub unsafe extern "C" fn m6h_preview_report(handle: *mut ShellHost) -> i32 {
 /// in milliseconds; and `end` says how the last preview ended, `{"preview", "state", "code", "event"}` with the state
 /// `dropped`, `stale` or `committed`, until the next one. `computing` is the preview of a long word that is still computed,
 /// `{"preview", "letters"}`, or null: the older preview stays on the screen until then, and none commits. `"older": true`
-/// stands there while the pending preview is of a script's word whose text is another one by now. The read changes nothing.
+/// stands there while the pending preview is of a script's word whose text is another one by now, and `"others"`, the words of
+/// [`crate::programs::m6h_program_result`], while the controls of that script show other inputs. The read changes nothing.
 ///
 /// # Safety
 /// The handle is live and exclusively owned.
@@ -936,11 +939,29 @@ pub unsafe extern "C" fn m6h_preview_state(handle: *mut ShellHost) -> i32 {
             let turns = shell.turns_read()?;
             let mut status = turns.preview_status().map_err(session)?;
             let pending = status.get("preview").and_then(Value::as_i64);
-            let older = pending.is_some_and(|id| turns.programs.previews_older(id as u64));
-            if let (true, Value::Object(fields)) = (older, &mut status) {
-                fields.insert("older".to_owned(), Value::Bool(true));
+            let (older, others) = pending.map(|id| turns.programs.preview_marks(id as u64)).unwrap_or_default();
+            if let Value::Object(fields) = &mut status {
+                fields.extend(older.then(|| ("older".to_owned(), Value::Bool(true))));
+                fields.extend(others.map(|others| ("others".to_owned(), Value::String(others))));
             }
             shell.answer = status.canonical();
+            Ok(())
+        })
+    }
+}
+
+/// Writes the last look at the pending preview `id` before its commit ([`crate::m6h_answer`]): the counts of each orbit
+/// that it moves and where the pieces that the solver named go, with the piece `chosen`, or -1 for none. It is `null` when
+/// another preview is pending, or none. A read of what the preview holds; it judges nothing.
+///
+/// # Safety
+/// The handle is live and exclusively owned.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_preview_look(handle: *mut ShellHost, id: u64, chosen: i64) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            let chosen = (chosen >= 0).then_some(chosen);
+            shell.answer = shell.turns_read()?.preview_look(id, chosen).map_err(session)?.canonical();
             Ok(())
         })
     }

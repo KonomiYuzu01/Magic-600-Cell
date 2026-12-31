@@ -18,6 +18,16 @@ export command labels_of_slots() -> List<Nat> effects [snapshot] {
     return read_snapshot<List<Nat>>("labels", list<Nat>(0, 1, 2));
 }
 
+# A long answer is read in portions of at most 4,096: next says where the next portion begins, or -1 after the last one.
+# A command that reads the state so observes only. For a preview, name the pieces or slots in a list.
+export command positions_in_portions() -> record { entries: List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }>, next: Int } effects [snapshot] {
+    return read_snapshot<record { entries: List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }>, next: Int }>("positions", record { from = 0, limit = 2 });
+}
+
+export command labels_in_portions() -> record { entries: List<Nat>, next: Int } effects [snapshot] {
+    return read_snapshot<record { entries: List<Nat>, next: Int }>("labels", record { from = 0, limit = 4 });
+}
+
 export command pieces_of_orbits() -> List<record { orbit: Int, pieces: List<Nat> }> effects [snapshot] {
     return read_snapshot<List<record { orbit: Int, pieces: List<Nat> }>>("orbits", list<Int>(0));
 }

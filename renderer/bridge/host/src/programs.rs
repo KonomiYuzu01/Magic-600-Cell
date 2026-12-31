@@ -43,13 +43,14 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use c600_check::{Grant, Policy, Row};
+use c600_command::customisation::FilterAsk;
 use c600_command::layer::roles::{ChoiceRevision, Choices};
 use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE, MODE};
 use c600_command::macros::literal_digest;
@@ -61,7 +62,7 @@ use c600_command::{
     Table, JOURNAL_ROW, POLICY_ROW,
 };
 use c600_digest::{hex, sha256_hex};
-use c600_ir::{Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_ir::{Effect, Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
 use c600_jumble::levels::Derived as JumbleDerived;
 use c600_jumble::Context as Exact;
 use c600_jumble_tool::rows::Rows as JumbleRows;
@@ -76,7 +77,7 @@ use c600_module::{
 };
 use c600_overlay::Came;
 use c600_run::boundary::{Answer, Store as RunStore};
-use c600_run::interp::{Host, Request, RowTariff, Sink};
+use c600_run::interp::{Host, Limit, Request, RowTariff, Sink};
 use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
 use c600_run::meter::Interruption;
 use c600_run::provenance::{self, field, Author, Profile};
@@ -94,7 +95,7 @@ use c600_tools::workspace::Reader;
 use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
 use crate::services::{script_named, script_with};
 use crate::turns::{row_id, Turns};
-use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
+use crate::{evidence, intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
 mod customisation;
 mod ends;
@@ -102,9 +103,10 @@ pub(crate) mod inputs;
 mod texts;
 mod why;
 
+use crate::overlay::Asked;
 use customisation::Collector;
 use ends::{End as RunEnd, Ends, Left};
-use inputs::{Filled, Inputs, Want};
+use inputs::{Filled, Inputs, Taken, Want};
 use texts::{Changes, Document, Texts};
 use why::{Met, Watched};
 
@@ -135,6 +137,10 @@ const FULL_ONLY_ROWS: [&str; 9] = [
 const JUMBLE_OBSERVE_ONLY: &str =
     "a script on a jumbled solve can only observe or draw a view; it cannot prepare a preview, return a word, stage \
      shell changes, or write a draft or record";
+
+/// Why a run that a control started leaves nothing: it did more than read.
+const CONTROL_ONLY_READS: &str =
+    "a control runs a script that only reads, and this one did more: its own key or button runs it";
 
 /// The logical size of a Full state's handle, as the bridge declares it (DET.57).
 const STATE_SIZE: u128 = c600_kernel::SLOTS as u128 * 4;
@@ -353,6 +359,16 @@ fn end(workers: Vec<Worker>) {
     drop(workers);
 }
 
+/// What the window kept of a version that was active when the solve was closed.
+struct KeptVersion {
+    /// The digests of its text and of its closure, and the author class that it had.
+    text: String,
+    closure: String,
+    author: String,
+    /// The open script that the text came from, by its id then.
+    script: Option<String>,
+}
+
 /// A program the solver activated, as the module set of this session holds it.
 #[derive(Clone, Debug)]
 struct Installed {
@@ -377,10 +393,14 @@ struct Installed {
     /// The name of its one parameter when that takes the rows that the solver marked in its drawing: a `List<Nat>` of an
     /// entry that may publish.
     takes: Option<String>,
-    /// The parameters that the solver fills with clicks; none for a program that is not the solver's own or a fork.
+    /// The parameters that the solver fills ([`inputs`]); none for a program that is not the solver's own or a fork.
     wants: Vec<Want>,
-    /// The name of a parameter that nothing here fills, so that no run can begin.
+    /// Why nothing here fills one of its parameters, so that no run can begin.
     unfilled: Option<String>,
+    /// Whether it only reads, as far as its check can say: it prepares no preview, returns no word and writes nothing. It may publish
+    /// a view, which can be more than a drawing.
+    reads: bool,
+    publishes: bool,
     /// The shipped modules that it imports by name, each with the digest of the copy that it was checked with.
     uses: Vec<(String, Option<String>)>,
     /// The puzzle/menu identity this installed version was checked for.
@@ -388,6 +408,17 @@ struct Installed {
 }
 
 impl Installed {
+    /// Why the turning of a control does not run it, or `None` for one that only reads.
+    fn held_back(&self) -> Option<&'static str> {
+        if !self.reads {
+            Some("it does more than read, so only its own key or button runs it")
+        } else if self.publishes && !self.draws {
+            Some("whether it only draws is known once its own key or button has run it")
+        } else {
+            None
+        }
+    }
+
     /// Why it does not run: another text of an import is in use than at its check. The solver checks it again; nothing takes
     /// the other text for it.
     fn outdated(&self, stands: &Stands, code: &'static str) -> Option<LayerError> {
@@ -414,6 +445,9 @@ pub(crate) struct Basis {
     moves: HistoryPosition,
     /// Whether the session stood at its solved state (Full or Jumble).
     solved: bool,
+    /// The solve that it was asked in ([`c600_command::CommandLayer::beginnings`]). It voids a filter's request alone: a
+    /// result, a drawing and a change of the shell are of a state or of none.
+    begun: u64,
 }
 
 impl Basis {
@@ -429,7 +463,8 @@ impl Basis {
             Some(jumbled) => jumbled.state().moved_count() == 0,
             None => layer.snapshot().digest() == layer.kernel().solved().digest(),
         };
-        Ok(Basis { script: None, texts, field, choices, revision, profile: layer.profile(), moves, solved })
+        let (profile, begun) = (layer.profile(), layer.beginnings());
+        Ok(Basis { script: None, texts, field, choices, revision, profile, moves, solved, begun })
     }
 
     /// The last change of the text of `script`. A run whose script is not known stands on whatever the field has.
@@ -439,9 +474,12 @@ impl Basis {
 
     /// What of `now` is not what the run started on, in words; a change of its own script counts when `document` says so.
     pub(crate) fn changed(&self, now: &Basis, document: bool) -> Option<LayerError> {
-        let what = if let Some(stale) = run_is_stale(&self.revision, &now.revision) {
-            return Some(stale);
-        } else if self.profile != now.profile {
+        run_is_stale(&self.revision, &now.revision).or_else(|| self.beside(now, document))
+    }
+
+    /// As [`Basis::changed`], of what is not the state's own revision.
+    fn beside(&self, now: &Basis, document: bool) -> Option<LayerError> {
+        let what = if self.profile != now.profile {
             "profile"
         } else if document && self.text(self.script.as_deref()) != now.text(self.script.as_deref()) {
             "document"
@@ -480,8 +518,9 @@ struct Flight {
     program: Installed,
     /// The name of the program's script at the start.
     script: Option<String>,
-    /// The inputs that the solver gave it.
+    /// The inputs that the solver gave it, and whether the turning of a control started it.
     filled: Filled,
+    control: bool,
     basis: Basis,
     /// The runtime's program that the run started with.
     path: PathBuf,
@@ -492,11 +531,27 @@ struct Flight {
     /// What the ended run left, while a worker computes the preview of its word. The run goes on until the preview is there or
     /// is none, so its end says which.
     waiting: Option<Box<Waiting>>,
+    /// Where the run stands, or stood.
+    stands: Box<Standing>,
     messages: Receiver<Message>,
     /// Whether the run has published a drawing, whatever became of it.
     published: Arc<AtomicBool>,
     stop: Arc<Stop>,
     bench: Bench,
+}
+
+impl Flight {
+    /// Where the run stands, for the panel, with the number of the share that a press gives.
+    fn stands(&self) -> Json {
+        self.stands.question.as_ref().map_or(Json::Null, |question| {
+            let [steps, time] = self.stop.shares();
+            json::object([
+                ("limit", text(if question.limit == Limit::Steps { "steps" } else { "time" })),
+                ("share", Json::Int((steps + time + 1) as i64)),
+                ("detail", text(question.words.clone())),
+            ])
+        })
+    }
 }
 
 impl Drop for Flight {
@@ -518,6 +573,27 @@ struct Waiting {
     word: RunWord,
 }
 
+/// A run at a limit of its own (KN7.7, KN7.10; OV-11; owner, 31 December 2026). It keeps what it has and does nothing, and
+/// each press of the solver gives it one more share ([`m6h_run_share`]). Its thread waits for the answer and holds nothing of
+/// the session, so the solver turns, saves and closes as ever.
+#[derive(Default)]
+struct Standing {
+    /// The question that the run waits for.
+    question: Option<Question>,
+    /// Whether the run has stood: from then on a turn does not end it (`CommandLayer::let_stand`).
+    stood: bool,
+    /// Whether the run was ended while it stood: its end is the one of its limit.
+    refused: bool,
+}
+
+struct Question {
+    /// What one run may take, in words.
+    words: String,
+    limit: Limit,
+    /// Dropped without an answer, it is a no.
+    answer: Sender<()>,
+}
+
 /// What a run's thread tells the frame thread.
 enum Message {
     /// A read of the session's journal, which the reading copy does not hold: the frame thread answers it.
@@ -526,6 +602,8 @@ enum Message {
         ty: QTy,
         answer: Sender<Result<Value, &'static str>>,
     },
+    /// The run stands at a limit and asks for another share.
+    Stands(Question),
     End(End),
 }
 
@@ -544,7 +622,7 @@ struct Ran {
     word: Option<Vec<i32>>,
     /// The word for the solver's preview and the digest of its block, when the boundary admitted it.
     offer: Option<(Vec<i32>, [u8; 32])>,
-    /// Why a returned word is no preview: the boundary's refusal.
+    /// Why a returned word is no preview: the boundary's refusal. Of a run that stood, also what has changed since it read.
     withheld: Option<LayerError>,
     /// The changes of the shell that the run staged ([`Collector::finish`]).
     staged: Option<Json>,
@@ -555,10 +633,19 @@ struct Ran {
     store: RunStore,
 }
 
+impl Ran {
+    /// Whether the run only read or drew: it gives no word, asks nothing of the shell and keeps nothing.
+    fn only_shows(&self) -> bool {
+        self.word.is_none() && self.offer.is_none() && self.staged.is_none() && self.store.records.is_empty()
+    }
+}
+
 /// The newest run's status, for the panel.
 struct Run {
     job: u64,
     row: String,
+    /// The inputs that it had.
+    filled: Filled,
     status: &'static str,
     error: Option<LayerError>,
     part: Part,
@@ -596,6 +683,8 @@ impl Stage {
 struct Found {
     job: u64,
     program: Installed,
+    /// The inputs of its run.
+    filled: Filled,
     basis: Basis,
     output: String,
     word: Option<Vec<i32>>,
@@ -609,15 +698,35 @@ struct Found {
     /// The changes of the shell that the run staged, and the number that the overlay knows the run by.
     operations: Option<Json>,
     change: Option<u64>,
+    /// The filter that the run asked for instead: the window presses its button, once for this job. It goes with the
+    /// opening, the epoch, the solve and the version of the script that it was asked in ([`track`]).
+    filter: Option<Box<Wanted>>,
     /// Why the word is no preview, or why the result is void.
     why: Option<LayerError>,
+}
+
+/// What the word of an open preview was made from: the version of a script, and the inputs of that run.
+struct Proposed {
+    row: String,
+    /// The open script that the text came from, and the digest of that text.
+    document: Option<String>,
+    text: String,
+    filled: Filled,
 }
 
 /// The changes of a completed run on their way to the overlay ([`deliver`]).
 struct Staged {
     job: u64,
+    command: String,
     answer: Json,
     launch: overlay::Launch,
+}
+
+/// The filter that a run asked for, and the command that began the run.
+struct Wanted {
+    ask: FilterAsk,
+    launch: overlay::Launch,
+    command: String,
 }
 
 /// A session's programs: the module set, the run in progress and the last results. The session holds it, so a session
@@ -642,14 +751,16 @@ pub struct Programs {
     run: Option<Run>,
     ends: Ends,
     result: Option<Found>,
-    staged: Option<Staged>,
+    /// Of what each open preview of a run's word is, by its number: a later run has a result of its own while it stays.
+    proposed: BTreeMap<u64, Proposed>,
+    staged: Option<Box<Staged>>,
     /// The session's provenance reader, which finds a run's blocks and picks there (BND.24); `None` in a session without
     /// one, whose layer takes no word of a run.
     reader: Option<Reader>,
     /// What the programs drew.
     pub(crate) views: OwnViews,
     /// What the script that waits asks for, and the kept inputs.
-    inputs: Inputs,
+    inputs: Box<Inputs>,
 }
 
 impl Drop for Programs {
@@ -676,10 +787,11 @@ impl Programs {
             run: None,
             ends: Ends::default(),
             result: None,
+            proposed: BTreeMap::new(),
             staged: None,
             reader: reader.cloned(),
             views: OwnViews::new(),
-            inputs: Inputs::default(),
+            inputs: Box::default(),
         }
     }
 
@@ -711,13 +823,15 @@ impl Programs {
     }
 
     /// Checks and activates the program of the editor's answer `bundle` ([`m6h_set_program`]), whose text the open script
-    /// `document` holds, for the host-selected `session_identity` and `session_profile`. Its answer, and the reference
-    /// of its check.
+    /// `document` holds, for the host-selected `session_identity` and `session_profile`. With `kept` it is a version that was
+    /// active when the solve was closed, whose text the editor's field need not have ([`m6h_restore_program`]). Its answer, and
+    /// the reference of its check.
     fn install(
         &mut self,
         bundle: &Json,
         runtime: &str,
         document: Option<String>,
+        kept: Option<&KeptVersion>,
         session_identity: &Identity,
         session_profile: Profile,
     ) -> Result<(Json, String), Failure> {
@@ -760,14 +874,30 @@ impl Programs {
                 )));
             }
         }
-        let (digest, came) = {
-            let held = self.bench.lock();
-            (held.document.digest.clone(), held.document.came.clone())
-        };
         let written = sha256_hex(code);
-        if digest.as_ref() != Some(&written) {
-            return Err(differs("the program's text is not the text in the editor".to_owned()));
-        }
+        let came = match kept {
+            None => {
+                let held = self.bench.lock();
+                if held.document.digest.as_ref() != Some(&written) {
+                    return Err(differs("the program's text is not the text in the editor".to_owned()));
+                }
+                held.document.came.clone()
+            }
+            Some(kept) => {
+                if kept.text != written {
+                    return Err(differs("its text is not the one that was active".to_owned()));
+                }
+                if self.modules.of(session_identity).active(module).is_some() {
+                    return Err(differs(format!("a version of {module} is active already")));
+                }
+                // Whose it is says the host's own record, as of a text that is opened. The kept word can only refuse.
+                let came = self.bench.lock().texts().1.find(&written);
+                if texts::author(&came).name() != kept.author {
+                    return Err(differs("nothing says any more whose script it is".to_owned()));
+                }
+                came
+            }
+        };
         let class = texts::author(&came);
         // An author the bundle does not name is unknown, never the solver.
         let named = bundle.get("author").and_then(Json::as_str).unwrap_or(Author::Unknown.name());
@@ -827,16 +957,21 @@ impl Programs {
             let why = format!("another text of {names} is in use now than at this script's check; check it again");
             return Err(differs(why));
         }
+        if kept.is_some_and(|kept| kept.closure != closure) {
+            return Err(differs("what it imports is not what it was active with".to_owned()));
+        }
         let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
         let expected = modules.active(module);
         let activation = modules
             .activate_module(module, expected, candidate.digest, CheckReference(candidate.reference.0))
             .map_err(refused)?;
+        // The next start of the program knows whose text it is, also when it never ran.
+        self.bench.activated(module, &written, &came);
         // An entry that the new version does not export has no program any more.
         self.installed.retain(|_, program| program.module != module);
         let reference = hex(&candidate.reference.0);
         let drawing = drawing(&verified.program, module, &report);
-        let reads = |entry: &str, row: &str| {
+        let reads_row = |entry: &str, row: &str| {
             report.summary(module, entry).is_some_and(|summary| summary.rows.contains(&Row::Read(row.into())))
         };
         let functions = || verified.program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
@@ -846,7 +981,10 @@ impl Programs {
             let params = function.map(|f| f.params.as_slice()).unwrap_or_default();
             let own = matches!(class, Author::Own | Author::ForkedBuiltIn);
             let wants = if own { inputs::wants(params) } else { Vec::new() };
-            let unfilled = params.first().filter(|_| takes.is_none() && wants.is_empty()).map(|one| one.name.clone());
+            let unfilled = inputs::without(params, own).filter(|_| takes.is_none());
+            let summary = report.summary(module, entry);
+            let publishes = summary.is_some_and(|summary| summary.rows.contains(&Row::View));
+            let reads = summary.is_some_and(only_reads) && function.is_some_and(|f| !may_hold_word(&f.result.ty));
             let program = Installed {
                 module: module.to_owned(),
                 entry: entry.clone(),
@@ -857,18 +995,22 @@ impl Programs {
                 reference: reference.clone(),
                 document: document.clone(),
                 draws,
-                reads_choices: reads(entry, kernel_rows::CHOICES),
-                reads_setups: reads(entry, kernel_rows::SETUPS),
+                reads_choices: reads_row(entry, kernel_rows::CHOICES),
+                reads_setups: reads_row(entry, kernel_rows::SETUPS),
                 returns: function.and_then(|f| literal_type(&f.result)),
                 takes,
                 wants,
                 unfilled,
+                reads,
+                publishes,
                 uses: uses.clone(),
                 identity: session_identity.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
         }
         self.follow_inputs(true);
+        // The window has other controls to show.
+        self.views.changed();
         let runtime = (!runtime.is_empty()).then(|| PathBuf::from(runtime));
         if runtime != self.runtime {
             self.set_idle(None);
@@ -899,11 +1041,16 @@ impl Programs {
     pub(crate) fn run_answer(&self) -> Json {
         self.run.as_ref().map_or(Json::Null, |run| {
             let (code, detail) = words(run.error.as_ref());
+            let flight = self.flight.as_ref().filter(|flight| flight.job == run.job);
+            let ended = || self.ends.of(run.job).unwrap_or_default();
             json::object([
                 ("job", Json::Int(run.job as i64)),
                 ("row", text(run.row.clone())),
                 ("status", text(run.status)),
+                ("shares", shares_json(flight.map_or_else(ended, |flight| flight.stop.shares()))),
+                ("stands", flight.map_or(Json::Null, Flight::stands)),
                 ("view", run.part.answer()),
+                ("given", inputs::filled_json(&run.filled)),
                 ("code", code),
                 ("detail", detail),
             ])
@@ -919,15 +1066,31 @@ impl Programs {
             ("session", Json::Int(self.session as i64)),
             ("run", run),
             ("result", result),
+            ("others", self.results_others().map_or(Json::Null, Json::String)),
         ])
     }
 
-    /// Whether the pending preview `id` is of a word whose script has another text now than the one that ran. The result names
-    /// the version that ran and does not change with the text: the window takes a changed one for another end.
-    pub(crate) fn previews_older(&self, id: u64) -> bool {
-        let Some(found) = self.result.as_ref().filter(|found| found.preview == Some(id)) else { return false };
-        let now = found.program.document.as_deref().and_then(|script| self.bench.lock().digest(Some(script)));
-        now.is_some_and(|now| now != found.program.text)
+    /// Why the last result is not of what the controls of its script show, or `None`: for one that is void or committed, and
+    /// while a run of that script is asked for or at work, whose end gives another one. A preview stays open all the same.
+    fn results_others(&self) -> Option<String> {
+        let found = self.result.as_ref()?;
+        let row = row_id(&found.program.module, &found.program.entry);
+        let comes = self.inputs.comes(&row) || self.run.as_ref().is_some_and(|run| run.row == row && run.status == "running");
+        match found.stage {
+            Stage::Preview => {}
+            Stage::Value | Stage::Staged if !comes => {}
+            _ => return None,
+        }
+        self.inputs.others(&row, &found.filled)
+    }
+
+    /// Whether the pending preview `id` is of a word whose script has another text now than the one that ran, and why it is not of
+    /// what the controls of that script show, or `None`. The result names the version that ran and changes with neither: the window
+    /// takes a changed one for another end.
+    pub(crate) fn preview_marks(&self, id: u64) -> (bool, Option<String>) {
+        let Some(of) = self.proposed.get(&id) else { return (false, None) };
+        let now = of.document.as_deref().and_then(|script| self.bench.lock().digest(Some(script)));
+        (now.is_some_and(|now| now != of.text), self.inputs.others(&of.row, &of.filled))
     }
 
     /// Whether a run of `row` is the panel's as far as anybody knows: one that has drawn nothing yet and says nothing of a
@@ -974,20 +1137,30 @@ impl Programs {
     ) {
         self.learn(flight);
         let (program, script, filled) = (flight.program.clone(), flight.script.clone(), flight.filled.clone());
-        self.ends.push(RunEnd { job: flight.job, program, script, filled, status, left, why: error.clone() });
+        let (run, control, shares) = (filled.clone(), flight.control, flight.stop.shares());
+        let why = error.clone();
+        self.ends.push(RunEnd { job: flight.job, program, script, filled, control, shares, status, left, why });
         let error = error.filter(|_| status != "completed");
         let Installed { module, entry, closure, takes, .. } = &flight.program;
         let row = row_id(module, entry);
         let begun = self.run.as_ref().filter(|run| run.job == flight.job).map_or(Part::Other, |run| run.part);
         let part = if drawn.is_some() { Part::Drew } else { begun };
         match (&error, status) {
-            (_, "completed") => self.views.completed(row.clone(), closure, takes.as_deref(), &flight.basis, drawn),
+            (_, "completed") => {
+                self.views.completed(row.clone(), closure, takes.as_deref(), (&flight.basis, &run), drawn);
+            }
             (Some(error), "failed") => self.views.failed(&row, error),
             _ => {}
         }
         self.views.changed();
-        self.run = Some(Run { job: flight.job, row, status, error, part });
+        self.run = Some(Run { job: flight.job, row, filled: run, status, error, part });
     }
+}
+
+/// Why the filter that a run asked for is void.
+fn filter_over() -> LayerError {
+    let why = "the filter that this run asked for was for another solve, mode or version of the script; run it again";
+    LayerError::new(code::REVISION_CHANGED, why)
 }
 
 impl Found {
@@ -996,7 +1169,11 @@ impl Found {
         let optional = |value: Option<String>| value.map_or(Json::Null, Json::String);
         let parts = self.block.as_deref().and_then(|block| provenance::read(block.as_bytes()).ok());
         let parts = parts.map(|block| field::parts(&block)).unwrap_or_default();
-        let change = self.operations.as_ref().map_or(Json::Null, |operations| {
+        let filter = self.filter.as_deref().map_or(Json::Null, |Wanted { ask, command, .. }| {
+            let press = Json::Int(evidence::behind(command) as i64);
+            json::object([("argument", text(ask.argument())), ("command", text(ask.row())), ("press", press)])
+        });
+        let change = self.operations.as_ref().filter(|_| self.filter.is_none()).map_or(Json::Null, |operations| {
             let run = self.change.map_or(Json::Null, |run| Json::Int(run as i64));
             // The window names its preview by the script that asks for it.
             json::object([
@@ -1025,6 +1202,7 @@ impl Found {
             ("label", self.label.clone().unwrap_or(Json::Null)),
             ("commit", optional(self.commit.clone())),
             ("customisation", change),
+            ("filter", filter),
             ("code", code),
             ("detail", detail),
         ])
@@ -1082,6 +1260,25 @@ fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
         functions().filter(|f| f.exported && f.kind == FnKind::Helper).map(|f| f.name.clone()).collect()
     } else {
         runnable
+    }
+}
+
+/// Whether an entry with the effects of `summary` changes nothing and prepares nothing, whatever it publishes to the view.
+fn only_reads(summary: &c600_check::Summary) -> bool {
+    let more = |row: &Row| matches!(row, Row::Workspace(_) | Row::Preview(_) | Row::Unknown);
+    summary.vars.is_empty()
+        && summary.unresolved.is_empty()
+        && !summary.effects.contains(&Effect::PreparePreview)
+        && !summary.effects.contains(&Effect::ChangeWorkspace)
+        && !summary.rows.iter().any(more)
+}
+
+/// Whether a value of type `ty` may hold a word. A type that says nothing of its parts may.
+fn may_hold_word(ty: &Ty) -> bool {
+    match ty {
+        Ty::Word | Ty::MenuWord | Ty::CompressedWord | Ty::Var(_) | Ty::Fn(_) | Ty::Named { .. } => true,
+        Ty::Record(fields) => fields.iter().any(|(_, field)| may_hold_word(&field.ty)),
+        _ => ty.parts().into_iter().any(|part| may_hold_word(&part.ty)),
     }
 }
 
@@ -1152,6 +1349,31 @@ fn cancelled() -> LayerError {
     LayerError::new(CANCELLED_BY_USER, "the run was cancelled")
 }
 
+/// The shares of steps and of time that a run had.
+fn shares_json([steps, time]: [u64; 2]) -> Json {
+    json::object([("steps", Json::Int(steps as i64)), ("time", Json::Int(time as i64))])
+}
+
+/// Gives the run that stands the share with the number `share`, for one press of the solver. A press for another run, or for
+/// a question that has its answer, gives nothing.
+fn give_share(turns: &mut Turns, job: u64, share: u64) -> Result<(), LayerError> {
+    let refuse = |why: &str| Err(LayerError::new(code::REVISION_CHANGED, why));
+    let live = turns.live_jobs().iter().any(|live| live.job == job);
+    let Some(flight) = turns.programs.flight.as_mut().filter(|flight| live && flight.job == job && !flight.over) else {
+        return refuse("this run does not go on any more");
+    };
+    let [steps, time] = flight.stop.shares();
+    let Some(question) = flight.stands.question.take_if(|_| share == steps + time + 1) else {
+        return refuse("the run does not stand at this question any more");
+    };
+    // Counted before the run goes on, so the record never has fewer than the run.
+    let given = if question.limit == Limit::Steps { &flight.stop.steps } else { &flight.stop.time };
+    given.fetch_add(1, Ordering::SeqCst);
+    let _ = question.answer.send(());
+    turns.programs.views.changed();
+    Ok(())
+}
+
 /// Looks at the run `flight`, and gives it back while it goes on. Its end is reported to the layer exactly once, also when
 /// the layer ended the job meanwhile: a newer job of the same row waits for that report (LI.23).
 fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, String> {
@@ -1159,16 +1381,23 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
     if !flight.over && !turns.live_jobs().iter().any(|job| job.job == flight.job) {
         // The layer ended the job (`job.stop`, a commit, an undo, a newer job of its row).
         flight.over = true;
-        flight.stop.ask();
+        let stood = flight.stands.question.take().is_some();
         let status = turns.layer()?.outcome(&flight.command, &flight.request).map(|receipt| receipt.status);
-        let (status, error) = match status {
+        match status {
             Some(Status::Cancelled(CancelReason::ReplacedRevision)) => {
+                flight.stop.ask();
                 let now = Basis::of(turns)?;
-                ("void", flight.basis.changed(&now, true))
+                let another = || LayerError::new(code::REVISION_CHANGED, "another solve began, so the result is void");
+                let error = flight.basis.changed(&now, true).unwrap_or_else(another);
+                turns.programs.ended(&flight, "void", Some(error), None, Left::default());
             }
-            _ => ("cancelled", None),
-        };
-        turns.programs.ended(&flight, status, error, None, Left::default());
+            // The solver ended a run that stood. It has its no, and with it the end of its limit, which its thread sends.
+            _ if stood => flight.stands.refused = true,
+            _ => {
+                flight.stop.ask();
+                turns.programs.ended(&flight, "cancelled", None, None, Left::default());
+            }
+        }
     }
     if let Some(waiting) = flight.waiting.take() {
         if flight.over {
@@ -1180,7 +1409,20 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
     loop {
         let ran = match flight.messages.try_recv() {
             Ok(Message::Journal { arg, ty, answer }) => {
-                let _ = answer.send(kernel_rows::journal(turns.layer()?, &arg, &ty));
+                // The journal is the session's own. After a turn it is not the one of the revision that the run reads.
+                let layer = turns.layer()?;
+                let older = flight.stands.stood && run_is_stale(&flight.basis.revision, layer.revision()).is_some();
+                let read = if older { Err(code::REVISION_CHANGED) } else { kernel_rows::journal(layer, &arg, &ty) };
+                let _ = answer.send(read);
+                continue;
+            }
+            Ok(Message::Stands(question)) => {
+                // Without its job in the layer the run is over, and gets no answer but no.
+                if !flight.over {
+                    flight.stands.stood = turns.layer()?.let_stand(flight.job);
+                    flight.stands.question = Some(question);
+                    turns.programs.views.changed();
+                }
                 continue;
             }
             Ok(Message::End(end)) => {
@@ -1200,6 +1442,10 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
             }
         };
         if flight.over {
+            if flight.stands.refused {
+                let error = ran.err().unwrap_or_else(cancelled);
+                turns.programs.ended(&flight, "failed", Some(error), None, Left::default());
+            }
             turns.finish_job(flight.job, Err(cancelled()));
             return Ok(None);
         }
@@ -1217,9 +1463,13 @@ fn look(turns: &mut Turns, program: &Installed) {
 
 /// Why the run `flight` is void now: what it stood on changed, or another text of an import is in use.
 fn void(turns: &mut Turns, flight: &Flight) -> Result<Option<LayerError>, String> {
+    let outdated = outdated(turns, flight);
+    Ok(flight.basis.changed(&Basis::of(turns)?, true).or(outdated))
+}
+
+fn outdated(turns: &mut Turns, flight: &Flight) -> Option<LayerError> {
     look(turns, &flight.program);
-    let stale = flight.basis.changed(&Basis::of(turns)?, true);
-    Ok(stale.or_else(|| flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED)))
+    flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED)
 }
 
 /// Ends the run `flight`, which left nothing that counts, with the reason `error`.
@@ -1263,13 +1513,23 @@ fn finish(
     flight: Flight,
     ran: Result<Box<Ran>, LayerError>,
 ) -> Result<Option<Flight>, String> {
-    let ran = match void(turns, &flight)?.map_or(ran, Err) {
+    // A run that stood may have outlived the state that it read. What it shows is told as a value from before the change
+    // ([`track`]), what it would do is refused, and its own limit or error stays its end.
+    let shows = flight.stands.stood && ran.as_ref().map_or(true, |ran| ran.only_shows());
+    let why = match shows {
+        true => outdated(turns, &flight).or(flight.basis.beside(&Basis::of(turns)?, true)),
+        false => void(turns, &flight)?,
+    };
+    let mut ran = match why.map_or(ran, Err) {
         Ok(ran) => ran,
         Err(error) => {
             fail(turns, &flight, error);
             return Ok(None);
         }
     };
+    if shows && ran.withheld.is_none() {
+        ran.withheld = flight.basis.changed(&Basis::of(turns)?, true);
+    }
     if let Some(reader) = &turns.programs.reader {
         reader.keep_run(&ran.store);
     }
@@ -1330,11 +1590,25 @@ fn keep(
     let operations = ran.staged.as_ref().and_then(|staged| staged.get("operations")).cloned();
     turns.programs.staged = ran.staged.zip(flight.launch.take()).map(|(answer, launch)| {
         // One proposal waits: a newer run's takes its place, as its result does.
-        Staged { job: flight.job, answer, launch }
+        Box::new(Staged { job: flight.job, command: std::mem::take(&mut flight.command), answer, launch })
     });
+    if let Some(id) = preview {
+        let mut proposed = std::mem::take(&mut turns.programs.proposed);
+        let layer = turns.layer()?;
+        let open = |id| {
+            let state = layer.preview_state(id);
+            matches!(state, Some(PreviewState::Building | PreviewState::Ready | PreviewState::Presented))
+        };
+        proposed.retain(|&id, _| open(id));
+        let Installed { module, entry, document, text, .. } = &flight.program;
+        let (row, filled) = (row_id(module, entry), flight.filled.clone());
+        proposed.insert(id, Proposed { row, document: document.clone(), text: text.clone(), filled });
+        turns.programs.proposed = proposed;
+    }
     turns.programs.result = Some(Found {
         job: flight.job,
         program: flight.program.clone(),
+        filled: flight.filled.clone(),
         basis: flight.basis.clone(),
         output: ran.output,
         word: ran.offer.map(|(word, _)| word).or(ran.word),
@@ -1349,24 +1623,34 @@ fn keep(
         commit: None,
         operations,
         change: None,
+        filter: None,
         why,
     });
     Ok(())
 }
 
 /// Hands the changes that the last completed run staged to the overlay, once, and keeps the number that it gives the run,
-/// or why it takes none of them ([`overlay::completed`]).
+/// or why it takes none of them ([`overlay::completed`]). A run that asks for a filter leaves that filter instead, unless
+/// the solve that it was asked in is over.
 fn deliver(shell: &mut ShellHost) -> Result<(), Failure> {
-    let Some(Staged { job, answer, launch }) = shell.turns()?.programs.staged.take() else { return Ok(()) };
-    let taken = overlay::completed(shell, &answer, launch);
-    let programs = &mut shell.turns()?.programs;
-    let taken = taken.map_err(|(_, reason)| LayerError::new(code::REVISION_CHANGED, reason));
+    let Some(staged) = shell.turns()?.programs.staged.take() else { return Ok(()) };
+    let Staged { job, command, answer, launch } = *staged;
+    let taken = overlay::asked(shell, &answer, launch.clone());
+    let turns = shell.turns()?;
+    let begun = turns.layer().map_err(|e| (M6H_E_HOST, e))?.beginnings();
+    let programs = &mut turns.programs;
+    let result = programs.result.as_mut().filter(|result| result.job == job);
+    let taken = match taken {
+        Ok(Asked::Filter(_)) if result.as_ref().is_some_and(|result| result.basis.begun != begun) => Err(filter_over()),
+        taken => taken.map_err(|(_, reason)| LayerError::new(code::REVISION_CHANGED, reason)),
+    };
     if let Err(why) = &taken {
         programs.ends.refused(job, why);
     }
-    if let Some(result) = programs.result.as_mut().filter(|result| result.job == job) {
+    if let Some(result) = result {
         match taken {
-            Ok(run) => result.change = Some(run),
+            Ok(Asked::Changes(run)) => result.change = Some(run),
+            Ok(Asked::Filter(ask)) => result.filter = Some(Box::new(Wanted { ask, launch, command })),
             Err(why) => (result.stage, result.why) = (Stage::Void, Some(why)),
         }
     }
@@ -1389,6 +1673,8 @@ fn track(turns: &mut Turns) -> Result<(), String> {
     turns.programs.views.follow(&now);
     let Some(mut result) = turns.programs.result.take() else { return Ok(()) };
     let layer = turns.layer()?;
+    let asked_here = result.filter.as_deref().is_none_or(|wanted| wanted.launch.stands(layer));
+    let asked_here = asked_here && result.basis.begun == now.begun;
     if let (Stage::Preview, Some(id)) = (result.stage, result.preview) {
         match layer.preview_state(id) {
             Some(PreviewState::Committed) => {
@@ -1404,10 +1690,18 @@ fn track(turns: &mut Turns) -> Result<(), String> {
     }
     if matches!(result.stage, Stage::Value | Stage::Preview) {
         // The document may change while the preview is open: the preview names the version that ran, and says when it is not
-        // the script's text any more ([`Programs::previews_older`]).
+        // the script's text any more ([`Programs::preview_marks`]).
         if let Some(why) = result.basis.changed(&now, result.stage == Stage::Value) {
             result.why = Some(why);
             result.stage = Stage::Void;
+        }
+    }
+    if result.filter.is_some() {
+        let ran = &result.program;
+        let now = turns.programs.installed.get(&row_id(&ran.module, &ran.entry));
+        let same = |now: &Installed| (&now.closure, &now.reference) == (&ran.closure, &ran.reference);
+        if !asked_here || !now.is_some_and(same) {
+            (result.filter, result.stage, result.why) = (None, Stage::Void, Some(filter_over()));
         }
     }
     turns.programs.result = Some(result);
@@ -1450,12 +1744,12 @@ fn start(turns: &mut Turns) -> Result<(), String> {
     let program = turns.programs.installed.get(&row).cloned();
     let document = program.as_ref().and_then(|program| program.document.as_deref());
     let script = document.and_then(|id| turns.services().document_name(id));
-    let mut filled = Filled::new();
+    let (mut filled, mut control) = (Filled::new(), false);
     let started = ready(turns, &job).and_then(|program| {
         // A script that has to ask first runs nothing yet.
-        let Some(values) = turns.programs.inputs.of_run(job.job, &row, &program) else { return Ok(None) };
-        filled = inputs::named(&program.wants, &values);
-        launch(turns, &job, program, filled.clone(), request.unwrap_or_default(), script.clone()).map(Some)
+        let Some(taken) = turns.programs.inputs.of_run(job.job, &row, &program) else { return Ok(None) };
+        (filled, control) = (inputs::named(&program.wants, &taken.values), taken.control);
+        launch(turns, &job, program, taken, request.unwrap_or_default(), script.clone()).map(Some)
     });
     let (status, error) = match started {
         Ok(Some(flight)) => {
@@ -1471,14 +1765,24 @@ fn start(turns: &mut Turns) -> Result<(), String> {
             turns.finish_job(job.job, Err(error.clone()));
             turns.programs.views.failed(&row, &error);
             let (left, why) = (Left::default(), Some(error.clone()));
-            let end =
-                program.map(|program| RunEnd { job: job.job, program, script, filled, status: "failed", left, why });
+            let given = filled.clone();
+            let end = program.map(|program| RunEnd {
+                job: job.job,
+                program,
+                script,
+                filled: given,
+                control,
+                shares: [0; 2],
+                status: "failed",
+                left,
+                why,
+            });
             end.into_iter().for_each(|end| turns.programs.ends.push(end));
             ("failed", Some(error))
         }
     };
     turns.programs.views.changed();
-    turns.programs.run = Some(Run { job: job.job, row, status, error, part });
+    turns.programs.run = Some(Run { job: job.job, row, filled, status, error, part });
     Ok(())
 }
 
@@ -1489,6 +1793,8 @@ struct Given {
     gate: overlay::Gate,
     setups: Option<Arc<Setups>>,
     deadline: Duration,
+    /// Whether the turning of a control started the run, which then may only read.
+    control: bool,
 }
 
 /// Starts the runtime's child for a run, the first one and each one after a child that ended: the only place that starts
@@ -1529,25 +1835,21 @@ fn ready(turns: &Turns, job: &ProgramJob) -> Result<Installed, LayerError> {
     if let Some(why) = program.outdated(&turns.programs.bench.stands(), MODULE_NOT_CHECKED) {
         return Err(why);
     }
-    if jumbled && !program.wants.is_empty() {
+    if jumbled && inputs::needs_jumble_off(&program.wants) {
         return Err(LayerError::new(code::ARGUMENT_FORM, "a script that waits for a click runs with Jumble off"));
     }
-    if let Some(name) = &program.unfilled {
-        let detail = format!(
-            "nothing gives `{name}` a value: a click fills a number named piece, place or orbit of a script of your \
-             own, and the marked rows fill one List<Nat>"
-        );
-        return Err(LayerError::new(code::ARGUMENT_FORM, detail));
+    if let Some(why) = &program.unfilled {
+        return Err(LayerError::new(code::ARGUMENT_FORM, why.clone()));
     }
     Ok(program)
 }
 
-/// Binds `job` to the active version of its `program` and starts its thread, with the inputs `filled` by the solver.
+/// Binds `job` to the active version of its `program` and starts its thread, with the inputs `taken` from the solver.
 fn launch(
     turns: &mut Turns,
     job: &ProgramJob,
     program: Installed,
-    filled: Filled,
+    taken: Taken,
     request: String,
     script: Option<String>,
 ) -> Result<Flight, LayerError> {
@@ -1588,7 +1890,7 @@ fn launch(
     }
     let args = match &program.takes {
         Some(_) => vec![turns.programs.views.input(job.job, &program.closure, &basis)?],
-        None => filled.iter().map(|(_, value)| Value::int(*value)).collect(),
+        None => taken.values.iter().map(|&value| Value::int(value)).collect(),
     };
     if !program.reads_choices {
         basis.choices = None;
@@ -1596,7 +1898,8 @@ fn launch(
     // Nothing refuses the run from here on: a refused one leaves the idle runtime to the next.
     let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path, turns.programs.deadline));
     let setups = (!jumbled_mode && program.reads_setups).then(|| turns.programs.bench.lock().setups.clone());
-    let given = Given { program: path.clone(), gate: turns.gate().clone(), setups, deadline: turns.programs.deadline };
+    let (gate, deadline, control) = (turns.gate().clone(), turns.programs.deadline, taken.control);
+    let given = Given { program: path.clone(), gate, setups, deadline, control };
     let easel = turns.programs.views.easel();
     let mut run = ModuleRun::of_job(job, args, session_identity);
     run.menu = menu;
@@ -1633,6 +1936,7 @@ fn launch(
     bench.hold(Some(stop.clone()), thread);
     bench.ran(&program.text, &program.came, program.document.as_deref(), turns.services());
     let (job, command) = (job.job, job.command.clone());
+    let filled = inputs::named(&program.wants, &taken.values);
     let over = false;
     Ok(Flight {
         job,
@@ -1641,11 +1945,13 @@ fn launch(
         program,
         script,
         filled,
+        control,
         basis,
         path,
         launch,
         over,
         waiting: None,
+        stands: Box::default(),
         messages,
         published,
         stop,
@@ -1658,6 +1964,9 @@ fn launch(
 struct Stop {
     /// Whether a stop was asked for. Shared with slow jumble observations so cancellation interrupts them off-thread.
     asked: Arc<AtomicBool>,
+    /// The shares of steps and of time that the solver gave the run: its record of them.
+    steps: AtomicU64,
+    time: AtomicU64,
     held: Mutex<Stopping>,
 }
 
@@ -1679,6 +1988,10 @@ impl Stop {
 
     fn asked(&self) -> bool {
         self.asked.load(Ordering::SeqCst)
+    }
+
+    fn shares(&self) -> [u64; 2] {
+        [&self.steps, &self.time].map(|given| given.load(Ordering::SeqCst))
     }
 
     fn flag(&self) -> Arc<AtomicBool> {
@@ -1806,7 +2119,11 @@ struct Desk<'a> {
     copied: &'a Copied,
     frame: &'a Sender<Message>,
     stop: &'a Stop,
+    /// The run's step budget.
+    steps: u128,
     proposed: bool,
+    /// Whether the turning of a control started the run: it proposes nothing then.
+    control: bool,
 }
 
 impl Host for Desk<'_> {
@@ -1817,6 +2134,10 @@ impl Host for Desk<'_> {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
         match request {
             Request::Propose { target, .. } if *target != PREVIEW_ROW => Err(NOT_GRANTED),
+            Request::Propose { .. } | Request::ProposeMenu { .. } if self.control => {
+                self.proposed = true;
+                Err(NOT_GRANTED)
+            }
             // One run gives one preview: the first proposal stands (KN5.12).
             Request::Propose { .. } if self.proposed => Err(code::LANE_FULL),
             Request::Propose { .. } => {
@@ -1860,6 +2181,10 @@ impl Host for Desk<'_> {
     fn declared(&mut self, request: &Request) -> Option<QTy> {
         self.bridge.declared(request)
     }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        ask_share(self.frame, self.stop, limit, self.steps, given)
+    }
 }
 
 fn ask_journal(frame: &Sender<Message>, stop: &Stop, arg: &[u8], ty: &QTy) -> Result<Value, &'static str> {
@@ -1875,6 +2200,22 @@ fn ask_journal(frame: &Sender<Message>, stop: &Stop, arg: &[u8], ty: &QTy) -> Re
     }
 }
 
+/// Has the run stand at `limit` until the solver gives it another share, or the run is stopped: whether it gets one. The
+/// answer comes from a press alone ([`give_share`]); no time passes for the run, and nothing answers for the solver.
+fn ask_share(frame: &Sender<Message>, stop: &Stop, limit: Limit, steps: u128, given: u64) -> bool {
+    let (answer, answered) = mpsc::channel();
+    let question = Question { words: why::may_take(limit, steps, given), limit, answer };
+    let mut stands = frame.send(Message::Stands(question)).is_ok();
+    while stands {
+        match answered.recv_timeout(CANCEL_STEP) {
+            Ok(()) => return true,
+            Err(RecvTimeoutError::Timeout) => stands = !stop.asked(),
+            Err(RecvTimeoutError::Disconnected) => stands = false,
+        }
+    }
+    false
+}
+
 /// The engine side for a Jumble-on run: serves the rows of `c600_jumble_tool::rows::Rows` on one immutable copy and
 /// `journal` via the frame thread; refuses Full-only rows, proposals, workspace writes and non-drawing view records.
 struct JumbleDesk<'a> {
@@ -1882,6 +2223,8 @@ struct JumbleDesk<'a> {
     pad: Pad,
     frame: &'a Sender<Message>,
     stop: &'a Stop,
+    /// The run's step budget.
+    steps: u128,
     refused_action: bool,
 }
 
@@ -1939,6 +2282,10 @@ impl Host for JumbleDesk<'_> {
     fn declared(&mut self, request: &Request) -> Option<QTy> {
         self.rows.declared(request)
     }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        ask_share(self.frame, self.stop, limit, self.steps, given)
+    }
 }
 
 fn has_word(value: &Value) -> bool {
@@ -1953,6 +2300,19 @@ fn has_word(value: &Value) -> bool {
         }
     }
     false
+}
+
+/// Why a word that comes from a read of the state is no preview (LG3.13, BND.39; OV-9).
+/// `foreign` is a module that the tool uses and that is neither its own nor built in.
+fn kept_apart(foreign: Option<&str>) -> String {
+    let (why, only) = match foreign {
+        Some(module) => {
+            let why = format!("and the tool uses module `{module}`, which is neither your own nor built in");
+            (why, "a tool without that module may do both")
+        }
+        None => ("by a tool that is not your own".to_owned(), "a tool that you write yourself may do both"),
+    };
+    format!("this word comes from a read of the state {why}, so it is no preview: {only}")
 }
 
 /// Runs the bound entry in the runtime's process, on the run's own thread.
@@ -1980,7 +2340,18 @@ fn execute(
         None => (None, None),
     };
     let bridge = copied.bridge(&mut layer, &run.run).with_setups(setups).with_budget(budget);
-    let desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
+    let control = given.control;
+    let desk = Desk {
+        bridge,
+        changes: Collector::default(),
+        pad,
+        copied,
+        frame,
+        stop,
+        steps: run.limits.steps,
+        proposed: false,
+        control,
+    };
     let mut desk = Watched::new(desk);
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
@@ -1989,9 +2360,10 @@ fn execute(
     }
     // A stop from here on finds it at its next step.
     stop.lock().canceller = runtime.canceller();
-    started.map_err(|fault| stopped(Cause::Lost(fault)))?;
+    started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
     let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
-    let job = BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused)))?;
+    let job =
+        BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {
         session: &run.session,
         menu: run.menu.as_ref(),
@@ -2007,17 +2379,22 @@ fn execute(
             Err(fault) => return Err(Cause::Lost(fault)),
         };
         // A returned word gets its block, and the policy's answer, from the boundary that a proposed one gets it from.
-        if let (Some(_), Some(Value::Word(word))) = (&ran.output, &ran.value) {
+        if let (Some(_), Some(Value::Word(word)), false) = (&ran.output, &ran.value, control) {
             let _ = host.perform(&Request::Propose { word, target: PREVIEW_ROW, request: &[] });
         }
         Ok(ran)
     });
     let bound = ended.map_err(|halt| match halt {
         Halt::Refused(refusal) => LayerError::new(refusal.code, refusal.detail),
-        Halt::Executor(halted) => stopped(halted.cause),
+        Halt::Executor(halted) => stopped(halted.cause, stop),
     })?;
-    let (ran, shown, end) = (bound.outcome.run, bound.outcome.shell, bound.outcome.block);
+    let (ran, shown, end, apart) =
+        (bound.outcome.run, bound.outcome.shell, bound.outcome.block, bound.outcome.separated);
     let (mut desk, met) = desk.ended(&ran.summary);
+    let more = desk.proposed || !shown.is_empty() || !desk.changes.is_empty() || !store.records.is_empty();
+    if control && (more || ran.value.as_ref().is_some_and(has_word)) {
+        return Err(LayerError::new(NOT_GRANTED, CONTROL_ONLY_READS));
+    }
     if let Some(refusal) = desk.pad.refusal() {
         return Err(refusal);
     }
@@ -2053,7 +2430,11 @@ fn execute(
     let offer = shown.iter().find(|shown| matches!(shown.answer, Answer::Previewed(_)));
     let offer = offer.map(|shown| (shown.word.clone(), shown.block));
     let refusal = shown.iter().find_map(|shown| match &shown.answer {
-        Answer::Refused(refusal) => Some((shown, LayerError::new(refusal.code, refusal.detail.clone()))),
+        Answer::Refused(refusal) => {
+            let foreign = approval.admitted.foreign.as_deref();
+            let detail = if apart.contains(&shown.id) { kept_apart(foreign) } else { refusal.detail.clone() };
+            Some((shown, LayerError::new(refusal.code, detail)))
+        }
         Answer::Previewed(_) => None,
     });
     let withheld = match (&offer, refusal) {
@@ -2096,16 +2477,17 @@ fn execute_jumbled(
     let rows =
         JumbleRows::on_copy(&jumbled.exact, &jumbled.derived, &copied.revision, copied.policy, jumbled.protect.clone())
             .with_cancel(stop.flag());
-    let mut desk = Watched::new(JumbleDesk { rows, pad, frame, stop, refused_action: false });
+    let mut desk = Watched::new(JumbleDesk { rows, pad, frame, stop, steps: run.limits.steps, refused_action: false });
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
     if stop.asked() {
         return Err(cancelled());
     }
     stop.lock().canceller = runtime.canceller();
-    started.map_err(|fault| stopped(Cause::Lost(fault)))?;
+    started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
     let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
-    let job = BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused)))?;
+    let job =
+        BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {
         session: &run.session,
         menu: run.menu.as_ref(),
@@ -2123,7 +2505,7 @@ fn execute_jumbled(
     });
     let bound = ended.map_err(|halt| match halt {
         Halt::Refused(refusal) => LayerError::new(refusal.code, refusal.detail),
-        Halt::Executor(halted) => stopped(halted.cause),
+        Halt::Executor(halted) => stopped(halted.cause, stop),
     })?;
     let (ran, shown) = (bound.outcome.run, bound.outcome.shell);
     let (mut desk, met) = desk.ended(&ran.summary);
@@ -2218,13 +2600,13 @@ fn words_in(value: &Value) -> Vec<String> {
 }
 
 /// The error of a run that left no interpreter run.
-fn stopped(cause: Cause) -> LayerError {
+fn stopped(cause: Cause, stop: &Stop) -> LayerError {
     match cause {
         Cause::Refused(refused) => {
             let code = refused.codes.first().and_then(|code| intern(code).ok()).unwrap_or(RUNTIME_LOST);
             LayerError::new(code, format!("refused at the {} stage: {}", stage_name(refused.stage), refused.detail))
         }
-        Cause::Lost(fault) => why::lost(fault),
+        Cause::Lost(fault) => why::lost(fault, stop.shares()[1]),
         Cause::OtherSource => LayerError::new(RUNTIME_LOST, "the runtime was handed another source"),
     }
 }
@@ -2258,32 +2640,118 @@ pub unsafe extern "C" fn m6h_set_program(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let bundle = json::parse(utf8(program, program_len, "program")?.as_bytes());
-            let bundle = bundle.map_err(|_| (M6H_E_INVALID_ARGUMENT, "the program is not JSON".to_owned()))?;
+            let program = utf8(program, program_len, "program")?;
             let runtime = if runtime_len == 0 { "" } else { utf8(runtime, runtime_len, "runtime program path")? };
-            let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
-            let easel = (!shell.turns()?.programs.views.has_easel()).then(|| Easel::of(shell));
-            let turns = shell.turns()?;
-            if let Some(easel) = easel {
-                turns.programs.views.set_easel(easel);
-            }
-            // Of several scripts with this text it is the one that the field shows.
-            let shown = turns.programs.bench.lock().document.script.clone();
-            let digest = sha256_hex(named("text").as_bytes());
-            let document = turns.services().documents().ok().and_then(|(_, documents)| {
-                shown.and_then(|id| script_named(documents, &id, &digest)).or_else(|| script_with(documents, &digest))
-            });
-            let (session_identity, session_profile) =
-                session_context(turns).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
-            let (answer, reference) =
-                turns.programs.install(&bundle, runtime, document, &session_identity, session_profile)?;
-            // The overlay takes a change of the shell only from a run of the version that is active here.
-            overlay::activated(shell, named("module"), named("closure"), &reference);
-            shell.turns()?.services().activated(named("module"), named("closure"));
-            shell.answer = answer.canonical();
+            set(shell, program, runtime, None)
+        })
+    }
+}
+
+/// Makes `program` active in the open session, or with `kept` a version that was active when the solve was closed.
+fn set(shell: &mut ShellHost, program: &str, runtime: &str, kept: Option<&KeptVersion>) -> Result<(), Failure> {
+    let bundle = json::parse(program.as_bytes());
+    let bundle = bundle.map_err(|_| (M6H_E_INVALID_ARGUMENT, "the program is not JSON".to_owned()))?;
+    let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
+    let easel = (!shell.turns()?.programs.views.has_easel()).then(|| Easel::of(shell));
+    let turns = shell.turns()?;
+    if let Some(easel) = easel {
+        turns.programs.views.set_easel(easel);
+    }
+    // Of several scripts with this text it is the one that the field shows. A kept version belongs to the script that it came from,
+    // also where that has another text by now: a preview of it says so.
+    let then = kept.and_then(|kept| kept.script.clone()).filter(|id| turns.services().script(id).is_some());
+    let shown = turns.programs.bench.lock().document.script.clone();
+    let digest = sha256_hex(named("text").as_bytes());
+    let document = then.or_else(|| {
+        let (_, documents) = turns.services().documents().ok()?;
+        shown.and_then(|id| script_named(documents, &id, &digest)).or_else(|| script_with(documents, &digest))
+    });
+    let (session_identity, session_profile) =
+        session_context(turns).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
+    let (answer, reference) =
+        turns.programs.install(&bundle, runtime, document, kept, &session_identity, session_profile)?;
+    // The overlay takes a change of the shell only from a run of the version that is active here.
+    overlay::activated(shell, named("module"), named("closure"), &reference);
+    shell.turns()?.services().activated(named("module"), named("closure"));
+    shell.answer = answer.canonical();
+    Ok(())
+}
+
+/// Makes a version active again that was active when the open solve was closed. `program` and `runtime` are those of
+/// [`m6h_set_program`], from a new check of its text, and `kept` (UTF-8 JSON, `kept_len` bytes) is what the window kept at the
+/// activation: `{"text", "closure", "author", "script"}`, the digests of its text and its closure, its author class, and the id of
+/// the open script that it came from or null. The text need not be the one in the editor, whose document stays as it is.
+/// [`M6H_E_HOST`] with the reason, and nothing changes, when the text or the closure is another one; when the host's own record
+/// of the solver's texts gives it another class than the kept one; when a version of the module is active already; and for all that
+/// [`m6h_set_program`] refuses. Its rows are registered as after an activation. It runs nothing and writes nothing into the solve.
+/// [`crate::m6h_answer`] is that of [`m6h_set_program`].
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `program` and `kept` point to their readable bytes; `runtime` is null
+/// with length 0 or points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_restore_program(
+    handle: *mut ShellHost,
+    program: *const u8,
+    program_len: usize,
+    runtime: *const u8,
+    runtime_len: usize,
+    kept: *const u8,
+    kept_len: usize,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let program = utf8(program, program_len, "program")?;
+            let runtime = if runtime_len == 0 { "" } else { utf8(runtime, runtime_len, "runtime program path")? };
+            let malformed = || (M6H_E_INVALID_ARGUMENT, "the kept version is malformed".to_owned());
+            let kept = json::parse(utf8(kept, kept_len, "kept version")?.as_bytes()).map_err(|_| malformed())?;
+            let field = |key: &str| kept.get(key).and_then(Json::as_str).map(str::to_owned);
+            let version = KeptVersion {
+                text: field("text").ok_or_else(malformed)?,
+                closure: field("closure").ok_or_else(malformed)?,
+                author: field("author").ok_or_else(malformed)?,
+                script: field("script"),
+            };
+            set(shell, program, runtime, Some(&version))
+        })
+    }
+}
+
+/// Whose the text with `digest` (UTF-8, `digest_len` bytes) is, as the host knows it, for the check of a text that no script of the
+/// editor shows: [`crate::m6h_answer`] gives `{"version", "author", "lineage", "puzzle", "identity", "profile"}`, as
+/// [`m6h_program_text`] does. The editor's document stays as it is.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `digest` points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_known_text(handle: *mut ShellHost, digest: *const u8, digest_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let digest = utf8(digest, digest_len, "text digest")?;
+            let context = shell.known().and_then(|known| known.context);
+            let came = shell.bench.lock().texts().1.find(digest);
+            shell.answer = whose(&came, context).canonical();
             Ok(())
         })
     }
+}
+
+/// How the host knows a text that came as `came`, and the puzzle and the profile that it is checked for.
+fn whose(came: &Came, context: Option<(Identity, Profile)>) -> Json {
+    let lineage = texts::lineage(came).iter().cloned().map(Json::String).collect();
+    let (identity, profile) = context.unwrap_or((Identity::full(), Profile::Solving));
+    json::object([
+        ("version", Json::Int(PROGRAMS_VERSION)),
+        ("author", text(texts::author(came).name())),
+        ("lineage", Json::Array(lineage)),
+        ("puzzle", text(puzzle_name(&identity))),
+        ("identity", identity_json(&identity)),
+        ("profile", text(profile.name())),
+    ])
 }
 
 /// Tells the host that the editor's document changed, with or without a session: `digest` (UTF-8, `digest_len` bytes) is
@@ -2344,34 +2812,32 @@ pub unsafe extern "C" fn m6h_program_text(
             held.tell(digest, route, lineage, script);
             let (document, texts) = held.texts();
             let notice = digest.and_then(|_| texts.take_line()).map_or(Json::Null, Json::String);
-            let lineage = texts::lineage(&document.came).iter().cloned().map(Json::String).collect();
-            let context = known.and_then(|known| known.context);
-            let (identity, profile) = context.unwrap_or((Identity::full(), Profile::Solving));
-            shell.answer = json::object([
-                ("version", Json::Int(PROGRAMS_VERSION)),
-                ("author", self::text(texts::author(&document.came).name())),
-                ("lineage", Json::Array(lineage)),
-                ("notice", notice),
-                ("puzzle", self::text(puzzle_name(&identity))),
-                ("identity", identity_json(&identity)),
-                ("profile", self::text(profile.name())),
-            ])
-            .canonical();
+            let mut answer = whose(&document.came, known.and_then(|known| known.context));
+            if let Json::Object(fields) = &mut answer {
+                fields.insert("notice".to_owned(), notice);
+            }
+            shell.answer = answer.canonical();
             Ok(())
         })
     }
 }
 
-/// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
-/// that another session's answer never has, and `run` and `result` are null before the first.
+/// The newest run of a program and the last valid result, `{"version", "session", "run", "result", "others"}`; `session` is a
+/// number that another session's answer never has, and `run` and `result` are null before the first.
 ///
-/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running` (also while the preview of its word is
-///   computed), `completed`, `failed`, `cancelled`, `void` (the run's script, session, mode, state, protection or profile
+/// - `others` says of which inputs the result is, as of a drawing ([`crate::own_views`]), when the controls of its script show
+///   others now, or is null. It is beside `result`, which does not change by it.
+/// - `run` is `{"job", "row", "status", "shares", "stands", "view", "given", "code", "detail"}`. `shares` is
+///   `{"steps", "time"}`, how many shares of its limits the solver gave the run; a repeat needs as many of steps. `stands`
+///   is null, or `{"limit", "share", "detail"}` while the run stands at the limit `steps` or `time`: the number that
+///   [`m6h_run_share`] takes for one more share, and what one run may take, in words. `status` is `running` (also while the
+///   run stands, and while the preview of its word is computed), `completed`, `failed`, `cancelled`, `void` (the run's script, session, mode, state, protection or profile
 ///   changed while it ran) or `asks` (nothing ran, since the script
 ///   waits for its inputs first: [`inputs`]), with the code and reason of a failed or void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
-///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]).
+///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]); `given` are its inputs, as
+///   `[name, number]`.
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
-///   "parts", "output", "type", "state", "preview", "label", "commit", "customisation", "code", "detail"}`: the program and the
+///   "parts", "output", "type", "state", "preview", "label", "commit", "customisation", "filter", "code", "detail"}`: the program and the
 ///   digests of the version that ran, the word's provenance block and its parts' digests, and how far the word came.
 ///   `document` is the digest of the text that ran, and `"older": true` stands beside it while that script has another text
 ///   now; a preview stays all the same.
@@ -2380,7 +2846,10 @@ pub unsafe extern "C" fn m6h_program_text(
 ///   `committed` (with the commit's event), `staged` or `void`; `code` and `detail` say why a word is no preview or why
 ///   the result is void. A `staged` result is a program's changes of the shell: `customisation` is
 ///   `{"operations", "run", "module", "entry"}`, what it asks for, the number by which
-///   [`overlay::m6h_overlay_preview`] is asked for it and the script that asks; it is null for every other result.
+///   [`overlay::m6h_overlay_preview`] is asked for it and the script that asks; it is null for every other result. A
+///   `staged` result whose `customisation` is null asks for a filter: `filter` is `{"argument", "command", "press"}`, the
+///   press on a preset's or a saved filter's button that the window makes; it is null for every other result. `press` is
+///   the solver's input that ran the script, for the record of a unit, and 0 without one ([`evidence::behind`]).
 ///
 /// # Safety
 ///
@@ -2400,11 +2869,12 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
 
 /// The ends of the open session's last runs after the one with the number `after`, `{"version", "session", "ends"}`, the
 /// oldest first. `after` is a number of the session `session` (as [`m6h_program_result`] names it); of another open session
-/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "status", "output", "type", "cut",
-/// "code", "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
-/// the program and `script` its file's name at the run's start, or null; `inputs` are those that the solver gave the run, as
-/// `[name, number]`; `output` is what a completed run left, without the
-/// `cut` bytes that are gone, and `type` is as in a result; `code` and `detail` say why it failed or is void, or why what it left is no preview.
+/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "control", "shares",
+/// "status", "output", "type", "cut", "code", "detail"}`: `number` rises by one, so a missing one is an end that is not
+/// kept any more; `document` is the open script of the program and `script` its file's name at the run's start, or null;
+/// `inputs` are those that the solver gave the run, as `[name, number]`, `control` says whether the turning of a control
+/// started it, and `shares` are as in a run; `output` is what a completed run left, without the `cut` bytes that are gone,
+/// and `type` is as in a result; `code` and `detail` say why it failed or is void, or why what it left is no preview.
 ///
 /// # Safety
 ///
@@ -2421,6 +2891,25 @@ pub unsafe extern "C" fn m6h_program_ends(handle: *mut ShellHost, session: u64, 
             let (version, session) = (Json::Int(PROGRAMS_VERSION), Json::Int(programs.session as i64));
             shell.answer = json::object([("version", version), ("session", session), ("ends", ends)]).canonical();
             Ok(())
+        })
+    }
+}
+
+/// Gives the run `job` that stands at a limit one more share of it, for one press of the solver (OV-11). `share` is the number
+/// that [`m6h_program_result`] names in the run's `stands`, so a press that was meant for an earlier question gives nothing.
+/// Any other number, another run and a run that does not stand answer [`M6H_E_HOST`] with the reason. Nothing else gives a
+/// share. `job.stop` ends a run that stands, with the end of its limit.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_run_share(handle: *mut ShellHost, job: u64, share: u64) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let given = give_share(shell.turns()?, job, share);
+            given.map_err(|error| (M6H_E_HOST, format!("{}: {}", error.code, error.detail)))
         })
     }
 }

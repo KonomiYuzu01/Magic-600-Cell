@@ -416,6 +416,9 @@ impl ShellHost {
         let set = self.panes.get_mut(pane as usize).and_then(Option::as_mut)
             .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "a record needs a set pane".to_owned()))?;
         if view.is_empty() { set.reference = 0; self.past.clear_pane(pane, &mut self.host.backend); return Ok(()); }
+        if set.view == crate::OWN {
+            return Err((M6H_E_INVALID_ARGUMENT, "your own view shows the live state only".to_owned()));
+        }
         if set.style != 0 || set.flags & !PANE_ANTIPODE != 0 {
             return Err((M6H_E_INVALID_ARGUMENT, "a record pane takes no live style, filter or preview".to_owned()));
         }

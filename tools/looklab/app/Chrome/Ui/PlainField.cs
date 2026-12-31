@@ -1,3 +1,4 @@
+using System;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -23,6 +24,18 @@ public sealed partial class PlainField : LineEdit
             if (empty && text.Length > 0 && field.CaretColumn == 0) field.CaretColumn = text.Length;
             empty = text.Length == 0;
         };
+    }
+
+    // A field that opens the finder: on a click, or on Enter with what is typed in it. The focus alone opens nothing, so Tab goes past.
+    // The second word says whether a key asked.
+    public static void Asks(LineEdit field, Action<string, bool> ask)
+    {
+        field.GuiInput += e =>
+        {
+            if (e is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) return;
+            field.AcceptEvent(); ask(field.Text, false);
+        };
+        field.TextSubmitted += text => ask(text, true);
     }
 
     // The engine switches the input method on at each drawing of an edited field, before the signal Draw, and when the mouse button

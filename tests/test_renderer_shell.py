@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -151,6 +152,17 @@ class ShellProject(unittest.TestCase):
         for name in names:
             self.assertIn("self.references()?." + name[4:], bridge)
 
+    def test_the_stage_table_matches_the_bridge_and_the_header(self):
+        names = csharp_list("StageSymbols")
+        self.assertEqual(names, rust_symbols("STAGE_SYMBOLS"))
+        self.assertEqual(len(set(names)), 5)
+        self.assertLessEqual(set(names), header_exports() - set(rust_symbols()))
+        bridge = text(ROOT / "renderer/bridge/src/lib.rs")
+        table = bridge.split("pub struct StageFunctions {", 1)[1].split("}", 1)[0]
+        self.assertEqual(["sa2_" + name for name in re.findall(r"pub (\w+):", table)], names)
+        for name in names:
+            self.assertIn("(self.stages()?." + name[4:] + ")", bridge)
+
     def test_the_shell_calls_are_route_b_exports_outside_the_table(self):
         calls = csharp_list("ShellCalls")
         exports = header_exports()
@@ -170,7 +182,7 @@ class ShellProject(unittest.TestCase):
         preview_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_preview_[a-z_]+)\(', preview)
         self.assertEqual(preview_exports, ["m6h_preview_bind", "m6h_preview_build", "m6h_preview_scrub", "m6h_preview_clear",
                                            "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report",
-                                           "m6h_preview_state", "m6h_preview_result"])
+                                           "m6h_preview_state", "m6h_preview_look", "m6h_preview_result"])
         results = text(ROOT / "renderer" / "bridge" / "host" / "src" / "results.rs")
         results_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_[a-z_]+)\(', results)
         self.assertEqual(results_exports, ["m6h_receipts", "m6h_jobs", "m6h_job_result", "m6h_job_cancel", "m6h_record",
@@ -372,8 +384,11 @@ class ShellProject(unittest.TestCase):
         activate = panel[panel.index("private void Activate()"):panel.index("private void Pump()")]
         check = panel[panel.index("private void Check()"):panel.index("private void Activate()")]
         self.assertNotIn("RegisterRow", check)
-        self.assertNotIn("_library.Activate", check)
-        self.assertLess(activate.index("_library.Activate("), activate.index("RegisterRow("))
+        self.assertNotIn("Switch(", check)
+        # The library's switch has one place, for the solver's press and for a version that was active when the solve was closed.
+        self.assertEqual(panel.count("_library.Activate("), 1)
+        self.assertIn("_library.Activate(", panel[panel.index("private (int Code, string Program) Switch("):panel.index("private void Take()")])
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("RegisterRow("))
         self.assertEqual(panel.count("RegisterRow("), 1)
         # The row's key is no default binding of the one checked key map (LP4-8 moved it to c600_command::keys, which
         # c600-input re-exports), and the panel's own entries have none.
@@ -384,14 +399,14 @@ class ShellProject(unittest.TestCase):
         # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
         # checks for the author class that the host answers.
         self.assertEqual(panel.count(".SetProgram("), 1)
-        self.assertLess(activate.index("_library.Activate("), activate.index("Context.Host.SetProgram("))
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("Context.Host.SetProgram("))
         self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
         changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
         self.assertIn("_code.TextChanged += Changed;", panel)
         sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
         self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, opened)"),
-                        sync.index("_library.SetAuthor(_editor, "))
+                        sync.index("_library.SetAuthor(editor, "))
         show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
         self.assertIn("Sync(Opened);", show)
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);", show)
@@ -849,6 +864,63 @@ class ProductBuild(unittest.TestCase):
                     with self.assertRaises(self.build_product.ProductError):
                         self.build_product.kernel_list(self.build)
 
+    def test_the_pinned_compiler_goes_beside_the_core_and_no_other_does(self):
+        product, native = self.build_product, self.build / "native"
+        lock = json.loads(text(ROOT / "tools" / "toolchain.lock.json"))
+        dxc = next(tool for tool in lock["tools"] if tool["id"] == "dxc")
+        self.assertEqual(dxc["dest"], product.COMPILER_FOLDER)
+        folder = self.build.parent / "dxc-release"
+        with unittest.mock.patch.dict(os.environ, {product.COMPILER_ENV: str(folder)}):
+            self.assertFalse(product.copy_compiler(native))
+            self.assertEqual([p.name for p in native.iterdir() if p.name.startswith("dx")], [])
+            (folder / "bin" / "x64").mkdir(parents=True)
+            for name in product.COMPILER:
+                (folder / "bin" / "x64" / name).write_bytes(name.encode())
+            for name in product.COMPILER_LICENCES:
+                (folder / name).write_text(name, encoding="utf-8")
+            with self.assertRaisesRegex(product.ProductError, "not the pinned shader compiler"):
+                product.copy_compiler(native)
+            made = {name: hashlib.sha256(name.encode()).hexdigest() for name in product.COMPILER}
+            with unittest.mock.patch.object(product, "COMPILER", made):
+                self.assertTrue(product.copy_compiler(native))
+        self.assertEqual({p.name for p in native.iterdir() if p.name.startswith("dx")},
+                         set(product.COMPILER) | {"dxc-" + name for name in product.COMPILER_LICENCES})
+        parts = product.part_paths(self.build)
+        self.assertEqual({name for name in parts if name.startswith("compiler:")},
+                         {"compiler:" + name for name in product.COMPILER})
+        listed = {row["path"]: row["part"] for row in product.kernel_list(self.build)["files"]}
+        self.assertEqual({listed["native/" + name] for name in product.COMPILER}, {"engine"})
+
+    def test_the_faces_and_the_icons_go_with_the_program_and_none_may_be_missing(self):
+        product, source = self.build_product, self.build.parent / "packages"
+        names = product.font_files()
+        icons = json.loads(text(ROOT / "tools/looklab/data/design/icons.json"))
+        self.assertLessEqual({icons["font"], icons["codepoints"]}, set(names))
+        self.assertGreater(len([name for name in names if name.endswith(".woff2")]), 4)
+        for name in names:
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_bytes(name.encode())
+        fonts = self.build / product.FONTS
+        with self.assertRaisesRegex(product.ProductError, "has no licence beside it"):
+            product.copy_fonts(fonts, [source])
+        lock = json.loads(text(ROOT / "tools" / "toolchain.lock.json"))
+        installed = {tool["id"]: tool for tool in lock["tools"]}
+        for package in {name.split("/node_modules/")[0] for name in names}:
+            self.assertEqual(installed[package]["prefix"], "tools/node/" + package)
+        for name in names:
+            package, inner = name.split("/node_modules/")
+            folder = source / package / "node_modules" / Path(*inner.split("/")[:2 if inner.startswith("@") else 1])
+            (folder / "LICENSE").write_text(package, encoding="utf-8")
+        self.assertEqual(product.copy_fonts(fonts, [source]), len(names) + 4)
+        # The shell looks for tools/node in every folder above its design data.
+        above = (self.build / product.PROJECT / "design").parents
+        self.assertTrue(any((folder / "tools" / "node" / icons["font"]).is_file() for folder in above))
+        parts = {name for name in product.part_paths(self.build) if name.startswith("fonts:")}
+        self.assertLessEqual({"fonts:" + name for name in names}, parts)
+        (source / icons["font"]).unlink()
+        with self.assertRaisesRegex(product.ProductError, "bootstrap.py install lucide-static"):
+            product.copy_fonts(fonts, [source])
+
     def test_the_host_build_sets_product_mode(self):
         self.assertEqual(self.build_product.host_env({})["M600_PRODUCT_BUILD"], "1")
         source = text(SHELL / "build_product.py")
@@ -927,6 +999,12 @@ class ProductBuild(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"{}")
 
+        def fake_copy_fonts(target):
+            steps.append(("fonts", None))
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "icons.woff2").write_bytes(b"icons")
+            return 1
+
         real_write_new = self.build_product.prepare_host.write_new
 
         def fake_write_new(path, data):
@@ -946,12 +1024,14 @@ class ProductBuild(unittest.TestCase):
              unittest.mock.patch.object(self.build_product.build_shell, "build", side_effect=fake_build_shell), \
              unittest.mock.patch.object(self.build_product, "copy_assets", side_effect=fake_copy_assets), \
              unittest.mock.patch.object(self.build_product, "copy_menu", side_effect=fake_copy_menu), \
+             unittest.mock.patch.object(self.build_product, "copy_fonts", side_effect=fake_copy_fonts), \
              unittest.mock.patch.dict(self.build_product.os.environ, {"M600_PRODUCT_BUILD": "1"}):
             out = self.build_product.build(str(self.godot))
 
         self.assertEqual(
             steps,
             [
+                ("fonts", None),
                 ("core", None),
                 ("host", "1"),
                 ("lx4", None),
@@ -1889,7 +1969,7 @@ class SampleMode(unittest.TestCase):
         # K2 P4: the History dock is the host's history of the open solve, and the position is the newest receipt's. Only the
         # sample window has a list of its own.
         self.assertIn("HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
-        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));', chrome)
+        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));', chrome)
         self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
         # The Library dock is the host's library of the open solve; the sample window puts its own there after the frame stands.
         self.assertIn('panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)', chrome)
@@ -2347,9 +2427,7 @@ class D02Host(unittest.TestCase):
         for view in ("Global", "Local"):
             clear = describe.index(f"Frame.{view}.ClearMarks();")
             self.assertLess(clear, describe.index(f"Jumble?.Marks(Frame.{view});"))
-            sample = describe.index(f"Sample?.Marks(Frame.{view});")
-            self.assertLess(clear, sample)
-            self.assertLess(sample, describe.index(f"ShellSession.Marks(Frame.{view});"))
+            self.assertLess(clear, describe.index(f"Sample?.Marks(Frame.{view});"))
 
     def test_the_host_expectation_sees_each_part(self):
         run = shell_module("d02_run")
@@ -2382,7 +2460,7 @@ class D02Host(unittest.TestCase):
 
         samples = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble"
 
-        def dumps(cell, undefined, marks=True, state="ia-40", drop=None, empty=False):
+        def dumps(cell, undefined, state="ia-40", drop=None, empty=False):
             # B8: the cap map's head and its class counts; a sample without rim rows leaves every cap pending.
             classes = json.loads(text(samples / state / "totals.json"))["cap_classes"]
             if not (samples / state / "rim.json").is_file():
@@ -2397,19 +2475,17 @@ class D02Host(unittest.TestCase):
             lines += [["panel:jumble.cap_map", f"{words[key]} · {classes[key]}"] for key in words if key != drop]
             lines += [["view:Local", f"▸ {name} · 0"] for name in ("Named cap", "Twist check", "Cap covers", "Repair list")]
             lines += [["frame", "undefined"]] * undefined
-            tips = {"Global": ["jumble: Jumble is on"], "Local": ["jumble: Jumble is on"]} if marks else {}
             local = {"cap": -1 if empty else 0, "framed": -1, "opening": False, "words": "" if empty else run.LOCAL_DEFAULT}
-            return [{"do": do, "lines": lines, "marks": tips, "named": -1, "local": local} for do in steps]
-        self.assertEqual(run.expect_host(dumps("Jumble · off the lattice", 2), {}, "ia-40"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, empty=True), {}, "ia-40")), 3)
-        self.assertEqual(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero"), {}, "on-zero"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, drop="blocked"), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 0, state="ia-40"), {}, "on-zero")), 5)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, marks=False), {}, "ia-40")), 2)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 2), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 1, state="on-zero"), {}, "on-zero")), 1)
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero")[:2], {}, "on-zero"))
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0), {}, None))
+            return [{"do": do, "lines": lines, "named": -1, "local": local} for do in steps]
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[True], 2), {}, "ia-40"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, empty=True), {}, "ia-40")), 3)
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero"), {}, "on-zero"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, drop="blocked"), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="ia-40"), {}, "on-zero")), 5)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 2), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 1, state="on-zero"), {}, "on-zero")), 1)
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero")[:2], {}, "on-zero"))
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0), {}, None))
 
 
 class D02NameCap(unittest.TestCase):
@@ -2445,7 +2521,7 @@ class D02NameCap(unittest.TestCase):
                  "text > jumble.capmap.threshold.set N_c >= 50", "chord Enter", "wait 3000 ms"]
         # Local is never empty (owner, 26 November 2026): before the naming it draws the default cap C1 and says so.
         unnamed = [[panel, "no cap named"], ["view:Local", "▸ Named cap · 0"], ["view:Local", run.LOCAL_DEFAULT]]
-        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"], ["view:Local", "▸ Named cap · 1"]]
+        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps · 30 in a script"], ["view:Local", "▸ Named cap · 1"]]
         tier1 += [["view:Local", str(row[key])] for key in ("In_c", "Out_c", "A_c", "N_c")]
 
         def dumps(count=counts, empty=False, kept=30):
@@ -2682,7 +2758,7 @@ class D02Documents(unittest.TestCase):
         editor = text(PROJECT / "Editor" / "EditorPanel.cs")
         self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
         self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
-        self.assertIn("public void Typed() => _services?.Field.Read();", adapter)
+        self.assertIn("public void Typed() => _services?.Field.Typed();", adapter)
 
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
@@ -2772,7 +2848,7 @@ class D02Q3b(unittest.TestCase):
         record = json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300" / "cap-150.json"))
         kept = run.q3b_kept(record)
         self.assertEqual([line.startswith("not checked:") for line in kept], [True, False, True, False, True, False, True, False])
-        self.assertEqual(kept[0], "not checked: C151·1 C151·2")
+        self.assertEqual(kept[0], "not checked: C151(ad)(bc) C151(acb)")
         lines = [["view:Local", f"▾ Twist check · {len(kept)}"]] + [["view:Local", line] for line in kept if line.startswith("not")]
 
         closed = [["view:Local", f"▸ Twist check · {len(kept)}"]]
@@ -2877,8 +2953,9 @@ class D02Repair(unittest.TestCase):
                  ("#", "first turn", "neighbour's turn", "last turn", "ΔN", "1", "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)", "-434")]
 
         letters = {s["row"]: s for s in record["repair_steps"]}[2]["letters"]
-        # The dump's word holds the caps' IDs; Local shows the same letters by their cells.
-        staged, shown = ("[" + " ".join(f"{c}·{i}" for c, i in ((write(cap), item) for cap, item in letters)) + "]" for write in (str, run.cell_name))
+        # The dump's word holds the caps' IDs; Local shows the same letters as turns.
+        staged, shown = ("[" + " ".join(write(cap, item) for cap, item in letters) + "]"
+                         for write in (lambda cap, item: f"{cap}·{item}", run.menu_turn))
 
         def dumps(picks=(2,), opened_focus=0, unasked=0, said=shown):
             out = [{"do": do, "lines": []} for do in run.REPAIR_STEPS]
@@ -2905,7 +2982,7 @@ class D02Repair(unittest.TestCase):
         wrong = dumps()
         wrong[run.REPAIR_STEPS.index("wait 801 ms")]["overlay"]["trace_cap"] = 150
         self.assertEqual(len(run.expect_repair(wrong, {}, "wj-ia-300")), 1)
-        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151·1 C216·21 C151·1]"))
+        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151(ad)(bc) C216(0a)(bd) 180° C151(ad)(bc)]"))
         self.assertEqual(len(run.expect_repair(dumps(said=staged), {}, "wj-ia-300")), 1)
 
     def test_the_repair_key_route_expectation(self):
@@ -4325,7 +4402,7 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertTrue(place.splitlines()[2].strip().startswith("if (holding > 0) { placeDue = true; return; }"))
         self.assertIn("if (holding > 0 && --holding == 0 && placeDue) { placeDue = false; Place(); }", host)
         surface = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleSurface.cs")
-        self.assertEqual(surface.count("RefreshOrHold();"), 7)  # six setters and the section counts
+        self.assertEqual(surface.count("RefreshOrHold();"), 8)  # seven setters and the section counts
         readouts = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleReadouts.cs")
         self.assertIn("if (ReferenceEquals(t, shownTokens) && SameShape(slots))", readouts)
         shell = text(PROJECT / "Shell.cs")
@@ -4423,8 +4500,8 @@ class OverlayShellTests(unittest.TestCase):
                 self.assertEqual(adapter.count(joint.format(way)), 1, joint.format(way))
         # Keep and put back are the solver's press, by the row that the palette runs too.
         self.assertIn("_sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));", adapter)
-        # Safe mode stays on the screen after its notice is gone.
-        self.assertIn('SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, "severity.warning", OverlaySession.SafeModeLine)', adapter)
+        # Safe mode stays on the screen, in the band above the views.
+        self.assertIn("States.Say(Special.SafeMode, StateBand.SafeMode(Session.SafeMode, OverlaySession.SafeModeLine)", adapter)
         # A drop and both kinds of divider tell of the drag.
         self.assertEqual((frame.count("split.DragEnded += () =>"), frame.count("TellDrag(split);")), (2, 2))
         self.assertIn("frame.DragBegins();\n        bool dropped = Release(drop);\n        frame.DragEnds();\n        return dropped;", drag)
@@ -4479,7 +4556,7 @@ class OverlayShellTests(unittest.TestCase):
         # The preview sheet's button and the chip are the frame's own controls, so their rows carry the solver's action.
         self.assertIn('frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));', text(PROJECT / "ShellChrome.cs"))
         # A run that asks for a customisation is prepared, and is never taken for a word of twists.
-        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'result.GetProperty("word")')
+        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'if (result.GetProperty("filter")')
         self.in_order(shown, "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
 
     def test_a_layout_is_confirmed_by_a_picture_of_the_built_frame(self):
@@ -4573,15 +4650,15 @@ class K2P2Lifecycle(unittest.TestCase):
         run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
         self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
                       'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
-        # Without that press only the row that needs none is sent: session.resume, and the solve that the start names.
+        # Without that press only rows that need none are sent: session.resume, session.practice when nothing is lost (B-42), and the solve that the start names.
         self.assertIn("if (command is Resume or Exit)", run)
-        self.assertEqual(run.count("Send("), 1)
+        self.assertEqual(run.count("Send("), 2)
         self.assertLess(run.index("Confirmed("), run.index("Send(command, given)"))
         self.assertEqual(self.model.count(" Confirmed("), 2)
         # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
         confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
         self.assertEqual(confirmed.count("Send("), 2)
-        self.assertEqual(self.model.count("Send("), 5)
+        self.assertEqual(self.model.count("Send("), 6)
         self.assertIn("return Send(Resume, folder, start: true);", self.model)
         self.assertEqual(self.model.count(".Choose("), 1)
         self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, drops)"))
@@ -4914,6 +4991,9 @@ class ControlRows(unittest.TestCase):
         "Scene look": "theme.select takes the family and its look in one argument; this is the look alone",
         "HighContrast": "the draft row appearance.high_contrast.set",
         "PieceButtons": "the draft row appearance.piece_buttons.set",
+        "Names of buttons": "window setting for short names below icons (until I know them / always / never), kept in settings.json",
+        "ButtonNamesReset": "resets the window's per-button use counts back to zero so short names show again",
+        "EdgeSigns": "a setting of the look, kept as the others are; the row view.mark.next goes to a mark without it",
         "the two bodies to nudge": "a picture in the window for a new solve, with no state",
         "the window after a whole solve": "it follows an event of the session (T-13); its marks are reward.set's",
         "the position in an open replay": "a gesture of that view, like its camera; view.preview.scrub moves a preview only",
@@ -4926,7 +5006,7 @@ class ControlRows(unittest.TestCase):
         ("Layout", "LayoutPreviews.cs", 'ApplyRow = "work.layout.set"', "work.layout.set", "RowsA.cs", "LayoutRow or FocusRow"),
         ("Reset the layout", "RowsC.cs", 'LayoutResetRow = "work.layout.reset"', "work.layout.reset", "RowsC.cs", "LayoutResetRow =>"),
         ("Go on from here", "SolveHistoryPanel.cs", "SolveHistory.RollRow, SolveHistory.Of(target)", "session.rollback", "SolveHistory.cs", "PartialRow or RollRow"),
-        ("View after entry", "SolveHistoryPanel.cs", "PastViewPanel.Button(t,", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
+        ("View after entry", "SolveHistoryPanel.cs", "PastView.Argument(entry)", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
         ("Orbit", "OrbitRail.cs", 'Safe.Raise(Command, "orbit.switch"', "orbit.switch", "table.rs", '"orbit.switch",'),
         ("Theme", "AppearancePanel.cs", 'Choice("Theme"', "theme.select", "ShellChrome.cs", 'case "theme.select":'),
         ("Density", "AppearancePanel.cs", 'Choice("Density"', "density.preset.set", "ShellChrome.cs", 'case "density.preset.set":'),
@@ -4976,12 +5056,12 @@ class ControlRows(unittest.TestCase):
         panel = self.sources["AppearancePanel.cs"]
         named = set(re.findall(r'\bChoice\("([^"]+)"', panel)) | set(re.findall(r'\bName = "(\w+)"', panel)) - {"AppearancePanel"}
         named |= {{"SettingsList.RewardsControl": "Rewards", "SettingsList.MarkControl(occasion)": "Rewards of one moment",
-                   "SettingsList.ButtonsControl": "PieceButtons"}[name] for name in re.findall(r"\bName = (SettingsList\.(?!ChoiceControl)\w+(?:\(\w+\))?)", panel)}
+                   "SettingsList.ButtonsControl": "PieceButtons", "SettingsList.SignsControl": "EdgeSigns"}[name] for name in re.findall(r"\bName = (SettingsList\.(?!ChoiceControl)\w+(?:\(\w+\))?)", panel)}
         named |= {"Knob"} if 'slider.Name = id + "Knob"' in panel else set()
         known = {control for control, *_ in self.CONTROLS} | self.NO_ROW.keys()
         self.assertEqual(named - known, set(), "a control of the panel has no row and no reason")
         self.assertLessEqual({"Rewards", "Rewards of one moment", "ReducedMotion", "HighContrast", "PieceButtons", "Knob"}, named)
-        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 9, "a control of the panel has no name")
+        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 11, "a control of the panel has no name")
         self.assertEqual([name for name, why in {**self.WINDOW_ROWS, **self.NO_ROW}.items() if len(why) < 30], [], "an exception without a reason")
 
     def test_a_program_is_refused_the_settings(self):

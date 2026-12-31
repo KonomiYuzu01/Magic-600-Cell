@@ -507,14 +507,16 @@ MARKS_STEPS = ["start", "wait 3000 ms", "command view.preview.open", "wait 800 m
                "command session.practice", "wait 800 ms", "command tuning.open",
                "command token.override.set rail.lock.whole=0.62 0.16 40", "wait 800 ms",
                "command file.document.open census.6cs", "wait 800 ms", "command explore.set off", "wait 800 ms"]
-EXPLORE, PRACTICE, COLOURS = "explore: commits paused", "practice copy", "non-standard colours"
+COLOURS = "non-standard colours"
 # The frame-wide marks Global must show at each wait (in any order).
-MARKS_WANTED = {3: set(), 5: {EXPLORE}, 7: {EXPLORE, PRACTICE}, 10: {EXPLORE, PRACTICE, COLOURS},
-                12: {EXPLORE, PRACTICE, COLOURS}, 14: {PRACTICE, COLOURS}}
+MARKS_WANTED = {3: set(), 5: set(), 7: set(), 10: {COLOURS}, 12: {COLOURS}, 14: {COLOURS}}
+# What the band above the views must say at each wait: Explore, then the practice copy (the owner's Q1.4).
+MARKS_BAND = {3: (False, False), 5: (True, False), 7: (True, True), 10: (True, True), 12: (True, True), 14: (False, True)}
 
 
 def expect_marks(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """C4: at each wait, Global's frame-wide marks are the ones switched on so far, and every shown free pane's head
+    """C4: at each wait, Global's frame-wide marks are the ones switched on so far, the band above the views says the
+    special states that are on, and every shown free pane's head
     (the preview pane from its opening on) carries exactly those marks, in Global's order and words."""
     steps = [dump.get("do") for dump in dumps]
     if steps[:len(MARKS_STEPS)] != MARKS_STEPS:
@@ -528,6 +530,10 @@ def expect_marks(dumps: list[dict], source: dict, state: str | None) -> list[str
         frame = shown.get("frame_marks")
         if frame is None or set(frame) != wanted:
             problems.append(f"step {step}: Global's frame-wide marks are {frame}, not {sorted(wanted)}")
+        band = tuple(((dumps[step].get(part) or {}).get(row) or {}).get("band") if row else (dumps[step].get(part) or {}).get("band")
+                     for part, row in (("explore", None), ("session", "practice")))
+        if band != MARKS_BAND[step]:
+            problems.append(f"step {step}: the band says {band} of Explore and the practice copy, not {MARKS_BAND[step]}")
         rows = shown.get("pane_marks") or []
         if "preview" not in [row.get("pane") for row in rows]:
             problems.append(f"step {step}: the preview pane's head is not shown")
@@ -844,7 +850,7 @@ def capture_only(steps: list[str]):
 # picture.
 VIEWS = "d03-c-views"
 VIEWS_STEPS = ["start", "wait 2500 ms", "click DockRail_history_sample", "command view.open history", "click HistoryEntry1",
-               "wait 1500 ms", "command view.pin history", "click HistoryEntry3", "wait 1501 ms", "hover GlobalFrame",
+               "wait 1500 ms", "command view.pin history", "click HistoryEntry3", "wait 1501 ms", "chord F2",
                "command view.preset.radial", "wait 1502 ms", "chord Escape", "click DockRail_inspector", "click ScopeGlobal",
                "wait 2501 ms"]
 EXPECT[VIEWS] = capture_only(VIEWS_STEPS)
@@ -1064,18 +1070,16 @@ CHANGE = "d03-c-layout-change"
 CHANGE_STEPS = ["start", "chord 3", "chord F", "chord F", "wait 3500 ms", "chord M", "chord M", "wait 2500 ms",
                 "command work.layout.set layout:script", "click LabelsToggle", "chord Ctrl+Alt+Z"]
 CHANGE_UNDO = "Ctrl+Alt+Z"
-# The line the bar shows after each step (none where no line stands), and its parts: kind, what, others, key.
+# The line the bar shows after each step (none where no line stands), and its parts: kind, what, others, key. What the
+# solver arranges is no step (Q2.3, owner, 31 December 2026), so the line names no undo and the last chord changes nothing.
 CHANGE_LINES = {
-    1: "Layout: Analyse by 3; undo Ctrl+Alt+Z", 2: "Focus: on (+1 more) by F; undo Ctrl+Alt+Z",
-    3: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z", 4: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z",
-    5: "Maximise: on by M; undo Ctrl+Alt+Z", 6: "Maximise: off (+1 more) by M; undo Ctrl+Alt+Z",
-    7: "Maximise: off (+1 more) by M; undo Ctrl+Alt+Z",
-    8: "Layout: Script; undo Ctrl+Alt+Z", 9: None, 10: "Labels: off by Ctrl+Alt+Z",
+    1: "Layout: Analyse by 3", 2: "Focus: on (+1 more) by F", 3: "Focus: off (+2 more) by F", 4: "Focus: off (+2 more) by F",
+    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M", 8: "Layout: Script", 9: None, 10: None,
 }
 CHANGE_PARTS = {1: ("Layout", "Analyse", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),
-                8: ("Layout", "Script", 0, None), 10: ("Labels", "off", 0, "Ctrl+Alt+Z")}
+                8: ("Layout", "Script", 0, None)}
 # The steps whose change marks the two main views, and the steps where no cell carries a mark: before any change,
-# after the long wait, after the pointer's own step and after a labels step. (After the shorter wait the marks of
+# after the long wait, after the pointer's own step and after the undo that has nothing to undo. (After the shorter wait the marks of
 # the step before may or may not have cleared, so that step is not read.)
 CHANGE_MARKS_VIEWS = (1, 2, 3, 5, 6, 8)
 CHANGE_MARKS_NONE = (0, 4, 9, 10)
@@ -1180,10 +1184,9 @@ IN_SAMPLE_MODE.add(LINK_MARK)
 LINES = "d03-c-view-lines"
 LINES_STEPS = ["start", "wait 2500 ms", "wheel 3", "wait 800 ms", "wheel 40 in local", "wait 1200 ms",
                "wheel -80 in local", "wait 1200 ms", "wheel -3", "wait 800 ms"]
-# The shell's gestures in a view (D03/ViewLines.cs), in the row's order, and Global's twist keys after them.
+# The shell's gestures in a view (D03/ViewLines.cs), in the row's order. The keys stand in the row of key caps.
 LINES_POINTER = ["drag: turn view", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select",
                  "right click: menu", "selection drag: reference"]
-LINES_KEYS = ["J K L: twist", "Shift: inverse"]
 LINES_CAP, LINES_JOIN, LINES_NOTCH, LINES_MOST = 96, "  \u00b7  ", 1.1, 16
 # The factor each view's wheel has asked for at each wait: Global's, then Local's.
 LINES_ASKED = {1: (1, 1), 3: (LINES_NOTCH ** 3, 1), 5: (LINES_NOTCH ** 3, LINES_MOST), 7: (LINES_NOTCH ** 3, .5),
@@ -1237,8 +1240,8 @@ def expect_view_lines(dumps: list[dict], source: dict, state: str | None) -> lis
     for step, asked_now in LINES_ASKED.items():
         dump = dumps[step]
         lines, status = views(dump).get("view_lines") or {}, views(dump).get("status_lines") or {}
-        for view, asked, keys in (("Global", asked_now[0], LINES_KEYS), ("Local", asked_now[1], [])):
-            line, every = lines.get(view) or {}, LINES_POINTER + keys
+        for view, asked in (("Global", asked_now[0]), ("Local", asked_now[1])):
+            line, every = lines.get(view) or {}, LINES_POINTER
             shown = [[gesture_icon(words), words] for words in every[:gestures_kept(every)]]
             if line.get("row") is not True or line.get("shown") != shown:
                 problems.append(f"step {step}: {view}'s gesture row shows {line.get('shown')!r} (on screen "

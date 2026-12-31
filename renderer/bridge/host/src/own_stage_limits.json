@@ -1,0 +1,27 @@
+{
+  "note": "The limits of the stages in a solver's own view (RPI.70, RPI.71; owner, 31 December 2026): tier 3 with the error rules of RPI.70. The five functions of tiers 2 and 3 weigh 4 each; everything else is as the renderer gate declares it in renderer/acceptance/stages/limits.json, which stays at tier 1.",
+  "tier": 3,
+  "weights": {
+    "approx_abs": 1,
+    "approx_add": 1,
+    "approx_and": 1,
+    "approx_cos": 4,
+    "approx_div": 1,
+    "approx_exp2": 4,
+    "approx_less": 1,
+    "approx_log2": 4,
+    "approx_mul": 1,
+    "approx_neg": 1,
+    "approx_not": 1,
+    "approx_sin": 4,
+    "approx_sqrt": 4,
+    "approx_sub": 1,
+    "display_if": 1,
+    "exclude": 1,
+    "index": 1
+  },
+  "max_ops": 256,
+  "max_overdraw": 108,
+  "max_loop_count": 8,
+  "max_loop_depth": 2
+}

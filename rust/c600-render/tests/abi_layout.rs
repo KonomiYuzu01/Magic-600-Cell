@@ -63,6 +63,8 @@ fn c_struct(header: &str, name: &str) -> (usize, Vec<(String, usize)>) {
             (8, 8)
         } else if ty == "sa2_status_pattern" || ty == "sa2_role_entry" {
             (c_struct(header, &ty).0, 4)
+        } else if ty == "sa2_stage_frame" {
+            (c_struct(header, &ty).0, 8)
         } else {
             let size = scalar(&ty);
             (size, size)
@@ -91,6 +93,24 @@ fn every_row_has_the_header_layout() {
     let h = header();
     assert_eq!(Sa2ReferenceRow::new().struct_size, 56);
     let rows = [
+        (
+            "sa2_stage_frame",
+            rust_struct!(Sa2StageFrame {
+                struct_size,
+                stopped,
+                frame,
+                bound,
+                allowance,
+                vertex_stage,
+                fragment_stage,
+                user_pixel_invocations,
+                builtin_pixel_invocations,
+            }),
+        ),
+        (
+            "sa2_view_stage_frame",
+            rust_struct!(Sa2ViewStageFrame { struct_size, status, view, pane, reserved, draw }),
+        ),
         (
             "sa2_reference_row",
             rust_struct!(Sa2ReferenceRow { struct_size, pose_count, slot, revision, digest }),

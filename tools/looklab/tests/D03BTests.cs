@@ -790,10 +790,10 @@ internal static partial class Program
         foreach (var (sample, basePuzzle, given) in new[] { (false, true, digest), (true, false, digest), (true, true, ""), (true, true, (string?)null) })
             Equal(SessionCellModel.SampleStateHash(sample, basePuzzle, given), (string?)null, $"the state hash with sample {sample}, base {basePuzzle}, digest {given ?? "none"}");
         var cell = new SessionCellModel();
-        cell.Update(new SessionFacts(0, 0, 0, null, 1, SessionCellModel.SampleStateHash(true, true, digest), "sample session", "600-cell-Full sample", null), false, false);
+        cell.Update(new SessionFacts(0, 0, 0, null, 1, SessionCellModel.SampleStateHash(true, true, digest), "sample session", "600-cell-Full sample", null));
         SessionFact hash = cell.Facts().Single(f => f.Name == "state hash");
         Check(hash.Value == digest && !hash.Waiting, "the cell does not show the sample state's digest: " + hash.Value);
-        cell.Update(new SessionFacts(0, 0, 0, null, 1, SessionCellModel.SampleStateHash(true, false, digest), "sample session", "600-cell-Full sample", null), false, false);
+        cell.Update(new SessionFacts(0, 0, 0, null, 1, SessionCellModel.SampleStateHash(true, false, digest), "sample session", "600-cell-Full sample", null));
         Check(cell.Facts().Single(f => f.Name == "state hash") is { Waiting: true, Value: "waits for its row" }, "the jumbled puzzle's state hash stopped waiting");
     }
 

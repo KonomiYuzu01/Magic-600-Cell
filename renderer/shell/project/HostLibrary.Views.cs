@@ -19,6 +19,8 @@ public sealed unsafe partial class HostLibrary
         "m6h_own_view_input",
         "m6h_own_view_give",
         "m6h_own_view_again",
+        "m6h_own_view_hold",
+        "m6h_own_view_pick_input",
         "m6h_own_view_leave",
         "m6h_own_view_pose_tree",
     };
@@ -73,6 +75,31 @@ public sealed unsafe partial class HostLibrary
     /// not start.</summary>
     public int OwnViewLeave(IntPtr host, ulong number, bool last) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, uint, int>)_exports["m6h_own_view_leave"])(host, number, last ? 1u : 0u);
+
+    /// <summary>The controls of the script <paramref name="row"/> show <paramref name="values"/>, a JSON array with a whole number or null for
+    /// each of its parameters. With <paramref name="run"/> the run that is asked for next has them (<see cref="OwnView.Ready"/>).
+    /// <see cref="Unavailable"/>: ask for that later.</summary>
+    public int OwnViewHold(IntPtr host, string row, string values, bool run)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(row);
+        var given = System.Text.Encoding.UTF8.GetBytes(values);
+        fixed (byte* first = bytes, value = given)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, uint, int>)_exports["m6h_own_view_hold"])(
+                host, first, (nuint)bytes.Length, value, (nuint)given.Length, run ? 1u : 0u);
+        }
+    }
+
+    /// <summary>The next click fills the control <paramref name="at"/> of the script <paramref name="row"/>, counted from 0. It takes the
+    /// place of what waited, and runs nothing.</summary>
+    public int OwnViewPickInput(IntPtr host, string row, int at)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(row);
+        fixed (byte* first = bytes)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, uint, int>)_exports["m6h_own_view_pick_input"])(host, first, (nuint)bytes.Length, (uint)at);
+        }
+    }
 
     /// <summary>Starts a pose-tree job for <paramref name="piece"/> (written name or piece id) and side (<paramref name="right"/>
     /// false for left, true for right). Returns immediately with its job number in <paramref name="job"/>.</summary>

@@ -16,6 +16,10 @@ public static class JumbleViews
     public static double OpeningZoom(double zoom, double? sheetAspect) =>
         sheetAspect is double aspect ? RingSheetFit(aspect) : zoom;
 
+    // The zoom of the projection chain for a view whose zoom `sent` stands on its opening zoom or on the ring sheet's fit.
+    public static double ChainZoom(double sent, double opening, double? sheetAspect) =>
+        sent * opening / OpeningZoom(opening, sheetAspect);
+
     // The core's sheet centres span 30 columns and 20 rows. Bound each projected chart by the
     // 600-cell circumradius in inradius units, scaled by the core's sheet scale, plus a 2% margin.
     public static double RingSheetFit(double aspect)
@@ -122,7 +126,7 @@ public sealed class CutSlice
     public const long SaysAfter = 150;
     public const string NoCheck = "Twist check unavailable.";
     // The check says yes, and the session names no state that Enter could hold it against.
-    public static string NoState(int item) => $"Twist {item} is clear, but the session named no state for it: hold {PreviewKey} again.";
+    public static string NoState(int cap, int item) => $"{PinnedMenu.Turn(cap, item)} is clear, but the session named no state for it: hold {PreviewKey} again.";
     public LetGo? Checking { get; private set; }
     public NamedTwist? InAir => Previewing ?? Checking?.Twist;
     // K2 P7: the turn asked for at a cap that pieces block, while its key is held. It has no preview; its release asks the host
@@ -253,12 +257,12 @@ public sealed class CutSlice
             if (!answer.Allowed)
             {
                 Ready = null;
-                Refuse(Blocked(turn.Twist.Item, answer.Crossing?.Count ?? 0), turn.Twist.Cap, revision, answer.Crossing);
+                Refuse(Blocked(turn.Twist.Cap, turn.Twist.Item, answer.Crossing?.Count ?? 0), turn.Twist.Cap, revision, answer.Crossing);
             }
             else if (turn.Twist.Item > 0 && layerRev != null)
             {
                 if (layerRev.Length > 0) Ready = new SliceOffer(turn.Twist.Cap, turn.Twist.Item, revision, layerRev);
-                else Refuse(NoState(turn.Twist.Item), turn.Twist.Cap, revision);
+                else Refuse(NoState(turn.Twist.Cap, turn.Twist.Item), turn.Twist.Cap, revision);
             }
             return true;
         }
@@ -275,7 +279,7 @@ public sealed class CutSlice
         told = (cap, revision, reason, crossing ?? Array.Empty<int>());
     }
 
-    private static string Blocked(int item, int crossing) => $"Twist {item} cannot turn" + crossing switch
+    private static string Blocked(int cap, int item, int crossing) => $"{PinnedMenu.Turn(cap, item)} cannot turn" + crossing switch
     {
         0 => ".",
         1 => ": 1 piece crosses the cut.",
@@ -313,13 +317,15 @@ public sealed class CutSlice
         if (!named) return $"Cut slice at cap {cell}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
         if (blocked && bar == null) return $"Cut slice at cap {cell} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
         var twist = !blocked && Ready is { } ready && ready.Cap == c
-            ? $" · clear: {CapNaming.Cell(ready.Cap)} twist {ready.Item} (Enter)"
-            : !blocked && Named is { } n && n.Cap == c ? $" · named: cap {CapNaming.Cell(n.Cap)} twist {n.Item}" : "";
-        if (Checking is { } turn && turn.Twist.Cap == c && now - turn.At >= SaysAfter) twist += $" · checking twist {turn.Twist.Item}";
+            ? $" · clear: {PinnedMenu.Turn(ready.Cap, ready.Item)} (Enter)"
+            : !blocked && Named is { } n && n.Cap == c ? $" · named: {PinnedMenu.Turn(n.Cap, n.Item)}" : "";
+        if (Checking is { } turn && turn.Twist.Cap == c && now - turn.At >= SaysAfter) twist += $" · checking {PinnedMenu.Turn(c, turn.Twist.Item)}";
         if (told is { } last && last.Cap == c) twist += " · " + last.Words;
         if (brief) return blocked ? $"Cap {cell}: {bar} · Item {Item} (Shift+↑/↓){twist}" : $"Cap {cell} · Item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
-        if (blocked) return $"Cut slice at cap {cell}: {bar} · Menu item {Item} (Shift+↑/↓) · {shell} · {keys}{twist}";
+        // The menu's number, which the keys step through, and the turn that it stands for.
+        string item = Item == 0 ? "0" : $"{Item}, {PinnedMenu.Turn(c, Item)}";
+        if (blocked) return $"Cut slice at cap {cell}: {bar} · Menu item {item} (Shift+↑/↓) · {shell} · {keys}{twist}";
         return $"Cut slice at cap {cell}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
-            + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
+            + $" · Menu item {item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
     }
 }

@@ -18,11 +18,13 @@ StructuredBuffer<float> m600_fragment_arrays : register(t21);
 #endif
 
 // The frame's root constants (eight 32-bit values).
+#ifndef M600_PRODUCT
 cbuffer M600StageFrame : register(b1) {
     uint m600Width, m600Height, m600AllowanceLow, m600AllowanceHigh;
     float m600Time;
     uint m600Pad0, m600Pad1, m600Pad2;
 };
+#endif
 // The charged buffer of evaluated positions: one record per (cell, vertex) of the instanced list, cell-major. A defined
 // vertex stores its clip position; an undefined one stores (0, 0, 0, NaN) with its coverage code in the NaN's payload.
 StructuredBuffer<uint4> m600Eval : register(t22);
@@ -85,14 +87,21 @@ void m600_eval_stage(uint3 id : SV_DispatchThreadID) {
 float2 m600_pixel(float4 clip) {
     precise float nx = clip.x / clip.w;
     precise float ny = clip.y / clip.w;
+#ifdef M600_PRODUCT
+    precise float2 pixel = float2(nx * 0.5f + 0.5f, 0.5f - ny * 0.5f) * m600Viewport.zw + m600Viewport.xy;
+    return pixel;
+#else
     precise float px = (nx * 0.5f + 0.5f) * (float)m600Width;
     precise float py = (0.5f - ny * 0.5f) * (float)m600Height;
     return float2(px, py);
+#endif
 }
-uint m600_extent(float low, float high, uint size) {
+uint m600_extent(float low, float high, uint size, int origin) {
     int l = (int)clamp(floor(low), 0.0f, (float)size);
     int h = (int)clamp(ceil(high), 0.0f, (float)size);
     if (l >= h) return 0u;
+    l += origin;
+    h += origin;
     l = l & ~1;
     h = (h + 1) & ~1;
     return (uint)(h - l);
@@ -105,8 +114,12 @@ uint m600_count(float4 a, float4 b, float4 c) {
     if (a.z < 0 || b.z < 0 || c.z < 0 || !(a.w > 0) || !(b.w > 0) || !(c.w > 0)) return m600Width * m600Height;
     float2 p0 = m600_pixel(a), p1 = m600_pixel(b), p2 = m600_pixel(c);
     if (!all(isfinite(float4(p0, p1))) || !all(isfinite(p2))) return 0u;
-    uint ex = m600_extent(min(min(p0.x, p1.x), p2.x), max(max(p0.x, p1.x), p2.x), m600Width);
-    uint ey = m600_extent(min(min(p0.y, p1.y), p2.y), max(max(p0.y, p1.y), p2.y), m600Height);
+    int2 origin = int2(0, 0);
+#ifdef M600_PRODUCT
+    origin = int2(m600OriginX, m600OriginY);
+#endif
+    uint ex = m600_extent(min(min(p0.x, p1.x), p2.x), max(max(p0.x, p1.x), p2.x), m600Width, origin.x);
+    uint ey = m600_extent(min(min(p0.y, p1.y), p2.y), max(max(p0.y, p1.y), p2.y), m600Height, origin.y);
     return ex * ey;
 }
 // One thread per triangle; the 64-bit sum is exact: each wave sums the 16-bit halves of its counts, and its first lane
@@ -117,6 +130,9 @@ void m600_bound(uint3 id : SV_DispatchThreadID) {
     if (id.x < M600_TRIANGLES) {
         uint base = id.y * M600_VERTICES + 3u * id.x;
         count = m600_count(asfloat(m600Eval[base]), asfloat(m600Eval[base + 1u]), asfloat(m600Eval[base + 2u]));
+#ifdef M600_PRODUCT
+        count *= m600Passes;
+#endif
     }
     uint low = WaveActiveSum(count & 0xFFFFu);
     uint high = WaveActiveSum(count >> 16);

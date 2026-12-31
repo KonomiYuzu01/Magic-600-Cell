@@ -135,6 +135,18 @@ public static class ShellShape
     /// <summary>The zoom last sent to the core for a view, or null before any.</summary>
     public static float? SentZoom(ulong view) => Sent.TryGetValue(view, out var shape) ? shape[3] : null;
 
+    /// <summary>The shape last sent to the core for a view, or null before any.</summary>
+    public static float[]? SentShape(ulong view) => Sent.TryGetValue(view, out var shape) ? shape : null;
+
+    /// <summary>That shape for a view that draws the same solve in the projection chain: the ring sheet's zoom fits the sheet and says
+    /// nothing about the chain, so the chain's opening zoom takes its place, with the same wheel factor.</summary>
+    public static float[]? ChainShape(ulong view)
+    {
+        if (view != HostLibrary.View || _sheetAspect is null || SentShape(view) is not { } sent || !Openings.TryGetValue(view, out var opening))
+            return SentShape(view);
+        return new[] { sent[0], sent[1], sent[2], (float)Math.Min(JumbleViews.ChainZoom(sent[3], opening[3], _sheetAspect), CoreZoomMax) };
+    }
+
     public static (float Cell, float Sticker)? SentShrinks(ulong view) =>
         Sent.TryGetValue(view, out var shape) ? (shape[0], shape[1]) : null;
 

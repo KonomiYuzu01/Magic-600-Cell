@@ -487,14 +487,14 @@ public sealed partial class SixCsEditor : VBoxContainer
             Label mark = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(mark, icon, t.Px("icon.small")); mark.AddThemeColorOverride("font_color", t.C(colour)); row.AddChild(mark);
             row.AddChild(ChromeWidgets.Text(item.Entry, "MicroLabel")); Strip.AddChild(chip);
         }
-        Button abort = SessionWidgets.Tool("script.abort", "Abort every run that waits or runs (Esc)", t, () => Safe.Raise(Abort)); abort.Name = "AbortButton"; abort.Disabled = !Queue.Active.Any(); Strip.AddChild(abort);
+        Button abort = SessionWidgets.Named("script.abort", "Abort", "Abort every run that waits or runs (Esc)", t, () => Safe.Raise(Abort)); abort.Name = "AbortButton"; abort.Disabled = !Queue.Active.Any(); Strip.AddChild(abort);
         Strip.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         ScriptResult[] stale = Results.Results.Where(r => r.Since != null).ToArray();
-        Button rerun = SessionWidgets.Tool("script.rerun", stale.Length == 0 ? "Run stale results again" : "Run again: " + string.Join(", ", stale.Select(r => r.Entry)), t, () => { foreach (ScriptResult r in stale) Safe.Raise(Rerun, r); });
+        Button rerun = SessionWidgets.Named("script.rerun", "Run again", stale.Length == 0 ? "Run stale results again" : "Run again: " + string.Join(", ", stale.Select(r => r.Entry)), t, () => { foreach (ScriptResult r in stale) Safe.Raise(Rerun, r); });
         rerun.Name = "RerunButton"; rerun.Disabled = stale.Length == 0; Strip.AddChild(rerun);
-        Button pauseFollow = SessionWidgets.Tool("follow.pause", "Pause: the preview stops following the caret", t, () => SetPaused(!Paused)); pauseFollow.Name = "PauseFollow"; pauseFollow.ToggleMode = true; pauseFollow.SetPressedNoSignal(Paused);
-        Button pin = SessionWidgets.Tool("palette.pin", "Pin: the preview stays on this entry point", t, () => Pin(Pinned == null)); pin.Name = "PinFollow"; pin.ToggleMode = true; pin.SetPressedNoSignal(Pinned != null);
-        Button go = SessionWidgets.Tool("follow.goto", "Go to the pinned line", t, GoPinned); go.Name = "GoPinned"; go.Disabled = Pinned == null;
+        Button pauseFollow = SessionWidgets.Named("follow.pause", "Pause", "Pause: the preview stops following the caret", t, () => SetPaused(!Paused)); pauseFollow.Name = "PauseFollow"; pauseFollow.ToggleMode = true; pauseFollow.SetPressedNoSignal(Paused);
+        Button pin = SessionWidgets.Named("palette.pin", "Pin", "Pin: the preview stays on this entry point", t, () => Pin(Pinned == null)); pin.Name = "PinFollow"; pin.ToggleMode = true; pin.SetPressedNoSignal(Pinned != null);
+        Button go = SessionWidgets.Named("follow.goto", "Go to pin", "Go to the pinned line", t, GoPinned); go.Name = "GoPinned"; go.Disabled = Pinned == null;
         Strip.AddChild(pauseFollow); Strip.AddChild(pin); Strip.AddChild(go);
     }
 
@@ -509,10 +509,10 @@ public sealed partial class SixCsEditor : VBoxContainer
             string id = program.Id; tab.Pressed += () => Show(id); tabs.AddChild(tab);
         }
         tabs.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
-        Button wrap = SessionWidgets.Tool("editor.wrap", "Wrap long lines", t, () => SetWrap(!Wrapped)); wrap.Name = "WrapButton"; wrap.ToggleMode = true; wrap.SetPressedNoSignal(Wrapped);
-        Button unused = SessionWidgets.Tool("editor.unused", "Select the definitions nothing uses", t, () => SelectUnused()); unused.Name = "UnusedButton";
-        Button faults = SessionWidgets.Tool("editor.faults", "Sample faults: one diagnostic of each severity (F6)", t, ToggleFaults); faults.Name = "FaultsButton"; faults.ToggleMode = true; faults.SetPressedNoSignal(Faulted);
-        Button run = SessionWidgets.Tool("script.run", "Run the selection or the region at the caret (Ctrl+Enter). Commit is Ctrl+Shift+Enter.", t, RunAtCaret); run.Name = "RunButton";
+        Button wrap = SessionWidgets.Named("editor.wrap", "Wrap", "Wrap long lines", t, () => SetWrap(!Wrapped)); wrap.Name = "WrapButton"; wrap.ToggleMode = true; wrap.SetPressedNoSignal(Wrapped);
+        Button unused = SessionWidgets.Named("editor.unused", "Unused", "Select the definitions nothing uses", t, () => SelectUnused()); unused.Name = "UnusedButton";
+        Button faults = SessionWidgets.Named("editor.faults", "Faults", "Sample faults: one diagnostic of each severity (F6)", t, ToggleFaults); faults.Name = "FaultsButton"; faults.ToggleMode = true; faults.SetPressedNoSignal(Faulted);
+        Button run = SessionWidgets.Named("script.run", "Run", "Run the selection or the region at the caret (Ctrl+Enter). Commit is Ctrl+Shift+Enter.", t, RunAtCaret); run.Name = "RunButton";
         foreach (Button b in new[] { wrap, unused, faults, run }) { b.Disabled = Open == null; tabs.AddChild(b); }
         tabs.AddChild(Tools);
         // The words of an effect list and the notation symbols have the reference colour.
@@ -524,7 +524,7 @@ public sealed partial class SixCsEditor : VBoxContainer
         foreach ((string id, string icon, string tip, Control content) in lowers)
         {
             content.Visible = id == Lower;
-            Button tab = SessionWidgets.Tool(icon, tip, t, () => ShowLower(id)); tab.ThemeTypeVariation = "TabButton"; tab.ToggleMode = true; tab.SetPressedNoSignal(id == Lower); tab.Name = "Lower_" + id;
+            Button tab = SessionWidgets.Named(icon, id == "diagnostics" ? "Problems" : tip.Length <= RowFaces.MaxShort ? tip : "", tip, t, () => ShowLower(id)); tab.ThemeTypeVariation = "TabButton"; tab.ToggleMode = true; tab.SetPressedNoSignal(id == Lower); tab.Name = "Lower_" + id;
             lowerTabs.AddChild(tab);
             if (id == "diagnostics" && Diagnostics.Count > 0) lowerTabs.AddChild(ChromeWidgets.Text(Diagnostics.Count.ToString(), "MicroLabel"));
         }
@@ -537,10 +537,10 @@ public sealed partial class SixCsEditor : VBoxContainer
 // others. An entry point is a command row like any other (ADR-D01.17).
 public sealed partial class ScriptList : VBoxContainer
 {
-    public static readonly IReadOnlyDictionary<MountKind, (string Icon, string Tip)> MountMarks = new Dictionary<MountKind, (string, string)>
+    public static readonly IReadOnlyDictionary<MountKind, (string Icon, string Tip, string Word)> MountMarks = new Dictionary<MountKind, (string, string, string)>
     {
-        [MountKind.Palette] = ("search", "Palette entries"), [MountKind.Context] = ("mount.context", "Context action"), [MountKind.Inspector] = ("panel.inspector", "Inspector section"),
-        [MountKind.Panel] = ("panel.slot1", "Docked panel"), [MountKind.View] = ("mount.view", "Free view"), [MountKind.Overlay] = ("mount.overlay", "View annotation"),
+        [MountKind.Palette] = ("search", "Palette entries", "Palette"), [MountKind.Context] = ("mount.context", "Context action", "Menu"), [MountKind.Inspector] = ("panel.inspector", "Inspector section", "Inspector"),
+        [MountKind.Panel] = ("panel.slot1", "Docked panel", "Panel"), [MountKind.View] = ("mount.view", "Free view", "View"), [MountKind.Overlay] = ("mount.overlay", "View annotation", "Overlay"),
     };
     public static readonly IReadOnlyDictionary<ScriptKind, (string Icon, string Colour, string Tip)> KindMarks = new Dictionary<ScriptKind, (string, string, string)>
     {
@@ -615,8 +615,8 @@ public sealed partial class ScriptList : VBoxContainer
             if (Mounts != null)
                 foreach (MountKind kind in SixCsService.Mounts(program.Source))
                 {
-                    (string icon, string tip) = MountMarks[kind]; MountSet mounts = Mounts; string id = program.Id;
-                    Button mount = SessionWidgets.Tool(icon, tip + ": on or off", t, () => mounts.Set(id, kind, !mounts.IsOn(id, kind)));
+                    (string icon, string tip, string word) = MountMarks[kind]; MountSet mounts = Mounts; string id = program.Id;
+                    Button mount = SessionWidgets.Named(icon, word, tip + ": on or off", t, () => mounts.Set(id, kind, !mounts.IsOn(id, kind)));
                     mount.ToggleMode = true; mount.SetPressedNoSignal(mounts.IsOn(id, kind)); mount.SetMeta("mount", (int)kind); switches.AddChild(mount);
                 }
             head.GuiInput += input => { if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) Safe.Raise(Opened, program, 0); };
@@ -635,9 +635,9 @@ public sealed partial class ScriptList : VBoxContainer
                 if (ConflictOf(entry) is { } clash) row.AddChild(Glyph("severity.warning", t.C("severity.warning"), clash, t));
                 bool waiting = Binding == entry.Command; string keys = KeysOf(entry);
                 Button bind = ChromeWidgets.Tool(waiting ? "…" : keys, waiting ? "Press the key to bind; Esc leaves it" : "Bind a key", true, "FieldValue");
-                if (!waiting && keys.Length == 0) ChromeIcons.Apply(bind, "bind.key", t.Px("icon.small"));
-                bind.SetPressedNoSignal(waiting); bind.SetMeta("bind", entry.Command); bind.Pressed += () => Safe.Raise(BindEntry, entry); row.AddChild(bind);
-                row.AddChild(SessionWidgets.Tool("script.run", "Run", t, () => Safe.Raise(RunEntry, entry)));
+                if (!waiting && keys.Length == 0) ChromeIcons.Named(bind, "bind.key", t, t.Px("icon.small"), "bind.key", "Bind key");
+                bind.SetPressedNoSignal(waiting); bind.SetMeta("bind", entry.Command); bind.Pressed += () => { t.ButtonNames.Use("bind.key"); Safe.Raise(BindEntry, entry); }; row.AddChild(bind);
+                row.AddChild(SessionWidgets.Named("script.run", "Run", "Run", t, () => Safe.Raise(RunEntry, entry)));
             }
         }
         if (programs.Count == 0) List.AddChild(ChromeWidgets.Empty("panel.scripts", "No programs yet"));
@@ -649,8 +649,8 @@ public sealed partial class ScriptList : VBoxContainer
             line.AddChild(Glyph("package", t.C(installed ? "script.frame" : "text.dim"), installed ? "Installed package" : "Package, not installed", t));
             line.AddChild(ChromeWidgets.Text(package.Title, "", true));
             foreach (string capability in package.Capabilities) line.AddChild(Glyph("cap." + capability, t.C("text.dim"), PackageManifest.Known[capability], t));
-            Button act = installed ? SessionWidgets.Tool("package.revoke", "Revoke this package", t, () => Safe.Raise(Revoked, package))
-                : SessionWidgets.Tool("package.install", "Install: shows what it asks for first", t, () => Safe.Raise(InstallAsked, package));
+            Button act = installed ? SessionWidgets.Named("package.revoke", "Revoke", "Revoke this package", t, () => Safe.Raise(Revoked, package))
+                : SessionWidgets.Named("package.install", "Install", "Install: shows what it asks for first", t, () => Safe.Raise(InstallAsked, package));
             act.SetMeta("package", package.Id); line.AddChild(act);
         }
     }
@@ -726,9 +726,9 @@ public sealed partial class ScriptPanelHost : PanelContainer
         title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         head.AddChild(title);
         if (Target.Length > 0) head.AddChild(SessionWidgets.Chip(Target, t.C(Pinned ? "accent.strong" : "text.dim"), Pinned ? "Pinned target" : "Target: follows the selection"));
-        Button pin = ChromeWidgets.Tool("", "Pin: keep this target when the selection changes", true); ChromeIcons.Apply(pin, "palette.pin", t.Px("icon.small"));
-        pin.SetPressedNoSignal(Pinned); pin.Toggled += on => { Pinned = on; Refresh(); }; head.AddChild(pin);
-        if (closable) head.AddChild(SessionWidgets.Tool("pane.close", "Unmount this panel", t, () => Safe.Raise(Unmount, id)));
+        Button pin = ChromeWidgets.Tool("", "Pin: keep this target when the selection changes", true); ChromeIcons.Apply(pin, "view.pin", t, t.Px("icon.small"));
+        pin.SetPressedNoSignal(Pinned); pin.Toggled += on => { t.ButtonNames.Use("view.pin"); Pinned = on; Refresh(); }; head.AddChild(pin);
+        if (closable) head.AddChild(SessionWidgets.Named("pane.close", "Close", "Unmount this panel", t, () => Safe.Raise(Unmount, id)));
         column.AddChild(new HSeparator());
         if (spec == null) { kept?.QueueFree(); column.AddChild(ChromeWidgets.Empty("panel.scripts", "Program missing, slot kept")); return; }
         if (spec.Rows.Count > 0)

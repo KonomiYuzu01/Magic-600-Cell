@@ -363,11 +363,11 @@ public sealed class ResearchDesk
     public Action<string, Action>? Replaces { get; set; }
 
     /// <summary>Writes a record's check bundle, or an obligation, to this file. The host writes over one that is there, so the solver is
-    /// asked first, and with nobody to ask it stays.</summary>
-    public void Export(string row, string subject, string file)
+    /// asked first unless the file dialog already asked (<paramref name="replace"/>), and with nobody to ask it stays.</summary>
+    public void Export(string row, string subject, string file, bool replace = false)
     {
         if (Refused(row)) return;
-        if (!File.Exists(file)) { Write(row, subject, file); return; }
+        if (replace || !File.Exists(file)) { Write(row, subject, file); return; }
         string there = Own(file) + " is there already.";
         LiveResearch? of = Model;
         if (Replaces is { } ask) ask(there, () => { if (ReferenceEquals(Model, of) && !Refused(row)) Write(row, subject, file); });

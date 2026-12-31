@@ -1,0 +1,73 @@
+edition "6cs-1";
+# Use 03_movable_pole with the same ball_radius. Look between the five outer caps for bands curling round the centre.
+# Each Hopf fibre has one colour under the facet light. The three dark lines trace nested tori.
+# Set ink to ~24"0" to lift the lines, or reduce torus_step to ~24"0.375" to bring them closer together.
+# Set twist to ~24"0" to see the same fibres without the turn of the palette from one torus to the next.
+stage fragment fibre_colours ops 105 overdraw 108;
+
+export fn main(shade: Approx<P24>, x: Approx<P24>, y: Approx<P24>, z: Approx<P24>) -> record { r: Approx<P24>, g: Approx<P24>, b: Approx<P24> } effects [] {
+    let ball_radius = ~24"3.125";
+    let torus_step = ~24"0.5";
+    let ink = ~24"0.375";
+    let spread = ~24"4";
+    let twist = ~24"-2";
+
+    # Undo 03 in the pole frame. The stereographic vector would be (x,y,z) / gap.
+    # Multiply through by gap squared first so even the rim needs no special case.
+    let xy = approx_add(approx_mul(x, x), approx_mul(y, y));
+    let rr = approx_add(xy, approx_mul(z, z));
+    let seed = approx_add(~24"0.125", approx_mul(~24"0.3125", rr));
+    let radius = repeat(7, seed, fn(r: Approx<P24>) -> Approx<P24> {
+        return approx_mul(~24"0.5", approx_add(r, approx_div(rr, r)));
+    });
+    let gap = approx_sub(ball_radius, radius);
+    let gg = approx_mul(gap, gap);
+    let den = approx_add(rr, gg);
+    let scale = approx_div(approx_add(gap, gap), den);
+    let a = approx_mul(scale, x);
+    let b = approx_mul(scale, y);
+    let c = approx_mul(scale, z);
+    let d = approx_div(approx_sub(rr, gg), den);
+
+    # The common phase of a+ib and c+id cancels in their product with the second conjugated.
+    let east = approx_mul(~24"2", approx_add(approx_mul(a, c), approx_mul(b, d)));
+    let north = approx_mul(~24"2", approx_sub(approx_mul(b, c), approx_mul(a, d)));
+    let aa = approx_add(approx_mul(a, a), approx_mul(b, b));
+    # Most visible points are near the south pole of the base sphere. Magnify
+    # that patch by scaling a+ib and normalizing again. Each latitude stays a latitude.
+    let raised = approx_mul(aa, approx_mul(spread, spread));
+    let norm = approx_add(raised, approx_sub(~24"1", aa));
+    let gain = approx_div(spread, norm);
+    let h = approx_sub(approx_div(approx_mul(~24"2", raised), norm), ~24"1");
+
+    # Sweep the palette as height changes. A half-angle tangent turns the
+    # colour wheel without cutting it at a longitude.
+    let t = approx_mul(twist, h);
+    let tt = approx_mul(t, t);
+    let turn = approx_div(gain, approx_add(~24"1", tt));
+    let cs = approx_mul(turn, approx_sub(~24"1", tt));
+    let sn = approx_mul(turn, approx_add(t, t));
+    let u = approx_sub(approx_mul(cs, east), approx_mul(sn, north));
+    let v = approx_add(approx_mul(sn, east), approx_mul(cs, north));
+
+    # Distance to the nearest of three heights: -torus_step, 0, torus_step.
+    let level = approx_abs(h);
+    let side = approx_abs(approx_sub(level, torus_step));
+    let offset = display_if(approx_less(level, side), level, side);
+    let taper = approx_sub(~24"1", approx_mul(~24"16", offset));
+    let line = display_if(approx_less(taper, ~24"0"), ~24"0", taper);
+
+    # Four soft highlights around the wheel. Balance red and blue with green
+    # to keep the mean brightness evenly spaced from one latitude to the next.
+    let diagonal = approx_mul(u, v);
+    let axes = approx_sub(approx_mul(u, u), approx_mul(v, v));
+    let gleam = approx_mul(~24"0.3125", approx_mul(diagonal, axes));
+    let light = approx_add(approx_add(~24"0.5625", approx_mul(~24"0.125", h)), gleam);
+    let red = approx_add(light, approx_mul(~24"0.328125", u));
+    let blue = approx_add(light, approx_mul(~24"0.328125", v));
+    let balance = approx_add(approx_mul(~24"0.0975341796875", u), approx_mul(~24"0.0330810546875", v));
+    let green = approx_sub(light, balance);
+    let facet_light = approx_add(~24"0.625", approx_mul(~24"0.375", shade));
+    let facet = approx_mul(facet_light, approx_sub(~24"1", approx_mul(ink, line)));
+    return record { r = approx_mul(facet, red), g = approx_mul(facet, green), b = approx_mul(facet, blue) };
+}

@@ -757,8 +757,8 @@ export command read_it() -> Nat effects [snapshot] {
             assert_eq!(code, M6E_E_REFUSED, "{route} must be refused {name}: {err}");
             assert_eq!(field(&parse(&err), "code"), "LG3:capability.not_granted", "{route}/{name}: {err}");
         }
-        // `built_in` is also refused on each of the seven rows by the v2 policy table.
-        let table = PolicyTable::v2().expect("v2 policy");
+        // `built_in` is also refused on each of the seven rows by the policy table.
+        let table = PolicyTable::v3().expect("the policy table");
         assert!(
             !table.admitted_rows_for(c600_check::AuthorClass::BuiltIn).contains(name),
             "built_in must not be admitted row {name}"
@@ -796,7 +796,7 @@ export command bad() -> record { base: Text, id: Text } effects [snapshot, previ
 
     // 5. Stored value / second run: a block carrying `read_state: yes` from a first run reading `height_counts`
     //    must keep `read_state: yes` in a second run that reads it from `Store` and refuse preview admission.
-    let table = PolicyTable::v2().expect("policy v2");
+    let table = PolicyTable::v3().expect("the policy table");
     let bp = BoundaryPolicy {
         identity: table.identity().to_owned(),
         admitted: table.admitted().iter().map(|c| c.name().to_owned()).collect(),
@@ -1001,7 +1001,7 @@ export command go() -> Nat effects [] {
 
     // 2. Runtime Boundary MUST ALSO refuse keyed `SnapshotWith` for `repair_list` and every other unadmitted row
     //    before calling the underlying engine host!
-    let table = PolicyTable::v2().expect("policy v2");
+    let table = PolicyTable::v3().expect("the policy table");
     let bp = BoundaryPolicy {
         identity: table.identity().to_owned(),
         admitted: table.admitted().iter().map(|c| c.name().to_owned()).collect(),

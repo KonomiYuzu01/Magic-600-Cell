@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use c600_command::customisation::{Change, Operation, Run, Staged, CUSTOMISATION_ROWS, OVERLAY_RECORD};
+use c600_command::customisation::{Change, FilterAsk, Operation, Run, Staged, CUSTOMISATION_ROWS, OVERLAY_RECORD};
 use c600_command::layer::{EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
 use c600_command::{
     code, draft_args, eligibility, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Fate,
@@ -614,6 +614,42 @@ fn hand_keeps_old_entries_byte_for_byte() {
     assert_eq!(f.payload("design/theme"), Some(text("dawn")));
     assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
     assert_eq!(f.layer.layout_hint(Direction::Undo).unwrap().target, 1);
+}
+
+/// Never: an arrangement by hand is a step that an undo reaches, or it takes a step from either history: not the way back
+/// of a run or a theme, and not what a redo would bring again (owner, 31 December 2026, Q2.3).
+#[test]
+fn an_arrangement_by_hand_is_kept_and_is_no_step() {
+    let mut f = fixture();
+    assert!(committed(&f.commit(&word(&[1]))));
+    assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
+    f.theme("design/theme", "dawn");
+    hand(&mut f, "YWJj");
+    f.theme("design/theme", "dusk");
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    let stands = |f: &Fixture| {
+        let layout = [Direction::Undo, Direction::Redo].map(|way| f.layer.layout_hint(way).map(|hint| hint.target));
+        (f.layer.position().moves, f.layer.undo_hint(Direction::Redo).map(|hint| hint.target), layout)
+    };
+    let before = stands(&f);
+    assert_eq!((before.1, before.2), (Some(1), [Some(4), Some(5)]));
+    let now = |f: &Fixture| f.layer.hand_layouts().get("now").cloned();
+    assert_eq!(now(&f), Some(Value::Null), "a run's step is no arrangement by hand");
+    for data in ["AAAAZGVm", "AAAAZ2hp"] {
+        assert!(completed(&hand(&mut f, data)));
+        assert_eq!((stands(&f), now(&f)), (before.clone(), Some(text(data))));
+        f.layer = reopen(&f.layer);
+        assert_eq!((stands(&f), now(&f)), (before.clone(), Some(text(data))));
+    }
+    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert_eq!(f.payload("design/theme"), Some(text("dusk")));
+    for _ in 0..3 {
+        assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    }
+    assert_eq!((f.payload("design/theme"), f.payload(HAND)), (None, None));
+    assert_eq!(f.layer.layout_hint(Direction::Undo), None);
+    assert!(committed(&f.press("Ctrl+KeyY").unwrap()));
+    assert!(reopen(&f.layer).recovery().is_none());
 }
 
 /// A change of the layout, the density and a key is one step of the layout history: one transaction with one record,
@@ -1309,4 +1345,55 @@ fn a_rollback_passes_over_the_layout_steps_in_its_span() {
     let g = reopen(&f.layer);
     assert_eq!(g.recovery(), None);
     assert_eq!(g.layout_hint(Direction::Undo), f.layer.layout_hint(Direction::Undo));
+}
+
+/// A script asks for a filter in one closed form, alone in its run, and a key holds the same press.
+#[test]
+fn a_filter_is_asked_for_alone_and_in_its_closed_form() {
+    let ask = |text: &str| FilterAsk::in_run(&json::parse(text.as_bytes()).unwrap());
+    let good = [
+        (r#"{"op":"filter_preset","orbit":33,"preset":"unsolved-in-orbit","version":1}"#, "filter.preset", "unsolved-in-orbit O33"),
+        (r#"{"op":"filter_preset","orbit":0,"preset":"orbit","version":1}"#, "filter.preset", "orbit O00"),
+        (r#"{"op":"filter_preset","preset":"orbit","version":1}"#, "filter.preset", "orbit working"),
+        (r#"{"name":"near cap 1","op":"filter_load","version":1}"#, "filter.load", "near cap 1"),
+    ];
+    for (record, row, argument) in good {
+        let got = ask(&format!("[{record}]")).unwrap().unwrap();
+        assert_eq!((got.row(), got.argument().as_str()), (row, argument), "{record}");
+        assert_eq!(FilterAsk::read(row, argument), Some(got), "{record}");
+        // As a change of the shell the same record is none: it never waits among the changes that a press confirms.
+        assert!(Operation::list(&json::parse(format!("[{record}]").as_bytes()).unwrap()).is_err(), "{record}");
+        let density = r#"{"op":"density","preset":"compact","version":1}"#;
+        for mixed in [format!("[{record},{density}]"), format!("[{density},{record}]"), format!("[{record},{record}]")] {
+            assert!(ask(&mixed).unwrap_err().contains("changes nothing else"), "{mixed}");
+        }
+    }
+    assert_eq!(ask(r#"[{"op":"density","preset":"compact","version":1}]"#), Ok(None));
+    for bad in [
+        r#"{"op":"filter_preset","orbit":35,"preset":"orbit","version":1}"#,
+        r#"{"op":"filter_preset","orbit":-1,"preset":"orbit","version":1}"#,
+        r#"{"op":"filter_preset","orbit":"O33","preset":"orbit","version":1}"#,
+        r#"{"op":"filter_preset","orbit":3,"preset":"solved","version":1}"#,
+        r#"{"op":"filter_preset","orbit":3,"preset":"orbit","version":2}"#,
+        r#"{"extra":1,"op":"filter_preset","orbit":3,"preset":"orbit","version":1}"#,
+        r#"{"op":"filter_load","version":1}"#,
+        r#"{"name":"  ","op":"filter_load","version":1}"#,
+        r#"{"name":"a|b","op":"filter_load","version":1}"#,
+    ] {
+        assert!(ask(&format!("[{bad}]")).is_err(), "{bad}");
+    }
+    for (row, argument) in [
+        ("filter.preset", "orbit"),
+        ("filter.preset", "orbit O3"),
+        ("filter.preset", "orbit O35"),
+        ("filter.preset", "orbit  O03"),
+        ("filter.preset", "orbit o03"),
+        ("filter.apply", "orbit O03"),
+        ("filter.load", ""),
+    ] {
+        assert_eq!(FilterAsk::read(row, argument), None, "{row} {argument}");
+    }
+    let key = r#"{"chord":"Ctrl+F8","context":"global","op":"bind_preset","preset":"orbit","version":1}"#;
+    let [Operation::BindFilter { ask, .. }] = &Operation::list(&json::parse(format!("[{key}]").as_bytes()).unwrap()).unwrap()[..] else { panic!() };
+    assert_eq!((ask.argument().as_str(), ask.label().as_str()), ("orbit working", "Only the working orbit"));
 }

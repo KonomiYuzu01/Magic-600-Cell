@@ -389,3 +389,81 @@ fn a_mode_change_is_named() {
     assert_eq!(c600_command::run_is_stale(&then, &now), None);
     assert!(f.layer.table().row(JUMBLE_OFF_ROW).is_some());
 }
+
+fn commit(f: &mut F, letter: i64) {
+    f.invoke("operation.preview", draft_args(&recipe(&[letter])));
+    f.layer.run_jobs();
+    assert!(matches!(f.execute().status, Status::Committed(_)));
+}
+
+fn lives(f: &F, job: u64) -> bool {
+    f.layer.live_jobs().iter().any(|live| live.id == job)
+}
+
+/// A run that stood at its limit goes on when the solver turns or undoes (owner, 31 December 2026; OV-11). Its word stands on
+/// the older revision and is refused in words, and a value completes with the revision that it read. A run that never stood
+/// ends with the turn as before.
+#[test]
+fn a_run_that_stood_goes_on_after_a_turn_without_a_preview() {
+    let mut f = fixture();
+    let (stands, word) = f.run(TOOL, &[1, 3]);
+    let (runs, _) = f.run(OTHER, &[1]);
+    assert!(f.layer.let_stand(stands));
+    commit(&mut f, 5);
+    assert!(lives(&f, stands) && !lives(&f, runs));
+    let hint = f.layer.undo_hint(Direction::Undo).expect("a turn to undo").to_json();
+    let undone = f.invoke("session.undo", json::object([("hint", hint)]));
+    assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
+    assert!(lives(&f, stands));
+    let before = f.written();
+    let end = f.finish(stands, word);
+    let error = refused(&end);
+    assert_eq!(
+        (error.code, &*error.detail),
+        (code::REVISION_CHANGED, "the state changed after the run started, so its result is void")
+    );
+    assert!(f.layer.preview().is_none());
+    assert_eq!(f.written(), before);
+
+    let (reads, word) = f.run(TOOL, &[]);
+    assert!(f.layer.let_stand(reads));
+    commit(&mut f, 5);
+    let receipt = f.layer.finish_program_job(reads, Ok(text("value"))).expect("the run lives");
+    let Status::Completed(completion) = &receipt.status else { panic!("{:?}", receipt.status) };
+    assert_eq!((completion.kind, &completion.revision), (CompletionKind::Query, &word.revision));
+}
+
+/// Only a job that reads or draws stands; one that writes, and one that does not run, end as before.
+#[test]
+fn a_job_that_writes_does_not_stand() {
+    let mut f = fixture();
+    let (note, _) = f.run(NOTE, &[]);
+    assert!(!f.layer.let_stand(note));
+    commit(&mut f, 5);
+    assert!(!lives(&f, note));
+    assert!(!f.layer.let_stand(note), "it runs no more");
+}
+
+/// A reset is another solve and ends a run that stands, also at the solved state, where it moves nothing; so does the
+/// solver's stop.
+#[test]
+fn a_reset_or_a_stop_ends_a_run_that_stood() {
+    for turned in [true, false] {
+        let mut f = fixture();
+        if turned {
+            commit(&mut f, 5);
+        }
+        let (stands, _) = f.run(TOOL, &[]);
+        assert!(f.layer.let_stand(stands));
+        let receipt =
+            f.invoke("session.reset", json::object([("confirm", Value::Bool(true)), ("session", text("s1"))]));
+        assert!(matches!(receipt.status, Status::Committed(_) | Status::Completed(_)), "{:?}", receipt.status);
+        assert!(!lives(&f, stands), "turned: {turned}");
+        assert_eq!(f.layer.finish_program_job(stands, Ok(Value::Null)), None);
+    }
+    let mut f = fixture();
+    let (stands, _) = f.run(TOOL, &[]);
+    assert!(f.layer.let_stand(stands));
+    f.invoke(JOB_STOP_ROW, json::object([("job", Value::Int(stands as i64))]));
+    assert!(!lives(&f, stands));
+}

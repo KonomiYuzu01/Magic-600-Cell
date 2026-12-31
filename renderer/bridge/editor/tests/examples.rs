@@ -101,8 +101,32 @@ fn every_example_runs_as_the_solvers_own_script() {
     }
 }
 
+/// Goes through all poses in portions and adds up their pieces.
+const SUMS: &str = r#"edition "6cs-1";
+module sums requires [];
+
+export command all() -> record { next: Int, pieces: Nat, poses: Nat } effects [snapshot] {
+    return repeat(44, record { next = 0, pieces = 0, poses = 0 }, fn(done: record { next: Int, pieces: Nat, poses: Nat }) -> record { next: Int, pieces: Nat, poses: Nat } {
+        return match exact_less(done.next, 0) {
+            true => done;
+            _ => more(done);
+        };
+    });
+}
+
+fn more(done: record { next: Int, pieces: Nat, poses: Nat }) -> record { next: Int, pieces: Nat, poses: Nat } effects [snapshot] {
+    let portion = read_snapshot<record { next: Int, poses: Map<Text, record { count: Nat }> }>("heights", record { from = done.next, limit = 4096 });
+    let poses = entries(portion.poses, ascending);
+    let pieces = repeat(length(poses), record { at = 0, sum = done.pieces }, fn(so: record { at: Nat, sum: Nat }) -> record { at: Nat, sum: Nat } {
+        return record { at = exact_add(so.at, 1), sum = exact_add(so.sum, index(poses, so.at).value.count) };
+    });
+    return record { next = portion.next, pieces = pieces.sum, poses = exact_add(done.poses, length(poses)) };
+}
+"#;
+
 /// On a mixed jumbled solve nearly each piece has a pose of its own, and one answer has at most 16 MiB. The reads of the
-/// example fit there, also the first one, for which nothing of the state is known yet. A read of what never fits says so.
+/// example fit there, also the first one, for which nothing of the state is known yet, and the drawing, which reads one
+/// portion. A read of what never fits says so, and its portions have all of it.
 #[test]
 fn the_reads_of_the_example_fit_a_mixed_solve() {
     let host = Host::open_puzzle("example-mixed", Puzzle::JumbleOn);
@@ -111,18 +135,43 @@ fn the_reads_of_the_example_fit_a_mixed_solve() {
     let mut rows = give(&host, "reads", reads.text);
     let units = rows.iter().position(|row| row.ends_with(".units_of_all_pieces")).expect("the units");
     rows.swap(0, units);
+    let mut poses = Vec::new();
+    let number = |output: &str, field: &str| {
+        let output = parse(output);
+        let told = output.get(field).and_then(|n| n.get("int")).and_then(Value::as_str);
+        told.unwrap_or_else(|| panic!("{field}: {}", output.canonical())).parse::<i64>().unwrap()
+    };
     for (n, row) in rows.iter().enumerate() {
         assert_eq!(status(&host.invoke(row).0), "running", "{row}");
         let (run, result) = host.ran();
         assert_eq!(field(&run, "status"), "completed", "{row}: {}", run.canonical());
         let output = field(&result, "output");
+        if row.ends_with(".poses_in_portions") {
+            assert_eq!(number(output, "next"), -1, "{row}: {output}");
+            poses.push(number(output, "poses"));
+        }
         assert!(n > 0 || output.matches("members").count() > 20_000, "{row}: {} bytes", output.len());
     }
+    // Each piece has one pose, so the portions of a run hold every pose once when their pieces add up to all of them.
+    let row = &give(&host, "sums", SUMS)[0];
+    assert_eq!(status(&host.invoke(row).0), "running");
+    let (run, result) = host.ran();
+    assert_eq!(field(&run, "status"), "completed", "{}", run.canonical());
+    let output = field(&result, "output");
+    assert_eq!((number(output, "next"), number(output, "pieces")), (-1, c600_kernel::PIECES as i64), "{output}");
+    assert_eq!(vec![number(output, "poses")], poses);
+    assert!(poses[0] > 4_096, "more than one portion: {poses:?}");
     let points = EXAMPLES.iter().find(|example| example.name == "Draw points, Jumble").expect("the example");
     let row = &give(&host, "points", points.text)[0];
     assert_eq!(status(&host.invoke(row).0), "running");
     let run = host.ran().0;
-    let line = 1 + points.text.split_once("read_snapshot<").expect("the read").0.matches('\n').count();
+    assert_eq!((field(&run, "status"), run.get("view").and_then(Value::as_str)), ("completed", Some("drawn")));
+    let whole = points.text.replace("record { next: Int, poses:", "record { poses:");
+    let whole = whole.replace(", record { from = 0, limit = 4096 });", ");").replace("example_points", "whole_points");
+    let row = &give(&host, "points-whole", &whole)[0];
+    assert_eq!(status(&host.invoke(row).0), "running");
+    let run = host.ran().0;
+    let line = 1 + whole.split_once("read_snapshot<").expect("the read").0.matches('\n').count();
     let words = "one answer may hold 16 MiB. Ask for fewer fields, or take a part";
     assert_eq!(field(&run, "detail"), format!("it reached a limit at line {line}: {words}"));
     assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", "KN7:resource_limit.host_exhausted"));

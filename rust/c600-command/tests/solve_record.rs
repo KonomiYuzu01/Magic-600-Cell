@@ -267,6 +267,11 @@ impl Solve {
         self.done("operation.execute", args)
     }
 
+    /// Takes the steps that were just committed into the draft again.
+    fn again(&mut self) {
+        self.done("operation.phase.edit", json::object([("phase", text("Core")), ("word", solving::draft_ref())]));
+    }
+
     fn step(&mut self, direction: Direction) {
         let hint = self.layer.undo_hint(direction).expect("a target");
         let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
@@ -773,7 +778,9 @@ fn a_record_says_what_the_solver_did() {
     add(&mut f, "Core", "a");
     add(&mut f, "Cleanup", "b");
     f.draft();
+    f.again();
     f.draft();
+    f.again();
     // The first turn of the draft alone: only the macro that it is of counts.
     let shown = f.preview_of(json::object([("draft", solving::draft_ref())]));
     let part = json::object([("first", Value::Int(1)), ("preview", shown.get("preview").unwrap().clone())]);

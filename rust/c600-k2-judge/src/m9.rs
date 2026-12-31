@@ -10,7 +10,7 @@ const RUN: &str = "research.check.run";
 const REPORT: &str = "research.check.report";
 const REPRODUCE: &str = "research.run.reproduce";
 /// What the program stores of itself in a solve: the arrangement of its window and the running time.
-const OWN: [&str; 3] = ["work.layout.set", "session.timer.start", "session.timer.stop"];
+pub(super) const OWN: [&str; 3] = ["work.layout.set", "session.timer.start", "session.timer.stop"];
 const OBJECT_BYTES: u64 = 64 << 20;
 
 /// A played unit whose sources were checked against each other.

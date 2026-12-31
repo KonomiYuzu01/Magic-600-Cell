@@ -9,12 +9,12 @@
 //! on 18 Nov 2026, pending three owner-machine checks): its frames name [`TARGET_SURFACE`], [`FakeCore::show`]
 //! confirms a frame's presentation under the exact rule, and `recover` rebuilds a removed device.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use c600_digest::sha256_hex;
 
 use crate::abi::*;
-use crate::api::{CoreAbi, EngineImage, PoseArrays, PreparationInput};
+use crate::api::{CoreAbi, EngineImage, PoseArrays, PreparationInput, StageKind, StagePoll};
 
 /// `DXGI_ERROR_DEVICE_REMOVED`, the reason a removed fake device reports.
 pub const DEVICE_REMOVED_REASON: i32 = 0x887A_0005_u32 as i32;
@@ -57,6 +57,17 @@ struct Frame {
     completed: bool,
     error: Status,
     reported: bool,
+    stage: Sa2ViewStageFrame,
+}
+
+/// The stages that `sa2_view_stages_set` gave to a view. `lost`: a recovery took their programs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewStages {
+    pub view: u64,
+    pub vertex: u64,
+    pub fragment: u64,
+    pub overdraw: u32,
+    pub lost: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -161,6 +172,20 @@ pub struct FakeCore {
     pub layouts: BTreeMap<u64, u32>,
     /// ABI 11: every view's pan (dx, dy) that `sa2_view_pan_set` set and did not restore to (0, 0).
     pub pans: BTreeMap<u64, (i32, i32)>,
+    /// ABI 12: the compile that was begun, and the polls that still answer that it runs.
+    stage_job: Option<(StageKind, String)>,
+    pub stage_waits: u32,
+    /// The next compile ends with this error text.
+    pub stage_error: Option<String>,
+    /// Every held handle with its kind and the digest of its text; a stopped digest is not attached again.
+    pub stages: BTreeMap<u64, (StageKind, String)>,
+    pub stopped_stages: BTreeSet<String>,
+    next_stage: u64,
+    pub view_stages: Option<ViewStages>,
+    /// What the GPU makes of the stages in the frames that follow (`VIEW_STAGE_RAN` at first).
+    pub stage_outcome: u32,
+    /// The GPU ends its frames when the next stages are set, between what the host read before and the core's answer.
+    pub ends_at_set: bool,
     /// ABI 7: the adopted revision's piece style by channel (fill, outline), dropped by an adoption.
     pub piece_styles: [Option<Vec<u8>>; 4], // fill, outline, slice and status
     /// ABI 7: the style slots 1 to 4 (index 0 is slot 1).
@@ -214,6 +239,15 @@ impl FakeCore {
             focuses: BTreeMap::new(),
             layouts: BTreeMap::new(),
             pans: BTreeMap::new(),
+            stage_job: None,
+            stage_waits: 0,
+            stage_error: None,
+            stages: BTreeMap::new(),
+            stopped_stages: BTreeSet::new(),
+            next_stage: 1,
+            view_stages: None,
+            stage_outcome: VIEW_STAGE_RAN,
+            ends_at_set: false,
             piece_styles: [None, None, None, None],
             view_styles: [None; 4],
             status_style: None,
@@ -396,8 +430,10 @@ impl FakeCore {
         self.views.insert(input.view, input.view_generation);
         let id = self.next_frame;
         self.next_frame += 1;
+        let stage = self.stage_row(id, input, &panes);
         self.frames.push_back(Frame {
             id,
+            stage,
             input: *input,
             sources: vec![self.live_source; panes.len().max(1)],
             panes: panes.clone(),
@@ -409,6 +445,35 @@ impl FakeCore {
         self.submitted_panes.push(panes);
         self.counters.frames_submitted += 1;
         id
+    }
+
+    /// The stage row of a new frame. A frame over its allowance, or one with a device fault, stops the digests.
+    fn stage_row(&mut self, frame: u64, input: &Sa2FrameInput, panes: &[Sa2Pane]) -> Sa2ViewStageFrame {
+        let mut row = Sa2ViewStageFrame { draw: Sa2StageFrame { frame, ..Sa2StageFrame::new() }, ..Sa2ViewStageFrame::new() };
+        let Some(set) = self.view_stages else { return row };
+        let views: Vec<u64> = if panes.is_empty() { vec![input.view] } else { panes.iter().map(|p| p.view).collect() };
+        let Some(pane) = views.iter().position(|&v| v == set.view) else { return row };
+        (row.view, row.pane) = (set.view, pane as u32);
+        (row.draw.vertex_stage, row.draw.fragment_stage) = (set.vertex, set.fragment);
+        let digests = self.stage_digests(&set);
+        row.status = if set.lost {
+            VIEW_STAGE_DEVICE_LOST
+        } else if digests.iter().any(|d| self.stopped_stages.contains(d)) {
+            VIEW_STAGE_QUARANTINED
+        } else if views.iter().filter(|&&v| v == set.view).count() > 1 {
+            VIEW_STAGE_REPEATED
+        } else {
+            self.stage_outcome
+        };
+        row.draw.stopped = u32::from(row.status != VIEW_STAGE_RAN);
+        if row.status == VIEW_STAGE_OVER {
+            self.stopped_stages.extend(digests);
+        }
+        row
+    }
+
+    fn stage_digests(&self, set: &ViewStages) -> Vec<String> {
+        [set.vertex, set.fragment].iter().filter_map(|h| self.stages.get(h)).map(|(_, digest)| digest.clone()).collect()
     }
 
     fn fail<T>(&mut self, status: Status, message: &str) -> Result<T, Status> {
@@ -999,6 +1064,13 @@ impl CoreAbi for FakeCore {
         self.shown_up_to = self.next_frame - 1;
         self.removed = false;
         self.device_epoch += 1;
+        self.stage_job = None;
+        if let Some(mut set) = self.view_stages {
+            self.stopped_stages.extend(self.stage_digests(&set));
+            set.lost = true;
+            self.view_stages = Some(set);
+        }
+        self.stages.clear();
         let reason = "recovered on a new device of the same adapter (RPI.46)";
         (Status::OK, result("recovered", reason, self.device_epoch, &removed))
     }
@@ -1045,6 +1117,92 @@ impl CoreAbi for FakeCore {
             self.layouts.insert(view, kind);
         }
         Ok(())
+    }
+
+    fn stage_begin(&mut self, kind: StageKind, hlsl: &str) -> Result<(), Status> {
+        if hlsl.is_empty() {
+            return self.fail(Status::INVALID_ARGUMENT, "an empty stage");
+        }
+        if self.removed {
+            return self.fail(Status::DEVICE_REMOVED, "the device is removed");
+        }
+        if self.stage_job.is_some() {
+            return self.fail(Status::WRONG_STATE, "one compile runs at a time");
+        }
+        self.stage_job = Some((kind, hlsl.to_owned()));
+        Ok(())
+    }
+
+    fn stage_poll(&mut self) -> Result<StagePoll, Status> {
+        if self.stage_job.is_none() {
+            return self.fail(Status::WRONG_STATE, "no compile was begun");
+        }
+        if self.removed {
+            return self.fail(Status::DEVICE_REMOVED, "the device is removed");
+        }
+        if self.stage_waits > 0 {
+            self.stage_waits -= 1;
+            return Ok(StagePoll::Running);
+        }
+        let (kind, text) = self.stage_job.take().expect("present");
+        let digest = sha256_hex(text.as_bytes());
+        let error = self.stage_error.take();
+        let handle = error.is_none().then_some(self.next_stage);
+        if let Some(handle) = handle {
+            self.next_stage += 1;
+            self.stages.insert(handle, (kind, digest.clone()));
+        }
+        let status = if error.is_none() { "compiled" } else { "compile_failed" };
+        let error = error.unwrap_or_default().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+        let record = format!("{{\"status\":\"{status}\",\"stage_sha256\":\"{digest}\",\"error\":\"{error}\"}}");
+        Ok(StagePoll::Ended { handle, record })
+    }
+
+    fn stage_release(&mut self, handle: u64) -> Result<(), Status> {
+        if self.view_stages.is_some_and(|s| !s.lost && (s.vertex == handle || s.fragment == handle)) {
+            return self.fail(Status::WRONG_STATE, "the stage is attached");
+        }
+        match self.stages.remove(&handle) {
+            Some(_) => Ok(()),
+            None => self.fail(Status::INVALID_ARGUMENT, "an unknown stage"),
+        }
+    }
+
+    fn view_stages_set(&mut self, view: u64, vertex: u64, fragment: u64, overdraw: u32) -> Result<(), Status> {
+        if self.removed {
+            return self.fail(Status::DEVICE_REMOVED, "the device is removed");
+        }
+        // The core looks here at the frames that have ended by now.
+        if std::mem::take(&mut self.ends_at_set) {
+            self.complete();
+        }
+        if (vertex, fragment) == (0, 0) {
+            if self.view_stages.is_some_and(|s| s.view == view) {
+                self.view_stages = None;
+            }
+            return Ok(());
+        }
+        let kind = |handle: u64, kind: StageKind| handle == 0 || self.stages.get(&handle).is_some_and(|s| s.0 == kind);
+        if view == 0 || overdraw == 0 || !kind(vertex, StageKind::Vertex) || !kind(fragment, StageKind::Fragment) {
+            return self.fail(Status::INVALID_ARGUMENT, "a view, an allowance or a handle of the stage's kind is missing");
+        }
+        if self.view_stages.is_some_and(|s| s.view != view) {
+            return self.fail(Status::WRONG_STATE, "another view has stages");
+        }
+        let set = ViewStages { view, vertex, fragment, overdraw, lost: false };
+        if self.stage_digests(&set).iter().any(|d| self.stopped_stages.contains(d)) {
+            return self.fail(Status::WRONG_STATE, "EV3:input.stage_quarantined");
+        }
+        self.view_stages = Some(set);
+        Ok(())
+    }
+
+    fn view_stage_report(&mut self, frame: u64) -> Result<Sa2ViewStageFrame, Status> {
+        match self.frames.iter().find(|f| f.id == frame) {
+            Some(f) if f.completed && f.error == Status::OK => Ok(f.stage),
+            Some(_) => self.fail(Status::UNAVAILABLE, "the frame has not ended"),
+            None => self.fail(Status::INVALID_ARGUMENT, "the frame is not retained"),
+        }
     }
 
     /// The header's range; device-free, so it works during device loss.
