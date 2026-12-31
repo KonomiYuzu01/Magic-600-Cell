@@ -938,6 +938,118 @@ fn a_run_that_is_started_from_a_claim_is_the_check_of_that_text_alone() {
     assert_eq!(field(&edit(&run, 5, of_b), "detail"), string(detail));
 }
 
+/// Release cost measurement (run explicitly with `--release -- --ignored --nocapture`): 200 claims, each with a run of its
+/// own text as its check, and one claim with 17 pictures of 16 MiB. For the list, for that claim's page and for its making
+/// it prints how long the job took on the worker and the longest single call on the frame's thread meanwhile.
+#[test]
+#[ignore]
+fn measure_two_hundred_claims_and_a_page_with_all_its_pictures() {
+    const PICTURE: usize = 16 << 20;
+    let mut run = Run::new();
+    let folder = fresh("claim-cost");
+    run.research_open(&folder, false);
+    let scratch = run.grant_exported_files("claim-cost-files");
+    // A row's job, with the longest call of the frame's thread from the press to the answer.
+    let timed = |run: &Run, row: &str, args: Value| {
+        let (mut longest, begun) = (("", Duration::ZERO), Instant::now());
+        let mut call = |name: &'static str, one: &mut dyn FnMut() -> Value| {
+            let at = Instant::now();
+            let value = one();
+            longest = if at.elapsed() > longest.1 { (name, at.elapsed()) } else { longest };
+            value
+        };
+        let receipt = call("invoke", &mut || run.research_invoke(row, args.clone()).0);
+        loop {
+            call("pump", &mut || {
+                run.ok(run.pump());
+                Value::Null
+            });
+            let read = call("read", &mut || run.research_read(&receipt));
+            if field(&read, "state") != string("loading") {
+                let (took, text) = (begun.elapsed(), read.canonical().len());
+                call("status", &mut || run.research_status());
+                call("palette", &mut || run.research_palette());
+                return (read, took, longest, text);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let print = |what: &str, (_, took, longest, text): &(Value, Duration, (&str, Duration), usize)| {
+        println!(
+            "{what}: job {took:?}; longest call of the frame's thread {} {:?}; {text} bytes read",
+            longest.0, longest.1
+        );
+    };
+    for n in 1..=200 {
+        let id = format!("c{n}");
+        let sentence = format!("{n}: {}", "N falls by one at every repair of this kind. ".repeat(4));
+        let claim = json::object([("claim", json::object([("sentence", string(sentence.trim()))]))]);
+        run.research_run(panel::rows::CLAIM_MAKE, claim);
+        let (_, checked) = run.research_run(panel::rows::CHECK, check_from_claim(&id));
+        let done =
+            run.research_run(panel::rows::CLAIM_EDIT, edit_of(&id, 1, attach(&field(&checked, "answer/answer")))).1;
+        assert_eq!(field(&done, "state"), string("current"), "{}", done.canonical());
+    }
+    for _ in 0..3 {
+        let list = timed(&run, panel::rows::CLAIMS, json::object([("stage", int(99))]));
+        let own = array(&list.0, "answer/answer/own");
+        assert!(own.len() == 200 && own.iter().all(|row| field(row, "verdict/kind") == string("pass")));
+        print("list of 200 claims", &list);
+    }
+
+    let names: Vec<String> = (0..17u8)
+        .map(|n| {
+            // One grey point, and a chunk that holds the rest.
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+                let mut crc = u32::MAX;
+                for byte in kind.iter().chain(data) {
+                    crc ^= u32::from(*byte);
+                    (0..8).for_each(|_| crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg()));
+                }
+                png.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+                png.extend(kind);
+                png.extend(data);
+                png.extend((!crc).to_be_bytes());
+            };
+            chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+            chunk(b"ruNd", &vec![n; PICTURE - 82]);
+            chunk(b"IDAT", &[0x78, 0x01, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x00, 0x80, 0x00, 0x82, 0x00, 0x81]);
+            chunk(b"IEND", &[]);
+            assert_eq!(png.len(), PICTURE);
+            let (digest, file) = (c600_digest::sha256_hex(&png), scratch.join("chosen.png"));
+            std::fs::write(&file, png).unwrap();
+            assert_eq!(field(&run.research_grant_read(&format!("picture/{digest}"), &file), "state"), string("ready"));
+            digest
+        })
+        .collect();
+    let shown = |digest: &String| json::object([("digest", string(digest)), ("caption", string("a picture"))]);
+    let origin = json::object([
+        ("from", string("solve")),
+        ("value", string("N = 14")),
+        ("state", string(&"0".repeat(64))),
+        ("turns", int(1)),
+        ("step", int(1)),
+        ("jumble", Value::Bool(true)),
+        ("picture", string(&names[16])),
+        ("taken", int(1)),
+    ]);
+    let pictures = Value::Array(names[..16].iter().map(shown).collect());
+    let claim = |text: &str| json::object([("sentence", string(text)), ("pictures", pictures.clone())]);
+    let make = json::object([("claim", claim("all of them")), ("origin", origin)]);
+    let made = timed(&run, panel::rows::CLAIM_MAKE, make);
+    assert_eq!(field(&made.0, "state"), string("current"), "{}", made.0.canonical());
+    print("a claim made with 17 pictures of 16 MiB", &made);
+    for _ in 0..3 {
+        let page = timed(&run, panel::rows::CLAIMS, json::object([("group", string("claim/c201"))]));
+        assert!(array(&page.0, "answer/answer/pictures").iter().all(|state| *state == string("there")));
+        print("its page", &page);
+    }
+    let again = timed(&run, panel::rows::CLAIM_MAKE, json::object([("claim", claim("the same pictures again"))]));
+    print("another claim with 16 of them", &again);
+    print("list of 202 claims", &timed(&run, panel::rows::CLAIMS, json::object([("stage", int(99))])));
+}
+
 /// Item 3: every answer is bound to both command revision and research-data digest; changed data marks it stale.
 #[test]
 fn answers_bind_revision_and_research_digest_and_stale_when_data_changes() {
