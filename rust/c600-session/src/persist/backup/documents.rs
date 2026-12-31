@@ -274,7 +274,8 @@ impl Decoder {
             self.offset += data.len();
             check(self.offset <= *n, "document part exceeds its tab")?;
             self.hash.update(data);
-            if keep {
+            // A notebook is kept for the pictures that it names ([`super::pictures`]).
+            if keep || self.snapshot.tabs[self.tab].kind == DocumentKind::Notebook {
                 Arc::make_mut(&mut self.snapshot.tabs[self.tab].contents).extend_from_slice(data);
             }
         }

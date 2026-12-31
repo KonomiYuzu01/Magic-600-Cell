@@ -8,13 +8,14 @@
 //! 4. A picture read from outside the notebook's own folder, through a name or a link, or one that no cell names.
 //! 5. The session's copy of a picture taken away while a text of the session names it.
 //! 6. A `.6cs` changed by opening, checking or closing it, and a script that runs because its notebook is opened or checked.
+//! 7. A backup of the solve that lacks a picture which one of its texts names and does not say so.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use c600_command::{
@@ -32,7 +33,10 @@ use c600_session::documents::{
     on_durable_step, on_points, DocumentStore, Files, Folders, FsFiles, MemFiles, PictureState, Place, Places, Point,
     SharedDocuments, Version,
 };
-use c600_session::JournalStore;
+use c600_session::fresh::{one_name, Fresh, Rules};
+use c600_session::persist::backup::{Backup, Capacity, Fs, Meter};
+use c600_session::persist::codec::{self, Json};
+use c600_session::{admission, JournalStore};
 
 const SESSION_FILE: &str = "session.c600log";
 
@@ -1166,4 +1170,135 @@ fn a_whole_log_out_and_in_keeps_the_notebooks_and_their_pictures() {
     assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
     docs.export(LogFormat::Log, "home/again.c600log").unwrap();
     assert_eq!(carried(&into.get("home/again.c600log")), expected);
+}
+
+// ----- the backup -----
+
+/// What the manifest of a backup says of the pictures that the texts name: the digests of those in it, and whether it says
+/// that others are left out.
+fn in_backup(manifest: &Json) -> (Vec<String>, bool) {
+    let payload = manifest.get("payload").unwrap();
+    let (Some(Json::List(members)), Some(Json::List(excluded))) = (payload.get("members"), payload.get("excluded"))
+    else {
+        panic!("{manifest:?}")
+    };
+    let pictures = members.iter().filter(|member| member.get("role") == Some(&Json::text("pictures")));
+    let digest = |member: &Json| codec::sha_of(member.get("blob").unwrap().get("decoded").unwrap()).unwrap().to_owned();
+    (pictures.map(digest).collect(), excluded.contains(&Json::text("pictures that a notebook names")))
+}
+
+/// Backs the solve up as the program does, with its open documents, and gives what the backup says and the documents of the
+/// solve that a restore makes of it.
+fn there_and_back(desk: &Desk, docs: &SharedDocuments, to: &str) -> (Json, SharedDocuments) {
+    let (disk, go) = (Fs::default(), AtomicBool::new(false));
+    let capture = docs.capture(|| None).unwrap();
+    let backup = capture.backup(None, &disk);
+    let (reader, solve) = (desk.layer.store().history_reader(), desk.root.join("solve"));
+    let zip = desk.root.join(format!("{to}.zip"));
+    let manifest = backup.write(&reader, &solve, &zip, &mut |_| {}, &go).unwrap();
+    // The warning before a backup is measured as the backup is written, but for a damaged picture: it goes by the size alone.
+    let Capacity::Known(room) = Meter::new(reader, &solve).refresh(&backup, 1, &go, &mut |_| {}).capacity else {
+        panic!("{to}: no measure")
+    };
+    let over = room["bundle_stored"].used - fs::metadata(&zip).unwrap().len();
+    assert_eq!(over > 0, to.ends_with("changed"), "{to}: {over}");
+
+    let rules = Rules { admit: admission::solve, single: one_name };
+    let staged = backup.stage(&zip, Fresh::start(&desk.root.join(to), rules).unwrap(), &mut |_| {}, &go).unwrap();
+    assert_eq!(staged.manifest(), &manifest, "{to}");
+    staged.publish(|| true).unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&desk.root.join(to)).unwrap())).unwrap();
+    let (docs, _) = opened(&desk.root.join(to), &store);
+    (manifest, docs)
+}
+
+/// The pictures of a notebook without a file lie in the session's own files alone, so the backup has them, each with its
+/// digest, small and large ones. So does it those of a notebook with a file that the session keeps still.
+#[test]
+fn a_backup_has_the_pictures_that_the_session_keeps() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let (red, large) = (picture(1), [picture(2), vec![7; 700_000]].concat());
+    let id = create(&mut docs, b"");
+    docs.with(|s| s.edit(&id, &notebook("", &[]))).unwrap();
+    for (name, bytes) in [("red.png", &red), ("large.png", &large)] {
+        docs.add_picture(&id, name, bytes).unwrap();
+    }
+    let book = notebook("the rings", &[("red.png", &red), ("large.png", &large), ("again.png", &red)]);
+    docs.with(|s| s.edit(&id, &book)).unwrap();
+    let unused = docs.add_picture(&id, "unused.png", &picture(3)).unwrap();
+    assert_eq!(desk.kept().len(), 3, "{unused:?}");
+
+    let (manifest, back) = there_and_back(&desk, &docs, "back");
+    let mut digests = vec![sha256_hex(&red), sha256_hex(&large)];
+    digests.sort();
+    let (mut had, left_out) = in_backup(&manifest);
+    had.sort();
+    assert_eq!((had, left_out), (digests, false));
+    assert_eq!(manifest.get("payload").unwrap().get("drafts").unwrap().get("complete"), Some(&Json::Bool(true)));
+    assert_eq!(contents(&back, &id), book);
+    shows(&back, &id, "red.png", &red);
+    shows(&back, &id, "large.png", &large);
+    shows(&back, &id, "again.png", &red);
+    assert_eq!(files(&desk.root.join("back/saves/pictures")).len(), 2, "one that no text names is not in it");
+}
+
+/// Never: a backup without a picture that one of its texts names, and no word of it. A copy that is gone, that has other
+/// bytes, that is a folder or a link or is too large does not stop the backup of the solve, and neither does a notebook
+/// whose pictures lie beside its own file.
+#[test]
+fn a_backup_says_that_a_picture_is_not_in_it() {
+    let red = picture(1);
+    let at = |desk: &Desk| desk.root.join("solve/saves/pictures").join(sha256_hex(&red));
+    type Harm = fn(&Path);
+    let harms: [(&str, Harm); 5] = [
+        ("gone", |at| fs::remove_file(at).unwrap()),
+        ("changed", |at| fs::write(at, b"other").unwrap()),
+        ("a folder", |at| (fs::remove_file(at).unwrap(), fs::create_dir(at).unwrap()).1),
+        ("too large", |at| fs::OpenOptions::new().write(true).open(at).unwrap().set_len((16 << 20) + 1).unwrap()),
+        ("a second name", |at| fs::hard_link(at, at.with_extension("png")).unwrap()),
+    ];
+    for (what, harm) in harms {
+        let desk = Desk::new();
+        let mut docs = desk.start();
+        let id = create(&mut docs, &notebook("", &[]));
+        docs.add_picture(&id, "red.png", &red).unwrap();
+        docs.add_picture(&id, "blue.png", &picture(2)).unwrap();
+        docs.with(|s| s.edit(&id, &notebook("", &[("red.png", &red), ("blue.png", &picture(2))]))).unwrap();
+        harm(&at(&desk));
+        let (manifest, back) = there_and_back(&desk, &docs, &format!("back {what}"));
+        assert_eq!(in_backup(&manifest), (vec![sha256_hex(&picture(2))], true), "{what}");
+        shows(&back, &id, "blue.png", &picture(2));
+        assert_eq!(back.picture(&id, "red.png").unwrap().0, PictureState::Missing, "{what}");
+    }
+
+    let desk = Desk::new();
+    desk.put("home/a.6nb", &notebook("", &[("red.png", &red)]));
+    desk.put("home/a.files/red.png", &red);
+    let mut docs = desk.start();
+    docs.open("home/a.6nb").unwrap();
+    let (manifest, _) = there_and_back(&desk, &docs, "back");
+    assert_eq!(in_backup(&manifest), (vec![], true), "the solver's own folder is not in a backup");
+}
+
+/// The archive that an exit keeps in the session's own folder has no second copy of the pictures beside it, and brings the
+/// texts back with them.
+#[test]
+fn a_recovery_point_leaves_the_pictures_where_they_are() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let red = picture(1);
+    let id = create(&mut docs, &notebook("", &[]));
+    docs.add_picture(&id, "red.png", &red).unwrap();
+    docs.with(|s| s.edit(&id, &notebook("", &[("red.png", &red)]))).unwrap();
+    let go = AtomicBool::new(false);
+    let point = docs.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &go).unwrap();
+    let at = desk.root.join("solve/saves").join(point.name());
+    point.select(&go).unwrap();
+    let disk = Fs::default();
+    let manifest = Backup::new(&common::kernel(), None, &disk).verify(&at, &mut |_| {}, &go).unwrap();
+    assert_eq!(in_backup(&manifest), (vec![], true));
+    drop(docs);
+    let docs = desk.start();
+    shows(&docs, &id, "red.png", &red);
 }
