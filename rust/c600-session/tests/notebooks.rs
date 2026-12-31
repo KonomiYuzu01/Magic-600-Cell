@@ -76,13 +76,18 @@ struct Desk {
     layer: CommandLayer<JournalStore>,
 }
 
-fn opened(solve: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
+/// The documents of the session in `solve` before anything of it is read.
+fn unread(solve: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
     let folders = Folders::new(solve).unwrap();
     let history = store.history_reader();
     let mut docs = DocumentStore::new(common::kernel(), Table::h08(), history, Box::new(folders.clone()), SESSION_FILE);
     docs.set_session_files(Box::new(FsFiles::inside(solve, "saves").unwrap()));
     docs.set_places(Places::default());
-    let docs = SharedDocuments::new(docs);
+    (SharedDocuments::new(docs), folders)
+}
+
+fn opened(solve: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
+    let (docs, folders) = unread(solve, store);
     docs.restore().unwrap();
     (docs, folders)
 }
@@ -473,6 +478,11 @@ fn pictures_go_with_their_notebook() {
     docs.save_as(&made, "home/deep/ring.6nb").unwrap();
     assert_eq!(whole(&desk.root.join("home/deep/ring.6nb")), four);
     assert!(desk.get("home/deep/ring.files/RING-2.png") == b, "a picture without a cell is never deleted");
+
+    // A cell keeps its picture's name also where no file has it: the text says which picture that is.
+    let other = create(&mut docs, &notebook("five", &[("ring.png", &a)]));
+    assert_eq!(docs.add_picture(&other, "ring.png", &b).unwrap().get("name"), Some(&text("ring-2.png")));
+    assert_eq!(docs.add_picture(&other, "ring.png", &a).unwrap().get("name"), Some(&text("ring.png")));
 }
 
 /// What is no picture for a notebook is refused and kept nowhere.
@@ -508,6 +518,12 @@ fn only_a_picture_is_kept_as_one() {
     assert_eq!(refusal(docs.add_picture(&made, "a.png", &picture(1))), code::ARGUMENT_FORM);
     assert_eq!(refusal(docs.add_picture(SESSION_DOCUMENT, "a.png", &picture(1))), code::ARGUMENT_FORM);
     assert_eq!(refusal(docs.add_picture("nobody", "a.png", &picture(1))), code::ARGUMENT_FORM);
+    // A script has no pictures, whatever its text looks like.
+    let new = docs.create(DocumentKind::Script).unwrap();
+    let script = id(&new);
+    docs.with(|s| s.edit(&script, &notebook("one", &[("a.png", &picture(1))]))).unwrap();
+    assert_eq!(refusal(docs.add_picture(&script, "a.png", &picture(1))), code::ARGUMENT_FORM);
+    assert_eq!(refusal(docs.picture(&script, "a.png")), code::ARGUMENT_FORM);
     assert_eq!(desk.kept(), Vec::<String>::new());
     docs.with(|s| s.edit(&made, &notebook("one", &[]))).unwrap();
     docs.add_picture(&made, "a.png", &most[1..]).unwrap();
@@ -601,8 +617,12 @@ fn a_picture_that_is_gone_or_changed_holds_no_text_back() {
     assert_eq!(names(&desk.root.join("home/copy.files")), ["a.png", "c.png"]);
     assert_eq!(desk.get("home/copy.files/c.png"), b"another program's");
     assert_eq!(desk.get("home/copy.6nb"), two);
-    // The session has a copy of a picture since it was put in: a save brings it back.
+    // The session has a copy of a picture since it was put in: it is shown in the place of another file with its name, and a
+    // save brings back the one that is gone.
     let id = "home/ring.6nb";
+    assert_eq!(docs.add_picture(id, "c.png", &c).unwrap().get("name"), Some(&text("c-2.png")));
+    shows(&docs, id, "c.png", &c);
+    assert_eq!(desk.get("home/copy.files/c.png"), b"another program's", "it is left as it is");
     docs.add_picture(id, "b.png", &b).unwrap();
     docs.with(|s| s.edit(id, &notebook("three", &named))).unwrap();
     assert_eq!(told(&docs.save(id).unwrap()), "[]");
@@ -650,6 +670,11 @@ fn a_save_writes_over_no_file_of_the_solvers() {
     assert_eq!(refusal(docs.save_as(id, "home/old.6nb")), code::ARGUMENT_FORM);
     assert_eq!(files(&desk.root.join("home")), before);
     assert_eq!((field(&docs, id, "file"), dirty(&docs, id)), (text(id), false), "it has its own file still");
+    // Nor does it take a file there for its picture because the text there says so.
+    desk.put("home/old.6nb", &notebook("old", &[("a.png", &a)]));
+    assert_eq!(refusal(docs.save_as(id, "home/old.6nb")), code::ARGUMENT_FORM);
+    assert_eq!(desk.get("home/old.files/a.png"), b);
+    desk.put("home/old.6nb", &notebook("old", &[("a.png", &b)]));
 
     // A file that comes to be there while the save is at work: what the save put there goes again.
     let c = picture(3);
@@ -719,6 +744,92 @@ fn a_kept_picture_goes_only_when_no_text_names_it() {
     assert_eq!(desk.kept(), [sha256_hex(&b)]);
     shows(&docs, &second, "b.png", &b);
     assert_eq!(whole(&desk.root.join("home/a.6nb")), notebook("one", &[("a.png", &a)]));
+}
+
+/// What came in before the opening is through is not taken: a picture that was just put in and that no text names yet, and one
+/// that only the text of an open notebook names.
+#[test]
+fn a_sweep_takes_nothing_that_came_in_before_it() {
+    let desk = Desk::new();
+    let (a, b, c) = (picture(1), picture(2), picture(3));
+    let mut docs = desk.start();
+    let made = create(&mut docs, &notebook("one", &[]));
+    for bytes in [&a, &c] {
+        docs.add_picture(&made, "a.png", bytes).unwrap();
+    }
+    docs.exit().unwrap();
+    drop(docs);
+    assert_eq!(desk.kept().len(), 2);
+    desk.put("home/ring.6nb", &notebook("two", &[("c.png", &c)]));
+    let (docs, folders) = unread(&desk.root.join("solve"), desk.layer.store());
+    folders.grant(&desk.root.join("home")).unwrap();
+    let mut docs = docs;
+    docs.open("home/ring.6nb").unwrap();
+    docs.add_picture("home/ring.6nb", "b.png", &b).unwrap();
+    docs.restore().unwrap();
+    let mut left = [sha256_hex(&b), sha256_hex(&c)];
+    left.sort();
+    assert_eq!(desk.kept(), left);
+    shows(&docs, "home/ring.6nb", "c.png", &c);
+}
+
+/// A notebook whose text does not read now may name any picture: none goes until it reads again.
+#[test]
+fn a_text_that_does_not_read_keeps_every_picture() {
+    let desk = Desk::new();
+    let a = picture(1);
+    let mut docs = desk.start();
+    let made = create(&mut docs, &notebook("one", &[("a.png", &a)]));
+    docs.add_picture(&made, "a.png", &a).unwrap();
+    docs.exit().unwrap();
+    drop(docs);
+    let sit = |text: &[u8]| {
+        let mut docs = desk.start();
+        let kept = desk.kept().len();
+        docs.with(|s| s.edit(&made, text)).unwrap();
+        docs.exit().unwrap();
+        kept
+    };
+    // The selection before the last one is out of the way after the second of these.
+    let broken = [b"{\"format".as_slice(), b"{\"format\"", b"{\"format\":", b"{"];
+    assert_eq!(broken.map(sit), [1; 4]);
+    let whole = ["two", "three", "four", "five"].map(|says| notebook(says, &[]));
+    assert_eq!(whole.map(|text| sit(&text)), [1, 1, 0, 0]);
+}
+
+/// A session's copy that was damaged is written anew when its picture is put in again.
+#[test]
+fn a_damaged_copy_is_written_anew() {
+    let desk = Desk::new();
+    let a = picture(1);
+    let mut docs = desk.start();
+    let made = create(&mut docs, &notebook("one", &[("a.png", &a)]));
+    docs.add_picture(&made, "a.png", &a).unwrap();
+    let copy = format!("solve/saves/pictures/{}", sha256_hex(&a));
+    for damaged in [&a[..a.len() - 1], b""] {
+        desk.put(&copy, damaged);
+        assert_eq!(docs.picture(&made, "a.png").unwrap().0, PictureState::Missing, "what is there is not its picture");
+        docs.add_picture(&made, "a.png", &a).unwrap();
+        assert_eq!(desk.get(&copy), a);
+        shows(&docs, &made, "a.png", &a);
+    }
+}
+
+/// A file beside the notebook that is larger than a picture may be is not read, though its cell names its bytes.
+#[test]
+fn a_file_that_is_too_large_is_no_picture() {
+    let desk = Desk::new();
+    let large = vec![7; notebook::MAX_PICTURE_BYTES as usize + 1];
+    let bytes = notebook::MAX_PICTURE_BYTES;
+    let mut book = Notebook::new("Rings").unwrap();
+    let body = Body::Picture { name: "a.png".into(), sha256: sha256_hex(&large), bytes, caption: String::new() };
+    let cell = Cell { id: "p".into(), body, extra: Vec::new() };
+    notebook::apply(&mut book, Edit::Insert { at: 0, cell }).unwrap();
+    desk.put("home/ring.6nb", &notebook::write(&book));
+    desk.put("home/ring.files/a.png", &large);
+    let mut docs = desk.start();
+    docs.open("home/ring.6nb").unwrap();
+    assert_eq!(docs.picture("home/ring.6nb", "a.png").unwrap(), (PictureState::Unread, Vec::new()));
 }
 
 // ----- stops and full disks -----
