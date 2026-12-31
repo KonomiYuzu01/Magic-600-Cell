@@ -42,6 +42,23 @@ impl<S: Store> CommandLayer<S> {
         self.opening_undo = None;
     }
 
+    /// Whether the first `count` actions that the undo would take back are the start of a solve: its opening record, then
+    /// at most one crossing to Jumble and one slot map, in this order.
+    fn starts_with(&self, count: u64) -> bool {
+        let stands = |order: u64| self.undo.get(order as usize - 1) == Some(&order);
+        let record =
+            |order: u64, of: &str| matches!(self.changes.get(&order), Some(Change::Record { name, .. }) if name == of);
+        let crossing = |order: u64| matches!(self.changes.get(&order), Some(Change::Crossing { .. }));
+        (1..=count).all(stands)
+            && record(1, "session/start")
+            && match count {
+                1 => true,
+                2 => crossing(2) || record(2, SLOT_MAP_RECORD),
+                3 => crossing(2) && record(3, SLOT_MAP_RECORD),
+                _ => false,
+            }
+    }
+
     /// One rollback gesture, including the workspace start. Plan against
     /// successive heads without publishing any revision or cancelling jobs.
     /// Keep only the journal transactions, not a full puzzle per step.
@@ -54,11 +71,7 @@ impl<S: Store> CommandLayer<S> {
         let gesture = invocation.command.clone();
         let of = self.undo.len() as u64;
         if !matches!(caller, Caller::Shell)
-            || !matches!(gate.target, 1 | 2)
-            || self.undo.first() != Some(&1)
-            || !matches!(self.changes.get(&1), Some(Change::Record { name, .. }) if name == "session/start")
-            || (gate.target == 2
-                && (self.undo.get(1) != Some(&2) || !matches!(self.changes.get(&2), Some(Change::Crossing { .. }))))
+            || !self.starts_with(gate.target)
             || (invocation.row == "session.undo" && of != gate.target)
         {
             return refused(code::UNDO_SUPERSEDED, "the session opening changed");

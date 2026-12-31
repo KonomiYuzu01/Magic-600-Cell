@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use c600_command::layer::roles::Roles;
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
-    CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile, Receipt, Revision, Secret,
-    Shell, ShownPreview, Status, Table,
+    CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile, Receipt, Revision, Secret, Shell,
+    ShownPreview, SlotMap, Status, Table, GRIP_REBIND_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
@@ -129,9 +129,9 @@ struct Place {
     workspace: Value,
     /// Whether this start requires an earlier solve, even if the copy is missing.
     has_previous: bool,
-    /// The undo target for undoing `session.new`: `Some(2)` when created with `puzzle: "jumble-on"`
-    /// (`session.new` at 1 + `jumble.on` at 2), `Some(1)` for `jumble-off`, or `None`.
-    new_undo_target: Option<u64>,
+    /// In a new solve: how many actions its start made. They are `session.new`, `jumble.on` with `puzzle: "jumble-on"`, and
+    /// `grip.rebind` with a slot map that it took along. One undo at the last of them goes back over all.
+    new_start: Option<u64>,
     /// In a practice copy, also when it is opened again later: how many actions it was made with. Practice begins behind
     /// them, and nothing goes back past that ([`past_the_start`]).
     practice: Option<u64>,
@@ -139,7 +139,12 @@ struct Place {
 
 impl Place {
     fn undoes_start(&self, target: u64) -> bool {
-        (self.has_previous && target == 1) || (target == 2 && self.new_undo_target == Some(2))
+        (self.has_previous && target == 1) || (self.longer_start() && self.new_start == Some(target))
+    }
+
+    /// Whether the start made more than the one action that every new solve begins with.
+    fn longer_start(&self) -> bool {
+        self.new_start.is_some_and(|start| start > 1)
     }
 }
 
@@ -392,8 +397,6 @@ struct Recorded {
     count: u64,
     end: String,
     first: Option<String>,
-    /// The second action is a new solve's crossing into the jumbled puzzle.
-    crosses: bool,
     /// How many actions the start of the solve made.
     start: u64,
     /// The twist menus that the rotations name, by set and order.
@@ -415,7 +418,6 @@ impl Recorded {
             count: actions.len() as u64,
             end: actions.last().map_or(&read.genesis().digest, |t| &t.post).clone(),
             first: actions.first().map(|t| t.row.clone()),
-            crosses: actions.get(1).is_some_and(|t| t.row == "jumble.on" && t.command == "start/2"),
             start: actions.iter().take_while(|t| t.command.starts_with("start/")).count() as u64,
             menus,
         }
@@ -593,10 +595,9 @@ fn prepare(
         && (ground.origins.iter().any(|solve| solve == folder)
             || folder.join(PREVIOUS).try_exists().map_err(fail)?
             || !folder.join("start").join("journal").is_file());
-    let new_undo_target = new.then_some(if recorded.crosses { 2 } else { 1 });
+    let new_start = new.then_some(recorded.start.max(1));
     let practice = (first == Some("session.practice")).then_some(recorded.start);
-    let place =
-        Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target, practice };
+    let place = Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_start, practice };
     Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen }))
 }
 
@@ -938,11 +939,14 @@ struct Plan {
     source: Option<Place>,
     /// What a practice copy is made of, when that is no fixture.
     present: Option<Present>,
+    /// The slot map that the solver set in the open solve, if they set one: it stays theirs in the new one.
+    slots: Option<SlotMap>,
     /// Whether the window goes there. Otherwise the open solve stays open.
     open: bool,
 }
 
-fn plan(shell: &ShellHost, row: &str, args: &Value, menu: PathBuf, present: Option<Present>) -> Result<Plan, Failure> {
+fn plan(shell: &mut ShellHost, row: &str, args: &Value, present: Option<Present>) -> Result<Plan, Failure> {
+    let menu = menu(shell, args)?;
     let puzzle = if row == "session.new" {
         match args.get("puzzle") {
             None => Puzzle::JumbleOff,
@@ -979,8 +983,10 @@ fn plan(shell: &ShellHost, row: &str, args: &Value, menu: PathBuf, present: Opti
             return Err(fail("choose a separate session folder"));
         }
     }
+    let left = shell.turns.as_mut().filter(|_| source.is_some());
+    let slots = left.and_then(|turns| turns.layer().ok()?.slot_map());
     let open = args.get("open") != Some(&Value::Bool(false));
-    Ok(Plan { row: row.to_owned(), args: args.clone(), menu, folder, session, puzzle, source, present, open })
+    Ok(Plan { row: row.to_owned(), args: args.clone(), menu, folder, session, puzzle, source, present, slots, open })
 }
 
 /// Makes the new solve beside its place and opens it there as every solve is opened. `begin` tells the open solve of it,
@@ -1091,7 +1097,7 @@ fn fill(
     fresh: &Fresh,
     begin: &mut dyn FnMut(Value) -> Result<(), Failure>,
 ) -> Result<Filled, Failure> {
-    let Plan { row, args, menu, session, source, present, mut puzzle, .. } = plan;
+    let Plan { row, args, menu, session, source, present, slots, mut puzzle, .. } = plan;
     let fixture = if row == "session.practice" && present.is_none() {
         if source.is_none() {
             return Err(fail("practice requires an open solve"));
@@ -1168,6 +1174,12 @@ fn fill(
     } else if puzzle == Puzzle::JumbleOn {
         let revision = layer.revision().to_json();
         press(&ground.held, &mut trusted, &mut layer, "jumble.on", json::object([("revision", revision)]))?;
+    }
+    if let Some(slots) = slots {
+        let Value::Object(mut args) = slots.to_payload() else { return Err(fail("invalid slot map")) };
+        args.remove("model");
+        args.insert("expected_map".into(), text(&layer.slot_map_digest()));
+        press(&ground.held, &mut trusted, &mut layer, GRIP_REBIND_ROW, Value::Object(args))?;
     }
     let mut initial = args.get("inventory").cloned().unwrap_or_else(empty_inventory);
     if let Value::Object(fields) = &mut initial {
@@ -1251,7 +1263,7 @@ impl Asked {
                 }
                 Some(Asked::Resume { folder: folder.into(), menu })
             }
-            "session.practice" => Some(Asked::Practice(plan(shell, row, args, menu(shell, args)?, present)?)),
+            "session.practice" => Some(Asked::Practice(plan(shell, row, args, present)?)),
             _ => None,
         })
     }
@@ -1332,7 +1344,8 @@ pub(super) fn routed(shell: &ShellHost, row: &str, args: &Value) -> bool {
         || (row == "session.rollback"
             && active.is_some_and(|p| {
                 let target = args.get("hint").and_then(|h| h.get("target")).and_then(Value::as_i64);
-                (p.has_previous && target == Some(0)) || (p.new_undo_target == Some(2) && matches!(target, Some(0 | 1)))
+                let inside = |target: i64| p.new_start.is_some_and(|start| (0..start as i64).contains(&target));
+                (p.has_previous && target == Some(0)) || (p.longer_start() && target.is_some_and(inside))
             }))
         || past_the_start(shell, row, args)
 }
@@ -1354,10 +1367,10 @@ fn past_the_start(shell: &ShellHost, row: &str, args: &Value) -> bool {
     }
 }
 
-// Only a key that can undo the initial session switch (or jumble-on session.new pair) needs host participation.
+// Only a key that can undo the initial session switch (or a new solve's start of several actions) needs host participation.
 // The normal router still decides focus, repetition, the hint and the action token.
 pub(super) fn may_restore(shell: &ShellHost, key: &str) -> bool {
-    if !shell.lifecycle.active.as_ref().is_some_and(|p| p.has_previous || p.new_undo_target == Some(2)) {
+    if !shell.lifecycle.active.as_ref().is_some_and(|p| p.has_previous || p.longer_start()) {
         return false;
     }
     let Some(chord) = c600_input::Chord::parse(key) else { return false };
@@ -1687,7 +1700,7 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
     if matches!(row, "session.undo" | "session.rollback") {
         return undo(shell, row, args, None);
     }
-    let plan = plan(shell, row, args, menu(shell, args)?, None)?;
+    let plan = plan(shell, row, args, None)?;
     create(shell, plan)
 }
 
@@ -1705,7 +1718,7 @@ fn crossing(shell: &ShellHost, row: &str, args: &Value) -> Result<Option<u64>, F
                     pos.moves.undo > h.target
                 }
         });
-    Ok(crosses.then(|| if pos.moves.undo == 1 { 1 } else { place.new_undo_target.unwrap_or(1) }))
+    Ok(crosses.then(|| place.new_start.unwrap_or(1).min(pos.moves.undo)))
 }
 
 /// Undoes by `args`, to `earlier` when that crosses the start of the open solve. The hint decides whether it does, as

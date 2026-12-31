@@ -1953,6 +1953,121 @@ fn new_session_puzzle_option_jumble_on_undo_and_failed_entry() {
     run.close();
 }
 
+/// A press of `grip.rebind`: two slots of the solver's own, in place of the map with the payload `over`.
+fn rebind(cap: i64, over: &Value) -> Value {
+    let slot = |cap: i64| json::object([("cap", Value::Int(cap)), ("frame", text("f0"))]);
+    json::object([
+        ("anchor", Value::Int(17)),
+        ("map", Value::Array(vec![slot(cap), slot(cap + 1)])),
+        ("expected_map", text(&c600_command::digest(over))),
+    ])
+}
+
+/// The command table says `preserve` for the slot map of a new solve and of a practice copy: the solver's last rebind goes
+/// with them, whatever the new solve is made of, and stands in it after a restart too.
+#[test]
+fn a_new_solve_and_a_practice_copy_keep_the_slot_map() {
+    let tmp = Temp::new("slot-map");
+    let fixture = tmp.0.join("fixture");
+    let assets = repo().join("assets");
+    let kernel = Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    let model = kernel.identity().model_id;
+    fixture::write(kernel, &assets, Path::new(menu().as_str().unwrap()), &fixture, &["KeyK"]).unwrap();
+    let run = Run::new();
+    // A rebind names the map that it replaces, so that it completes over the very map that it names, and is refused over
+    // every other one.
+    let map = |cap: i64| {
+        let Value::Object(mut map) = rebind(cap, &Value::Null) else { unreachable!() };
+        map.remove("expected_map");
+        map.insert("model".into(), text(&model));
+        Value::Object(map)
+    };
+    let has = |cap: i64| {
+        let over = rebind(cap, &map(cap)).canonical();
+        let row = "grip.rebind";
+        let mut job = 0;
+        run.ok(unsafe { m6h_invoke(run.0, row.as_ptr(), row.len(), over.as_ptr(), over.len(), &mut job) });
+        at(&run.answer(), "status/name") == &text("completed")
+    };
+
+    let source = tmp.0.join("source");
+    run.create(&source);
+    run.key();
+    run.invoke("grip.rebind", rebind(3, &Value::Null));
+    let before = run.status();
+    let with = |folder: &Path, more: &[(&str, Value)]| {
+        let Value::Object(mut args) = new_args(folder) else { unreachable!() };
+        args.extend(more.iter().map(|(name, value)| ((*name).to_owned(), value.clone())));
+        Value::Object(args)
+    };
+    let made = [
+        ("standard", "session.new", vec![]),
+        ("jumbling", "session.new", vec![("puzzle", text("jumble-on"))]),
+        ("present", "session.practice", vec![]),
+        ("letters", "session.practice", vec![("fixture", path(&fixture.join("fixture.json")))]),
+    ];
+    for (name, row, more) in made {
+        let folder = tmp.0.join(name);
+        let start = run.row(row, with(&folder, &more));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false), "{name}: its time has not begun");
+        run.close();
+        same(&start, &run.resume(&folder));
+        assert!(has(3), "{name}: the solver's map stands in it");
+        run.close();
+        same(&before, &run.resume(&source));
+    }
+    assert!(has(3), "the solve that was left has its own");
+    run.close();
+
+    // With no solve open before it, a new solve has the default map, as it had.
+    run.create(&tmp.0.join("first"));
+    run.invoke("grip.rebind", rebind(5, &Value::Null));
+    run.close();
+}
+
+/// The map that a new solve took along is a part of its start: one undo goes back over all of it to the solve before, by
+/// the row, by a key and by a rollback, and a map that the solver sets later is an action of their own.
+#[test]
+fn an_undo_goes_back_over_a_start_with_a_slot_map() {
+    let tmp = Temp::new("slot-map-undo");
+    let run = Run::new();
+    let source = tmp.0.join("source");
+    run.create(&source);
+    run.key();
+    run.invoke("grip.rebind", rebind(3, &Value::Null));
+    let before = run.status();
+    let puzzle = |jumble: bool, folder: &Path| if jumble { run.jumble(folder) } else { run.create(folder) };
+    for (jumble, steps) in [(false, 2), (true, 3)] {
+        let folder = |name: &str| tmp.0.join(format!("{name}-{steps}"));
+        let start = puzzle(jumble, &folder("row"));
+        assert_eq!(at(&start, "mechanical/cursor"), &Value::Int(steps), "the start is one action longer");
+        run.invoke("session.undo", step(&start, "undo"));
+        same(&before, &run.status());
+
+        puzzle(jumble, &folder("key"));
+        let undo = "Ctrl+KeyZ";
+        unsafe {
+            run.ok(m6h_key_down(run.0, undo.as_ptr(), undo.len(), 0, ptr::null_mut()));
+            run.ok(m6h_key_up(run.0, undo.as_ptr(), undo.len()));
+        }
+        same(&before, &run.status());
+
+        // The solver's own actions come off one at a time, down to the start.
+        let start = puzzle(jumble, &folder("own"));
+        run.key();
+        let turned = run.status();
+        run.invoke("session.undo", step(&turned, "undo"));
+        assert_eq!(at(&run.status(), "mechanical/cursor"), &Value::Int(steps));
+        assert_eq!(at(&run.status(), "revision/digest"), at(&start, "revision/digest"));
+        run.invoke("session.redo", step(&run.status(), "redo"));
+        let order = at(&run.status(), "mechanical/undo/order").clone();
+        let hint = json::object([("order", order), ("target", Value::Int(0))]);
+        run.invoke("session.rollback", json::object([("hint", hint), ("confirm", Value::Bool(true))]));
+        same(&before, &run.status());
+    }
+    run.close();
+}
+
 #[test]
 fn resume_rejects_wrong_menu_even_without_workspace_json() {
     let tmp = Temp::new("menu-pin");
