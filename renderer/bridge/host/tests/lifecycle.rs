@@ -527,6 +527,50 @@ fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
     }
 }
 
+/// F19 of the stage 3 player: a row that opens or closes a solve refuses its arguments with the code that every other row
+/// has for that, with a solve open and with none, and another session with the code of a state that is gone.
+#[test]
+fn a_row_of_a_solve_refuses_its_arguments_with_their_code() {
+    let tmp = Temp::new("lifecycle-form");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    let with = |args: Value, name: &str, value: Value| {
+        let Value::Object(mut args) = args else { panic!() };
+        args.insert(name.into(), value);
+        Value::Object(args)
+    };
+    let refused = |row: &str, args: Value, code: &str, words: &str| {
+        let before = contents(&tmp.0);
+        assert_eq!(run.send(request(row, args)), M6H_E_SESSION, "{row}: {words}");
+        assert_eq!(run.error(), format!("{code}: {words}"), "{row}");
+        assert!(contents(&tmp.0) == before, "{row}: {words}");
+    };
+    let form = |row: &str, args: Value, words: &str| refused(row, args, "KN5:input.argument_form", words);
+    let new = || new_args(&tmp.0.join("other"));
+    let resume = || json::object([("session", path(&folder)), ("menu", menu())]);
+    let unknown = "unknown lifecycle argument";
+    for open in [false, true] {
+        if open {
+            run.create(&folder);
+        }
+        for row in ["session.new", "session.practice"] {
+            form(row, with(new(), "colour", text("red")), unknown);
+        }
+        form("session.reset", with(json::object([("confirm", Value::Bool(true))]), "colour", text("red")), unknown);
+        form("session.resume", with(resume(), "colour", text("red")), unknown);
+        form("session.new", with(new(), "puzzle", text("cube")), "puzzle must be `jumble-off` or `jumble-on`");
+        form("session.new", with(new(), "puzzle", Value::Int(1)), "puzzle must be `jumble-off` or `jumble-on`");
+        form("session.new", with(new(), "session", Value::Int(1)), "a new session folder is required");
+        form("session.new", with(new(), "session", text("solve")), "use an absolute session folder");
+        form("session.resume", with(resume(), "session", text("solve")), "use an absolute session folder");
+        form("session.resume", json::object([("menu", menu())]), "a session folder is required");
+        form("session.practice", with(new(), "open", Value::Int(1)), "`open` must be true or false");
+    }
+    let other = with(reset_args(&run.status()), "session", text("another"));
+    refused("session.reset", other, "KN5:stale.revision_changed", "another session is open");
+    run.close();
+}
+
 /// Never: a reset that is refused stops the time of the solve that stays.
 #[test]
 fn a_refused_reset_leaves_the_time() {

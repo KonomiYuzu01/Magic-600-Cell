@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use c600_command::layer::roles::Roles;
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
-    CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile, Receipt, Revision, Secret, Shell,
+    code, CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile, Receipt, Revision, Secret, Shell,
     ShownPreview, SlotMap, Status, Table, GRIP_REBIND_ROW,
 };
 use c600_digest::sha256_hex;
@@ -270,6 +270,10 @@ pub fn closing(state: &mut Lifecycle) -> Result<(), Refusal> {
 fn fail(reason: impl ToString) -> Failure {
     (M6H_E_SESSION, reason.to_string())
 }
+/// The refusal of a row's arguments, with the code that the command layer has for them. The window leaves codes out.
+fn form(reason: &str) -> Failure {
+    fail(format!("{}: {reason}", code::ARGUMENT_FORM))
+}
 fn invalid(reason: impl ToString) -> Failure {
     (M6H_E_INVALID_ARGUMENT, reason.to_string())
 }
@@ -290,7 +294,7 @@ fn path_text(path: &Path) -> Result<&str, Failure> {
 }
 pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Failure> {
     if !path.is_absolute() {
-        return Err(fail("use an absolute session folder"));
+        return Err(form("use an absolute session folder"));
     }
     let folder = path.canonicalize().map_err(fail)?;
     // Keep ordinary drive paths in the same spelling at the C boundary.
@@ -951,9 +955,9 @@ fn plan(shell: &mut ShellHost, row: &str, args: &Value, present: Option<Present>
         match args.get("puzzle") {
             None => Puzzle::JumbleOff,
             Some(Value::String(name)) => {
-                Puzzle::from_name(name).ok_or_else(|| fail("puzzle must be `jumble-off` or `jumble-on`"))?
+                Puzzle::from_name(name).ok_or_else(|| form("puzzle must be `jumble-off` or `jumble-on`"))?
             }
-            Some(_) => return Err(fail("puzzle must be `jumble-off` or `jumble-on`")),
+            Some(_) => return Err(form("puzzle must be `jumble-off` or `jumble-on`")),
         }
     } else {
         Puzzle::JumbleOff
@@ -966,10 +970,10 @@ fn plan(shell: &mut ShellHost, row: &str, args: &Value, present: Option<Present>
             fs::create_dir_all(&root).map_err(fail)?;
             root.join(&session)
         }
-        _ => return Err(fail("a new session folder is required")),
+        _ => return Err(form("a new session folder is required")),
     };
     if !folder.is_absolute() {
-        return Err(fail("use an absolute session folder"));
+        return Err(form("use an absolute session folder"));
     }
     let parent = resolved(folder.parent().ok_or_else(|| fail("no parent folder"))?)?;
     let folder = parent.join(folder.file_name().ok_or_else(|| fail("no session folder name"))?);
@@ -1102,7 +1106,7 @@ fn fill(
         if source.is_none() {
             return Err(fail("practice requires an open solve"));
         }
-        let path = field(args, "fixture").ok_or_else(|| fail("a practice fixture is required"))?;
+        let path = field(args, "fixture").ok_or_else(|| form("a practice fixture is required"))?;
         let fixture = fixture::read(Path::new(path)).map_err(fail)?;
         let parent = Path::new(path).parent().ok_or_else(|| fail("a practice fixture needs a parent folder"))?;
         let directory = parent.join(fixture::SESSION);
@@ -1257,7 +1261,7 @@ impl Asked {
             },
             "session.resume" => {
                 let menu = menu(shell, args)?;
-                let folder = field(args, "session").ok_or_else(|| fail("a session folder is required"))?;
+                let folder = field(args, "session").ok_or_else(|| form("a session folder is required"))?;
                 if shell.turns.is_some() && shell.lifecycle.active.is_none() {
                     return Err(fail("a measured run cannot switch solves"));
                 }
@@ -1608,7 +1612,7 @@ pub(super) fn route(shell: &mut ShellHost, row: &str, args: &Value) -> Result<()
 
 /// Whether `args` have the form that the row `row` takes, with the solver's confirmation where it needs one.
 fn admit(row: &str, args: &Value) -> Result<(), Failure> {
-    let fields = args.as_object().ok_or_else(|| fail("session arguments must be an object"))?;
+    let fields = args.as_object().ok_or_else(|| form("session arguments must be an object"))?;
     let allowed: &[&str] = match row {
         "session.resume" => &["session", "menu", "puzzle"],
         "session.new" => &["session", "menu", "puzzle", "confirm", "inventory"],
@@ -1618,10 +1622,10 @@ fn admit(row: &str, args: &Value) -> Result<(), Failure> {
         _ => return Err(fail("unknown lifecycle row")),
     };
     if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(fail("unknown lifecycle argument"));
+        return Err(form("unknown lifecycle argument"));
     }
     if args.get("open").is_some_and(|open| !matches!(open, Value::Bool(_))) {
-        return Err(fail("`open` must be true or false"));
+        return Err(form("`open` must be true or false"));
     }
     if !matches!(row, "session.resume" | "session.undo" | "session.rollback")
         && args.get("confirm") != Some(&Value::Bool(true))
@@ -1636,7 +1640,7 @@ fn menu(shell: &ShellHost, args: &Value) -> Result<PathBuf, Failure> {
     let menu = field(args, "menu")
         .map(PathBuf::from)
         .or_else(|| shell.lifecycle.active.as_ref().map(|p| p.menu.clone()))
-        .ok_or_else(|| fail("a twist menu is required"))?;
+        .ok_or_else(|| form("a twist menu is required"))?;
     menu.canonicalize().map_err(fail)
 }
 
@@ -1666,7 +1670,7 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         let session =
             shell.turns.as_ref().ok_or_else(|| fail("no session is open"))?.position().revision.session.clone();
         if field(args, "session") != Some(&session) {
-            return Err(fail("another session is open"));
+            return Err(fail(format!("{}: another session is open", code::REVISION_CHANGED)));
         }
         let recovery = place.folder.join(format!("recovery-{}", id()?));
         // The copy has the time as it stops. A reset that is refused below stops none.
