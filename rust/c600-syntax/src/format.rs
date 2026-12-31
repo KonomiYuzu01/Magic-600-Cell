@@ -24,14 +24,19 @@ pub fn format(file: &ParsedFile) -> Option<String> {
                 let inputs = list(s.inputs.iter().map(|(n, len)| format!("{}: {len}", n.text)), ", ");
                 format!(" inputs [{inputs}]")
             };
-            format!(
-                "edition {};\nstage {} {} ops {} overdraw {}{inputs};\n",
+            let head = format!(
+                "edition {};\nstage {} {} ops {} overdraw {}{inputs}",
                 quote(edition),
                 s.kind.text,
                 module.name.text,
                 s.ops,
                 s.overdraw
-            )
+            );
+            // GLSL has no canonical layout here: its text stays as it is written.
+            if let Some(glsl) = &s.glsl {
+                return Some(format!("{head} glsl;{}", glsl.text));
+            }
+            head + ";\n"
         }
     };
     let mut after_declaration = false;

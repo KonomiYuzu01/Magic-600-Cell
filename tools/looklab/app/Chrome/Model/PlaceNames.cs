@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
@@ -37,4 +39,38 @@ public static class PlaceNames
     public static string Place(int position) => Known(position) is { } name ? "@" + name : position.ToString(CultureInfo.InvariantCulture);
     public static string Listed(int piece) => Known(piece) ?? OrbitAtlas.Piece(piece);
     public static string? Known(int piece) => places is { } of && of.Lowest(piece) is { } slot ? Spell(of.Orbit(piece), slot) : null;
+
+    // An orbit's number with a dot after it is whole, and so is a cell's; without one it is the beginning of a number.
+    private static readonly Regex Begun = new(@"\A(?:O(?<orbit>[0-9]{1,2})(?:(?<of>\.)(?:C(?:(?<cell>[1-9][0-9]{0,2})(?:(?<in>\.)(?<region>[0a-d]{0,3}))?)?)?)?|C(?<cell>[1-9][0-9]{0,2})(?:(?<in>\.)(?<region>[0a-d]{0,3}))?)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // The finder (Q3.2) asks at each key: the first `most` names that begin as this text does ("O30.C1", "C64.a"), by cell and region
+    // and a whole one before all, and how many begin so. A text that begins no name costs nothing; any other walks the slots of the
+    // cells that it can mean, and only the names that are given are spelled.
+    public static (IReadOnlyList<string> Names, int Total) Beginning(string text, int most)
+    {
+        var names = new List<string>();
+        if (places is not { } of || Begun.Match(text) is not { Success: true } said) return (names, 0);
+        string orbit = said.Groups["orbit"].Value, cell = said.Groups["cell"].Value, region = said.Groups["region"].Value.ToLowerInvariant();
+        bool ofWhole = said.Groups["of"].Success, inWhole = said.Groups["in"].Success;
+        bool Fits(string typed, bool whole, string number) => whole ? number.TrimStart('0') == typed.TrimStart('0') : number.StartsWith(typed, StringComparison.Ordinal);
+        var orbits = new bool[OrbitAtlas.Count]; bool any = false;
+        for (int i = 0; i < orbits.Length; i++) any |= orbits[i] = Fits(orbit, ofWhole, OrbitAtlas.Name(i)[1..]);
+        if (!any) return (names, 0);
+        int total = 0; ReadOnlySpan<sbyte> firsts = of.Firsts;
+        for (int c = 0; c < CorePlaces.Cells; c++)
+        {
+            if (!Fits(cell, inWhole, (c + 1).ToString(CultureInfo.InvariantCulture))) continue;
+            for (int r = 0, slot = c * Regions; r < Regions; r++, slot++)
+            {
+                int known = firsts[slot];
+                if (known == StripPlaces.Later || orbit.Length > 0 && (known < 0 || !orbits[known])) continue;
+                if (region.Length > 0 && !Letters[r].StartsWith(region, StringComparison.Ordinal)) continue;
+                int? its = known < 0 ? null : known;
+                total++;
+                if (region == Letters[r]) names.Insert(0, Spell(its, slot)); else if (names.Count < most) names.Add(Spell(its, slot));
+            }
+        }
+        return (names.Count > most ? names.GetRange(0, most) : names, total);
+    }
 }

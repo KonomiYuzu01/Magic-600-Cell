@@ -796,7 +796,7 @@ class A13(unittest.TestCase):
         self.assertNotIn(("T", "global"), taken)
         self.assertNotIn(("D", "global"), taken)
         self.assertEqual([b for b in bindings if b["command"] == "density.preset.set"], [])
-        self.assertEqual([b["key"] for b in bindings if b["command"] == "command.find"], ["Space"])
+        self.assertEqual([b["key"] for b in bindings if b["command"] == "command.find"], ["Space", "Ctrl+K"])
         # Every other default binding stands.
         for b in base["bindings"]:
             if b["command"] != "workspace.set" and (b["key"], b["context"]) not in (("T", "global"), ("D", "global")):
@@ -1564,8 +1564,8 @@ class A22PaletteSelection(unittest.TestCase):
         self.assertIn('    public static string OverLine(PaletteSelection selection) => "For " + selection.Name;\n', palette)
         self.assertIn("        column.AddChild(Query); column.AddChild(over); column.AddChild(list);", palette)
         self.assertIn("        showAll.Pressed += () => { if (Command != null) Safe.Raise(Command, PaletteSelection.ShowAllRow, null); else SetShowAll(!Model.ShowAll); };\n", palette)
-        # The selection is read at an opening and goes when the palette closes; a second press keeps it.
-        self.assertIn("    public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }\n", palette)
+        # The selection is read at an opening and goes when the palette closes; a second press keeps it, and the query and a form too.
+        self.assertIn("        if (IsOpen) { if (ActiveForm != null) FocusActiveField(); else Query.GrabFocus(); return; }\n        Model.Over(Over?.Invoke()); Opened(byKeyboard);\n", palette)
         self.assertIn("        Closed += () => Model.Over(null);\n", palette)
         self.assertIn("    public void OpenOver(PaletteSelection? selection) { Model.Over(selection); Opened(); }\n", palette)
 

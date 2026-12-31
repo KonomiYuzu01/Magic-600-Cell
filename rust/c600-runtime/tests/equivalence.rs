@@ -47,10 +47,11 @@ const PREVIEWER: &str = "export fn go(w: Word) -> Text effects [preview] {\n    
     return receipt_id(propose(w, target(\"t\")));\n}\n";
 
 /// Menu words of a pinned menu (LB1.8; LP2 draft): one built from a literal and an argument, a literal letter at cap
-/// 4, and a preview.
+/// 4, a computed letter (LG2.15), and a preview.
 const MENU: &str = "export fn built(x: MenuWord) -> MenuWord effects [] {\n    \
     return concat(menu[2:1], inverse(x));\n}\n\n\
     export fn outside() -> MenuWord effects [] {\n    return menu[4:0];\n}\n\n\
+    export fn made(c: Nat, i: Nat) -> MenuWord effects [] {\n    return turn(c, i);\n}\n\n\
     export fn offer(x: MenuWord) -> Text effects [preview] {\n    \
     return receipt_id(propose(x, target(\"t\")));\n}\n";
 
@@ -284,6 +285,23 @@ fn a_pinned_menu_runs_alike_on_both_executors() {
     for options in [pinned(), JobOptions::new(WIDE)] {
         let (end, session) = compare(&mut rt, &job(&source, "outside", vec![], options), |_| {});
         assert_eq!(ran(&end).summary.code, Some(code::INCOMPATIBLE_ALPHABET));
+        assert!(session.log.is_empty());
+    }
+
+    // A computed letter is the literal's; an index that no letter has crosses with its code, its number and its place.
+    let made = |c: u32, i: u32| job(&source, "made", vec![Value::int(c), Value::int(i)], pinned());
+    let (end, _) = compare(&mut rt, &made(2, 1), |_| {});
+    assert_eq!(output(&end), format!("{{\"letters\":[[2,1]],\"menu\":{menu}}}\n"));
+    for (c, i, code, told) in [
+        (600, 0, code::INVALID_LITERAL, "turn(cap=600)"),
+        (0, 600, code::INVALID_LITERAL, "turn(item=600)"),
+        (4, 0, code::INCOMPATIBLE_ALPHABET, ""),
+    ] {
+        let (end, session) = compare(&mut rt, &made(c, i), |_| {});
+        let summary = &ran(&end).summary;
+        assert_eq!(summary.code, Some(code), "{c}:{i}");
+        let stop = summary.stop.as_ref().expect("a stop");
+        assert!(stop.at.contains(told), "{}", stop.at);
         assert!(session.log.is_empty());
     }
 

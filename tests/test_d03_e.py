@@ -639,7 +639,7 @@ class Fixtures(unittest.TestCase):
         self.assertIn("Enumerable.Range(0, CapLayout.Caps)", prompt)
         self.assertIn("Highlight(Highlighted is int h ? Math.Clamp(h + by, 0, Rows.Count - 1) : by > 0 ? 0 : Rows.Count - 1);",
                       prompt)
-        self.assertIn("CapPromptRow? row = Highlighted is int h ? Rows[h] : CapNaming.Typed(Query) is int typed ?", prompt)
+        self.assertIn("CapPromptRow? row = Highlighted is int h ? Rows[h] : CapNotes.Find(Query).Cap is int typed ?", prompt)
         host = text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
         self.assertIn('case "jumble.cap.name": if (CapNaming.Typed(argument) is int cap) Name(cap); break;', host)
         self.assertEqual(host.count("Naming.Name("), 1)

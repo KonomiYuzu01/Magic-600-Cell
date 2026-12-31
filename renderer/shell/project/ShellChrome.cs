@@ -108,6 +108,7 @@ public sealed class ShellChrome
     private ulong _shown;
     /// <summary>K2 P1: the feed's picture has changed since the marks were made.</summary>
     private bool _pictureStale;
+    private NoticeRecord? _notices;
 
     /// <summary>The folders installed font and icon packages are looked for in: tools/node of every folder above the
     /// project and, from a linked worktree, of its main checkout.</summary>
@@ -826,7 +827,8 @@ public sealed class ShellChrome
             panelStates.Asked += (id, action) => { if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled); };
             PanelJobs.Show(panelStates, jobs, jobPanels);
         }
-        AttachFeed(history, Execute, live && sample == null, keyMap);
+        AttachFeed(history, Execute, live && sample == null, keyMap, registry, (row, argument, asked) => ExecuteAt(row, argument, null, asked),
+            () => turns is { SessionOpen: true } open ? ((ISessionHost)open).Prepare() : null);
         Run = Execute;
         WhyNot = Why;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
@@ -1077,6 +1079,7 @@ public sealed class ShellChrome
             var host = Jumble;
             if (sample == null && parent is Shell owner)
             {
+                Jumble.Surface.SetStretch(new TwistStretchView(ShellSlice.Stretch, () => frame.Tokens, ShellSlice.CheckStretch));
                 _preview = preview = owner.AttachPreview(frame, host, bar,
                     () => motions.Resolve("twist.preview", design, look.ReducedMotion),
                     (_, _) => owner.TakeReceipts(), (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")),
@@ -1297,7 +1300,7 @@ public sealed class ShellChrome
         return problems;
     }
 
-    private void AttachFeed(HistoryPanel? history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap)
+    private void AttachFeed(HistoryPanel? history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap, CommandRegistry registry, Action<string, string?, UserEvent> press, Func<string?> settle)
     {
         ChromeFrame frame = Frame;
         Feed.Said += (line, warns) =>
@@ -1325,14 +1328,21 @@ public sealed class ShellChrome
         if (!own) return;
         var tasks = new FeedbackPanel(Feed.Jobs.Feedback, FeedbackPanel.Kind.Tasks, () => frame.Tokens);
         frame.SetContent("tasks", tasks);
-        // The Console panel is made when it is first seen. It has no typed line here: nothing in this window reads one.
+        // The Console panel is made when it is first seen. The owner's answer of 31 December 2026 (Q3.4): it is the record of what
+        // happened, with the frame's notices, and a typed line runs its row as the palette's typed mode does.
+        Feed.Console.Clock = () => DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        _notices = new NoticeRecord(Feed.Console); frame.Spoke += _notices.Said;
+        var acts = new RecordActs(Feed.Console, registry, settle, press, ShellAdapters.CrossingTurn.TurnAgain, words => frame.Say(words, true));
         var place = new VBoxContainer { Name = "ConsolePlace" };
         FeedbackPanel? console = null;
         place.VisibilityChanged += () =>
         {
             if (console != null || !place.IsVisibleInTree()) return;
             console = new FeedbackPanel(Feed.Console, FeedbackPanel.Kind.Console, () => frame.Tokens) { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
-            console.Input.Visible = false;
+            console.Registry = registry;
+            console.Input.PlaceholderText = "A command, as view.reset(), then Enter"; console.Entered += line => acts.Enter(line, UserEvent.Key("Enter"));
+            console.Completer = text => registry.Commands.Values.Where(row => row.Kind != "commit").Select(row => row.Id).Where(row => row.StartsWith(text, StringComparison.Ordinal)).Order(StringComparer.Ordinal).Take(1).ToArray();
+            console.Repeats += row => acts.Again(row, UserEvent.Click("record again")); console.Undoes += row => acts.Undo(row, UserEvent.Click("record undo"));
             console.Copies = left => { var said = left.Copy(DisplayServer.ClipboardSet); frame.Say(said, said == RunLeft.Gone); };
             place.AddChild(console);
         };
@@ -1467,7 +1477,7 @@ public sealed class ShellChrome
         _sliceShown = state;
         var brief = LocalWords(seat == null && words != null ? ShellSlice.Brief : null);
         ViewLine.SetAction(Frame.Local, "CutSliceLine", words, tip, Frame.Tokens.C("text.dim"),
-            action, ready != null ? $"Apply twist {ready.Item} at {CapNaming.Cell(ready.Cap)} (Enter)" : null,
+            action, ready != null ? $"Apply {PinnedMenu.Turn(ready.Cap, ready.Item)} (Enter)" : null,
             ready != null ? () => ShellSlice.CommitReady(UserEvent.Click("slice apply")) : null,
             brief);
     }
@@ -1708,6 +1718,7 @@ public sealed class ShellChrome
     /// <summary>The engine revision of the newest presentation the core confirmed. Asked once a step, after the frame.</summary>
     public void Shown(ulong revision)
     {
+        _notices?.Step();
         if (revision != _shown || _pictureStale)
         {
             _shown = revision;

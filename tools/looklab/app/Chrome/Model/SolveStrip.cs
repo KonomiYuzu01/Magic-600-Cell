@@ -101,6 +101,11 @@ public sealed class StripPlaces
 {
     private readonly int[] pieces, orbits = new int[CorePlaces.Pieces], lowest = new int[CorePlaces.Pieces];
     private readonly Dictionary<int, IReadOnlyList<int>> slots = new();
+    // For each slot that is the first of its place the place's orbit, or None; Later for every other slot. The search of a name runs
+    // over it at each key (PlaceNames.Beginning), so it is made here, once and off the window's thread.
+    public const sbyte None = -1, Later = -2;
+    private readonly sbyte[] firsts;
+    public ReadOnlySpan<sbyte> Firsts => firsts;
     public CorePlaces Core { get; }
 
     private StripPlaces(CorePlaces core, int[] pieces)
@@ -109,6 +114,8 @@ public sealed class StripPlaces
         Array.Fill(orbits, -1); Array.Fill(lowest, -1);
         for (int slot = pieces.Length - 1; slot >= 0; slot--) lowest[pieces[slot]] = slot;
         for (int orbit = 0; orbit < core.Orbits; orbit++) for (int at = 0; at < core.PiecesOf(orbit); at++) orbits[pieces[core.Slot(orbit, at)!.Value]] = orbit;
+        firsts = new sbyte[pieces.Length];
+        for (int slot = 0; slot < pieces.Length; slot++) firsts[slot] = lowest[pieces[slot]] == slot ? (sbyte)orbits[pieces[slot]] : Later;
     }
 
     // CorePlaces checks the folder's files against the manifest.

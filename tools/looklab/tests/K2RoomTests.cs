@@ -101,7 +101,7 @@ internal static partial class Program
     private static void K2RoomTheSliceLineKeepsWhatATaskNeeds()
     {
         var slice = new CutSlice(); string all = slice.Line(57, false), brief = slice.Line(57, false, brief: true);
-        Equal(brief, "Cap C58 · Item 1 (Shift+↑/↓) · hold Down to preview"); Check(all.Contains("Menu item 1 (Shift+↑/↓) · hold Down to preview", StringComparison.Ordinal) && all.Contains("shell ", StringComparison.Ordinal), all);
+        Equal(brief, "Cap C58 · Item 1 (Shift+↑/↓) · hold Down to preview"); Check(all.Contains("Menu item 1, C58(ad)(bc) (Shift+↑/↓) · hold Down to preview", StringComparison.Ordinal) && all.Contains("shell ", StringComparison.Ordinal), all);
         // Both come of one cap: the frame asks for the line before the turn has that cap.
         K2P4InOrder(Read("../../renderer/shell/project/D02/ShellSlice.cs"), "the short line is of another cap", "_said = (cap, named);", "return Words(false);", "public static string? Brief => Words(true);"); Check(Read("../../renderer/shell/project/ShellChrome.cs").Contains("words != null ? ShellSlice.Brief : null);", StringComparison.Ordinal), "the line has no short form");
         // A cap that is blocked still leads to the pieces in the way, and a refusal stands in both.

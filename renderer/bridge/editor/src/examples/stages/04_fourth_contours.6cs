@@ -1,0 +1,92 @@
+edition "6cs-1";
+# Crisp dark topographic contour rings and a golden equator band trace the exact fourth coordinate w on 02_cap_shells.
+# Paired with 02_cap_shells (lobe_span = 6), w = x / (6 - |x|) recovers unit_w exactly from 3D x with no back-hemisphere fold.
+# On 02_cap_shells w matches the fourth coordinate to binary32 rounding (~1e-6); on other views it contours x / (span - |x|).
+# Change lobe_span (~24"6" to match 02), band_count (~24"5" for 0.2 steps or ~24"8" for 0.125), and line_width (~24"0.125").
+stage fragment fourth_contours ops 182 overdraw 108;
+
+fn clamp_unit(value: Approx<P24>) -> Approx<P24> effects [] {
+    let low = display_if(approx_less(value, ~24"0"), ~24"0", value);
+    let high = display_if(approx_less(~24"1", low), ~24"1", low);
+    return high;
+}
+
+fn mix_channel(from_val: Approx<P24>, to_val: Approx<P24>, amount: Approx<P24>) -> Approx<P24> effects [] {
+    let delta = approx_sub(to_val, from_val);
+    let step = approx_mul(amount, delta);
+    return approx_add(from_val, step);
+}
+
+fn fractional_part(positive: Approx<P24>) -> Approx<P24> effects [] {
+    let under_top = display_if(approx_less(positive, ~24"256"), positive, approx_sub(positive, ~24"256"));
+    let scaled = approx_mul(under_top, ~24"0.00390625");
+    let wrapped = repeat(8, scaled, fn(turn: Approx<P24>) -> Approx<P24> {
+        let doubled = approx_add(turn, turn);
+        return display_if(approx_less(doubled, ~24"1"), doubled, approx_sub(doubled, ~24"1"));
+    });
+    return wrapped;
+}
+
+export fn main(class: Approx<P24>, shade: Approx<P24>, x: Approx<P24>) -> record { r: Approx<P24>, g: Approx<P24>, b: Approx<P24> } effects [] {
+    let lobe_span = ~24"6";
+    let band_count = ~24"5";
+    let line_width = ~24"0.125";
+    let abs_span = approx_abs(lobe_span);
+    let safe_span = display_if(approx_less(abs_span, ~24"0.25"), ~24"0.25", abs_span);
+    let abs_x = approx_abs(x);
+    let raw_den = approx_sub(safe_span, abs_x);
+    let safe_den = display_if(approx_less(raw_den, ~24"0.0625"), ~24"0.0625", raw_den);
+    let raw_w = approx_div(x, safe_den);
+    let above_neg = display_if(approx_less(raw_w, ~24"-1"), ~24"-1", raw_w);
+    let fourth_w = display_if(approx_less(~24"1", above_neg), ~24"1", above_neg);
+    let shifted_w = approx_add(fourth_w, ~24"1");
+    let band_pos = approx_mul(shifted_w, band_count);
+    let pos_band = display_if(approx_less(band_pos, ~24"0"), ~24"0", band_pos);
+    let band_frac = fractional_part(pos_band);
+    let band_shift = approx_sub(band_frac, ~24"0.5");
+    let from_mid = approx_abs(band_shift);
+    let line_dist = approx_sub(~24"0.5", from_mid);
+    let abs_width = approx_abs(line_width);
+    let safe_width = display_if(approx_less(abs_width, ~24"0.0009765625"), ~24"0.0009765625", abs_width);
+    let line_num = approx_sub(safe_width, line_dist);
+    let line_raw = approx_div(line_num, safe_width);
+    let line_ink = clamp_unit(line_raw);
+    let abs_w = approx_abs(fourth_w);
+    let eq_num = approx_sub(~24"0.046875", abs_w);
+    let eq_raw = approx_div(eq_num, ~24"0.046875");
+    let equator_ink = clamp_unit(eq_raw);
+    let safe_class = display_if(approx_less(class, ~24"0"), ~24"0", class);
+    let golden_step = approx_div(~24"377", ~24"610");
+    let class_turn = approx_mul(safe_class, golden_step);
+    let cap_frac = fractional_part(class_turn);
+    let cap_centered = approx_sub(cap_frac, ~24"0.5");
+    let cap_tint = approx_mul(~24"0.046875", cap_centered);
+    let south_t = clamp_unit(shifted_w);
+    let north_t = clamp_unit(fourth_w);
+    let low_r = mix_channel(~24"0.1875", ~24"0.375", south_t);
+    let low_g = mix_channel(~24"0.3125", ~24"0.625", south_t);
+    let low_b = mix_channel(~24"0.65625", ~24"0.65625", south_t);
+    let base_r = mix_channel(low_r, ~24"0.84375", north_t);
+    let base_g = mix_channel(low_g, ~24"0.4375", north_t);
+    let base_b = mix_channel(low_b, ~24"0.3125", north_t);
+    let field_r = approx_add(base_r, cap_tint);
+    let half_tint = approx_mul(~24"0.5", cap_tint);
+    let field_g = approx_sub(base_g, half_tint);
+    let field_b = approx_sub(base_b, cap_tint);
+    let clean_shade = clamp_unit(shade);
+    let shade_part = approx_mul(~24"0.5", clean_shade);
+    let lit = approx_add(~24"0.5", shade_part);
+    let lit_r = approx_mul(field_r, lit);
+    let lit_g = approx_mul(field_g, lit);
+    let lit_b = approx_mul(field_b, lit);
+    let lined_r = mix_channel(lit_r, ~24"0.125", line_ink);
+    let lined_g = mix_channel(lit_g, ~24"0.140625", line_ink);
+    let lined_b = mix_channel(lit_b, ~24"0.1875", line_ink);
+    let eq_r = mix_channel(lined_r, ~24"0.9375", equator_ink);
+    let eq_g = mix_channel(lined_g, ~24"0.78125", equator_ink);
+    let eq_b = mix_channel(lined_b, ~24"0.28125", equator_ink);
+    let out_r = clamp_unit(eq_r);
+    let out_g = clamp_unit(eq_g);
+    let out_b = clamp_unit(eq_b);
+    return record { r = out_r, g = out_g, b = out_b };
+}

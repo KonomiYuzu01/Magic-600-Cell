@@ -107,7 +107,16 @@ fn a_reader_that_comes_late_hears_that_rows_were_lost() {
     }
     open.dispatch(None).end(Fate::Refused);
     drop(open);
-    record.stop();
+    // The reader is there, however late the machine lets it read: the end's patience stands still, and only a guard ends it.
+    let (asked, rests) = (Instant::now(), std::cell::Cell::new(Duration::ZERO));
+    record.stop_by(
+        || asked,
+        |pause| {
+            rests.set(rests.get() + pause);
+            assert!(rests.get() < Duration::from_secs(300), "the last row found no place though the reader reads");
+            std::thread::sleep(pause);
+        },
+    );
     let mut rows = reads.join().unwrap();
     rows.retain(|row| row.get("seq") != Some(&Value::Int(0)));
     let [.., before, stop, last] = &rows[..] else { panic!("{} rows", rows.len()) };

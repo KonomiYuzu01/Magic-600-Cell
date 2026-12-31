@@ -11,7 +11,7 @@ use std::ffi::{c_char, c_void};
 use std::mem::size_of;
 
 use c600_render::abi::*;
-use c600_render::api::{CoreAbi, EngineImage, PreparationInput};
+use c600_render::api::{CoreAbi, EngineImage, PreparationInput, StageKind, StagePoll};
 
 /// The exports [`CoreFunctions`] holds, in its field order.
 pub const SYMBOLS: [&str; 31] = [
@@ -125,6 +125,26 @@ pub struct ReferenceFunctions {
     pub reference_stop: unsafe extern "C" fn(*mut c_void, u64) -> i32,
 }
 
+/// ABI 12's calls for a stage of the solver in one view, a table of its own like [`REFERENCE_SYMBOLS`].
+pub const STAGE_SYMBOLS: [&str; 5] = [
+    "sa2_stage_compile_begin",
+    "sa2_stage_compile_poll",
+    "sa2_stage_release",
+    "sa2_view_stages_set",
+    "sa2_view_stage_report",
+];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StageFunctions {
+    pub stage_compile_begin: unsafe extern "C" fn(*mut c_void, u32, *const c_char, u32) -> i32,
+    pub stage_compile_poll: unsafe extern "C" fn(*mut c_void, *mut u64, *mut c_char, u32, *mut u32) -> i32,
+    pub stage_release: unsafe extern "C" fn(*mut c_void, u64) -> i32,
+    pub view_stages_set:
+        unsafe extern "C" fn(*mut c_void, u64, u64, u64, u32, *const u32, u32, *const u32, u32) -> i32,
+    pub view_stage_report: unsafe extern "C" fn(*mut c_void, u64, *mut Sa2ViewStageFrame) -> i32,
+}
+
 pub type RoleStyleSet = unsafe extern "C" fn(*mut c_void, *const Sa2RoleStyle) -> i32;
 
 /// One attached core context. It holds a raw pointer, so it is neither `Send` nor `Sync`: it stays on the thread
@@ -132,6 +152,7 @@ pub type RoleStyleSet = unsafe extern "C" fn(*mut c_void, *const Sa2RoleStyle) -
 pub struct DllCore {
     functions: CoreFunctions,
     references: Option<ReferenceFunctions>,
+    stages: Option<StageFunctions>,
     role_style_set: Option<RoleStyleSet>,
     context: *mut c_void,
 }
@@ -157,7 +178,7 @@ impl DllCore {
         if unsafe { (functions.abi_version)() } != ABI_VERSION {
             return Err(Status::UNSUPPORTED);
         }
-        Ok(DllCore { functions, references: None, role_style_set: None, context })
+        Ok(DllCore { functions, references: None, stages: None, role_style_set: None, context })
     }
 
     /// # Safety
@@ -168,6 +189,16 @@ impl DllCore {
     /// These must be the [`REFERENCE_SYMBOLS`] exports of the same library, valid for this context's lifetime.
     pub unsafe fn bind_references(&mut self, functions: ReferenceFunctions) {
         self.references = Some(functions);
+    }
+
+    /// # Safety
+    /// These must be the [`STAGE_SYMBOLS`] exports of the same library, valid for this context's lifetime.
+    pub unsafe fn bind_stages(&mut self, functions: StageFunctions) {
+        self.stages = Some(functions);
+    }
+
+    fn stages(&self) -> Result<&StageFunctions, Status> {
+        self.stages.as_ref().ok_or(Status::UNSUPPORTED)
     }
 
     fn references(&self) -> Result<&ReferenceFunctions, Status> {
@@ -509,6 +540,53 @@ impl CoreAbi for DllCore {
             )
         }).check()?;
         Ok(frame)
+    }
+
+    fn stage_begin(&mut self, kind: StageKind, hlsl: &str) -> Result<(), Status> {
+        let size = u32::try_from(hlsl.len()).map_err(|_| Status::INVALID_ARGUMENT)?;
+        // SAFETY: the text is live for the call, which copies it.
+        Status(unsafe {
+            (self.stages()?.stage_compile_begin)(self.context, kind as u32, hlsl.as_ptr().cast(), size)
+        }).check()
+    }
+
+    fn stage_poll(&mut self) -> Result<StagePoll, Status> {
+        let mut record = vec![0u8; STAGE_RECORD_BYTES];
+        let (mut handle, mut size) = (0, 0);
+        // SAFETY: the buffer holds the size that is named and both outputs are live.
+        let status = Status(unsafe {
+            (self.stages()?.stage_compile_poll)(
+                self.context, &mut handle, record.as_mut_ptr().cast(), record.len() as u32, &mut size,
+            )
+        });
+        if status != Status::OK && size == 0 {
+            return Err(status);
+        }
+        Ok(match size {
+            0 => StagePoll::Running,
+            _ => StagePoll::Ended { handle: (status == Status::OK && handle != 0).then_some(handle), record: text(&record) },
+        })
+    }
+
+    fn stage_release(&mut self, handle: u64) -> Result<(), Status> {
+        // SAFETY: a call without pointers.
+        Status(unsafe { (self.stages()?.stage_release)(self.context, handle) }).check()
+    }
+
+    fn view_stages_set(&mut self, view: u64, vertex: u64, fragment: u64, overdraw: u32) -> Result<(), Status> {
+        // SAFETY: null arrays of length 0, which the header allows for stages that declare none.
+        Status(unsafe {
+            (self.stages()?.view_stages_set)(
+                self.context, view, vertex, fragment, overdraw, std::ptr::null(), 0, std::ptr::null(), 0,
+            )
+        }).check()
+    }
+
+    fn view_stage_report(&mut self, frame: u64) -> Result<Sa2ViewStageFrame, Status> {
+        let mut row = Sa2ViewStageFrame::new();
+        // SAFETY: a writable sized row.
+        Status(unsafe { (self.stages()?.view_stage_report)(self.context, frame, &mut row) }).check()?;
+        Ok(row)
     }
 
     fn frame_reference(&mut self, frame: u64, pane: u32) -> Result<Sa2ReferenceRow, Status> {

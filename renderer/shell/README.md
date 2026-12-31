@@ -222,6 +222,23 @@ Next steps:
 - the E3 startup log;
 - the owner-machine run of S4 (route B check B1 first), in the one sitting.
 
+## The solver's own 3D view
+
+A pane beside Global and Local that draws the full puzzle through a stage of the solver: a vertex stage (the map from
+four dimensions into three), a fragment stage (the colour), or one of each. The stage is written in 600 Cell Script,
+as an expression or as a `glsl` body (`docs/language/stages.md`). The window has no button for it yet; where the
+button stands comes with K2's later steps.
+
+- The host's `src/own_stage.rs` checks the text, writes the shader text from the checked program itself and has the
+  core compile it on a thread of its own. `ShellAdapters.Own.cs`, `Model/OwnStageView.cs` and `Ui/OwnStagePanel.cs`
+  are the window's side. No call takes shader text.
+- Only that view takes a stage: Global, Local, a preview and a past state are always drawn by the built-in one. Safe
+  mode opens no such view.
+- A stage that the GPU stops for too much work is out for the session (RPI.77): the view goes back to the built-in
+  picture and says why. The limits stand in `src/own_stage_limits.json` (RPI.70, RPI.71).
+- The core comes with functions of its own for this (`sa2_stage_*`, `m6h_bind_stages`); a program built without them
+  says that it cannot draw own stages.
+
 ## The frame (A5 stage 9)
 
 `python renderer/shell/launch.py --out <new folder> --frame` opens the shell with the frame: the chrome library

@@ -536,6 +536,8 @@ internal static partial class Program
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
         tests.AddRange(K2FindTests());
+        // The answers of 31 December 2026 that the program says in words: the filter as a sentence, the record, the two names of a cap.
+        tests.AddRange(K2SayTests());
         // K2: a command opens the panel that it needs, and the fields that take plain keys.
         tests.AddRange(K2RevealTests());
         // K2 gap package 7: the draft of the open solve.
@@ -574,6 +576,8 @@ internal static partial class Program
         tests.AddRange(K2CrossingTests());
         // K2: look at an earlier state of the solve in the window.
         tests.AddRange(K2PastViewTests());
+        // K2 step 5: stages of the solver's own in the solver's own 3D view.
+        tests.AddRange(K2OwnStageTests());
         // K2: macros go into a file and come back, the window's half.
         tests.AddRange(K2MacroFilesTests());
         // K2: the live list of repairs in the window (Jumble).
@@ -596,6 +600,10 @@ internal static partial class Program
         tests.AddRange(K2TrueWordsTests());
         // K2 tips (A-38, A-39): one placement rule and list instructions in the head.
         tests.AddRange(K2TipsTests());
+        // K2 group B (Q9.4): F1 cursor reference, wrong-name suggestions, find/replace, wrapping.
+        tests.AddRange(K2LookupTests());
+        // k2-b-finder: Q3.3 (in-place forms, prerequisites, CallLine round-trip) and Q3.2 (unified finder, Ctrl+K).
+        tests.AddRange(K2FinderTests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

@@ -1,0 +1,230 @@
+{
+ "format": "magic600-stage3-scenario-rules/1",
+ "about": [
+  "What tools/stage3/build_scenarios.py may say about a command in a context, and where that is written.",
+  "In each context the rules are tried from the top and the first that matches a row is taken. A context with `as` then goes on with the other context's rules. A row that no rule matches stops the build.",
+  "`match` names fields of the row in docs/progress/1.0/command-table.json: every field named has to fit, and one value of each list is enough. `id` takes a trailing `*`. An empty match fits every row.",
+  "A rule states an outcome with its sources, or names the question that has to be answered first with `ask`. It does both when the refusal is stated and its code is not. To answer a question, put `expect`, `says` and `sources` in the place of `ask` in its rules, delete the question, and build the catalogue again."
+ ],
+ "terminals": {
+  "commit": "committed",
+  "workspace": "completed(workspace)",
+  "query": "completed(query)",
+  "view": "completed(view_published)",
+  "file": "completed(file)",
+  "app": "completed(app)"
+ },
+ "always": {
+  "says": "Whatever the outcome: the invocation gets exactly one typed terminal receipt, a refusal carries a typed reason and changes nothing, the control's availability on the screen agrees with the answer, and the full-state hash changes only with a committed receipt.",
+  "sources": ["KN5.6", "KN5.21", "LI.7", "LI.10", "KN0.2"]
+ },
+ "contexts": [
+  {
+   "id": "standard",
+   "title": "Standard puzzle",
+   "setup": "A saved solve of 600-cell-Full that never had Jumble on. No preview is pending, no job and no recording runs, no customisation overlay is loaded. The move history, the workspace edits and the layout history each hold a step to undo and a step to redo.",
+   "outcomes": [
+    {"id": "execute-without-preview", "match": {"id": ["operation.execute"]}, "expect": "refused", "codes": ["KN5:stale.no_fresh_preview"], "says": "No preview is presented, so there is nothing to commit.", "sources": ["ONE.39", "ONE.41", "table:operation.execute"]},
+    {"id": "stop-without-recording", "match": {"id": ["recording.stop"]}, "expect": "refused", "codes": ["EV4:input.recording_state"], "says": "No recording runs.", "sources": ["table:recording.stop", "EV4.22"]},
+    {"id": "no-preview", "match": {"id": ["operation.preview.cancel", "view.preview.open", "view.preview.scrub"]}, "ask": "no-preview"},
+    {"id": "no-job", "match": {"id": ["job.stop"]}, "ask": "no-job"},
+    {"id": "jumble-on", "match": {"id": ["jumble.on"]}, "expect": "depends", "codes": ["KN5:input.jumble_on_labels_only"], "says": "Committed if a valid exit root with its suffix, or a retained word from the solved state, can be replayed to the present labels. Labels alone are refused.", "sources": ["table:jumble.on", "JI.27", "JI.29"]},
+    {"id": "jumble-off-when-off", "match": {"id": ["jumble.off"]}, "ask": "mode-already-set"},
+    {"id": "menu-twist-when-off", "match": {"id": ["jumble.twist.menu"]}, "expect": "depends", "codes": ["KN5:input.menu_word_needs_jumble_on"], "says": "A retained item of the menu commits as the same retained turn. A jumble item is refused.", "sources": ["JI.35", "table:jumble.twist.menu"]},
+    {"id": "menu-word-when-off", "match": {"id": ["jumble.word.commit"]}, "expect": "refused", "codes": ["KN5:input.menu_word_needs_jumble_on"], "says": "The row checks that Jumble is on before any write.", "sources": ["table:jumble.word.commit", "LG2.8"]},
+    {"id": "jumble-rows-when-off", "match": {"id": ["jumble.*"]}, "ask": "jumble-rows-with-jumble-off"},
+    {"id": "preview", "match": {"id": ["operation.preview"]}, "expect": "completes", "terminal": "completed(preview_ready)", "says": "One immutable preview stands in the pending slot. A word that conflicts with protection still gets its preview, with the conflict shown.", "sources": ["LI.10", "KN5.9", "KN5.11"]},
+    {"id": "by-kind", "match": {}, "expect": "completes", "says": "With valid arguments, the row's own place in focus and its gates met, the row ends with the terminal of its kind.", "sources": ["LI.10", "KN5.21"]}
+   ]
+  },
+  {
+   "id": "jumble_off",
+   "title": "Jumble off",
+   "setup": "A solve that had Jumble on and left it through jumble.off at a label checkpoint, so that it carries an exit record. Mode is jumble_off; everything else as in the standard context.",
+   "as": "standard",
+   "as_says": "Jumble off serves the labels of 600-cell-Full unchanged, so the row answers as on the standard puzzle.",
+   "as_sources": ["ONE.59", "JI.34"],
+   "outcomes": []
+  },
+  {
+   "id": "jumble_on",
+   "title": "Jumble on",
+   "setup": "A solve with Jumble on after some jumble turns: pieces are off the lattice, and one blocked and one free cap are known. No preview is pending, no job and no recording runs. Give rows that take a word a menu word.",
+   "as": "standard",
+   "as_says": "With Jumble on only the retained workflow tools are refused; every other row answers as in the standard context.",
+   "as_sources": ["LG2.8", "LI.10"],
+   "outcomes": [
+    {"id": "on-when-on", "match": {"id": ["jumble.on"]}, "ask": "mode-already-set"},
+    {"id": "off-at-checkpoint", "match": {"id": ["jumble.off"]}, "expect": "depends", "codes": ["KN5:input.jumble_off_pieces_off_lattice", "KN5:input.jumble_off_nu_nonzero", "KN5:input.jumble_off_not_shown_reachable"], "says": "Committed only at an exact, reachable label checkpoint. Otherwise refused with the fact that fails, and no correction is proposed.", "sources": ["table:jumble.off", "JI.27", "JI.39"]},
+    {"id": "scramble-staged", "match": {"id": ["jumble.scramble"]}, "expect": "completes", "says": "The scramble is staged and hidden; the puzzle changes only with operation.preview and operation.execute. The row waits for an approved policy, and the owner set it on 25 December 2026: 10,000 ordinary turns, then 1,000 jumble steps by default.", "sources": ["table:jumble.scramble", "JI.38", "JI.31", "docs/wiki/decisions/owner-decisions-2026-12-25-wiring-card.md"]},
+    {"id": "nu-partial", "match": {"id": ["jumble.nu"]}, "expect": "completes", "says": "Off the lattice the answer is a typed 'undefined' with its reason. It is not an error and never a zero.", "sources": ["table:jumble.nu", "KN0.4", "JI.13"]},
+    {"id": "setup-search-needs-off", "match": {"id": ["setup.search"]}, "expect": "refused", "codes": ["KN5:input.retained_tool_needs_jumble_off"], "says": "Guarded setups and buffers are a retained workflow tool, and those require Jumble off.", "sources": ["LB2.1", "LG2.8"]},
+    {"id": "menu-turn", "match": {"id": ["jumble.twist.menu", "jumble.word.commit"]}, "expect": "completes", "says": "Under pose classification and pose protection the turn or the word commits as one journal action. A blocked turn is refused and changes nothing.", "sources": ["JI.35", "JI.27", "KN2.8"]},
+    {"id": "jumble-rows", "match": {"id": ["jumble.*"]}, "expect": "completes", "says": "The jumbling row answers by its kind, pinned to the model, the menu and the revision.", "sources": ["JI.33", "LI.10"]},
+    {"id": "amended-word-rows", "match": {"id": ["macro.add", "macro.save", "operation.check"]}, "expect": "completes", "says": "The row takes a menu word as well as a retained one.", "sources": ["JI.32", "LI.10"]},
+    {"id": "mode-aware-history", "match": {"id": ["session.undo", "session.redo", "session.rollback", "session.checkpoint.save", "session.checkpoint.restore", "session.branch.select"]}, "expect": "completes", "says": "The transition follows the recorded action, a crossing of the mode included: undoing the entry leaves Jumble off, redoing it turns Jumble on.", "sources": ["JI.34", "JI.27", "JI.28"]},
+    {"id": "replacement", "match": {"id": ["session.reset", "file.log.import"]}, "expect": "completes", "says": "A replacement action: every earlier exit record is void and the mode is off afterwards.", "sources": ["JI.27", "JI.30"]},
+    {"id": "history-views", "match": {"id": ["view.pin", "view.open", "view.compare.wipe"]}, "expect": "depends", "codes": [], "says": "Completes for the committed state, a preview or a saved reference. Bound to a history position it is unavailable in a Jumble session.", "ask": "refusal-code", "sources": ["ADR-D03.16", "LI.10"]},
+    {"id": "filters", "match": {"id": ["filter.preview", "filter.apply"]}, "expect": "completes", "says": "The filter rows work on engine results at one revision.", "sources": ["JI.34", "LI.41"]},
+    {"id": "retained-orbits", "match": {"id": ["orbit.switch", "view.recommendations", "target.current.set", "target.next.set", "target.next.activate", "target.next.clear", "target.frame.set", "view.cycle.mode", "view.cycle.select", "view.cycle.page", "view.forecast.select", "view.effect.scope", "intent.set"]}, "ask": "retained-tools-with-jumble-on"},
+    {"id": "retained-setups", "match": {"id": ["setup.row.use", "buffer.assign", "buffer.analyse", "view.entry_slots"]}, "ask": "retained-tools-with-jumble-on"},
+    {"id": "retained-residuals", "match": {"id": ["view.residuals", "session.completion"]}, "ask": "retained-tools-with-jumble-on"},
+    {"id": "retained-blocks", "match": {"id": ["block.*", "worksheet.*", "reference.set", "operation.reuse", "operation.cleanup.from_prepare"]}, "ask": "retained-tools-with-jumble-on"},
+    {"id": "retained-macros", "match": {"id": ["macro.compare", "macro.compose", "macro.operand.set", "macro.replace", "macro.variant.create", "macro.reference.check", "macro.library.check"]}, "ask": "retained-tools-with-jumble-on"},
+    {"id": "retained-endgame", "match": {"id": ["endgame.*"]}, "ask": "retained-tools-with-jumble-on"},
+    {"id": "retained-protection", "match": {"id": ["protection.*"]}, "ask": "retained-tools-with-jumble-on"},
+    {"id": "retained-turns", "match": {"id": ["twist.apply", "operation.phase.append_twist", "session.scramble", "session.undo.partial"]}, "ask": "retained-turns-with-jumble-on"}
+   ]
+  },
+  {
+   "id": "no_solve",
+   "title": "No solve open",
+   "setup": "The program is started, its start page stands, and no solve is open.",
+   "outcomes": [
+    {"id": "start-rows", "match": {"id": ["session.new", "session.resume", "session.practice", "file.log.check", "file.log.import", "app.exit", "app.reconnect"]}, "ask": "no-solve-start"},
+    {"id": "document-rows", "match": {"id": ["file.document.*"]}, "ask": "no-solve-documents"},
+    {"id": "design-rows", "match": {"undo": ["layout"]}, "ask": "no-solve-design"},
+    {"id": "commit-rows", "match": {"kind": ["commit"]}, "ask": "no-solve-commit"},
+    {"id": "workspace-rows", "match": {"kind": ["workspace"]}, "ask": "no-solve-workspace"},
+    {"id": "query-rows", "match": {"kind": ["query"]}, "ask": "no-solve-query"},
+    {"id": "view-rows", "match": {"kind": ["view"]}, "ask": "no-solve-view"},
+    {"id": "file-app-rows", "match": {"kind": ["file", "app"]}, "ask": "no-solve-file-app"}
+   ]
+  },
+  {
+   "id": "read_only",
+   "title": "Read-only",
+   "setup": "The session is in read-only recovery: the fate of a commit could not be established, so recovery allows only reads. Take a copy of a solve whose last journal record is cut off; never a solve of the owner's.",
+   "as": "standard",
+   "as_says": "Reads go on in recovery, and jobs are admitted for reads.",
+   "as_sources": ["ONE.70", "KN5.23"],
+   "outcomes": [
+    {"id": "no-commit", "match": {"kind": ["commit"]}, "expect": "refused", "codes": ["KN5:unknown_outcome.read_only_recovery"], "says": "No commit in recovery, and no automatic retry.", "sources": ["KN5.23", "ONE.70", "code:KN5:unknown_outcome.read_only_recovery"]},
+    {"id": "no-proposal", "match": {"id": ["operation.preview"]}, "expect": "refused", "codes": ["KN5:unknown_outcome.read_only_recovery"], "says": "No proposal in recovery.", "sources": ["KN5.23", "ONE.70", "code:KN5:unknown_outcome.read_only_recovery"]},
+    {"id": "resume", "match": {"id": ["session.resume"]}, "ask": "read-only-resume"},
+    {"id": "workspace-rows", "match": {"kind": ["workspace"]}, "ask": "read-only-workspace"},
+    {"id": "view-rows", "match": {"kind": ["view"]}, "ask": "read-only-view"},
+    {"id": "file-app-rows", "match": {"kind": ["file", "app"]}, "ask": "read-only-file-app"}
+   ]
+  },
+  {
+   "id": "preview_open",
+   "title": "A preview open",
+   "setup": "As the standard context, with one preview pending: built from the present draft, presented on the screen, fresh, and past its settle interval.",
+   "as": "standard",
+   "as_says": "A pending preview closes no row: availability reads the row's own gates.",
+   "as_sources": ["KN5.6", "KN5.11"],
+   "outcomes": [
+    {"id": "execute", "match": {"id": ["operation.execute"]}, "expect": "completes", "says": "The presented preview commits as one journal action, after the freshness, state-hash and protection checks.", "sources": ["table:operation.execute", "KN5.14", "KN5.16"]},
+    {"id": "preview-rows", "match": {"id": ["operation.preview.cancel", "view.preview.open", "view.preview.scrub"]}, "expect": "completes", "says": "The row acts on the pending preview it names.", "sources": ["LI.10", "ONE.38"]}
+   ],
+   "effects": [
+    {"id": "committed", "match": {"id": ["operation.execute"]}, "says": "The pending preview is the one committed, and it has ended.", "sources": ["ONE.38", "ONE.49"]},
+    {"id": "cancelled", "match": {"id": ["operation.preview.cancel"]}, "says": "The preview is cancelled and the draft stays.", "sources": ["ONE.38", "ONE.35"]},
+    {"id": "replaced", "match": {"id": ["operation.preview"]}, "says": "A finished replacement takes the slot under a new ID and the old preview can no longer be committed. A refused or failed proposal leaves the old one as it was.", "sources": ["KN5.11", "ADR-D01.9"]},
+    {"id": "own-preview", "match": {"id": ["operation.preview.commit"]}, "says": "The row's own preview replaces the pending one and commits. If a check fails, it stays pending and uncommitted.", "sources": ["table:operation.preview.commit", "ADR-D01.12"]},
+    {"id": "by-undo-target", "match": {"id": ["session.undo", "session.redo", "session.rollback"]}, "says": "If the target is a journal action, the state revision moves and the preview is discarded. If it is a workspace action, the preview stays unless that action changed protection or a record that the preview was resolved from.", "sources": ["ONE.40", "ONE.49", "LI.26", "KN0.8"]},
+    {"id": "no-state-move", "match": {"id": ["layout.undo", "layout.redo", "session.checkpoint.save"]}, "says": "The state revision does not move, so the preview stays fresh.", "sources": ["KN0.2", "KN0.8", "JI.27", "ADR-D01.14"]},
+    {"id": "session-switch", "match": {"id": ["session.new", "session.resume", "session.practice"]}, "ask": "preview-at-session-switch"},
+    {"id": "refused-commit", "match": {"id": ["jumble.word.commit"]}, "says": "The refusal has no effect: the preview stays fresh.", "sources": ["LI.7", "KN5.11"]},
+    {"id": "discarded", "match": {"kind": ["commit"]}, "says": "A commit that is done moves the state revision and discards the pending preview; the draft stays. A refused one leaves the preview as it was.", "sources": ["ONE.40", "ONE.49", "ONE.35", "LI.7"]},
+    {"id": "protection", "match": {"id": ["protection.*"]}, "says": "The change of protection makes the preview stale: the commit key is dead, and operation.execute is refused with KN5:stale.revision_changed.", "sources": ["table:protection.policy.set", "KN0.8", "ONE.39", "code:KN5:stale.revision_changed"]},
+    {"id": "draft", "match": {"id": ["operation.phase.edit", "operation.phase.append_twist", "operation.cleanup.from_prepare", "operation.new", "operation.reuse", "macro.add", "setup.row.use", "session.scramble", "worksheet.load"]}, "says": "The draft that the preview was built from has changed, so the old preview can no longer be committed. It is stale, or the live rebuild has replaced it under a new ID.", "sources": ["KN0.8", "ONE.39", "ADR-D01.66", "ADR-D01.9"]},
+    {"id": "exit", "match": {"id": ["app.exit"]}, "says": "The preview dies with the engine epoch. After the next start there is none, and the draft is still there.", "sources": ["ONE.43"]},
+    {"id": "transient", "match": {"id": ["transient.close"]}, "says": "Closing a transient never cancels the preview and never drops the draft.", "sources": ["table:transient.close", "ONE.35"]},
+    {"id": "unread-edit", "match": {"kind": ["workspace"]}, "says": "The preview stays fresh, unless the row wrote a record that the preview was resolved from.", "sources": ["KN0.8", "ONE.39"]},
+    {"id": "kept", "match": {}, "says": "The preview stays pending and fresh.", "sources": ["KN0.8", "ONE.39"]}
+   ]
+  },
+  {
+   "id": "program_running",
+   "title": "A program running",
+   "setup": "As the standard context, with one job of the solver's own program running in the program lane. It reads the present revision and is not pinned by digest.",
+   "as": "standard",
+   "as_says": "No row waits for a running job, and none has a not-busy gate.",
+   "as_sources": ["KN7.2", "KN7.12", "ONE.45"],
+   "outcomes": [
+    {"id": "stop", "match": {"id": ["job.stop"]}, "expect": "completes", "says": "The receipt acknowledges the request; it does not say that the job has ended.", "sources": ["table:job.stop", "KN7.6", "LI.10"]},
+    {"id": "second-program", "match": {"lane": ["program"]}, "expect": "depends", "codes": ["KN7:busy.lane_full"], "says": "Runs beside the first while the program lane has room. Above the host's declared capacity it is refused.", "sources": ["KN7.2", "LI.22"]}
+   ],
+   "effects": [
+    {"id": "stopped", "match": {"id": ["job.stop"]}, "says": "The job named then ends as cancelled with KN7:cancelled.by_user, and what it did not cover is never reported as a negative result.", "sources": ["KN7.4", "KN7.6", "code:KN7:cancelled.by_user"]},
+    {"id": "exit", "match": {"id": ["app.exit"]}, "ask": "exit-with-a-job"},
+    {"id": "session-switch", "match": {"id": ["session.new", "session.resume", "session.practice"]}, "ask": "job-at-session-switch"},
+    {"id": "by-undo-target", "match": {"id": ["session.undo", "session.redo", "session.rollback"]}, "says": "The undo goes ahead at once. If it moves the state revision, the job is cancelled with KN7:cancelled.revision_replaced; after a workspace action it goes on.", "sources": ["KN5.20", "KN5.18", "ONE.49", "code:KN7:cancelled.revision_replaced"]},
+    {"id": "no-state-move", "match": {"id": ["layout.undo", "layout.redo", "session.checkpoint.save"]}, "says": "The row goes ahead at once and the job goes on, because the state revision does not move.", "sources": ["KN0.2", "KN7.12", "ONE.49"]},
+    {"id": "refused-commit", "match": {"id": ["operation.execute", "jumble.word.commit"]}, "says": "The refusal has no effect: the job goes on.", "sources": ["LI.7"]},
+    {"id": "replaced", "match": {"kind": ["commit"]}, "says": "The commit goes ahead at once and does not wait for the job. The job is cancelled with KN7:cancelled.revision_replaced and makes no negative claim. A file job or a job pinned by digest would finish.", "sources": ["KN5.18", "ONE.45", "ONE.49", "KN7.4", "KN7.5", "code:KN7:cancelled.revision_replaced"]},
+    {"id": "goes-on", "match": {}, "says": "The row does not wait for the job, and the job goes on.", "sources": ["KN7.2", "KN7.12"]}
+   ]
+  },
+  {
+   "id": "safe_mode",
+   "title": "Safe mode",
+   "setup": "The program is started in safe mode on the solve of the standard context, with a customisation overlay on the disk that a usual start would load.",
+   "outcomes": [
+    {"id": "own-code", "match": {"id": ["recording.*", "panel.mount", "panel.unmount", "file.document.compile", "research.check.run", "research.run.reproduce"]}, "ask": "safe-mode-own-code"},
+    {"id": "own-settings", "match": {"undo": ["layout"]}, "ask": "safe-mode-own-settings"},
+    {"id": "everything-else", "match": {}, "ask": "safe-mode-rest"}
+   ]
+  }
+ ],
+ "questions": [
+  {"id": "refusal-code", "asks": "Which code does the refusal carry: a file that was not checked or has changed since, a commit while the explore state is on, a history view in a Jumble session?", "see": "The refusals are stated and chapter 13 has no row for any of the three. For the explore state the command layer uses the draft code KN5:capability.commits_paused (rust/c600-command/src/receipt.rs)."},
+  {"id": "undo-of-a-new-session", "asks": "What does session.undo do right after session.new or session.practice?", "see": "The table gives both rows the undo class journal. No clause says whether the undo returns to the session that was open before, or stays in the new one with nothing to undo."},
+  {"id": "no-preview", "asks": "What does a row that acts on a preview answer when none is pending?", "see": "KN5.11 and ONE.38 say that one preview at most is pending; no clause names the refusal for cancelling, opening or scrubbing a preview that is not there. KN5:stale.preview_replaced is defined for a commit token only."},
+  {"id": "no-job", "asks": "What does job.stop answer when no job runs, or when the job it names has ended?", "see": "The note on the row says only that acceptance is not completion. ADR-D03.53 arms the stop only while a job runs, which covers Esc and not the row."},
+  {"id": "mode-already-set", "asks": "What does jumble.on answer when Jumble is on, and jumble.off when it is off?", "see": "JI.27 gives the transitions between the modes and none within one."},
+  {"id": "jumble-rows-with-jumble-off", "asks": "With Jumble off, are the jumble queries, jumble.twist.append and jumble.scramble refused, and with which code?", "see": "LG2.8 requires Jumble on for applying or proposing a menu word. The table's `reads.codes` gives a program's jumbling reads KN5:input.menu_word_needs_jumble_on in this mode; no clause says that the command rows share it. jumble.correction.lookup reads fixed model data and may need no mode."},
+  {"id": "retained-tools-with-jumble-on", "asks": "Which of these rows are the retained workflow tools that require Jumble off, and which stay open with Jumble on?", "see": "LB2.1 names the tools by library entry (orbit catalogue, guarded setups and buffers, residuals and completion, blocks and work sheets, macro analysis, protection) and not by command row. Those that count are refused with KN5:input.retained_tool_needs_jumble_off. ADR-D02.6 draws the strip and the rail as undefined while N > 0, which speaks for some rows staying open."},
+  {"id": "retained-turns-with-jumble-on", "asks": "With Jumble on, does a retained turn, a retained draft step, the retained scramble or a step back inside an entry go through, and as what journal action?", "see": "JI.35 routes the retained items of jumble.twist.menu by mode. JI.27 says that no word made with Jumble on is tagged as a retained move, and the note on session.undo.partial says that it journals as one."},
+  {"id": "no-solve-start", "asks": "Which rows does the start page offer, and what do they answer with no session to name?", "see": "The table gives session.new, session.resume and session.practice a session argument. CM.21 and ADR-D01.79 say that the live session is always open, so neither describes a program without one."},
+  {"id": "no-solve-documents", "asks": "Can a document be opened, edited, saved and compiled while no solve is open?", "see": "ADR-D01.79 describes documents as tabs beside the live session's tab."},
+  {"id": "no-solve-design", "asks": "Do the settings of the look, the keys, the layout and the sound work before a solve is open, and which layout history do they enter?", "see": "ADR-D01.14 keeps the layout history in the session store."},
+  {"id": "no-solve-commit", "asks": "With which code is a commit row refused when no solve is open?", "see": "KN4:input.unknown_session is defined for a session that does not exist, not for none being open."},
+  {"id": "no-solve-workspace", "asks": "With which code is a workspace row refused when no solve is open, and does any stay open?", "see": "The workspace belongs to the session (KN0.2)."},
+  {"id": "no-solve-query", "asks": "Which queries read model data only and stay open, and with which code are the others refused?", "see": "The table marks no row as reading model data only. structure.find, structure.compare and grip.members look like candidates."},
+  {"id": "no-solve-view", "asks": "Which view rows stay open when no solve is open?", "see": "ADR-D02.12 gives Local an empty state while no state is bound. help.open and command.find look like candidates."},
+  {"id": "no-solve-file-app", "asks": "What do the export rows, job.stop and object.copy answer when no solve is open?", "see": "No clause found."},
+  {"id": "read-only-resume", "asks": "What does session.resume answer in read-only recovery, and what ends the recovery?", "see": "The note on the row says that it owns recovery admission. LI.30 lists what a lookup answers and not how the state is left."},
+  {"id": "read-only-workspace", "asks": "Is a workspace row refused in read-only recovery, and with KN5:unknown_outcome.read_only_recovery?", "see": "ONE.70 and KN5.23 allow only reads. Chapter 13 gives the code for a proposal or a commit and does not name workspace edits."},
+  {"id": "read-only-view", "asks": "Do view rows go on in read-only recovery?", "see": "ONE.70 says that reads go on and names no views."},
+  {"id": "read-only-file-app", "asks": "Can the solver export, back up, save a document or exit in read-only recovery?", "see": "ONE.70 admits jobs only for reads. An export reads the session and writes another file."},
+  {"id": "preview-at-session-switch", "asks": "What becomes of the pending preview when another session is opened, and does the program ask first?", "see": "ONE.40 discards a preview when its own session's state revision moves. ONE.43 ends it with the engine epoch. A change of session is named in neither."},
+  {"id": "job-at-session-switch", "asks": "What becomes of a running program when another session is opened?", "see": "ONE.49 covers a change of the state revision within one session."},
+  {"id": "exit-with-a-job", "asks": "Does app.exit wait for a running program, stop it, or ask?", "see": "KN7.6 makes cancellation cooperative; no clause ties it to the exit."},
+  {"id": "safe-mode-own-code", "asks": "In safe mode, are the solver's scripts, recordings and panels refused, or only not loaded at the start?", "see": "ADR-D01.30 makes a safe-mode start part of the contract and says no more. The owner decision of 11 December 2026 (docs/wiki/decisions/owner-decisions-2026-12-11-customisation-overlay.md) and docs/progress/1.0/k2-plan.md, \"With wiring round 1: the customisation overlay\", say more."},
+  {"id": "safe-mode-own-settings", "asks": "In safe mode, can the look, the keys and the layout be changed, and is the change written to the overlay that was left out?", "see": "As safe-mode-own-code. ADR-D01.30 does not say."},
+  {"id": "safe-mode-rest", "asks": "Does every other row answer in safe mode as it does in the standard context, with the shipped settings?", "see": "docs/progress/1.0/k2-plan.md, \"With wiring round 1: the customisation overlay\", wants the six flows and every reference script to pass in safe mode, which suggests yes. No ADR states it."}
+ ],
+ "row_checks": [
+  {"id": "palette", "match": {}, "says": "The palette finds the row by its label and by its id. While the row is unavailable it keeps its place and shows the full typed reason.", "sources": ["ADR-D01.17", "ADR-D01.18", "KN5.6"]},
+  {"id": "form", "match": {}, "says": "With an argument that the row does not have, it is refused and nothing runs.", "codes": ["KN5:input.argument_form"], "sources": ["code:KN5:input.argument_form", "LI.7"]},
+  {"id": "confirm", "match": {"gate": ["confirm"]}, "says": "Without the solver's explicit confirmation the row is refused and changes nothing.", "codes": ["KN5:input.confirmation_required"], "sources": ["code:KN5:input.confirmation_required", "LI.26"]},
+  {"id": "file-check", "match": {"gate": ["file_check"]}, "says": "The row is refused if the file was not checked, or if its bytes changed after the check.", "codes": [], "ask": "refusal-code", "sources": ["CM.21"]},
+  {"id": "model-match", "match": {"gate": ["model_match"]}, "says": "With another model, menu, order digest or contract revision the row is refused.", "codes": ["KN1:input.identity_mismatch"], "sources": ["code:KN1:input.identity_mismatch"]},
+  {"id": "protection", "match": {"gate": ["protection"]}, "says": "With an orbit or a piece protected that the operation would move, the row is refused and head and state stay.", "codes": ["KN2:protection.orbit_would_move", "KN2:protection.piece_would_move"], "sources": ["ONE.33", "KN5.16", "code:KN2:protection.orbit_would_move"]},
+  {"id": "fresh-preview", "match": {"gate": ["fresh_preview"]}, "says": "After a change of protection or of a record that the preview read, the commit is refused.", "codes": ["KN5:stale.revision_changed"], "sources": ["ONE.39", "KN0.8", "code:KN5:stale.revision_changed"]},
+  {"id": "fresh-filter-preview", "match": {"gate": ["fresh_filter_preview"]}, "says": "After the state revision moved, or a record that the filter read changed, the row is refused. An unread workspace edit does not stop it.", "codes": ["KN5:stale.filter_preview"], "sources": ["LI.41", "KN0.9"]},
+  {"id": "token-once", "match": {"kind": ["commit"]}, "says": "The same solver-action token does not commit twice: a new invocation with a used token is refused.", "codes": ["KN5:stale.token_used"], "sources": ["LI.6", "code:KN5:stale.token_used"]},
+  {"id": "not-from-a-run", "match": {"kind": ["commit"]}, "says": "A running program that asks for the row is refused.", "codes": ["KN5:capability.commit_row_refused"], "sources": ["ONE.3", "ONE.4", "code:KN5:capability.commit_row_refused"]},
+  {"id": "explore-pauses", "match": {"kind": ["commit"]}, "except": {"id": ["layout.undo", "layout.redo"]}, "says": "While the explore state is on, the row is refused before its token is spent.", "codes": [], "ask": "refusal-code", "sources": ["table:explore.set", "ADR-D01.39"]},
+  {"id": "hint", "match": {"action_guard": ["action_hint"]}, "says": "If another durable action came after the hint was read, the row is refused.", "codes": ["KN5:stale.undo_superseded"], "sources": ["LI.26", "code:KN5:stale.undo_superseded"]},
+  {"id": "undo-new-session", "match": {"id": ["session.new", "session.practice"]}, "ask": "undo-of-a-new-session"},
+  {"id": "undo-journal", "match": {"undo": ["journal"]}, "except": {"id": ["session.new", "session.practice", "session.undo", "session.redo", "session.rollback"]}, "says": "One session.undo takes the whole action back to the full-state hash before it, and one session.redo restores it. layout.undo does not reach it.", "sources": ["LI.26", "ADR-D01.14", "KN5.19"]},
+  {"id": "undo-workspace", "match": {"undo": ["workspace"]}, "says": "One session.undo takes the edit back with head, state revision and puzzle hash unchanged. layout.undo does not reach it.", "sources": ["LI.26", "ADR-D01.14"]},
+  {"id": "undo-layout", "match": {"undo": ["layout"]}, "except": {"id": ["layout.undo", "layout.redo"]}, "says": "One layout.undo takes the change back. session.undo does not reach it.", "sources": ["ADR-D01.14"]},
+  {"id": "undo-none", "match": {"undo": ["none"]}, "except": {"id": ["session.checkpoint.save", "session.resume"]}, "says": "The row adds no step to either history: both undo targets are the same before and after.", "sources": ["ADR-D01.14", "LI.9"]},
+  {"id": "job", "match": {"job": [true]}, "says": "The row runs as a job: the program stays responsive, job.stop can stop it, and a stopped job makes no negative claim.", "sources": ["docs/progress/1.0/command-table.md", "KN7.4", "KN7.6"]},
+  {"id": "slot-map-kept", "match": {"slot_map": ["preserve"]}, "says": "The grip's slot map is the same before and after.", "sources": ["docs/progress/1.0/command-table.md"]},
+  {"id": "slot-map-new", "match": {"slot_map": ["rebind"]}, "says": "The row installs the new slot map, and session.undo brings the old one back.", "sources": ["docs/progress/1.0/command-table.md", "CM.5"]},
+  {"id": "held-key-repeats", "match": {"repeat": [true]}, "says": "A held key repeats the row.", "sources": ["CM.6"]},
+  {"id": "held-key-once", "match": {"repeat": [false]}, "says": "A held key invokes the row once.", "sources": ["CM.6"]}
+ ],
+ "read_checks": [
+  {"id": "served", "match": {}, "says": "A program with the read grant gets the answer in the form that the table gives, at the declared tariff.", "sources": ["KN2.4"]},
+  {"id": "argument", "match": {"argued": [true]}, "says": "A malformed argument is refused before the tariff is charged.", "codes": ["KN5:input.argument_form"], "sources": ["code:KN5:input.argument_form"]},
+  {"id": "needs-jumble-off", "match": {"puzzle": ["Full"]}, "says": "With Jumble on the read is refused.", "codes": ["KN5:input.retained_tool_needs_jumble_off"], "sources": ["LG2.8", "code:KN5:input.retained_tool_needs_jumble_off"]},
+  {"id": "needs-jumble-on", "match": {"puzzle": ["jumbling"]}, "says": "With Jumble off the read is refused.", "codes": ["KN5:input.menu_word_needs_jumble_on"], "sources": ["LG2.8", "code:KN5:input.menu_word_needs_jumble_on"]}
+ ]
+}

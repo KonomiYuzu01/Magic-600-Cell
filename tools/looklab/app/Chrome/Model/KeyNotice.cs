@@ -34,6 +34,10 @@ public static class KeyNotice
         return string.Equals(said, label, StringComparison.Ordinal) ? "" : said;
     }
 
+    // Whether a key's line ends with these words, whole or cut: "key · label · result".
+    public static bool Repeats(string line, string said) => line.Split(Separator) is { Length: > 2 } parts
+        && string.Join(" ", said.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Contains(parts[^1].TrimEnd('…'), StringComparison.Ordinal);
+
     // ADR-D03 D6 (ADR-D03.37; T4-Q7): the command bar's echo, shown where the bar was: the call as the console writes
     // it, then what its handler said. A line the bar could not read is shown as it was typed.
     public static string Echo(string call, string? label, string? result)

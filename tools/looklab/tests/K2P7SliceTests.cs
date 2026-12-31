@@ -58,7 +58,7 @@ internal static partial class Program
         for (int frame = 0; frame < 3; frame++) Check(!window.Frame() && window.Slice.Ghost && window.Slice.InAir == new NamedTwist(150, 2, .4), "the slice left its place before its verdict");
         Equal((window.Asked.Count, window.Kept.Entries.Count, window.Slice.Refusal), (4, 0, null), "a check that is pending said something");
         Check(!window.Line(1149).Contains("checking", StringComparison.Ordinal), "a short check has no words");
-        Check(window.Line(1150).EndsWith(" · checking twist 2", StringComparison.Ordinal), "a long check says so: " + window.Line(1150));
+        Check(window.Line(1150).EndsWith(" · checking C151(acb)", StringComparison.Ordinal), "a long check says so: " + window.Line(1150));
         window.Says = K2P7Yes(150);
         Check(window.Frame() && window.Down, "a yes leaves the slice in the air");
         Check(window.Kept.Entries.Single() is CheckRow { Item: 2, Check: { Nc: 2, DeltaN: -4 } } && window.Slice.Refusal == null, "the check is not in the list");
@@ -91,8 +91,8 @@ internal static partial class Program
     {
         var window = new K2P7Window { Says = K2P7No(150, "7,1000,9") };
         window.LetGo(2);
-        Equal((window.Down, window.Slice.Refusal), (true, "Twist 2 cannot turn: 3 pieces cross the cut."));
-        Check(window.Line(1000).EndsWith(" · Twist 2 cannot turn: 3 pieces cross the cut.", StringComparison.Ordinal), window.Line(1000));
+        Equal((window.Down, window.Slice.Refusal), (true, "C151(acb) cannot turn: 3 pieces cross the cut."));
+        Check(window.Line(1000).EndsWith(" · C151(acb) cannot turn: 3 pieces cross the cut.", StringComparison.Ordinal), window.Line(1000));
         Equal(window.Slice.Crossing, "Pieces that cross the cut: pc0007 pc1000 pc0009");
         Equal(KeptChecks.Cells((CheckRow)window.Kept.Entries.Single())[2], "undefined", "the row of a blocked turn has a number");
         // The refusal is of that state and that cap.
@@ -102,7 +102,7 @@ internal static partial class Program
         window.Revision = 300; window.Frame();
         Check(!window.Line(1000).Contains("cannot turn", StringComparison.Ordinal), "the refusal comes back");
         window.Says = K2P7No(150, "7"); window.LetGo(2);
-        Equal(window.Slice.Refusal, "Twist 2 cannot turn: 1 piece crosses the cut.");
+        Equal(window.Slice.Refusal, "C151(acb) cannot turn: 1 piece crosses the cut.");
         window.Slice.Forget();
         Equal((window.Slice.Refusal, window.Slice.Crossing, window.Slice.Named), (null, null, (NamedTwist?)null), "another solve reads the refusal");
     }
@@ -165,7 +165,7 @@ internal static partial class Program
         window.Says = K2P7Yes(150);
         window.Frame();
         Check(window.Asked.Skip(1).All(turn => turn.Twist.Item == 3), "the older turn was asked about again");
-        Sequence(window.Kept.Screen(), new[] { "not checked: C151·2", "2 | C151·3 | 2 | 0 | -4 | undefined | undefined" }, "the list of two releases");
+        Sequence(window.Kept.Screen(), new[] { "not checked: C151(acb)", "2 | C151(adc) | 2 | 0 | -4 | undefined | undefined" }, "the list of two releases");
     }
 
     private static void K2P7SliceTheWindowAsksOnceAFrame()

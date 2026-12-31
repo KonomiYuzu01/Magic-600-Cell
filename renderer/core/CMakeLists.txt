@@ -41,7 +41,7 @@ target_link_libraries(sa2_interop PRIVATE sa2_pure sa2_scene_record d3d12 dxgi d
 # embedded at build time (embed.cmake).
 target_link_libraries(sa2_interop PRIVATE ole32)
 add_executable(sa2_selftest src/selftest.cpp src/gpu_test.cpp)
-target_link_libraries(sa2_selftest PRIVATE sa2_pure sa2_scene_record sa2_interop d3d12 dxgi dxguid)
+target_link_libraries(sa2_selftest PRIVATE sa2_pure sa2_scene_record sa2_interop d3d12 dxgi dxguid user32)
 foreach(target sa2_sb sa2_wj sa2_pure sa2_scene_record sa2_interop sa2_selftest)
     target_compile_features(${target} PRIVATE cxx_std_20)
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -95,7 +95,7 @@ add_custom_command(OUTPUT "${STAGE_SOURCES}"
     COMMAND "${CMAKE_COMMAND}" -D "SHADERS=${CORE_SHADERS}" -D "OUTPUT=${STAGE_SOURCES}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake" "${CORE_SHADERS}/geometry.hlsl" "${CORE_SHADERS}/draw.hlsl"
-        "${CORE_SHADERS}/stages.hlsl" VERBATIM)
+        "${CORE_SHADERS}/stages.hlsl" "${CORE_SHADERS}/product.hlsl" "${CORE_SHADERS}/styled.hlsl" VERBATIM)
 add_custom_target(sa2_stage_sources ALL DEPENDS "${STAGE_SOURCES}")
 add_dependencies(sa2_interop sa2_stage_sources)
 target_include_directories(sa2_interop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

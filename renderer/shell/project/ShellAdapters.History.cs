@@ -57,6 +57,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         seat.Frame.Rebuilt += panel.Refresh;
         seat.Frame.Recoloured += panel.Refresh;
         ShellAdapters.Past.Attach(seat, DescribeEntry, () => _history.ShowsLayout ? null : _history.Opened, PresentEntry);
+        ShellAdapters.Own.Attach(seat);
         if (seat.Feed.Last is { } last)
         {
             _history.Take(last);
@@ -67,6 +68,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
     public void Detach()
     {
         ShellAdapters.Past.Detach();
+        ShellAdapters.Own.Detach();
         if (_seat is { } seat && _panel is { } panel)
         {
             panel.Command -= Press;

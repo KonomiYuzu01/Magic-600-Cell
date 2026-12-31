@@ -40,7 +40,7 @@ TASKS = {"code-read": ("review", "gemini-4-neon"), "deep-read": ("review", "gemi
          "solver-assist": ("solver", "gemini-4-neon"),
          "solver-run1": ("run1", "gemini-4-neon"), "solver-run2": ("run2", "gemini-4-neon"),
          "stage3-batch": ("stage4", "gemini-4-neon"), "stage4-copy": ("stage4", "gemini-4-neon")}
-REVIEW = 24.4  # the review pool in GBP
+REVIEW = 26.17  # the review pool in GBP
 USAGE = {"promptTokenCount": 1000, "cachedContentTokenCount": 100, "toolUsePromptTokenCount": 0,
          "candidatesTokenCount": 200, "thoughtsTokenCount": 300, "totalTokenCount": 1500, "serviceTier": "standard"}
 FILES = {".gitignore": b"work/\nignored.txt\nignored-dir/\n", "prompt.md": b"Review the notes.\n",
@@ -148,7 +148,7 @@ class GeminiCallTests(unittest.TestCase):
                 self.assertEqual((entry["thinking_level"], entry["thinking_allowance_tokens"]), ("HIGH", 32768))
         self.assertEqual({task: (t["pool"], t["model"]) for task, t in cfg["tasks"].items()}, TASKS)
         pools = cfg["pools_gbp"]
-        self.assertEqual(pools, {"review": REVIEW, "solver": 5.4, "run1": 7.55, "run2": 30.21, "stage4": 3.44})
+        self.assertEqual(pools, {"review": REVIEW, "solver": 5.4, "run1": 5.78, "run2": 30.21, "stage4": 3.44})
         self.assertAlmostEqual(sum(pools.values()), 71)
         for pool, usd in (("run1", 10), ("run2", 40)):  # the owner's shares, 27 December 2026
             self.assertLessEqual(pools[pool], usd * 71 / 94)

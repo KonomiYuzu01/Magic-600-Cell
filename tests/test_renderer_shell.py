@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -150,6 +151,17 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(["sa2_" + name for name in re.findall(r"pub (\w+):", table)], names)
         for name in names:
             self.assertIn("self.references()?." + name[4:], bridge)
+
+    def test_the_stage_table_matches_the_bridge_and_the_header(self):
+        names = csharp_list("StageSymbols")
+        self.assertEqual(names, rust_symbols("STAGE_SYMBOLS"))
+        self.assertEqual(len(set(names)), 5)
+        self.assertLessEqual(set(names), header_exports() - set(rust_symbols()))
+        bridge = text(ROOT / "renderer/bridge/src/lib.rs")
+        table = bridge.split("pub struct StageFunctions {", 1)[1].split("}", 1)[0]
+        self.assertEqual(["sa2_" + name for name in re.findall(r"pub (\w+):", table)], names)
+        for name in names:
+            self.assertIn("(self.stages()?." + name[4:] + ")", bridge)
 
     def test_the_shell_calls_are_route_b_exports_outside_the_table(self):
         calls = csharp_list("ShellCalls")
@@ -848,6 +860,33 @@ class ProductBuild(unittest.TestCase):
                 with unittest.mock.patch.object(self.build_product, "kernel_part", side_effect=narrowed):
                     with self.assertRaises(self.build_product.ProductError):
                         self.build_product.kernel_list(self.build)
+
+    def test_the_pinned_compiler_goes_beside_the_core_and_no_other_does(self):
+        product, native = self.build_product, self.build / "native"
+        lock = json.loads(text(ROOT / "tools" / "toolchain.lock.json"))
+        dxc = next(tool for tool in lock["tools"] if tool["id"] == "dxc")
+        self.assertEqual(dxc["dest"], product.COMPILER_FOLDER)
+        folder = self.build.parent / "dxc-release"
+        with unittest.mock.patch.dict(os.environ, {product.COMPILER_ENV: str(folder)}):
+            self.assertFalse(product.copy_compiler(native))
+            self.assertEqual([p.name for p in native.iterdir() if p.name.startswith("dx")], [])
+            (folder / "bin" / "x64").mkdir(parents=True)
+            for name in product.COMPILER:
+                (folder / "bin" / "x64" / name).write_bytes(name.encode())
+            for name in product.COMPILER_LICENCES:
+                (folder / name).write_text(name, encoding="utf-8")
+            with self.assertRaisesRegex(product.ProductError, "not the pinned shader compiler"):
+                product.copy_compiler(native)
+            made = {name: hashlib.sha256(name.encode()).hexdigest() for name in product.COMPILER}
+            with unittest.mock.patch.object(product, "COMPILER", made):
+                self.assertTrue(product.copy_compiler(native))
+        self.assertEqual({p.name for p in native.iterdir() if p.name.startswith("dx")},
+                         set(product.COMPILER) | {"dxc-" + name for name in product.COMPILER_LICENCES})
+        parts = product.part_paths(self.build)
+        self.assertEqual({name for name in parts if name.startswith("compiler:")},
+                         {"compiler:" + name for name in product.COMPILER})
+        listed = {row["path"]: row["part"] for row in product.kernel_list(self.build)["files"]}
+        self.assertEqual({listed["native/" + name] for name in product.COMPILER}, {"engine"})
 
     def test_the_host_build_sets_product_mode(self):
         self.assertEqual(self.build_product.host_env({})["M600_PRODUCT_BUILD"], "1")
@@ -2445,7 +2484,7 @@ class D02NameCap(unittest.TestCase):
                  "text > jumble.capmap.threshold.set N_c >= 50", "chord Enter", "wait 3000 ms"]
         # Local is never empty (owner, 26 November 2026): before the naming it draws the default cap C1 and says so.
         unnamed = [[panel, "no cap named"], ["view:Local", "▸ Named cap · 0"], ["view:Local", run.LOCAL_DEFAULT]]
-        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"], ["view:Local", "▸ Named cap · 1"]]
+        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps · 30 in a script"], ["view:Local", "▸ Named cap · 1"]]
         tier1 += [["view:Local", str(row[key])] for key in ("In_c", "Out_c", "A_c", "N_c")]
 
         def dumps(count=counts, empty=False, kept=30):
@@ -2772,7 +2811,7 @@ class D02Q3b(unittest.TestCase):
         record = json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300" / "cap-150.json"))
         kept = run.q3b_kept(record)
         self.assertEqual([line.startswith("not checked:") for line in kept], [True, False, True, False, True, False, True, False])
-        self.assertEqual(kept[0], "not checked: C151·1 C151·2")
+        self.assertEqual(kept[0], "not checked: C151(ad)(bc) C151(acb)")
         lines = [["view:Local", f"▾ Twist check · {len(kept)}"]] + [["view:Local", line] for line in kept if line.startswith("not")]
 
         closed = [["view:Local", f"▸ Twist check · {len(kept)}"]]
@@ -2877,8 +2916,9 @@ class D02Repair(unittest.TestCase):
                  ("#", "first turn", "neighbour's turn", "last turn", "ΔN", "1", "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)", "-434")]
 
         letters = {s["row"]: s for s in record["repair_steps"]}[2]["letters"]
-        # The dump's word holds the caps' IDs; Local shows the same letters by their cells.
-        staged, shown = ("[" + " ".join(f"{c}·{i}" for c, i in ((write(cap), item) for cap, item in letters)) + "]" for write in (str, run.cell_name))
+        # The dump's word holds the caps' IDs; Local shows the same letters as turns.
+        staged, shown = ("[" + " ".join(write(cap, item) for cap, item in letters) + "]"
+                         for write in (lambda cap, item: f"{cap}·{item}", run.menu_turn))
 
         def dumps(picks=(2,), opened_focus=0, unasked=0, said=shown):
             out = [{"do": do, "lines": []} for do in run.REPAIR_STEPS]
@@ -2905,7 +2945,7 @@ class D02Repair(unittest.TestCase):
         wrong = dumps()
         wrong[run.REPAIR_STEPS.index("wait 801 ms")]["overlay"]["trace_cap"] = 150
         self.assertEqual(len(run.expect_repair(wrong, {}, "wj-ia-300")), 1)
-        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151·1 C216·21 C151·1]"))
+        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151(ad)(bc) C216(0a)(bd) 180° C151(ad)(bc)]"))
         self.assertEqual(len(run.expect_repair(dumps(said=staged), {}, "wj-ia-300")), 1)
 
     def test_the_repair_key_route_expectation(self):
@@ -4325,7 +4365,7 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertTrue(place.splitlines()[2].strip().startswith("if (holding > 0) { placeDue = true; return; }"))
         self.assertIn("if (holding > 0 && --holding == 0 && placeDue) { placeDue = false; Place(); }", host)
         surface = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleSurface.cs")
-        self.assertEqual(surface.count("RefreshOrHold();"), 7)  # six setters and the section counts
+        self.assertEqual(surface.count("RefreshOrHold();"), 8)  # seven setters and the section counts
         readouts = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleReadouts.cs")
         self.assertIn("if (ReferenceEquals(t, shownTokens) && SameShape(slots))", readouts)
         shell = text(PROJECT / "Shell.cs")
@@ -4479,7 +4519,7 @@ class OverlayShellTests(unittest.TestCase):
         # The preview sheet's button and the chip are the frame's own controls, so their rows carry the solver's action.
         self.assertIn('frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));', text(PROJECT / "ShellChrome.cs"))
         # A run that asks for a customisation is prepared, and is never taken for a word of twists.
-        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'result.GetProperty("word")')
+        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'if (result.GetProperty("filter")')
         self.in_order(shown, "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
 
     def test_a_layout_is_confirmed_by_a_picture_of_the_built_frame(self):

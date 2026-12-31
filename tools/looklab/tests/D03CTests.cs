@@ -1425,9 +1425,9 @@ internal static partial class Program
         Check(keys.Resolve("Shift+V", Keymap.Chain(null, null, null)) == null, "Shift+V runs a row outside the views");
         Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, null, null))?.Command, PreviewFlips.Row, "K while a preview waits, outside the views");
         Equal(keys.Bindings.Count(binding => binding.Command == PreviewFlips.Row), 1, "the flip's keys");
-        // Free among the defaults: no binding on the chord, and none on the same key with other modifiers for K.
-        Check(defaults.Bindings.All(binding => binding.Key != "Shift+V" && PreviewFlips.HeldBy(binding.Key) != "K"), "a default binding has one of the two keys");
-        Check(keys.Bindings.Count(binding => PreviewFlips.HeldBy(binding.Key) == "K") == 1 && keys.Bindings.Count(binding => binding.Key == "Shift+V") == 2, "the overlay binds one of the two keys twice");
+        // Free among the defaults: no binding on Shift+V or bare K (Q3.2 binds Ctrl+K to command.find in global).
+        Check(defaults.Bindings.All(binding => binding.Key != "Shift+V" && (PreviewFlips.HeldBy(binding.Key) != "K" || binding is { Key: "Ctrl+K", Command: "command.find" })), "a default binding has one of the two keys");
+        Check(keys.Bindings.Count(binding => PreviewFlips.HeldBy(binding.Key) == "K" && binding is not { Key: "Ctrl+K", Command: "command.find" }) == 1 && keys.Bindings.Count(binding => binding.Key == "Shift+V") == 2, "the overlay binds one of the two keys twice");
         foreach (string file in Directory.GetFiles(Path.Combine(Root, "tools/looklab/data/design/keymaps"), "*.json"))
         {
             Keymap set = Keymap.Parse(File.ReadAllText(file), registry, defaults);

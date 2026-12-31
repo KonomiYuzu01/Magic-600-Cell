@@ -2118,8 +2118,9 @@ pub const PHASES: [&str; 6] = ["steps", "kernel_cost", "memory", "output", "effe
 
 /// The stop codes the meter and the interpreter raise themselves. A host adds its own refusal codes. LP2's menu words
 /// (LB1.8; draft) add the code of a letter outside the pinned menu, and its trace keys (LB1.10; draft) the code of a
-/// key under another header than the pinned relation's.
-pub const STATIC_CODES: [&str; 18] = [
+/// key under another header than the pinned relation's. A computed letter (LG2.15) adds the literal's own code, for an
+/// index that no letter has.
+pub const STATIC_CODES: [&str; 19] = [
     meter::code::STEPS,
     meter::code::KERNEL_COST,
     meter::code::MEMORY,
@@ -2136,6 +2137,7 @@ pub const STATIC_CODES: [&str; 18] = [
     interp::code::NONCANONICAL_VALUE,
     interp::code::HOST_EXHAUSTED,
     interp::code::INCOMPATIBLE_ALPHABET,
+    interp::code::INVALID_LITERAL,
     interp::code::KEY_CONTRACT_MISMATCH,
     interp::code::VERDICT_REQUIRED,
 ];

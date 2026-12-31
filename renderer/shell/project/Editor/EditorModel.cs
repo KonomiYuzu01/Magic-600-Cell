@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Magic600.Chrome;
@@ -113,6 +114,35 @@ internal static class EditorWords
             to++;
         }
         return (from, Math.Min(Math.Max(to, from + 1), signs.Length));
+    }
+
+    /// <summary>Q9.4: from where to where a word stands in a line, in scalars, or null where another word is at that column by now.</summary>
+    public static (int From, int To)? Stands(string line, int column, string word)
+    {
+        var (from, to) = Marked(line, column);
+        return column == from + 1 && string.Concat(line.EnumerateRunes().Skip(from).Take(to - from)) == word ? (from, to) : null;
+    }
+
+    /// <summary>Q9.4: the marks of a word whose signs have these places: one for each row that wrapping gave it. A sign out of sight has a
+    /// place below 0 and no mark. The field has no width for the last sign of a row that goes on: it is as wide as the one before.</summary>
+    public static IReadOnlyList<BoxRect> Marks(IEnumerable<BoxRect> signs)
+    {
+        var rows = new List<BoxRect>();
+        var wide = 0f;
+        foreach (var sign in signs.Where(sign => sign.X >= 0 && sign.Y >= 0))
+        {
+            if (rows.Count > 0 && (sign.Width <= 0 || rows[^1].Y == sign.Y))
+            {
+                var row = rows[^1];
+                rows[^1] = row with { Width = sign.Width <= 0 ? row.Width + wide : Math.Max(row.X + row.Width, sign.X + sign.Width) - row.X };
+            }
+            else
+            {
+                rows.Add(sign);
+            }
+            wide = sign.Width > 0 ? sign.Width : wide;
+        }
+        return rows;
     }
 
     private const string Outside = "is outside the admitted base tier";
@@ -420,8 +450,9 @@ internal sealed class OfferedWords
 }
 
 /// <summary>What the library found in one text: its diagnosis, the checked candidate or why there is none, the words at the caret,
-/// or why the library could not read it at all.</summary>
-internal sealed record TextFound(TextAsk Of, string Diagnosis, string? Checked = null, string? Refused = null, string? Completion = null, string? Failed = null);
+/// wrong-name suggestions from the service, or why the library could not read it at all.</summary>
+internal sealed record TextFound(TextAsk Of, string Diagnosis, string? Checked = null, string? Refused = null, string? Completion = null, string? Failed = null,
+    IReadOnlyList<(int Line, int Column, string Wrong, IReadOnlyList<string> Candidates)>? Suggestions = null);
 
 /// <summary>
 /// The library's reads of the field's text, on a thread of their own: a long text takes the library some hundred milliseconds,
@@ -575,4 +606,382 @@ internal static class ScriptWords
     });
     /// <summary>What a program reads or changes: the words of an effects list.</summary>
     public static readonly IReadOnlyList<string> References = Array.AsReadOnly(new[] { "budget", "preview", "snapshot", "view", "workspace" });
+}
+
+/// <summary>Q9.4: category order for the F1 cursor reference.</summary>
+internal enum RefKind { Fits, Read, Operation, Record, Ink, Statement }
+
+/// <summary>Q9.4: one entry in the F1 cursor reference. Template uses «gap» markers stripped for display and insertion.</summary>
+internal sealed record RefEntry(string Name, RefKind Kind, string Template, string Summary, string? Fields = null)
+{
+    public string Form => LookupInsert.Parse(Template).Text;
+}
+
+/// <summary>Q9.4: 600 Cell Script reference catalogue (reads with fields, operations, records, chart inks, statements)
+/// ordered with cursor completions first.</summary>
+internal static class ScriptReference
+{
+    private static RefEntry R(string n, string rt, string arg, string s, string f) =>
+        new(n, RefKind.Read, arg.Length == 0 ? $"read_snapshot<{rt}>(\"{n}\")" : $"read_snapshot<{rt}>(\"{n}\", {arg})", s, f);
+    private static RefEntry O(string n, string t, string s) => new(n, RefKind.Operation, t, s);
+    private static RefEntry Rec(string n, string t, string s, string f) => new(n, RefKind.Record, t, s, f);
+    private static RefEntry Ink(string n, string s) => new(n, RefKind.Ink, $"\"{n}\"", s);
+    private static RefEntry S(string n, string t, string s) => new(n, RefKind.Statement, t, s);
+
+    public static readonly IReadOnlyList<RefEntry> All = Array.AsReadOnly(new[]
+    {
+        // Reads (standard and jumble read_snapshot queries, with their fields).
+        R("positions", "List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, slots: List<Nat> }>", "«pieces»", "Position and slots of named pieces", "piece: Nat, orbit: Int, home: List<Nat>, slots: List<Nat>, position: Int"),
+        R("labels", "List<Nat>", "«slots»", "Home sticker label of each named slot", "List<Nat> (one home slot per queried slot)"),
+        R("orbits", "List<record { orbit: Int, pieces: List<Nat> }>", "«orbits»", "Pieces belonging to named orbits", "orbit: Int, pieces: List<Nat>"),
+        R("effect", "record { moved_pieces: Nat, moved_stickers: Nat, support: List<record { orbit: Int, pieces: Nat, stickers: Nat }> }", "«recipe»", "Net map and orbit support of a recipe", "source, destination, net_sha256, expansion_sha256, moved_stickers, moved_pieces, primitive_count, support"),
+        R("protection", "record { checked: Nat, conflicts: List<Nat>, expansion_sha256: Text, level: Text, primitive_count: Nat, refused_prefix: Int }", "record { lock = «lock», mode = \"net\", recipe = «recipe» }", "Judges a captured lock against a recipe", "level, checked, conflicts, refused_prefix, expansion_sha256, primitive_count"),
+        R("replay", "record { conflicts: List<Int>, expansion_sha256: Text, level: Text, net_sha256: Text, primitive_count: Nat, protected: List<Int>, refused_prefix: Int }", "«recipe»", "Replays a recipe under protected orbits", "level, conflicts, protected, refused_prefix, net_sha256, expansion_sha256, primitive_count"),
+        R("setups", "record { buffers: List<Nat>, family: Text, orbit: Nat, position: Nat, setups: List<record { frame: List<Nat>, node: Nat, setup: Word }>, table_sha256: Text }", "record { orbit = «0», position = «0» }", "Certified setups for a target position", "orbit, position, family, buffers, setups (frame, node, setup), table_sha256"),
+        R("structure.compare", "record { first: Nat, second: Nat, steps: Nat }", "record { first = «0», second = «1» }", "Distance in steps between two cells", "first: Nat, second: Nat, steps: Nat"),
+        R("filter.preview", "record { cell: Nat, layer: Nat, pieces: Nat, slots: Nat }", "record { cell = «0», layer = «0» }", "Piece and slot counts in a cell layer", "cell: Nat, layer: Nat, pieces: Nat, slots: Nat"),
+        R("structure.layer", "record { cell: Nat, layer: Nat, pieces: List<Nat>, slots: List<Nat> }", "record { cell = «0», layer = «0» }", "Pieces and slots in a cell layer", "cell: Nat, layer: Nat, pieces: List<Nat>, slots: List<Nat>"),
+        R("journal", "record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text }", "record { cursor = «\"\"», from = \"\", limit = 4 }", "Page of the session move history", "entries (event, exit, kind, letters, solved), next: Text"),
+        R("choices", "record { buffer_a: List<Nat>, buffer_b: List<Nat>, locked_orbits: List<Nat>, orbit: List<Nat>, picked: List<Nat>, target: List<Nat>, wanted: List<Nat> }", "()", "Current target, buffers, locks, and picks", "target, buffer_a, buffer_b, orbit, locked_orbits, picked, wanted"),
+        R("heights", "record { max_left_height: Nat, off: Nat, phi: Nat }", "", "Jumble height summary and optional poses map", "max_left_height: Nat, off: Nat, phi: Nat, poses: Map<Text, record { count: Nat, heights: List<Nat> }>"),
+        R("height_counts", "record { max_above_6: List<Nat>, n_0: Nat, n_2: Nat, n_4: Nat, n_6: Nat, n_above_6: Nat }", "", "Piece counts by jumble height bucket", "n_0, n_2, n_4, n_6, n_above_6, max_above_6"),
+        R("nu", "record { reason: List<Text>, values: List<Int> }", "", "Jumble nu invariant values and reasons", "values: List<Int>, reason: List<Text>"),
+        R("rim_summary", "record { complete: Bool, rows: List<record { N_c: List<Nat>, cap: Nat, status: Text }> }", "", "Rim status and N_c for every cap", "complete: Bool, rows (cap: Nat, status: Text, N_c: List<Nat>)"),
+        R("covers", "record { answers: List<record { cap: Nat }>, status: Text }", "«0»", "Covering caps for one cap", "answers (cap: Nat), status: Text"),
+        R("straddlers", "record { cap: Nat, pieces: List<Nat>, status: Text, uncertain: Nat }", "«0»", "Straddler pieces at a cap", "cap: Nat, pieces: List<Nat>, status: Text, uncertain: Nat"),
+        R("units", "record { units: List<record { members: List<Nat> }> }", "«\"all\"»", "Jumble units and their member pieces", "units (members, heights, branches, domain, pose)"),
+
+        // Operations (6cs built-ins and indexed tower operations).
+        O("read_snapshot", "read_snapshot<«Type»>(\"«query»\", «arg»)", "Reads a kernel or session query without mutating state"),
+        O("publish_view", "publish_view(«drawing»)", "Publishes a drawing or customisation preview record"),
+        O("propose", "propose(«moves», target(\"«id»\"))", "Stages a word as a preview; never commits"),
+        O("if", "if(«cond», «then_val», «else_val»)", "Chooses between two values by a boolean"),
+        O("repeat", "repeat(«count», «init», fn(«acc»: «Nat») -> «Nat» { return «acc»; })", "Runs a bounded fold loop"),
+        O("list", "list<«Nat»>(«item»)", "Builds a typed list"), O("length", "length(«items»)", "Count of elements or letters"),
+        O("index", "index(«items», «i»)", "Element at 0-based index"), O("push", "push(«items», «item»)", "Appends item to list"),
+        O("concat", "concat(«a», «b»)", "Concatenates two lists or words"), O("set", "set<«Nat»>(«item»)", "Builds a set of exact values"),
+        O("map", "map<«Nat», «Text»>(«key», «value»)", "Builds a map from key-value pairs"), O("contains", "contains(«col», «item»)", "Whether set or map holds item"),
+        O("insert", "insert(«col», «item»)", "Adds element or key-value entry"), O("lookup", "lookup(«table», «key»)", "Looks up a key in a map"),
+        O("elements", "elements(«items», ascending)", "Ordered list of set elements"), O("keys", "keys(«table», ascending)", "Ordered list of map keys"),
+        O("entries", "entries(«table», ascending)", "Ordered key-value records"), O("exact_add", "exact_add(«a», «b»)", "Exact addition"),
+        O("exact_mul", "exact_mul(«a», «b»)", "Exact multiplication"), O("exact_less", "exact_less(«a», «b»)", "Exact less-than test"),
+        O("exact_eq", "exact_eq(«a», «b»)", "Exact equality test"), O("and", "and(«a», «b»)", "Boolean conjunction"),
+        O("or", "or(«a», «b»)", "Boolean disjunction"), O("not", "not(«a»)", "Boolean negation"),
+        O("inverse", "inverse(«moves»)", "Inverse of a word"), O("conjugate", "conjugate(«setup», «core»)", "Conjugates core by setup"),
+        O("commutator", "commutator(«a», «b»)", "Commutator [a, b] of two words"), O("compose", "compose(«a», «b»)", "Composes two words"),
+        O("compress", "compress(«moves»)", "Compresses a word"), O("expand", "expand(«packed», «start», «count»)", "Letters of a compressed word from start"),
+        O("word_key", "word_key(«moves»)", "Canonical equality key of a word"), O("trace_key", "trace_key(«moves»)", "Trace equality key of a word"),
+        O("q5_of", "q5_of(«a», «b», «d»)", "Builds (a + b*sqrt(5))/d in Q5"), O("q5_parts", "q5_parts(«q»)", "Canonical triple of a Q5 number"),
+        O("snapshot", "snapshot<«Full»>()", "Captures current puzzle state"), O("project", "project<«labels»>(«state»)", "Projects a state to a level"),
+        O("compare", "compare<«labels»>(«a», «b»)", "Compares two states at a level"), O("check", "check<«sticker_test»>(«state»)", "Checks goal predicate on state"),
+        O("derive", "derive(«state», «moves»)", "Applies a word to a state"), O("digest", "digest(«value»)", "Canonical digest of level value"),
+        O("reachability", "reachability(«state»)", "Reachability status of a state"), O("resolve", "resolve(«request»)", "Resolves rotation request to word"),
+        O("rotation", "rotation<menu_direct>(«0», \"«LX9B1|H|1:0|0:0|0:0\\n»\")", "Rotation request literal"), O("imply", "imply<«sticker_test»>(«holds»)", "Derives goal verdict from Holds"),
+        O("to_cost", "to_cost<Full, generator>(«n»)", "Converts count to typed Cost"), O("cost_value", "cost_value(«cost»)", "Numeric value of a Cost"),
+        O("approx24", "approx24(«x»)", "24-bit approximate display value"), O("approx53", "approx53(«x»)", "53-bit approximate display value"),
+        O("approx113", "approx113(«x»)", "113-bit approximate display value"), O("to_exact", "to_exact(«x»)", "Display value to exact where allowed"),
+        O("approx_add", "approx_add(«a», «b»)", "Adds two approximate numbers"), O("approx_less", "approx_less(«a», «b»)", "Compares approximate numbers"),
+        O("approx_and", "approx_and(«a», «b»)", "Conjunction of ApproxBool"), O("approx_not", "approx_not(«a»)", "Negation of ApproxBool"),
+        O("display_if", "display_if(«cond», «a», «b»)", "Conditional for display values"), O("assert", "assert(«cond»)", "Stops the run unless the condition holds"),
+        O("to_f2", "to_f2(«n»)", "Reduces integer modulo 2"), O("to_f5", "to_f5(«n»)", "Reduces integer modulo 5"),
+        O("residue", "residue(«f»)", "Integer residue of F2 or F5"), O("field_add", "field_add(«a», «b»)", "Addition in F2 or F5"),
+        O("field_sub", "field_sub(«a», «b»)", "Subtraction in F2 or F5"), O("field_neg", "field_neg(«a»)", "Negation in F2 or F5"),
+        O("field_mul", "field_mul(«a», «b»)", "Multiplication in F2 or F5"), O("field_inverse", "field_inverse(«a»)", "Inverse in F2 or F5"),
+        O("rng_init", "rng_init(\"«name»\")", "Starts the generator of a named stream"), O("rng_draw", "rng_draw(«gen»)", "Draws next value from generator"),
+        O("bytes", "bytes(\"«00»\")", "Captured literal bytes"), O("text_decode", "text_decode(«data»)", "Decodes UTF-8 bytes to text"),
+        O("text_decode_hex", "text_decode_hex(\"«00»\")", "Decodes hex bytes to text"), O("word_stream", "word_stream(«packed», «chunk»)", "Streams a compressed word in chunks"),
+        O("stream_digest", "stream_digest(«stream»)", "Digest of a word stream"), O("tag", "tag(\"«label»\")", "Tag literal"),
+        O("colour", "colour(\"«token»\")", "Colour value from a theme token"), O("target", "target(\"«id»\")", "Target identifier value"),
+        O("write_workspace", "write_workspace<«Nat»>(\"«key»\", «value»)", "Writes a workspace entry"), O("use_budget", "use_budget(«amount»)", "Takes an exact number as a budget"),
+        O("used_steps", "used_steps()", "Steps spent so far"), O("unused_steps", "unused_steps()", "Remaining steps in budget"),
+        O("budget_status", "budget_status()", "Current status of the budget"), O("declassified", "declassified<«Nat»>(\"«id»\")", "Reads the value of a named declassifier"),
+        O("child", "child(record { steps = «8» }, fn() -> «Nat» { return «value»; }, fn(s: Status) -> «Nat» { return «fallback»; })", "Runs a bounded child scope"),
+        O("receipt_id", "receipt_id(«receipt»)", "Identifier of a receipt"), O("receipt_base", "receipt_base(«receipt»)", "Base state digest of receipt"),
+        O("receipt_effect", "receipt_effect(«receipt»)", "Effect summary of a receipt"), O("receipt_protection", "receipt_protection(«receipt»)", "Protection verdict of receipt"),
+        O("receipt_end_state", "receipt_end_state(«receipt»)", "End state digest of receipt"), O("receipt_n", "receipt_n(«receipt»)", "Step count of a receipt"),
+        O("receipt_error", "receipt_error(«receipt»)", "Error text of failed receipt"), O("ascending", "ascending", "Ascending collection order"),
+        O("descending", "descending", "Descending collection order"),
+
+        // Records and their fields.
+        Rec("drawing", "record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = \"«piece»\", label = \"\", layout = \"xy\", link = \"\", radii = list<Nat>(), rows = «rows», size = \"\", status = \"\", v = 1, value = \"\", x = \"«piece»\", y = \"«position»\" }", "View record for publish_view (15 fields)", "cuts, edges, ink, kind (piece|cap|step|none), label, layout (xy|caps|table|puzzle), link, radii, rows, size, status, v, value, x, y"),
+        Rec("record", "record { «field» = «value» }", "Constructs a record literal", "named fields: field = value, ..."),
+        Rec("step", "record { kind = \"word\", moves = «word[1]», node = 0, orbit = 0, sign = 0 }", "Recipe step record (word or star)", "kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int"),
+        Rec("lock", "record { kind = \"position\", labels = «labels», slots = «slots» }", "Captured protection lock record", "kind: Text, labels: List<Nat>, slots: List<Nat>"),
+        Rec("customise.pair", "record { direction = \"«side»\", op = \"pair\", share_permille = 500, version = 1 }", "Stages main-view pair split", "op, direction (side|stacked), share_permille (200..800), version"),
+        Rec("customise.density", "record { op = \"density\", preset = \"«default»\", version = 1 }", "Stages interface density", "op, preset (compact|default|comfortable), version"),
+        Rec("customise.bind", "record { chord = \"«Ctrl+F10»\", context = \"global\", op = \"bind\", target = \"«row»\", version = 1 }", "Stages a key binding", "op, context, chord, target, version"),
+
+        // Colours and inks (LOOKLAB_CHART_TOKENS + chart roles from host panels/record.rs).
+        Ink("text", "Primary foreground ink"), Ink("text.dim", "Muted secondary ink"), Ink("text.primary", "Primary chart text ink"),
+        Ink("text.secondary", "Secondary chart text ink"), Ink("text.disabled", "Disabled or missing ink"), Ink("border.subtle", "Subtle hairline ink"),
+        Ink("border.strong", "Strong border or relation ink"), Ink("grid.line", "Chart gridline ink"), Ink("script.frame", "Script frame accent ink"),
+        Ink("accent.base", "Theme base accent ink"), Ink("accent.strong", "Theme strong accent ink"),
+        Ink("tint.jumble.height.2", "Jumble height 2 ink"), Ink("tint.jumble.height.4", "Jumble height 4 ink"),
+        Ink("tint.jumble.height.6", "Jumble height 6 ink"), Ink("tint.jumble.height.above", "Jumble height above 6 ink"),
+        Ink("tint.jumble.contact_class.1", "Contact class 1 ink"), Ink("tint.jumble.contact_class.2", "Contact class 2 ink"),
+        Ink("tint.jumble.contact_class.3", "Contact class 3 ink"), Ink("tint.jumble.contact_class.4", "Contact class 4 ink"),
+        Ink("tint.jumble.contact_class.5", "Contact class 5 ink"), Ink("tint.jumble.contact_class.6", "Contact class 6 ink"),
+        Ink("tint.jumble.contact_class.overflow", "Contact class overflow ink"),
+        Ink("sticker", "Chart role: sticker mark"), Ink("highlight", "Chart role: emphasised mark"),
+        Ink("dim", "Chart role: muted mark"), Ink("missing", "Chart role: missing measurement"), Ink("relation", "Chart role: edge or link"),
+
+        // Statements and top-level declarations.
+        S("let", "let «name» = «value»;", "Binds a local immutable name"), S("return", "return «value»;", "Returns the block result"),
+        S("match", "match «value» {\n    «true» => «result»;\n    _ => «other»;\n}", "Branches on constructors or values"),
+        S("export command", "export command «name»() -> «Unit» effects [snapshot] {\n    return «()»;\n}", "Declares an exported runnable command"),
+        S("export view", "export view «draw»() -> Unit effects [snapshot, view] {\n    return publish_view(«record»);\n}", "Declares an exported drawing view"),
+        S("export fn", "export fn «name»(«x»: «Nat») -> «Nat» effects [] {\n    return «x»;\n}", "Declares an exported helper function"),
+        S("fn", "fn «name»(«x»: «Nat») -> «Nat» effects [] {\n    return «x»;\n}", "Declares a private helper function"),
+        S("import", "import «alias» \"«module»\";", "Imports a shipped or copied module"), S("edition", "edition \"6cs-1\";", "Declares script edition"),
+        S("module", "module «name» requires [];", "Declares module name and capabilities"), S("word", "word[«1»]", "Standard puzzle literal word"),
+        S("menu", "menu[«0:1»]", "Jumble literal menu word (cap:item)"), S("q5", "q5(«1/1», «0/1»)", "Exact Q(sqrt 5) literal"),
+    });
+
+    private static readonly Dictionary<string, RefEntry> ByName = All.GroupBy(e => e.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+    public static string KindLabel(RefKind kind) => kind switch { RefKind.Fits => "fits", RefKind.Read => "read", RefKind.Operation => "operation", RefKind.Record => "record", RefKind.Ink => "ink", _ => "statement" };
+
+    public static IReadOnlyList<(string Label, string Kind)> ParseCompletions(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return Array.Empty<(string, string)>();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("candidates", out var arr) && arr.ValueKind == JsonValueKind.Array
+                ? arr.EnumerateArray().Select(c => (c.GetProperty("label").GetString() ?? "", c.TryGetProperty("kind", out var k) ? k.GetString() ?? "" : "")).Where(c => c.Item1.Length > 0).ToArray()
+                : Array.Empty<(string, string)>();
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return Array.Empty<(string, string)>(); }
+    }
+
+    /// <summary>The word that a choice completes, in scalars. It is the one that began before the caret: with the caret at its start every
+    /// name fits there, and a choice goes in front of the word.</summary>
+    public static (int Start, int End)? ParseReplace(string? json, int caret)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("replace", out var rep) && rep.ValueKind == JsonValueKind.Object && rep.GetProperty("start").GetInt32() is var start && start < caret)
+                return (start, rep.GetProperty("end").GetInt32());
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { }
+        return null;
+    }
+
+    /// <summary>What a name is that fits at the caret, by the library's word for it (c600-editor's CandidateKind).</summary>
+    public static string KindWords(string kind) => kind switch
+    {
+        "local(let)" => "Name bound with let", "local(parameter)" or "local(closureparameter)" => "Parameter", "local(matchbinder)" => "Name bound by match",
+        "local(generic)" => "Type parameter", "declaration" => "Function of this script", "import" => "Imported module", "member" => "Function of the imported module",
+        "field" => "Field of the record", "type" => "Type", "effect" => "Effect", "capability" => "Capability", "order" => "Order", "keyword" => "Keyword",
+        "builtin" => "Operation", _ => "Fits here",
+    };
+
+    public static IReadOnlyList<RefEntry> List(IReadOnlyList<(string Label, string Kind)> fits, string? query)
+    {
+        var entries = new List<RefEntry>(fits.Count + All.Count);
+        var formed = new HashSet<RefEntry>();
+        // The script's own names may be those of forms, such as `lock` or `step`: only the language's words bring their form. Where an
+        // operation fits, `fn` begins a closure and not a declaration.
+        bool inside = fits.Any(fit => fit.Kind == "builtin");
+        foreach (var (label, kind) in fits.DistinctBy(fit => fit.Label))
+            if (kind is "builtin" or "keyword" or "order" && !(inside && label == "fn") && ByName.TryGetValue(label, out var known)) { formed.Add(known); entries.Add(known with { Kind = RefKind.Fits }); }
+            else entries.Add(new RefEntry(label, RefKind.Fits, label, KindWords(kind)));
+        entries.AddRange(All.Where(entry => !formed.Contains(entry)));
+        string[] terms = (query ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return terms.Length == 0 ? entries : entries.Where(e => terms.All(t =>
+            e.Name.Contains(t, StringComparison.OrdinalIgnoreCase) || e.Form.Contains(t, StringComparison.OrdinalIgnoreCase) ||
+            e.Summary.Contains(t, StringComparison.OrdinalIgnoreCase) || KindLabel(e.Kind).Contains(t, StringComparison.OrdinalIgnoreCase) ||
+            (e.Fields?.Contains(t, StringComparison.OrdinalIgnoreCase) == true))).ToArray();
+    }
+}
+
+/// <summary>Q9.4: the names near each wrong one of a diagnosis. Each asks the library to read the text once more, so only the first few are asked.</summary>
+internal static class WrongNames
+{
+    public const int Asks = 5;
+
+    /// <param name="completeAt">The library's words at a place: at a word's start all that may stand there.</param>
+    public static IReadOnlyList<(int Line, int Column, string Wrong, IReadOnlyList<string> Candidates)> Near(string diagnosis, Func<ulong, string?> completeAt)
+    {
+        var list = new List<(int, int, string, IReadOnlyList<string>)>();
+        using var doc = JsonDocument.Parse(diagnosis);
+        var wrong = doc.RootElement.GetProperty("diagnostics").EnumerateArray().Where(d => d.GetProperty("at").ValueKind == JsonValueKind.Object)
+            .Select(d => (At: d.GetProperty("at"), Name: NameSuggestions.WrongName(d.GetProperty("summary").GetString()))).Where(one => one.Name != null);
+        foreach (var (at, name) in wrong.Take(Asks))
+        {
+            if (completeAt(at.GetProperty("start").GetUInt64()) is not { } words) continue;
+            var near = NameSuggestions.Nearest(name, ScriptReference.ParseCompletions(words).Select(c => c.Label));
+            if (near.Count > 0) list.Add((at.GetProperty("line").GetInt32(), at.GetProperty("column").GetInt32(), name!, near));
+        }
+        return list;
+    }
+}
+
+/// <summary>Q9.4: the key whose press the editor took. Its repeats and its release are taken too, whatever has the focus by then. A new
+/// press is judged anew: the release of the one before was lost, as when another window came in front.</summary>
+internal sealed class TakenKey
+{
+    private long? _held;
+
+    public void Take(long key) => _held = key;
+
+    /// <summary>Whether this belongs to the press that was taken.</summary>
+    public bool Holds(long key, bool pressed, bool echo)
+    {
+        if (_held != key) return false;
+        if (!pressed || !echo) _held = null;
+        return !pressed || echo;
+    }
+}
+
+/// <summary>Q9.4: axis-aligned rectangle in panel coordinates for testable popup placement.</summary>
+internal readonly record struct BoxRect(float X, float Y, float Width, float Height);
+
+/// <summary>Q9.4: places the F1 reference beside the caret line without ever covering that line.</summary>
+internal static class LookupPlace
+{
+    public static BoxRect Place(BoxRect caret, float desiredW, float desiredH, float areaW, float areaH, float gap = 4f)
+    {
+        float w = Math.Max(1f, Math.Min(desiredW, areaW)), belowTop = caret.Y + caret.Height + gap;
+        float belowRoom = Math.Max(0f, areaH - belowTop), aboveRoom = Math.Max(0f, caret.Y - gap);
+        bool putBelow = belowRoom >= Math.Min(desiredH, 120f) || belowRoom >= aboveRoom;
+        float h = Math.Max(1f, Math.Min(desiredH, putBelow ? belowRoom : aboveRoom));
+        return new BoxRect(Math.Clamp(caret.X, 0f, Math.Max(0f, areaW - w)), putBelow ? belowTop : Math.Max(0f, caret.Y - gap - h), w, h);
+    }
+}
+
+/// <summary>Q9.4: parsed insertion text and the first gap span to select after inserting.</summary>
+internal readonly record struct InsertPlan(string Text, int GapStart, int GapLength);
+
+/// <summary>Q9.4: strips «gap» markers from reference forms and computes selection bounds in scalar offsets.</summary>
+internal static class LookupInsert
+{
+    public static InsertPlan Parse(string template)
+    {
+        var sb = new StringBuilder(template.Length); int gapStart = -1, gapLen = 0, openAt = -1;
+        foreach (char c in template)
+        {
+            if (c == '«') { if (gapStart < 0) openAt = sb.Length; }
+            else if (c == '»') { if (gapStart < 0 && openAt >= 0) { gapStart = openAt; gapLen = sb.Length - openAt; } }
+            else sb.Append(c);
+        }
+        string text = sb.ToString();
+        return gapStart >= 0 ? new InsertPlan(text, gapStart, gapLen) : new InsertPlan(text, text.Length, 0);
+    }
+
+    public static (string Result, int SelectStart, int SelectEnd) Apply(string text, int replaceStart, int replaceEnd, string template)
+    {
+        InsertPlan plan = Parse(template); int s = Math.Clamp(replaceStart, 0, text.Length), e = Math.Clamp(replaceEnd, s, text.Length);
+        return (text[..s] + plan.Text + text[e..], s + plan.GapStart, s + plan.GapStart + plan.GapLength);
+    }
+
+    public static (int Line, int Column) LineCol(string text, int scalarOffset)
+    {
+        int line = 0, col = 0, seen = 0;
+        foreach (Rune r in text.EnumerateRunes()) { if (seen >= scalarOffset) break; if (r.Value == '\n') { line++; col = 0; } else col++; seen++; }
+        return (line, col);
+    }
+}
+
+/// <summary>Q9.4: one match in a script for Find and Replace, with scalar offsets and 0-based line/column endpoints.</summary>
+internal readonly record struct TextMatch(int Start, int End, int Line, int Column, int EndLine, int EndColumn);
+
+/// <summary>Q9.4: pure find-next, find-previous, and single-step replace-all logic with match counts.</summary>
+internal static class EditorSearch
+{
+    public static IReadOnlyList<TextMatch> FindAll(string text, string query)
+    {
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(query)) return Array.Empty<TextMatch>();
+        var matches = new List<TextMatch>(); int idx = 0, pos = 0, line = 0, col = 0, scalar = 0;
+        void AdvanceTo(int target) { while (pos < target) { Rune.DecodeFromUtf16(text.AsSpan(pos), out Rune r, out int consumed); if (r.Value == '\n') { line++; col = 0; } else col++; pos += consumed; scalar++; } }
+        while (idx <= text.Length - query.Length && (idx = text.IndexOf(query, idx, StringComparison.Ordinal)) >= 0)
+        {
+            AdvanceTo(idx); int sScalar = scalar, sLine = line, sCol = col;
+            AdvanceTo(idx + query.Length); matches.Add(new TextMatch(sScalar, scalar, sLine, sCol, line, col)); idx += query.Length;
+        }
+        return matches;
+    }
+
+    public static int NextIndex(IReadOnlyList<TextMatch> matches, int caretOffset, bool forward)
+    {
+        if (matches.Count == 0) return -1;
+        if (forward) { for (int i = 0; i < matches.Count; i++) if (matches[i].Start >= caretOffset) return i; return 0; }
+        for (int i = matches.Count - 1; i >= 0; i--) if (matches[i].Start < caretOffset) return i;
+        return matches.Count - 1;
+    }
+
+    /// <summary>The match that a step goes to, from the selection or the caret (<paramref name="at"/>). The match that is selected is
+    /// where the step starts from; one that begins where it ends is the next.</summary>
+    public static int Step(IReadOnlyList<TextMatch> matches, (int Start, int End) at, bool forward) =>
+        NextIndex(matches, forward && matches.Any(match => (match.Start, match.End) == at) ? at.Start + 1 : at.Start, forward);
+
+    public static (string Result, int Replaced) ReplaceAll(string text, string query, string replacement)
+    {
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(query)) return (text, 0);
+        var sb = new StringBuilder(text.Length); int idx = 0, count = 0;
+        while (true)
+        {
+            int found = text.IndexOf(query, idx, StringComparison.Ordinal);
+            if (found < 0) { sb.Append(text, idx, text.Length - idx); break; }
+            sb.Append(text, idx, found - idx).Append(replacement); idx = found + query.Length; count++;
+        }
+        return (sb.ToString(), count);
+    }
+
+    public static string MatchCount(int currentIndex, int total, string query) => string.IsNullOrEmpty(query) ? string.Empty : total == 0 ? "0 places" : $"{Math.Clamp(currentIndex, 0, total - 1) + 1} of {total}";
+    public static string ReplacedCount(int count) => count == 0 ? "no places replaced" : count == 1 ? "replaced 1 place" : $"replaced {count} places";
+}
+
+/// <summary>Q9.4: editor line-wrapping preferences (off by default for scripts, on for notes), stored in settings.json alongside OwnSettings.</summary>
+internal sealed class EditorWrapSettings
+{
+    public const bool DefaultScriptWrap = false, DefaultNoteWrap = true;
+    private const string Section = "editor", ScriptsKey = "wrap_scripts", NotesKey = "wrap_notes";
+    private readonly string _path;
+    public bool Scripts { get; private set; } = DefaultScriptWrap;
+    public bool Notes { get; private set; } = DefaultNoteWrap;
+
+    public EditorWrapSettings(string folder) { _path = Path.Combine(folder, OwnSettings.FileName); Load(); }
+
+    public static bool IsNote(string? name) => !string.IsNullOrEmpty(name) && !name.EndsWith(".6cs", StringComparison.OrdinalIgnoreCase) &&
+        (name.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".note", StringComparison.OrdinalIgnoreCase));
+
+    public bool For(string? name) => IsNote(name) ? Notes : Scripts;
+    public string? Set(string? name, bool wrap) { if (IsNote(name)) Notes = wrap; else Scripts = wrap; return Save(); }
+
+    private void Load()
+    {
+        try
+        {
+            if (File.Exists(_path) && JsonNode.Parse(File.ReadAllText(_path)) is JsonObject root && root[Section] is JsonObject ed)
+            {
+                if (ed[ScriptsKey] is JsonValue sv && sv.TryGetValue(out bool s)) Scripts = s;
+                if (ed[NotesKey] is JsonValue nv && nv.TryGetValue(out bool n)) Notes = n;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException) { }
+    }
+
+    private string? Save()
+    {
+        try
+        {
+            JsonObject root = File.Exists(_path) && JsonNode.Parse(File.ReadAllText(_path)) is JsonObject existing ? existing
+                : new JsonObject { ["format"] = OwnSettings.Format, ["version"] = OwnSettings.Version, ["sound"] = new JsonObject { ["on"] = true, ["level"] = null, ["cues"] = new JsonObject() }, ["marks"] = new JsonObject() };
+            var ed = root[Section] as JsonObject ?? new JsonObject();
+            (ed[ScriptsKey], ed[NotesKey], root[Section]) = (Scripts, Notes, ed);
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            string part = _path + ".part";
+            using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                file.Write(Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n"));
+                file.Flush(true);
+            }
+            File.Move(part, _path, overwrite: true);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException) { return $"{OwnSettings.FileName} cannot be written"; }
+    }
 }
