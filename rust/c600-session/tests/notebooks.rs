@@ -30,8 +30,8 @@ use c600_log::notebooks;
 use c600_session::code::DISK_FULL;
 use c600_session::disk::FsDisk;
 use c600_session::documents::{
-    on_durable_step, on_points, DocumentStore, Files, Folders, FsFiles, MemFiles, PictureState, Place, Places, Point,
-    SharedDocuments, Version,
+    on_durable_step, on_hard_link, on_points, DocumentStore, Files, Folders, FsFiles, MemFiles, PictureState, Place,
+    Places, Point, SharedDocuments, Version,
 };
 use c600_session::fresh::{one_name, Fresh, Rules};
 use c600_session::persist::backup::{Backup, Capacity, Fs, Meter};
@@ -708,6 +708,138 @@ fn a_save_writes_over_no_file_of_the_solvers() {
     assert_eq!(whole(&desk.root.join(id)), three);
 }
 
+/// Another program writes the notebook's file while a save copies the pictures. Never: its text written over without a word,
+/// its pictures taken from it, or a file that the solver was not asked about replaced by a Save As.
+#[test]
+fn a_change_while_the_pictures_are_copied_is_not_written_over() {
+    let b = picture(2);
+    // The other text is no notebook, or it names a picture that this save has just put there.
+    for theirs in [b"another program's".to_vec(), notebook("theirs", &[("b.png", &b)])] {
+        let names_ours = theirs.starts_with(b"{");
+        for (what, clash) in
+            [("save", "changed on disk since"), ("save_as_new", "nobody said"), ("first", "nobody said")]
+        {
+            let desk = laid_out();
+            let mut docs = desk.start();
+            let (new, id) = at_work(&mut docs, what);
+            let before = files(&desk.root.join("home"));
+            let (at, other) = (desk.root.join(target(what)), theirs.clone());
+            let copied = AtomicUsize::new(0);
+            on_points(Some(Box::new(move |point| {
+                if point == Point::Pictured && copied.fetch_add(1, Ordering::Relaxed) == 1 {
+                    fs::write(&at, &other).unwrap();
+                }
+                true
+            })));
+            let refused = docs.clone().asking(|| save(&mut docs, what, &id));
+            on_points(None);
+            let refused = refused.expect_err("a refusal");
+            assert_eq!(refused.code, code::CONFIRMATION_REQUIRED, "{what}");
+            assert!(refused.detail.contains(clash), "{what}: {}", refused.detail);
+            assert_eq!(desk.get(target(what)), theirs, "{what}");
+            // What this save put beside it goes again, but not what the other text names.
+            let mut after = files(&desk.root.join("home"));
+            let folder = target(what).strip_prefix("home/").unwrap().replace(".6nb", ".files");
+            let stays = after.remove(&format!("{folder}/b.png"));
+            assert_eq!(stays, names_ours.then(|| b.clone()), "{what}");
+            after.remove(target(what).strip_prefix("home/").unwrap());
+            let mut expected = before.clone();
+            expected.remove(target(what).strip_prefix("home/").unwrap());
+            assert_eq!(after, expected, "{what}");
+            assert_eq!((contents(&docs, &id), dirty(&docs, &id)), (new, true), "{what}");
+        }
+    }
+}
+
+/// A drive without hard links, such as a stick with exFAT or FAT, takes every save. Never: a file that came to be there
+/// meanwhile written over, whether it took the name before the save did or after it.
+#[test]
+fn a_drive_without_hard_links_takes_a_notebook() {
+    without_links(true);
+    for what in SAVES {
+        let desk = laid_out();
+        let mut docs = desk.start();
+        let before = files(&desk.root.join("home")).len();
+        let (new, id) = at_work(&mut docs, what);
+        save(&mut docs, what, &id).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(whole(&desk.root.join(target(what))), new, "{what}");
+        // Two pictures more, a third one with a Save As, and a file for the text where none was: nothing else.
+        let more = match what {
+            "save" => 2,
+            "save_as_new" => 4,
+            _ => 3,
+        };
+        assert_eq!(files(&desk.root.join("home")).len(), before + more, "{what}");
+    }
+
+    // Another program's file takes the name before the save has it, or takes it from the save while that writes.
+    for (what, tag) in [("before", "temp_sync"), ("while", "name")] {
+        let desk = laid_out();
+        let mut docs = desk.start();
+        let (new, id) = at_work(&mut docs, "save");
+        let before = files(&desk.root.join("home"));
+        let folder = desk.root.join("home/ring.files");
+        let (late, other) = (folder.join("c.png"), desk.root.join("other"));
+        let there = late.clone();
+        on_durable_step(Some(Box::new(move |step, at| {
+            let its = match step {
+                "temp_sync" => at.parent() == Some(&folder) && folder.join("b.png").exists(),
+                _ => at == there,
+            };
+            if step == tag && its {
+                fs::write(&other, b"late").unwrap();
+                fs::rename(&other, &there).unwrap();
+            }
+        })));
+        let refused = docs.save(&id);
+        on_durable_step(None);
+        assert_eq!(refusal(refused), code::ARGUMENT_FORM, "{what}");
+        assert_eq!(fs::read(&late).unwrap(), b"late", "{what}");
+        fs::remove_file(&late).unwrap();
+        assert_eq!(files(&desk.root.join("home")), before, "{what}");
+        assert_eq!((contents(&docs, &id), dirty(&docs, &id)), (new.clone(), true));
+        docs.save(&id).unwrap();
+        assert_eq!(whole(&desk.root.join("home/ring.6nb")), new, "{what}");
+    }
+    without_links(false);
+}
+
+/// What a stop left on such a drive is a beginning of the picture. The next save ends it, and takes back nothing that it did
+/// not begin; any other file with the name stays, and refuses the save.
+#[test]
+fn a_beginning_of_a_picture_is_ended_by_the_next_save() {
+    let (red, blue) = (picture(1), picture(2));
+    for (had, ended) in [(&red[..0], true), (&red[..20], true), (b"\x89PNG and more".as_slice(), false)] {
+        let desk = Desk::new();
+        let mut docs = desk.start();
+        let id = create(&mut docs, &notebook("", &[]));
+        docs.add_picture(&id, "red.png", &red).unwrap();
+        docs.add_picture(&id, "blue.png", &blue).unwrap();
+        docs.with(|s| s.edit(&id, &notebook("", &[("red.png", &red), ("blue.png", &blue)]))).unwrap();
+        desk.put("home/ring.files/red.png", had);
+        // A save that fails after the picture is whole.
+        desk.put("home/ring.files/blue.png", b"the solver's");
+        assert_eq!(refusal(docs.save_as(&id, "home/ring.6nb")), code::ARGUMENT_FORM);
+        assert_eq!(desk.get("home/ring.files/red.png"), had, "a refusal comes before anything is written");
+        fs::remove_file(desk.root.join("home/ring.files/blue.png")).unwrap();
+        let folder = desk.root.join("home/ring.files");
+        on_points(Some(Box::new(move |point| {
+            if point == Point::Pictured {
+                let _ = fs::create_dir(folder.join("blue.png"));
+            }
+            true
+        })));
+        assert!(docs.save_as(&id, "home/ring.6nb").is_err());
+        on_points(None);
+        let whole_now = if ended { &red[..] } else { had };
+        assert_eq!(desk.get("home/ring.files/red.png"), whole_now, "what was there is not taken back");
+        let _ = fs::remove_dir(desk.root.join("home/ring.files/blue.png"));
+        let saved = docs.save_as(&id, "home/ring.6nb");
+        assert_eq!(saved.is_ok(), ended, "{saved:?}");
+        assert_eq!(desk.get("home/ring.files/red.png"), whole_now);
+    }
+}
+
 /// The session's copies stay while any text of the session names them, the texts of the last selection but one included, and
 /// go at an opening after that. With a file in `saves` that does not say what it names, none goes.
 #[test]
@@ -892,12 +1024,19 @@ fn laid_out() -> Desk {
     desk
 }
 
-/// The program that is stopped: the test below starts it.
+/// From here on this thread works on a drive that makes no hard link, as one with exFAT or FAT.
+fn without_links(refused: bool) {
+    let refuse = |_: &Path| Err(std::io::ErrorKind::PermissionDenied.into());
+    on_hard_link(refused.then(|| Box::new(refuse) as Box<dyn Fn(&Path) -> std::io::Result<()>>));
+}
+
+/// The program that is stopped: the tests below start it.
 #[test]
 fn a_save_in_a_child() {
     let Some(root) = std::env::var_os("C600_NOTEBOOK_CHILD") else { return };
     let (root, what) = (PathBuf::from(root), std::env::var("C600_NOTEBOOK_SAVE").unwrap());
     let stop: usize = std::env::var("C600_NOTEBOOK_STOP").unwrap().parse().unwrap();
+    without_links(std::env::var_os("C600_NOTEBOOK_NO_LINKS").is_some());
     let store = JournalStore::open(Box::new(FsDisk::new(&root.join("solve")).unwrap())).unwrap();
     let (mut docs, folders) = opened(&root.join("solve"), &store);
     folders.grant(&root.join("home")).unwrap();
@@ -919,10 +1058,21 @@ fn a_save_in_a_child() {
 /// with all of its pictures and saves it.
 #[test]
 fn a_stop_at_any_step_leaves_a_whole_notebook() {
+    stopped_at_any_step(true);
+}
+
+/// The same on a drive without hard links, where a stop can leave a beginning of a new picture.
+#[test]
+fn a_stop_on_a_drive_without_hard_links_leaves_a_whole_notebook() {
+    stopped_at_any_step(false);
+}
+
+fn stopped_at_any_step(links: bool) {
     let saves: Vec<_> = SAVES
         .into_iter()
         .map(|what| {
             std::thread::spawn(move || {
+                without_links(!links);
                 let (mut steps, mut old, mut new) = (0, 0, 0);
                 loop {
                     let desk = laid_out();
@@ -934,6 +1084,7 @@ fn a_stop_at_any_step_leaves_a_whole_notebook() {
                         .env("C600_NOTEBOOK_CHILD", &root)
                         .env("C600_NOTEBOOK_SAVE", what)
                         .env("C600_NOTEBOOK_STOP", steps.to_string())
+                        .envs((!links).then_some(("C600_NOTEBOOK_NO_LINKS", "1")))
                         .output()
                         .unwrap()
                         .status

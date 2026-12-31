@@ -8,7 +8,8 @@
 //!   written over: a picture of the same bytes is left as it is, and another file with the name refuses the save before
 //!   anything is written. So a stop at any step leaves the old text with its pictures, all of them untouched, or the new one
 //!   with its own. A save that fails takes back what it put there ([`Put::take_back`]); after a stop such a file stays, and
-//!   the next save finds it whole.
+//!   the next save finds it whole. On a drive without hard links it can find a beginning of the picture, and ends that
+//!   ([`Files::create`]).
 //! - **A Save As** copies the pictures from the folder of the old file, which keeps its own, or from the session's files.
 //! - **A picture that is not there** holds no text back. The save goes on, and its answer names the picture with its state.
 //! - Only a picture that a cell of the open text names is read, whole or not at all, and only out of these two folders. The
@@ -129,9 +130,16 @@ pub(super) struct Put {
 }
 
 impl Put {
-    /// For a save whose text did not come to its file: nothing names these files then.
-    pub(super) fn take_back(self, files: &dyn Files) {
-        for (place, sha256) in self.made {
+    /// For a save whose text did not come to its file `to`: nothing names these files then, unless the text does that is
+    /// there, another program's perhaps. Where that one does not read, they stay.
+    pub(super) fn take_back(self, files: &dyn Files, to: &Place) {
+        let there = match files.read_at(&to.name, &to.at) {
+            Ok(text) => named(&text).unwrap_or_default(),
+            Err(_) if files.exists(&to.name) == Ok(false) => Vec::new(),
+            Err(_) => return,
+        };
+        let its: Vec<_> = there.iter().filter_map(|picture| beside(&to.name, &picture.name)).collect();
+        for (place, sha256) in self.made.into_iter().filter(|(place, _)| !its.contains(&place.name)) {
             let _ = files.discard(&place, &sha256);
         }
     }
@@ -186,22 +194,25 @@ pub(super) fn put(
         if before.contains(&picture) {
             match files.exists(&target) {
                 Ok(true) => {}
-                Ok(false) => missing.push((picture, target)),
+                Ok(false) => missing.push((picture, target, false)),
                 Err(_) => put.other.push((picture.name, PictureState::Unread)),
             }
             continue;
         }
-        match look(files, &target, &picture.sha256).0 {
-            PictureState::Whole => {}
-            PictureState::Missing => missing.push((picture, target)),
-            // It is another file. The save goes on only where it has nothing to put there.
-            state => match find(files, kept.as_ref(), from.filter(|_| !own), &picture).0 {
-                PictureState::Whole | PictureState::Changed => return Err(taken(&target)),
+        match look(files, &target, &picture.sha256) {
+            (PictureState::Whole, _) => {}
+            (PictureState::Missing, _) => missing.push((picture, target, false)),
+            // It is another file, or what a stop left of this one. The save goes on only where it has nothing to put there.
+            (state, had) => match find(files, kept.as_ref(), from.filter(|_| !own), &picture) {
+                (PictureState::Whole, bytes) if state == PictureState::Changed && begins(&had, &bytes) => {
+                    missing.push((picture, target, true));
+                }
+                (PictureState::Whole | PictureState::Changed, _) => return Err(taken(&target)),
                 _ => put.other.push((picture.name, state)),
             },
         }
     }
-    for (picture, target) in missing {
+    for (picture, target, begun) in missing {
         let (state, bytes) = find(files, kept.as_ref(), from.filter(|_| !own), &picture);
         if state != PictureState::Whole {
             put.other.push((picture.name, state));
@@ -215,15 +226,17 @@ pub(super) fn put(
             Ok(made.then_some(place))
         });
         match made {
+            // What was begun there before this save is not taken back with it.
+            Ok(Some(_)) if begun => {}
             Ok(Some(place)) => put.made.push((place, sha256_hex(&bytes))),
             // It came to be there since the look.
             Ok(None) if look(files, &target, &sha256_hex(&bytes)).0 == PictureState::Whole => {}
             Ok(None) => {
-                put.take_back(files);
+                put.take_back(files, to);
                 return Err(taken(&target));
             }
             Err(error) => {
-                put.take_back(files);
+                put.take_back(files, to);
                 return Err(error);
             }
         }

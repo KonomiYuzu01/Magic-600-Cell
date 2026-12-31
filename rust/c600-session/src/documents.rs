@@ -88,7 +88,7 @@ use crate::place;
 use crate::types::code;
 
 #[doc(hidden)]
-pub use crate::place::{on_durable_step, on_sync_directory};
+pub use crate::place::{on_durable_step, on_hard_link, on_sync_directory};
 pub use links::Version;
 pub use pictures::PictureState;
 
@@ -263,7 +263,8 @@ static NAMING: Queue<Root> = Queue::new();
 /// documents are held ([`SharedDocuments`]).
 pub trait Files: Send + Sync {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error>;
-    /// Creates a whole file only if the held name is unused. An unreadable entry is an error.
+    /// Creates a whole file only if the held name is unused, or has a beginning of these very bytes, as a stop leaves one on
+    /// a drive without hard links ([`place::take_name`]): that one is ended. An unreadable entry is an error.
     fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
         self.reached(&place.name)?;
         place.folder()?.create(place, bytes).map_err(|e| unwritten(&place.name, e))
@@ -408,11 +409,11 @@ impl Files for MemFiles {
 
     fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
         let mut files = self.files();
-        let std::collections::btree_map::Entry::Vacant(entry) = files.entry(place.name.clone()) else {
-            return Ok(false);
-        };
-        entry.insert(bytes.to_vec());
-        Ok(true)
+        let free = files.get(&place.name).is_none_or(|had| begins(had, bytes));
+        if free {
+            files.insert(place.name.clone(), bytes.to_vec());
+        }
+        Ok(free)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -426,6 +427,11 @@ impl Files for MemFiles {
         }
         Ok(())
     }
+}
+
+/// Whether a file with the bytes `had` is a beginning of one with `bytes`, and not all of it.
+fn begins(had: &[u8], bytes: &[u8]) -> bool {
+    had.len() < bytes.len() && bytes.starts_with(had)
 }
 
 fn unread(file: &str, error: io::Error) -> Error {
@@ -563,16 +569,25 @@ impl Root {
     /// Writes `bytes` at `name` when nothing has it, and syncs the folder's entry then ([`Files::create`]).
     fn create(&self, place: &Place, bytes: &[u8]) -> io::Result<bool> {
         let path = self.file(&place.at.name)?;
-        match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // Something that does not read, such as a folder, is no beginning of the file and no earlier checkpoint.
+        let begun = |path: &Path| {
+            let mut had = Vec::new();
+            std::fs::File::open(path)?.take(bytes.len() as u64).read_to_end(&mut had).map(|_| begins(&had, bytes))
+        };
+        let there = match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => return Err(e),
-            // Something that does not read, such as a folder, is no earlier checkpoint.
-            Ok(_) => return std::fs::File::open(&path)?.read(&mut [0; 1]).map(|_| false),
-        }
-        // A second name for the new file, unlike a rename, never takes the place of a file that came to be there.
-        self.whole(place, bytes, |new, path| {
-            std::fs::hard_link(new, path)?;
-            std::fs::remove_file(new)?;
+            Ok(_) if begun(&path)? => true,
+            Ok(_) => return Ok(false),
+        };
+        let written = self.whole(place, bytes, |new, path| {
+            if there {
+                begun(path)?.then_some(()).ok_or(io::ErrorKind::AlreadyExists)?;
+                std::fs::rename(new, path)?;
+                place::durable_step("create", path);
+                return self.sync_readback(place, bytes).and_then(|()| self.check());
+            }
+            place::take_name(new, path, bytes)?;
             place::durable_step("create", path);
             self.sync_readback(place, bytes).and_then(|()| self.check()).inspect_err(|_| {
                 // In another folder the name is another file's.
@@ -580,8 +595,12 @@ impl Root {
                     let _ = std::fs::remove_file(path);
                 }
             })
-        })?;
-        Ok(true)
+        });
+        match written {
+            // A file came to be there meanwhile.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            written => written.map(|()| true),
+        }
     }
 
     /// Removes the file at `place` while it has the bytes with the digest `sha256` ([`Files::discard`]).
@@ -2475,7 +2494,7 @@ fn save(held: &mut impl Held, document: &str) -> Result<Value, Error> {
             };
             Ok((store.files.clone(), place))
         })?;
-        write_document(held, files.as_ref(), document, number, place, true)
+        write_document(held, files.as_ref(), document, number, place, (true, false))
     })
 }
 
@@ -2513,22 +2532,23 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     }
     unused(files.as_ref(), destination, new)?;
     if !session {
-        return write_document(held, files.as_ref(), document, number, place, own);
+        return write_document(held, files.as_ref(), document, number, place, (own, new));
     }
     save_session(held, Some(place))
 }
 
 /// Keep a save dirty until its bytes are known. A later opening with the same id is independent. The document's own file
 /// (`looks`) is written over only while it has what the document read or saved there, or the same text, whatever the caller
-/// says: another text in it goes only after the solver was shown it ([`SharedDocuments::choose`]). A notebook's pictures are
-/// in their folder before its text is written ([`pictures`]).
+/// says: another text in it goes only after the solver was shown it ([`SharedDocuments::choose`]). Another file (`new`) must
+/// not be there. A notebook's pictures are in their folder before its text is written ([`pictures`]), and what the file has
+/// is looked at again after that, since their copy takes its time.
 fn write_document(
     held: &mut impl Held,
     files: &dyn Files,
     document: &str,
     number: u64,
     place: Place,
-    looks: bool,
+    (looks, new): (bool, bool),
 ) -> Result<Value, Error> {
     let notice = Notice::default();
     let place = Place { notice: notice.clone(), ..place };
@@ -2542,9 +2562,13 @@ fn write_document(
     })?;
     let sha256 = sha256_hex(&bytes);
     pass(Point::Taken);
-    let changed = if looks { links::changed(files, &place, [Some(&sha256), saved.as_deref()]) } else { Ok(false) };
-    if changed != Ok(false) {
-        return held.with(|store| {
+    let clear = |held: &mut _| {
+        let known = [Some(&*sha256), saved.as_deref()];
+        let changed = if looks { links::changed(files, &place, known) } else { Ok(false) };
+        if changed == Ok(false) {
+            return Ok(());
+        }
+        Held::with(held, |store| {
             store.inventory += 1;
             let doc = store.current(document, number)?;
             doc.sure = sure && changed.is_err();
@@ -2552,25 +2576,36 @@ fn write_document(
             doc.note = Some(links::CHANGED);
             let detail = format!("`{}` changed on disk since this document read or saved it", place.name);
             Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
-        });
-    }
-    let put = match kind {
-        DocumentKind::Notebook => pictures::put(held, files, &bytes, from.as_deref(), &place, looks).map(Some),
-        _ => Ok(None),
-    };
-    let put = put.or_else(|error| {
-        held.with(|store| {
-            store.inventory += 1;
-            store.current(document, number)?.sure = sure;
-            Err(error)
         })
-    })?;
+    };
+    clear(held)?;
+    let put = match kind {
+        DocumentKind::Notebook => {
+            let put = pictures::put(held, files, &bytes, from.as_deref(), &place, looks);
+            let put = put.and_then(|put| match unused(files, &place.name, new) {
+                Err(error) => (put.take_back(files, &place), Err(error)).1,
+                Ok(()) => Ok(put),
+            });
+            let put = put.or_else(|error| {
+                held.with(|store| {
+                    store.inventory += 1;
+                    store.current(document, number)?.sure = sure;
+                    Err(error)
+                })
+            })?;
+            if let Err(error) = clear(held) {
+                put.take_back(files, &place);
+                return Err(error);
+            }
+            Some(put)
+        }
+        _ => None,
+    };
     let before = saved.filter(|_| sure);
     if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
         // Its text may be there all the same, and names the pictures then.
-        let there = files.read_at(&place.name, &place.at).map(|found| sha256_hex(&found) == sha256);
-        if let Some(put) = put.filter(|_| there == Ok(false) || files.exists(&place.name) == Ok(false)) {
-            put.take_back(files);
+        if let Some(put) = put {
+            put.take_back(files, &place);
         }
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
