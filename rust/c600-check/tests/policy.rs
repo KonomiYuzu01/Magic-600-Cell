@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::str;
 
 use c600_check::{
-    admit_built_in, admit_fork_under, admit_under, check, Admission, AuthorClass, DisplayRule, Facts, Grant, Policy,
-    PolicyError, PolicyTable, PreviewRule, Reads, Ruling, Separation, TierItem, BASE_TIER_V2, EFFECT_UNDECLARED,
-    NOT_GRANTED, TABLE_V2,
+    admit_built_in, admit_fork_under, admit_on, admit_under, check, Admission, AuthorClass, DisplayRule, Facts, Grant,
+    Policy, PolicyError, PolicyTable, PreviewRule, Reads, Ruling, Separation, TierItem, BASE_TIER_V2,
+    EFFECT_UNDECLARED, NOT_GRANTED, TABLE_V2, TABLE_V3,
 };
 use c600_digest::sha256_hex;
 use c600_ir::build::*;
@@ -14,6 +14,7 @@ use c600_ir::{ChildCaps, Expr, Goal, KernelOp, Level, Lit, Program, Puzzle, Rece
 use support::tool;
 
 const TABLE_DIGEST: &str = "62643b3803f413241a6aa62ea06c120e27c02decf523996584840de47888882e";
+const TABLE_V3_DIGEST: &str = "40dbf2eacd10154bfbf9e0de05b4210308091134b4477e53f4c8f5a2ef819822";
 const BASE_DIGEST: &str = "6b5fc2b6d9eeb4e71f78dfd138d1df0505ee0b225dc007f3a1162c116effd02a";
 /// An engine row outside the base tier: repair_list stays out (owner ruling of 27 December 2026).
 const OUTSIDE: &str = "repair_list";
@@ -1206,4 +1207,229 @@ fn never_4_v1_tampered_byte_or_mixed_files_do_not_load() {
     assert!(PolicyTable::load(v1_table.as_bytes(), BASE_TIER_V2).is_err(), "v1 table + v2 base must not load");
     let wrong_list = table_str.replacen("base-tier-v2.json", "base-tier-v1.json", 1);
     assert!(PolicyTable::load(wrong_list.as_bytes(), BASE_TIER_V2).is_err(), "table naming base-tier-v1 must not load");
+}
+
+const BOTH: Separation = Separation { reads_state: true, prepares_previews: true };
+
+/// [`admit_tool`] on `puzzle`.
+fn admit_there(
+    puzzle: Option<Puzzle>,
+    table: &PolicyTable,
+    program: &Program,
+    author: AuthorClass,
+    shipped: &[&str],
+) -> Admission {
+    let shipped = shipped.iter().map(|name| name.to_string()).collect();
+    admit_on(puzzle, table, program, "tool", "go", author, &Grant::none(), &shipped).unwrap()
+}
+
+/// Programs that read the state in each way that version 3 opens, and prepare a preview in the same command.
+fn joint_tools() -> Vec<(&'static str, Program)> {
+    let mut by_function = command_tool(preview_after(call_in("protection", "position_lock", vec![])));
+    by_function
+        .modules
+        .push(module("protection", vec![helper("position_lock", vec![], exact(Ty::Nat), nat(1)).exported()]));
+    vec![
+        ("a row", command_tool(preview_after(row("positions")))),
+        ("two rows", command_tool(let_("first", row("labels"), preview_after(row("positions"))))),
+        ("a kept value", command_tool(preview_after(read_snapshot("saved", exact(Ty::Nat))))),
+        ("a shipped function", by_function),
+        ("a preview before the read", command_tool(let_("first", preview(), row("positions")))),
+    ]
+}
+
+/// Owner, 31 December 2026 (Q9.5): one command of the solver's own tool on 600-cell-Full reads the state and prepares
+/// a preview.
+#[test]
+fn v3_an_own_tool_on_full_reads_and_prepares_in_one_command() {
+    let table = PolicyTable::v3().unwrap();
+    for (what, program) in joint_tools() {
+        let run = admit_there(Some(Puzzle::Full), &table, &program, AuthorClass::Own, &["protection"]);
+        assert!(run.is_admitted(), "{what}: {run:#?}");
+        assert_eq!(run.separation, BOTH, "{what}");
+    }
+}
+
+/// Nobody else does, nowhere else: another class on Full, the own class on the jumbled puzzle, and a puzzle that the
+/// host does not name keep the two apart. A fork stays apart with its lineage recorded.
+#[test]
+fn v3_never_another_class_or_another_puzzle_reads_and_prepares() {
+    let table = PolicyTable::v3().unwrap();
+    let research = BTreeSet::new();
+    let shipped: BTreeSet<String> = BTreeSet::from(["protection".into()]);
+    for (what, program) in joint_tools() {
+        for (puzzle, author) in [
+            (Some(Puzzle::Full), AuthorClass::ForkedBuiltIn),
+            (Some(Puzzle::Full), AuthorClass::Imported),
+            (Some(Puzzle::Full), AuthorClass::Unknown),
+            (Some(Puzzle::Jumbling), AuthorClass::Own),
+            (Some(Puzzle::Jumbling), AuthorClass::ForkedBuiltIn),
+            (None, AuthorClass::Own),
+        ] {
+            let run = admit_there(puzzle, &table, &program, author, &["protection"]);
+            assert_eq!(run.codes(), [NOT_GRANTED], "{what}, {author:?} on {puzzle:?}: {run:#?}");
+            assert_eq!(run.separation, BOTH, "{what}");
+        }
+        let fork = admit_fork_under(&table, &program, "tool", "go", &["repair"], &research, &Grant::none(), &shipped);
+        assert_eq!(fork.unwrap().codes(), [NOT_GRANTED], "{what}: a fork");
+        let built = admit_on(Some(Puzzle::Full), &table, &program, "tool", "go", AuthorClass::BuiltIn, &Grant::none(), &shipped);
+        assert!(built.is_err(), "{what}: a built-in tool has its class rows alone");
+    }
+}
+
+/// The refusal of an own tool says what to do.
+#[test]
+fn v3_the_refusal_on_the_jumbled_puzzle_says_what_to_do() {
+    let table = PolicyTable::v3().unwrap();
+    let program = command_tool(preview_after(row("positions")));
+    for author in [AuthorClass::Own, AuthorClass::ForkedBuiltIn] {
+        let run = admit_there(Some(Puzzle::Jumbling), &table, &program, author, &[]);
+        let note = &run.diagnostics[0].note;
+        assert!(note.contains("one tool that reads, and another that prepares the preview"), "{note}");
+        assert!(note.contains("LG3.13, BND.39, OV-5"), "{note}");
+    }
+}
+
+/// The exception opens reads of the state alone: what a run learns from its own preview, a declassifier's result, and
+/// an observation row of the jumbled solve never meet a preview, on either puzzle.
+#[test]
+fn v3_never_an_outcome_a_declassifier_or_an_observation_row_beside_a_preview() {
+    let table = PolicyTable::v3().unwrap();
+    let declassified = Expr::Declassified { id: "admitted_class".into(), ty: Ty::Nat };
+    let mut programs = vec![
+        ("an outcome", command_tool(read_receipt(preview(), ReceiptField::N))),
+        ("a declassifier", command_tool(preview_after(declassified))),
+    ];
+    programs.extend(V2_ADDED_ROWS.map(|name| (name, command_tool(preview_after(row(name))))));
+    for (what, program) in &programs {
+        for puzzle in Puzzle::ALL {
+            let run = admit_there(Some(puzzle), &table, program, AuthorClass::Own, &[]);
+            assert_eq!(run.codes(), [NOT_GRANTED], "{what} on {puzzle:?}: {run:#?}");
+        }
+    }
+}
+
+/// The base tier is version 2's: a search, a rank or a minimise that it leaves out stays out of a command that reads
+/// and prepares, and so does a row that it does not list.
+#[test]
+fn v3_never_an_out_entry_becomes_callable() {
+    let (table, before) = (PolicyTable::v3().unwrap(), PolicyTable::v2().unwrap());
+    assert_eq!(table.base_tier(), before.base_tier());
+    let solve = let_("fact", row("positions"), let_("solved", call_in("linalg", "solve_f2", vec![]), preview()));
+    for program in [linalg_tool(solve), command_tool(let_("list", row(OUTSIDE), preview_after(row("positions"))))] {
+        let run = admit_there(Some(Puzzle::Full), &table, &program, AuthorClass::Own, &["linalg"]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+        assert!(run.diagnostics[0].note.contains(OUTSIDE_TIER), "{run:#?}");
+    }
+}
+
+/// A read of `query` in portions: its declared answer is a record of a portion and of where the next one begins.
+fn portion(query: &str) -> Expr {
+    let entries = Ty::List(Box::new(exact(Ty::Nat)));
+    read_snapshot_with(
+        query,
+        record(vec![("from", nat(0)), ("limit", nat(8))]),
+        exact(Ty::Record(vec![("entries".into(), exact(entries)), ("next".into(), exact(Ty::Int))])),
+    )
+}
+
+/// Owner, 31 December 2026 (Q11.3): a state is read in portions for observation only. A command that does so prepares no
+/// preview and gives no word to the shell, on either puzzle, also through a function of its own.
+#[test]
+fn v3_a_read_in_portions_is_for_observation_only() {
+    let table = PolicyTable::v3().unwrap();
+    for name in ["labels", "positions"] {
+        for puzzle in Puzzle::ALL {
+            for author in [AuthorClass::Own, AuthorClass::ForkedBuiltIn] {
+                let run = admit_there(Some(puzzle), &table, &command_tool(portion(name)), author, &[]);
+                assert!(run.is_admitted(), "{name}, {author:?} on {puzzle:?}: {run:#?}");
+                let mut through = command_tool(preview_after(call("some", vec![])));
+                let some = helper("some", vec![], exact(Ty::Nat), let_("some", portion(name), nat(1)));
+                through.modules[0].functions.push(some);
+                let returned = command("go", vec![], exact(Ty::Word), let_("some", portion(name), word(&[4])));
+                let kept = write_workspace("draft/a", exact(Ty::Word), word(&[4]));
+                for (what, program) in [
+                    ("before a preview", command_tool(preview_after(portion(name)))),
+                    ("after a preview", command_tool(let_("first", preview(), portion(name)))),
+                    ("in a function", through),
+                    ("a returned word", tool(vec![returned])),
+                    ("a kept word", command_tool(let_("some", portion(name), kept))),
+                ] {
+                    let run = admit_there(Some(puzzle), &table, &program, author, &[]);
+                    assert_eq!(run.codes(), [NOT_GRANTED], "{name}, {what}, {author:?} on {puzzle:?}: {run:#?}");
+                }
+            }
+        }
+        // Where the tool may do both with named pieces, the refusal says so.
+        let program = command_tool(preview_after(portion(name)));
+        let run = admit_there(Some(Puzzle::Full), &table, &program, AuthorClass::Own, &[]);
+        let note = &run.diagnostics[0].note;
+        assert!(note.contains("in portions") && note.contains("name the pieces or slots"), "{note}");
+    }
+}
+
+/// Version 2 stays as it was: its identity, its rows and its verdicts, on every puzzle. Version 3 gives every other
+/// verdict that version 2 gives.
+#[test]
+fn v3_leaves_version_2_and_its_verdicts() {
+    let (table, before) = (PolicyTable::v3().unwrap(), PolicyTable::v2().unwrap());
+    assert_eq!((before.identity(), before.version()), (TABLE_DIGEST, 2));
+    assert_eq!((table.identity(), table.version()), (TABLE_V3_DIGEST, 3));
+    assert_eq!(table.identity(), sha256_hex(TABLE_V3));
+    assert!(TABLE_V3.ends_with(b"\n") && !TABLE_V3.contains(&b'\r'));
+    for class in AuthorClass::ALL {
+        let full = (class == AuthorClass::Own).then_some(Puzzle::Full);
+        assert_eq!(table.capability(class).reads_and_prepares, full, "{class:?}");
+        assert_eq!(before.capability(class).reads_and_prepares, None, "{class:?}");
+    }
+    for (what, program) in joint_tools() {
+        for puzzle in [None, Some(Puzzle::Full), Some(Puzzle::Jumbling)] {
+            let run = admit_there(puzzle, &before, &program, AuthorClass::Own, &["protection"]);
+            assert_eq!(run.codes(), [NOT_GRANTED], "{what} on {puzzle:?}: {run:#?}");
+        }
+    }
+    let others = [
+        command_tool(preview()),
+        command_tool(preview_after(row("effect"))),
+        command_tool(row("positions")),
+        command_tool(row(OUTSIDE)),
+        command_tool(row("heights")),
+        command_tool(publish_view(row("positions"))),
+        linalg_tool(discarded_solve_ref()),
+        workspace_helper(),
+    ];
+    for program in &others {
+        for author in TOOL_CLASSES {
+            let now = admit_there(Some(Puzzle::Full), &table, program, author, &["linalg"]);
+            assert_eq!(now, admit_there(Some(Puzzle::Full), &before, program, author, &["linalg"]), "{author:?}");
+        }
+    }
+}
+
+/// The rule stands in every row of version 3, for the own class and Full alone, and in no row of version 2.
+#[test]
+fn v3_the_loader_refuses_a_wider_exception() {
+    let text = str::from_utf8(TABLE_V3).unwrap();
+    let rows = r#""reads_and_prepares": "never""#;
+    assert_eq!(text.matches(rows).count(), 4);
+    for index in 0..4 {
+        let at = text.match_indices(rows).nth(index).unwrap().0;
+        for wider in ["full", "jumbling", "any"] {
+            let changed = [&text[..at], &rows.replace("never", wider), &text[at + rows.len()..]].concat();
+            let error = PolicyTable::load(changed.as_bytes(), BASE_TIER_V2).unwrap_err();
+            assert!(error.0.contains("reads_and_prepares"), "{index}, {wider}: {error}");
+        }
+    }
+    for (from, to) in [
+        (r#""reads_and_prepares": "full""#, r#""reads_and_prepares": "jumbling""#),
+        (",\n      \"reads_and_prepares\": \"full\"", ""),
+        ("  \"in_portions\": [\n    \"labels\",\n    \"positions\"\n  ],\n", ""),
+        ("    \"labels\",\n    \"positions\"", "    \"labels\",\n    \"repair_list\""),
+        (r#""policy_table": 3"#, r#""policy_table": 2"#),
+        (r#""policy_table": 3"#, r#""policy_table": 4"#),
+    ] {
+        let changed = text.replacen(from, to, 1);
+        assert_ne!(changed, text);
+        assert!(PolicyTable::load(changed.as_bytes(), BASE_TIER_V2).is_err(), "{from} to {to}");
+    }
 }

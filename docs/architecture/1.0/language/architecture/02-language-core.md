@@ -407,7 +407,8 @@ workspace, and live bindings are derived values.
   records the unselected alternative and binds nothing (owner, 14 November 2026, LQ21; RTE.24).
 - **LG3.13 [B]** The owner selected capability separation (owner, 14 November 2026, LQ21; RTE.24): a program in the
   solving profile either reads state-derived data or prepares previews, never both apart from chapter 07's enabled
-  declassifiers (BM2; DT-L1 R2-E3). A previewing
+  declassifiers (BM2; DT-L1 R2-E3). On 600-cell-Full one command of the solver's own tool (`own`) may do both, and its
+  preview says that it read the state (owner, 31 December 2026). A previewing
   program cannot read its previews' outcomes, including the end state, N and protection verdict. Call requirements and
   imported or stored provenance keep that separation across helpers, modules, workspace records and files. This form
   works in every route. It refuses a harmless own tool that both reads state and previews, and records coarser

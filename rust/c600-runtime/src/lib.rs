@@ -150,8 +150,9 @@
 //!     `c600-runtime-hooked`, built only with the feature, records the hook's calls and injects nothing.
 //! 17. **Bound jobs** (EV1.7, EV1.11; LP4-2): [`bound::BoundJob`] builds a job wholly from one checked module version,
 //!     a `c600_module::Binding`, and [`Runtime::run_bound`] runs it. An entry that the host approved under policy table
-//!     version 1 (OV-5) crosses with that policy's inputs ([`EntryPolicy`]; protocol byte 3), and the child admits it
-//!     under the same table; before, the child read every bound entry under the interim reading and refused an own
+//!     version 1 (OV-5) crosses with that policy's inputs ([`EntryPolicy`]; protocol byte 3, and byte 4 with the
+//!     puzzle that version 3 of the table asks for), and the child admits it under the same table; before, the child
+//!     read every bound entry under the interim reading and refused an own
 //!     tool that prepares a preview. The policy is an admission input, no authority (draft 10). The child gets the bound
 //!     bytes with the run and holds them to its end, so a run suspended at a host call resumes on them after another
 //!     version activates. The drafts of the binding are in [`bound`].

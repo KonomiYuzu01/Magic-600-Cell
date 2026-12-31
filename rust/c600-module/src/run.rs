@@ -4,9 +4,12 @@
 //! (LG5.1, LG5.6, CT-RTE-08). [`Ready::run`] builds the run's [`Context`] from the approval and puts two thin hosts
 //! around `c600-run`'s [`Boundary`]: the outer one notes, at each proposal, whether the block the boundary will record
 //! may read state; the inner one, between the boundary and the engine, refuses that proposal with
-//! `LG3:capability.not_granted`. The boundary's preview admission runs first and keeps its own codes (BND.84, BND.85),
-//! and the program gets the boundary's fixed acknowledgement `{base, id}` either way (BND.42, BND.43). A proposal is a
-//! literal word's or a menu word's ([`Request::is_proposal`]; LB1.8, LP2 draft): both pass the same gate.
+//! `LG3:capability.not_granted`. The approval's policy table may let one program of that class on that puzzle do both
+//! (version 3: the solver's own tool on 600-cell-Full); then the proposal passes unless the run took in what another
+//! tool or an import may have read ([`Boundary::took_in_own_reads_alone`]). The boundary's preview admission runs first
+//! and keeps its own codes (BND.84, BND.85), and the program gets the boundary's fixed acknowledgement `{base, id}`
+//! either way (BND.42, BND.43). A proposal is a literal word's or a menu word's ([`Request::is_proposal`]; LB1.8, LP2
+//! draft): both pass the same gate.
 //! [`Ready::run_with`] puts the same two hosts around another executor of the closure (LP4-2), such as the runtime's
 //! child, which forwards each host call to them.
 
@@ -16,7 +19,7 @@ use std::sync::Arc;
 use c600_run::boundary::{Answer, Boundary, Capture, Context, Pins, Shown, Store};
 use c600_run::interp::{self, Host, Loaded, Options, Request, RowTariff, Run, Sink};
 use c600_run::menu::{MenuAlphabet, MenuIdentity};
-use c600_run::provenance::{self, field, hex, Json, Producer};
+use c600_run::provenance::{self, field, hex, Json, Producer, Profile};
 use c600_run::value::{MenuWord, Value};
 
 use crate::code::{DIGEST_MISMATCH, IDENTITY_MISMATCH, MODEL_NOT_SUPPORTED, NOT_GRANTED};
@@ -172,12 +175,14 @@ impl Ready {
             inputs: context.inputs,
             pins: context.pins,
         };
-        let gate = Gate::default();
+        // The approval's policy is the run's: preview admission, the boundary's admitted rows and the separation gate read
+        // the same table, author class and puzzle that admitted the entry (OV-5).
+        let class = c600_check::AuthorClass::from_name(a.entry.author.name()).unwrap_or(c600_check::AuthorClass::Unknown);
+        let open = a.entry.profile == Profile::Solving
+            && a.policy.as_ref().is_some_and(|p| p.table().reads_and_prepares(class, a.identity.puzzle()));
+        let gate = Gate { open, ..Gate::default() };
         let mut split = Split { engine, gate: &gate };
         let boundary = Boundary::new(&mut split, store, context);
-        // The approval's policy is the run's: under version 2 preview admission and the boundary's admitted rows read
-        // the same table and author class that admitted the entry (OV-5).
-        let class = c600_check::AuthorClass::from_name(a.entry.author.name()).unwrap_or(c600_check::AuthorClass::Unknown);
         let boundary = match &a.policy {
             Some(policy) => boundary.under(policy.boundary_for(class)),
             None => boundary,
@@ -195,10 +200,12 @@ impl Ready {
     }
 }
 
-/// What the two hosts share: whether the current proposal's block may read state, and the refused proposal IDs.
+/// What the two hosts share: whether the approval lets one run both read the state and prepare a preview, whether the
+/// current proposal must stay apart from a read, and the refused proposal IDs.
 #[derive(Default)]
 struct Gate {
-    reads_state: Cell<bool>,
+    open: bool,
+    apart: Cell<bool>,
     refused: Cell<bool>,
     separated: RefCell<Vec<String>>,
 }
@@ -219,7 +226,8 @@ impl Host for Outer<'_> {
             return self.boundary.perform(request);
         }
         let block = self.boundary.block();
-        self.gate.reads_state.set(provenance::read(&block).map_or(true, |b| field::may_read_state(&b)));
+        let read = provenance::read(&block).map_or(true, |b| field::may_read_state(&b));
+        self.gate.apart.set(read && !(self.gate.open && self.boundary.took_in_own_reads_alone()));
         self.gate.refused.set(false);
         let answer = self.boundary.perform(request);
         if self.gate.refused.get() {
@@ -248,7 +256,7 @@ impl Host for Split<'_> {
     }
 
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
-        if request.is_proposal() && self.gate.reads_state.get() {
+        if request.is_proposal() && self.gate.apart.get() {
             self.gate.refused.set(true);
             return Err(NOT_GRANTED);
         }

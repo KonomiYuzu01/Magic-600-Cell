@@ -1965,6 +1965,10 @@ fn has_word(value: &Value) -> bool {
     false
 }
 
+/// Why a word that comes from a read of the state is no preview (LG3.13, BND.39; OV-6).
+const KEPT_APART: &str = "this word comes from a read of the state by a tool that is not your own, so it is no preview: \
+    a tool that you write yourself may do both";
+
 /// Runs the bound entry in the runtime's process, on the run's own thread.
 #[allow(clippy::too_many_arguments)]
 fn execute(
@@ -2026,7 +2030,8 @@ fn execute(
         Halt::Refused(refusal) => LayerError::new(refusal.code, refusal.detail),
         Halt::Executor(halted) => stopped(halted.cause),
     })?;
-    let (ran, shown, end) = (bound.outcome.run, bound.outcome.shell, bound.outcome.block);
+    let (ran, shown, end, apart) =
+        (bound.outcome.run, bound.outcome.shell, bound.outcome.block, bound.outcome.separated);
     let (mut desk, met) = desk.ended(&ran.summary);
     if let Some(refusal) = desk.pad.refusal() {
         return Err(refusal);
@@ -2063,7 +2068,10 @@ fn execute(
     let offer = shown.iter().find(|shown| matches!(shown.answer, Answer::Previewed(_)));
     let offer = offer.map(|shown| (shown.word.clone(), shown.block));
     let refusal = shown.iter().find_map(|shown| match &shown.answer {
-        Answer::Refused(refusal) => Some((shown, LayerError::new(refusal.code, refusal.detail.clone()))),
+        Answer::Refused(refusal) => {
+            let detail = if apart.contains(&shown.id) { KEPT_APART.to_owned() } else { refusal.detail.clone() };
+            Some((shown, LayerError::new(refusal.code, detail)))
+        }
         Answer::Previewed(_) => None,
     });
     let withheld = match (&offer, refusal) {

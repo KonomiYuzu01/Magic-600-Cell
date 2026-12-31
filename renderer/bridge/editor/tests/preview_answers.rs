@@ -24,6 +24,12 @@ use driver::*;
 const FILE: &str = "../../../tools/looklab/tests/host_preview_answers.json";
 const PROGRAM: &str = "edition \"6cs-1\";\nmodule flow requires [];\n\n\
                        export command shown() -> Word effects [] {\n    return word[+1, -2, +3];\n}\n";
+/// The solver's own tool that works its word out from the state (owner, 31 December 2026, Q9.5).
+const READER: &str = "edition \"6cs-1\";\nmodule reader requires [];\n\n\
+                      export command shown() -> Word effects [snapshot] {\n    \
+                      let rows = read_snapshot<List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, \
+                      slots: List<Nat> }>>(\"positions\", list<Nat>(364));\n    \
+                      return match length(rows) {\n        0 => word[+1];\n        _ => word[+1, -2, +3];\n    };\n}\n";
 const PIECES: usize = 177_120;
 
 /// The answers so far, by the name of their case.
@@ -294,6 +300,14 @@ fn the_windows_tests_have_the_hosts_own_answers() {
     assert_eq!(field(&host.ran().1, "state"), "preview");
     host.edit_script(&script, "// another text\n");
     kept.case(&host, "program, older text");
+    // The word of a program that read the state says so.
+    let (document, program) = editor.program(READER);
+    host.text(&document);
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    assert_eq!(host.register("reader", "shown", "Show the word of the state", ""), M6H_OK, "{}", host.error());
+    host.invoke("tool.reader.shown");
+    assert_eq!(field(&host.ran().1, "state"), "preview");
+    kept.case(&host, "program that read the state");
 
     // A word of the menu, which has a commit call of its own.
     let jumble = Host::open_puzzle("answers-jumble", Puzzle::JumbleOn);

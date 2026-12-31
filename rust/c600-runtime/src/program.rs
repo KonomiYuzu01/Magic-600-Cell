@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 
 use c600_check::{
-    admit, admit_built_in, admit_fork_under, admit_under, Admission, AuthorClass, Grant, IrError, Policy, PolicyTable,
+    admit, admit_built_in, admit_fork_under, admit_on, Admission, AuthorClass, Grant, IrError, Policy, PolicyTable,
     Profile, Row,
 };
-use c600_ir::{Capability, Program};
+use c600_ir::{Capability, Program, Puzzle};
 use c600_run::interp::{code, load, Cancel, Host, Options, Run, SourceRanges};
 use c600_run::menu::MenuAlphabet;
 use c600_run::meter::{Amounts, DraftTariffs, Outcome, Position, SourceRange, Summary, Tariffs};
@@ -22,7 +22,7 @@ use crate::message::{encode_done, encode_run};
 use crate::wire::{Enc, MAX_FRAME};
 
 /// Policy table version 1 as the host approved an entry under it in the solving profile (OV-5): what
-/// `c600_check::admit_under` and `admit_fork_under` take beside the program. The child holds the same table and refuses
+/// `c600_check::admit_on` and `admit_fork_under` take beside the program. The child holds the same table and refuses
 /// a job that names another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryPolicy {
@@ -36,6 +36,8 @@ pub struct EntryPolicy {
     pub lineage: Vec<String>,
     /// The research tier's modules a fork's lineage is judged by (BND.64); empty for another class.
     pub research: BTreeSet<String>,
+    /// The puzzle of the approval's identity, on which the table's exception for own tools rests (BND.39).
+    pub puzzle: Option<Puzzle>,
 }
 
 /// How to run a job: the run options of `c600_run::interp::Options` that cross the boundary, and the admission
@@ -54,7 +56,7 @@ pub struct JobOptions {
     /// The fixed declassifiers the boundary policy enables (BND.54); none under the interim policy.
     pub declassifiers: Vec<String>,
     /// Policy table version 1 for an entry of the solving profile (OV-5). `Some` admits the entry with
-    /// `c600_check::admit_under`, or `admit_fork_under` for a fork, instead of `admit`; `None` is the interim reading. A
+    /// `c600_check::admit_on`, or `admit_fork_under` for a fork, instead of `admit`; `None` is the interim reading. A
     /// job that names it in another profile or beside class rows is refused at the admission stage without a code.
     pub policy: Option<EntryPolicy>,
     /// Whether stops and rows carry source ranges (LG4.12, DET.56).
@@ -227,7 +229,7 @@ fn admit_v1(program: &Program, job: &Job, v1: &EntryPolicy, grant: &Grant) -> Re
     if job.options.profile != Profile::Solving {
         return refuse("policy table version 1's author classes are the solving profile's (OV-5)");
     }
-    let table = PolicyTable::v2().map_err(|e| IrError(e.to_string()))?;
+    let table = PolicyTable::v3().map_err(|e| IrError(e.to_string()))?;
     if table.identity() != v1.identity {
         return refuse("the job names another policy table than the runtime's (BND.27, BND.28)");
     }
@@ -239,7 +241,7 @@ fn admit_v1(program: &Program, job: &Job, v1: &EntryPolicy, grant: &Grant) -> Re
             let lineage: Vec<&str> = v1.lineage.iter().map(String::as_str).collect();
             admit_fork_under(&table, program, module, entry, &lineage, &v1.research, grant, &v1.shipped)
         }
-        class => admit_under(&table, program, module, entry, class, grant, &v1.shipped),
+        class => admit_on(v1.puzzle, &table, program, module, entry, class, grant, &v1.shipped),
     }
 }
 

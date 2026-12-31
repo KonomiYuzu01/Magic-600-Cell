@@ -13,7 +13,7 @@
 //!   name (`JobOptions::built_in`, BND.57). [`BoundJob::new`] refuses it at the admission stage, without a code; such
 //!   an entry runs in process (`c600_module::Binding::run`). A solver's own, forked or imported entry is admitted by
 //!   the child under the approval's profile, grant and policy, the check its approval rests on: with
-//!   `c600_check::admit_under` or `admit_fork_under` when the approval is of the solving profile under policy table
+//!   `c600_check::admit_on` or `admit_fork_under` when the approval is of the solving profile under policy table
 //!   version 1 (`c600_module::admit_program_under`), else with `c600_check::admit` (`admit_program`).
 //! - **Shipped modules.** The approval keeps no list of the closure's shipped modules, so the job names those under a
 //!   base-tier or research-tier module's name; the approval has already held their bytes to the shipped ones. A name
@@ -111,6 +111,7 @@ fn entry_policy(binding: &Binding, policy: &HostPolicy) -> EntryPolicy {
         shipped: shipped.cloned().collect(),
         lineage: if fork { policy.lineage(&entry.module).into_iter().map(String::from).collect() } else { Vec::new() },
         research: if fork { policy.research().clone() } else { BTreeSet::new() },
+        puzzle: binding.approval().identity.puzzle(),
     }
 }
 

@@ -140,12 +140,12 @@ fn kind(kind: FnKind) -> &'static str {
     }
 }
 
-/// The shipped boundary policy, table version 1 (OV-5): the declassifiers the reference's state-read column is
+/// The shipped boundary policy (OV-5): the declassifiers the reference's state-read column is
 /// computed with, and the base tier each entry's ruling comes from. It is compiled in, so a table that does not load
 /// is a build defect.
 pub fn shipped_policy() -> &'static PolicyTable {
     static TABLE: std::sync::OnceLock<PolicyTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| PolicyTable::v2().expect("the shipped policy table version 2 loads"))
+    TABLE.get_or_init(|| PolicyTable::v3().expect("the shipped policy table loads"))
 }
 
 /// The comment lines directly above `decl`: comments separated from it by whitespace only.
@@ -183,12 +183,12 @@ fn entry(checked: &Checked, module: &str, f: &Function, source: &str, file: &c60
             Ruling::In => "in",
             Ruling::Out => "out",
         };
-        // The run restriction (BND.39) describes when an `in` entry may be called; an `out` entry is not callable.
+        // The run restriction (BND.39; owner, 31 December 2026) describes when an `in` entry may be called; an `out` entry is not callable.
         let facts = match (t.facts, t.ruling) {
             (Facts::None, _) => "no state facts",
             (Facts::StateIndependent, _) => "state-independent facts",
             (Facts::StateDependent, Ruling::In) => {
-                "state-dependent facts: readable only in a run that prepares no preview"
+                "state-dependent facts: beside a preview only in a solver's own tool on Full"
             }
             (Facts::StateDependent, Ruling::Out) => "state-dependent facts",
         };
@@ -354,6 +354,7 @@ fn module_facts(out: &mut String, m: &Module, links: Option<&Links>) {
 }
 
 fn entries(out: &mut String, m: &Module, heading: &str) {
+    let version = shipped_policy().version();
     for e in &m.entries {
         let export = if e.exported { "export " } else { "" };
         out.push_str(&format!(
@@ -378,8 +379,10 @@ fn entries(out: &mut String, m: &Module, heading: &str) {
         out.push_str(&format!("- Reads state: {}\n", e.reads_state));
         if e.exported {
             match e.base_tier {
-                Some((ruling, facts)) => out.push_str(&format!("- Base tier (policy table 1): {ruling}; {facts}\n")),
-                None => out.push_str("- Base tier (policy table 1): not listed\n"),
+                Some((ruling, facts)) => {
+                    out.push_str(&format!("- Base tier (policy table {version}): {ruling}; {facts}\n"))
+                }
+                None => out.push_str(&format!("- Base tier (policy table {version}): not listed\n")),
             }
         }
         out.push_str(&format!(

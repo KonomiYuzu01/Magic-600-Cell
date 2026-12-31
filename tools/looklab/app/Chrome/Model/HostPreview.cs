@@ -93,18 +93,18 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
     public const string UnknownSource = "the session names a source of this word that the window does not know, so it cannot be committed here";
 
     // Where the word came from, by the host's name for it, or null for a name that the window does not know. The host previews
-    // no word of a research record; should it ever name one, the word is not committed here.
-    private static string? SourceOf(JsonElement origin) => origin.ValueKind == JsonValueKind.Null ? "Unnamed source" : origin.GetProperty("kind").GetString() switch
+    // no word of a research record; should it ever name one, the word is not committed here. A program that `read` the state says so.
+    private static string? SourceOf(JsonElement origin, bool read) => origin.ValueKind == JsonValueKind.Null ? "Unnamed source" : origin.GetProperty("kind").GetString() switch
     {
         "turn" => "Turn",
         "typed" => "Typed word",
         "macro" => "Saved macro",
-        "script" => "Program",
+        "script" => read ? "Program \u00b7 read the state" : "Program",
         "repair" => RepairPreview.Repairs,
         "import" => "Import", "scramble" => "Scramble",
         "way" when !origin.TryGetProperty("from", out _) => "Way from the table",
-        "way" => SourceOf(origin.GetProperty("from")) is { } around ? "Way from the table, " + around : null,
-        "part" => SourceOf(origin.GetProperty("from")) is { } whole ? $"First {origin.GetProperty("first").GetInt32()} of {origin.GetProperty("of").GetInt32()}, {whole}" : null,
+        "way" => SourceOf(origin.GetProperty("from"), read) is { } around ? "Way from the table, " + around : null,
+        "part" => SourceOf(origin.GetProperty("from"), read) is { } whole ? $"First {origin.GetProperty("first").GetInt32()} of {origin.GetProperty("of").GetInt32()}, {whole}" : null,
         _ => null,
     };
 
@@ -127,7 +127,7 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         if (effects.Length == 0) effects = new[] { new OrbitEffect("All orbits", 0, 0) };
         string Named(string field) => string.Join(", ", effect.GetProperty(field).EnumerateArray().Select(orbit => orbit.GetInt32()));
         string held = Named("protected"), against = Named("conflicts");
-        string? source = SourceOf(effect.GetProperty("origin"));
+        string? source = SourceOf(effect.GetProperty("origin"), effect.GetProperty("source") is { ValueKind: JsonValueKind.Object } made && made.TryGetProperty("read_state", out JsonElement told) && told.GetBoolean());
         string? importMark = MacroFiles.ImportLabel(MacroFiles.ReadImport(effect) ?? MacroFiles.ReadImport(value));
         string? refusal = source == null || importMark == MacroFiles.UnknownSource ? UnknownSource : against.Length == 0 ? null : "it moves the protected orbit" + (against.Contains(',') ? "s " : " ") + against;
         string protection = held.Length == 0 ? "No protected orbits" : (against.Length == 0 ? "Protected and not moved: orbit " : "Protected: orbit ") + held;

@@ -184,3 +184,12 @@ stand. No live run reads these rows yet: the shell host still refuses every prog
 
 From 28 December 2026 each entry of version 2 names its definition as `<file>#<name>` in place of a line number, so code
 that moves in its file no longer changes the policy identity; no rule, class, reason or clause changed with it.
+
+## Implementation note, 31 December 2026
+
+Under ADR-L09.6 and the owner's pick Q9.5 (owner, 31 December 2026:
+`docs/wiki/decisions/owner-decisions-2026-12-31-second-picks.md`), the policy table advances to
+[version 3](../../../../language/policy.md) (`table-v3.json`). Each class row states `reads_and_prepares`: `full` for
+`own`, `never` for every other class. The base tier stays `base-tier-v2.json`, byte for byte. The loader takes version 3
+and version 2, and version 2 keeps its identity and its verdicts. Its key `in_portions` names the rows whose portions are for observation
+only (Q11.3). Overlays OV-6 and OV-7 have the reading.

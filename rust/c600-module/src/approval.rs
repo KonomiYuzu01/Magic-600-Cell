@@ -7,16 +7,16 @@
 //! bytes.
 //!
 //! [`approve_under`] and [`admit_program_under`] apply policy table version 1 (OV-5) through a [`HostPolicy`]: in the
-//! solving profile an own or imported entry is admitted by `c600_check::admit_under` and a forked one by
-//! `c600_check::admit_fork_under`, with the closure's shipped modules and the fork's recorded lineage; a built-in
-//! entry's separation reads the table's policy. The approval keeps the policy, so its record names the policy identity
+//! solving profile an own or imported entry is admitted by `c600_check::admit_on` for the puzzle of the closure's identity
+//! and a forked one by `c600_check::admit_fork_under`, with the closure's shipped modules and the fork's recorded lineage;
+//! a built-in entry's separation reads the table's policy. The approval keeps the policy, so its record names the policy identity
 //! and the run's boundary applies the same table ([`crate::Ready::run_with`]). [`approve`] is the interim reading, kept
 //! for records that name it; [`crate::Modules`] approves under version 1.
 
 use std::collections::BTreeSet;
 
 use c600_check::{
-    admit, admit_fork_under, admit_under, check, separation, AuthorClass, Grant, Policy, Separation, NEVER_GRANTED,
+    admit, admit_fork_under, admit_on, check, separation, AuthorClass, Grant, Policy, Separation, NEVER_GRANTED,
 };
 use c600_digest::sha256;
 use c600_ir::{Program, EXEC_CONTRACT, IR_VERSION};
@@ -51,20 +51,22 @@ pub fn admit_program(program: &Program, entry: &Entry) -> Result<Admitted, Refus
 }
 
 /// [`admit_program`] under policy table version 1 (OV-5). `shipped` names the program's shipped modules, which the
-/// host vouches for by source digest; [`approve_under`] computes it from the closure.
+/// host vouches for by source digest; [`approve_under`] computes it from the closure. `identity` is of the session that
+/// the entry is to run in.
 pub fn admit_program_under(
     program: &Program,
     entry: &Entry,
     policy: &HostPolicy,
     shipped: &BTreeSet<String>,
+    identity: &Identity,
 ) -> Result<Admitted, Refusal> {
-    admit_with(program, entry, Some((policy, shipped)))
+    admit_with(program, entry, Some((policy, shipped, identity)))
 }
 
 fn admit_with(
     program: &Program,
     entry: &Entry,
-    v1: Option<(&HostPolicy, &BTreeSet<String>)>,
+    v1: Option<(&HostPolicy, &BTreeSet<String>, &Identity)>,
 ) -> Result<Admitted, Refusal> {
     let report = check(program).map_err(|e| refuse(IR_REJECTED, e.0))?;
     let dynamic: BTreeSet<&str> =
@@ -85,7 +87,7 @@ fn admit_with(
         Author::BuiltIn => {
             // Under version 1 a built-in entry is a shipped module's: the host vouches for it by source digest
             // ([`HostPolicy::shipped_in`]), so a solver's module never runs under the built-in column (BND.21, BND.84).
-            if let Some((_, shipped)) = v1 {
+            if let Some((_, shipped, _)) = v1 {
                 if !shipped.contains(&entry.module) {
                     let detail = format!(
                         "the entry `{}.{}` is approved as built-in, but `{}` is not a shipped module (OV-5, BND.21, \
@@ -114,11 +116,11 @@ fn admit_with(
                 // `c600-check`'s mapping: an ambient read or another capability (PHS.52, 16 November 2026).
                 findings.push(finding(summary.ungranted(*cap), &entry.module, &entry.function, "entry", &note));
             }
-            let policy = v1.map_or_else(|| entry.policy.clone(), |(p, _)| p.table().policy());
+            let policy = v1.map_or_else(|| entry.policy.clone(), |(p, _, _)| p.table().policy());
             (findings, separation(summary, &policy), Vec::new())
         }
         Author::Own | Author::ForkedBuiltIn | Author::Imported if entry.profile == Profile::Solving && v1.is_some() => {
-            let (policy, shipped) = v1.expect("matched above");
+            let (policy, shipped, identity) = v1.expect("matched above");
             let (module, function) = (entry.module.as_str(), entry.function.as_str());
             let table = policy.table();
             let a = match entry.author {
@@ -135,8 +137,10 @@ fn admit_with(
                         shipped,
                     )
                 }
-                Author::Own => admit_under(table, program, module, function, AuthorClass::Own, &entry.grant, shipped),
-                _ => admit_under(table, program, module, function, AuthorClass::Imported, &entry.grant, shipped),
+                author => {
+                    let class = if author == Author::Own { AuthorClass::Own } else { AuthorClass::Imported };
+                    admit_on(identity.puzzle(), table, program, module, function, class, &entry.grant, shipped)
+                }
             }
             .map_err(|e| refuse(IR_REJECTED, e.0))?;
             let findings = a.diagnostics.iter().map(|d| finding(d.code, &d.module, &d.function, &d.path, &d.note));
@@ -273,7 +277,7 @@ fn approve_with(
     let admitted = match policy {
         Some(policy) => {
             let shipped = policy.shipped_in(closure)?;
-            admit_program_under(&closure.program, &entry, policy, &shipped)?
+            admit_program_under(&closure.program, &entry, policy, &shipped, &closure.identity)?
         }
         None => admit_program(&closure.program, &entry)?,
     };

@@ -9,7 +9,7 @@ use c600_check::Grant;
 use c600_digest::sha256;
 use c600_module::code::NOT_GRANTED;
 use c600_module::{verify, Entry, HostPolicy, Identity, Modules, Refusal, RunRequest};
-use c600_run::boundary::{Answer, Store};
+use c600_run::boundary::{Answer, Place, Store, Stored};
 use c600_run::interp::Options;
 use c600_run::provenance::{self, hex, Author, Producer, Profile};
 use c600_run::value::Value;
@@ -73,7 +73,7 @@ fn preview_with(modules: &Modules, word: Vec<u8>) -> Answer {
 fn lp6_04_the_ordinary_host_admits_an_own_preview_under_version_1() {
     let package = package(&module("m", &[], &[], BODY), &[]);
     let host = modules();
-    assert_eq!(host.policy().map(HostPolicy::identity), Some(c600_check::PolicyTable::v2().unwrap().identity()));
+    assert_eq!(host.policy().map(HostPolicy::identity), Some(c600_check::PolicyTable::v3().unwrap().identity()));
     install(&host, &package, &[solving("preview_word", Author::Own)]).unwrap();
     assert!(matches!(preview(&host), Answer::Previewed(_)), "version 1 admits an own word");
 
@@ -190,7 +190,7 @@ fn shipped_customisation_export_needs_tier_admission() {
     install(&host, &package(&module("m", &[], &[], &own), &[]), &[solving("go", Author::Own)]).unwrap();
     let approval = host.bind("m", "go").unwrap().approval().clone();
     assert!(approval.entry.grant.capabilities.is_empty() && approval.admitted.open_cells.is_empty(), "{approval:?}");
-    let table = c600_check::PolicyTable::v2().unwrap();
+    let table = c600_check::PolicyTable::v3().unwrap();
     assert_eq!(approval.policy.as_ref().map(HostPolicy::identity), Some(table.identity()));
 }
 
@@ -395,5 +395,147 @@ fn v2_boundary_rows_follow_programs_author_class() {
         } else {
             assert!(engine.served.is_empty(), "{author:?} engine must not be asked: {:?}", engine.served);
         }
+    }
+}
+
+/// A command that reads the state and prepares a preview, and one that reads it and returns.
+const JOINT: &str = "export command go(w: Word, t: Target) -> Text effects [snapshot, preview] {\n    \
+                     let n = read_snapshot<Int>(\"positions\");\n    return receipt_id(propose(w, t));\n}\n\n\
+                     export fn look() -> Int effects [snapshot] {\n    \
+                     return read_snapshot<Int>(\"positions\");\n}\n";
+
+/// The jumbled solve's identity as these tests name it.
+fn jumbled() -> Identity {
+    jumbling(7, "menu-a", "order-a", "rev-a")
+}
+
+/// A host of `session` whose forked module `m` has a recorded lineage.
+fn host_of(session: &Identity) -> Modules {
+    Modules::new(session.clone(), contract(), checker(), Grant::none())
+        .with_policy(Some(HostPolicy::v1().with_lineage("m", &["guarded_setups"])))
+}
+
+fn joint_package() -> Package {
+    package_with(&module("m", &[], &[], JOINT), &[], |m| m.supports = vec![Identity::full(), jumbled()])
+}
+
+/// Runs `m.<function>` of `host` in `session`. A host proposes the word that a run returned as it does here for `look`: on
+/// the run's own boundary, after its reads.
+fn joint_run(host: &Modules, session: &Identity, function: &str, store: &mut Store) -> (Answer, Vec<String>, usize) {
+    use c600_module::RunContext;
+    use c600_run::interp::{Host, Request, Run};
+
+    let binding = host.bind("m", function).unwrap();
+    let mut engine = Engine::fixture();
+    engine.rows.insert("positions".into(), Value::int(7));
+    let context =
+        RunContext { session, menu: None, run: "run", base: "rev-7", inputs: vec![manual(), manual()], pins: pins() };
+    let ty = c600_ir::build::exact(c600_ir::Ty::Int);
+    let kept = !store.records.is_empty();
+    let halt = binding.run_with(context, &mut engine, store, |host: &mut dyn Host| {
+        host.perform(&Request::Snapshot { query: "positions", ty: &ty }).unwrap();
+        if kept {
+            host.perform(&Request::Snapshot { query: "kept", ty: &ty }).unwrap();
+        }
+        host.perform(&Request::Propose { word: &[A], target: "c0", request: b"{}" }).unwrap();
+        Err::<Run, ()>(())
+    });
+    let Err(c600_module::Halt::Executor(halted)) = halt else { panic!("the executor gives no run") };
+    assert_eq!(halted.shell.len(), 1);
+    let block = provenance::read(&store.blocks[&halted.shell[0].block]).unwrap();
+    assert!(provenance::field::may_read_state(&block), "the proposal's block says that the run read the state");
+    (halted.shell[0].answer.clone(), halted.separated, engine.previews.len())
+}
+
+/// Owner, 31 December 2026 (Q9.5): on 600-cell-Full one command of the solver's own tool reads the state and prepares
+/// a preview, and so does one whose returned word the host proposes. The block says that the run read the state.
+#[test]
+fn v3_an_own_tool_reads_and_prepares_in_one_run_on_full() {
+    let (host, full) = (host_of(&Identity::full()), Identity::full());
+    install(&host, &joint_package(), &[solving("go", Author::Own), solving("look", Author::Own)]).unwrap();
+    for function in ["go", "look"] {
+        let (answer, separated, previews) = joint_run(&host, &full, function, &mut Store::default());
+        assert!(matches!(answer, Answer::Previewed(_)), "{function}: {answer:?}");
+        assert_eq!((separated, previews), (vec![], 1), "{function}");
+    }
+}
+
+/// No other class and no jumbled solve: such a command is refused at the check, and the word that a reading run returned
+/// reaches no engine.
+#[test]
+fn v3_never_another_class_or_the_jumbled_solve_reads_and_prepares_in_one_run() {
+    for (session, author) in [
+        (Identity::full(), Author::ForkedBuiltIn),
+        (Identity::full(), Author::Imported),
+        (jumbled(), Author::Own),
+        (jumbled(), Author::ForkedBuiltIn),
+    ] {
+        let what = format!("{author:?} on {:?}", session.puzzle());
+        let host = host_of(&session);
+        assert_eq!(code(install(&host, &joint_package(), &[solving("go", author)])), NOT_GRANTED, "{what}");
+        install(&host, &joint_package(), &[solving("look", author)]).unwrap();
+        let (answer, _, previews) = joint_run(&host, &session, "look", &mut Store::default());
+        assert!(matches!(&answer, Answer::Refused(r) if r.code == NOT_GRANTED), "{what}: {answer:?}");
+        assert_eq!(previews, 0, "{what}");
+    }
+    // Under version 2 of the table nobody does, so a check that an older record names gives its verdict again.
+    let before = HostPolicy::v1().with_table(c600_check::PolicyTable::v2().unwrap());
+    let host = modules().with_policy(Some(before));
+    let refused = install(&host, &joint_package(), &[solving("go", Author::Own)]);
+    assert_eq!(code(refused), NOT_GRANTED);
+    install(&host, &joint_package(), &[solving("look", Author::Own)]).unwrap();
+    let (answer, separated, previews) = joint_run(&host, &Identity::full(), "look", &mut Store::default());
+    assert!(matches!(&answer, Answer::Refused(r) if r.code == NOT_GRANTED), "{answer:?}");
+    assert_eq!((separated.len(), previews), (1, 0));
+    // Another model under Full's name is not the standard puzzle.
+    let c600_run::provenance::Json::Object(mut other) = Identity::full().json().clone() else { panic!("an object") };
+    other.insert("model_id".into(), c600_run::provenance::Json::Text("7".repeat(64)));
+    let other = Identity::from_json(&c600_run::provenance::Json::Object(other)).unwrap();
+    assert_eq!((other.puzzle(), Identity::full().puzzle()), (None, Some(c600_ir::Puzzle::Full)));
+}
+
+/// An own tool passes on nothing that another tool or an import may have read: what one of them kept, read back by an own
+/// command that prepares a preview, is refused as before. Its own values, and a value that depends on no state, pass.
+#[test]
+fn v3_never_another_tools_reads_through_an_own_tool() {
+    let (host, full) = (host_of(&Identity::full()), Identity::full());
+    install(&host, &joint_package(), &[solving("go", Author::Own)]).unwrap();
+    let made = |author: Author, read: bool, parts: &[[u8; 32]]| {
+        let producer = Producer {
+            contract: contract(),
+            checker: Some(checker()),
+            author,
+            module: [7; 32],
+            entry: "make".into(),
+            profile: Profile::Solving,
+        };
+        provenance::canonical(&provenance::program(&producer, read, parts))
+    };
+    let import = provenance::canonical(&provenance::import(&contract(), b"[{\"kind\":\"word\",\"moves\":[1]}]"));
+    let fork = made(Author::ForkedBuiltIn, true, &[]);
+    let carried = made(Author::Own, true, &[sha256(&fork)]);
+    for (what, block, passes) in [
+        ("an own value", made(Author::Own, true, &[]), true),
+        ("a fork's value that read nothing", made(Author::ForkedBuiltIn, false, &[]), true),
+        ("a fork's value that read the state", fork.clone(), false),
+        ("an own value made from it", carried, false),
+        ("a built-in's value that read the state", made(Author::BuiltIn, true, &[]), false),
+        ("an imported tool's value", made(Author::Imported, false, &[]), false),
+        ("an unknown tool's value", made(Author::Unknown, false, &[]), false),
+        ("an imported macro", import, false),
+    ] {
+        let mut store = Store::default();
+        store.keep(&fork);
+        let stored = Stored { value: Value::int(1), bytes: b"1\n".to_vec(), block };
+        store.records.insert(Place::Workspace("kept".into()), stored);
+        let (answer, _, previews) = joint_run(&host, &full, "go", &mut store);
+        match answer {
+            Answer::Previewed(_) => assert!(passes, "{what}"),
+            Answer::Refused(refusal) => {
+                assert!(!passes, "{what}: {refusal:?}");
+                assert_eq!(refusal.code, NOT_GRANTED, "{what}");
+            }
+        }
+        assert_eq!(previews, usize::from(passes), "{what}");
     }
 }

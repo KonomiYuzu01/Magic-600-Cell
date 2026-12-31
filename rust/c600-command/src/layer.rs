@@ -3854,14 +3854,17 @@ impl<S: Store> CommandLayer<S> {
                 }
             }
         }
-        // One label stays as it is. Several are all listed, and the first program's stands for the word.
+        // One label stays as it is. Several are all listed, and the first program's stands for the word. It says that a
+        // program read the state when one of them did.
         let program = |source: &&Value| source.get("producer").and_then(Value::as_str) == Some("program");
         let mut source = sources.iter().find(program).or_else(|| sources.first())?.clone();
         if sources.len() > 1 {
             let classes = sources.iter().filter_map(|source| source.get("classes")?.as_array()).flatten();
             let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
             let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
+            let read = sources.iter().find_map(|source| source.get("read_state")).cloned();
             if let Value::Object(fields) = &mut source {
+                fields.extend(read.map(|read| ("read_state".to_owned(), read)));
                 fields.insert("classes".to_owned(), Value::Array(classes));
                 fields.insert("tools".to_owned(), Value::Array(tools.into_values().collect()));
                 fields.insert("sources".to_owned(), Value::Array(sources));

@@ -250,3 +250,49 @@ The command layer's readings of 23 November 2026 are recorded with their rows in
 - **Tests.** These follow the implementation:
   - CT-BND-26 to CT-BND-28, which assert refusal for every program-produced word today;
   - CT-LG3-06 and CT-LG3-07, which also wait for BND.37's class review.
+
+## OV-6. Policy table version 3 (chapter 07; BND.39, BND.44, BND.47)
+
+- **Authority.**
+  - Owner, [31 December 2026](../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md), Q9.5 d: one command of the
+    solver's own tool, on the standard puzzle, may read the state, work out and prepare a preview; the preview says that
+    it read the state; the solver commits.
+  - Chapter 07 is a file of the frozen format candidate, so its bytes stay as they are, as for OV-5. ADR-L06.9 and LG3.13
+    are amended in place.
+- **Clauses.** BND.39, BND.44, BND.47, and OV-5's row for `own`.
+- **Reading.**
+  - A program of class `own` on 600-cell-Full may both read state-derived data and prepare a preview in one run (owner,
+    31 December 2026). Every other class, the jumbling puzzle, and a session whose puzzle the host does not know keep
+    BND.39 as it stands. `forked_built_in` is one of them: the owner's words are "own tools", and an edit never changes a
+    class (BND.19).
+  - The exception opens reads of the state alone. Beside a preview such a program reads no outcome of a preview (BND.42),
+    no declassifier's result and no observation row of the jumbled solve. The base tier's `out` entries stay out.
+  - What the run took in from another tool or an import, and may depend on the state, still keeps its proposal back.
+  - In such a run the stop, emission and budget channels of BND.47 are open, and BND.44's "a previewing program has read no
+    state" does not hold. The record says so: the preview's block has `read_state: yes`, and the shown preview says that
+    its program read the state.
+- **What it changes.** No frozen text and no format. The policy identity changes (BND.27, BND.28). Version 2 stays
+  loadable, with its identity and its verdicts, for the records that name it.
+- **Tests.** The `v3_` tests of `rust/c600-check/tests/policy.rs` and `rust/c600-module/tests/ov5_host.rs`,
+  `an_entry_policy_crosses_with_the_run_and_never_admits_by_itself` of `rust/c600-runtime/tests/protocol.rs`, and
+  `renderer/bridge/editor/tests/reads_and_prepares.rs`.
+
+## OV-7. Reads in portions (chapter 07; OV-5's base tier)
+
+- **Authority.** Owner, [31 December 2026](../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md), Q11.3 a:
+  scripts read too much data in portions, for observation only.
+- **Clauses.** The reads of the rows `positions` and `labels`, and of the observation rows `covers`, `heights`,
+  `rim_summary`, `straddlers` and `units`, in OV-5's base tier. No new row, no new syntax.
+- **Reading** (owner, 31 December 2026).
+  - Each of these rows also takes a record with `from` and `limit` (and `cap` where the row names a cap): a place, and at
+    most how many entries, 1 to 4,096. The answer has one field more, `next`: where the next portion begins, or -1 after
+    the last one. The order is fixed: pieces and slots by number, caps by ID, poses by key, units by smallest member.
+  - A run reads one revision, so its portions hold every entry once.
+  - A command that reads `positions` or `labels` in portions observes only, on both puzzles: it prepares no preview and
+    returns or writes no word. OV-6's exception does not reach it. The five observation rows keep that rule as they had it.
+  - `height_counts` and `nu` have a fixed, short answer and take no portion. `repair_list` stays out of the base tier.
+- **What it changes.** No frozen text and no format. Table version 3 names the two rows in `in_portions`; version 2 has no
+  such key, and its rows and verdicts stay.
+- **Tests.** `v3_a_read_in_portions_is_for_observation_only` of `rust/c600-check/tests/policy.rs`,
+  `portions_skip_and_repeat_nothing` of `rust/c600-tools/tests/positions_row.rs` and `rust/c600-jumble-tool/tests/rows.rs`,
+  and `renderer/bridge/editor/tests/reads_in_portions.rs`.

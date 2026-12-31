@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("labels"), Read("positions")]
 - Reads state: true
-- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
+- Base tier (policy table 3): in; state-dependent facts: beside a preview only in a solver's own tool on Full
 - Declaration: `db6a05bd5fd427b29b2a419232069796a8c96f20929a3035698ad09286867812` line 4, column 1 (bytes 49..545)
 
 ## `fn homes_in_order(rows: List, home_slots: List) -> Bool`

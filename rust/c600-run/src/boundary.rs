@@ -431,6 +431,29 @@ impl<'a> Boundary<'a> {
         provenance::canonical(&provenance::program(&self.context.producer, self.reads_state, &self.parts))
     }
 
+    /// Whether what this run took in may stand beside its own reads of the state (LG3.13's exception, owner, 31 December
+    /// 2026): a part that may depend on the state is itself the output of the solver's own program, and so is every such
+    /// part below it. An imported macro, whose reads nobody recorded, and what a built-in, forked or imported tool worked
+    /// out from the state are none, and neither is a part that the store does not hold (BND.21).
+    pub fn took_in_own_reads_alone(&self) -> bool {
+        let mut pending = self.parts.clone();
+        let mut seen = BTreeSet::new();
+        while let Some(digest) = pending.pop() {
+            if !seen.insert(digest) {
+                continue;
+            }
+            let Some(block) = self.store.blocks.get(&digest).and_then(|bytes| provenance::read(bytes).ok()) else {
+                return false;
+            };
+            let own = field::author(&block) == "own" && field::producer(&block) == "program";
+            if field::may_read_state(&block) && !own {
+                return false;
+            }
+            pending.extend(field::parts(&block));
+        }
+        true
+    }
+
     fn join(&mut self, block: &[u8]) {
         let digest = self.store.keep(block);
         if !self.parts.contains(&digest) {

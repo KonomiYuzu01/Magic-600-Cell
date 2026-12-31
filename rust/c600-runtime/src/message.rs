@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use c600_check::{AuthorClass, Profile};
 use c600_digest::sha256;
+use c600_ir::Puzzle;
 use c600_run::interp::{Request, RowTariff, Run, Sink};
 use c600_run::meter::{Interruption, Summary};
 use c600_run::rotation::FailedFact;
@@ -311,6 +312,11 @@ pub fn encode_run(run: u64, job: &Job, e: &mut Enc) -> Result<(), Unencodable> {
             encode_names(policy.shipped.iter(), e);
             encode_names(policy.lineage.iter(), e);
             encode_names(policy.research.iter(), e);
+            e.u8(match policy.puzzle {
+                None => 0,
+                Some(Puzzle::Full) => 1,
+                Some(Puzzle::Jumbling) => 2,
+            });
         }
     }
     e.field("source_ranges");
@@ -373,6 +379,12 @@ fn decode_policy(d: &mut Dec) -> Result<EntryPolicy, Malformed> {
         shipped: decode_name_set(d)?,
         lineage: decode_names(d)?,
         research: decode_name_set(d)?,
+        puzzle: match d.u8()? {
+            0 => None,
+            1 => Some(Puzzle::Full),
+            2 => Some(Puzzle::Jumbling),
+            _ => return Err(Malformed::new("an unknown puzzle")),
+        },
     })
 }
 

@@ -16,5 +16,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("protection")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `ee92b80d3e9039c4afc65a0d9deeda6890ff811ddc65a09f56e4b66251ebc8ab` line 4, column 1 (bytes 56..908)

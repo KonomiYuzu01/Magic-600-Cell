@@ -3,7 +3,7 @@
 //! [`HostPolicy`] is what a module host holds for its solving runs: `c600-check`'s shipped table, the shipped
 //! manifest's module digests and research-tier modules from `c600-library`, the fork lineages the host recorded when it
 //! forked (BND.19), and the shipped manifest's fixed lists. [`crate::approve_under`] admits a solver's entry in the
-//! solving profile with `c600_check::admit_under` (own, imported) or `c600_check::admit_fork_under` (forked), and
+//! solving profile with `c600_check::admit_on` (own, imported) or `c600_check::admit_fork_under` (forked), and
 //! [`crate::Ready::run_with`] installs [`HostPolicy::boundary`] on the run's boundary (`c600_run::boundary::Boundary::
 //! under`), so static admission and preview admission read the same table. [`crate::Modules`] holds
 //! [`HostPolicy::v1`] unless a host installs another.
@@ -82,7 +82,7 @@ impl HostPolicy {
     /// The shipped table with `c600-library`'s shipped modules and research tier, no recorded lineage and no fixed
     /// list.
     pub fn v1() -> HostPolicy {
-        let table = PolicyTable::v2().expect("the shipped policy table loads");
+        let table = PolicyTable::v3().expect("the shipped policy table loads");
         let shipped = SHIPPED.iter().map(|(name, source)| (name.to_string(), sha256(source.as_bytes()))).collect();
         let research =
             c600_library::research::research_tier_rows().into_iter().map(|row| row.module.to_string()).collect();
@@ -94,6 +94,13 @@ impl HostPolicy {
             fixed_lists: BTreeSet::new(),
             fixed_object_sets: BTreeSet::new(),
         }
+    }
+
+    /// The same host under another version of the table: an approval that an older record names is checked under its own
+    /// (BND.27, BND.28).
+    pub fn with_table(mut self, table: PolicyTable) -> HostPolicy {
+        self.table = Arc::new(table);
+        self
     }
 
     /// Adds a shipped module the host vouches for by its source, such as a built-in tool's own module, to the shipped
