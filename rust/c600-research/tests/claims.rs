@@ -1,20 +1,37 @@
 //! The solver's own claims (`c600_research::claims`, package P9-H, ADR-D02.44): the record `research.claim/<id>`, its
-//! rules, and how a claim is made and edited, as functions over the command layer's workspace records.
+//! rules, its page and its list, as functions over the command layer's workspace records.
 //!
-//! What must never happen is tested first: an origin that an edit reaches, a lost edit, a number used again, a text cut
-//! without saying so, a path of the solver's disk in a record.
+//! What must never happen is tested first: a pass without a run that is there, finished and made for this very
+//! sentence; a way from a claim back into a solve; an origin that an edit reaches; a dead link without a word; a text
+//! cut without saying so; a path of the solver's disk in a record.
 //!
-//! What is not run: the two rows of package R0, the host and the window, which join in the second part.
+//! The runs are real check jobs on the owned engines. The reopened session is on the product's disk, in a scratch
+//! folder. What is not run: the two rows of package R0, the host and the window, which join in the second part.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
-use c600_command::{code, Error, RecordValue, WorkspaceRecord};
-use c600_research::claims::{edit, make, Records};
+use c600_checkers::engines::Loaded;
+use c600_checkers::{CheckerKind, Verdict};
+use c600_command::{
+    code, CommandLayer, Error, Macro, MemoryStore, Profile, RecordValue, Secret, Shell, Status, Store, StoredFilter,
+    Worksheet, WorkspaceRecord, RECORD_ROW,
+};
+use c600_research::claims::{edit, list, make, page, Held, HeldRun, Records};
+use c600_research::panel::{self, invoke};
+use c600_research::{Budget, Cancel, Check, CheckJob, CheckRun, Pinned};
+use c600_session::disk::FsDisk;
 use c600_session::persist::codec::{canonical, parse, Json};
+use c600_session::persist::record::identity_json;
+use c600_session::JournalStore;
 
 const GROUP: &str =
     "19/global_open:research/jumbling/restoration/19-height-depth-framework/README.md#Remaining obligations (prose)";
 const SENTENCE: &str = "N falls by one at every repair of this kind";
+const CHANGED: &str = "The sentence was changed after the check.";
+const NO_REPORT: &str = "a check reached no report";
 const LARGEST: i64 = (1 << 53) - 1;
 
 // ------------------------------------------------------------------------------------------------------- JSON
@@ -53,9 +70,53 @@ fn text_at<'a>(value: &'a Json, path: &[&str]) -> &'a str {
     at(value, path).as_text().unwrap_or_else(|| panic!("{path:?} is not text"))
 }
 
+fn items(value: &Json) -> &[Json] {
+    match value {
+        Json::List(items) => items,
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
 /// A value's text as the store keeps it.
 fn text_of(value: &Json) -> String {
     String::from_utf8(canonical(value)).expect("UTF-8").trim_end().to_owned()
+}
+
+/// Every text and every member name of a value.
+fn words(value: &Json, out: &mut Vec<String>) {
+    match value {
+        Json::Text(text) => out.push(text.clone()),
+        Json::List(items) => items.iter().for_each(|item| words(item, out)),
+        Json::Object(members) => members.iter().for_each(|(name, member)| {
+            out.push(name.clone());
+            words(member, out);
+        }),
+        _ => {}
+    }
+}
+
+/// Every list of a value.
+fn lists<'a>(value: &'a Json, out: &mut Vec<&'a [Json]>) {
+    match value {
+        Json::List(items) => {
+            out.push(items);
+            items.iter().for_each(|item| lists(item, out));
+        }
+        Json::Object(members) => members.values().for_each(|member| lists(member, out)),
+        _ => {}
+    }
+}
+
+// ----------------------------------------------------------------------------------------------------- the runs
+
+/// Limits no test reaches.
+const WIDE: Budget = Budget::new(1 << 40, 1 << 40, 1 << 40, 1 << 40);
+
+/// The owned engines, loaded once for the whole test program.
+fn loaded() -> &'static Loaded {
+    static LOADED: OnceLock<Loaded> = OnceLock::new();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    LOADED.get_or_init(|| Loaded::load(&assets).expect("the model in assets/ loads"))
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -66,7 +127,83 @@ fn hex_of(tag: &str) -> String {
     sha(tag.as_bytes())
 }
 
+/// The SHA-256 of a word: its letters as little-endian 32-bit integers.
+fn word_sha(letters: &[i32]) -> String {
+    sha(&letters.iter().flat_map(|letter| letter.to_le_bytes()).collect::<Vec<u8>>())
+}
+
+/// A `kn6-expansion/1` certificate: `letters`, `times` over, with the SHA-256 it claims for the whole word, and with its
+/// replay from a start (its labels record and its digest) to an end digest.
+fn expansion(letters: &[i32], times: i64, claimed: &str, replay: Option<(&[u8], &str, &str)>) -> Vec<u8> {
+    let rule = Json::List(letters.iter().map(|&letter| Json::Int(i64::from(letter))).collect());
+    let again = Json::List(vec![obj(&[("rule", Json::Int(0)), ("times", Json::Int(times))])]);
+    let length = Json::Int(times * letters.len() as i64);
+    let certificate = obj(&[
+        ("format", t("kn6-expansion/1")),
+        ("alphabet", t("full")),
+        ("inputs", replay.map_or(obj(&[]), |(start, ..)| obj(&[("start", t(&sha(start)))]))),
+        ("rules", Json::List(vec![rule, again])),
+        ("root", Json::Int(1)),
+        ("claims", obj(&[("length", length), ("sha256", t(claimed))])),
+    ]);
+    let at = |digest: &str| obj(&[("digest", t(digest))]);
+    canonical(&match replay {
+        Some((_, from, to)) => with(&certificate, "replay", obj(&[("start", at(from)), ("end", at(to))])),
+        None => certificate,
+    })
+}
+
+/// A check of a short word with no replay: it passes and charges one unit for each letter.
+fn short_check(letters: &[i32]) -> Check {
+    Check::new(CheckerKind::Expansion, expansion(letters, 1, &word_sha(letters), None), Vec::new())
+}
+
+/// A check of `2 · times` letters whose claimed digest is wrong, so that it fails once it is finished.
+fn wrong_check(times: i64) -> Check {
+    Check::new(CheckerKind::Expansion, expansion(&[7, -8], times, &hex_of("not the word"), None), Vec::new())
+}
+
+/// A job at a stated start under the solved full identity.
+fn job(checks: Vec<Check>, budget: Budget) -> CheckJob {
+    let input = Pinned::stated("labels", &hex_of("a stated start"), identity_json(&loaded().full_identity()));
+    CheckJob { checks, input, budget }
+}
+
+fn run_job(job: CheckJob, cancel: &Cancel) -> CheckRun {
+    let admitted = job.admit().expect("the job is admitted");
+    admitted.run(&loaded().engines(), cancel).expect("the record is written")
+}
+
+fn ran(checks: Vec<Check>, budget: Budget) -> CheckRun {
+    run_job(job(checks, budget), &Cancel::new())
+}
+
 // ---------------------------------------------------------------------------------------------------- the store
+
+/// What the host keeps of the runs, and the claim groups that are obligations.
+#[derive(Default)]
+struct Runs {
+    ran: BTreeMap<String, CheckRun>,
+    recorded: Vec<String>,
+}
+
+impl Runs {
+    fn of(run: CheckRun) -> (Runs, String) {
+        let name = sha(run.bytes());
+        (Runs { ran: BTreeMap::from([(name.clone(), run)]), recorded: Vec::new() }, name)
+    }
+}
+
+impl Held for Runs {
+    fn run(&self, sha: &str) -> Option<HeldRun<'_>> {
+        let ran = self.ran.get(sha).map(HeldRun::Ran);
+        ran.or_else(|| self.recorded.iter().any(|run| run == sha).then_some(HeldRun::Recorded))
+    }
+
+    fn obligation(&self, group: &str) -> bool {
+        group == GROUP
+    }
+}
 
 /// A payload as the command layer keeps it.
 fn value_of(payload: &Json) -> RecordValue {
@@ -104,6 +241,17 @@ fn revision(records: &Records, id: &str) -> u64 {
         Json::Int(n) => u64::try_from(*n).expect("a revision"),
         other => panic!("not a revision: {other:?}"),
     }
+}
+
+fn shown(records: &Records, held: &Runs, id: &str) -> Json {
+    page(records, held, id).unwrap_or_else(|error| panic!("no page: {error:?}"))
+}
+
+/// A page's verdict: its kind and its lines.
+fn verdict(records: &Records, held: &Runs, id: &str) -> (String, Vec<String>) {
+    let page = shown(records, held, id);
+    let lines = items(at(&page, &["verdict", "lines"])).iter().map(|line| line.as_text().expect("text").to_owned());
+    (text_at(&page, &["verdict", "kind"]).to_owned(), lines.collect())
 }
 
 fn refused<T>(result: Result<T, Error>) -> Error {
@@ -153,7 +301,113 @@ fn check_for(records: &Records, id: &str, run: &str) -> Json {
     obj(&[("kind", t("run")), ("run", t(&run_name(run))), ("claims", t(&sha(&canonical(&text))))])
 }
 
-// ------------------------------------------------------------------------------------ 1. make and edit; two edits
+/// A store with one claim that has a check by `run`, attached to the sentence and assumptions it has.
+fn checked_by(run: &str) -> Records {
+    let mut records = Records::new();
+    let id = made(&mut records, &with(&sentence(SENTENCE), "assumes", texts(&["the cap is 3"])), &Json::Null);
+    let check = check_for(&records, &id, run);
+    edited(&mut records, &id, &obj(&[("check", check)]));
+    records
+}
+
+fn finished_run() -> CheckRun {
+    ran(vec![short_check(&[1, 2, 3])], WIDE)
+}
+
+// ------------------------------------------------------------------------------------------------- the session
+
+fn scratch(tag: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("p9h-claims").join(format!(
+        "{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    folder
+}
+
+/// A session on the product's disk: a new one, or the one the folder has.
+fn on_disk(folder: &Path, reopened: bool) -> (CommandLayer<JournalStore>, Shell) {
+    let disk = Box::new(FsDisk::new(folder).expect("the session folder"));
+    let secret = Secret::launch();
+    let kernel = loaded().kernel().clone();
+    let mut layer = if reopened {
+        let store = JournalStore::open(disk).expect("the journal opens");
+        CommandLayer::open(kernel, panel::table(), secret.clone(), store).expect("the session reopens")
+    } else {
+        let store = JournalStore::create(disk).expect("a new journal");
+        let (solved, none) = (kernel.solved(), kernel.protected_set(&[]).expect("no protected orbit"));
+        let profile = Profile::Research;
+        CommandLayer::new_with_profile(kernel, panel::table(), secret.clone(), store, "c", solved, none, profile)
+    };
+    assert_eq!(layer.recovery(), None);
+    c600_tools::workspace::install(&mut layer);
+    (layer, Shell::new(secret, "claims"))
+}
+
+/// Writes a record as the store takes it today: through `workspace.set`, under the block of what the solver typed.
+fn write<S: Store>(layer: &mut CommandLayer<S>, shell: &mut Shell, (name, payload): (String, Json)) {
+    let block = String::from_utf8(c600_tools::tool::named_word_block()).expect("a block is text");
+    let args = obj(&[("record", t(&name)), ("payload", payload), ("provenance", t(&block))]);
+    let receipt = invoke(shell, layer, RECORD_ROW, &args).expect("the shell sends the invocation");
+    assert!(matches!(receipt.status, Status::Completed(_)), "{receipt:?}");
+}
+
+// ------------------------------------------------------------------------------ 1. make, edit, reopen; two edits
+
+/// A claim that is made, edited and reopened in a new launch has the same bytes, and they are the brief's record.
+#[test]
+fn a_claim_is_made_edited_and_reopened_with_the_same_bytes() {
+    let folder = scratch("reopen");
+    let (mut layer, mut shell) = on_disk(&folder, false);
+    let first = make(layer.records(), &sentence("the first of three"), &Json::Null).expect("made");
+    write(&mut layer, &mut shell, first);
+    let made = make(layer.records(), &sentence(SENTENCE), &solve_origin()).expect("made");
+    assert_eq!(made.0, "research.claim/c2");
+    write(&mut layer, &mut shell, made);
+    let change = obj(&[
+        ("assumes", texts(&["the cap is 3"])),
+        (
+            "tried",
+            Json::List(vec![tried("seven repairs by hand", t(&run_name(&hex_of("run")))), tried("x", Json::Null)]),
+        ),
+        ("pictures", Json::List(vec![picture("before the repair")])),
+        ("links", texts(&[&format!("research.obligation/{GROUP}"), "c1"])),
+    ]);
+    let edited = edit(layer.records(), "c2", 1, &change).expect("edited");
+    write(&mut layer, &mut shell, edited);
+
+    let expected = format!(
+        "{{\"assumes\":[\"the cap is 3\"],\"check\":{{\"kind\":\"none\"}},\"format\":\"research-claim-1\",\
+         \"links\":[\"research.obligation/{GROUP}\",\"c1\"],\
+         \"origin\":{{\"from\":\"solve\",\"jumble\":true,\"picture\":\"{picture}\",\"state\":\"{state}\",\
+         \"step\":1204,\"taken\":1767170000,\"turns\":1204,\"value\":\"N = 14\"}},\
+         \"pictures\":[{{\"caption\":\"before the repair\",\"digest\":\"{picture}\"}}],\"revision\":2,\
+         \"sentence\":\"{SENTENCE}\",\
+         \"tried\":[{{\"run\":\"research.run/{run}\",\"text\":\"seven repairs by hand\"}},{{\"run\":null,\"text\":\"x\"}}]}}",
+        picture = hex_of("picture"),
+        state = hex_of("state"),
+        run = hex_of("run"),
+    );
+    let bytes = |layer: &CommandLayer<JournalStore>| {
+        layer.records()["research.claim/c2"].value.as_ref().expect("a value").payload.canonical()
+    };
+    assert_eq!(bytes(&layer), expected);
+    let held = Runs::default();
+    let (before, listed) = (shown(layer.records(), &held, "c2"), list(layer.records(), &held));
+    assert_eq!(text_of(at(&before, &["record"])), expected, "the page gives the record itself");
+    drop(layer);
+
+    let (layer, _) = on_disk(&folder, true);
+    assert_eq!(bytes(&layer), expected);
+    assert_eq!(shown(layer.records(), &held, "c2"), before);
+    assert_eq!(list(layer.records(), &held), listed);
+    assert_eq!(items(&listed).len(), 2);
+    let third = make(layer.records(), &sentence("the third"), &Json::Null).expect("made after the reopen");
+    assert_eq!(third.0, "research.claim/c3", "the count goes on");
+}
 
 /// Of two edits made at one revision the second is refused, names the present revision and loses nothing.
 #[test]
@@ -211,6 +465,252 @@ fn a_number_is_never_used_again() {
     assert_eq!(refused(make(&records, &sentence("one too many"), &Json::Null)).code, code::HOST_EXHAUSTED);
 }
 
+// --------------------------------------------------------------------------------------------- 2. the verdict
+
+/// A claim without a check is not checked, whatever runs there are.
+#[test]
+fn a_claim_without_a_check_is_not_checked() {
+    let (held, _) = Runs::of(finished_run());
+    let mut records = Records::new();
+    let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
+    assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), vec![]));
+    assert_eq!(at(&shown(&records, &held, &id), &["checked"]), &Json::Null);
+}
+
+/// The verdict of a finished run is the checker's own word, with its scope and what the run was about.
+#[test]
+fn a_finished_run_made_for_the_sentence_gives_the_checkers_own_verdict() {
+    let (held, run) = Runs::of(finished_run());
+    let records = checked_by(&run);
+    let shown = shown(&records, &held, "c1");
+    let report = held.ran[&run].children()[0].report.clone().expect("a report");
+    assert_eq!(report.verdict, Verdict::Pass);
+    let own = c600_research::record::report_json(&report);
+    assert_eq!(at(&shown, &["verdict", "kind"]), at(&own, &["verdict", "kind"]));
+    assert_eq!(text_at(&shown, &["verdict", "scope"]), "on one instance");
+    let ran = &held.ran[&run];
+    let expected = obj(&[
+        ("run", t(&run_name(&run))),
+        ("input", obj(&[("level", t("labels")), ("digest", t(&ran.input().digest))])),
+        (
+            "checks",
+            Json::List(vec![obj(&[
+                ("at", t(&ran.children()[0].at)),
+                ("checker", t(ran.children()[0].checker.id)),
+                ("certificate", t(&ran.children()[0].certificate)),
+                ("start", Json::Null),
+            ])]),
+        ),
+    ]);
+    assert_eq!(at(&shown, &["checked"]), &expected);
+    let lines = items(at(&shown, &["verdict", "lines"]));
+    assert_eq!(lines, [t("A check read no start state; it is about its certificate only.")]);
+}
+
+/// A run whose checker read the pinned start names it; one whose checker read another start says nothing about the
+/// run's input, so its claim is not checked.
+#[test]
+fn a_run_counts_only_for_the_start_its_checker_read() {
+    let (kernel, word) = (loaded().kernel(), [44, -1000, 7]);
+    let solved = kernel.solved();
+    let labels = solved.labels().iter().map(|&label| Json::Int(i64::from(label))).collect();
+    let start = canonical(&obj(&[("labels", Json::List(labels))]));
+    let end = {
+        let effect = kernel.effect(&kernel.word(&word.map(i64::from)).expect("legal letters")).expect("an effect");
+        let mut labels = solved.labels().to_vec();
+        for (&from, &to) in effect.source().iter().zip(effect.destination()) {
+            labels[to as usize] = solved.labels()[from as usize];
+        }
+        kernel.state_from_labels(labels).expect("a state")
+    };
+    let certificate = expansion(&word, 1, &word_sha(&word), Some((&start, solved.digest(), end.digest())));
+    let on = |digest: &str| {
+        let checks = vec![Check::new(CheckerKind::Expansion, certificate.clone(), vec![("start", start.clone())])];
+        let input = Pinned::stated("labels", digest, identity_json(&loaded().full_identity()));
+        run_job(CheckJob { checks, input, budget: WIDE }, &Cancel::new())
+    };
+
+    let (held, run) = Runs::of(on(solved.digest()));
+    let records = checked_by(&run);
+    assert_eq!(verdict(&records, &held, "c1"), ("pass".into(), vec![]));
+    let page = shown(&records, &held, "c1");
+    let first = &items(at(&page, &["checked", "checks"]))[0];
+    assert_eq!(text_at(first, &["start"]), solved.digest());
+
+    let (held, run) = Runs::of(on(end.digest()));
+    let report = held.ran[&run].children()[0].report.clone().expect("a report");
+    assert_eq!(report.verdict, Verdict::Pass, "the certificate replays from its own start");
+    let line = "A check read a start state other than the run's input.";
+    assert_eq!(verdict(&checked_by(&run), &held, "c1"), ("not_checked".into(), vec![line.into()]));
+}
+
+/// Every other state of a run in the model: failed, not applicable, cut off, not run, stopped by the solver, one check of
+/// several without a report, and no check at all. None reads as a pass. A job that ends in an error is not among them:
+/// today a job whose engine is missing writes no run record, so there is no run a claim could name.
+#[test]
+fn a_run_that_failed_was_stopped_or_did_not_finish_never_reads_as_passed() {
+    let kernel_cost = |n| Budget { kernel_cost: n, ..WIDE };
+    let not_applicable = || Check::new(CheckerKind::Macro, expansion(&[1], 1, &word_sha(&[1]), None), Vec::new());
+    let mut capped = wrong_check(100);
+    capped.cap = Some(kernel_cost(5));
+    let stopped = {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        run_job(job(vec![short_check(&[1])], WIDE), &cancel)
+    };
+    let mut misstated = short_check(&[1]);
+    misstated.stated = hex_of("other bytes");
+    let states: Vec<(&str, CheckRun, &str, &[&str])> = vec![
+        ("failed", ran(vec![wrong_check(2)], WIDE), "fail", &[]),
+        ("one of two failed", ran(vec![short_check(&[1]), wrong_check(2)], WIDE), "fail", &[]),
+        ("one capped, one failed", ran(vec![capped.clone(), wrong_check(2)], WIDE), "fail", &[]),
+        ("not applicable", ran(vec![not_applicable()], WIDE), "not_applicable", &[]),
+        ("one not applicable", ran(vec![short_check(&[1]), not_applicable()], WIDE), "not_applicable", &[]),
+        ("cut off", ran(vec![short_check(&[1, 2]), wrong_check(100)], kernel_cost(9)), "cut_off", &["covered 9"]),
+        ("cut off at once", ran(vec![short_check(&[1])], kernel_cost(0)), "not_checked", &["the check did not run"]),
+        ("stopped", stopped, "not_checked", &["open: KN7:cancelled.by_user"]),
+        (
+            "one capped",
+            ran(vec![short_check(&[1]), capped], WIDE),
+            "not_checked",
+            &[NO_REPORT, "code: KN7:budget.kernel_cost"],
+        ),
+        ("another certificate than stated", ran(vec![misstated], WIDE), "fail", &[]),
+        ("no check", ran(vec![], WIDE), "not_checked", &["the check reached no report"]),
+    ];
+    for (state, run, kind, expected) in states {
+        let (held, name) = Runs::of(run);
+        let records = checked_by(&name);
+        let (shown_kind, lines) = verdict(&records, &held, "c1");
+        assert_eq!(shown_kind, kind, "{state}");
+        assert_eq!(lines.is_empty(), expected.is_empty() && kind != "fail", "{state}: {lines:?}");
+        if expected.is_empty() {
+            let report = held.ran[&name].children().iter().rev().find_map(|child| child.report.as_ref());
+            let own = c600_research::record::report_json(report.expect("a report"));
+            let page = shown(&records, &held, "c1");
+            for (member, value) in match at(&own, &["verdict"]) {
+                Json::Object(members) => members,
+                other => panic!("not an object: {other:?}"),
+            } {
+                assert_eq!(at(&page, &["verdict", member]), value, "{state}: the checker's own {member}");
+            }
+        } else {
+            assert_eq!(lines, expected, "{state}");
+        }
+        let page = shown(&records, &held, "c1");
+        let mut all = Vec::new();
+        words(&without(&page, "record"), &mut all);
+        assert!(all.iter().all(|word| word != "pass"), "{state}: {all:?}");
+    }
+}
+
+/// A run that is not there, one that only a record of an earlier launch tells of, and one that is another run than the
+/// claim names.
+#[test]
+fn a_run_that_is_not_there_never_reads_as_passed() {
+    let (held, run) = Runs::of(finished_run());
+    let mut records = checked_by(&run);
+    let empty = Runs::default();
+    assert_eq!(verdict(&records, &empty, "c1"), ("not_checked".into(), vec!["The run is not there.".into()]));
+    assert_eq!(at(&shown(&records, &empty, "c1"), &["checked"]), &Json::Null);
+
+    let recorded = Runs { recorded: vec![run.clone()], ..Runs::default() };
+    let line = "The run is only a record of an earlier launch; it has to be reproduced first.";
+    assert_eq!(verdict(&records, &recorded, "c1"), ("not_checked".into(), vec![line.into()]));
+
+    put(&mut records, (run_name(&run), t("torn")));
+    let line = "The run's record is there, but the run could not be read from it.";
+    assert_eq!(verdict(&records, &empty, "c1"), ("not_checked".into(), vec![line.into()]));
+
+    let other = ran(vec![short_check(&[9])], WIDE);
+    let swapped = Runs { ran: BTreeMap::from([(run, other)]), ..Runs::default() };
+    let line = "The run that is there is not the one the claim names.";
+    assert_eq!(verdict(&records, &swapped, "c1"), ("not_checked".into(), vec![line.into()]));
+    assert_eq!(verdict(&records, &held, "c1").0, "pass");
+}
+
+/// A check stands for the sentence and the assumptions it was made for: a change of either takes the verdict away with
+/// a line that says why, and the old words bring it back.
+#[test]
+fn a_check_stands_for_the_very_sentence_and_assumptions_it_was_made_for() {
+    let (held, run) = Runs::of(finished_run());
+    let mut records = checked_by(&run);
+    let passes = ("pass".to_owned(), true);
+    let changed = ("not_checked".to_owned(), false);
+    let now = |records: &Records| {
+        let (kind, lines) = verdict(records, &held, "c1");
+        let checked = at(&shown(records, &held, "c1"), &["checked"]) != &Json::Null;
+        assert_eq!(lines == [CHANGED], !checked, "{lines:?}");
+        (kind, checked)
+    };
+    assert_eq!(now(&records), passes);
+    let digest = text_at(&shown(&records, &held, "c1"), &["claims"]).to_owned();
+    assert_eq!(
+        digest,
+        text_at(&check_for(&records, "c1", &run), &["claims"]),
+        "the page gives the digest to check for"
+    );
+
+    for (change, back) in [
+        (sentence("N falls by two at every repair of this kind"), sentence(SENTENCE)),
+        (sentence(&format!("{SENTENCE} ")), sentence(SENTENCE)),
+        (obj(&[("assumes", texts(&["the cap is 4"]))]), obj(&[("assumes", texts(&["the cap is 3"]))])),
+        (obj(&[("assumes", texts(&[]))]), obj(&[("assumes", texts(&["the cap is 3"]))])),
+    ] {
+        edited(&mut records, "c1", &change);
+        assert_eq!(now(&records), changed);
+        assert_ne!(text_at(&shown(&records, &held, "c1"), &["claims"]), digest);
+        edited(&mut records, "c1", &back);
+        assert_eq!(now(&records), passes);
+    }
+    edited(&mut records, "c1", &obj(&[("tried", Json::List(vec![tried("by hand", Json::Null)]))]));
+    assert_eq!(now(&records), passes, "what was tried is no part of what was checked");
+    edited(&mut records, "c1", &obj(&[("check", obj(&[("kind", t("none"))]))]));
+    assert_eq!(verdict(&records, &held, "c1"), ("not_checked".into(), vec![]));
+}
+
+/// No run can have been made for a sentence that no record had yet: a new claim brings no check, and an edit does not
+/// change the sentence or an assumption and bring a run for it at once.
+#[test]
+fn a_run_cannot_be_older_than_the_sentence_it_is_for() {
+    let (held, run) = Runs::of(finished_run());
+    let records = checked_by(&run);
+    let check = check_for(&records, "c1", &run);
+    let claim = obj(&[("sentence", t(SENTENCE)), ("assumes", texts(&["the cap is 3"])), ("check", check.clone())]);
+    assert_eq!(refused(make(&records, &claim, &Json::Null)).code, code::ARGUMENT_FORM);
+    let none = with(&claim, "check", obj(&[("kind", t("none"))]));
+    make(&records, &none, &Json::Null).expect("no check yet");
+
+    let mut records = Records::new();
+    made(&mut records, &with(&sentence(SENTENCE), "assumes", texts(&["the cap is 3"])), &Json::Null);
+    for change in [sentence("another sentence"), obj(&[("assumes", texts(&["another assumption"]))])] {
+        let of_the_new = {
+            let mut after = records.clone();
+            edited(&mut after, "c1", &change);
+            check_for(&after, "c1", &run)
+        };
+        for check in [&check, &of_the_new] {
+            let both = with(&change, "check", check.clone());
+            assert_eq!(refused(edit(&records, "c1", 1, &both)).code, code::ARGUMENT_FORM);
+        }
+    }
+    let same = with(&sentence(SENTENCE), "check", check);
+    edited(&mut records, "c1", &same);
+    assert_eq!(verdict(&records, &held, "c1").0, "pass", "the sentence it has is no change");
+
+    // A window that sends the whole text back sends the check the claim already has: it stays, and says it is old.
+    let whole = |sentence: &str| {
+        let claim = stored(&records, "c1");
+        let text = ["assumes", "tried", "pictures", "check", "links"].map(|name| (name, at(&claim, &[name]).clone()));
+        with(&obj(&text), "sentence", t(sentence))
+    };
+    let (new, old) = (whole("another sentence"), whole(SENTENCE));
+    edited(&mut records, "c1", &new);
+    assert_eq!(verdict(&records, &held, "c1"), ("not_checked".into(), vec![CHANGED.into()]));
+    edited(&mut records, "c1", &old);
+    assert_eq!(verdict(&records, &held, "c1").0, "pass");
+}
+
 // ----------------------------------------------------------------------------- 3. what an edit cannot reach
 
 /// `origin` is written once, a verdict is never given, and no member beyond the record's own is taken.
@@ -243,6 +743,7 @@ fn an_edit_with_an_origin_a_verdict_or_an_unknown_member_is_refused() {
     }
     assert_eq!(stored(&records, &id), before);
     assert_eq!(refused(edit(&records, "c2", 1, &sentence("x"))).code, code::NAMED_OBJECT_INVALID);
+    assert_eq!(refused(page(&records, &Runs::default(), "c2")).code, code::NAMED_OBJECT_INVALID);
 }
 
 /// Whatever is edited, the origin stays as it was written, for each kind of origin.
@@ -345,6 +846,7 @@ fn a_claim_of_256_kib_is_taken_and_one_byte_more_is_refused() {
     );
     put(&mut records, write);
     assert_eq!(at(&stored(&records, &id), &["links"]), &whole);
+    assert_eq!(text_at(&shown(&records, &Runs::default(), &id), &["state"]), "there");
 }
 
 /// One line each: no control character, no line break of any kind, no text of blanks.
@@ -535,14 +1037,47 @@ fn no_record_has_a_path_of_the_disk() {
         "f:X → Y, a ~ b, x / y / z",
         "A \\ B, then \\\\ a new row",
         "https://example.org/a/b",
-        "research/jumbling/README.md, section 3",
+        "see research/jumbling/README.md, section 3",
         "the ratio 1:2",
     ] {
         edit(&records, &id, 1, &sentence(text)).unwrap_or_else(|error| panic!("{text}: {error:?}"));
     }
 }
 
-// ------------------------------------------------------------------------------------------------------- links
+// ------------------------------------------------------------------------------------- putting away and links
+
+/// A claim is never deleted: put away, it is still listed, its page opens, and what links to it says so.
+#[test]
+fn a_claim_put_away_stays_listed_and_every_link_says_what_it_leads_to() {
+    let mut records = Records::new();
+    let first = made(&mut records, &sentence("the lemma"), &Json::Null);
+    let torn = made(&mut records, &sentence("to be torn"), &Json::Null);
+    let gone = made(&mut records, &sentence("to be lost"), &Json::Null);
+    let links = ["c1", "c2", "c3", &format!("research.obligation/{GROUP}"), "research.obligation/19/not:there.json#"];
+    let id = made(&mut records, &with(&sentence("the theorem"), "links", texts(&links)), &Json::Null);
+    edited(&mut records, &first, &obj(&[("away", Json::Bool(true))]));
+    put(&mut records, (format!("research.claim/{torn}"), t("torn")));
+    records.remove(&format!("research.claim/{gone}"));
+
+    let held = Runs::default();
+    let states: Vec<(String, String)> = items(at(&shown(&records, &held, &id), &["links"]))
+        .iter()
+        .map(|link| (text_at(link, &["link"]).to_owned(), text_at(link, &["state"]).to_owned()))
+        .collect();
+    let expected = ["put_away", "damaged", "missing", "there", "missing"];
+    assert_eq!(states, links.iter().zip(expected).map(|(l, s)| ((*l).to_owned(), s.to_owned())).collect::<Vec<_>>());
+
+    let listed = list(&records, &held);
+    let rows: Vec<(&str, &str)> =
+        items(&listed).iter().map(|row| (text_at(row, &["id"]), text_at(row, &["state"]))).collect();
+    assert_eq!(rows, [("c1", "put_away"), ("c2", "damaged"), ("c4", "there")]);
+    assert_eq!(text_at(&items(&listed)[0], &["sentence"]), "the lemma");
+    assert_eq!(text_at(&shown(&records, &held, &first), &["state"]), "put_away");
+
+    edited(&mut records, &first, &obj(&[("away", Json::Bool(false))]));
+    assert_eq!(text_at(&shown(&records, &held, &first), &["state"]), "there");
+    assert!(stored(&records, &first).get("away").is_none(), "a claim that is there has only the brief's members");
+}
 
 /// A link to a claim that is not there is refused when it is written: its number would come to name another claim.
 #[test]
@@ -561,4 +1096,224 @@ fn a_link_to_a_claim_that_is_not_there_yet_is_refused() {
         refused(edit(&records, &id, 4, &obj(&[("links", texts(&["c2", "c3"]))]))).detail,
         "links: c3 is not there"
     );
+}
+
+/// What was tried names its runs, and the page says of each whether it is there.
+#[test]
+fn a_run_that_was_tried_says_whether_it_is_there() {
+    let (held, run) = Runs::of(finished_run());
+    let mut records = Records::new();
+    let lines = vec![
+        tried("a", t(&run_name(&run))),
+        tried("b", t(&run_name(&hex_of("no run")))),
+        tried("c", Json::Null),
+        tried("d", t(&run_name(&hex_of("torn")))),
+    ];
+    let id = made(&mut records, &with(&sentence("x"), "tried", Json::List(lines)), &Json::Null);
+    put(&mut records, (run_name(&hex_of("torn")), t("torn")));
+    let page = shown(&records, &held, &id);
+    assert_eq!(at(&page, &["tried"]), &Json::List(vec![t("there"), t("missing"), Json::Null, t("damaged")]));
+}
+
+// ------------------------------------------------------------------------------------------ 5. damaged records
+
+/// A torn or damaged record says so on its page and in the list, cannot be edited, and hides no other claim.
+#[test]
+fn a_damaged_claim_says_so_and_the_others_still_list() {
+    let (held, run) = Runs::of(finished_run());
+    let mut records = checked_by(&run);
+    let good = stored(&records, "c1");
+    made(&mut records, &sentence("the last"), &Json::Null);
+    let claims = check_for(&records, "c1", &run);
+    let damages: Vec<(&str, Json)> = vec![
+        ("no object", t("{\"format\":\"research-claim-1\",\"sen")),
+        ("no member", without(&good, "assumes")),
+        ("one member more", with(&good, "note", t("x"))),
+        ("a verdict typed into it", with(&good, "verdict", obj(&[("kind", t("pass"))]))),
+        ("another format", with(&good, "format", t("research-claim-2"))),
+        ("a sentence over its limit", with(&good, "sentence", t(&wide(501)))),
+        ("a check of another form", with(&good, "check", with(&claims, "verdict", t("pass")))),
+        ("revision 0", with(&good, "revision", Json::Int(0))),
+        ("a word in its origin", with(&good, "origin", Json::List(vec![Json::Int(3)]))),
+        ("over 256 KiB", with(&good, "sentence", t(&"a".repeat(262_144)))),
+        ("a path", with(&good, "sentence", t("C:\\Users\\someone\\a.txt"))),
+    ];
+    let count = damages.len();
+    for (index, (what, payload)) in damages.into_iter().enumerate() {
+        let id = format!("c{}", index + 3);
+        put(&mut records, (format!("research.claim/{id}"), payload));
+        let page = shown(&records, &held, &id);
+        assert_eq!(text_at(&page, &["state"]), "damaged", "{what}");
+        let reason = text_at(&page, &["reason"]);
+        assert!(!reason.is_empty() && !reason.contains("someone") && reason.len() < 200, "{what}: {reason}");
+        assert_eq!(at(&page, &["record"]), &Json::Null, "{what}");
+        assert_eq!(text_at(&page, &["verdict", "kind"]), "not_checked", "{what}");
+        let refusal = refused(edit(&records, &id, 2, &sentence("x")));
+        assert_eq!(refusal.code, code::PERSISTENCE_FORMAT, "{what}");
+        assert!(refusal.detail.contains(reason), "{what}: {}", refusal.detail);
+    }
+    records.insert(format!("research.claim/c{}", count + 3), WorkspaceRecord { version: 2, value: None });
+    put(&mut records, ("research.claim/15/macro:a.json#".into(), good.clone()));
+    put(&mut records, ("research.runs".into(), t("another record")));
+
+    let listed = list(&records, &held);
+    let rows = items(&listed);
+    assert_eq!(rows.len(), count + 4);
+    assert_eq!(text_at(&rows[0], &["sentence"]), SENTENCE);
+    assert_eq!(text_at(&rows[0], &["verdict", "kind"]), "pass");
+    assert_eq!(text_at(&rows[1], &["sentence"]), "the last");
+    for (index, row) in rows[2..count + 3].iter().enumerate() {
+        assert_eq!(text_at(row, &["id"]), format!("c{}", index + 3), "in the order of their numbers");
+        assert_eq!((text_at(row, &["state"]), at(row, &["sentence"])), ("damaged", &Json::Null));
+        assert!(!text_at(row, &["reason"]).is_empty());
+    }
+    let last = &rows[count + 3];
+    assert_eq!((text_at(last, &["id"]), text_at(last, &["state"])), ("15/macro:a.json#", "damaged"));
+}
+
+/// A payload that the claim's own reader cannot take, a number no JSON of the store may have, is a damaged claim too.
+#[test]
+fn a_payload_outside_the_stores_json_is_a_damaged_claim() {
+    let mut records = Records::new();
+    let id = made(&mut records, &sentence(SENTENCE), &solve_origin());
+    let text = text_of(&stored(&records, &id)).replace("\"turns\":1204", "\"turns\":9223372036854775807");
+    let payload = c600_checkers::claims::document(text.as_bytes()).expect("the store reads it");
+    records.insert(
+        "research.claim/c1".into(),
+        WorkspaceRecord { version: 2, value: Some(RecordValue { payload, provenance: String::new() }) },
+    );
+    assert_eq!(text_at(&shown(&records, &Runs::default(), &id), &["state"]), "damaged");
+}
+
+// ------------------------------------------------------------------------------------- no way back into a solve
+
+/// Nothing a solve can use is read from a claim: no word, no operation, no work sheet, no macro, no filter; its page and
+/// its list have no list of numbers, and a solving session refuses to preview it.
+#[test]
+fn nothing_of_a_claim_can_enter_a_solve() {
+    let (held, run) = Runs::of(finished_run());
+    let mut records = Records::new();
+    let claim = obj(&[
+        ("sentence", t("[3,-7,12]")),
+        ("assumes", texts(&["3", "-7", "12"])),
+        ("tried", Json::List(vec![tried("3 -7 12", t(&run_name(&run)))])),
+        ("pictures", Json::List(vec![picture("[1,2,3]")])),
+        ("links", texts(&[&format!("research.obligation/{GROUP}")])),
+    ]);
+    let id = made(&mut records, &claim, &solve_origin());
+    let check = check_for(&records, &id, &run);
+    edited(&mut records, &id, &obj(&[("check", check)]));
+    let value = records["research.claim/c1"].value.clone().expect("a value");
+    assert_eq!((value.letters(), value.operation()), (None, None));
+    assert_eq!(Worksheet::from_payload(&value.payload), None);
+    assert!(Macro::from_payload(&value.payload).is_none());
+    assert!(StoredFilter::from_payload(&value.payload).is_err());
+    for shown in [shown(&records, &held, &id), list(&records, &held), stored(&records, &id)] {
+        let mut all = Vec::new();
+        lists(&shown, &mut all);
+        assert!(all.iter().all(|items| items.iter().all(|item| !matches!(item, Json::Int(_)))), "a list of numbers");
+    }
+
+    let kernel = loaded().kernel().clone();
+    let (solved, none) = (kernel.solved(), kernel.protected_set(&[]).expect("no protected orbit"));
+    let secret = Secret::fixed([7; 32]);
+    let store = MemoryStore::default();
+    let mut layer = CommandLayer::new(kernel, panel::table(), secret.clone(), store, "solve", solved, none);
+    c600_tools::workspace::install(&mut layer);
+    let mut shell = Shell::new(secret, "solve");
+    let word = Json::List([3, -7, 12].map(Json::Int).to_vec());
+    write(&mut layer, &mut shell, ("a word".into(), word));
+    write(&mut layer, &mut shell, ("research.claim/c1".into(), stored(&records, &id)));
+    let mut ask = |record: &str| {
+        let args = obj(&[("draft", obj(&[("record", t(record))]))]);
+        invoke(&mut shell, &mut layer, "operation.preview", &args).expect("sent").status
+    };
+    assert!(matches!(ask("research.claim/c1"), Status::Refused(_)), "a claim is no draft");
+    assert!(matches!(ask("a word"), Status::Running(_)), "the same row takes a word");
+}
+
+// --------------------------------------------------------------------------------------- 6. the words in the code
+
+/// The string literals of Rust source: comments are left out, and a raw string or a byte string is not expected.
+fn literals(source: &str) -> Vec<String> {
+    let chars: Vec<char> = source.chars().collect();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < chars.len() {
+        match (chars[i], chars.get(i + 1)) {
+            ('/', Some('/')) => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1
+                }
+            }
+            ('/', Some('*')) => panic!("a block comment is not expected"),
+            ('r' | 'b', Some('"' | '#')) => panic!("a raw or byte string is not expected"),
+            // A character: a lifetime has no closing quote two or more places on.
+            ('\'', Some('\\')) => i += 2 + chars[i + 2..].iter().skip(1).position(|&c| c == '\'').expect("a quote") + 2,
+            ('\'', _) if chars.get(i + 2) == Some(&'\'') => i += 3,
+            ('"', _) => {
+                let mut text = String::new();
+                i += 1;
+                while chars[i] != '"' {
+                    if chars[i] == '\\' {
+                        i += 1;
+                    }
+                    text.push(chars[i]);
+                    i += 1;
+                }
+                out.push(text);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The word for a pass, and each of its kin, comes only from the model's own function: no string of `claims.rs` has one.
+#[test]
+fn no_string_of_the_code_has_the_word_for_a_pass() {
+    const KIN: &[&str] = &[
+        "pass",
+        "passes",
+        "passed",
+        "passing",
+        "hold",
+        "holds",
+        "held",
+        "holding",
+        "prove",
+        "proves",
+        "proved",
+        "proven",
+        "proof",
+        "verify",
+        "verified",
+        "verifies",
+        "valid",
+        "validated",
+        "confirm",
+        "confirmed",
+        "correct",
+        "true",
+        "ok",
+        "okay",
+        "success",
+        "succeeds",
+        "succeeded",
+        "successful",
+        "certified",
+        "established",
+        "finite",
+    ];
+    let source = include_str!("../src/claims.rs");
+    let found = literals(source);
+    assert!(found.iter().any(|text| text == CHANGED), "the scan reads the code's strings");
+    assert!(found.len() > 50, "{}", found.len());
+    for text in &found {
+        let mut words = text.split(|c: char| !c.is_alphabetic()).map(str::to_lowercase);
+        assert!(!words.any(|word| KIN.contains(&word.as_str())), "{text:?}");
+    }
+    let sample =
+        "let a = \"it \\\"passed\\\"\"; // \"held\"\nlet c = '\"'; let d = '\\''; let e: &'static str = \"x\";";
+    assert_eq!(literals(sample), ["it \"passed\"", "x"]);
 }
