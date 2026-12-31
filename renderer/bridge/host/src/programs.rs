@@ -611,8 +611,9 @@ struct Found {
     /// The changes of the shell that the run staged, and the number that the overlay knows the run by.
     operations: Option<Json>,
     change: Option<u64>,
-    /// The filter that the run asked for instead: the window presses its button.
-    filter: Option<FilterAsk>,
+    /// The filter that the run asked for instead: the window presses its button, once for this job. It goes with the
+    /// opening, the epoch and the version of the script that it was asked in ([`track`]).
+    filter: Option<Box<(FilterAsk, overlay::Launch)>>,
     /// Why the word is no preview, or why the result is void.
     why: Option<LayerError>,
 }
@@ -663,6 +664,13 @@ impl Drop for Programs {
 }
 
 impl Programs {
+    /// The solve began anew: nobody presses a filter's button for a run from before it.
+    pub(crate) fn begun_anew(&mut self) {
+        if let Some(result) = &mut self.result {
+            result.filter_ends();
+        }
+    }
+
     /// The programs of a session whose layer has `reader` as its provenance reader.
     pub fn over(reader: Option<&Reader>) -> Programs {
         let policy = HostPolicy::v1();
@@ -995,12 +1003,21 @@ impl Programs {
 }
 
 impl Found {
+    /// The filter that the run asked for is void: it was asked for another opening, epoch or version of the script, or
+    /// before the solve began anew.
+    fn filter_ends(&mut self) {
+        if self.filter.take().is_some() {
+            let why = "the filter that this run asked for was for another opening or version of the script; run it again";
+            (self.stage, self.why) = (Stage::Void, Some(LayerError::new(code::REVISION_CHANGED, why)));
+        }
+    }
+
     fn answer(&self) -> Json {
         let (code, detail) = words(self.why.as_ref());
         let optional = |value: Option<String>| value.map_or(Json::Null, Json::String);
         let parts = self.block.as_deref().and_then(|block| provenance::read(block.as_bytes()).ok());
         let parts = parts.map(|block| field::parts(&block)).unwrap_or_default();
-        let filter = self.filter.as_ref().map_or(Json::Null, |ask| {
+        let filter = self.filter.as_deref().map_or(Json::Null, |(ask, _)| {
             json::object([("argument", text(ask.argument())), ("command", text(ask.row()))])
         });
         let change = self.operations.as_ref().filter(|_| self.filter.is_none()).map_or(Json::Null, |operations| {
@@ -1367,7 +1384,7 @@ fn keep(
 /// or why it takes none of them ([`overlay::completed`]). A run that asks for a filter leaves that filter instead.
 fn deliver(shell: &mut ShellHost) -> Result<(), Failure> {
     let Some(Staged { job, answer, launch }) = shell.turns()?.programs.staged.take() else { return Ok(()) };
-    let taken = overlay::asked(shell, &answer, launch);
+    let taken = overlay::asked(shell, &answer, launch.clone());
     let programs = &mut shell.turns()?.programs;
     let taken = taken.map_err(|(_, reason)| LayerError::new(code::REVISION_CHANGED, reason));
     if let Err(why) = &taken {
@@ -1376,7 +1393,7 @@ fn deliver(shell: &mut ShellHost) -> Result<(), Failure> {
     if let Some(result) = programs.result.as_mut().filter(|result| result.job == job) {
         match taken {
             Ok(Asked::Changes(run)) => result.change = Some(run),
-            Ok(Asked::Filter(ask)) => result.filter = Some(ask),
+            Ok(Asked::Filter(ask)) => result.filter = Some(Box::new((ask, launch))),
             Err(why) => (result.stage, result.why) = (Stage::Void, Some(why)),
         }
     }
@@ -1399,6 +1416,7 @@ fn track(turns: &mut Turns) -> Result<(), String> {
     turns.programs.views.follow(&now);
     let Some(mut result) = turns.programs.result.take() else { return Ok(()) };
     let layer = turns.layer()?;
+    let asked_here = result.filter.as_deref().is_none_or(|(_, launch)| launch.stands(layer));
     if let (Stage::Preview, Some(id)) = (result.stage, result.preview) {
         match layer.preview_state(id) {
             Some(PreviewState::Committed) => {
@@ -1418,6 +1436,13 @@ fn track(turns: &mut Turns) -> Result<(), String> {
         if let Some(why) = result.basis.changed(&now, result.stage == Stage::Value) {
             result.why = Some(why);
             result.stage = Stage::Void;
+        }
+    }
+    if result.filter.is_some() {
+        let ran = &result.program;
+        let now = turns.programs.installed.get(&row_id(&ran.module, &ran.entry));
+        if !asked_here || now.is_none_or(|now| now.closure != ran.closure) {
+            result.filter_ends();
         }
     }
     turns.programs.result = Some(result);

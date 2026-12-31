@@ -181,9 +181,9 @@ public static class SessionRows
     // order of the keys, unless the receipts say there is none to take back; by any other chord it is the window's, which
     // sends the row. A row the window cannot run is the session's, whose receipt gives the refusal. With none open the key
     // is the window's, which says the reason. Sample mode carries out its rows and leaves every other key alone, as before. A row
-    // of the documents is always the window's: the session's router has no key for one (K2 P3), nor for the two of Alone, whose
-    // refusal nobody would say.
-    private static bool Alone(string command) => command is Found.NextRow or OwnView.AgainRow;
+    // of the documents is always the window's: the session's router has no key for one (K2 P3), nor for the rows of Alone, whose
+    // refusal nobody would say. A key that a script bound to a filter is one: its row carries an argument, and the router has none that does.
+    private static bool Alone(string command) => command is Found.NextRow or OwnView.AgainRow or SolveFilterRows.Preset or SolveFilterRows.Load;
     public static bool ChromeTakes(string command, string? why, bool session, bool sample, string? chord)
     {
         if (sample) return why == null;

@@ -70,7 +70,7 @@
   "Shell.Switched > ShellPreview.Forget > RepairPreview.Forget > PreviewModel.Work": "PreviewModel: Working",
   "Shell.Switched > PieceAdapter.Forget > PieceButtons.Clear": "PieceButtons: Box at moved of",
   "Shell.Switched > PieceAdapter.Forget > PieceButtons.Clear > PieceButtons.LetGo": "PieceButtons: down pressed",
-  "Shell.Switched > FiltersAdapter.Forget > SolveFilter.Forget": "SolveFilter: s",
+  "Shell.Switched > FiltersAdapter.Forget > SolveFilter.Forget": "SolveFilter: _asked s",
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw": "FiltersAdapter: _signed _styled",
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw > ShellFilter.Refresh": "ShellFilter: _drawn"
  },

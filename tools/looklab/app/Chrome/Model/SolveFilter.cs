@@ -219,7 +219,11 @@ public sealed class SolveFilter
     public long Version { get; private set; }
 
     /// <summary>Another solve is open, or none: nothing of the earlier one stays.</summary>
-    public void Forget() { s = new Solve(); Version++; }
+    public void Forget() { s = new Solve(); _asked = null; Version++; }
+
+    private ulong? _asked;
+    /// <summary>Whether a script's run may ask for its filter now: once for each job, however often its result is read again. Job numbers are of one opening, so Forget ends the memory.</summary>
+    public bool Asks(ulong job) { if (_asked == job) return false; _asked = job; return true; }
 
     public FilterState? Now => s.Now;
     /// <summary>Whether the numbers are of the present state.</summary>

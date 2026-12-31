@@ -234,6 +234,8 @@ internal static partial class Program
             Check(panel.Applicable == null && panel.Counted == null, "the count stays beside a condition that it is not of"); panel.Apply(host, shown); Equal(host.Sent.Count, 0);
         }
         // Counted once more while the first count runs: only the second one is shown.
+        // A script's run asks once, however often its result is read again, and the next solve's job of the same number asks anew.
+        Check(panel.Asks(7) && !panel.Asks(7) && panel.Asks(8) && !panel.Asks(8), "a run's filter is pressed twice"); panel.Forget(); Check(panel.Asks(8), "the next solve's first run asks for nothing");
         host = new K2P5Host(); panel = new SolveFilter(); panel.Follow(host, 2); panel.Choose(30); host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
         panel.Choose(34); panel.SetNear("C3"); host.Answers = _ => K2P5Answered("apply, sent"); host.Makes = _ => { JsonNode other = K2P5Real("prepared"); other["candidate"]!["predicate"]!["job"] = 77; return (other.ToJsonString(), null); };
         panel.CountConditions(host); Check(!panel.Received(K2P5Receipt("preview, ended")), "the first count ended the second"); host.Goes("counted"); panel.Follow(host, 2);
@@ -474,7 +476,7 @@ internal static partial class Program
         string step = K2P4Body(adapter, "public void Step(ulong adopted)"); K2P4InOrder(step, "a step", "_filter.Follow(host, adopted)", "seat.Waits()", "_filter.Select(host,");
         Check(!Regex.IsMatch(step, @"\.(Filters|FilterMask|FilterMembers|FilterPrepare|FilterContext)\("), "a step asks the host beside the rules");
         // A press meets the state after the keys on their way, and hands over the count that its button stood at.
-        K2P4InOrder(K2P4Body(adapter, "private void Pressed(Action<IFilterHost> act, UserEvent? asked)"), "a press", "seat.Prepare()", "_filter.Follow(", "act(host)", "panel.Refresh()");
+        K2P4InOrder(K2P4Body(adapter, "private string? Pressed(Action<IFilterHost> act, UserEvent? asked)"), "a press", "seat.Prepare()", "_filter.Follow(", "act(host)", "panel.Refresh()");
         Check(panel.Contains("_filter.Apply(host, count)", StringComparison.Ordinal) && Regex.IsMatch(panel, @"_drawn = _filter\.Applicable;"), "the button applies whatever is counted now");
         // The look of what is left out stands in one place, and the picture is asked for the revision that is drawn.
         Equal(Regex.Matches(style, @"LeftOutLook => LeftOut\?\.Invoke\(\)\.LeftOut \?\? InactiveMode\.Dimmed;").Count, 1); Equal(new[] { adapter, panel, Repo("tools/looklab/app/Chrome/Model/SolveFilter.cs") }.Sum(text => Regex.Matches(text, "InactiveMode|DimAmount").Count), 0, "the look is chosen in two places");

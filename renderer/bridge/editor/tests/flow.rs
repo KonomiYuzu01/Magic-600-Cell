@@ -14,7 +14,7 @@ mod sample;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use c600_kernel::json::Value;
+use c600_kernel::json::{self, Value};
 use c600_shell_editor::*;
 use c600_shell_host::overlay::{
     m6h_overlay_commit, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
@@ -323,7 +323,47 @@ fn a_script_asks_for_a_filter_and_the_window_presses_it() {
         let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
         let filter = result.get("filter").cloned().unwrap_or(Value::Null);
         assert_eq!(filter, Value::Null, "{body}: {} {}", ran.canonical(), result.canonical());
+        // Nor is the other half of a mixed run waiting for the solver.
+        let staged = field(&ran, "status") == "completed" && field(&result, "state") == "staged";
+        assert_eq!(staged, body.contains("bind("), "{body}: {} {}", ran.canonical(), result.canonical());
     }
+}
+
+/// The filter that a run asked for goes with the version of the script that ran and with the epoch: the window may read
+/// the result again at any time, and an old request must not press the panel's button then.
+#[test]
+fn a_filters_request_ends_with_its_version_and_its_epoch() {
+    let (host, editor) = (Host::start(), Editor::new());
+    let user = fresh("c2-filter-ends-user");
+    let confirm = || ("confirm", Value::Bool(true));
+    let folder = Value::String(fresh("c2-filter-ends"));
+    let menu = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../research/jumbling/fixtures/wj-I_a.json");
+    let (menu, puzzle) = (Value::String(menu.to_owned()), Value::String("jumble-off".to_owned()));
+    let new = json::object([("session", folder), ("menu", menu), ("puzzle", puzzle), confirm()]);
+    let solve = host.solve("session.new", new);
+    // SAFETY: a live handle and readable bytes.
+    unsafe {
+        host.ok(m6h_overlay_open(host.host, user.as_ptr(), user.len(), 0), "open the overlay");
+        host.ok(m6h_overlay_lay(host.host, sample::PRODUCT.as_ptr(), sample::PRODUCT.len()), "lay the overlay");
+    }
+    let asks = with_command(r#"return filter_preset("orbit", 33);"#);
+    let gone = |what: &str| {
+        let (_, result) = host.programs();
+        assert_eq!((result.get("filter"), field(&result, "state")), (Some(&Value::Null), "void"), "{what}");
+        assert!(field(&result, "detail").contains("run it again"), "{what}: {}", result.canonical());
+    };
+    let (_, _, result) = customise(&host, &editor, &asks, "tried");
+    assert_ne!(result.get("filter"), Some(&Value::Null), "{}", result.canonical());
+    assert_eq!(host.programs().1.get("filter"), result.get("filter"), "a second look changes nothing");
+    let (document, other) = editor.program(&with_command(r#"return filter_preset("orbit", 7);"#));
+    host.text(&document);
+    assert_eq!(host.set_program(&other), M6H_OK, "{}", host.error());
+    gone("another version is active");
+
+    let (_, _, result) = customise(&host, &editor, &asks, "tried");
+    assert_ne!(result.get("filter"), Some(&Value::Null), "{}", result.canonical());
+    host.solve("session.reset", json::object([("session", solve.get("session").unwrap().clone()), confirm()]));
+    gone("the solve began anew");
 }
 
 /// A run that stages changes is one proposal and no word: it makes no preview of the puzzle, it writes nothing, and the
