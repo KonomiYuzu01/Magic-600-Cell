@@ -294,6 +294,14 @@ fn reopen_with(layer: &CommandLayer, menu: Option<Menu>) -> Fixture {
 }
 
 impl Fixture {
+    /// The session as the build before the desk's history left it: no action says where it stands (ADR-D01.14).
+    fn older(&mut self) {
+        let mut store = self.layer.store().clone();
+        store.log.iter_mut().for_each(|action| action.history = None);
+        self.layer = reopen_store(store, Some(pinned())).layer;
+        assert!(self.layer.recovery().is_none(), "{:?}", self.layer.recovery());
+    }
+
     /// The `jumble.off` press, naming the current revision, prepared with its token and not sent.
     fn press(&mut self) -> Invocation {
         let revision = self.layer.revision().to_json();
@@ -615,7 +623,8 @@ fn off_the_lattice_the_exit_is_refused() {
 /// retained state, and its redo the same labels; the exit's outcome survives its undo and a reopen; not run: unequal
 /// poses with equal labels, branch navigation, restore and import), ONE.81, JI.27 (draft). Every step has a new state
 /// revision and a committed receipt. The undo of the protection change releases orbit 0, so it confirms (LI.26). A
-/// reopen under the menu replays the whole chain.
+/// reopen under the menu replays the whole chain. The protection change is a step of the chain in a solve of an earlier
+/// build alone: today it stands in no history (ADR-D01.14), and the undo takes the twist beneath it, which the lock keeps.
 #[test]
 fn undo_and_redo_carry_the_exit_through_one_chain() {
     use TransactionKind::{Commit, Crossing, Exit, JumbleMove, Protection, Redo, Undo};
@@ -636,6 +645,10 @@ fn undo_and_redo_carry_the_exit_through_one_chain() {
     let twisted = f.layer.revision().clone();
     assert_eq!(twisted.digest, derived(&labels, &word(&[1, -2, 1])).digest());
     assert!(completed(&f.protect(&[0])));
+    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(5));
+    assert_eq!(f.step(Direction::Undo).status.code(), Some(code::ORBIT_WOULD_MOVE));
+    assert_eq!(f.layer.revision().digest, twisted.digest);
+    f.older();
 
     let hint = f.layer.undo_hint(Direction::Undo).expect("the protection change's undo");
     let asked = f.shell.prepare(&f.layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
@@ -709,6 +722,7 @@ fn a_reopen_replays_the_exit_under_its_menu() {
     let exited = f.layer.revision().clone();
     assert!(committed(&f.twist(&item(6))));
     assert!(completed(&f.set_policy("strict")));
+    f.older();
     let log = f.layer.store().log.clone();
     assert_eq!(log[4].kind, TransactionKind::Exit);
 

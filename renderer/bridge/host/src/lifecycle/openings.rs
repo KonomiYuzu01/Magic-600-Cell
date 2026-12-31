@@ -420,5 +420,5 @@ fn nowhere(kernel: &Kernel) -> Position {
         protection: 0,
         digest: none(),
     };
-    Position { revision, order: 0, moves: at, layout: at, moments: Vec::new() }
+    Position { revision, order: 0, moves: at, layout: at, desk: at, moments: Vec::new() }
 }

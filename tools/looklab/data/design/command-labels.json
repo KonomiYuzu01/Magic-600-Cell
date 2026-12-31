@@ -184,7 +184,7 @@
     "solve.plan.set": "Writes your own plan for the solve. Argument: the edits.",
     "solve.plan.take": "Takes over what your plan says for an orbit, as one step. Arguments: the plan, the orbit, then on or off for its tool and for its buffers.",
     "macro.socket.set": "Keeps with a macro the places where you join it to others. The macro's word stays as it is. Arguments: the macro and its sockets.",
-    "file.box.set": "Puts a document on a shelf of your own and pins it or not. The document stays as it is. Arguments: the document, the shelf, then on or off for the pin.",
+    "file.box.set": "Puts a document on one of the five shelves of the solve's box and pins it or not. The document stays as it is. Arguments: the document, the shelf (notes, tools, results, trials or pictures), then on or off for the pin.",
     "file.log.summary": "Sums up a log file as a job. It reads the file and changes nothing. Argument: the file.",
     "research.claim.make": "Makes a claim: one sentence with a page of its own and, if you name it, where its number came from.",
     "research.claim.edit": "Edits a claim or puts it away. Its origin and its verdict stay as they are. Arguments: the claim and the edit.",

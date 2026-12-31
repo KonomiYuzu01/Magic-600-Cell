@@ -155,6 +155,12 @@ DELTA_REQUIRED_ARGUMENTS = {
     "research.claim.edit": {"claim", "edit"},
     "desk.undo": {"hint", "token"},
     "desk.redo": {"hint", "token"},
+    # The round's amendments: only the undo class and the note change.
+    "protection.orbit.set": {"orbits"},
+    "protection.orbit.unlock": {"orbit"},
+    "protection.position.protect": {"position", "mode"},
+    "protection.position.release": {"position", "mode"},
+    "protection.policy.set": {"policy"},
     "keymap.edit": {"keymap", "candidate"},
     "keymap.defaults": {"keymap"},
     "keymap.save": {"candidate"},
@@ -919,7 +925,7 @@ def validate_rows(candidate, inventory_ids):
                                       or arguments != {"hint": "ActionHint", "token": "UserActionToken"}
                                       or row["key_0_4"] is not None or row.get("slot_map", "preserve") != "preserve"
                                       or row["undo"] != "none"):
-            raise TableError(f"{name}: desk undo/redo must be ungated with ActionHint, no undo class and no default key")
+            raise TableError(f"{name}: desk undo/redo must be ungated with ActionHint, no undo class and no key of 0.4")
         if row["undo"] == "layout" and row["kind"] != "workspace" and name not in LAYOUT_UNDO_ROWS:
             raise TableError(f"{name}: only a workspace row is a layout-history step (ADR-D01.14)")
         if name == PARTIAL_UNDO_ROW and (row["kind"] != "commit" or row["lane"] != "commit" or row["preview"] != "none"
@@ -1005,7 +1011,8 @@ def apply_delta(candidate, delta, changed=None):
         for key, value in amendment["set"].items():
             if key == "id" or key not in row:
                 raise TableError(f"{name}: amendment changes unknown or identity field: {key}")
-            if (name, key) in changed:
+            # A later file may amend a field again only when it says which value it changes.
+            if (name, key) in changed and key not in amendment["expect"]:
                 raise TableError(f"{name}: field amended twice: {key}")
             changed.add((name, key))
             row[key] = deepcopy(value)

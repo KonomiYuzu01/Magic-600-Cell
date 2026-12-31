@@ -96,9 +96,11 @@ impl Session {
         }
     }
 
-    /// What no refused or view invocation may change: the whole revision, the durable log's length and the undo hint.
-    pub fn fixed(&self) -> (c600_command::Revision, usize, Option<ActionHint>) {
-        (self.layer.revision().clone(), self.layer.store().log.len(), self.layer.undo_hint(Direction::Undo))
+    /// What no refused or view invocation may change: the whole revision, the durable log's length and what an undo of
+    /// the moves and one of the desk go back over.
+    pub fn fixed(&self) -> (c600_command::Revision, usize, [Option<ActionHint>; 2]) {
+        let hints = [self.layer.undo_hint(Direction::Undo), self.layer.desk_hint(Direction::Undo)];
+        (self.layer.revision().clone(), self.layer.store().log.len(), hints)
     }
 }
 

@@ -169,18 +169,19 @@ impl Fixture {
 /// which no host serves here, the six document rows of `command-rows-lp4.json`, which need the host's document
 /// service, `command-rows-d02.json`'s word commit and setup rows, `command-rows-28a.json`'s two rows, which the window
 /// carries out, `command-rows-28b.json`'s words on a record, `command-rows-28c.json`'s record as a file, and the 20 rows
-/// of `command-rows-round.json`) is delivered from the shell, with its token where it takes one, and on a run's channel, with arguments of the forms the layer knows. No delivery changes the labels' digest or the
-/// protected set. The table's `protection` gate names the seven rows the restriction blocks: `operation.execute`,
+/// of `command-rows-round.json`) is delivered from the shell, with its token where it takes one, and on a run's
+/// channel, with arguments of the forms the layer knows. No delivery changes the labels' digest or the protected set.
+/// The table's `protection` gate names the seven rows the restriction blocks: `operation.execute`,
 /// `operation.preview.commit` (the solver's own macro kept in a record) and `twist.apply` are refused with the
-/// protection code for a word that would move an orbit, `session.undo.partial` has
-/// no entry to step back inside at the start (its protection refusal is in `tests/partial_undo.rs`), and
-/// `session.practice`, `jumble.twist.menu` and `jumble.word.commit` (a word of letters the walk does not give, with
-/// Jumble on) change nothing. Every path that releases protection asks for confirmation: a release by
-/// `protection.orbit.set`, a weaker policy by `protection.policy.set`, and the undo of the change that protected the
-/// last orbit; a run reaches no commit row and no protection row. `jumble.on` crosses with the set kept, and the way
-/// back restores the labels. A row the layer does not build answers `row_not_built` and changes nothing, so a row built
-/// later falls under the same walk; a stored row an entry serves is a query or workspace row (CT-LG3-02 in
-/// `tests/served_rows.rs`), so serving one adds no path to a commit.
+/// protection code for a word that would move an orbit, `session.undo.partial` has no entry to step back inside at the
+/// start (its protection refusal is in `tests/partial_undo.rs`), and `session.practice`, `jumble.twist.menu` and
+/// `jumble.word.commit` (a word of letters the walk does not give, with Jumble on) change nothing. Every path that
+/// releases protection asks for confirmation: a release by `protection.orbit.set`, a weaker policy by
+/// `protection.policy.set`, and the undo of the change that protected the last orbit; a run reaches no commit row and
+/// no protection row. `jumble.on` crosses with the set kept, and the way back restores the labels. A row the layer does
+/// not build answers `row_not_built` and changes nothing, so a row built later falls under the same walk; a stored row
+/// an entry serves is a query or workspace row (CT-LG3-02 in `tests/served_rows.rs`), so serving one adds no path to a
+/// commit.
 #[test]
 fn every_table_row_from_the_shell_and_a_run_keeps_every_protected_orbit() {
     let every: Vec<i64> = (0..ORBITS as i64).collect();
@@ -228,11 +229,10 @@ fn every_table_row_from_the_shell_and_a_run_keeps_every_protected_orbit() {
     f.refused(&Caller::Shell, release, code::CONFIRMATION_REQUIRED, "a release");
     let weaker = f.shell.prepare(&f.layer, "protection.policy.set", json::object([("policy", text("net"))])).unwrap();
     f.refused(&Caller::Shell, weaker, code::CONFIRMATION_REQUIRED, "a weaker policy");
-    let hint = f.layer.undo_hint(Direction::Undo).expect("the protection change is on top");
-    let undo = f.shell.prepare(&f.layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
-    f.refused(&Caller::Shell, undo, code::CONFIRMATION_REQUIRED, "the undo of the protection");
-    // operation.preview.commit (after the undo above, whose target the record write would become): the solver's
-    // macro kept in a record moves an orbit, and its press is refused.
+    // No undo opens a lock: a protection change stands in no history (ADR-D01.14).
+    let hints = [f.layer.desk_hint(Direction::Undo), f.layer.undo_hint(Direction::Undo)];
+    assert_eq!((hints, f.layer.layout_hint(Direction::Undo)), ([None, None], None));
+    // operation.preview.commit: the solver's macro kept in a record moves an orbit, and its press is refused.
     let kept = json::object([
         ("payload", Value::Array(vec![Value::Int(1)])),
         ("provenance", text("block")),

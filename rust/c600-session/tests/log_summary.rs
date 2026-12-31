@@ -15,15 +15,15 @@ use c600_command::documents::LOG_SUMMARY_ROW;
 use c600_command::layer::solving::draft_ref;
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Direction, DocumentKind, Documents, HeadlessFrames, LogFormat, Provenance,
-    Receipt, Secret, Shell, Status, Table, LOG_CHECK_ROW, LOG_IMPORT_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW,
-    SCRAMBLE_ROW, SESSION_DOCUMENT,
+    Receipt, Secret, Shell, Status, Table, DESK_UNDO_ROW, LOG_CHECK_ROW, LOG_IMPORT_ROW, MACRO_SAVE_ROW,
+    PARTIAL_UNDO_ROW, SCRAMBLE_ROW, SESSION_DOCUMENT,
 };
 use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
 use c600_kernel::archive::gunzip;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_log::mpult::{self, NativeProfile};
-use c600_log::{c600, notebooks, Author, Extension, Log, Macro, MoveAction, Origin, Script};
+use c600_log::{c600, notebooks, Author, Commit, Extension, Log, Macro, MoveAction, Origin, Script};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{DocumentStore, MemFiles, SharedDocuments};
 use c600_session::JournalStore;
@@ -120,6 +120,12 @@ impl Solve {
         let hint = self.layer.undo_hint(direction).expect("a target");
         let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
         self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    /// Takes the last step of the desk back.
+    fn unmake(&mut self) {
+        let hint = self.layer.desk_hint(Direction::Undo).expect("a target");
+        self.done(DESK_UNDO_ROW, json::object([("hint", hint.to_json())]));
     }
 
     fn inside(&mut self, entry: u64, keep: u64) {
@@ -261,7 +267,7 @@ fn a_scramble_is_the_one_that_stands_in_the_draft() {
     f.turn(&letters);
     f.as_its_record(solve, 2, 4);
     f.stage(5);
-    f.step(Direction::Undo);
+    f.unmake();
     f.turn(&letters);
     f.as_its_record(solve, 3, 7);
     f.stage(5);
@@ -269,36 +275,55 @@ fn a_scramble_is_the_one_that_stands_in_the_draft() {
     f.as_its_record(solve, 0, 0);
 }
 
-/// The two things of a log that the program does not write itself count as in the record: a commit of no turns is no step, and
-/// a word is a scramble only where the scramble's own row staged it.
+/// What a log of another hand or of an earlier build says is counted as in the record too: a commit of no turns is no step; a
+/// word is a scramble only where its commit's note says so of just this word, or where, as in a log whose steps have the
+/// draft, the scramble's own row staged it.
 #[test]
 fn a_log_of_another_hand_is_counted_as_the_record_counts() {
     let mut f = Solve::new();
     f.stage(5);
     f.execute(json::object([("draft", draft_ref())]));
     f.turn(&[4, 5]);
-    f.log();
-    let whole = c600_log::read(&f.files.get(LOG).unwrap()).unwrap();
-    let mut counts = |change: &dyn Fn(&mut MoveAction)| {
-        let mut log = whole.clone();
-        log.moves.iter_mut().for_each(|entry| change(&mut entry.action));
-        let says = f.sum(LOG, &c600_log::write(&log).unwrap());
+    let whole = f.log();
+    let mut counts = |log: &Log| {
+        let says = f.sum(LOG, &c600_log::write(log).unwrap());
         [says.get("steps").and_then(Value::as_i64), says.get("turns").and_then(Value::as_i64)]
     };
-    assert_eq!(counts(&|_| {}), [Some(1), Some(2)]);
-    let of_none = |action: &mut MoveAction| {
-        if let MoveAction::Commit(commit) = action {
-            commit.primitive_count = 0;
-        }
+    let commits = |change: &dyn Fn(usize, &mut Commit)| {
+        let mut log = whole.clone();
+        let all = log.moves.iter_mut().filter_map(|entry| match &mut entry.action {
+            MoveAction::Commit(commit) => Some(commit),
+            _ => None,
+        });
+        all.enumerate().for_each(|(at, commit)| change(at, commit));
+        log
     };
-    assert_eq!(counts(&of_none), [Some(0), Some(0)]);
-    let by_another = |action: &mut MoveAction| {
-        let MoveAction::Workspace(step) = action else { return };
+    let MoveAction::Commit(scramble) = &whole.moves[0].action else { panic!("the scramble is the first step") };
+    assert_eq!(scramble.note, "scramble c600-scramble-1 of 3 turns, seed 5");
+    let step = [Some(1), Some(2)];
+    assert_eq!(counts(&whole), step);
+    assert_eq!(counts(&commits(&|_, commit| commit.primitive_count = 0)), [Some(0), Some(0)]);
+    let noted = |note: &str| commits(&|at, commit| commit.note = if at == 0 { note.to_owned() } else { String::new() });
+    assert_eq!(counts(&noted("mine; scramble c600-scramble-1 of 3 turns, seed 5")), step);
+    for other in ["", "scramble", "scramble c600-scramble-1 of 4 turns, seed 5", "a scramble of 3 turns, seed 5"] {
+        assert_eq!(counts(&noted(other)), [Some(2), Some(5)], "{other}");
+    }
+
+    let staged = |row: &str| {
+        let mut log = noted("");
+        let last = log.moves.iter().rposition(|entry| matches!(entry.action, MoveAction::Workspace(_))).unwrap();
+        let mut draft = log.moves[last].clone();
+        let MoveAction::Workspace(step) = &mut draft.action else { panic!("no step") };
         let Value::Object(fields) = &mut step.value else { panic!("a step has fields") };
-        fields.insert("row".to_owned(), text("draft.phase"));
+        fields.insert("row".to_owned(), text(row));
+        (draft.id, step.parent) = ("draft".to_owned(), None);
+        let MoveAction::Commit(commit) = &mut log.moves[0].action else { panic!("the scramble is the first step") };
+        commit.parent = Some("draft".to_owned());
+        log.moves.insert(0, draft);
+        log
     };
-    let [steps, turns] = counts(&by_another);
-    assert!(steps == Some(2) && turns > Some(2), "{steps:?} {turns:?}");
+    assert_eq!(counts(&staged(SCRAMBLE_ROW)), step);
+    assert_eq!(counts(&staged("operation.phase.edit")), [Some(2), Some(5)]);
 }
 
 /// What a solve was before its import, its log does not say, and nothing here says 0 for it.
@@ -364,7 +389,7 @@ fn a_summary_names_the_scripts_and_counts_the_macros() {
     assert_eq!(found, fields(&expected));
 
     // An undo takes the second macro away. The log's own lists count too.
-    f.step(Direction::Undo);
+    f.unmake();
     let mut log = f.log();
     log.scripts.push(Script::new("own", Author::Own, "query {"));
     let steps = json::parse(br#"[{"kind":"word","moves":[1]}]"#).unwrap();

@@ -202,6 +202,12 @@ impl Solve {
         self.step(Direction::Undo);
     }
 
+    /// Takes back the last change of a lock, a role or a record.
+    fn desk_undo(&mut self) {
+        let hint = self.layer.desk_hint(Direction::Undo).expect("a target");
+        self.done("desk.undo", json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]));
+    }
+
     fn lock(&mut self, orbits: &[i64]) {
         let args = json::object([("confirm", Value::Bool(true)), ("orbits", numbers(orbits))]);
         self.done("protection.orbit.set", args);

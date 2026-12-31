@@ -20,6 +20,8 @@ use c600_log::{notebooks, DocumentIdentity};
 const BEGINS: [&str; 3] = ["session.new", "session.reset", "session.practice"];
 /// The row that commits the draft, and so a scramble that stands in it.
 const EXECUTE: &str = "operation.execute";
+/// How the words begin that the note of a scramble's commit has in a log of this program ([`scrambled`]).
+const SCRAMBLE: &str = "scramble ";
 /// How the assistance of a scramble's commit begins in a log that was imported (`c600-log/src/mpult.rs`, and 0.4 itself).
 const SCRAMBLED: &str = "recorded-scramble";
 
@@ -190,7 +192,7 @@ fn steps(kernel: &Kernel, log: &Log) -> Option<Vec<u64>> {
                     }
                     row if BEGINS.contains(&row) => steps = Some(Vec::new()),
                     _ if commit.assistance.starts_with(SCRAMBLED) => steps = Some(Vec::new()),
-                    _ if scrambles.contains(entry.id.as_str()) => steps = Some(Vec::new()),
+                    _ if says_scramble(commit) || scrambles.contains(entry.id.as_str()) => steps = Some(Vec::new()),
                     _ if turns > 0 => steps.iter_mut().for_each(|steps| steps.push(turns)),
                     _ => {}
                 }
@@ -202,8 +204,33 @@ fn steps(kernel: &Kernel, log: &Log) -> Option<Vec<u64>> {
     steps
 }
 
-/// The commits whose word is that of a scramble which stands in the draft where they are made. What stands there is what the
-/// nodes above one wrote: a return to a mark takes none of it back, unlike the line of the steps ([`line`]).
+/// What the note of the commit `t` of the word `letters` says when that word is one which `session.scramble` put in the draft
+/// and which stands there still, among the records `stands`: `scramble c600-scramble-1 of 1000 turns, seed 5`.
+pub(super) fn scrambled(stands: &BTreeMap<&str, &RecordWrite>, t: &Transaction, letters: &[i32]) -> Option<String> {
+    let values = stands.values().filter(|_| t.row == EXECUTE).filter_map(|write| write.value.as_ref());
+    let staged = values.filter(|value| {
+        value.provenance.strip_prefix(SCRAMBLE_ROW).is_some_and(|rest| rest.starts_with('/'))
+            && word(&value.payload).is_some_and(|word| word == letters)
+    });
+    let made = staged.filter_map(|value| value.payload.get("parts")?.as_array()?.first()?.get("scramble")).next()?;
+    let (generator, seed) = (made.get("generator")?.as_str()?, made.get("seed")?.as_i64()?);
+    Some(format!("{SCRAMBLE}{generator} of {} turns, seed {seed}", letters.len()))
+}
+
+/// Whether the note of `commit` has the words of [`scrambled`] for just its number of turns.
+fn says_scramble(commit: &Commit) -> bool {
+    let says = |part: &str| {
+        let (generator, rest) = part.strip_prefix(SCRAMBLE)?.split_once(" of ")?;
+        let (turns, seed) = rest.split_once(" turns, seed ")?;
+        let whole = !generator.contains(' ') && seed.parse::<u64>().is_ok();
+        (whole && turns.parse::<u64>() == Ok(commit.primitive_count)).then_some(())
+    };
+    commit.name == EXECUTE && commit.note.split("; ").any(|part| says(part).is_some())
+}
+
+/// The commits of a log whose steps have the draft, as an earlier build wrote it: those whose word is that of a scramble which
+/// stands in the draft where they are made. What stands there is what the nodes above one wrote: a return to a mark takes
+/// none of it back, unlike the line of the steps ([`line`]).
 fn scrambles<'a>(kernel: &Kernel, log: &'a Log) -> BTreeSet<&'a str> {
     type Standing = Arc<BTreeMap<String, Vec<i32>>>;
     let mut standing: BTreeMap<&str, Standing> = BTreeMap::new();

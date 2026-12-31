@@ -26,6 +26,7 @@ use c600_render::FakeCore;
 use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::overlay::*;
 use c600_shell_host::preload::load_exact;
+use c600_shell_host::results::m6h_receipts;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
@@ -1117,8 +1118,9 @@ fn density(preset: &str) -> String {
 }
 
 const RETRY: &str = r#"{"retry": true}"#;
-const UNDO: &str = "Ctrl+Alt+KeyZ";
-const REDO: &str = "Ctrl+Alt+KeyY";
+/// The rows of the layout history. It has no key (ADR-D01.14), so [`Run::pressed`] sends them as the window's buttons do.
+const UNDO: &str = "layout.undo";
+const REDO: &str = "layout.redo";
 
 /// The journal's name in a session's folder.
 const JOURNAL: &str = "journal";
@@ -1234,8 +1236,31 @@ impl Run {
         self.pressed(chord);
     }
 
-    /// Presses `chord`, and which press it was.
+    /// The next step of the layout history by its row, with the hint of the last receipt, and which press it was.
+    fn stepped(&self, row: &str) -> u32 {
+        // SAFETY: a live handle; the number is not asked for.
+        self.ok(unsafe { m6h_receipts(self.host, 0, ptr::null_mut()) });
+        let receipts = field(&self.answer(), "receipts");
+        let way = row.strip_prefix("layout.").expect("a row of the layout history");
+        let last = receipts.as_array().and_then(|all| all.last()).expect("a receipt");
+        let hint = field(last, &format!("history/workspace/{way}"));
+        if hint == Value::Null {
+            return M6H_PRESS_NONE;
+        }
+        let (args, mut job) = (json::object([("hint", hint)]).canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        match unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) } {
+            M6H_OK if field(&self.answer(), "status/name") == string("committed") => M6H_PRESS_COMMITTED,
+            M6H_OK => M6H_PRESS_REFUSED,
+            code => panic!("{row} was not sent: {code} {}", self.error()),
+        }
+    }
+
+    /// Presses `chord`, or a row of the layout history, and which press it was.
     fn pressed(&self, chord: &str) -> u32 {
+        if [UNDO, REDO].contains(&chord) {
+            return self.stepped(chord);
+        }
         let mut key = M6hKey::default();
         // SAFETY: a live handle, readable bytes and a writable row.
         unsafe {
@@ -1287,23 +1312,11 @@ impl Run {
         assert!(self.error().contains(reason), "{}", self.error());
     }
 
-    /// Posts `chords`, each down and up, has all of them routed, and takes their answers.
-    fn post(&self, chords: &[&str]) {
-        let mut ticket = 0;
-        for chord in chords {
-            // SAFETY: a live handle, readable bytes and a writable ticket.
-            self.ok(unsafe { m6h_key_post(self.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
-            // SAFETY: a live handle and readable bytes.
-            self.ok(unsafe { m6h_key_up(self.host, chord.as_ptr(), chord.len()) });
-        }
-        // SAFETY: a live handle.
-        self.ok(unsafe { m6h_key_drain(self.host) });
-        let mut answer = M6hKeyAnswer { ticket, ..M6hKeyAnswer::default() };
-        while answer.ticket != 0 {
-            // SAFETY: a live handle and a writable answer.
-            self.ok(unsafe { m6h_key_poll(self.host, &mut answer) });
-            assert_eq!(answer.code, M6H_OK);
-        }
+    /// Posts a key that changes nothing, the undo of a desk without a step, and does not wait for it.
+    fn key_waits(&self) {
+        let (chord, mut ticket) = ("Ctrl+Alt+KeyZ", 0);
+        // SAFETY: a live handle, readable bytes and a writable ticket.
+        self.ok(unsafe { m6h_key_post(self.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
     }
 
     /// Registers the entry `entry` of module `mine`, with the key `chord`.
@@ -2106,9 +2119,12 @@ fn a_waiting_layout_that_is_gone_is_not_shown() {
     let gone = [("layout".to_owned(), "unknown-layout".to_owned())];
     let (run, _) = scripted("c2-gone-write");
     run.apply(FULL, None).unwrap();
-    // The layout `mine` is in use when the script shows another one, so the way back shows `mine`.
-    run.apply(&use_layout("learn").replace(r#""layout": "solve""#, r#""layout": "mine""#), None).unwrap();
-    run.press(UNDO);
+    // The window did not say that it shows `mine`, so the next start shows it again.
+    run.apply(&use_layout("mine"), None).unwrap();
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
     let id = run.prepared(F8);
     run.ok(run.commit(id));
     let answer = run.answer();
@@ -2117,7 +2133,7 @@ fn a_waiting_layout_that_is_gone_is_not_shown() {
     assert_eq!(message, string("there is no layout mine"));
 
     let (run, _) = scripted("c2-gone-lay");
-    run.apply(&use_layout("learn"), None).unwrap();
+    run.apply(&mixed("comfortable"), None).unwrap();
     run.press(UNDO);
     run.state();
     run.press(REDO);
@@ -2163,12 +2179,19 @@ fn a_layout_is_shown_again_after_a_restart_until_the_window_says_so() {
     let state = run.state();
     assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("in-use"), Value::Null));
 
-    // The program stops between the durable undo and the state that would have shown its layout.
+    // The choice of a layout alone is no step; one beside a setting is. The program stops between the durable undo and the
+    // file, so the step waits whole, and its layout is shown from when it is in force.
+    let shown = run.apply(&moved("learn", "solve", "comfortable"), None).unwrap();
+    run.confirm(&shown);
     run.press(UNDO);
     let run = again(run);
-    asks(&run, "solve");
+    let state = run.state();
+    assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("pending"), Value::Null));
+    assert_eq!(field(&run.apply(RETRY, None).unwrap(), "layout"), string("learn"));
+    let run = again(run);
+    asks(&run, "learn");
     let applied = run.apply(&density("compact"), None).unwrap();
-    assert_eq!(field(&applied, "layout"), string("solve"), "an unrelated change is made, and shows it too");
+    assert_eq!(field(&applied, "layout"), string("learn"), "an unrelated change is made, and shows it too");
     assert_eq!(run.recorded(), string("in-use"));
 }
 
@@ -2351,7 +2374,7 @@ fn a_key_bound_twice_by_hand_is_one_key() {
 fn a_step_that_another_call_publishes_reaches_the_window() {
     let (run, _) = scripted("c2-handed");
     run.apply(&studio(), None).unwrap();
-    run.apply(&script(r#"{"op": "use_layout", "id": "learn", "version": 1}"#), None).unwrap();
+    run.apply(&mixed("default"), None).unwrap();
 
     run.press(UNDO);
     run.ok(run.preview(&density("compact")).0);
@@ -2359,23 +2382,26 @@ fn a_step_that_another_call_publishes_reaches_the_window() {
     assert_eq!((field(&applied, "layout"), field(&applied, "look/density")), (string("solve"), string("comfortable")));
     assert_eq!(field(&run.state(), "applied"), Value::Null, "once");
 
-    // The next step shows no layout of its own, so the one before it, which the window was not told of, stays.
+    // The next change shows no layout of its own, so the one before it, which the window was not told of, stays.
     run.press(REDO);
     run.ok(run.preview(&density("compact")).0);
     run.press(UNDO);
-    run.ok(run.preview(&density("compact")).0);
-    run.press(UNDO);
-    let applied = field(&run.state(), "applied");
-    assert_eq!((field(&applied, "layout"), field(&applied, "look").get("density")), (string("solve"), None));
+    let applied = run.apply(&density("compact"), None).unwrap();
+    assert_eq!((field(&applied, "layout"), field(&applied, "look/density")), (string("solve"), string("compact")));
 
-    run.press(REDO);
-    run.ok(run.preview(&density("compact")).0);
-    run.press(REDO);
+    // Neither does a change of the file itself, and a choice that the window did not confirm is shown with it.
+    run.apply(&use_layout("learn"), None).unwrap();
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
     let (code, id) = run.preview(F8);
     run.ok(code);
     run.ok(run.commit(id));
-    assert_eq!(field(&run.answer(), "layout"), string("learn"), "the file's own change shows no layout");
-    assert_eq!((field(&run.state(), "applied"), run.recorded()), (Value::Null, string("other")));
+    let applied = run.answer();
+    assert_eq!(field(&applied, "layout"), string("learn"), "the file's own change shows no layout");
+    let state = run.confirm(&applied);
+    assert_eq!((field(&state, "applied"), field(&state, "recorded")), (Value::Null, string("other")));
 }
 
 /// A commit of a file's own change that does not simply succeed says in fields what became of it, so that the window
@@ -2565,15 +2591,14 @@ fn the_state_tells_of_the_change_that_waits() {
     assert_eq!(of("changes"), []);
 }
 
-/// The state that is asked for while a posted undo is being routed waits for it, as every call that reads the session
-/// does: its step is in force and told of at once, and not when some later call happens to come.
+/// The state that is asked for while a posted key is being routed waits for it, as every call that reads the session does:
+/// a step of the layout history is in force and told of at once, and not when some later call happens to come.
 #[test]
-fn the_state_waits_for_a_posted_undo() {
+fn the_state_waits_for_a_posted_key() {
     let (run, _) = scripted("c2-in-flight");
     run.apply(&studio(), None).unwrap();
-    let mut ticket = 0;
-    // SAFETY: a live handle, readable bytes and a writable ticket.
-    run.ok(unsafe { m6h_key_post(run.host, UNDO.as_ptr(), UNDO.len(), 0, 0, 0, 0, &mut ticket) });
+    run.press(UNDO);
+    run.key_waits();
     let state = run.state();
     assert_eq!(field(&state, "recorded"), string("in-use"), "{}", state.canonical());
     assert_eq!((field(&state, "applied/look").get("density"), run.f8()), (None, false));
@@ -2585,11 +2610,11 @@ fn the_state_waits_for_a_posted_undo() {
 #[test]
 fn a_second_layout_step_waits_until_the_first_is_in_force() {
     let (run, _) = scripted("c2-two");
-    run.apply(&studio(), None).unwrap();
-    let show = script(r#"{"op": "use_layout", "id": "learn", "version": 1}"#);
-    run.apply(&show, None).unwrap();
     // The file names the one before it, so its settings are compared and not its bytes.
     let held = |run: &Run| Overlay::parse(&run.file().unwrap()).unwrap();
+    run.apply(&studio(), None).unwrap();
+    let first = held(&run);
+    run.apply(&mixed("compact"), None).unwrap();
     let with = held(&run);
     let shown = |run: &Run| {
         let state = run.state();
@@ -2599,13 +2624,15 @@ fn a_second_layout_step_waits_until_the_first_is_in_force() {
         id
     };
     for posted in [false, true] {
-        let twice = |chord: &str| match posted {
-            true => run.post(&[chord, chord]),
-            false => [chord, chord].into_iter().for_each(|chord| run.press(chord)),
+        let twice = |row: &str| {
+            if posted {
+                run.key_waits();
+            }
+            [row, row].into_iter().for_each(|row| run.press(row));
         };
         twice(UNDO);
         assert_eq!((shown(&run), run.f8()), (string("solve"), true), "the first undo alone, {posted}");
-        assert_eq!(held(&run), with);
+        assert_eq!(held(&run), first);
         run.press(UNDO);
         assert_eq!((run.recorded(), run.f8()), (string("in-use"), false));
         assert_eq!(held(&run), Overlay::default());
@@ -2626,7 +2653,7 @@ fn a_second_layout_step_waits_until_the_first_is_in_force() {
 fn selection_survives_later_settings_and_replay() {
     for redo in [false, true] {
         let (run, _) = scripted("c2-direction");
-        run.apply(&use_layout("learn"), None).unwrap();
+        run.apply(&mixed("comfortable"), None).unwrap();
         run.press(UNDO);
         if redo {
             run.state();
@@ -2724,9 +2751,9 @@ fn selection_over_duplicates_keeps_the_original_bytes() {
     let applied = run.apply(&use_layout("learn"), None).unwrap();
     assert_eq!(left(&applied), [("keymap[1]".to_owned(), "duplicate".to_owned())]);
     run.confirm(&applied);
-    for (key, id) in [(UNDO, "solve"), (REDO, "learn")] {
-        run.press(key);
-        let applied = field(&run.state(), "applied");
+    for (from, id) in [("learn", "solve"), ("solve", "learn")] {
+        let request = use_layout(id).replace(r#""layout": "solve""#, &format!(r#""layout": "{from}""#));
+        let applied = run.apply(&request, None).unwrap();
         assert_eq!(field(&applied, "layout"), string(id));
         run.confirm(&applied);
     }
@@ -2753,7 +2780,7 @@ fn inverse_exempts_only_the_restored_entry() {
 #[test]
 fn delayed_learn_cannot_confirm_a_redo() {
     let (run, _) = scripted("c2-token");
-    let first = run.apply(&use_layout("learn"), None).unwrap();
+    let first = run.apply(&mixed("comfortable"), None).unwrap();
     run.press(UNDO);
     run.state();
     run.press(REDO);
@@ -2899,6 +2926,13 @@ fn external(run: &Run, file: Overlay) {
     store.commit(store.prepare(file).unwrap()).unwrap();
 }
 
+/// A change of the layout `from` to `to` with a density beside it, so that it is a step of the layout history: a choice
+/// of a layout alone is none (ADR-D01.14).
+fn moved(from: &str, to: &str, preset: &str) -> String {
+    let (id, layout) = (format!(r#""id":"{to}""#), format!(r#""layout": "{from}""#));
+    mixed(preset).replace(r#""id":"learn""#, &id).replace(r#""layout": "solve""#, &layout)
+}
+
 fn mixed(preset: &str) -> String {
     script(&format!(
         r#"{{"op":"use_layout","id":"learn","version":1}},{{"op":"density","preset":"{preset}","version":1}}"#
@@ -2946,21 +2980,18 @@ fn agc01_removed_layout_is_never_handed_over() {
 }
 
 #[test]
-fn agc02_undo_layout_then_pending_settings() {
+fn agc02_a_choice_of_a_layout_is_no_step_over_pending_settings() {
     let (run, _) = scripted("agc02-ready");
     run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
     assert_eq!(run.recorded(), string("pending"));
-    run.apply(&use_layout("learn"), None).unwrap();
+    run.confirm(&run.apply(&use_layout("learn"), None).unwrap());
     assert_eq!(run.recorded(), string("pending"));
-    run.press(UNDO);
-    let state = run.state();
-    assert_eq!(field(&state, "applied/layout"), string("solve"));
-    assert_eq!(field(&state, "recorded"), string("pending"));
     let before = run.journal("one").len();
     run.press(UNDO);
     assert!(run.journal("one").len() > before);
-    assert_eq!(run.recorded(), string("in-use"));
-    assert_eq!(run.file(), None);
+    let state = run.state();
+    assert_eq!((field(&state, "recorded"), run.file()), (string("in-use"), None));
+    assert_eq!(field(&state, "applied").get("layout"), None, "the layout that the solver chose stays");
 }
 
 #[test]
@@ -3061,7 +3092,7 @@ fn agc05_layout_only_checks_existence_before_journalling() {
 #[test]
 fn agc06_bare_id_cannot_confirm_a_redo() {
     let (run, _) = scripted("agc06-bare");
-    let first = run.apply(&use_layout("learn"), None).unwrap();
+    let first = run.apply(&mixed("comfortable"), None).unwrap();
     run.confirm(&first);
     run.press(UNDO);
     run.state();
@@ -3211,9 +3242,8 @@ fn agc03_external_file_undo_erases_the_only_evidence_of_publication() {
 /// cannot be read. A layout alone is refused as the settings are, and the journal, the file and the state stay.
 #[test]
 fn no_step_is_made_while_the_customisations_are_not_in_use() {
-    let from_learn = use_layout("solve").replace(r#""layout": "solve""#, r#""layout": "learn""#);
-    let kinds =
-        [("settings", [density("compact"), density("comfortable")]), ("layout", [use_layout("learn"), from_learn])];
+    let layouts = [mixed("compact"), moved("learn", "solve", "comfortable")];
+    let kinds = [("settings", [density("compact"), density("comfortable")]), ("layout", layouts)];
     let [settings, layout] = kinds.map(|(kind, requests)| {
         // One change to take back, and one to make again.
         let (run, _) = scripted(&format!("c2-out-{kind}"));
@@ -3254,8 +3284,8 @@ fn no_step_is_made_while_the_customisations_are_not_in_use() {
             assert_eq!(run.preview(&requests[1]).0, M6H_E_HOST);
             told.push(run.error());
             kept("preview");
-            for (chord, row) in [(UNDO, "layout.undo"), (REDO, "layout.redo")] {
-                let press = run.pressed(chord);
+            for row in [UNDO, REDO] {
+                let press = run.pressed(row);
                 kept(row);
                 told.push(format!("{press} {}", field(&run.palette_entry(row), "unavailable").canonical()));
             }
@@ -3333,26 +3363,29 @@ mod orders {
     type Row = (Op, &'static str, &'static str, &'static str, &'static str);
     const HISTORY: &[Row] = &[
         (Settings, "in-use", "", "used", "compact"),
-        (Layout, "in-use", "learn", "used", "compact"),
-        (Right, "in-use", "", "used", "compact"),
-        (BackToSolve, "in-use", "solve", "used", "comfortable"),
-        (Undo, "in-use", "learn", "used", "compact"),
+        (Both, "in-use", "learn", "used", "comfortable"),
+        (Right, "in-use", "", "used", "comfortable"),
+        (BackToSolve, "in-use", "solve", "used", "compact"),
+        (Undo, "in-use", "learn", "used", "comfortable"),
         (Undo, "in-use", "solve", "used", "compact"),
         (Undo, "in-use", "", "used", ""),
         (Redo, "in-use", "", "used", "compact"),
-        (Redo, "in-use", "learn", "used", "compact"),
-        (Redo, "in-use", "solve", "used", "comfortable"),
-        (Reopen, "unconfirmed", "solve", "used", "comfortable"),
-        (Old, "unconfirmed", "solve", "used", "comfortable"),
-        (Foreign, "unconfirmed", "solve", "used", "comfortable"),
-        (Right, "in-use", "", "used", "comfortable"),
-        (Reopen, "in-use", "", "used", "comfortable"),
+        (Redo, "in-use", "learn", "used", "comfortable"),
+        (Redo, "in-use", "solve", "used", "compact"),
+        (Reopen, "unconfirmed", "solve", "used", "compact"),
+        (Old, "unconfirmed", "solve", "used", "compact"),
+        (Foreign, "unconfirmed", "solve", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+        (Reopen, "in-use", "", "used", "compact"),
+        // A choice of a layout alone is no step (ADR-D01.14), so the undo takes back the one before it.
+        (Layout, "in-use", "learn", "used", "compact"),
+        (Undo, "in-use", "learn", "used", "comfortable"),
+        (Redo, "in-use", "solve", "used", "compact"),
     ];
     const WRITERS: &[Row] = &[
         (Crash, "pending", "", "none", ""),
         (Reopen, "pending", "", "none", ""),
         (Layout, "pending", "learn", "none", ""),
-        (Undo, "pending", "solve", "none", ""),
         (Undo, "in-use", "", "none", ""),
         (Redo, "in-use", "", "used", "compact"),
         (Same, "in-use", "", "used", "compact"),
@@ -3429,7 +3462,19 @@ mod orders {
         (Reopen, "in-use", "", "used", "compact"),
         (Undo, "in-use", "learn", "used", "comfortable"),
     ];
-    const ORDERS: [(&str, &[Row]); 7] = [
+    // The undo of settings alone leaves a file that does not say whether the undo before it took hold, so a new opening
+    // owes no layout. Its redo puts back the file that says so.
+    const UNDONE: &[Row] = &[
+        (Settings, "in-use", "", "used", "compact"),
+        (Both, "in-use", "learn", "used", "comfortable"),
+        (Undo, "in-use", "solve", "used", "compact"),
+        (Undo, "in-use", "", "used", ""),
+        (Reopen, "in-use", "", "used", ""),
+        (Redo, "in-use", "solve", "used", "compact"),
+        (Reopen, "unconfirmed", "solve", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+    ];
+    const ORDERS: [(&str, &[Row]); 8] = [
         ("history", HISTORY),
         ("writers", WRITERS),
         ("file", DAMAGED),
@@ -3437,6 +3482,7 @@ mod orders {
         ("unpublished", UNPUBLISHED),
         ("failing", FAILING),
         ("redone", REDONE),
+        ("undone", UNDONE),
     ];
 
     fn themed(preset: &str) -> Overlay {
@@ -3494,12 +3540,7 @@ mod orders {
                 Mine => reply = Some(run.apply(&use_layout("mine"), None).unwrap()),
                 Both => reply = Some(run.apply(&mixed("comfortable"), None).unwrap()),
                 Retry => reply = Some(run.apply(RETRY, None).unwrap()),
-                BackToSolve => {
-                    let request = mixed("comfortable")
-                        .replace(r#""id":"learn""#, r#""id":"solve""#)
-                        .replace(r#""layout": "solve""#, r#""layout": "learn""#);
-                    reply = Some(run.apply(&request, None).unwrap());
-                }
+                BackToSolve => reply = Some(run.apply(&moved("learn", "solve", "compact"), None).unwrap()),
                 #[cfg(windows)]
                 ReadOnly => {
                     let path = run.user().join(FILE);
@@ -3604,28 +3645,20 @@ mod orders {
         for (name, rows) in ORDERS {
             exercise(&format!("agc10-{name}"), rows, &settings, None);
         }
-        eprintln!("{} orders, maximum depth 15 in {:?}", ORDERS.len(), start.elapsed());
+        eprintln!("{} orders, maximum depth 18 in {:?}", ORDERS.len(), start.elapsed());
     }
 
     #[test]
     #[ignore = "full tier: reopen after each prefix of three changes and their undo and redo"]
     fn agc10_prefixes() {
         let (start, settings) = (Instant::now(), settings());
-        // Undo and redo of settings alone (6, 7) still owe the selection from 5.
-        for cut in [
-            (0, ""),
-            (1, "learn"),
-            (3, "solve"),
-            (4, "learn"),
-            (5, "solve"),
-            (6, "solve"),
-            (7, "solve"),
-            (8, "learn"),
-            (9, "solve"),
-        ] {
+        // Without 6, the undo of the settings alone, after which a new opening owes no layout (`UNDONE`).
+        for cut in
+            [(0, ""), (1, "learn"), (3, "solve"), (4, "learn"), (5, "solve"), (7, "solve"), (8, "learn"), (9, "solve")]
+        {
             exercise("agc10-full", HISTORY, &settings, Some(cut));
         }
-        eprintln!("9 orders with an extra reopen in {:?}", start.elapsed());
+        eprintln!("8 orders with an extra reopen in {:?}", start.elapsed());
     }
 }
 

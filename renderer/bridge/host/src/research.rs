@@ -10,10 +10,10 @@
 //! - A new session of either kind is built beside its folder and published in one step ([`c600_session::fresh`]); then
 //!   it is opened as an existing one is. It is published, and an existing one is written ([`Held`]), only once no cancel
 //!   can win any more.
-//! - The built rows ([`panel::ROWS`] but those of [`panel::UNBUILT`]) run off the frame thread as jobs with cooperative cancellation; earlier
-//!   valid results stay until a newer run completes. Each answer carries its command revision and research-data
-//!   digest, and is marked stale whenever either moves. Rows that are not built say so plainly; solving and Jumble
-//!   rows are refused here so research stays apart from solving Jumble.
+//! - The built rows ([`panel::ROWS`] but those of [`panel::UNBUILT`]) run off the frame thread as jobs with
+//!   cooperative cancellation; earlier valid results stay until a newer run completes. Each answer carries its command
+//!   revision and research-data digest, and is marked stale whenever either moves. Rows that are not built say so
+//!   plainly; solving and Jumble rows are refused here so research stays apart from solving Jumble.
 //! - `research.obligation.export` is routed as built and is not extended; no label is added here.
 //!
 //! The host calls [`pump`] wherever it polls ([`crate::m6h_pump`], [`crate::m6h_frame`]), and folds [`jobs`],

@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use c600_command::customisation::{FilterAsk, Operation, OverlayStep, Run, Staged};
 use c600_command::keys::keymap::bindable;
-use c600_command::{code, CommandLayer, Status, Table};
+use c600_command::{code, CommandLayer, Direction, Status, Table};
 use c600_input::{BindingSpec, ChordIntent};
 use c600_kernel::json::{self, Value};
 use c600_kernel::parallel::Background;
@@ -1105,7 +1105,11 @@ fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
         false => "redo",
     };
     let (name, source) = (text(&one.change.run.entry), text(&one.change.run.module));
-    let waiting = json::object([("name", name), ("source", source), ("step", text(step)), changes, stored]);
+    let way = if one.back { Direction::Redo } else { Direction::Undo };
+    let turns = layer(shell).and_then(|layer| layer.layout_hint(way)).is_some_and(|hint| hint.target == one.action);
+    let step = ("step", text(step));
+    let waiting =
+        json::object([("name", name), ("source", source), step, ("turns", Value::Bool(turns)), changes, stored]);
     showing(waiting, one.parts().get(LAYOUT_IN_USE))
 }
 
@@ -1332,10 +1336,11 @@ pub unsafe extern "C" fn m6h_overlay_open(
 /// is pending. Only a committed handover carries a confirmation token.
 ///
 /// `pending` tells of the change that waits for as long as it does, and is null otherwise:
-/// `{"name", "source", "step", "changes", "stored"}`. `name` is the entry that asked for the change and `source` its
-/// module; `step` is `change`, or `undo` or `redo` when that step of it waits. The two lists, and `layout` when the step
-/// shows one, are the ones that [`m6h_overlay_preview`] answers for a retry; they are there also when the change cannot be
-/// applied again now, and null for a change that this program cannot read. Nothing is prepared by it.
+/// `{"name", "source", "step", "turns", "changes", "stored"}`. `name` is the entry that asked for the change and `source`
+/// its module; `step` is `change`, or `undo` or `redo` when that step of it waits. `turns` says whether the layout history
+/// goes the other way over it next: a change of the arrangement alone stands in no history. The two lists, and `layout`
+/// when the step shows one, are the ones that [`m6h_overlay_preview`] answers for a retry; they are there also when the
+/// change cannot be applied again now, and null for a change that this program cannot read. Nothing is prepared by it.
 ///
 /// # Safety
 ///

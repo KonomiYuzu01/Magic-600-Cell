@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use c600_command::{
-    code, identity_json, Error, Kind, Note, Profile, RecordValue, Recorded, Table, Transaction,
-    TransactionKind as Action, UndoClass, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
+    code, identity_json, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table, Transaction,
+    TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
 };
 use c600_digest::{hex, sha256, sha256_hex};
 use c600_kernel::{
@@ -480,6 +480,11 @@ struct Scan {
     replay: u64,
     moves: Cursor,
     layout: Cursor,
+    /// The history of the desk, once an action stands in it. The place names it only then, so an older solve's copy
+    /// says what it always said.
+    desk: Option<Cursor>,
+    /// The actions that made a practice copy, which go to no other history.
+    practice: BTreeSet<u64>,
     events: Vec<Event>,
     needs_inventory: bool,
     opening: bool,
@@ -506,6 +511,8 @@ impl Scan {
             replay: 0,
             moves: Cursor::default(),
             layout: Cursor::default(),
+            desk: None,
+            practice: BTreeSet::new(),
             events: vec![],
             needs_inventory: false,
             opening: false,
@@ -613,13 +620,19 @@ impl Scan {
             }
         }
         // Only equality is needed for a cross-history cut. Never retain arbitrary record text.
-        let writes: Vec<_> = t.record.iter().chain(&t.records).map(|w| sha256(w.name.as_bytes())).collect();
+        let writes: Vec<_> = t.writes().iter().map(|name| sha256(name.as_bytes())).collect();
+        if (order == 1 && t.row == "session.practice" || self.practice.contains(&1))
+            && t.caller == Caller::Shell
+            && t.command.starts_with("start/")
+        {
+            self.practice.insert(order);
+        }
         let letters = match t.kind {
             Action::Undo | Action::Redo => {
-                let cursor = if matches!(t.row.as_str(), LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW) {
-                    &mut self.layout
-                } else {
-                    &mut self.moves
+                let cursor = match t.row.as_str() {
+                    LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW => &mut self.layout,
+                    DESK_UNDO_ROW | DESK_REDO_ROW => self.desk.as_mut().ok_or_else(|| bad("empty history target"))?,
+                    _ => &mut self.moves,
                 };
                 let (from, to) = if t.kind == Action::Undo {
                     (&mut cursor.undo, &mut cursor.redo)
@@ -632,22 +645,25 @@ impl Scan {
                 self.events[target as usize - 1].letters
             }
             _ => {
-                let history = match (t.kind, self.table.row(&t.row)) {
-                    (Action::Workspace, Some(row)) => match (row.kind, row.undo) {
-                        (Kind::Workspace, UndoClass::Layout) => Some(true),
-                        (Kind::Workspace, UndoClass::Workspace) => Some(false),
-                        _ => None,
-                    },
-                    _ => Some(false),
-                };
-                if history != Some(true) {
-                    self.layout.cut(&self.events, &writes)
+                let history = t.stands_in(&self.table);
+                let mut writes = Cow::Borrowed(&writes);
+                if history == Some(Side::Desk) {
+                    self.take_over(writes.to_mut());
                 }
-                if history != Some(false) {
-                    self.moves.cut(&self.events, &writes)
+                let others = [
+                    (Side::Moves, Some(&mut self.moves)),
+                    (Side::Layout, Some(&mut self.layout)),
+                    (Side::Desk, self.desk.as_mut()),
+                ];
+                for (_, cursor) in others.into_iter().filter(|(side, _)| Some(*side) != history) {
+                    cursor.into_iter().for_each(|cursor| cursor.cut(&self.events, &writes));
                 }
-                if let Some(layout) = history {
-                    let cursor = if layout { &mut self.layout } else { &mut self.moves };
+                if let Some(side) = history {
+                    let cursor = match side {
+                        Side::Moves => &mut self.moves,
+                        Side::Layout => &mut self.layout,
+                        Side::Desk => self.desk.get_or_insert_default(),
+                    };
                     cursor.redo.clear();
                     cursor.undo.push(order);
                 }
@@ -680,6 +696,27 @@ impl Scan {
         self.end = t.post;
         self.orbits = t.orbits;
         Ok(())
+    }
+    /// What a step of the desk that writes `names` takes over from the moves of an older solve, as the command layer does:
+    /// every action there that wrote one of them, and what these wrote beside it joins the names.
+    fn take_over(&mut self, names: &mut Vec<[u8; 32]>) {
+        let mut taken = BTreeSet::new();
+        loop {
+            let before = taken.len();
+            for order in self.moves.undo.iter().filter(|order| !self.practice.contains(order)) {
+                let writes = &self.events[*order as usize - 1].writes;
+                if writes.iter().any(|name| names.contains(name)) && taken.insert(*order) {
+                    names.extend(writes);
+                }
+            }
+            if taken.len() == before {
+                break;
+            }
+        }
+        self.moves.undo.retain(|order| !taken.contains(order));
+        let undo = &mut self.desk.get_or_insert_default().undo;
+        undo.extend(taken);
+        undo.sort_unstable();
     }
     fn object(&self, b: &Backup<'_>, name: &str, bytes: &[u8]) -> Result<()> {
         digest(sha256_hex(bytes) == name, "record object digest")?;
@@ -912,7 +949,7 @@ impl Plan {
         self.envelope(b, s, (s.events.len() - missing.len()) as u64, Json::List(missing))
     }
     fn envelope(&self, b: &Backup<'_>, s: &Scan, notes: u64, missing: Json) -> Json {
-        let place = Json::object([
+        let mut place = Json::object([
             ("order", number(s.events.len() as u64)),
             ("epoch", number(s.epoch)),
             ("head", Json::text(&s.head)),
@@ -921,6 +958,9 @@ impl Plan {
             ("mode", Json::text(&s.mode)),
             ("protected", Json::List(s.orbits.iter().map(|&n| number(n as u64)).collect())),
         ]);
+        if let (Json::Object(fields), Some(desk)) = (&mut place, &s.desk) {
+            fields.insert("desk".to_owned(), desk.saved());
+        }
         let payload = Json::object([
             ("session", Json::text(&s.session)),
             ("profile", Json::text("solving")),

@@ -3064,7 +3064,7 @@
    ],
    "gates": [],
    "preview": "none",
-   "undo": "workspace",
+   "undo": "none",
    "contexts": [
     "any"
    ],
@@ -3074,7 +3074,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": "invalidates any open preview",
+   "note": "Invalidates any open preview. No undo or redo opens or closes a lock, so a new change stands in no history; an action of a journal from before the round keeps the history that it was written with (ADR-D01.14, revision 7).",
    "lane": "none",
    "arguments": {
     "policy": "net|strict"
@@ -3090,6 +3090,9 @@
      "decision": "U6-024/3",
      "disposition": "redesign"
     }
+   ],
+   "amendment_sources": [
+    "The round of the ADR changes (owner, 31 Dec 2026): no undo or redo opens or closes a lock, and a change of the arrangement stands in no history"
    ]
   },
   {
@@ -3101,7 +3104,7 @@
    ],
    "gates": [],
    "preview": "none",
-   "undo": "workspace",
+   "undo": "none",
    "contexts": [
     "any"
    ],
@@ -3111,7 +3114,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": null,
+   "note": "The place joins a layer of locks. No undo or redo opens or closes a lock, so a new change stands in no history; an action of a journal from before the round keeps the history that it was written with (ADR-D01.14, revision 7).",
    "lane": "none",
    "arguments": {
     "position": "PositionId",
@@ -3132,6 +3135,9 @@
      "decision": "U6-020/2",
      "disposition": "redesign"
     }
+   ],
+   "amendment_sources": [
+    "The round of the ADR changes (owner, 31 Dec 2026): no undo or redo opens or closes a lock, and a change of the arrangement stands in no history"
    ]
   },
   {
@@ -3145,7 +3151,7 @@
     "confirm"
    ],
    "preview": "none",
-   "undo": "workspace",
+   "undo": "none",
    "contexts": [
     "any"
    ],
@@ -3155,7 +3161,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": null,
+   "note": "The place leaves its layer of locks. No undo or redo opens or closes a lock, so a new change stands in no history; an action of a journal from before the round keeps the history that it was written with (ADR-D01.14, revision 7).",
    "lane": "none",
    "arguments": {
     "position": "PositionId",
@@ -3176,6 +3182,9 @@
      "decision": "U6-020/2",
      "disposition": "redesign"
     }
+   ],
+   "amendment_sources": [
+    "The round of the ADR changes (owner, 31 Dec 2026): no undo or redo opens or closes a lock, and a change of the arrangement stands in no history"
    ]
   },
   {
@@ -3189,7 +3198,7 @@
     "confirm"
    ],
    "preview": "none",
-   "undo": "workspace",
+   "undo": "none",
    "contexts": [
     "any"
    ],
@@ -3199,7 +3208,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": null,
+   "note": "No undo or redo opens or closes a lock, so a new change stands in no history; an action of a journal from before the round keeps the history that it was written with (ADR-D01.14, revision 7).",
    "lane": "none",
    "arguments": {
     "orbit": "OrbitId"
@@ -3211,6 +3220,9 @@
      "decision": "U6-020/2",
      "disposition": "redesign"
     }
+   ],
+   "amendment_sources": [
+    "The round of the ADR changes (owner, 31 Dec 2026): no undo or redo opens or closes a lock, and a change of the arrangement stands in no history"
    ]
   },
   {
@@ -5108,7 +5120,7 @@
    "inventory": [],
    "gates": [],
    "preview": "none",
-   "undo": "layout",
+   "undo": "none",
    "contexts": [
     "any"
    ],
@@ -5118,7 +5130,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": "Applies a stored layout or named workspace (ADR-D01.38): a workspace row whose completion is a step of the layout history, so layout.undo reaches it and session.undo does not (ADR-D01.14). Applying it is the solver's action, a bound entry point or a recorded step; a program may only prepare one as a layout preview.",
+   "note": "Applies a stored layout or named workspace (ADR-D01.38). A new change of the room or of the arrangement stands in no history: a layout step is taken back by bringing back the stored arrangement (ADR-D01.14, revision 7). An action of a journal from before the round stays a step of the layout history, and so does the run of a script that the window keeps (`hand1` data without the mark of an arrangement by hand), whose undo writes the files back. Applying it is the solver's action, a bound entry point or a recorded step; a program may only prepare one as a layout preview.",
    "lane": "none",
    "arguments": {
     "layout": "LayoutRef"
@@ -5153,7 +5165,8 @@
     }
    ],
    "amendment_sources": [
-    "ADR-D01 (owner, 22 Nov 2026): a layout change is a workspace step in the layout history (ADR-D01.14, ADR-D01.38)"
+    "ADR-D01 (owner, 22 Nov 2026): a layout change is a workspace step in the layout history (ADR-D01.14, ADR-D01.38)",
+    "The round of the ADR changes (owner, 31 Dec 2026): no undo or redo opens or closes a lock, and a change of the arrangement stands in no history"
    ]
   },
   {
@@ -5163,7 +5176,7 @@
    "inventory": [],
    "gates": [],
    "preview": "none",
-   "undo": "layout",
+   "undo": "none",
    "contexts": [
     "any"
    ],
@@ -5173,7 +5186,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": "Resets a named workspace, or the one in use when layout is not given, to its shipped preset (ADR-D01.38): a step of the layout history (ADR-D01.14).",
+   "note": "Resets a named workspace, or the one in use when layout is not given, to its shipped preset (ADR-D01.38). A new reset stands in no history, as a new `work.layout.set` does (ADR-D01.14, revision 7).",
    "lane": "none",
    "arguments": {
     "layout": "LayoutRef?"
@@ -5188,7 +5201,8 @@
     }
    ],
    "amendment_sources": [
-    "ADR-D01 (owner, 22 Nov 2026): a layout change is a workspace step in the layout history (ADR-D01.14, ADR-D01.38)"
+    "ADR-D01 (owner, 22 Nov 2026): a layout change is a workspace step in the layout history (ADR-D01.14, ADR-D01.38)",
+    "The round of the ADR changes (owner, 31 Dec 2026): no undo or redo opens or closes a lock, and a change of the arrangement stands in no history"
    ]
   },
   {
@@ -5903,7 +5917,7 @@
     "confirm"
    ],
    "preview": "none",
-   "undo": "workspace",
+   "undo": "none",
    "contexts": [
     "any"
    ],
@@ -5913,7 +5927,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": null,
+   "note": "It asks only where an orbit is let go. No undo or redo opens or closes a lock, so a new change stands in no history; an action of a journal from before the round keeps the history that it was written with (ADR-D01.14, revision 7).",
    "lane": "none",
    "arguments": {
     "orbits": "OrbitIds"
@@ -5937,6 +5951,9 @@
      "decision": "U6-020/2",
      "disposition": "redesign"
     }
+   ],
+   "amendment_sources": [
+    "The round of the ADR changes (owner, 31 Dec 2026): no undo or redo opens or closes a lock, and a change of the arrangement stands in no history"
    ]
   },
   {
@@ -8288,7 +8305,7 @@
    "job": false,
    "key_0_4": null,
    "disposition": [],
-   "note": "Undoes the layout history's newest step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.undo does for the move history; neither history reaches the other's steps (ADR-D01.14). Default key Ctrl+Alt+Z. It journals as an undo whose row is layout.undo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
+   "note": "Undoes the layout history's newest step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.undo does for the move history; neither history reaches the other's steps (ADR-D01.14). It has no default key: Ctrl+Alt+Z is the desk history's (CM.28). It journals as an undo whose row is layout.undo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
    "source": "ADR-D01 (owner, 22 Nov 2026)",
    "arguments": {
     "hint": "ActionHint",
@@ -8314,7 +8331,7 @@
    "job": false,
    "key_0_4": null,
    "disposition": [],
-   "note": "Redoes the layout history's newest undone step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.redo does for the move history; neither history reaches the other's steps (ADR-D01.14). Default key Ctrl+Alt+Y. It journals as a redo whose row is layout.redo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
+   "note": "Redoes the layout history's newest undone step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.redo does for the move history; neither history reaches the other's steps (ADR-D01.14). It has no default key: Ctrl+Alt+Y is the desk history's (CM.28). It journals as a redo whose row is layout.redo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
    "source": "ADR-D01 (owner, 22 Nov 2026)",
    "arguments": {
     "hint": "ActionHint",
@@ -9389,7 +9406,7 @@
    "job": false,
    "key_0_4": null,
    "disposition": [],
-   "note": "Keeps on which shelf a document stands and whether it is pinned. The document itself stays as it is. The solver's hand only: no program and no recording reaches it.",
+   "note": "Keeps on which of the five shelves of the solve's box a document stands (ADR-D01.79) and whether it is pinned. The document itself stays as it is. The solver's hand only: no program and no recording reaches it.",
    "source": "The round of the ADR changes (owner, 31 Dec 2026)",
    "arguments": {
     "document": "DocumentRef",
@@ -9489,7 +9506,7 @@
    "job": false,
    "key_0_4": null,
    "disposition": [],
-   "note": "Undoes the desk history's newest step, a new action of a workspace row whose undo class is workspace: the row of steps, macros, roles and records. It takes LI.9's ActionHint of that history, as session.undo does for the move history, and neither the move history nor the layout history reaches its steps (ADR-D01.14). It journals as an undo whose row is desk.undo, a workspace inverse with equal puzzle hashes. An action that an older journal holds without the history's name stays a step of the move history. It has no default key. A recording keeps the step as it keeps a step of the move history. The solver's hand only: no program reaches it.",
+   "note": "Undoes the desk history's newest step, a new action of a workspace row whose undo class is workspace: the row of steps, macros, roles and records. It takes LI.9's ActionHint of that history, as session.undo does for the move history, and neither the move history nor the layout history reaches its steps (ADR-D01.14). It journals as an undo whose row is desk.undo, a workspace inverse with equal puzzle hashes. An action that an older journal holds without the history's name stays a step of the move history. Default key Ctrl+Alt+Z. A recording keeps the step as it keeps a step of the move history. The solver's hand only: no program reaches it.",
    "source": "ADR-D01.14; the round of the ADR changes (owner, 31 Dec 2026)",
    "arguments": {
     "hint": "ActionHint",
@@ -9515,7 +9532,7 @@
    "job": false,
    "key_0_4": null,
    "disposition": [],
-   "note": "Redoes the desk history's newest undone step, a new action of a workspace row whose undo class is workspace: the row of steps, macros, roles and records. It takes LI.9's ActionHint of that history, as session.redo does for the move history, and neither the move history nor the layout history reaches its steps (ADR-D01.14). It journals as a redo whose row is desk.redo, a workspace inverse with equal puzzle hashes. An action that an older journal holds without the history's name stays a step of the move history. It has no default key. A recording keeps the step as it keeps a step of the move history. The solver's hand only: no program reaches it.",
+   "note": "Redoes the desk history's newest undone step, a new action of a workspace row whose undo class is workspace: the row of steps, macros, roles and records. It takes LI.9's ActionHint of that history, as session.redo does for the move history, and neither the move history nor the layout history reaches its steps (ADR-D01.14). It journals as a redo whose row is desk.redo, a workspace inverse with equal puzzle hashes. An action that an older journal holds without the history's name stays a step of the move history. Default key Ctrl+Alt+Y. A recording keeps the step as it keeps a step of the move history. The solver's hand only: no program reaches it.",
    "source": "ADR-D01.14; the round of the ADR changes (owner, 31 Dec 2026)",
    "arguments": {
     "hint": "ActionHint",

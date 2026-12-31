@@ -58,6 +58,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use c600_command::assistance::Import;
+use c600_command::customisation::OVERLAY_PREFIX;
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan, MacroSnap, Made,
     Reserved, SESSION_DOCUMENT,
@@ -66,8 +67,8 @@ use c600_command::layer::macro_notes::NOTE_PREFIX;
 use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
 use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 use c600_command::{
-    code as layer_code, Error, History, Note, Origin, RecordWrite, Table, Transaction, TransactionKind, UndoClass,
-    PARTIAL_UNDO_ROW,
+    code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction, TransactionKind,
+    DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_editor::notebook;
@@ -933,7 +934,8 @@ type Maker = (&'static str, String, String);
 /// its producer and every author class in it. A program's word is a script's, and its note has the digest of the source.
 /// The document's name is not in the log: it stands in the session's notes only. A partial undo has no block of its own and
 /// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says. No block
-/// says that a word has ways of the program's table in it, so the note of the commit adds them ([`noted_log`]).
+/// says that a word has ways of the program's table in it, so the note of the commit adds them ([`noted_log`]). Nor does one
+/// say that a word is a scramble's, which the note adds as well: the log has no step of the draft that it stood in.
 fn made_by(t: &Transaction, kept: &BTreeMap<String, String>, noted: Option<&Note>) -> Maker {
     let (origin, assistance, note) = block_says(t, kept);
     let Some(Origin::Way { ways, .. }) = noted.and_then(|noted| noted.origin.as_ref()) else {
@@ -1001,6 +1003,9 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// layout history. Both cursors are saved where the session stands. A history that broke, a session of another
 /// model and a session with Jumble on are refused.
 ///
+/// Of the desk's history a log holds the results and not the steps (ADR-D01.80): what stands at the end of all that its
+/// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]).
+///
 /// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
 /// left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
@@ -1048,14 +1053,32 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         t.blocks.iter().chain(&t.block).chain(recs)
     });
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
+    let mut desk = Desk::default();
     for t in &history.transactions {
+        // A change of the arrangement is a step of the log's layout history, also where no undo of the session reaches it.
+        let arranges = t.kind == TransactionKind::Workspace
+            && match t.stands_in(table) {
+                Some(history) => history == StepHistory::Layout,
+                None => t.history.is_some() && t.records.iter().all(|w| w.name.starts_with(OVERLAY_PREFIX)),
+            };
+        if !arranges && desk.took(t) {
+            continue;
+        }
         let workspace = |what: &str, value: Value| (what.to_owned(), value);
         let step = match t.kind {
             TransactionKind::Commit => {
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
                 let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
-                let maker = stepped.unwrap_or_else(|| made_by(t, &kept, notes.get(&t.order)));
+                let maker = stepped.unwrap_or_else(|| {
+                    let mut made = made_by(t, &kept, notes.get(&t.order));
+                    if let Some(says) =
+                        kernel.letters(&recipe).ok().and_then(|word| summary::scrambled(&desk.stands, t, &word))
+                    {
+                        made.2 = with_ways(made.2, &[says]);
+                    }
+                    made
+                });
                 let (origin, assistance, note) = maker.clone();
                 let commit = Commit {
                     parent: c.head.clone(),
@@ -1079,7 +1102,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 c.cursor(&mut log, t.target, undo)?;
                 continue;
             }
-            TransactionKind::Workspace if table.row(&t.row).is_some_and(|row| row.undo == UndoClass::Layout) => {
+            TransactionKind::Workspace if arranges => {
                 let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;
@@ -1122,12 +1145,72 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
     let state = c.state(&genesis.digest);
+    for (what, value) in desk.results(goes) {
+        let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value };
+        c.node(&mut log, 0, MoveAction::Workspace(node), state.clone());
+    }
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
     let left = texts(history);
     if left > 0 {
         log.workspace = json::object([("left_out", Value::Int(left as i64))]);
     }
     Ok(log)
+}
+
+/// What the steps of the desk's history come to.
+#[derive(Default)]
+struct Desk<'h> {
+    /// Every record that an action of any history wrote, with its last write.
+    stands: BTreeMap<&'h str, &'h RecordWrite>,
+    /// The records that a step of the desk wrote, and those that a node of the log says something of.
+    wrote: BTreeSet<&'h str>,
+    said: BTreeSet<&'h str>,
+    /// The protected set after the last action, and the policy that the last change of it left.
+    orbits: &'h [usize],
+    policy: Option<c600_kernel::ProtectionMode>,
+    /// Whether a step of the desk changed the set, and the policy.
+    changed: (bool, bool),
+}
+
+impl<'h> Desk<'h> {
+    /// Reads the next action: whether it is a step of the desk, an undo or a redo there.
+    fn took(&mut self, t: &'h Transaction) -> bool {
+        // A new lock or a word on the solve stands in no history, and a log says what it comes to as it does of the desk.
+        let here = t.history.is_some() || matches!(t.row.as_str(), DESK_UNDO_ROW | DESK_REDO_ROW);
+        let names = if here { &mut self.wrote } else { &mut self.said };
+        for write in t.record.iter().chain(&t.records) {
+            names.insert(&write.name);
+            self.stands.insert(&write.name, write);
+        }
+        self.changed.0 |= here && *t.orbits != *self.orbits;
+        self.changed.1 |= here && t.policy.is_some();
+        self.orbits = &t.orbits;
+        self.policy = t.policy.or(self.policy);
+        here
+    }
+
+    /// The nodes that say what stands: the records in one, those that a step took away only where the log has them.
+    fn results(&self, goes: impl Fn(&&RecordWrite) -> bool) -> Vec<(&'static str, Value)> {
+        let records = self.wrote.iter().filter_map(|name| self.stands.get(name).copied());
+        let records = records.filter(goes).filter(|w| w.value.is_some() || self.said.contains(w.name.as_str()));
+        let records: Vec<_> = records.map(RecordWrite::to_json).collect();
+        let mut nodes = Vec::new();
+        if !records.is_empty() {
+            let records = Value::Array(records);
+            nodes.push((
+                "workspace",
+                json::object([("row", Value::Null), ("records", records), ("result", Value::Null)]),
+            ));
+        }
+        if self.changed.0 {
+            let orbits = Value::Array(self.orbits.iter().map(|&o| Value::Int(o as i64)).collect());
+            nodes.push(("protection", json::object([("orbits", orbits)])));
+        }
+        if let (true, Some(policy)) = (self.changed.1, self.policy) {
+            nodes.push(("policy", json::object([("policy", text(c600_command::policy_name(policy)))])));
+        }
+        nodes
+    }
 }
 
 /// The conversion's place in both histories.

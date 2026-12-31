@@ -312,13 +312,13 @@ fn recorded_again(copy: &Copy) -> (Value, [usize; 4]) {
         s.turn(15);
     });
     s.convert(CORNER, "draft");
-    s.step("session.undo"); // the draft is the first version's again
+    s.step("desk.undo"); // the draft is the first version's again
     s.save("back", draft());
     s.convert(CORNER, "draft");
     s.save("new", draft());
     s.convert(CORNER, "source");
     s.save("old", draft());
-    s.step("session.undo"); // and so is the macro, as its third version
+    s.step("desk.undo"); // and so is the macro, as its third version
     *s.versions.get_mut("old").unwrap() += 1;
     s.send("recording.play", object([("recording", text(MARKS))])); // does not come to run before the restart
     s.record(MARKS, |s| s.set("sample", "b"));

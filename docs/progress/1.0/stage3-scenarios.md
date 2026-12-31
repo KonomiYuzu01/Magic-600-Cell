@@ -12,7 +12,7 @@ The catalogue says what should happen. It holds no result: no scenario in it has
 | Part | Entries | What an entry is |
 | --- | --- | --- |
 | `command_scenarios` | 1936 | One of the 242 commands in one of the 8 contexts, with the expected outcome |
-| `row_scenarios` | 1363 | One check of one command that its own row in the command table calls for |
+| `row_scenarios` | 1359 | One check of one command that its own row in the command table calls for |
 | `read_scenarios` | 83 | One check of one of a program's reads |
 | `engine_rows` | 18 | A service or kernel row of the command table. It has no control on the screen; the Rust tests in the full regression cover it |
 | `items` | 411 | An item of ADR-D01, ADR-D02 or ADR-D03, or a row of a build framework: 84 ADR-D01, 56 ADR-D02, 63 ADR-D03, 56 D02 rows, 152 D03 rows. Each needs at least one check |
@@ -46,7 +46,7 @@ How to set each context up:
 
 | Context | Set-up |
 | --- | --- |
-| `standard` | A saved solve of 600-cell-Full that never had Jumble on. No preview is pending, no job and no recording runs, no customisation overlay is loaded. The move history, the workspace edits and the layout history each hold a step to undo and a step to redo. |
+| `standard` | A saved solve of 600-cell-Full that never had Jumble on. No preview is pending, no job and no recording runs, no customisation overlay is loaded. The move history, the desk's history and the layout history each hold a step to undo and a step to redo. |
 | `jumble_off` | A solve that had Jumble on and left it through jumble.off at a label checkpoint, so that it carries an exit record. Mode is jumble_off; everything else as in the standard context. |
 | `jumble_on` | A solve with Jumble on after some jumble turns: pieces are off the lattice, and one blocked and one free cap are known. No preview is pending, no job and no recording runs. Give rows that take a word a menu word. |
 | `no_solve` | The program is started, its start page stands, and no solve is open. |
@@ -57,13 +57,13 @@ How to set each context up:
 
 ## Questions for the integrator
 
-801 of the 1936 command scenarios and 26 of the 1363 row checks wait for one of these 26 answers. None has
+801 of the 1936 command scenarios and 24 of the 1359 row checks wait for one of these 26 answers. None has
 been guessed.
 "See" names what bears on the question without settling it.
 
 | Question | Scenarios | Contexts | What is asked | See |
 | --- | --- | --- | --- | --- |
-| `refusal-code` | 27 | jumble_on 3, row checks 24 | Which code does the refusal carry: a file that was not checked or has changed since, a commit while the explore state is on, a history view in a Jumble session? | The refusals are stated and chapter 13 has no row for any of the three. For the explore state the command layer uses the draft code KN5:capability.commits_paused (rust/c600-command/src/receipt.rs). |
+| `refusal-code` | 25 | jumble_on 3, row checks 22 | Which code does the refusal carry: a file that was not checked or has changed since, a commit while the explore state is on, a history view in a Jumble session? | The refusals are stated and chapter 13 has no row for any of the three. For the explore state the command layer uses the draft code KN5:capability.commits_paused (rust/c600-command/src/receipt.rs). |
 | `undo-of-a-new-session` | 2 | row checks 2 | What does session.undo do right after session.new or session.practice? | The table gives both rows the undo class journal. No clause says whether the undo returns to the session that was open before, or stays in the new one with nothing to undo. |
 | `no-preview` | 12 | standard 3, jumble_off 3, jumble_on 3, program_running 3 | What does a row that acts on a preview answer when none is pending? | KN5.11 and ONE.38 say that one preview at most is pending; no clause names the refusal for cancelling, opening or scrubbing a preview that is not there. KN5:stale.preview_replaced is defined for a commit token only. |
 | `no-job` | 4 | standard 1, jumble_off 1, jumble_on 1, preview_open 1 | What does job.stop answer when no job runs, or when the job it names has ended? | The note on the row says only that acceptance is not completion. ADR-D03.53 arms the stop only while a job runs, which covers Esc and not the row. |
@@ -73,9 +73,9 @@ been guessed.
 | `retained-turns-with-jumble-on` | 4 | jumble_on 4 | With Jumble on, does a retained turn, a retained draft step, the retained scramble or a step back inside an entry go through, and as what journal action? | JI.35 routes the retained items of jumble.twist.menu by mode. JI.27 says that no word made with Jumble on is tagged as a retained move, and the note on session.undo.partial says that it journals as one. |
 | `no-solve-start` | 7 | no_solve 7 | Which rows does the start page offer, and what do they answer with no session to name? | The table gives session.new, session.resume and session.practice a session argument. CM.21 and ADR-D01.79 say that the live session is always open, so neither describes a program without one. |
 | `no-solve-documents` | 6 | no_solve 6 | Can a document be opened, edited, saved and compiled while no solve is open? | ADR-D01.79 describes documents as tabs beside the live session's tab. |
-| `no-solve-design` | 24 | no_solve 24 | Do the settings of the look, the keys, the layout and the sound work before a solve is open, and which layout history do they enter? | ADR-D01.14 keeps the layout history in the session store. |
+| `no-solve-design` | 22 | no_solve 22 | Do the settings of the look, the keys, the layout and the sound work before a solve is open, and which layout history do they enter? | ADR-D01.14 keeps the layout history in the session store. |
 | `no-solve-commit` | 18 | no_solve 18 | With which code is a commit row refused when no solve is open? | KN4:input.unknown_session is defined for a session that does not exist, not for none being open. |
-| `no-solve-workspace` | 83 | no_solve 83 | With which code is a workspace row refused when no solve is open, and does any stay open? | The workspace belongs to the session (KN0.2). |
+| `no-solve-workspace` | 85 | no_solve 85 | With which code is a workspace row refused when no solve is open, and does any stay open? | The workspace belongs to the session (KN0.2). |
 | `no-solve-query` | 45 | no_solve 45 | Which queries read model data only and stay open, and with which code are the others refused? | The table marks no row as reading model data only. structure.find, structure.compare and grip.members look like candidates. |
 | `no-solve-view` | 47 | no_solve 47 | Which view rows stay open when no solve is open? | ADR-D02.12 gives Local an empty state while no state is bound. help.open and command.find look like candidates. |
 | `no-solve-file-app` | 12 | no_solve 12 | What do the export rows, job.stop and object.copy answer when no solve is open? | No clause found. |
@@ -87,8 +87,8 @@ been guessed.
 | `job-at-session-switch` | 3 | program_running 3 | What becomes of a running program when another session is opened? | ONE.49 covers a change of the state revision within one session. |
 | `exit-with-a-job` | 1 | program_running 1 | Does app.exit wait for a running program, stop it, or ask? | KN7.6 makes cancellation cooperative; no clause ties it to the exit. |
 | `safe-mode-own-code` | 10 | safe_mode 10 | In safe mode, are the solver's scripts, recordings and panels refused, or only not loaded at the start? | ADR-D01.30 makes a safe-mode start part of the contract and says no more. The owner decision of 11 December 2026 (docs/wiki/decisions/owner-decisions-2026-12-11-customisation-overlay.md) and docs/progress/1.0/k2-plan.md, "With wiring round 1: the customisation overlay", say more. |
-| `safe-mode-own-settings` | 22 | safe_mode 22 | In safe mode, can the look, the keys and the layout be changed, and is the change written to the overlay that was left out? | As safe-mode-own-code. ADR-D01.30 does not say. |
-| `safe-mode-rest` | 210 | safe_mode 210 | Does every other row answer in safe mode as it does in the standard context, with the shipped settings? | docs/progress/1.0/k2-plan.md, "With wiring round 1: the customisation overlay", wants the six flows and every reference script to pass in safe mode, which suggests yes. No ADR states it. |
+| `safe-mode-own-settings` | 20 | safe_mode 20 | In safe mode, can the look, the keys and the layout be changed, and is the change written to the overlay that was left out? | As safe-mode-own-code. ADR-D01.30 does not say. |
+| `safe-mode-rest` | 212 | safe_mode 212 | Does every other row answer in safe mode as it does in the standard context, with the shipped settings? | docs/progress/1.0/k2-plan.md, "With wiring round 1: the customisation overlay", wants the six flows and every reference script to pass in safe mode, which suggests yes. No ADR states it. |
 
 To answer one, edit `tools/stage3/scenario_rules.json`: in every rule that asks it, put `expect`, `says` and `sources` in
 the place of `ask`, delete the question, and build again. The source is the clause, ADR item or decision page that settles
@@ -108,16 +108,17 @@ it, so an answer that stands nowhere needs its decision page first.
 | `fresh-filter-preview` | 1 | After the state revision moved, or a record that the filter read changed, the row is refused. An unread workspace edit does not stop it. | `KN5:stale.filter_preview` |
 | `token-once` | 23 | The same solver-action token does not commit twice: a new invocation with a used token is refused. | `KN5:stale.token_used` |
 | `not-from-a-run` | 23 | A running program that asks for the row is refused. | `KN5:capability.commit_row_refused` |
-| `explore-pauses` | 21 | While the explore state is on, the row is refused before its token is spent. |  |
+| `explore-pauses` | 19 | While the explore state is on, the row is refused before its token is spent. |  |
 | `hint` | 7 | If another durable action came after the hint was read, the row is refused. | `KN5:stale.undo_superseded` |
 | `undo-new-session` | 2 | Open: `undo-of-a-new-session` |  |
-| `undo-journal` | 13 | One session.undo takes the whole action back to the full-state hash before it, and one session.redo restores it. layout.undo does not reach it. |  |
-| `undo-workspace` | 57 | One session.undo takes the edit back with head, state revision and puzzle hash unchanged. layout.undo does not reach it. |  |
-| `undo-layout` | 22 | One layout.undo takes the change back. session.undo does not reach it. |  |
-| `undo-none` | 141 | The row adds no step to either history: both undo targets are the same before and after. |  |
+| `undo-journal` | 13 | One session.undo takes the whole action back to the full-state hash before it, and one session.redo restores it. Neither desk.undo nor layout.undo reaches it. |  |
+| `undo-workspace` | 52 | One desk.undo takes the edit back with head, state revision and puzzle hash unchanged. Neither session.undo nor layout.undo reaches it. |  |
+| `undo-layout` | 20 | One layout.undo takes the change back. Neither session.undo nor desk.undo reaches it. |  |
+| `undo-none` | 145 | The row adds no step to any history: all undo targets are the same before and after. |  |
+| `undo-arrangement` | 1 | An arrangement by hand is kept and adds no step to any history. A run of a script that the window keeps is one step of the layout history, and one layout.undo takes it back. |  |
 | `job` | 36 | The row runs as a job: the program stays responsive, job.stop can stop it, and a stopped job makes no negative claim. |  |
 | `slot-map-kept` | 238 | The grip's slot map is the same before and after. |  |
-| `slot-map-new` | 1 | The row installs the new slot map, and session.undo brings the old one back. |  |
+| `slot-map-new` | 1 | The row installs the new slot map, and desk.undo brings the old one back. |  |
 | `held-key-repeats` | 4 | A held key repeats the row. |  |
 | `held-key-once` | 238 | A held key invokes the row once. |  |
 

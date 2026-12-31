@@ -790,7 +790,7 @@ class A13(unittest.TestCase):
             else:
                 self.assertEqual((new["command"], new["argument"], new["label"]), ("work.layout.set", b["argument"], b["label"]))
         table = {r["id"]: r for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
-        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("layout", "workspace"))
+        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("none", "workspace"))
 
     def test_t_and_d_are_let_go_and_the_finder_has_one_key(self):
         base, bindings, _ = self.overlaid()

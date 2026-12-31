@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use c600_command::filter::{CountPair, FilterComposition, FilterKind, FILTER_APPLY_ROW, FILTER_PREVIEW_ROW};
 use c600_command::{
-    Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, Status, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
-    RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
+    Direction, Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, Status, LAYOUT_REDO_ROW,
+    LAYOUT_UNDO_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -74,11 +74,13 @@ fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
     };
     assert_eq!(place(&steps[0]), ((0, 0), (1, 0)));
 
-    for (chord, row, layout) in [("Ctrl+Alt+KeyZ", LAYOUT_UNDO_ROW, (0, 1)), ("Ctrl+Alt+KeyY", LAYOUT_REDO_ROW, (1, 0))]
+    for (direction, row, layout) in
+        [(Direction::Undo, LAYOUT_UNDO_ROW, (0, 1)), (Direction::Redo, LAYOUT_REDO_ROW, (1, 0))]
     {
-        turns.key_down(chord, false).expect("a chord");
+        let hint = turns.layer.as_deref().expect("the layer").layout_hint(direction).expect("a step");
+        turns.invoke(row, json::object([("hint", hint.to_json())])).expect("the row is sent");
         let steps = turns.take_steps();
-        assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [(row, Source::Key, Outcome::Committed, false)]);
+        assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [(row, Source::Invoke, Outcome::Committed, false)]);
         assert_eq!(place(&steps[0]), ((0, 0), layout), "`{row}` leaves the moves alone");
     }
     drop(turns);

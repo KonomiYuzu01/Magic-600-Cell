@@ -11,7 +11,8 @@ use std::sync::{Arc, OnceLock};
 use c600_command::keys::keymap::{bindable, Guard};
 use c600_command::keys::{default_specs, Arg, BindingSpec, KeyMap, Layout, OnScreen, Place, Pressed, RoutingClass};
 use c600_command::{
-    code, CommandLayer, Error, HeadlessFrames, Kind, MemoryStore, Overlay, Receipt, Secret, Shell, Status, Table,
+    code, CommandLayer, Error, HeadlessFrames, Kind, MemoryStore, Overlay, Provenance, Receipt, Secret, Shell, Status,
+    Table,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -29,6 +30,19 @@ fn kernel() -> Arc<Kernel> {
     static KERNEL: OnceLock<Arc<Kernel>> = OnceLock::new();
     let load = || Arc::new(Kernel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap());
     KERNEL.get_or_init(load).clone()
+}
+
+/// A provenance reader that accepts every block.
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 struct Fixture {
@@ -281,6 +295,46 @@ fn a_held_commit_key_commits_once() {
         }
         assert_eq!(f.commits(), 1, "{chord}");
     }
+}
+
+/// Never: a key steps another history than its own (ADR-D01.14). `Ctrl+Alt+Z` and `Ctrl+Alt+Y` are the desk's, whatever
+/// was done last; `Ctrl+Z` and `Ctrl+Y` are the moves'; and no key is the layout history's.
+#[test]
+fn each_history_goes_by_its_own_keys() {
+    let commands: Vec<String> = default_specs().iter().map(|spec| spec.command.clone()).collect();
+    assert!(!commands.iter().any(|row| row.starts_with("layout.")), "{commands:?}");
+    let mut f = fixture();
+    let write = |f: &mut Fixture, n: i64| {
+        let fields = [
+            ("payload", Value::Array(vec![Value::Int(n)])),
+            ("provenance", Value::String("block".into())),
+            ("record", Value::String("w".into())),
+        ];
+        let receipt = f.shell.invoke(&mut f.layer, "workspace.set", json::object(fields)).unwrap();
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    };
+    f.layer.set_provenance(Box::new(Reader));
+    let id = f.shown(&[1]);
+    f.shell.invoke(&mut f.layer, "operation.execute", json::object([("preview", Value::Int(id as i64))])).unwrap();
+    let turned = f.layer.revision().digest.clone();
+    write(&mut f, 1);
+    write(&mut f, 2);
+    let held = |f: &Fixture| f.layer.record("w").map(|value| value.payload.canonical());
+    let mut press = |keys: &str| {
+        let receipt = f.press(keys, at(Place::View));
+        let done = receipt.as_ref().is_ok_and(|receipt| matches!(receipt.status, Status::Committed(_)));
+        (done, held(&f), f.layer.revision().digest == turned)
+    };
+    let is = |record: Option<&str>| record.map(str::to_owned);
+    // The moves go back and forward beneath the two edits, and the edits beside the moves.
+    assert_eq!(press("Ctrl+KeyZ"), (true, is(Some("[2]")), false));
+    assert_eq!(press("Ctrl+Alt+KeyZ"), (true, is(Some("[1]")), false));
+    assert_eq!(press("Ctrl+KeyY"), (true, is(Some("[1]")), true));
+    assert_eq!(press("Ctrl+Alt+KeyZ"), (true, None, true));
+    assert_eq!(press("Ctrl+Alt+KeyZ"), (false, None, true), "nothing is left on the desk, and the commit stays");
+    assert_eq!(press("Ctrl+Alt+KeyY"), (true, is(Some("[1]")), true));
+    assert_eq!(press("Ctrl+Alt+KeyY"), (true, is(Some("[2]")), true));
+    assert_eq!(press("Ctrl+Alt+KeyY"), (false, is(Some("[2]")), true));
 }
 
 /// An overlay's own binding goes through the same table, and none of the rows that the command layer builds itself can

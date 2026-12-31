@@ -17,7 +17,7 @@
       "job": false,
       "key_0_4": null,
       "disposition": [],
-      "note": "Undoes the layout history's newest step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.undo does for the move history; neither history reaches the other's steps (ADR-D01.14). Default key Ctrl+Alt+Z. It journals as an undo whose row is layout.undo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
+      "note": "Undoes the layout history's newest step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.undo does for the move history; neither history reaches the other's steps (ADR-D01.14). It has no default key: Ctrl+Alt+Z is the desk history's (CM.28). It journals as an undo whose row is layout.undo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
       "source": "ADR-D01 (owner, 22 Nov 2026)",
       "arguments": {
         "hint": "ActionHint",
@@ -42,7 +42,7 @@
       "job": false,
       "key_0_4": null,
       "disposition": [],
-      "note": "Redoes the layout history's newest undone step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.redo does for the move history; neither history reaches the other's steps (ADR-D01.14). Default key Ctrl+Alt+Y. It journals as a redo whose row is layout.redo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
+      "note": "Redoes the layout history's newest undone step: a completion of a row whose undo class is layout (theme, density, type, motion, keymap, panel, radial, palette and layout changes), from LI.9's ActionHint of that history, as session.redo does for the move history; neither history reaches the other's steps (ADR-D01.14). It has no default key: Ctrl+Alt+Y is the desk history's (CM.28). It journals as a redo whose row is layout.redo, a workspace inverse with equal puzzle hashes, and the explore state does not pause it (ADR-D01.39). Camera and view-filter steps are not journaled yet.",
       "source": "ADR-D01 (owner, 22 Nov 2026)",
       "arguments": {
         "hint": "ActionHint",

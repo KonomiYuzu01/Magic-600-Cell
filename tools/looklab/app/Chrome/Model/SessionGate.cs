@@ -109,7 +109,7 @@ public sealed class SessionGate
 
     /// <summary>Whether a row reads the text that the solver types, or leaves the state that it was typed in: a macro's, and the
     /// ways back in the history, which may open another session.</summary>
-    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or "session.rollback" or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
+    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or SessionRows.DeskUndo or SessionRows.DeskRedo or "session.rollback" or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
 
     /// <summary>The sends so far, taken or not. A call that came here is echoed from its receipt and by nothing else, so one
     /// that still runs has no echo yet.</summary>
