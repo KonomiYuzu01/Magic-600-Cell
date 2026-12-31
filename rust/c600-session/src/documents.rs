@@ -65,9 +65,9 @@ use c600_command::documents::{
     MacroSnap, Made, Opened, Reserved, BOX_PREFIX, SESSION_DOCUMENT,
 };
 use c600_command::layer::kept::Boxed;
-use c600_command::layer::macro_notes::NOTE_PREFIX;
-use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
-use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
+use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
+use c600_command::layer::own_words;
+use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
 use c600_command::{
     class_before, code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction,
     TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
@@ -1148,7 +1148,7 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]). An arrangement of the
 /// window that no undo reaches is none of the solve's, and the log leaves it out ([`of_the_window`]).
 ///
-/// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
+/// The solver's own words stay at home ([`own_words`]): the log has none of them, and its `workspace` says how many texts it
 /// left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
     noted_log(kernel, table, history, &BTreeMap::new())
@@ -1173,25 +1173,21 @@ fn in_log(value: Value) -> Value {
     }
 }
 
-/// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
-const WORDS: [&str; 3] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX, MARK_PREFIX];
-
 /// How many texts of the solver's own words stand at the end of the history: not those that the solver or an undo took away.
+/// The log has none of them yet; a text that goes along in an extension (`c600_log::solve`) then leaves this count.
 fn texts(history: &History) -> usize {
-    let mut stand = BTreeSet::new();
+    let mut stand = BTreeMap::new();
     for write in history.transactions.iter().flat_map(|t| t.record.iter().chain(&t.records)).filter(|w| words(w)) {
-        let said = write
-            .value
-            .as_ref()
-            .and_then(|v| v.payload.get("text").or_else(|| v.payload.get("note")).or_else(|| v.payload.get("name")));
-        stand.remove(&write.name);
-        stand.extend(said.filter(|said| said.as_str() != Some("")).map(|_| &write.name));
+        let payload = write.value.as_ref().map(|value| &value.payload);
+        stand.insert(&write.name, own_words(&write.name, payload).unwrap_or(0));
     }
-    stand.len()
+    stand.values().sum()
 }
 
+/// Whether the record holds the solver's own words, whatever it says now. What a solve's goals, branches, stretches, layers
+/// of locks and plan give to a log stands in extensions of it (ADR-D01.80) and never in the record itself.
 fn words(write: &RecordWrite) -> bool {
-    WORDS.iter().any(|words| write.name.starts_with(words))
+    own_words(&write.name, None).is_some()
 }
 
 /// Whether an action kept nothing but the window's arrangement, or completed a row of the window and kept nothing. Where no

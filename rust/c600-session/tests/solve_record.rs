@@ -7,10 +7,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use c600_command::kept::{Branch, Goal, Holds, Kept, Lock, OrbitPlan, Plan, Stretch};
+use c600_command::layer::owned_prefixes;
 use c600_command::{
-    draft_args, CommandLayer, Direction, HeadlessFrames, LogFormat, Provenance, Receipt, Secret, Shell, Status, Table,
-    DESK_REDO_ROW, DESK_UNDO_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW,
-    SESSION_DOCUMENT, WHOLE_SESSION,
+    draft_args, CommandLayer, Direction, HeadlessFrames, LogFormat, Provenance, Receipt, RecordValue, RecordWrite,
+    Secret, Shell, Stands, Status, Table, Transaction, TransactionKind, DESK_REDO_ROW, DESK_UNDO_ROW,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{object, Value};
 use c600_kernel::ProtectedSet;
@@ -315,6 +317,79 @@ fn words_stay_at_home_when_a_solve_becomes_a_log() {
     f.done(EXIT_ROW, object([]));
     assert!(!holds(&fs::read(tmp.0.join("files/live.c600log")).unwrap(), MINE));
     assert!(objects(&path).iter().any(|object| holds(object, MINE)));
+}
+
+/// A record of each kind that only its own rows write ([`owned_prefixes`]), with `said` wherever the solver writes words
+/// into it, and `None` for a kind without any. A new kind has to say it here.
+fn sample(prefix: &str, said: &str) -> Option<Value> {
+    let said = || said.to_owned();
+    let holds = Holds { places: vec![3], pieces: Vec::new(), groups: vec!["set/mine".into()], orbits: vec![4] };
+    let orbit = OrbitPlan { note: Some(said()), tool: None, buffers: vec![7], aside: false };
+    let orbits = [(2, orbit.clone()), (5, orbit)].into_iter().collect();
+    Some(match prefix {
+        "solve-note/" => object([("text", text(&said()))]),
+        "macro-note/" => object([("note", text(&said())), ("tile", Value::Null)]),
+        "checkpoint/" => object([("name", text(&said())), ("order", Value::Int(1))]),
+        "goal/" => Goal { name: said(), done: Some(said()), from: 0, to: None }.to_payload(),
+        "branch/" => Branch { name: Some(said()), dropped: true }.to_payload(),
+        "stretch/" => Stretch { name: Some(said()), line: 1, first: Some(1), last: Some(1) }.to_payload(),
+        "lock/" => Lock { name: said(), on: true, holds }.to_payload(),
+        "plan/" => Plan { order: vec![2], orbits, tomorrow: Some(said()), told: None }.to_payload(),
+        "claim/" => {
+            let one = |member: &str| Value::Array(vec![object([(member, text(&said()))])]);
+            object([
+                ("sentence", text(&said())),
+                ("assumes", Value::Array(vec![text(&said()), text(&said())])),
+                ("tried", one("text")),
+                ("pictures", one("caption")),
+            ])
+        }
+        // The timer, the grips, the places and the pieces, and what a file of the box is; the names of sets, macros and
+        // sockets are what the log is read by.
+        "session.timer.start"
+        | "session.timer.stop"
+        | "set/"
+        | "grip/"
+        | "macro/"
+        | "block/"
+        | "macro-socket/"
+        | "box/" => return None,
+        new => panic!("what does the solver write into a record under `{new}`?"),
+    })
+}
+
+/// Never: a log has the solver's own words out of a record of any kind, whichever history the record stands in and
+/// whichever build wrote it, or it does not say how many texts it left out. What was taken away is not counted.
+#[test]
+fn no_kind_of_record_takes_the_solvers_words_into_a_log() {
+    const MINE: &str = "my own words 7c2a";
+    let mut f = Solve::new(Box::new(MemDisk::new()));
+    f.turn(&[1]);
+    let history = f.layer.store().history_reader().history().unwrap();
+    let kinds: Vec<_> = owned_prefixes().filter_map(|prefix| Some((prefix, sample(prefix, MINE)?))).collect();
+    assert_eq!(kinds.len(), 9);
+    for (prefix, payload) in kinds {
+        let texts = payload.canonical().matches(MINE).count();
+        for stands in [Some(Stands::Nowhere), Some(Stands::Desk), None] {
+            let mut history = history.clone();
+            let mut wrote = |order: u64, payload: Option<Value>| {
+                let value = payload.map(|payload| RecordValue { payload, provenance: "own".into() });
+                let records = vec![RecordWrite { name: format!("{prefix}x"), value }];
+                let of = history.transactions[0].clone();
+                let kind = TransactionKind::Workspace;
+                let own = Transaction { order, kind, row: "tool.own.write".into(), records, history: stands, ..of };
+                history.transactions.push(own);
+                let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+                (c600_log::write(&log).unwrap(), log.workspace)
+            };
+            let (bytes, told) = wrote(1000, Some(payload.clone()));
+            assert!(!holds(&bytes, MINE), "{prefix} {stands:?}");
+            assert_eq!(told.get("left_out"), Some(&Value::Int(texts as i64)), "{prefix} {stands:?}");
+            let (bytes, told) = wrote(1001, None);
+            assert!(!holds(&bytes, MINE), "{prefix} {stands:?}: taken away");
+            assert_eq!(told, Value::Null, "{prefix} {stands:?}: taken away");
+        }
+    }
 }
 
 /// The records' values, which the journal names and does not hold.
