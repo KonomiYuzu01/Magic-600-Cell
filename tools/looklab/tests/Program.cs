@@ -522,6 +522,8 @@ internal static partial class Program
         tests.AddRange(K2InsteadTests());
         // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
         tests.AddRange(K2PieceTests());
+        // K2: the owner's answers of 31 December on the solving window.
+        tests.AddRange(K2SolvingTests());
         // K2: the places for the live solve's missing parts, which leave the window as it is while nothing is in them.
         tests.AddRange(K2PlacesTests());
         tests.AddRange(K2ResearchTests());

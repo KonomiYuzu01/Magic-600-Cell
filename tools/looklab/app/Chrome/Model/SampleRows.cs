@@ -15,9 +15,9 @@ public static class SampleRows
         // The recorded corrections and twist checks of a cap.
         "jumble.corrections.mark", "jumble.corrections.check", "jumble.seat.hold",
         "status.sample.show",
-        // The core loop on the sample's blocks and its rail, and the Draft's radial.
+        // The core loop on the sample's blocks and its rail.
         "script.bar", "target.block.next", "block.add_current", "block.remove", "protection.position.protect", "protection.position.release",
-        ArmedJump.Row, GripFrame.TwistRadialRow, RadialEdits.Row,
+        ArmedJump.Row, RadialEdits.Row,
         LocalPlans.DefaultRow, FreeViews.ReturnRow,
         // The files that are kept in memory only, and a log's sample documents.
         LayoutKeeps.ExportRow, LayoutKeeps.CheckRow, LayoutKeeps.ApplyRow, LogLayout.Row, LogCompare.Row,

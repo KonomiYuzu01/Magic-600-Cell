@@ -946,6 +946,23 @@ pub unsafe extern "C" fn m6h_preview_state(handle: *mut ShellHost) -> i32 {
     }
 }
 
+/// Writes the last look at the pending preview `id` before its commit ([`crate::m6h_answer`]): the counts of each orbit
+/// that it moves and where the pieces that the solver named go, with the piece `chosen`, or -1 for none. It is `null` when
+/// another preview is pending, or none. A read of what the preview holds; it judges nothing.
+///
+/// # Safety
+/// The handle is live and exclusively owned.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_preview_look(handle: *mut ShellHost, id: u64, chosen: i64) -> i32 {
+    unsafe {
+        with_host(handle, |shell| {
+            let chosen = (chosen >= 0).then_some(chosen);
+            shell.answer = shell.turns_read()?.preview_look(id, chosen).map_err(session)?.canonical();
+            Ok(())
+        })
+    }
+}
+
 /// What the pending preview `id` is and does, whoever made it: `{"type", "preview", "stale", "value", "effect"}`, with the
 /// preview's summary as `value` and `c600_command::Preview::effect_json` as `effect`; null when `id` is not pending. The
 /// window reads every preview this way, by the number that [`m6h_preview_state`] gives: a preview that a run made has no

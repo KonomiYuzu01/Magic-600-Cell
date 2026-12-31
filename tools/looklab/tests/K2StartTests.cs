@@ -52,7 +52,7 @@ internal static partial class Program
         "block.add_current", "block.remove", "file.layout.apply", "file.layout.check", "file.layout.export", "file.log.compare",
         "file.log.layout", "jumble.corrections.check", "jumble.corrections.mark",
         "jumble.focus.straddlers", "jumble.seat.hold", "orbit.jump",
-        "protection.position.protect", "protection.position.release", "radial.edit", "script.bar", "status.sample.show", "target.block.next", "twist.radial",
+        "protection.position.protect", "protection.position.release", "radial.edit", "script.bar", "status.sample.show", "target.block.next",
         "view.committed", "view.local.plan.default",
     };
 

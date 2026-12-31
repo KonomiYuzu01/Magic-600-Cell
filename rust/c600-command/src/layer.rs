@@ -185,6 +185,7 @@ pub mod history;
 pub mod library;
 mod lifecycle;
 pub mod listing;
+pub mod look;
 pub mod macro_notes;
 pub mod marks;
 mod names;

@@ -68,6 +68,7 @@ use std::time::{Duration, SystemTime};
 
 use c600_command::keys::{Place, Pressed, Resolution, Route};
 use c600_command::receipt::{code, Revision};
+use c600_command::solving::APPEND_ROW;
 use c600_command::{
     CommandLayer, EffortWatch, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState,
     ProgramJob, Receipt, Registration, Reopen, ResolvedDraft, RunEnd, RunWord, Secret, Shell, Status, Table,
@@ -743,15 +744,18 @@ fn menu_letter(pin: &MenuPin, item: u64) -> Value {
     ])
 }
 
+/// `args` with a menu item's number written out as the binding that the row takes: `letter` of Jumble's turn, `rotation` of
+/// a turn without it, made at once or written to the draft (K2, the ring of turns). The answer says whether it was Jumble's.
 fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) {
-    if row == JUMBLE_TWIST_ROW {
-        if let Value::Object(ref mut fields) = args {
-            if let Some(Value::Int(n)) = fields.get("letter") {
-                if let Ok(item) = u64::try_from(*n) {
-                    fields.insert("letter".to_owned(), menu_letter(pin, item));
-                    return (args, true);
-                }
-            }
+    let field = match row {
+        JUMBLE_TWIST_ROW => "letter",
+        TWIST_ROW | APPEND_ROW => "rotation",
+        _ => return (args, false),
+    };
+    if let Value::Object(ref mut fields) = args {
+        if let Some(item) = fields.get(field).and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+            fields.insert(field.to_owned(), menu_letter(pin, item));
+            return (args, row == JUMBLE_TWIST_ROW);
         }
     }
     (args, false)
@@ -1610,6 +1614,20 @@ impl Turns {
         Ok(row)
     }
 
+    /// K2: [`Turns::twist_transform`] in either puzzle, for a turn that the solver only points at. Without Jumble a turn moves
+    /// what stands in its cap whatever stands there, so its row is the solved poses', whose piece at a place has the place's
+    /// number, under the locks of now.
+    pub(crate) fn turn_transform(&mut self, cap: u32, item: u64) -> Result<Option<TransformInput>, String> {
+        if self.puzzle == Puzzle::JumbleOn {
+            return self.twist_transform(cap, item);
+        }
+        let menu = self.pinned_menu()?;
+        let layer = self.layer.as_deref().ok_or("the session is closed")?;
+        let (revision, protect) = (layer.revision().to_json(), protected_pieces(&self.exact, layer.protected().orbits()));
+        let solved = State::new(Some(menu.clone()));
+        twist_row(&self.exact, &menu, &self.pin, "letter", revision, solved, &protect, (cap, item))
+    }
+
     /// [`Turns::twist_transform`]'s row read afresh at the head, past the kept rows and with a menu built again from
     /// the record: the check that a kept row, one read ahead included, is the row a fresh read gives.
     pub fn fresh_twist_transform(&mut self, cap: u32, item: u64) -> Result<Option<TransformInput>, String> {
@@ -2051,6 +2069,47 @@ impl Turns {
                 ("effect", effect),
             ])
         }))
+    }
+
+    /// The last look at the pending preview `id` before its commit: `{"preview", "homes", "goes", "locked", "against"}`, or
+    /// null when another one is pending, or none. `locked` are the locked orbits and `against` those that refuse the word. `homes` has `{"orbit", "pieces", "before", "after"}` for each orbit that the word moves, with
+    /// how many of its pieces are home, or is null while that is not known. `goes` has `{"role", "piece", "from", "to"}`
+    /// for the wanted piece of the Target, the pieces that stand in the buffers and the piece `chosen`: the positions where
+    /// it stands, null off the lattice. What a buffer holds is not known with Jumble on, and it has no entry then.
+    pub(crate) fn preview_look(&self, id: u64, chosen: Option<i64>) -> Result<Value, String> {
+        let layer = self.layer.as_deref().ok_or("the session is closed")?;
+        let effect = layer.preview().filter(|preview| preview.id == id).map(|preview| preview.effect_json());
+        let word = layer.word_preview().filter(|preview| preview.id == id).map(|preview| preview.effect_json());
+        let Some(effect) = effect.or(word) else { return Ok(Value::Null) };
+        let orbits = |name: &str| effect.get(name).cloned().unwrap_or(Value::Null);
+        let told = |error: c600_command::Error| error.detail;
+        let roles = layer.roles().map_err(told)?;
+        let [a, b] = roles.buffers.map(|buffer| buffer.and_then(|buffer| buffer.occupant));
+        let named = [("target", roles.target.map(|t| t.wanted)), ("buffer_a", a), ("buffer_b", b), ("piece", chosen)];
+        let known = |number: Option<i64>| number.map_or(Value::Null, Value::Int);
+        let mut goes = Vec::new();
+        for (role, piece) in named {
+            let Some(piece) = piece else { continue };
+            if let Some(at) = layer.preview_goes(piece).map_err(told)? {
+                let role = ("role", Value::String(role.to_owned()));
+                goes.push(json::object([role, ("piece", Value::Int(piece)), ("from", known(at.from)), ("to", known(at.to))]));
+            }
+        }
+        let homes = layer.preview_homes().map_err(told)?.map(|homes| {
+            let row = |home: &c600_command::layer::look::HomeCount| {
+                let count = |number: usize| Value::Int(number as i64);
+                let numbers = [("orbit", home.orbit), ("pieces", home.pieces), ("before", home.before), ("after", home.after)];
+                json::object(numbers.map(|(name, number)| (name, count(number))))
+            };
+            Value::Array(homes.iter().map(row).collect())
+        });
+        Ok(json::object([
+            ("preview", Value::Int(id as i64)),
+            ("homes", homes.unwrap_or(Value::Null)),
+            ("goes", Value::Array(goes)),
+            ("locked", orbits("protected")),
+            ("against", orbits("conflicts")),
+        ]))
     }
 
     /// Whether the records that a result read still hold what it read.

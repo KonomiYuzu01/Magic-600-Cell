@@ -5,7 +5,7 @@ using Godot;
 
 namespace Magic600.Chrome;
 
-// K2: the four buttons beside the selected piece (PieceButtons has the rules). They take the left press on themselves and nothing
+// K2: the buttons beside the selected piece (PieceButtons has the rules). They take the left press on themselves and nothing
 // else of the pointer, never the keyboard, and the room between them belongs to the view.
 public sealed partial class PieceButtonsUi : HBoxContainer
 {
@@ -21,7 +21,7 @@ public sealed partial class PieceButtonsUi : HBoxContainer
         foreach (var (id, _, icon, words) in PieceButtons.All)
         {
             PieceButton own = id;
-            Button button = buttons[own] = ChromeWidgets.Tool("", words, false, "");
+            Button button = buttons[own] = ChromeWidgets.Tool(icon.Length == 0 ? own.ToString() : "", words, false, "");
             button.Name = "Piece" + own; button.ButtonMask = MouseButtonMask.Left;
             button.ButtonDown += () => model.Down(own);
             // Godot says the press before the release, and says the release also where the press ended elsewhere.
@@ -50,7 +50,7 @@ public sealed partial class PieceButtonsUi : HBoxContainer
     public void Dress()
     {
         TokenSet t = tokens();
-        foreach (var (id, row, _, _) in PieceButtons.All) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
+        foreach (var (id, row, icon, _) in PieceButtons.All) if (icon.Length > 0) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
         Refresh();
     }
 

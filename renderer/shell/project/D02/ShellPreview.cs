@@ -28,6 +28,8 @@ namespace Magic600.Shell.D02
         private readonly IntPtr host;
         private readonly PreviewPanel panel;
         private readonly CommitBar bar;
+        // The chosen piece that the check list was read for.
+        private int? looked;
         private readonly RepairPreview preview;
         private readonly Func<(double Seconds, double[] Curve)> motion;
         private readonly Action<string, ulong> committed;
@@ -75,6 +77,8 @@ namespace Magic600.Shell.D02
         internal bool Holds => Pending || Model.Working != null || unread != 0;
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;
+        // Whether the check list lies over a point of the frame.
+        internal static bool Listed(Vector2 at) => active is { bar: { } bar } && GodotObject.IsInstanceValid(bar) && bar.Look.IsVisibleInTree() && bar.Look.GetGlobalRect().HasPoint(at);
         internal static byte[]? Overlay => active?.overlay;
         internal static byte[]? MovingAt(ulong revision) =>
             active is { } current && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&
@@ -96,6 +100,8 @@ namespace Magic600.Shell.D02
             // ADR-D03 B3 (C1, minor 2; R6 N-1): previews, twist checks and tool jobs take one release sequence.
             bar.Model.Releases = jumble.Releases;
             bar.Clock = Now;
+            bar.Look.Read = () => preview?.Facts is { } facts && library.PreviewLook(host, facts.Id, (looked = ShellAdapters.Piece.Picked?.Piece) ?? -1) == HostLibrary.Ok ? CommitLook.Read(library.Answer(host), facts.Id) : null;
+            bar.Look.State.Setting = () => D03.RowsA.Look is { } look && GodotObject.IsInstanceValid(look) ? look.Look.CheckList : CheckListOpens.Long;
             // D02-06: the preview checks the marks the palette's protection row sets and the status drawing draws.
             // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.
             preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build,
@@ -421,6 +427,7 @@ namespace Magic600.Shell.D02
         {
             if (!waits() && HostNow() is { } now) Take(now);
             bar.FollowSettle();
+            if (bar.Look.Visible && looked != ShellAdapters.Piece.Picked?.Piece) bar.Look.Follow(true);
             if (moved != null && sliced != ShellStyle.SliceSent) ShellTint.RefreshFocus();
             if (Model.Done || Model.Pending is not { Status: PreviewStatus.Ready } || preview.Facts is not { } facts) return;
             var draw = (Prefix: requested, Phase: 0f);

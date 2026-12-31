@@ -58,7 +58,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     {
         // A run that is watched or measured keeps its window as it is.
         if (!D02.ShellJumble.Solving) return null;
-        _model = new SolveStrip(this, position => Tables()?.Orbit(position));
+        _model = new SolveStrip(this, position => Tables()?.Orbit(position)) { Choice = Choice };
         // The names of the pieces come from the same tables, and a view names a piece before any role is there.
         _ = Tables();
         return _strip = new RelationStrip(_model, () => frame.Tokens, _ => 0);
@@ -100,6 +100,13 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     }
 
     private void Again() => _strip?.Refresh(false);
+
+    // What the solver chose last: a place in the list of the opened orbit's page, or the piece that is selected in a view.
+    private StripChoice? Choice()
+    {
+        if (ShellAdapters.Rail is { Listed: true, Chosen: { } place }) return new(null, place.Position, () => ReferenceEquals(ShellAdapters.Rail.Chosen, place));
+        return ShellAdapters.Piece.Picked is { } picked ? new(picked.Piece, picked.Slot is { } slot ? Tables()?.Position(slot) : null, () => ShellAdapters.Piece.Picked == picked) : null;
+    }
 
     /// <summary>At most one reading, after the frame is submitted, and none while the strip is out of sight, a turn moves or a
     /// key is on its way or waits for its turn. The marks follow the views in every frame.</summary>

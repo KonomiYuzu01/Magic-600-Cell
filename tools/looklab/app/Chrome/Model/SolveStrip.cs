@@ -26,6 +26,23 @@ public interface IStripSource
     void Press(string slot) { }
     string Tip(string slot) => "";
     ISetupSource? Setup => null;
+    IStripRoles? Roles => null;
+}
+
+// What the solver chose last: a piece and the place where it stands, or a place of the opened orbit's page alone. Stands: whether
+// it is still the chosen one.
+public sealed record StripChoice(int? Piece, int? Position, Func<bool> Stands);
+
+// K2 (the owner, 31 December 2026, Q4.2): the Target and the two buffers of the open solve are named where they stand
+// (RoleEntry). The program chooses none: a name comes from a press on "Use chosen" or from what the solver types.
+public interface IStripRoles
+{
+    static bool Is(string slot) => slot is "target" or "buffer_a" or "buffer_b";
+    void Use(string slot);
+    void TypeName(string slot, string name);
+    NameChoices Names(string slot, string typed);
+    void Swap();
+    void Clear();
 }
 
 // The demo session behind the strip.
@@ -118,6 +135,7 @@ public sealed class StripPlaces
     // The position that a slot is of.
     public int? Position(int slot) => slot >= 0 && slot < pieces.Length ? pieces[slot] : null;
     public int? Orbit(int position) => position >= 0 && position < orbits.Length && orbits[position] is >= 0 and var orbit ? orbit : null;
+    public IEnumerable<int> Positions(int orbit) => Enumerable.Range(0, Core.PiecesOf(orbit)).Select(at => pieces[Core.Slot(orbit, at)!.Value]);
     // The first slot that shows it, which gives the place its name (PlaceNames).
     public int? Lowest(int position) => position >= 0 && position < lowest.Length && lowest[position] is >= 0 and var slot ? slot : null;
     public IReadOnlyList<int> Slots(int position) => slots.TryGetValue(position, out var known) ? known
@@ -127,7 +145,7 @@ public sealed class StripPlaces
 // The strip of the open solve: the Target, the wanted piece and the two buffers as the host tells them (solve.roles), and the
 // ways of the last search that the solver pressed. After a change the places stand as the earlier state's until the next
 // reading. It names what is where and no step that would follow, corrects no role, and asks for nothing without a press.
-public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource
+public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource, IStripRoles
 {
     public const string TargetRow = "target.current.set", BufferRow = "buffer.assign", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
     /// <summary>Where a typed search goes: to the Target without a word or with its own, to the wanted piece's place with
@@ -138,6 +156,10 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // such step, because it names no place for the solver.
     public const string OneName = "it takes one name, " + Found.Form, RoleAndPlace = "it takes A or B and a place @O##.C##.abc", PickOne = "pick a piece, or type a name",
         ChooseOne = "open the orbit on the rail and choose a position there, or type A or B and the place's name", StillReads = "the name before it is still being read; press again";
+    public const string ChooseFirst = "choose a piece in a view or a place on the orbit's page first", OffLattice = "the chosen piece is off the lattice, so it stands at no place",
+        BothFirst = "name both buffers first", NoneNamed = "nothing is named", OrbitFirst = "work in an orbit first: press it on the rail";
+    // The role of buffer.assign that exchanges the two (roles.rs).
+    public const string SwapRole = "swap";
     // The host's own sentence (setups.rs), said before the press where the draft shows it.
     public const string EmptyCore = "put your macro into Core first";
 
@@ -167,6 +189,9 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     public bool Again => !Off && roles is { Wants: false, Shown.Target.Current: false };
     public string? Note => present == null ? SessionRows.NoSession : Off ? SolveRail.JumbleOff : roles.Shown == null ? roles.Untold?.Why ?? SolveRail.NotRead : roles.Wants ? SolveRail.EarlierState : Again ? Before : null;
     ISetupSource IStripSource.Setup => this;
+    IStripRoles IStripSource.Roles => this;
+    // What the solver chose last, from the window, or null.
+    public Func<StripChoice?>? Choice { get; set; }
 
     // A receipt says where the solve stands. A turn takes the list away, and nothing asks for another one.
     public void Take(CommandReceipt receipt)
@@ -253,13 +278,14 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     public string Tip(string slot)
     {
         StripCell cell = Cells().Single(one => one.Slot == slot); string line = $"{cell.Word}: {cell.Value}{(cell.Detail.Length > 0 ? ", " + cell.Detail : "")}";
-        return cell.Value is NotNamed or SolveRail.NotKnown ? line : line + (Pressed == slot ? "\nPress: stress it no more" : "\nPress: show it in both views");
+        if (cell.Value is NotNamed or SolveRail.NotKnown) return IStripRoles.Is(slot) ? line + (Pressed == slot ? "\nPress: close its line" : "\nPress: name it here") : line;
+        return line + (Pressed == slot ? "\nPress: stress it no more" : IStripRoles.Is(slot) ? "\nPress: show it in both views, and name another here" : "\nPress: show it in both views");
     }
 
-    // Shows the item in the views, and takes that back. It names, picks and turns nothing.
+    // Shows the item in the views and opens the line that names it, and takes that back. It names, picks and turns nothing.
     public void Press(string slot)
     {
-        Pressed = Pressed == slot || Cells().Single(one => one.Slot == slot).State == "unset" ? null : slot;
+        Pressed = Pressed == slot || !IStripRoles.Is(slot) && Cells().Single(one => one.Slot == slot).State == "unset" ? null : slot;
         Safe.Raise(Changed);
     }
 
@@ -323,6 +349,43 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
     // K2 task M3: the piece that the solver selected is wanted at its home, wherever it lies now. A position has the number of the
     // piece whose home it is (roles.rs).
     public void NamePiece(int piece, Func<bool> stands) => Name(TargetRow, TargetArgs(piece, piece), stands);
+
+    private static (string Row, string Role) RoleOf(string slot) => slot == "target" ? (TargetRow, "") : (BufferRow, slot == "buffer_a" ? "A" : "B");
+
+    // The chosen piece is wanted at its home, and a buffer is the place where it stands; a chosen place is either as it is.
+    public void Use(string slot)
+    {
+        var (row, role) = RoleOf(slot);
+        if (Choice?.Invoke() is not { } chosen) { if (ReadyFor(row) == null) host.Say(row, ChooseFirst); }
+        else if (row == TargetRow && chosen.Piece is { } piece) NamePiece(piece, chosen.Stands);
+        else if (chosen.Position is { } at) Name(row, row == TargetRow ? TargetArgs(at, at) : BufferArgs(role, at), chosen.Stands);
+        else host.Say(row, OffLattice);
+    }
+
+    // In a buffer's own line a name is a place's, with or without its mark.
+    public void TypeName(string slot, string name)
+    {
+        var (row, role) = RoleOf(slot); string text = name.Trim();
+        Type(row, row == TargetRow ? text : role + CallLine.Join + (text.Length == 0 || text[0] == '@' ? text : "@" + text));
+    }
+
+    // A buffer stands in the working orbit alone (roles.rs).
+    public NameChoices Names(string slot, string typed) => NameChoices.Of(typed, roles.Shown?.Orbit, slot != "target");
+
+    public void Swap()
+    {
+        if (Settled(BufferRow) is not { } now) return;
+        if (now is { A: { }, B: { } b }) Send(BufferRow, BufferArgs(SwapRole, b.Position)); else host.Say(BufferRow, BothFirst);
+    }
+
+    // The Target and both buffers go and the orbit stays: a switch to the orbit that is worked on (roles.rs). One undo brings them back.
+    public void Clear()
+    {
+        if (Settled(SolveRail.SwitchRow) is not { } now) return;
+        if (now is { Target: null, A: null, B: null }) host.Say(SolveRail.SwitchRow, NoneNamed);
+        else if (now.Orbit is { } orbit) Send(SolveRail.SwitchRow, $"{{\"orbit\":{Number(orbit)}}}");
+        else host.Say(SolveRail.SwitchRow, OrbitFirst);
+    }
 
     // A role by a typed name: "O33.C64.d" or "@O33.C64.d" for the Target, "A:@O33.C7.d" for a buffer. The host reads the name, and
     // nothing is sent before it has: a wrong one is refused in its words. Which orbit a buffer may be in is the host's to say too.

@@ -422,6 +422,11 @@ fn stand(ctx: &Context, piece: usize, pose: u16) -> u8 {
     }
 }
 
+/// Whether every sticker of a piece at `pose` is home.
+pub(super) fn pose_home(ctx: &Context, piece: usize, pose: &Pose) -> bool {
+    stand(ctx, piece, pose.kidx().unwrap_or(OFF)) & HOME != 0
+}
+
 /// Adds a piece with these flags to its orbit's row, or takes it away.
 fn count(row: &mut OrbitCompletion, flags: u8, by: isize) {
     let put = |number: &mut usize, flag: u8| {

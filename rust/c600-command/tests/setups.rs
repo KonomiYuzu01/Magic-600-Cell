@@ -215,7 +215,10 @@ impl Solve {
     /// Works on `orbit` with these buffers, by the solver's rows. Where `layer/roles.rs` has not built them, the records
     /// that they write stand in.
     fn hold(&mut self, orbit: usize, held: [Option<i64>; 2]) {
-        self.call("orbit.switch", json::object([("orbit", Value::Int(orbit as i64))]));
+        // A switch to the orbit that is worked on lets the Target go too.
+        if self.layer.roles().unwrap().orbit != Some(orbit as i64) {
+            self.call("orbit.switch", json::object([("orbit", Value::Int(orbit as i64))]));
+        }
         for (at, (role, name)) in [("A", "solving/buffer/a"), ("B", "solving/buffer/b")].into_iter().enumerate() {
             let Some(position) = held[at].filter(|_| roles::buffers(&self.layer)[at] != held[at]) else { continue };
             let args = json::object([("role", text(role)), ("position", Value::Int(position))]);

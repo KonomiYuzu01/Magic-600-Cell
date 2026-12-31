@@ -67,7 +67,7 @@ internal static partial class Program
         Check(registry.Commands.ContainsKey("radial.view") && keys.Radials["radial.view"].Entries.Count == 6, "a radial menu is not a command");
         // The hovered view's context wins, then the focused one, then global; an unbound key resolves to nothing.
         Equal(keys.Resolve("R", new[] { "global-view", "global" })!.Command, "view.reset");
-        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.local.configure");
+        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.reset");
         Check(keys.Resolve("R", new[] { "global" }) == null && keys.Resolve("F1", new[] { "local-view", "global" }) is { Command: "help.open", Argument: null }, "context fallback");
         Check(keys.Resolve("Shift+Slash", new[] { "global" }) is { Command: "help.open", Argument: HelpCatalog.Keys }, "shortcut sheet binding");
         Equal(keys.KeysFor("command.find", null), "Space"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");

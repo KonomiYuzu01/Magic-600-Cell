@@ -113,7 +113,7 @@
     "puzzle",
     "keyboard"
    ],
-   "note": "Opens the gripped cap's twist menu while twists join a phase: eight third-turns in inverse pairs, three half-turns apart. An entry appends its twist to the active phase. Argument: none.",
+   "note": "Opens a ring at the selected piece with the 11 turns of its cell. Each shows itself while pointed at. Argument: none, or a cell and a turn to make.",
    "request": "CR-D03-15"
   },
   {
@@ -283,7 +283,7 @@
    "contexts": [
     "any"
    ],
-   "note": "Shows or hides the four buttons beside the selected piece: target, follow, pin and protect. Argument: on or off; none toggles.",
+   "note": "Shows or hides the buttons beside the selected piece: turn, target, follow, pin and protect. Argument: on or off; none toggles.",
    "request": "K2"
   },
   {

@@ -89,14 +89,30 @@ public sealed partial class RadialOverlay : ChromeOverlay
     {
         this.registry = registry; this.unavailable = unavailable; Name = "RadialOverlay";
         Panel.Visible = false; AddChild(ring); ring.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        Closed += () => { heldKey = null; Pointed = -1; First = 0; };
+        Closed += () => { heldKey = null; Pointed = -1; First = 0; shows = null; };
     }
 
     public string Label(RadialEntry entry) => entry.Label ?? registry.Commands[entry.Command].Label;
 
+    // K2 Q4.1: a ring whose entries show on the puzzle what they do while they are pointed at. It opens in the pane, off what has
+    // to be seen, dims nothing and has entries as wide as their words. The arrows go round it and Enter runs the entry; a path of
+    // two digits points at its entry only.
+    private (PieceBox Pane, PieceBox Keep)? shows;
+    public void OpenBeside(RadialMenu menu, PieceBox pane, PieceBox keep, bool byKeyboard)
+    {
+        shows = (pane, keep);
+        Open(menu, Vector2.Zero, byKeyboard);
+        if (byKeyboard) Point(0);
+    }
+
+    // What the hub says in place of its hint until another entry is pointed at.
+    public void Say(string words) { if (hint != null && hub != null) { hint.Text = words; Centre(hub); } }
+
     public void Open(RadialMenu menu, Vector2 at, bool byKeyboard = false)
     {
+        var beside = shows;
         base.Open(byKeyboard); Menu = menu; heldKey = null; Pointed = -1; First = 0; directions.Clear(); places.Clear();
+        var ground = GetChild<CanvasItem>(0); ground.SelfModulate = ground.SelfModulate with { A = beside == null ? 1 : 0 };
         foreach (Node child in ring.GetChildren()) { ring.RemoveChild(child); child.QueueFree(); }
         entries.Clear();
         TokenSet tokens = Tokens();
@@ -110,12 +126,19 @@ public sealed partial class RadialOverlay : ChromeOverlay
             // A stacked entry is as tall as its theme makes it, which at a small density is more than the nominal
             // height. The layout takes the size an entry really has, so no two entries of a stack meet.
             var probe = new Button { Text = "0", ThemeTypeVariation = "RadialButton", CustomMinimumSize = size, ClipText = true };
-            ring.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();
+            ring.AddChild(probe);
+            if (beside != null)
+            {
+                probe.ClipText = false; probe.Text = menu.Entries.Select(Label).MaxBy(words => words.Length) + "  00"; probe.CustomMinimumSize = new Vector2(0, row * 1.1f);
+                size = probe.GetCombinedMinimumSize(); dead = row * 1.2f;
+            }
+            size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();
         }
         RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;
         float radius = size.X * .5f + size.Y * (menu.Entries.Count * .55f);
         var reach = layout == null ? new Vector2(radius + size.X / 2, radius + size.Y) : new Vector2((float)layout.ReachX, (float)layout.ReachY);
         Vector2 area = Size.X > 0 ? Size : GetViewportRect().Size;
+        if (beside is { } room) { var (x, y) = TurnRing.Centre(reach.X, reach.Y, room.Pane, room.Keep); at = new Vector2((float)x, (float)y); }
         var centre = new Vector2(Math.Clamp(at.X, reach.X, Math.Max(reach.X, area.X - reach.X)), Math.Clamp(at.Y, reach.Y, Math.Max(reach.Y, area.Y - reach.Y)));
         this.centre = centre;
         hub = new PanelContainer { ThemeTypeVariation = "Chip", Name = "RadialHub" };
@@ -141,6 +164,7 @@ public sealed partial class RadialOverlay : ChromeOverlay
             button.TooltipText = why == null ? registry.TipOf(entry) : "Unavailable: " + why;
             if (why != null) button.AddThemeColorOverride("font_color", tokens.C("text.off"));
             button.SetMeta("entry", index); button.Pressed += () => Choose(index);
+            if (beside != null) { button.MouseEntered += () => Point(index); button.MouseExited += () => { if (Pointed == index) Point(-1); }; }
             ring.AddChild(button); button.Size = size;
             if (!sectors)
             {
@@ -153,6 +177,7 @@ public sealed partial class RadialOverlay : ChromeOverlay
             button.Position = centre + place - size / 2;
             entries.Add(button);
         }
+        if (beside != null) Point(-1);
     }
 
     public bool Choose(int index)
@@ -167,6 +192,13 @@ public sealed partial class RadialOverlay : ChromeOverlay
     // sector and marks it, the second the entry in it. A digit that names nothing is not the menu's, and changes nothing.
     public override bool Key(string key)
     {
+        if (shows != null && key is "Enter" or "Kp Enter" or "Left" or "Right" or "Up" or "Down")
+        {
+            if (key.EndsWith("Enter", StringComparison.Ordinal)) return Choose(Pointed);
+            int by = key is "Right" or "Down" ? 1 : -1;
+            First = 0; Point(Pointed < 0 ? (by > 0 ? 0 : entries.Count - 1) : (Pointed + by + entries.Count) % entries.Count);
+            return true;
+        }
         if (key.Length != 1 || key[0] is < '1' or > '8') return false;
         int digit = key[0] - '0';
         if (!sectors || Menu is not { } menu) return Choose(digit - 1);
@@ -176,7 +208,10 @@ public sealed partial class RadialOverlay : ChromeOverlay
             First = digit; Point(Pointed);
             return true;
         }
-        return Choose(RadialHold.Entry(First, digit, menu.Sectors!));
+        int named = RadialHold.Entry(First, digit, menu.Sectors!);
+        if (shows == null || named < 0) return Choose(named);
+        First = 0; Point(named);
+        return true;
     }
 
     // The key that opened the menu is still down (ADR-D01.20): until it comes up the menu follows the pointer. A key
@@ -216,7 +251,8 @@ public sealed partial class RadialOverlay : ChromeOverlay
         }
         if (hint == null || hub == null || Menu == null) return;
         RadialEntry? entry = index < 0 ? null : Menu.Entries[index];
-        hint.Visible = heldKey != null || First > 0;
+        hint.Visible = heldKey != null || First > 0 || shows != null;
+        if (shows != null && First == 0 && heldKey == null) { hint.Text = entry == null ? "Point at a turn" : "Click makes it"; Centre(hub); return; }
         hint.Text = First > 0 && entry == null ? RadialHold.PathHint(First, Menu.Sectors!)
             : RadialHold.Hint(entry == null ? null : Label(entry), entry == null ? null : unavailable(entry.Command, entry.Argument));
         Centre(hub);

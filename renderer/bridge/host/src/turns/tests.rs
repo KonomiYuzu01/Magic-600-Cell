@@ -309,3 +309,41 @@ fn menu_turn_invoke_commits_c58_item_17_refuses_stale_and_jumble_off() {
     drop(off);
     let _ = std::fs::remove_dir_all(&folder_off);
 }
+
+/// K2 Q4.1: without Jumble a turn that is pointed at shows what it would move, and a press makes that turn by the menu's
+/// number: the pieces that the picture turned are those whose place changed. A locked orbit's turn shows none and is refused.
+#[test]
+fn a_turn_is_shown_and_made_by_its_number_without_jumble() {
+    let (mut turns, folder) = open("ring");
+    for item in [2, 1] {
+        let row = turns.turn_transform(58, item).expect("a row").expect("nothing is locked");
+        let moving = row.moving.as_u32();
+        assert!(!moving.is_empty() && row.plane.is_some());
+        let before = turns.state().expect("the state");
+        let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(item as i64))]);
+        turns.invoke("twist.apply", args).expect("the turn is made");
+        let after = turns.state().expect("the state");
+        let places = &turns.exact.model.slot_piece;
+        let mut changed: Vec<u32> = (0..places.len())
+            .filter(|&slot| before.labels()[slot] != after.labels()[slot])
+            .map(|slot| places[slot] as u32)
+            .collect();
+        changed.dedup();
+        changed.sort_unstable();
+        changed.dedup();
+        assert!(changed.iter().all(|piece| moving.contains(piece)), "a piece moved that the picture leaves");
+        // Only the few on the turn's axis keep their labels: they turn in their place.
+        assert!(changed.len() < moving.len() && changed.len() + 8 > moving.len(), "{} of {}", changed.len(), moving.len());
+    }
+    // The same number goes to the draft.
+    let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2)), ("phase", text("Prepare"))]);
+    turns.invoke("operation.phase.append_twist", args).expect("the turn joins the draft");
+    let orbits = json::object([("orbits", Value::Array(vec![Value::Int(0)])), ("confirm", Value::Bool(true))]);
+    turns.invoke("protection.orbit.set", orbits).expect("the orbit is locked");
+    assert!(turns.turn_transform(58, 2).expect("a row").is_none());
+    let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))]);
+    let refused = turns.invoke("twist.apply", args);
+    assert!(!matches!(&refused, Ok(receipt) if matches!(receipt.status, Status::Committed(_))), "{refused:?}");
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}
