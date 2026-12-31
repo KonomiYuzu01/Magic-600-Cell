@@ -2185,7 +2185,7 @@ impl Backup<'_> {
                 .map_err(storage)
         }))
         .unwrap_or_else(|_| Err(bad("backup worker interrupted")));
-        // Open until it has its name: no other program's sweep takes it for a leftover ([`place::sweep_temps`]).
+        // Open until it has its name: no other program's sweep takes it for a leftover ([`place::sweep_solve_temps`]).
         drop(out);
         if let Err(mut e) = done {
             if replaced {
@@ -2213,7 +2213,6 @@ impl Backup<'_> {
             }
             return Err(e);
         }
-        place::sweep_temps(parent);
         Ok(Publication::Published(manifest))
     }
     /// Consume a private builder, never an archive-supplied path or an externally

@@ -145,6 +145,9 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
 public sealed record OwnRun(ulong Job, string Row, string Status, string? View, string? Code, string? Detail)
 {
     public OwnStand? Stands { get; init; }
+
+    /// <summary>Whether the solver ended it. One that stood at a limit ends as failed all the same.</summary>
+    public bool Stopped { get; init; }
 }
 
 /// <summary>Where a run stands still at a limit (the owner's answer of 31 December 2026, Q9.7): the number of the share that a press gives it, and
@@ -279,6 +282,7 @@ public sealed class OwnView
             Text(run, "view"), Text(run, "code"), Text(run, "detail"))
         {
             Stands = run.TryGetProperty("stands", out JsonElement stands) && stands.ValueKind == JsonValueKind.Object ? new OwnStand(stands.GetProperty("share").GetUInt64(), Text(stands, "detail")!) : null,
+            Stopped = run.TryGetProperty("stopped", out JsonElement stopped) && stopped.ValueKind == JsonValueKind.True,
         };
         JsonElement asks = document.RootElement.GetProperty("asks"), again = document.RootElement.GetProperty("again");
         Asks = asks.ValueKind == JsonValueKind.Null ? null : new OwnAsk(asks.GetProperty("number").GetUInt64(), Text(asks, "row")!, Text(asks, "name")!, Text(asks, "kind")!,
