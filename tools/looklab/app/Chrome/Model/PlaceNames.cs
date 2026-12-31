@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
@@ -38,6 +39,14 @@ public static class PlaceNames
     public static string Piece(int piece) => Known(piece) ?? piece.ToString(CultureInfo.InvariantCulture);
     public static string Place(int position) => Known(position) is { } name ? "@" + name : position.ToString(CultureInfo.InvariantCulture);
     public static string Listed(int piece) => Known(piece) ?? OrbitAtlas.Piece(piece);
+    // The names of an orbit's places in the order of their cells, or none while the places are not read.
+    public static IReadOnlyList<string> Of(int orbit)
+    {
+        if (places is not { } of) return Array.Empty<string>();
+        if (named.Places != of || named.Orbit != orbit) named = (of, orbit, of.Positions(orbit).Select(at => of.Lowest(at)!.Value).Order().Select(slot => Spell(orbit, slot)).ToArray());
+        return named.Names;
+    }
+    private static (StripPlaces? Places, int Orbit, IReadOnlyList<string> Names) named;
     public static string? Known(int piece) => places is { } of && of.Lowest(piece) is { } slot ? Spell(of.Orbit(piece), slot) : null;
 
     // An orbit's number with a dot after it is whole, and so is a cell's; without one it is the beginning of a number.

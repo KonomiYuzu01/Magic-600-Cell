@@ -300,7 +300,7 @@ internal static partial class Program
         CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
         Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry), overlaid = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, keys);
-        string[] camera = { "R in global-view: view.reset" };
+        string[] camera = { "R in global-view: view.reset", "R in local-view: view.reset" };
         Sequence(K2P0Undoing(registry, keys), camera, "the default key map: " + string.Join("; ", K2P0Undoing(registry, keys)));
         Sequence(K2P0Undoing(registry, overlaid), camera.Concat(new[] { "Shift+C in global-view: block.remove", "Shift+C in local-view: block.remove" }),
             "the default key map under its overlay: " + string.Join("; ", K2P0Undoing(registry, overlaid)));

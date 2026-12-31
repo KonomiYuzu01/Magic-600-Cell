@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Magic600.Chrome;
 
@@ -153,6 +154,8 @@ public sealed class SolveRail : IRailSource
     // The orbits that a commit finished, as the host told of them, the newest last, each with the opening that it is of. They stand
     // until they are locked or the solver works on another orbit.
     private readonly List<(string? Opening, int Orbit)> told = new();
+    // The working orbit by the last reading or switch, or null where an undo or a redo may have changed it since.
+    private int? works;
 
     public SolveRail(OrbitAtlas atlas, IRailHost host) => (Atlas, this.host) = (atlas, host);
 
@@ -177,7 +180,9 @@ public sealed class SolveRail : IRailSource
     public void Take(CommandReceipt receipt)
     {
         SolveMoment? was = present, now = receipt.Moment;
-        if (receipt is { Row: SwitchRow, Outcome: CommandOutcome.Committed }) told.Clear();
+        // The strip's Clear is a switch to the orbit that the solver works on already.
+        if (receipt is { Row: SwitchRow, Outcome: CommandOutcome.Committed }) { int? to = SwitchedTo(receipt.Args); if (to == null || to != works) told.Clear(); works = to; }
+        else if (receipt.Way is HistoryWay.Undo or HistoryWay.Redo) works = null;
         if (now != null && now == was) return;
         if (now == null || now.Opening != was?.Opening || now.Mode != was.Mode) Forget();
         else
@@ -189,6 +194,8 @@ public sealed class SolveRail : IRailSource
         if (now == null) { var why = new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable); counts.Fail(why); roles.Fail(why); }
         Safe.Raise(Changed);
     }
+
+    private static int? SwitchedTo(string? args) => args == null ? null : (int?)JsonNode.Parse(args)?["orbit"];
 
     // The host told of an orbit that a commit finished (SolveEvents). at is where the solve stood then, or null where only a later
     // reading said it. It may come before the receipt's own Take, or after the numbers were read.
@@ -202,7 +209,7 @@ public sealed class SolveRail : IRailSource
 
     public void Close() { Forget(); told.Clear(); Safe.Raise(Changed); }
 
-    private void Forget() { (present, asked, unfinished, finished) = (null, null, null, null); counts.Forget(); roles.Forget(); }
+    private void Forget() { (present, asked, unfinished, finished, works) = (null, null, null, null, null); counts.Forget(); roles.Forget(); }
 
     // Once a frame, after it was drawn: at most one reading, only after a change, and none while the rail is out of sight
     // (seen), a turn moves or a key is on its way (waits).
@@ -216,6 +223,7 @@ public sealed class SolveRail : IRailSource
     private void Reads(SolveMoment at)
     {
         bool changed = roles.Wants ? roles.Step(host, at) : counts.Step(host, at);
+        if (!roles.Wants && roles.Shown is { } read) works = read.Orbit;
         if (!Due && present == at) { Finish(); changed = true; }
         if (changed) Safe.Raise(Changed);
     }

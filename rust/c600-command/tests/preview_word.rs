@@ -321,6 +321,53 @@ fn a_menu_word_is_previewed_and_committed_with_the_arguments_it_showed() {
 
 /// The preview row is available in both modes, and a binding of it answers for the mode that its draft needs, with the
 /// code of the invocation itself. A tool that needs the row waits for Jumble off, since a run previews no menu word.
+/// What the pending preview says of each orbit and of `pieces` before its commit is what the puzzle is after it, counted
+/// from the poses or the labels alone.
+#[track_caller]
+fn looks_like_its_commit(f: &mut Fixture, draft: Value, pieces: &[i64]) {
+    let stands = |f: &Fixture| pieces.iter().map(|&piece| f.layer.preview_goes(piece).unwrap().unwrap()).collect::<Vec<_>>();
+    let before = f.layer.completion().facts.unwrap();
+    assert_eq!(f.layer.preview_homes(), Ok(None), "without a preview nothing is told");
+    let id = f.preview(draft);
+    f.show(id);
+    f.wait(2000);
+    let (homes, goes) = (f.layer.preview_homes().unwrap().unwrap(), stands(f));
+    let args = if f.layer.word_preview().is_some() { f.commit_args() } else { json::object([("preview", int(id))]) };
+    let row = if f.layer.word_preview().is_some() { JUMBLE_WORD_ROW } else { EXECUTE };
+    assert!(committed(&f.call(row, args)));
+    let after = f.layer.completion().facts.unwrap();
+    assert_eq!(f.layer.preview_goes(pieces[0]), Ok(None), "a committed preview tells no more");
+    let row = |facts: &c600_jumble::completion::CompletionFacts, orbit: usize| facts.orbits[orbit + 1];
+    for orbit in 0..35 {
+        let (was, is) = (row(&before, orbit), row(&after, orbit));
+        match homes.iter().find(|home| home.orbit == orbit) {
+            Some(home) => assert_eq!((home.pieces, home.before, home.after), (was.pieces, was.home, is.home), "O{orbit}"),
+            None => assert_eq!(was, is, "O{orbit} changes and is not told"),
+        }
+    }
+    let (left, _) = f.layer.completion_left(None, 177_120).unwrap();
+    for goes in goes {
+        let stands = left.iter().find(|left| left.piece as i64 == goes.piece).map_or(Some(goes.piece as usize), |left| left.stands);
+        assert_eq!(goes.to, stands.map(|at| at as i64), "piece {}", goes.piece);
+    }
+}
+
+/// Never: the last look says another count or another place than the commit leaves, whichever puzzle it is.
+#[test]
+fn the_last_look_says_what_the_commit_leaves() {
+    let pieces: Vec<i64> = (0..177_120).step_by(997).collect();
+    let mut f = off(&[]);
+    for moves in [&[2, 5, 9][..], &[4, 9, 2], &[-2]] {
+        looks_like_its_commit(&mut f, recipe(moves), &pieces);
+    }
+    let mut f = on(&[]);
+    looks_like_its_commit(&mut f, json::object([("letters", letters(&journal(3)))]), &pieces);
+    let left = f.layer.completion_left(None, 177_120).unwrap().0;
+    let away: Vec<i64> = left.iter().filter(|left| left.stands.is_none()).map(|left| left.piece as i64).take(3).collect();
+    assert_eq!(away.len(), 3, "no piece is off the lattice");
+    looks_like_its_commit(&mut f, json::object([("letters", letters(&items([1])))]), &away);
+}
+
 #[test]
 fn the_preview_row_is_available_where_its_draft_works() {
     let menu = letters(&journal(2));

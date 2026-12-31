@@ -2582,31 +2582,64 @@ pub unsafe extern "C" fn m6h_twist_transform(
     out_status: *mut u32,
     out_revision: *mut u64,
 ) -> i32 {
+    let out = (out_plane, out_angle, out_moving, out_status, out_revision);
     // SAFETY: the contract.
-    unsafe {
-        with_host(handle, |shell| {
-            let outputs = [out_plane.is_null(), out_angle.is_null(), out_moving.is_null(), out_status.is_null()];
-            if outputs.contains(&true) || out_revision.is_null() {
-                return Err((M6H_E_INVALID_ARGUMENT, "an output is null".to_owned()));
-            }
-            let row = shell.turns_read()?.twist_transform(cap, item).map_err(|e| (M6H_E_SESSION, e))?;
-            out_revision.write(shell.assigned);
-            let Some((row, plane)) = row.and_then(|row| row.plane.as_ref().map(|p| p.as_f32()).map(|p| (row, p)))
-            else {
-                out_status.write(0);
-                return Ok(());
-            };
-            let mut moving = vec![0u8; PIECES];
-            for piece in row.moving.as_u32() {
-                moving[piece as usize] = 1;
-            }
-            std::ptr::copy_nonoverlapping(plane.as_ptr(), out_plane, 8);
-            std::ptr::copy_nonoverlapping(moving.as_ptr(), out_moving, PIECES);
-            out_angle.write(row.angle);
-            out_status.write(1);
-            Ok(())
-        })
+    unsafe { with_host(handle, |shell| transform_row(shell, out, |turns| turns.twist_transform(cap, item))) }
+}
+
+/// K2: [`m6h_twist_transform`] without Jumble too, for a turn that the solver only points at.
+///
+/// # Safety
+///
+/// As [`m6h_twist_transform`].
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn m6h_turn_transform(
+    handle: *mut ShellHost,
+    cap: u32,
+    item: u64,
+    out_plane: *mut f32,
+    out_angle: *mut f32,
+    out_moving: *mut u8,
+    out_status: *mut u32,
+    out_revision: *mut u64,
+) -> i32 {
+    let out = (out_plane, out_angle, out_moving, out_status, out_revision);
+    // SAFETY: the contract.
+    unsafe { with_host(handle, |shell| transform_row(shell, out, |turns| turns.turn_transform(cap, item))) }
+}
+
+type RowOut = (*mut f32, *mut f32, *mut u8, *mut u32, *mut u64);
+
+/// Writes the row that `read` gives to the outputs of [`m6h_twist_transform`], whose contract they keep.
+unsafe fn transform_row(
+    shell: &mut ShellHost,
+    (out_plane, out_angle, out_moving, out_status, out_revision): RowOut,
+    read: impl FnOnce(&mut turns::Turns) -> Result<Option<c600_display::plan::TransformInput>, String>,
+) -> Result<(), (i32, String)> {
+    let outputs = [out_plane.is_null(), out_angle.is_null(), out_moving.is_null(), out_status.is_null()];
+    if outputs.contains(&true) || out_revision.is_null() {
+        return Err((M6H_E_INVALID_ARGUMENT, "an output is null".to_owned()));
     }
+    let row = read(shell.turns_read()?).map_err(|e| (M6H_E_SESSION, e))?;
+    let row = row.and_then(|row| row.plane.as_ref().map(|p| p.as_f32()).map(|p| (row, p)));
+    // SAFETY: the caller's contract.
+    unsafe {
+        out_revision.write(shell.assigned);
+        let Some((row, plane)) = row else {
+            out_status.write(0);
+            return Ok(());
+        };
+        let mut moving = vec![0u8; PIECES];
+        for piece in row.moving.as_u32() {
+            moving[piece as usize] = 1;
+        }
+        std::ptr::copy_nonoverlapping(plane.as_ptr(), out_plane, 8);
+        std::ptr::copy_nonoverlapping(moving.as_ptr(), out_moving, PIECES);
+        out_angle.write(row.angle);
+        out_status.write(1);
+    }
+    Ok(())
 }
 
 /// The exact release check of menu item `item` at cap `cap`, at the adopted head `revision` only. It waits for nothing: a

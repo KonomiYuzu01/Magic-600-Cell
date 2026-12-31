@@ -143,9 +143,9 @@ internal static partial class Program
         foreach (Binding b in keys.Bindings) Check(caps.Contains(b.Key.Split('+')[^1]), b.Key + " has no cap");
         KeyCap Cap(IReadOnlyList<string> contexts, string key, bool ctrl = false, bool alt = false, bool shift = false, params string[] down) =>
             KeyMapModel.Caps(keys, registry, contexts, ctrl, alt, shift, down, new Dictionary<string, string> { ["F9"] = "Tour" }).SelectMany(r => r).Single(c => c.Key == key);
-        // What a key does follows the place: the same key, two meanings, each with its place named.
+        // What a key does follows the place, and the place is named. R puts back the view that it is over (the owner, 31 December 2026).
         KeyCap r1 = Cap(local, "R"), r2 = Cap(global, "R"), r3 = Cap(none, "R");
-        Check(r1.State == KeyCapState.Bound && r2.State == KeyCapState.Bound && r1.Label != r2.Label && r1.Context == "local-view" && r2.Context == "global-view", "R over the two views");
+        Check(r1.State == KeyCapState.Bound && r2.State == KeyCapState.Bound && r1.Label == r2.Label && r1.Context == "local-view" && r2.Context == "global-view", "R over the two views");
         Check(r3.State == KeyCapState.OutOfContext && r3.Label != null && r3.Context != null && KeyMapModel.Where.ContainsKey(r3.Context), "a key bound elsewhere reads as unbound or as bound here");
         Check(Cap(local, "J").State == KeyCapState.Twist && Cap(local, "K").State == KeyCapState.Unbound && Cap(local, "K").Label == null && Cap(local, "F9").Label == "Tour" && Cap(local, "F9").Context == KeyMapModel.Host, "twist, unbound and host keys");
         // Modifiers pick the layer; a held key is marked and keeps its meaning.

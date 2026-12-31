@@ -182,7 +182,7 @@ class ShellProject(unittest.TestCase):
         preview_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_preview_[a-z_]+)\(', preview)
         self.assertEqual(preview_exports, ["m6h_preview_bind", "m6h_preview_build", "m6h_preview_scrub", "m6h_preview_clear",
                                            "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report",
-                                           "m6h_preview_state", "m6h_preview_result"])
+                                           "m6h_preview_state", "m6h_preview_look", "m6h_preview_result"])
         results = text(ROOT / "renderer" / "bridge" / "host" / "src" / "results.rs")
         results_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_[a-z_]+)\(', results)
         self.assertEqual(results_exports, ["m6h_receipts", "m6h_jobs", "m6h_job_result", "m6h_job_cancel", "m6h_record",
@@ -4956,6 +4956,7 @@ class ControlRows(unittest.TestCase):
         "PieceButtons": "the draft row appearance.piece_buttons.set",
         "Names of buttons": "window setting for short names below icons (until I know them / always / never), kept in settings.json",
         "ButtonNamesReset": "resets the window's per-button use counts back to zero so short names show again",
+        "EdgeSigns": "a setting of the look, kept as the others are; the row view.mark.next goes to a mark without it",
         "the two bodies to nudge": "a picture in the window for a new solve, with no state",
         "the window after a whole solve": "it follows an event of the session (T-13); its marks are reward.set's",
         "the position in an open replay": "a gesture of that view, like its camera; view.preview.scrub moves a preview only",
@@ -5018,7 +5019,7 @@ class ControlRows(unittest.TestCase):
         panel = self.sources["AppearancePanel.cs"]
         named = set(re.findall(r'\bChoice\("([^"]+)"', panel)) | set(re.findall(r'\bName = "(\w+)"', panel)) - {"AppearancePanel"}
         named |= {{"SettingsList.RewardsControl": "Rewards", "SettingsList.MarkControl(occasion)": "Rewards of one moment",
-                   "SettingsList.ButtonsControl": "PieceButtons"}[name] for name in re.findall(r"\bName = (SettingsList\.(?!ChoiceControl)\w+(?:\(\w+\))?)", panel)}
+                   "SettingsList.ButtonsControl": "PieceButtons", "SettingsList.SignsControl": "EdgeSigns"}[name] for name in re.findall(r"\bName = (SettingsList\.(?!ChoiceControl)\w+(?:\(\w+\))?)", panel)}
         named |= {"Knob"} if 'slider.Name = id + "Knob"' in panel else set()
         known = {control for control, *_ in self.CONTROLS} | self.NO_ROW.keys()
         self.assertEqual(named - known, set(), "a control of the panel has no row and no reason")

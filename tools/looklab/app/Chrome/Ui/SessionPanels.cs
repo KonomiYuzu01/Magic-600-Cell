@@ -178,10 +178,14 @@ public sealed partial class CommitBar : PanelContainer
     public string? LastCommit { get; private set; }
     public void Committed(string? line) { LastCommit = string.IsNullOrWhiteSpace(line) ? null : line; Refresh(); }
 
+    // K2 (the owner, 31 December 2026, Q5.1): the check list that opens over the bar before a commit.
+    public CheckListUi Look { get; }
+    public override void _Notification(int what) { if (what == NotificationTransformChanged || what == NotificationResized) Look?.Place(); }
+
     public CommitBar(PreviewModel model, Func<TokenSet> tokens)
     {
         Model = model; this.tokens = tokens; Name = "CommitBar"; ThemeTypeVariation = "BarBottom";
-        AddChild(row); model.Changed += Follow; model.Refusing += () => ShowRefusal(refusal, model); Refresh();
+        AddChild(row); AddChild(Look = new CheckListUi(model, tokens, this)); SetNotifyTransform(true); model.Changed += Follow; model.Refusing += () => ShowRefusal(refusal, model); Refresh();
     }
 
     // K2 P4-05: what the preview is called now, and why the last press about it did nothing, where that press was made.
@@ -387,6 +391,7 @@ public sealed partial class CommitBar : PanelContainer
             else if (!p.WholeOnly)
                 row.AddChild(Gate(SessionWidgets.FaceTool(LibraryModel.SaveRow, "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
             if (Model.Working == null) row.AddChild(Gate(SessionWidgets.FaceTool("operation.preview.cancel", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), textSize: true), "operation.preview.cancel"));
+            if (Look.Switch(p) is { } list) row.AddChild(list);
             string? prefix = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : null;
             Commit = SessionWidgets.FaceTool("operation.execute", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,
                 () => Safe.Raise(Command, "operation.execute", null), text: prefix, textSize: true);
@@ -410,6 +415,7 @@ public sealed partial class CommitBar : PanelContainer
         Commit.Name = "CommitButton"; row.AddChild(Commit);
         row.AddChild(new VSeparator()); row.AddChild(Tools);
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
+        Look.Follow(true);
     }
 }
 

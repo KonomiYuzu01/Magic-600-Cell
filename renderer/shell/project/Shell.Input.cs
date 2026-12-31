@@ -102,7 +102,7 @@ internal sealed class WindowInput
     internal bool Press(InputEventMouseButton down, string? drawn)
     {
         var over = _frame.OverlayAt(down.Position);
-        var onMap = OnRecord(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(_frame.GetCanvasTransform().AffineInverse() * down.Position);
+        var onMap = OnRecord(down.Position) || OnCheckList(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(_frame.GetCanvasTransform().AffineInverse() * down.Position);
         // K2: a left press on a button beside the piece is that button's, and the view that was chosen stays chosen.
         var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);
         if (beside) drawn = null;
@@ -119,11 +119,12 @@ internal sealed class WindowInput
     /// <summary>Whether the button that is down went down in a view.</summary>
     internal bool Dragging => _routes.Dragging;
 
-    /// <summary>K2: whether a button beside the selected piece lies there.</summary>
-    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at) || OnRecord(at);
+    /// <summary>K2: whether a button beside the selected piece or a sign at a view's edge lies there.</summary>
+    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at) || ShellAdapters.Signs.Has(_frame.GetCanvasTransform().AffineInverse() * at) || OnRecord(at) || OnCheckList(at);
 
     /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
-    internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at);
+    internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);
+    private bool OnCheckList(Vector2 at) => ShellPreview.Listed(_frame.GetCanvasTransform().AffineInverse() * at);
     private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at);
 
     internal void EndDrag() => _routes.EndDrag();

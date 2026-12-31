@@ -518,7 +518,7 @@ FOCUS_ALLOWLIST = {
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
-    "SolvingSurface.cs": 1,
+    "SolvingSurface.cs": 2,  # a role of the open solve is reached by Tab; only under the pointer it takes no keyboard, so a click leaves that where it is
 }
 
 
@@ -1143,13 +1143,13 @@ class A15GripFrameRadial(unittest.TestCase):
                       "RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;",
                       # The first Godot run of the d03-ui check found two entries of a stack 0.2 px into each other: an
                       # entry is as tall as its theme makes it, so the layout takes the size an entry really has.
-                      "ring.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();",
+                      "ring.AddChild(probe);", "size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();",
                       "RadialHold.Digits(i, sectors ? menu.Sectors : null)",
                       "if (!sectors || Menu is not { } menu) return Choose(digit - 1);",
-                      "return Choose(RadialHold.Entry(First, digit, menu.Sectors!));",
+                      "int named = RadialHold.Entry(First, digit, menu.Sectors!);", "if (shows == null || named < 0) return Choose(named);",
                       "sectors ? RadialHold.Nearest(at.X, at.Y, places, dead) : RadialHold.Pointed(at.X, at.Y, directions, dead)",
                       "RadialHold.PathHint(First, Menu.Sectors!)",
-                      "Closed += () => { heldKey = null; Pointed = -1; First = 0; };"):
+                      "Closed += () => { heldKey = null; Pointed = -1; First = 0; shows = null; };"):
             self.assertIn(needs, overlay)
 
     def test_the_shell_opens_the_radial_and_a_path_runs_the_tables_row(self):

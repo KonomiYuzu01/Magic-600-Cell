@@ -60,8 +60,12 @@ public sealed class Appearance
     }
     // K2 SM-12: one instance for as long as the appearance lives, which the sounds read.
     public SoundChoice Sound { get; } = new();
-    // K2: whether the four buttons show beside the selected piece (PieceButtons).
+    // K2: whether the buttons show beside the selected piece (PieceButtons).
     public bool PieceButtons { get; set; } = true;
+    // K2 (the owner, 31 December 2026, Q12.1): whether a marked piece out of sight has a sign at its view's edge (EdgeSigns).
+    public bool EdgeSigns { get; set; } = true;
+    // K2 (the owner, 31 December 2026, Q5.1): when the check list opens by itself before a commit.
+    public CheckListOpens CheckList { get; set; } = CheckListOpens.Long;
     // K2: how the pieces outside the focus layer show (FilterRest). It is a look at the puzzle and no part of an arrangement, so
     // neither the stored appearance nor its undo has it.
     public InactiveMode LeftOut { get; set; } = InactiveMode.Dimmed;
@@ -142,6 +146,8 @@ public sealed class Appearance
         if (Sound.Level is { } level) lines.Add("sound.level=" + level.ToString(CultureInfo.InvariantCulture));
         foreach (var cue in Sound.Cues) lines.Add($"{cue.Key}={(cue.Value ? "on" : "off")}");
         if (!PieceButtons) lines.Add("buttons=off");
+        if (!EdgeSigns) lines.Add("signs=off");
+        if (CheckList != CheckListOpens.Long) lines.Add("checklist=" + CheckList.ToString().ToLowerInvariant());
         if (FaceStep != FaceStep.Quiet) lines.Add("faces=" + FaceStep.ToString().ToLowerInvariant());
         foreach (var family in knobs) foreach (var knob in family.Value) lines.Add($"knob.{family.Key}.{knob.Key}={N(knob.Value)}");
         foreach (var family in overrides) foreach (var o in family.Value) lines.Add($"override.{family.Key}.{o.Key}={N(o.Value.L)} {N(o.Value.C)} {N(o.Value.H)}");
@@ -154,7 +160,7 @@ public sealed class Appearance
     {
         Appearance kept = Parse(stored, system, themes);
         Theme = kept.Theme; Density = kept.Density; DisplayScale = kept.DisplayScale; HighContrast = kept.HighContrast; SceneLook = kept.SceneLook;
-        OtherCharacter = kept.OtherCharacter; ReducedMotion = kept.ReducedMotion; Rewards = kept.Rewards; PieceButtons = kept.PieceButtons; FaceStep = kept.FaceStep;
+        OtherCharacter = kept.OtherCharacter; ReducedMotion = kept.ReducedMotion; Rewards = kept.Rewards; PieceButtons = kept.PieceButtons; EdgeSigns = kept.EdgeSigns; CheckList = kept.CheckList; FaceStep = kept.FaceStep;
         unmarked.Clear(); unmarked.UnionWith(kept.unmarked); Sound.Take(kept.Sound);
         knobs.Clear();
         foreach (var family in kept.knobs) knobs[family.Key] = new SortedDictionary<string, double>(family.Value, StringComparer.Ordinal);
@@ -188,6 +194,8 @@ public sealed class Appearance
             else if (name == "sound.level") result.Sound.Level = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int loud) ? loud : throw J.Error(name, "expected a level");
             else if (SoundChoice.IsCue(name) && value is "on" or "off") result.Sound.Set(name, value == "on");
             else if (name == "buttons" && value == "off") result.PieceButtons = false;
+            else if (name == "signs" && value == "off") result.EdgeSigns = false;
+            else if (name == "checklist" && value is "never" or "always") result.CheckList = value == "never" ? CheckListOpens.Never : CheckListOpens.Always;
             else if (name == "faces" && value is "quiet" or "named" or "full") result.FaceStep = value == "named" ? FaceStep.Named : value == "full" ? FaceStep.Full : FaceStep.Quiet;
             else if (parts.Length == 3 && parts[0] == "knob" && themes.FirstOrDefault(t => t.Id == parts[1]) is { } family) result.SetKnob(family, parts[2], Number());
             // A role name has dots of its own: override.<family>.<role>=L C h.

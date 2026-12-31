@@ -183,7 +183,7 @@ public static class SessionRows
     // is the window's, which says the reason. Sample mode carries out its rows and leaves every other key alone, as before. A row
     // of the documents is always the window's: the session's router has no key for one (K2 P3), nor for the rows of Alone, whose
     // refusal nobody would say. A key that a script bound to a filter is one: its row carries an argument, and the router has none that does.
-    private static bool Alone(string command) => command is Found.NextRow or OwnView.AgainRow or SolveFilterRows.Preset or SolveFilterRows.Load;
+    private static bool Alone(string command) => command is Found.NextRow or OwnView.AgainRow or SolveFilterRows.Preset or SolveFilterRows.Load or EdgeSigns.Row;
     public static bool ChromeTakes(string command, string? why, bool session, bool sample, string? chord)
     {
         if (sample) return why == null;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Magic600.Chrome;
@@ -14,6 +15,9 @@ internal interface IViewsAdapter : IShellAdapter
 
     /// <summary>Whether a script waits for a click, as the views last read it.</summary>
     bool Waits { get; }
+
+    /// <summary>The marks of a script that stand on the puzzle now.</summary>
+    IReadOnlyList<PuzzleMark> Marked { get; }
 }
 
 internal static partial class ShellAdapters
@@ -41,6 +45,8 @@ internal sealed class ViewsAdapter : IViewsAdapter
     private (string Row, UserEvent? By)? _wish;
 
     public string? Missing => null;
+
+    public IReadOnlyList<PuzzleMark> Marked => _marks.Shown;
 
     public bool Handles(string command, string? argument) => _seat != null && (command == AgainRow || command == OwnView.PoseTreeRow);
 

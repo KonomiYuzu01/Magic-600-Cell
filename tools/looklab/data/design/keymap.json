@@ -195,7 +195,7 @@
     {
       "key": "R",
       "context": "local-view",
-      "command": "view.local.configure"
+      "command": "view.reset"
     },
     {
       "key": "G",
