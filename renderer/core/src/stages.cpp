@@ -6,6 +6,7 @@
 #include <objbase.h>
 #include <dxcapi.h>
 #include <iomanip>
+#include <chrono>
 #include <mutex>
 #include <sstream>
 
@@ -309,7 +310,35 @@ ComPtr<ID3D12PipelineState> compute(ID3D12Device* device, ID3D12RootSignature* r
 constexpr DXGI_FORMAT Formats[2] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
 }
 
+std::shared_ptr<const Registry::Common> Registry::common() const {
+    return std::make_shared<const Common>(Common{core, view, core_passes, view_passes});
+}
+
 int32_t Registry::compile(uint32_t kind, std::string_view text, uint64_t handle, Json& record) {
+    return adopt(*build(device, kind, text, *common()), handle, record);
+}
+
+int32_t Registry::adopt(Built& built, uint64_t handle, Json& record) {
+    // The passes of the core stay after a failure too, as they are the device's and not the stage's.
+    if (!core && built.core) core = std::move(built.core), core_passes = built.core_passes;
+    if (!view && built.view) view = std::move(built.view), view_passes = built.view_passes;
+    record = std::move(built.record);
+    if (built.status != SA2_OK) return built.status;
+    stages[handle] = std::move(built.stage);
+    record["handle"] = handle;
+    return SA2_OK;
+}
+
+std::unique_ptr<Registry::Built> Registry::build(ID3D12Device* device, uint32_t kind, std::string_view text, const Common& known) {
+    auto made = std::make_unique<Built>();
+    static_cast<Common&>(*made) = known;
+    made->status = build_into(device, kind, text, *made);
+    return made;
+}
+
+int32_t Registry::build_into(ID3D12Device* device, uint32_t kind, std::string_view text, Built& out) {
+    auto& [core, view, core_passes, view_passes] = static_cast<Common&>(out);
+    Json& record = out.record;
     record = Json(Json::Object{});
     record["format"] = RecordFormat;
     record["kind"] = kind_name(kind);
@@ -359,7 +388,7 @@ int32_t Registry::compile(uint32_t kind, std::string_view text, uint64_t handle,
     auto built = compile_passes(*library, kind, text);
     record["passes"] = built.records;
     if (!built.ok) return fail(built.status, built.error, built.code);
-    Stage stage;
+    Stage& stage = out.stage;
     stage.kind = kind;
     try {
         if (kind == SA2_STAGE_VERTEX) {
@@ -398,10 +427,16 @@ int32_t Registry::compile(uint32_t kind, std::string_view text, uint64_t handle,
     } catch (const Failure& error) {
         return fail("pipeline_failed", error.what(), error.status);
     }
-    stages[handle] = std::move(stage);
-    record["handle"] = handle;
     return SA2_OK;
 }
+
+Job::Job(ID3D12Device* device, uint32_t kind, std::string text, std::shared_ptr<const Registry::Common> known)
+    : result(std::async(std::launch::async,
+          [device = ComPtr<ID3D12Device>(device), kind, text = std::move(text), known = std::move(known)] {
+              return Registry::build(device.Get(), kind, text, *known);
+          })) {}
+bool Job::ended() const { return result.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
+std::unique_ptr<Registry::Built> Job::take() { return result.get(); }
 
 bool Registry::holds(uint64_t handle, uint32_t kind) const {
     const auto found = stages.find(handle);

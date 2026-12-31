@@ -3,9 +3,11 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <array>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 
 // C9 U5's device half: DXC at run time, the compiled stages of one device and the chain a scene draws with.
 namespace sa2::stages {
@@ -41,6 +43,13 @@ public:
     explicit Registry(ID3D12Device* device) : device(device) {}
     // Compiles one stage. Returns the status and fills the record; a failure keeps nothing.
     int32_t compile(uint32_t kind, std::string_view text, uint64_t handle, Json& record);
+    // The same in two halves. build runs DXC and makes the pipelines on any thread and touches no registry: it takes the
+    // passes that this one has already (common) and makes the missing ones. adopt puts the result in, on the owner's thread.
+    struct Common;
+    struct Built;
+    std::shared_ptr<const Common> common() const;
+    static std::unique_ptr<Built> build(ID3D12Device* device, uint32_t kind, std::string_view text, const Common& known);
+    int32_t adopt(Built& built, uint64_t handle, Json& record);
     // The chain for vertex and fragment (0: built-in); both handles must name stages of their kinds.
     std::shared_ptr<const Chain> chain(uint64_t vertex, uint64_t fragment, uint32_t overdraw,
                                        std::vector<uint32_t> vertex_arrays, std::vector<uint32_t> fragment_arrays) const;
@@ -49,6 +58,7 @@ public:
     std::shared_ptr<const Chain> view_chain(uint64_t vertex, uint64_t fragment, uint32_t overdraw,
                                             std::vector<uint32_t> vertex_arrays, std::vector<uint32_t> fragment_arrays) const;
 private:
+    static int32_t build_into(ID3D12Device* device, uint32_t kind, std::string_view text, Built& out);
     struct Stage {
         uint32_t kind = 0;
         std::string digest;
@@ -71,5 +81,25 @@ private:
     std::optional<Core> view;
     Json view_passes;
     Json core_passes; // the core compile's pass records, after it succeeded
+};
+struct Registry::Common {
+    std::optional<Core> core, view;
+    Json core_passes, view_passes;
+};
+struct Registry::Built : Common {
+    int32_t status = 0;
+    Json record;
+    Stage stage;
+};
+
+// One compile on a thread of its own (sa2_stage_compile_begin). DXC cannot be stopped, so the destructor waits for it:
+// whoever drops the job, a recovery or the end of the context, leaves nothing of the device behind.
+class Job {
+public:
+    Job(ID3D12Device* device, uint32_t kind, std::string text, std::shared_ptr<const Registry::Common> known);
+    bool ended() const;
+    std::unique_ptr<Registry::Built> take(); // once, after ended; throws what the thread threw
+private:
+    std::future<std::unique_ptr<Registry::Built>> result;
 };
 }

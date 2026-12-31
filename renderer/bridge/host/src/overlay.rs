@@ -622,6 +622,11 @@ pub fn specs(overlay: &Overlay, puzzle: Puzzle, specs: &[BindingSpec]) -> Result
 }
 
 impl Overlay {
+    /// Whether the program runs in safe mode, which uses nothing of the solver's own.
+    pub(crate) fn is_safe_mode(&self) -> bool {
+        self.store.as_ref().is_some_and(|store| *store.found() == Found::SafeMode)
+    }
+
     /// Puts `laid` in force. This is the one way for it, so that the private record of a run names each change of what is
     /// in force, and nothing else. `read` is false when the file could not be read and `laid` has nothing of it.
     fn enforce(&mut self, laid: Laid, read: bool) {
@@ -974,7 +979,7 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
     let Ok(layer) = turns.layer() else { return view };
     let recovery = layer.recovery().map(|error| if error.code == code::COMMIT_FATE { UNKNOWN } else { UNREAD });
     let inputs = overlay.store.as_ref().zip(overlay.laid.as_ref()).zip(overlay.product.as_ref());
-    let safe = overlay.store.as_ref().is_some_and(|s| *s.found() == Found::SafeMode);
+    let safe = overlay.is_safe_mode();
     let Some(((store, current), product)) = inputs.filter(|_| !safe && view.unreadable.is_none()) else {
         if recovery.is_some() || layer.settings_step().is_some() || layer.selection_step().is_some() {
             let why = if safe {

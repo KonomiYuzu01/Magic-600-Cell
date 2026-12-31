@@ -21,7 +21,7 @@ use crate::keys::Wait;
 use crate::turns::{binding, Head, Turns};
 use crate::view::FRAME_NOTES;
 use crate::{
-    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
+    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, OWN, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
 };
 
 pub mod effect;
@@ -889,6 +889,8 @@ pub unsafe extern "C" fn m6h_preview_report(handle: *mut ShellHost) -> i32 {
                             "Preview after"
                         } else if row.view == LOCAL.0 {
                             "Local"
+                        } else if row.view == OWN.0 {
+                            "Own"
                         } else {
                             "Global"
                         };

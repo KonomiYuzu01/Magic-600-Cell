@@ -135,6 +135,9 @@ public static class ShellShape
     /// <summary>The zoom last sent to the core for a view, or null before any.</summary>
     public static float? SentZoom(ulong view) => Sent.TryGetValue(view, out var shape) ? shape[3] : null;
 
+    /// <summary>The shape last sent to the core for a view, or null before any.</summary>
+    public static float[]? SentShape(ulong view) => Sent.TryGetValue(view, out var shape) ? shape : null;
+
     public static (float Cell, float Sticker)? SentShrinks(ulong view) =>
         Sent.TryGetValue(view, out var shape) ? (shape[0], shape[1]) : null;
 

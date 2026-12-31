@@ -3378,6 +3378,46 @@ void run_view_stages(Suite& suite, const Options& options) {
             && report(ctx, 4).status == SA2_VIEW_STAGE_NONE, "no-stage draw count changed");
         expect(compile_stage(ctx, SA2_STAGE_VERTEX, "invalid").status == SA2_E_CHECK_FAILED && draw() == base,
             "a failed compile lost the built-in picture");
+        // A compile off the thread: frames go on, one runs at a time, and its result is the one of the call that waits.
+        const auto begin = [&](uint32_t kind, const std::string& text) {
+            return sa2_stage_compile_begin(ctx, kind, text.data(), uint32_t(text.size()));
+        };
+        std::vector<char> taken(SA2_STAGE_RECORD_BYTES);
+        uint64_t made = 0;
+        uint32_t told = 0;
+        const auto poll = [&] { return sa2_stage_compile_poll(ctx, &made, taken.data(), uint32_t(taken.size()), &told); };
+        const auto wait = [&] {
+            uint32_t frames_meanwhile = 0;
+            int32_t status = SA2_OK;
+            const auto until = GetTickCount64() + 120000;
+            while ((status = poll()) == SA2_OK && !told) {
+                expect(GetTickCount64() < until, "a compile off the thread did not end");
+                expect(draw() == base, "a running compile changed a frame");
+                ++frames_meanwhile;
+            }
+            std::cout << "off the thread: " << frames_meanwhile << " frames during the compile" << std::endl;
+            return status;
+        };
+        expect(poll() == SA2_E_WRONG_STATE, "a poll without a compile was answered");
+        expect(begin(SA2_STAGE_VERTEX, "") == SA2_E_INVALID_ARGUMENT && poll() == SA2_E_WRONG_STATE, "an empty stage was begun");
+        api(ctx, begin(SA2_STAGE_VERTEX, vertex));
+        expect(begin(SA2_STAGE_VERTEX, vertex) == SA2_E_WRONG_STATE && sa2_stage_compile(ctx, SA2_STAGE_VERTEX, vertex.data(),
+                uint32_t(vertex.size()), &made, taken.data(), uint32_t(taken.size()), &told) == SA2_E_WRONG_STATE,
+            "two compiles at once");
+        api(ctx, wait());
+        const auto own = made; // a further poll clears made
+        const auto alone = compile_stage(ctx, SA2_STAGE_VERTEX, vertex).record, thread = Json::parse(taken.data());
+        expect(own > f && thread.at("handle").dump() == std::to_string(own) && poll() == SA2_E_WRONG_STATE, "the result was not taken once");
+        for (const char* key : {"stage_sha256", "compiler", "passes", "core_passes", "view_passes", "view_core_passes"})
+            expect(alone.at(key).dump() == thread.at(key).dump(), "a compile off the thread made another program");
+        api(ctx, attach(1, own, 0, 4096, d));
+        draw();
+        const auto ran = report(ctx, frames.frame);
+        expect(ran.status == SA2_VIEW_STAGE_RAN && ran.draw.vertex_stage == own && ran.draw.user_pixel_invocations, "a stage of the thread did not draw");
+        api(ctx, attach(1, 0, 0));
+        api(ctx, sa2_stage_release(ctx, own));
+        api(ctx, begin(SA2_STAGE_VERTEX, "invalid"));
+        expect(wait() == SA2_E_CHECK_FAILED && !made && told && draw() == base, "a failed compile off the thread kept something");
         expect(sa2_view_stages_set(ctx, 1, v, 0, 100, nullptr, 0, nullptr, 0) == SA2_E_INVALID_ARGUMENT,
             "missing declared vertex array accepted");
         const std::vector<sa2_pane> repeated{make(1, set, 0, 0, 320, 360, q), make(1, set, 320, 0, 320, 360, q)};
@@ -3655,6 +3695,7 @@ void run_view_stages(Suite& suite, const Options& options) {
             api(ctx, sa2_drain(ctx, 60000));
             expect(report(ctx, id).status == SA2_VIEW_STAGE_RAN, "loss preceded completion");
         }
+        api(ctx, sa2_stage_compile_begin(ctx, SA2_STAGE_VERTEX, vertex.data(), uint32_t(vertex.size()))); // it runs when the device goes
         api(ctx, sa2_remove_device(ctx));
         if (point == 1) {
             const auto ms = old.wait_end();
@@ -3672,6 +3713,10 @@ void run_view_stages(Suite& suite, const Options& options) {
         api(ctx, sa2_recover(ctx, answer, sizeof(answer), &bytes));
         expect(sa2_view_stages_set(ctx, 1, 0, f, 4096, nullptr, 0, nullptr, 0) != SA2_OK, "retired handle survived recovery");
         expect(!id || sa2_view_stage_report(ctx, id, &lost) != SA2_OK, "a lost frame's report survived recovery");
+        uint64_t dropped = 0;
+        std::vector<char> none(SA2_STAGE_RECORD_BYTES);
+        expect(sa2_stage_compile_poll(ctx, &dropped, none.data(), uint32_t(none.size()), &bytes) == SA2_E_WRONG_STATE && !dropped,
+            "a compile for the lost device survived recovery");
         expect(old.left() == 0, "recovery kept an object of the lost device");
         std::cout << "WARP recovery: device restored, nothing left of the lost one" << std::endl;
         ++input.sequence; ++input.device_epoch; ++input.surface_generation;
@@ -3683,6 +3728,7 @@ void run_view_stages(Suite& suite, const Options& options) {
         const auto repeated = compile(ctx, SA2_STAGE_FRAGMENT, fragment);
         expect(sa2_view_stages_set(ctx, 1, 0, repeated, 4096, nullptr, 0, nullptr, 0) == SA2_E_WRONG_STATE,
             "lost stage was not quarantined");
+        api(ctx, sa2_stage_compile_begin(ctx, SA2_STAGE_VERTEX, vertex.data(), uint32_t(vertex.size()))); // and at the end
         api(ctx, sa2_scene_unload(ctx));
         api(ctx, sa2_surface_detach(ctx));
         api(ctx, sa2_detach(ctx));

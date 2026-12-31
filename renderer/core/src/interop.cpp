@@ -313,6 +313,7 @@ struct sa2_context {
     // C9 U5: the device's compiled user stages, made by the first sa2_stage_compile; a recovery drops them. Handles
     // count up from 1 and are never reused, not even after a recovery.
     std::unique_ptr<sa2::stages::Registry> stages;
+    std::unique_ptr<sa2::stages::Job> stage_job; // the compile that sa2_stage_compile_begin started
     uint64_t stage_handles = 0;
     sa2::Quarantine stopped;
     ~sa2_context() { if (completion) CloseHandle(completion); }
@@ -960,6 +961,7 @@ int32_t recover(sa2_context* ctx, char* buffer, uint32_t buffer_size, uint32_t* 
     if (ctx->scene) require(ctx->scene->product.removed() && ctx->scene->product.device_epoch() == ctx->device_epoch,
         "the scene's device epoch differs from the context's", SA2_E_WRONG_STATE);
     if (ctx->scene) ctx->scene->product.stage_lost(ctx->stopped);
+    ctx->stage_job.reset(); // waits for a running compile: it works for the lost device
     // Keep the retired stage resources and render targets alive through
     // release of the retired command lists and queues (owned by fresh).
     std::unique_ptr<Chain> chain;
@@ -1093,6 +1095,19 @@ void scene_surface(sa2_context* ctx, uint64_t frame) {
     if (scene.record.trace.size() > traced && target.present_count())
         scene.surface_trace.presented(traced, target.generation(), *target.present_count());
     surface_statistics(ctx, scene);
+}
+}
+
+namespace {
+// The end of a compile: its record for the caller, and the handle if it made one.
+int32_t stage_told(sa2_context* ctx, int32_t status, uint64_t handle, Json result, uint64_t* out_handle, char* record,
+                   uint32_t record_size, uint32_t* out_record_size) {
+    const std::string error = result.at("error").string();
+    write_json(sa2::stages::fit_record(std::move(result), record_size - 1), record, record_size, out_record_size);
+    if (status != SA2_OK) throw Failure(status, std::string(sa2::stages::CompileFailed) + ": " + error);
+    ctx->stage_handles = handle;
+    *out_handle = handle;
+    return SA2_OK;
 }
 }
 
@@ -1578,6 +1593,7 @@ int32_t sa2_detach(sa2_context* ctx) {
         for (const auto& slot : ctx->slots) require(!slot.resource, "slots remain registered", SA2_E_WRONG_STATE);
         require(ctx->textures.empty(), "created textures remain unreleased", SA2_E_WRONG_STATE);
         require_drained(ctx);
+        ctx->stage_job.reset(); // waits for a running compile, which uses the device
         if (ctx->callback_registered) {
             const auto hr = ctx->info_queue->UnregisterMessageCallback(ctx->callback_cookie);
             if (FAILED(hr) && !removed(ctx)) check_hr(ctx->device.Get(), hr, "UnregisterMessageCallback");
@@ -2211,16 +2227,45 @@ int32_t sa2_stage_compile(sa2_context* ctx, uint32_t kind, const char* hlsl_utf8
         const auto refusal = sa2::stages::text_refusal(hlsl_utf8, hlsl_size);
         require(refusal.empty(), refusal.c_str());
         live(ctx);
+        require(!ctx->stage_job, "a compile that was begun is not taken yet", SA2_E_WRONG_STATE);
         if (!ctx->stages) ctx->stages = std::make_unique<sa2::stages::Registry>(ctx->device.Get());
         const uint64_t handle = ctx->stage_handles + 1;
         Json result;
         const int32_t status = ctx->stages->compile(kind, std::string_view(hlsl_utf8, hlsl_size), handle, result);
-        const std::string error = result.at("error").string();
-        write_json(sa2::stages::fit_record(std::move(result), record_size - 1), record, record_size, out_record_size);
-        if (status != SA2_OK) throw Failure(status, std::string(sa2::stages::CompileFailed) + ": " + error);
-        ctx->stage_handles = handle;
-        *out_handle = handle;
+        return stage_told(ctx, status, handle, std::move(result), out_handle, record, record_size, out_record_size);
+    });
+}
+
+int32_t sa2_stage_compile_begin(sa2_context* ctx, uint32_t kind, const char* hlsl_utf8, uint32_t hlsl_size) {
+    return invoke(ctx, "sa2_stage_compile_begin", [&] {
+        context(ctx);
+        require(kind == SA2_STAGE_VERTEX || kind == SA2_STAGE_FRAGMENT, "kind must be SA2_STAGE_VERTEX or SA2_STAGE_FRAGMENT");
+        const auto refusal = sa2::stages::text_refusal(hlsl_utf8, hlsl_size);
+        require(refusal.empty(), refusal.c_str());
+        live(ctx);
+        require(!ctx->stage_job, "one compile runs at a time", SA2_E_WRONG_STATE);
+        if (!ctx->stages) ctx->stages = std::make_unique<sa2::stages::Registry>(ctx->device.Get());
+        ctx->stage_job = std::make_unique<sa2::stages::Job>(ctx->device.Get(), kind, std::string(hlsl_utf8, hlsl_size), ctx->stages->common());
         return SA2_OK;
+    });
+}
+
+int32_t sa2_stage_compile_poll(sa2_context* ctx, uint64_t* out_handle, char* record, uint32_t record_size, uint32_t* out_record_size) {
+    if (out_handle) *out_handle = 0;
+    if (out_record_size) *out_record_size = 0;
+    return invoke(ctx, "sa2_stage_compile_poll", [&]() -> int32_t {
+        context(ctx);
+        require(out_handle && record && out_record_size, "null handle output, record buffer or record size output");
+        require(record_size >= SA2_STAGE_RECORD_BYTES, "record_size must be at least SA2_STAGE_RECORD_BYTES");
+        require(ctx->stage_job != nullptr, "no compile was begun", SA2_E_WRONG_STATE);
+        live(ctx);
+        if (!ctx->stage_job->ended()) return SA2_OK;
+        const auto job = std::move(ctx->stage_job);
+        const auto built = job->take();
+        const uint64_t handle = ctx->stage_handles + 1;
+        Json result;
+        const int32_t status = ctx->stages->adopt(*built, handle, result);
+        return stage_told(ctx, status, handle, std::move(result), out_handle, record, record_size, out_record_size);
     });
 }
 

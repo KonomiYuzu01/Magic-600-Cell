@@ -1076,6 +1076,14 @@ static_assert(sizeof(sa2_stage_frame) == 64, "sa2_stage_frame requires the x64 A
 #endif
 
 SA2_API int32_t sa2_stage_compile(sa2_context* ctx, uint32_t kind, const char* hlsl_utf8, uint32_t hlsl_size, uint64_t* out_handle, char* record, uint32_t record_size, uint32_t* out_record_size);
+/* The same compile off the caller's thread (additive in ABI 12). sa2_stage_compile_begin copies the text, starts one
+ * worker and returns at once; the text is refused there as sa2_stage_compile refuses it. sa2_stage_compile_poll, called
+ * on the context's thread, answers SA2_OK with *out_handle 0 and *out_record_size 0 while the worker runs, and once,
+ * after it has ended, what sa2_stage_compile would have answered. One compile runs at a time: a second begin and a
+ * sa2_stage_compile before the poll that took the result answer SA2_E_WRONG_STATE, and so does a poll with none begun.
+ * DXC cannot be stopped: sa2_recover and sa2_detach wait for the worker and drop its result. */
+SA2_API int32_t sa2_stage_compile_begin(sa2_context* ctx, uint32_t kind, const char* hlsl_utf8, uint32_t hlsl_size);
+SA2_API int32_t sa2_stage_compile_poll(sa2_context* ctx, uint64_t* out_handle, char* record, uint32_t record_size, uint32_t* out_record_size);
 SA2_API int32_t sa2_scene_stages(sa2_context* ctx, uint64_t vertex_stage, uint64_t fragment_stage, uint32_t overdraw, const uint32_t* vertex_arrays, uint32_t vertex_count, const uint32_t* fragment_arrays, uint32_t fragment_count);
 SA2_API int32_t sa2_stage_report(sa2_context* ctx, sa2_stage_frame* out);
 SA2_API int32_t sa2_stage_release(sa2_context* ctx, uint64_t handle);
@@ -1107,6 +1115,9 @@ typedef struct sa2_view_stage_frame {
     uint32_t reserved;
     sa2_stage_frame draw;
 } sa2_view_stage_frame;
+#ifdef __cplusplus
+static_assert(sizeof(sa2_view_stage_frame) == 88, "sa2_view_stage_frame requires the x64 ABI");
+#endif
 SA2_API int32_t sa2_view_stages_set(sa2_context* ctx, uint64_t view, uint64_t vertex_stage, uint64_t fragment_stage, uint32_t overdraw, const uint32_t* vertex_arrays, uint32_t vertex_count, const uint32_t* fragment_arrays, uint32_t fragment_count);
 SA2_API int32_t sa2_view_stage_report(sa2_context* ctx, uint64_t frame_id, sa2_view_stage_frame* out);
 
