@@ -13,6 +13,8 @@
 //!   and [`base_types`], [`type_constructors`], [`type_indices`], [`constructors`], [`indexed_operations`],
 //!   [`precisions`], [`effect_names`], [`capability_names`] and [`orders`] the other names lowering reads.
 //!
+//! A stage module may hold GLSL in place of declarations ([`glsl`]; RPI.68).
+//!
 //! For the authoring services (LP4, EV1.2; M7 deferred them, PHS.21) a parsed file also keeps its comments and
 //! whitespace ([`ast::Trivia`]) and, for each recovery hole, what the parser read of the broken declaration
 //! ([`ast::RecoveredDecl`]); [`lexemes`] gives the tokens the parser reads, [`pinned`] the byte check alone and
@@ -22,6 +24,7 @@
 
 pub mod ast;
 mod format;
+pub mod glsl;
 mod lex;
 mod lower;
 mod parse;

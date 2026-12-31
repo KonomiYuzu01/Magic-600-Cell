@@ -41,7 +41,7 @@ pub struct ParsedFile {
 pub enum TriviaKind {
     /// A run of spaces, tabs and newlines.
     Whitespace,
-    /// A `#` comment, up to its line's end and without the newline.
+    /// A `#` comment, up to its line's end and without the newline. In a stage's GLSL, a `//` or a `/* */` comment.
     Comment,
 }
 
@@ -142,6 +142,8 @@ pub struct StageHeader {
     pub ops: String,
     pub overdraw: String,
     pub inputs: Vec<(Name, String)>,
+    /// The GLSL that is the rest of the file, when the header ends with `glsl` (RPI.68). The file then has no items.
+    pub glsl: Option<crate::glsl::Glsl>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

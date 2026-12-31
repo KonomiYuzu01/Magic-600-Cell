@@ -45,7 +45,7 @@ pub fn parse(bytes: &[u8]) -> ParsedFile {
     file.trivia = trivia;
     let mut p =
         Parser { tokens, pos: 0, trail: Vec::new(), scopes: Vec::new(), closures: 0, partial: Partial::default() };
-    if let Err(problem) = p.header(&mut file) {
+    if let Err(problem) = p.header(source, &mut file) {
         file.diagnostics.push(problem.into());
         return file;
     }
@@ -251,7 +251,7 @@ impl Parser {
     }
 
     /// `edition "6cs-1";` and `module name requires [..];`. The edition is refused as soon as its string is read.
-    fn header(&mut self, file: &mut ParsedFile) -> R<()> {
+    fn header(&mut self, source: &str, file: &mut ParsedFile) -> R<()> {
         if !self.at("edition") {
             let first = self.tok().span;
             return Err(Problem {
@@ -273,7 +273,8 @@ impl Parser {
         self.expect(";")?;
         let start = self.tok().span;
         if self.accept("stage") {
-            // A stage module (LG5.12, RPI.68; LP2 draft): `stage vertex name ops 12 overdraw 1 inputs [a: 4];`.
+            // A stage module (LG5.12, RPI.68; LP2 draft): `stage vertex name ops 12 overdraw 1 inputs [a: 4];`, or
+            // with `glsl;` at its end and then GLSL.
             if !self.at("vertex") && !self.at("fragment") {
                 return Err(self.unexpected("expected the stage's kind, `vertex` or `fragment`"));
             }
@@ -292,8 +293,16 @@ impl Parser {
                     Ok((input, p.natural()?))
                 })?;
             }
+            let in_glsl = self.at("glsl");
+            if in_glsl {
+                if !inputs.is_empty() {
+                    return Err(self.unexpected("a stage in GLSL takes no `inputs`"));
+                }
+                self.take();
+            }
             self.expect(";")?;
-            let stage = Some(StageHeader { kind, ops, overdraw, inputs });
+            let glsl = if in_glsl { Some(self.glsl(source)?) } else { None };
+            let stage = Some(StageHeader { kind, ops, overdraw, inputs, glsl });
             file.module = Some(ModuleHeader { name, requires: Vec::new(), stage, loc: Loc(self.since(start)) });
             return Ok(());
         }
@@ -304,6 +313,15 @@ impl Parser {
         self.expect(";")?;
         file.module = Some(ModuleHeader { name, requires, stage: None, loc: Loc(self.since(start)) });
         Ok(())
+    }
+
+    /// The GLSL after a stage header that ends with `glsl;`, to the end of the file (RPI.68).
+    fn glsl(&mut self, source: &str) -> R<crate::glsl::Glsl> {
+        let from = self.tokens[self.pos.saturating_sub(1)].span.end;
+        let tokens = self.tokens.split_off(self.pos);
+        let out = crate::glsl::parse(&source[from..], &tokens);
+        self.tokens.extend(tokens.last().cloned());
+        out.map_err(|refusal| Problem { code: UNEXPECTED_TOKEN, message: refusal.message, span: refusal.span })
     }
 
     fn item(&mut self) -> R<Item> {
