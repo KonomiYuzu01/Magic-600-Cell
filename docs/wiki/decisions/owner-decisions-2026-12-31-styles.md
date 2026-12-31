@@ -65,3 +65,13 @@ The owner looked at the four drawings on the same morning.
 Both Paper styles get shaders for real texture and more detail. The owner added that a shader alone is not enough: forms and parts gain detail as well.
 
 The six styles are the main part of the art round, and its preparation starts now: the inventory of parts, the format of a style file and the shared materials.
+
+## All four are passed (styles-passed)
+
+Later the same morning the owner looked at the second version of the four drawings: "all four are passed, and I now agree with the direction". In it the bold Graphite style is drawn as thirty-five layers made like a chip, without the machine, and the living water has a particle effect along the rim of its disc that bursts once at the commit.
+
+The order from here, as the owner set it:
+
+- No style is built into the program yet. The present work is saved first.
+- Next come still pictures of the whole program in these styles, with everything in it that the finished window holds. The owner looks at them first.
+- The program is made into the product directly after the round of the ADR changes.
