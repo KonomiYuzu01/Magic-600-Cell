@@ -1421,6 +1421,16 @@ fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
     unpressed(&p);
     let (code, said) = p.verdict("none.json");
     assert_eq!(code, 2, "no press of the solver: {said}");
+    // The log has the input, and the driver's channel lost the press. So nobody knows that there was none.
+    let p = Played::new("editor-ej-lost", "run1/EJ/1", "EJ", "m5_editor");
+    p.edit(|_, choices, log| {
+        let row = log.iter().position(|r| r.get("action").is_some_and(|a| a.get("key") == Some(&text("Enter")))).unwrap() + 1;
+        let press = v(choices.iter().find(|r| is(r, "press") && v(r, "row") == &int(row)).unwrap(), "press").clone();
+        choices.retain(|r| r.get("press") != Some(&press));
+    });
+    let (code, val, _) = p.run_unit("lost.json");
+    assert_eq!((code, v(&val, "verdict"), v(&val, "general")), (4, &text("Unprovable"), &text("Unprovable")), "{}", val.canonical());
+    assert!(v(&val, "missing").canonical().contains("a driver input without its press"), "{}", val.canonical());
 }
 
 #[test]

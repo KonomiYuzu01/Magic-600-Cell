@@ -408,7 +408,9 @@ fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -
 
 /// G5: every commit has one press of the solver of its own. What contradicts that is found first, also behind a commit of which
 /// something is missing.
-fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64, task: &str) -> Result<()> {
+/// `whole` says that nothing of the record is missing. The code editor's own key is found among the driver's presses alone. Where one of
+/// those can be missing, its absence proves nothing, and the press that is found instead can be that of another commit.
+fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64, task: &str, whole: bool) -> Result<()> {
     let (mut used, mut rollback, mut open) = (BTreeSet::new(), None::<(String, u64)>, None);
     // The rows of each launch: the program's, the driver's and its inputs.
     let mut launches = BTreeMap::new();
@@ -474,8 +476,9 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
         let lo = mine.iter().filter(|r| is(r, "look")).filter_map(|r| nat(r, "at").ok()).filter(|&t| t <= at).max().unwrap_or(0);
         let receipts = mine.iter().copied().filter(|r| is(r, "pressed"));
         match m1::taken(mine.iter().copied().filter(|r| is(r, "press")), receipts, &heard, lo, at) {
-            Ok(press) => ensure(used.insert((launch, 1, nat(press, "press")?)), "a press that another commit has"),
-            Err(m1::Outcome::Failed) => Err(bad("no press of the solver")),
+            Ok(press) if used.insert((launch, 1, nat(press, "press")?)) => Ok(()),
+            Ok(_) if whole => Err(bad("a press that another commit has")),
+            Err(m1::Outcome::Failed) if whole => Err(bad("no press of the solver")),
             _ => Err(missing("the window named no press")),
         }
     };
@@ -777,10 +780,11 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
 
         // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
         let ends = || general_ends(&sbodies, &cbodies);
+        let whole = gap.cut.is_none();
         let general = |into: &mut Option<Failure>| -> Result<()> {
             let ended = ends();
             if ended.as_ref().is_err_and(|f| f.exit == 2) { return ended; }
-            let commits = general_commits(&main_rep, &sbodies, &cbodies, prepared, &task);
+            let commits = general_commits(&main_rep, &sbodies, &cbodies, prepared, &task, whole);
             hold(into, ended)?;
             hold(into, commits)
         };
@@ -968,7 +972,7 @@ mod tests {
         let turn = row("turn", &[("number", int(502)), ("epoch", int(13)), ("caller", text("shell")),
             ("row", text("jumble.twist.menu")), ("after", text("main"))]);
         let report = object([("entries", Value::Array(vec![turn]))]);
-        general_commits(&report, &rows, &choices, 501, "EJ").unwrap();
+        general_commits(&report, &rows, &choices, 501, "EJ", true).unwrap();
     }
 
     /// A report that does not say how many notes it could not place leaves the origin of every macro open.
@@ -978,6 +982,36 @@ mod tests {
         assert!(check_imported(&report("ignored_notes", int(0))).is_ok());
         for (name, ignored) in [("another name", int(0)), ("ignored_notes", Value::Null), ("ignored_notes", int(1))] {
             assert_eq!(check_imported(&report(name, ignored)).unwrap_err().exit, 4);
+        }
+    }
+
+    /// Two commits by the code editor's own key, and the driver's presses that are kept. Only a whole record proves a fault by what is
+    /// not in it.
+    #[test]
+    fn a_press_that_can_be_missing_proves_no_fault() {
+        let row = |kind: &str, at: u64, fields: &[(&str, Value)]| {
+            let all = [("kind", text(kind)), ("launch", int(1)), ("at", int(at)), ("seq", int(at))].into_iter().chain(fields.iter().cloned());
+            Value::Object(all.map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let command = "operation.execute";
+        let mut rows = vec![row("opening", 1, &[("opening", int(1)), ("epoch", int(7))])];
+        for (id, at) in [(1, 20), (2, 40)] {
+            rows.push(row("begin", at, &[("id", int(id)), ("work", text("dispatch")), ("opening", int(1))]));
+            rows.push(row("dispatch", at + 1, &[("id", int(id)), ("row", text(&sha256_hex(command.as_bytes()))), ("press", int(0)), ("events", int(0))]));
+            rows.push(row("action", at + 2, &[("id", int(id)), ("work", text("dispatch")), ("order", int(id)), ("state", int(id))]));
+        }
+        let entry = |id: u64| row("word", 0, &[("number", int(id)), ("epoch", int(7)), ("caller", text("shell")), ("row", text(command)), ("after", int(id))]);
+        let report = object([("entries", Value::Array(vec![entry(1), entry(2)]))]);
+        let sent = |id: u64, at: u64| vec![row("press", at, &[("press", int(id)), ("keys", int(1))]), row("pressed", at + 1, &[("press", int(id))])];
+        let judged = |choices: &[Vec<Value>], whole: bool| {
+            general_commits(&report, &rows, &choices.concat(), 0, "EJ", whole).map_err(|f| (f.exit, f.detail))
+        };
+        let look = |at: u64| vec![row("look", at, &[])];
+        judged(&[look(5), sent(1, 10), look(25), sent(2, 30)], true).unwrap();
+        for (what, choices) in [("no press of the solver", [look(5), sent(1, 10), look(25)]), ("a press that another commit has", [look(5), sent(1, 10), vec![]])] {
+            let said = |why: &str| Err((if why == what { 2 } else { 4 }, format!("action 2 ({command}): {why}")));
+            assert_eq!(judged(&choices, true), said(what));
+            assert_eq!(judged(&choices, false), said("the window named no press"));
         }
     }
 
@@ -1003,7 +1037,7 @@ mod tests {
         let entry = row("layout_change", 0, &[("number", int(1)), ("epoch", int(7)), ("caller", text("shell")), ("row", text(command)),
             ("before", text("same")), ("after", text("same")), ("stored_layout", Value::Bool(true))]);
         let report = object([("entries", Value::Array(vec![entry]))]);
-        let judged = |rows: &[Value], choices: &[Value]| general_commits(&report, rows, choices, 0, "M5").map_err(|f| (f.exit, f.detail));
+        let judged = |rows: &[Value], choices: &[Value]| general_commits(&report, rows, choices, 0, "M5", true).map_err(|f| (f.exit, f.detail));
         judged(&rows, &choices).unwrap();
         let named = |at: usize, key: &str, to: Value| {
             let mut rows = rows.to_vec();

@@ -32,6 +32,8 @@ enum Step {
     Preview(usize, usize),
     /// The return to the checkpoint that was saved before the last action.
     Return,
+    /// A checkpoint is saved.
+    Mark,
 }
 
 fn int(n: usize) -> Value {
@@ -148,6 +150,7 @@ impl Played {
                     let word = played.back();
                     played.act("return", "session.checkpoint.restore", Value::Null, &word, 0);
                 }
+                Step::Mark => played.act("record", "session.checkpoint.save", Value::Null, &[], 0),
                 Step::Keys(count) => (0..count).for_each(|_| { played.key("Down"); }),
                 Step::Note => played.save("notes.6cs"),
                 Step::Copied => {
@@ -270,7 +273,8 @@ impl Played {
         let number = self.entries.len() + 1;
         self.entries.push(object([
             ("after", text(self.state.digest())), ("before", before), ("caller", text("shell")), ("domain", text("full")),
-            ("effect_size", int(word.len())), ("epoch", int(epoch)), ("history", text(if kind == "protection" { "none" } else { "moves" })),
+            ("effect_size", int(word.len())), ("epoch", int(epoch)),
+            ("history", text(if matches!(kind, "protection" | "record") { "none" } else { "moves" })),
             ("import", Value::Null), ("kind", text(kind)), ("literal", hash(&ints(word).canonical())), ("number", int(number)),
             ("orbits", Value::Array(vec![])), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
             ("steps", ints(word)), ("target", Value::Null),
@@ -284,7 +288,7 @@ impl Played {
         let state = text(self.state.digest());
         self.host("action", [("id", int(id)), ("order", int(order)), ("state", state), ("work", text("dispatch"))]);
         self.end("dispatch", id, "committed");
-        if kind != "protection" { self.revision(order); }
+        if !matches!(kind, "protection" | "record") { self.revision(order); }
     }
 
     /// The solver runs the tool, sees the preview that it gives and commits it.
@@ -315,9 +319,9 @@ impl Played {
         preview
     }
 
-    /// The word that takes the last action back.
+    /// The word that takes the last move back.
     fn back(&self) -> Vec<i64> {
-        v(self.entries.last().unwrap(), "steps").as_array().unwrap().iter().rev().map(|m| -m.as_i64().unwrap()).collect()
+        v(self.entries.iter().rfind(|e| !is(e, "record")).unwrap(), "steps").as_array().unwrap().iter().rev().map(|m| -m.as_i64().unwrap()).collect()
     }
     fn undo(&mut self) {
         let (gone, word) = (self.entries.len(), self.back());
@@ -864,6 +868,31 @@ fn line_4_tells_where_nobody_knows_the_inputs_to_the_next_preview() {
     // Behind the last orbit there is nothing to count. A fourth orbit is none of run 1.
     let more = [MIDDLE, large, Step::Star(23, 0)];
     Played::new(&more, &[large, MIDDLE, Step::Star(22, 2), Step::Return, Step::Keys(20)], false).lines([Passed; 4]);
+}
+
+/// The solved puzzle is also where the scramble began. A return ends there without taking anything of the start back where the solver
+/// had saved the checkpoint, and by that had solved the puzzle before.
+#[test]
+fn a_return_to_the_solvers_own_solved_checkpoint_takes_nothing_of_the_start() {
+    let solved = [SMALL, MIDDLE];
+    let play = |rest: &[Step]| Played::new(&solved, &[&solved, rest].concat(), false);
+    let away = [Step::Star(22, 5), Step::Return];
+    let own = play(&[Step::Mark, away[0], away[1]]);
+    own.lines([Passed; 4]);
+    // No checkpoint was there, or it was saved later or somewhere else.
+    for (name, steps) in [
+        ("none", vec![away[0], away[1]]), ("later", vec![away[0], away[1], Step::Mark]),
+        ("elsewhere", vec![away[0], Step::Mark, away[1]]),
+    ] {
+        let judged = play(&steps).judge();
+        assert!(judged.lines[1] == Failed && judged.failed.iter().any(|why| why.contains("took back what the start had")), "{name}: {:?}", judged.failed);
+    }
+    // The start had such a checkpoint too, and the journal does not say which of the two the return named.
+    let mut both = own;
+    let mut first = both.entries.iter().find(|e| v(e, "row") == &text("session.checkpoint.save")).unwrap().clone();
+    set(&mut first, "number", int(0));
+    both.entries.insert(0, first);
+    both.only(2, Unprovable);
 }
 
 #[test]

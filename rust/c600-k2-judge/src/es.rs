@@ -252,6 +252,13 @@ fn boundary(unit: &Unit, model: &Model, commits: &[Commit], history: &Check<Hist
         // An undo of the solver's own entry can end at the solved puzzle, where the scramble began.
         let own = n(entry, "target").is_ok_and(|to| to > unit.prepared);
         let away = !commit && !own && scramble.is_some_and(|s| s.get("before") == entry.get("after")) && entry.get("before") != entry.get("after");
+        // So can the return to a checkpoint. Where the solver saved it, they had been there already, and it took back only what they did since.
+        let saved = |start: bool| unit.entries().any(|e| s(e, "row") == Ok("session.checkpoint.save") && e.get("after") == entry.get("after")
+            && n(e, "number").is_ok_and(|kept| kept < number && (kept <= unit.prepared) == start));
+        let away = away && !(is(entry, "return") && saved(false));
+        if is(entry, "return") && saved(true) && saved(false) {
+            told.add(2, Unprovable, format!("nobody knows whether action {number} went back to a checkpoint of the start or to the solver's own"));
+        }
         if at(Some(entry), "target") || at(entry.get("partial"), "entry") || is(entry, "reset") || away {
             told.add(2, Failed, format!("action {number} took back what the start had"));
         }
