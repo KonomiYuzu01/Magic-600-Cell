@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
-    HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Status, Table,
-    Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW,
-    LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Stands, Status,
+    Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -339,7 +339,8 @@ fn the_live_session_is_saved_at_exit_with_its_open_documents() {
 }
 
 /// ADR-D01.81 and revision 6's R-2: opening and compiling a log change no live state; a compile result names the
-/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state.
+/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state. What an opening adds to
+/// the solve is the file's place in the box, one record (ADR-D01.79).
 #[test]
 fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log() {
     let files = MemFiles::new();
@@ -361,7 +362,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
 
     let mut b = fixture(&files, "{}");
     b.commit(&[5]);
-    let before = b.live();
+    let mut before = b.live();
     for (file, bound) in [(LOG_FILE, true), ("logs/bad.c600log", false)] {
         let opened = b.press(DOCUMENT_OPEN_ROW, json::object([("file", text(file))]));
         assert_eq!(b.answer(&opened).get("document"), Some(&text(file)));
@@ -371,6 +372,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
         assert_eq!(compiled.get("bound"), Some(&Value::Bool(bound)), "{file}");
         let state = if bound { text(&a.digest()) } else { Value::Null };
         assert_eq!(compiled.get("state"), Some(&state), "{file}");
+        (before.1.workspace, before.2) = (before.1.workspace + 1, before.2 + 1);
         assert_eq!(b.live(), before, "{file}");
     }
 }
@@ -475,7 +477,7 @@ fn a_redo_past_a_node_off_the_undo_stacks_converts_as_a_select() {
 }
 
 /// A layout that a script gave has shares such as 0.6, and another record a size such as 1.25: the session's log is written with
-/// them, in either history, and reads back with the same numbers.
+/// them, in either history and in what the desk comes to, and reads back with the same numbers.
 #[test]
 fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     let files = MemFiles::new();
@@ -496,13 +498,23 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     for (order, row) in [(1000, "work.layout.set"), (1001, "tool.fixture.inspect")] {
         history.transactions.push(Transaction { order, row: row.into(), ..kept.clone() });
     }
+    kept.records[0].name = "mine".into();
+    history.transactions.push(Transaction { order: 1002, history: Some(Stands::Desk), ..kept });
     let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
     assert_eq!(log.layout_history.len(), 1, "the layout's step stands in its own history");
     let bytes = c600_log::write(&log).unwrap();
     let read = c600_log::read(&bytes).unwrap();
     let LayoutAction::Step(step) = &read.layout_history[0].action else { panic!("no step") };
-    let Some(MoveAction::Workspace(node)) = read.moves.last().map(|entry| &entry.action) else { panic!("no record") };
-    for value in [&step.value, &node.value] {
+    let [.., MoveAction::Workspace(node), MoveAction::Workspace(desk)] =
+        &read.moves.iter().map(|entry| entry.action.clone()).collect::<Vec<_>>()[..]
+    else {
+        panic!("no record")
+    };
+    assert_eq!(
+        (node.value.get("row"), desk.value.get("row")),
+        (Some(&text("tool.fixture.inspect")), Some(&Value::Null))
+    );
+    for value in [&step.value, &node.value, &desk.value] {
         let payload =
             value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
         assert_eq!(

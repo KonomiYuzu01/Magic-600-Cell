@@ -116,7 +116,7 @@ public sealed class SolveFind
         switch (answer)
         {
             case SolveTold<OrbitPart> when line == null: next = null; return first!.Left == 0 ? (orbit + ": nothing is unfinished", false) : ($"{orbit}: {SolveRail.NotKnown}", true);
-            case SolveTold<OrbitPart> when next == wanted && show(line!.Position): next = null; return ($"{orbit}: {Found.PieceWord(line.Position)}, {first!.Left?.ToString() ?? SolveRail.NotKnown} unfinished", false);
+            case SolveTold<OrbitPart> when next == wanted && show(line!.Position): (next, Place) = (null, null); return ($"{orbit}: {Found.PieceWord(line.Position)}, {first!.Left?.ToString() ?? SolveRail.NotKnown} unfinished", false);
             case SolveUntold<OrbitPart> { Reason: { Code: not SolveRequests.Stale } reason }: return Refuse(reason.Why);
         }
         return Wait();

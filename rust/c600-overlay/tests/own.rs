@@ -436,7 +436,7 @@ fn n3_a_script_change_goes_back_and_forth_under_a_copy() {
     store.commit(store.prepare(next).unwrap()).unwrap();
     for (back, density) in [(true, None), (false, Some("compact")), (true, None), (false, Some("compact"))] {
         let one = OverlayStep { order: 2, action: 1, back, change: done.change.clone() };
-        let (next, laid) = step(&over(store.overlay()), store.overlay(), &one).unwrap();
+        let (next, laid) = step(&over(store.overlay()), store.overlay(), &one, &[]).unwrap();
         assert_eq!((next.theme.density.as_deref(), content(&next).as_str()), (density, one.to()));
         assert_eq!(laid.tools.values().collect::<Vec<_>>(), [&mine]);
         store.commit(store.prepare(next).unwrap()).unwrap();
@@ -446,7 +446,7 @@ fn n3_a_script_change_goes_back_and_forth_under_a_copy() {
     let shipped = take_back(store.overlay(), "words").unwrap();
     store.commit(store.prepare(shipped).unwrap()).unwrap();
     let one = OverlayStep { order: 2, action: 1, back: true, change: done.change };
-    let (next, _) = step(&over(store.overlay()), store.overlay(), &one).unwrap();
+    let (next, _) = step(&over(store.overlay()), store.overlay(), &one, &[]).unwrap();
     assert_eq!(next, Overlay::default());
 }
 

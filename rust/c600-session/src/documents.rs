@@ -47,6 +47,9 @@
 pub mod backup;
 pub(crate) mod generation;
 mod links;
+mod pictures;
+mod shelves;
+mod summary;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
@@ -59,16 +62,18 @@ use c600_command::assistance::Import;
 use c600_command::customisation::OVERLAY_PREFIX;
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
-    MacroSnap, Made, Reserved, SESSION_DOCUMENT,
+    MacroSnap, Made, Opened, Reserved, BOX_PREFIX, SESSION_DOCUMENT,
 };
-use c600_command::layer::macro_notes::NOTE_PREFIX;
-use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
-use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
+use c600_command::layer::kept::Boxed;
+use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
+use c600_command::layer::own_words;
+use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
 use c600_command::{
-    code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction, TransactionKind,
-    DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
+    class_before, code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction,
+    TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
+use c600_editor::notebook;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, Step};
 use c600_log::c600::{self, Compression};
@@ -83,8 +88,9 @@ use crate::place;
 use crate::types::code;
 
 #[doc(hidden)]
-pub use crate::place::{on_durable_step, on_sync_directory};
+pub use crate::place::{on_durable_step, on_hard_link, on_sync_directory};
 pub use links::Version;
+pub use pictures::PictureState;
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
 const LOG_SUFFIX: &str = ".c600log";
@@ -135,6 +141,8 @@ pub enum Point {
     Placed,
     /// It has what it writes, or what it read.
     Taken,
+    /// One more picture of the notebook that it saves has its name.
+    Pictured,
     /// It is about to give its file the name, as the only one that names a file in that folder.
     Names,
     /// Its file has the name, and it is about to sync the folder. The answer `false` makes that fail.
@@ -255,7 +263,8 @@ static NAMING: Queue<Root> = Queue::new();
 /// documents are held ([`SharedDocuments`]).
 pub trait Files: Send + Sync {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error>;
-    /// Creates a whole file only if the held name is unused. An unreadable entry is an error.
+    /// Creates a whole file only if the held name is unused, or has a beginning of these very bytes, as a stop leaves one on
+    /// a drive without hard links ([`place::take_name`]): that one is ended. An unreadable entry is an error.
     fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
         self.reached(&place.name)?;
         place.folder()?.create(place, bytes).map_err(|e| unwritten(&place.name, e))
@@ -268,6 +277,20 @@ pub trait Files: Send + Sync {
 
     /// Whether something has the name `file`, by the same rule.
     fn exists(&self, file: &str) -> Result<bool, Error>;
+
+    /// `file` as the file system has it: with the letters' case of what exists of it, where names are compared without it
+    /// ([`c600_platform::compared_name`]). A file answers to that name alone. Whatever is not there, and a name that leads
+    /// elsewhere, is given back as it is.
+    fn spelled(&self, file: &str) -> String {
+        file.to_owned()
+    }
+
+    /// Takes the file at `place` away that [`Files::create`] made for an operation that failed since, while it has the bytes
+    /// with the digest `sha256`, and so is no other one.
+    fn discard(&self, place: &Place, sha256: &str) -> Result<(), Error> {
+        self.reached(&place.name)?;
+        place.folder()?.discard(place, sha256).map_err(|e| unwritten(&place.name, e))
+    }
 
     /// The place `file` names, the same for every name that leads there. Its folder is held until the place is dropped, and
     /// `make`, for a write, makes the folders on the way there.
@@ -289,6 +312,26 @@ pub trait Files: Send + Sync {
     /// Opens the folder of the file at `path`, which [`Files::whole_path`] gave, and answers the file's name in it.
     fn reopen(&self, path: &str) -> Result<String, Error> {
         Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{path}` is not open")))
+    }
+
+    /// The folders that the files' names begin with, each with its whole path, the open ones first: for files whose folders
+    /// keep their names over a restart ([`Files::know`]). The file system is not asked.
+    fn folders(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Takes the names that [`Files::folders`] gave at an earlier opening of the session. No folder is opened for that.
+    fn know(&self, _folders: &BTreeMap<String, String>) {}
+
+    /// Reads `file` when it has at most `max` bytes.
+    fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let place = self.place(file, false)?;
+        if let Some(folder) = place.folder {
+            return folder.read_bounded(&place.name, max);
+        }
+        let bytes = self.read(file)?;
+        let large = || Error::new(crate::persist::codes::SIZE, format!("`{file}` > {max} B"));
+        (bytes.len() <= max).then_some(bytes).ok_or_else(large)
     }
 
     /// Reads the file at `place`, which [`Files::place`] gave for `file`.
@@ -373,16 +416,29 @@ impl Files for MemFiles {
 
     fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
         let mut files = self.files();
-        let std::collections::btree_map::Entry::Vacant(entry) = files.entry(place.name.clone()) else {
-            return Ok(false);
-        };
-        entry.insert(bytes.to_vec());
-        Ok(true)
+        let free = files.get(&place.name).is_none_or(|had| begins(had, bytes));
+        if free {
+            files.insert(place.name.clone(), bytes.to_vec());
+        }
+        Ok(free)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
         Ok(self.get(file).is_some())
     }
+
+    fn discard(&self, place: &Place, sha256: &str) -> Result<(), Error> {
+        let mut files = self.files();
+        if files.get(&place.name).is_some_and(|bytes| sha256_hex(bytes) == sha256) {
+            files.remove(&place.name);
+        }
+        Ok(())
+    }
+}
+
+/// Whether a file with the bytes `had` is a beginning of one with `bytes`, and not all of it.
+fn begins(had: &[u8], bytes: &[u8]) -> bool {
+    had.len() < bytes.len() && bytes.starts_with(had)
 }
 
 fn unread(file: &str, error: io::Error) -> Error {
@@ -520,16 +576,25 @@ impl Root {
     /// Writes `bytes` at `name` when nothing has it, and syncs the folder's entry then ([`Files::create`]).
     fn create(&self, place: &Place, bytes: &[u8]) -> io::Result<bool> {
         let path = self.file(&place.at.name)?;
-        match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // Something that does not read, such as a folder, is no beginning of the file and no earlier checkpoint.
+        let begun = |path: &Path| {
+            let mut had = Vec::new();
+            std::fs::File::open(path)?.take(bytes.len() as u64).read_to_end(&mut had).map(|_| begins(&had, bytes))
+        };
+        let there = match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(e) => return Err(e),
-            // Something that does not read, such as a folder, is no earlier checkpoint.
-            Ok(_) => return std::fs::File::open(&path)?.read(&mut [0; 1]).map(|_| false),
-        }
-        // A second name for the new file, unlike a rename, never takes the place of a file that came to be there.
-        self.whole(place, bytes, |new, path| {
-            std::fs::hard_link(new, path)?;
-            std::fs::remove_file(new)?;
+            Ok(_) if begun(&path)? => true,
+            Ok(_) => return Ok(false),
+        };
+        let written = self.whole(place, bytes, |new, path| {
+            if there {
+                begun(path)?.then_some(()).ok_or(io::ErrorKind::AlreadyExists)?;
+                std::fs::rename(new, path)?;
+                place::durable_step("create", path);
+                return self.sync_readback(place, bytes).and_then(|()| self.check());
+            }
+            place::take_name(new, path, bytes)?;
             place::durable_step("create", path);
             self.sync_readback(place, bytes).and_then(|()| self.check()).inspect_err(|_| {
                 // In another folder the name is another file's.
@@ -537,8 +602,25 @@ impl Root {
                     let _ = std::fs::remove_file(path);
                 }
             })
+        });
+        match written {
+            // A file came to be there meanwhile.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            written => written.map(|()| true),
+        }
+    }
+
+    /// Removes the file at `place` while it has the bytes with the digest `sha256` ([`Files::discard`]).
+    fn discard(&self, place: &Place, sha256: &str) -> io::Result<()> {
+        place.naming(|| {
+            let path = self.file(&place.at.name)?;
+            if sha256_hex(&self.read(&place.at.name)?) == sha256 {
+                place::remove_file(&path)?;
+                place::durable_step("discard", &path);
+            }
+            Ok(())
         })?;
-        Ok(true)
+        self.sync()
     }
 }
 
@@ -703,7 +785,7 @@ impl FsFiles {
         let held = || match path.parent() {
             Some(folder) if folder != root.path => {
                 if make {
-                    std::fs::create_dir_all(folder)?;
+                    make_folders(&root.path, folder)?;
                 }
                 let folder = Root::at(folder.to_owned())?;
                 // It is in the root if the root was there when it was held.
@@ -716,6 +798,23 @@ impl FsFiles {
         let folder = held().map_err(|e| if make { unwritten(file, e) } else { unread(file, e) })?;
         Ok((folder, path.file_name().and_then(|name| name.to_str()).unwrap_or(file).to_owned()))
     }
+}
+
+/// Makes the folders from `root` down to `folder` that are not there, each to last before anything is written in it.
+fn make_folders(root: &Path, folder: &Path) -> io::Result<()> {
+    let missing = |at: &&Path| *at != root && std::fs::symlink_metadata(at).is_err();
+    let missing: Vec<&Path> = folder.ancestors().take_while(missing).collect();
+    for at in missing.into_iter().rev() {
+        match std::fs::create_dir(at) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        if let Some(parent) = at.parent() {
+            place::sync_dir(parent, true)?;
+        }
+        place::durable_step("folder", at);
+    }
+    Ok(())
 }
 
 impl Files for FsFiles {
@@ -744,36 +843,67 @@ impl Files for FsFiles {
         }
     }
 
+    fn spelled(&self, file: &str) -> String {
+        let root = self.root(false).ok().flatten();
+        let real = root.and_then(|root| {
+            // What is there of the name, the file or the nearest folder on the way to it.
+            let there = |n| std::fs::canonicalize(root.path.join(file.rsplitn(n, '/').last()?)).ok();
+            let real = (1..=file.split('/').count()).find_map(there)?;
+            let real = real.strip_prefix(&root.path).ok()?.to_str()?.replace('\\', "/");
+            respelled(file, &real, c600_platform::compared_name)
+        });
+        real.unwrap_or_else(|| file.to_owned())
+    }
+
     fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
         let (folder, name) = self.folder(file, make)?;
         Ok(FilePlace { folder: Some(folder), name })
     }
 }
 
+/// `file` with the names in `real` in place of the first ones of its own, when `form` makes no difference between them.
+fn respelled(file: &str, real: &str, form: impl Fn(&str) -> String) -> Option<String> {
+    let (own, real): (Vec<_>, Vec<_>) = (file.split('/').collect(), real.split('/').collect());
+    let same = real.len() <= own.len() && real.iter().zip(&own).all(|(real, own)| form(real) == form(own));
+    same.then(|| [&real[..], &own[real.len()..]].concat().join("/"))
+}
+
 /// The folders the solver opened to a session's documents (K2 P3). A document's name is the folder's name and the file's
 /// path in it, `<folder>/<path>`, so that no name holds where the folder is. Any other name is refused, and so is one in a
 /// session's folder: a session's journal, log and checkpoints are no documents. Clones share the folders, so the host
 /// keeps one and the store takes another.
+///
+/// A folder keeps its name as long as the solve knows it, also over a restart ([`Files::know`]), so that a name means the
+/// same file at every sitting. One that is known and not open is opened when a document takes a place in it; a look at a
+/// file there holds it only meanwhile. It is opened only where it was, at its real path, and by the rules of a new one.
 #[derive(Clone)]
 pub struct Folders {
     /// The session's own folder.
     session: PathBuf,
-    open: Arc<Mutex<BTreeMap<String, Root>>>,
+    named: Arc<Mutex<Named>>,
+}
+
+#[derive(Default)]
+struct Named {
+    open: BTreeMap<String, Root>,
+    /// The folders of earlier sittings that are not open, each with its whole path.
+    known: BTreeMap<String, PathBuf>,
 }
 
 impl Folders {
     /// No folder yet, for the session whose folder is `session`.
     pub fn new(session: &Path) -> io::Result<Folders> {
-        Ok(Folders { session: std::fs::canonicalize(session)?, open: Arc::default() })
+        Ok(Folders { session: std::fs::canonicalize(session)?, named: Arc::default() })
     }
 
-    fn open(&self) -> MutexGuard<'_, BTreeMap<String, Root>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    fn all(&self) -> MutexGuard<'_, Named> {
+        self.named.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Opens `folder`, which the solver picked, and answers the name its documents begin with: the folder's own name, with
-    /// a number when another open folder has it. A folder that is, holds or lies in this session's folder, or lies in
-    /// another session's, is refused. A folder that took the place of an open one is another folder.
+    /// Opens `folder`, which the solver picked, and answers the name its documents begin with: the one that it had in the
+    /// solve before, or else the folder's own name, with a number when another folder of the solve has it. A folder that is,
+    /// holds or lies in this session's folder, or lies in another session's, is refused. A folder that took the place of an
+    /// open one is another folder.
     pub fn grant(&self, folder: &Path) -> Result<String, Error> {
         let refused = |detail: &str| Err(Error::new(layer_code::ARGUMENT_FORM, detail.to_owned()));
         let folder = match place::folder(folder).and_then(Root::at) {
@@ -781,13 +911,19 @@ impl Folders {
             Err(e) if e.kind() == io::ErrorKind::NotADirectory => return refused("documents are kept in a folder"),
             Err(e) => return refused(&format!("the folder does not open: {e}")),
         };
-        if self.session.starts_with(&folder.path) || self.of_session(&folder.path) {
+        if self.holds_a_session(&folder.path) {
             return refused("a session's folder holds no documents");
         }
-        let mut open = self.open();
+        let mut all = self.all();
         let same = |held: &Root| held.path == folder.path && held.mark == folder.mark;
-        if let Some((name, _)) = open.iter().find(|(_, held)| same(held)) {
+        if let Some((name, _)) = all.open.iter().find(|(_, held)| same(held)) {
             return Ok(name.clone());
+        }
+        let earlier = all.known.iter().find(|(_, path)| **path == folder.path).map(|(name, _)| name.clone());
+        if let Some(name) = earlier {
+            all.known.remove(&name);
+            all.open.insert(name.clone(), folder);
+            return Ok(name);
         }
         let own = match folder.path.file_name().map(|name| name.to_str()) {
             Some(Some(name)) => name.to_owned(),
@@ -795,14 +931,40 @@ impl Folders {
             None => "root".to_owned(),
         };
         let numbered = (2u64..).map(|n| format!("{own}-{n}"));
-        let name = std::iter::once(own.clone()).chain(numbered).find(|name| !open.contains_key(name)).unwrap_or(own);
-        open.insert(name.clone(), folder);
+        let free = |name: &String| !all.open.contains_key(name) && !all.known.contains_key(name);
+        let name = std::iter::once(own.clone()).chain(numbered).find(free).unwrap_or(own);
+        all.open.insert(name.clone(), folder);
         Ok(name)
+    }
+
+    /// Whether documents may not be kept in the folder `path`: it is, holds or lies in this session's, or lies in another's.
+    fn holds_a_session(&self, path: &Path) -> bool {
+        self.session.starts_with(path) || self.of_session(path)
+    }
+
+    /// The folder `name`, open already or opened now where an earlier sitting had it. That one stays open when a document
+    /// takes a place in it (`stays`).
+    fn folder(&self, name: &str, stays: bool) -> Option<Root> {
+        let path = {
+            let all = self.all();
+            if let Some(root) = all.open.get(name) {
+                return Some(root.clone());
+            }
+            all.known.get(name)?.clone()
+        };
+        // The root takes a real path alone, so none that a link or a `..` leads on from.
+        let root = Root::at(path).ok().filter(|root| !self.holds_a_session(&root.path))?;
+        if !stays {
+            return Some(root);
+        }
+        let mut all = self.all();
+        all.known.remove(name);
+        Some(all.open.entry(name.to_owned()).or_insert(root).clone())
     }
 
     /// The names of the open folders.
     pub fn names(&self) -> Vec<String> {
-        self.open().keys().cloned().collect()
+        self.all().open.keys().cloned().collect()
     }
 
     /// Whether `path` is in this session's folder or in any other session's: a folder that holds a journal is one, with
@@ -811,13 +973,13 @@ impl Folders {
         place::outside(path, Some(&self.session)).is_err()
     }
 
-    /// The files of the open folder that `file` names, and the file's name in it.
-    fn named<'a>(&self, file: &'a str) -> Result<(FsFiles, &'a str), Error> {
+    /// The files of the folder that `file` names, and the file's name in it. [`Folders::folder`] says what `stays` is.
+    fn named<'a>(&self, file: &'a str, stays: bool) -> Result<(FsFiles, &'a str), Error> {
         let named = file.split_once('/').filter(|(_, rest)| !rest.is_empty() && !file.contains('\\'));
         let Some((folder, rest)) = named else {
             return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a file of an open folder")));
         };
-        let Some(root) = self.open().get(folder).cloned() else {
+        let Some(root) = self.folder(folder, stays) else {
             return Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{file}` is not open")));
         };
         let files = FsFiles::of(root);
@@ -831,32 +993,46 @@ impl Folders {
 
 impl Files for Folders {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, false)?;
         files.read(rest)
     }
 
+    fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let (files, rest) = self.named(file, false)?;
+        files.read_most(rest, max)
+    }
+
     fn existing(&self, file: &str) -> Result<Option<FilePlace>, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, false)?;
         files.existing(rest)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, false)?;
         files.exists(rest)
     }
 
+    fn spelled(&self, file: &str) -> String {
+        let named = file.split_once('/').and_then(|(name, rest)| Some((name, rest, self.folder(name, false)?)));
+        named
+            .map_or_else(|| file.to_owned(), |(name, rest, root)| format!("{name}/{}", FsFiles::of(root).spelled(rest)))
+    }
+
     fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, true)?;
         files.place(rest, make)
     }
 
     fn reached(&self, file: &str) -> Result<(), Error> {
-        self.named(file).map(|_| ())
+        self.named(file, false).map(|_| ())
     }
 
     fn whole_path(&self, file: &str) -> Option<String> {
         let (folder, rest) = file.split_once('/')?;
-        let mut path = self.open().get(folder)?.path.clone();
+        let mut path = {
+            let all = self.all();
+            all.open.get(folder).map(|root| &root.path).or_else(|| all.known.get(folder))?.clone()
+        };
         path.extend(rest.split('/'));
         path.to_str().map(str::to_owned)
     }
@@ -868,6 +1044,22 @@ impl Files for Folders {
             return Err(Error::new(layer_code::ARGUMENT_FORM, "not the whole path of a file"));
         };
         Ok(format!("{}/{name}", self.grant(folder)?))
+    }
+
+    fn folders(&self) -> Vec<(String, String)> {
+        let all = self.all();
+        let open = all.open.iter().map(|(name, root)| (name, &root.path));
+        open.chain(&all.known).filter_map(|(name, path)| Some((name.clone(), path.to_str()?.to_owned()))).collect()
+    }
+
+    fn know(&self, folders: &BTreeMap<String, String>) {
+        let mut all = self.all();
+        for (name, path) in folders {
+            let plain = !name.is_empty() && !name.contains(['/', '\\']);
+            if plain && !all.open.contains_key(name) && !all.known.contains_key(name) {
+                all.known.insert(name.clone(), PathBuf::from(path));
+            }
+        }
     }
 }
 
@@ -883,7 +1075,8 @@ type Maker = (&'static str, String, String);
 /// its producer and every author class in it. A program's word is a script's, and its note has the digest of the source.
 /// The document's name is not in the log: it stands in the session's notes only. A partial undo has no block of its own and
 /// leaves a part of the word that it steps back in, so [`session_log`] gives it what that word's commit says. No block
-/// says that a word has ways of the program's table in it, so the note of the commit adds them ([`noted_log`]).
+/// says that a word has ways of the program's table in it, so the note of the commit adds them ([`noted_log`]). Nor does one
+/// say that a word is a scramble's, which the note adds as well: the log has no step of the draft that it stood in.
 fn made_by(t: &Transaction, kept: &BTreeMap<String, String>, noted: Option<&Note>) -> Maker {
     let (origin, assistance, note) = block_says(t, kept);
     let Some(Origin::Way { ways, .. }) = noted.and_then(|noted| noted.origin.as_ref()) else {
@@ -952,9 +1145,10 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// model and a session with Jumble on are refused.
 ///
 /// Of the desk's history a log holds the results and not the steps (ADR-D01.80): what stands at the end of all that its
-/// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]).
+/// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]). An arrangement of the
+/// window that no undo reaches is none of the solve's, and the log leaves it out ([`of_the_window`]).
 ///
-/// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
+/// The solver's own words stay at home ([`own_words`]): the log has none of them, and its `workspace` says how many texts it
 /// left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
     noted_log(kernel, table, history, &BTreeMap::new())
@@ -979,25 +1173,32 @@ fn in_log(value: Value) -> Value {
     }
 }
 
-/// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
-const WORDS: [&str; 3] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX, MARK_PREFIX];
-
 /// How many texts of the solver's own words stand at the end of the history: not those that the solver or an undo took away.
+/// The log has none of them yet; a text that goes along in an extension (`c600_log::solve`) then leaves this count.
 fn texts(history: &History) -> usize {
-    let mut stand = BTreeSet::new();
+    let mut stand = BTreeMap::new();
     for write in history.transactions.iter().flat_map(|t| t.record.iter().chain(&t.records)).filter(|w| words(w)) {
-        let said = write
-            .value
-            .as_ref()
-            .and_then(|v| v.payload.get("text").or_else(|| v.payload.get("note")).or_else(|| v.payload.get("name")));
-        stand.remove(&write.name);
-        stand.extend(said.filter(|said| said.as_str() != Some("")).map(|_| &write.name));
+        let payload = write.value.as_ref().map(|value| &value.payload);
+        stand.insert(&write.name, own_words(&write.name, payload).unwrap_or(0));
     }
-    stand.len()
+    stand.values().sum()
 }
 
+/// Whether the record holds the solver's own words, whatever it says now. What a solve's goals, branches, stretches, layers
+/// of locks and plan give to a log stands in extensions of it (ADR-D01.80) and never in the record itself.
 fn words(write: &RecordWrite) -> bool {
-    WORDS.iter().any(|words| write.name.starts_with(words))
+    own_words(&write.name, None).is_some()
+}
+
+/// Whether an action kept nothing but the window's arrangement, or completed a row of the window and kept nothing. Where no
+/// undo of the session reaches it, it belongs to the room and not to the solve, and a log leaves it out.
+fn of_the_window(t: &Transaction, table: &Table) -> bool {
+    let layout = |row: &str| table.row(row).map(|row| row.undo) == Some(UndoClass::Layout);
+    t.kind == TransactionKind::Workspace
+        && match t.records.is_empty() {
+            true => class_before(&t.row) == Some(UndoClass::Layout) || layout(&t.row),
+            false => t.records.iter().all(|write| write.name.starts_with(OVERLAY_PREFIX)),
+        }
 }
 
 /// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
@@ -1014,7 +1215,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         log.start = Start::Labels(genesis.labels.clone());
     }
     let mut c = Conversion::default();
-    let goes = |write: &&RecordWrite| !words(write);
+    // The box says where files of this computer lie, which no log tells another.
+    let goes = |write: &&RecordWrite| !words(write) && !write.name.starts_with(BOX_PREFIX);
     let blocks = history.transactions.iter().flat_map(|t| {
         let recs = t.record.iter().chain(&t.records).filter_map(|w| Some(&w.value.as_ref()?.provenance));
         t.blocks.iter().chain(&t.block).chain(recs)
@@ -1022,13 +1224,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
     for t in &history.transactions {
-        // A change of the arrangement is a step of the log's layout history, also where no undo of the session reaches it.
-        let arranges = t.kind == TransactionKind::Workspace
-            && match t.stands_in(table) {
-                Some(history) => history == StepHistory::Layout,
-                None => t.history.is_some() && t.records.iter().all(|w| w.name.starts_with(OVERLAY_PREFIX)),
-            };
-        if !arranges && desk.took(t) {
+        let stands = t.stands_in(table);
+        if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
             continue;
         }
         let workspace = |what: &str, value: Value| (what.to_owned(), value);
@@ -1037,7 +1234,15 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
                 let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
-                let maker = stepped.unwrap_or_else(|| made_by(t, &kept, notes.get(&t.order)));
+                let maker = stepped.unwrap_or_else(|| {
+                    let mut made = made_by(t, &kept, notes.get(&t.order));
+                    if let Some(says) =
+                        kernel.letters(&recipe).ok().and_then(|word| summary::scrambled(&desk.stands, t, &word))
+                    {
+                        made.2 = with_ways(made.2, &[says]);
+                    }
+                    made
+                });
                 let (origin, assistance, note) = maker.clone();
                 let commit = Commit {
                     parent: c.head.clone(),
@@ -1065,7 +1270,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 c.go(&mut log, t)?;
                 continue;
             }
-            TransactionKind::Workspace if arranges => {
+            TransactionKind::Workspace if stands == Some(StepHistory::Layout) => {
                 let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;
@@ -1109,7 +1314,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     }
     let state = c.state(&genesis.digest);
     for (what, value) in desk.results(goes) {
-        let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value };
+        let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value: in_log(value) };
         c.node(&mut log, 0, MoveAction::Workspace(node), state.clone());
     }
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
@@ -1333,6 +1538,8 @@ struct Doc {
     detached: Option<String>,
     /// The whole path of the file that it had when the session was last kept, while it has none ([`links`]).
     link: Option<String>,
+    /// That file's name among the session's files, while it has none.
+    was: Option<String>,
     /// Why it has no file, or none that has its text, when that is not the solver's own doing ([`links`]).
     note: Option<&'static str>,
     contents: Arc<Vec<u8>>,
@@ -1357,6 +1564,11 @@ impl Doc {
     /// text was in one once.
     fn lacks(&self, digest: &str) -> bool {
         self.file.is_none() || !self.sure || self.saved.as_deref() != Some(digest)
+    }
+
+    /// The name of its file, or of the one that it had when it came back without it.
+    fn named(&self) -> Option<&str> {
+        self.file.as_ref().map(|file| file.name.as_str()).or(self.was.as_deref())
     }
 }
 
@@ -1394,6 +1606,8 @@ struct Check {
     passed: bool,
     /// Its first problem, when it did not pass.
     problem: Option<(&'static str, String)>,
+    /// How many problems it found.
+    problems: usize,
     plan: Option<ImportPlan>,
 }
 
@@ -1478,6 +1692,12 @@ pub struct DocumentStore {
     admitted: Option<(String, Result<Source, Error>)>,
     checks: BTreeMap<(String, String), Check>,
     macro_checks: VecDeque<(String, CheckedFile, Result<MacroImportPlan, Error>)>,
+    /// The digests of the pictures that were kept since the session opened ([`pictures`]).
+    pictures: BTreeSet<String>,
+    /// The names and the whole paths of the folders, as `saves/places.json` has them ([`links`]).
+    folders: BTreeMap<String, String>,
+    /// What the last look at the files in the box found ([`shelves`]).
+    looks: Arc<shelves::Looks>,
     inventory: u64,
 }
 
@@ -1515,6 +1735,9 @@ impl DocumentStore {
             admitted: None,
             checks: BTreeMap::new(),
             macro_checks: VecDeque::new(),
+            pictures: BTreeSet::new(),
+            folders: BTreeMap::new(),
+            looks: Arc::default(),
             inventory: 0,
         }
     }
@@ -1746,6 +1969,7 @@ impl DocumentStore {
             file,
             detached: None,
             link: None,
+            was: None,
             note: None,
             contents: Arc::new(contents),
             digest,
@@ -1879,13 +2103,29 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
 /// bytes; the services read the text with plain line ends, as the editor's field gives it to them (LG1.3).
 fn script_json(document: &str, contents: Vec<u8>) -> Value {
     let sha256 = sha256_hex(&contents);
+    let (passed, problems) = diagnosed(contents);
+    let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
+    json::object([
+        ("document", text(document)),
+        ("kind", text(DocumentKind::Script.name())),
+        ("sha256", text(&sha256)),
+        ("passed", Value::Bool(passed)),
+        ("bound", Value::Bool(false)),
+        ("state", Value::Null),
+        ("problems", Value::Array(problems)),
+    ])
+}
+
+/// Whether the script `contents`, read with plain line ends, passes the editor services' check, and its problems. It does not
+/// run.
+fn diagnosed(contents: Vec<u8>) -> (bool, Vec<(&'static str, String)>) {
     let contents = match String::from_utf8(contents) {
         Ok(text) => text.replace("\r\n", "\n").into_bytes(),
         Err(bytes) => bytes.into_bytes(),
     };
     let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
     let context = c600_editor::ModuleContext::new();
-    let (passed, problems) = match c600_editor::diagnose(&source, source.digest(), &context) {
+    match c600_editor::diagnose(&source, source.digest(), &context) {
         Ok(diagnosis) => {
             let passed =
                 diagnosis.diagnostics.is_empty() && matches!(diagnosis.verdict, c600_editor::Verdict::Checked(_));
@@ -1893,13 +2133,38 @@ fn script_json(document: &str, contents: Vec<u8>) -> Value {
             (passed, problems)
         }
         Err(envelope) => (false, vec![(envelope.code, envelope.summary)]),
+    }
+}
+
+/// A notebook's answer: its text is read as one, and each script cell is diagnosed as a script is ([`script_json`]). Nothing
+/// runs, and no state is bound. A problem names its `cell` and the `line` of the file, each null where there is none.
+fn notebook_json(document: &str, contents: Vec<u8>) -> Value {
+    let sha256 = sha256_hex(&contents);
+    let problems = match notebook::read(&contents) {
+        Err(problem) => vec![pictures::problem_json(&problem)],
+        Ok(notebook) => {
+            let mut problems = Vec::new();
+            for (at, cell) in notebook.cells().iter().enumerate() {
+                let notebook::Body::Script { text: source, .. } = &cell.body else { continue };
+                let (_, found) = diagnosed(source.clone().into_bytes());
+                let at = Value::Int(at as i64 + 1);
+                problems.extend(found.iter().map(|(code, message)| {
+                    json::object([
+                        ("cell", at.clone()),
+                        ("code", text(code)),
+                        ("line", Value::Null),
+                        ("message", text(message)),
+                    ])
+                }));
+            }
+            problems
+        }
     };
-    let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
     json::object([
         ("document", text(document)),
-        ("kind", text(DocumentKind::Script.name())),
+        ("kind", text(DocumentKind::Notebook.name())),
         ("sha256", text(&sha256)),
-        ("passed", Value::Bool(passed)),
+        ("passed", Value::Bool(problems.is_empty())),
         ("bound", Value::Bool(false)),
         ("state", Value::Null),
         ("problems", Value::Array(problems)),
@@ -2013,7 +2278,8 @@ impl Model {
             ("problems", problems_json(&problems)),
         ]);
         let answer = filled(answer, plan.as_ref().map(|plan| plan.left_out.told()).into_iter().flatten());
-        Ok((checked, Check { passed, problem, plan }, answer))
+        let problems = problems.len().max(usize::from(!passed));
+        Ok((checked, Check { passed, problem, problems, plan }, answer))
     }
     /// A log in any format this service reads, as `c600-log` compiles it.
     fn compile_file(&self, file: &str, bytes: &[u8]) -> Result<(LogFormat, Compiled), Problem> {
@@ -2102,7 +2368,9 @@ fn kind_of(file: &str) -> Option<DocumentKind> {
     } else if file.ends_with(SCRIPT_SUFFIX) {
         Some(DocumentKind::Script)
     } else {
-        None
+        let name = file.rsplit('/').next().unwrap_or(file);
+        let notebook = name.ends_with(notebook::SUFFIX) && notebook::pictures_folder(name).is_some();
+        notebook.then_some(DocumentKind::Notebook)
     }
 }
 
@@ -2140,9 +2408,16 @@ trait Held {
 
     /// Called by a long answer as soon as the file that it writes has its name, with what it will answer.
     fn tell(&mut self, _answer: &Value) {}
+
+    /// What [`Documents::opened`] answers.
+    fn opened(&self) -> Vec<Opened>;
 }
 
 impl Held for DocumentStore {
+    fn opened(&self) -> Vec<Opened> {
+        shelves::opened(self)
+    }
+
     fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Result<T, Error>) -> Result<T, Error> {
         f(self)
     }
@@ -2217,6 +2492,10 @@ fn create(held: &mut impl Held, kind: DocumentKind) -> Result<Value, Error> {
                 c600_log::write(&empty).map_err(from_problem)?
             }
             DocumentKind::Script => Vec::new(),
+            DocumentKind::Notebook => {
+                let empty = notebook::Notebook::new("");
+                notebook::write(&empty.map_err(|e| Error::new(code::PERSISTENCE_FORMAT, e.to_string()))?)
+            }
         };
         let name = loop {
             store.untitled += 1;
@@ -2232,9 +2511,20 @@ fn create(held: &mut impl Held, kind: DocumentKind) -> Result<Value, Error> {
 }
 
 /// Opens `file`, or gives the open document whose file it is. The live session is one, once it was saved as a document.
+/// `work`, after which a document has `file`: the name of its folder is kept before the box can say it ([`links::remember`]).
+fn in_its_folder<H: Held>(
+    held: &mut H,
+    file: &str,
+    work: impl FnOnce(&mut H) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    let answer = work(held)?;
+    links::remember(held, file);
+    Ok(answer)
+}
+
 fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     let Some(kind) = kind_of(file) else {
-        return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a log or a script")));
+        return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a log, a script or a notebook")));
     };
     let files = held.with(|store| Ok(store.files.clone()))?;
     let at = files.place(file, false)?;
@@ -2293,7 +2583,7 @@ fn save(held: &mut impl Held, document: &str) -> Result<Value, Error> {
             };
             Ok((store.files.clone(), place))
         })?;
-        write_document(held, files.as_ref(), document, number, place, true)
+        write_document(held, files.as_ref(), document, number, place, (true, false))
     })
 }
 
@@ -2331,36 +2621,43 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     }
     unused(files.as_ref(), destination, new)?;
     if !session {
-        return write_document(held, files.as_ref(), document, number, place, own);
+        return write_document(held, files.as_ref(), document, number, place, (own, new));
     }
     save_session(held, Some(place))
 }
 
 /// Keep a save dirty until its bytes are known. A later opening with the same id is independent. The document's own file
 /// (`looks`) is written over only while it has what the document read or saved there, or the same text, whatever the caller
-/// says: another text in it goes only after the solver was shown it ([`SharedDocuments::choose`]).
+/// says: another text in it goes only after the solver was shown it ([`SharedDocuments::choose`]). Another file (`new`) must
+/// not be there. A notebook's pictures are in their folder before its text is written ([`pictures`]), and what the file has
+/// is looked at again after that, since their copy takes its time.
 fn write_document(
     held: &mut impl Held,
     files: &dyn Files,
     document: &str,
     number: u64,
     place: Place,
-    looks: bool,
+    (looks, new): (bool, bool),
 ) -> Result<Value, Error> {
     let notice = Notice::default();
     let place = Place { notice: notice.clone(), ..place };
-    let (bytes, edit, saved, sure) = held.with(|store| {
+    let (bytes, edit, saved, sure, from, kind) = held.with(|store| {
         let doc = store.current(document, number)?;
-        let snapshot = (doc.contents.clone(), doc.edit, doc.saved.clone(), doc.sure);
+        let from = doc.file.as_ref().map(|file| file.name.clone());
+        let snapshot = (doc.contents.clone(), doc.edit, doc.saved.clone(), doc.sure, from, doc.kind);
         doc.sure = false;
         store.inventory += 1;
         Ok(snapshot)
     })?;
     let sha256 = sha256_hex(&bytes);
     pass(Point::Taken);
-    let changed = if looks { links::changed(files, &place, [Some(&sha256), saved.as_deref()]) } else { Ok(false) };
-    if changed != Ok(false) {
-        return held.with(|store| {
+    let clear = |held: &mut _| {
+        let known = [Some(&*sha256), saved.as_deref()];
+        let changed = if looks { links::changed(files, &place, known) } else { Ok(false) };
+        if changed == Ok(false) {
+            return Ok(());
+        }
+        Held::with(held, |store| {
             store.inventory += 1;
             let doc = store.current(document, number)?;
             doc.sure = sure && changed.is_err();
@@ -2368,10 +2665,37 @@ fn write_document(
             doc.note = Some(links::CHANGED);
             let detail = format!("`{}` changed on disk since this document read or saved it", place.name);
             Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
-        });
-    }
+        })
+    };
+    clear(held)?;
+    let put = match kind {
+        DocumentKind::Notebook => {
+            let put = pictures::put(held, files, &bytes, from.as_deref(), &place, looks);
+            let put = put.and_then(|put| match unused(files, &place.name, new) {
+                Err(error) => (put.take_back(files, &place), Err(error)).1,
+                Ok(()) => Ok(put),
+            });
+            let put = put.or_else(|error| {
+                held.with(|store| {
+                    store.inventory += 1;
+                    store.current(document, number)?.sure = sure;
+                    Err(error)
+                })
+            })?;
+            if let Err(error) = clear(held) {
+                put.take_back(files, &place);
+                return Err(error);
+            }
+            Some(put)
+        }
+        _ => None,
+    };
     let before = saved.filter(|_| sure);
     if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
+        // Its text may be there all the same, and names the pictures then.
+        if let Some(put) = put {
+            put.take_back(files, &place);
+        }
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
         let file = held.with(|store| Ok(store.current(document, number)?.file.clone())).ok().flatten();
@@ -2394,10 +2718,11 @@ fn write_document(
         let written = [("made", Value::Bool(false)), ("sha256", text(&sha256)), ("edit", Value::Int(edit as i64))];
         store.inventory += 1;
         let current = store.current(document, number).map(|doc| {
-            (doc.detached, doc.link, doc.note) = (None, None, None);
+            (doc.detached, doc.link, doc.was, doc.note) = (None, None, None, None);
             (doc.file, doc.saved, doc.sure) = (Some(place), Some(sha256), true);
         });
-        Ok(filled(filled(store.told(current.ok().map(|()| document), Some(&file)), written), notice.told()))
+        let told = filled(store.told(current.ok().map(|()| document), Some(&file)), written);
+        Ok(filled(filled(told, put.iter().flat_map(pictures::Put::told)), notice.told()))
     })
 }
 
@@ -2603,6 +2928,7 @@ fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error
     let answer = match input.kind {
         DocumentKind::Log => compiled_json(document, &compile(&model.kernel, &input.bytes)),
         DocumentKind::Script => script_json(document, input.bytes),
+        DocumentKind::Notebook => notebook_json(document, input.bytes),
     };
     Ok(filled(answer, [("edit", input.edit)]))
 }
@@ -2744,18 +3070,9 @@ fn import_plan(held: &mut impl Held, checked: &CheckedFile) -> Result<ImportPlan
     Ok(plan)
 }
 
-fn read_bounded(files: &dyn Files, file: &str, max: usize) -> Result<Vec<u8>, Error> {
-    let p = files.place(file, false)?;
-    if let Some(f) = p.folder {
-        return f.read_bounded(&p.name, max);
-    }
-    let b = files.read(file)?;
-    (b.len() <= max).then_some(b).ok_or_else(|| Error::new(crate::persist::codes::SIZE, format!("`{file}` > {max} B")))
-}
-
 fn check_macros(held: &mut impl Held, file: &str, snap: &MacroSnap) -> Result<Value, Error> {
     let (files, model) = held.with(|s| Ok((s.files.clone(), s.model.clone())))?;
-    let bytes = read_bounded(&*files, file, crate::persist::macro_set::MAX_BYTES)?;
+    let bytes = files.read_most(file, crate::persist::macro_set::MAX_BYTES)?;
     let (answer, plan) = crate::persist::macro_set::check(file, &bytes, &model.kernel, snap);
     held.decide()?;
     held.with(|s| {
@@ -2773,7 +3090,7 @@ fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile, check: &str) -> Res
         let r = s.macro_checks.iter().find(|(id, file, _)| id == check && file == ch).map(|(_, _, plan)| plan);
         Ok((s.files.clone(), r.ok_or_else(|| Error::new(layer_code::RESULT_GONE, "no check"))?.clone()?))
     })?;
-    let b = read_bounded(&*files, &ch.file, crate::persist::macro_set::MAX_BYTES)?;
+    let b = files.read_most(&ch.file, crate::persist::macro_set::MAX_BYTES)?;
     (sha256_hex(&b) == ch.sha256).then_some(plan).ok_or_else(|| Error::new(code::DIGEST_MISMATCH, "changed"))
 }
 
@@ -2868,12 +3185,15 @@ macro_rules! documents {
     ($($holder:ty),*) => {$(
         impl Documents for $holder {
             fn create(&mut self, kind: DocumentKind) -> Result<Value, Error> { create(self, kind) }
-            fn open(&mut self, file: &str) -> Result<Value, Error> { open(self, file) }
+            fn open(&mut self, file: &str) -> Result<Value, Error> { in_its_folder(self, file, |held| open(held, file)) }
             fn save(&mut self, id: &str) -> Result<Value, Error> { save(self, id) }
-            fn save_as(&mut self, id: &str, name: &str) -> Result<Value, Error> { save_as(self, id, name) }
+            fn save_as(&mut self, id: &str, name: &str) -> Result<Value, Error> {
+                in_its_folder(self, name, |held| save_as(held, id, name))
+            }
             fn compile(&mut self, id: &str) -> Result<Value, Error> { compile_document(self, id) }
             fn close(&mut self, id: &str, discard: bool) -> Result<Value, Error> { close(self, id, discard) }
             fn check(&mut self, file: &str) -> Result<Value, Error> { check(self, file) }
+            fn summary(&mut self, file: &str) -> Result<Value, Error> { summary::summary(self, file) }
             fn reserve(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
                 reserve(self, format, name)
             }
@@ -2890,6 +3210,7 @@ macro_rules! documents {
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }
             fn checkpoint(&mut self) -> Result<String, Error> { checkpoint(self) }
             fn exit(&mut self) -> Result<Value, Error> { exit(self) }
+            fn opened(&self) -> Vec<Opened> { Held::opened(self) }
         }
     )*};
 }
@@ -2960,6 +3281,34 @@ impl SharedDocuments {
         links::choose(&mut self.clone(), mark, sha256, version)
     }
 
+    /// Keeps `bytes` as a picture of the notebook `document` in the session's own files, synced, until a save puts it beside
+    /// the notebook. The answer is what the picture's cell has, `{"name", "sha256", "bytes"}`: `name`, or one made from it
+    /// (`ring-2.png`) while a cell or a file beside the notebook has that. The text stays as it is; the window puts the cell in
+    /// it. Refused, with nothing kept: a document that is no notebook or whose text does not read, a name that is no picture's
+    /// ([`c600_editor::notebook::picture_name`]), and a picture of no byte or of more than 16 MiB.
+    pub fn add_picture(&self, document: &str, name: &str, bytes: &[u8]) -> Result<Value, Error> {
+        pictures::add(&mut self.clone(), document, name, bytes)
+    }
+
+    /// The picture that a cell of the notebook `document` has under `name`: its state, and its bytes where it reads. It is read
+    /// from the folder beside the notebook or from the session's own files, and a name that no cell has is refused.
+    pub fn picture(&self, document: &str, name: &str) -> Result<(PictureState, Vec<u8>), Error> {
+        pictures::picture(&mut self.clone(), document, name)
+    }
+
+    /// Looks which of `files`, those in the box, are on the disk now, and which pictures the notebooks among them have, on a
+    /// thread of its own ([`DocumentStore::in_the_box`] tells it). One look runs at a time; the newest list that is asked for
+    /// meanwhile is looked at after it.
+    pub fn look_at(&self, files: Vec<String>) {
+        let (through, looks) = self.with(|s| (s.files.clone(), s.looks.clone()));
+        shelves::look_at(through, &looks, files);
+    }
+
+    /// Whether a look at the files in the box is under way.
+    pub fn looking(&self) -> bool {
+        self.with(|s| s.looks.clone()).running()
+    }
+
     /// Runs `work`, in which a Save As and an export do not write over a file that is there and that their document does not
     /// have: they are refused with `KN5:input.confirmation_required` and write nothing. For a caller that asks the solver
     /// first. A file that comes to be there before an admitted export writes ends its job with the same code. A document's own
@@ -2999,6 +3348,10 @@ impl SharedDocuments {
 }
 
 impl Held for SharedDocuments {
+    fn opened(&self) -> Vec<Opened> {
+        shelves::opened(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Result<T, Error>) -> Result<T, Error> {
         f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -3016,6 +3369,10 @@ fn cancelled() -> Error {
 }
 
 impl Held for DocumentWorker {
+    fn opened(&self) -> Vec<Opened> {
+        self.store.upgrade().map_or_else(Vec::new, |store| Held::opened(&SharedDocuments(store)))
+    }
+
     fn input(&mut self, document: &str) -> Result<Source, Error> {
         match self.with(|store| Ok(store.admitted.clone()))? {
             Some((id, input)) if id == document => input,
@@ -3039,7 +3396,26 @@ impl Held for DocumentWorker {
 
 #[cfg(test)]
 mod tests {
-    use super::{with_ways, NOTE_MAX};
+    use super::{respelled, with_ways, NOTE_MAX};
+
+    /// On a file system that compares names without their case, a name means what is there with another case, and nothing
+    /// else. No such file system is at hand on every machine, so its comparison is given here.
+    #[test]
+    fn a_name_is_spelled_as_the_file_system_has_it() {
+        let caseless = |name: &str| name.to_lowercase();
+        for (file, real, spelled) in [
+            ("Ring.files/red.png", "ring.files/Red.PNG", Some("ring.files/Red.PNG")),
+            ("Ring.files/new.png", "ring.files", Some("ring.files/new.png")),
+            ("deep/Ring.files/new.png", "Deep/ring.files", Some("Deep/ring.files/new.png")),
+            ("ring.files/red.png", "ring.files/red.png", Some("ring.files/red.png")),
+            // A link leads to another name.
+            ("ring.files/red.png", "other/red.png", None),
+            ("ring.files/red.png", "ring.files/deep/red.png", None),
+        ] {
+            assert_eq!(respelled(file, real, caseless).as_deref(), spelled, "{file}");
+        }
+        assert_eq!(respelled("Ring.files/a.png", "ring.files", str::to_owned), None, "where the case counts");
+    }
 
     #[test]
     fn a_note_with_many_ways_stays_as_long_as_an_import_reads() {

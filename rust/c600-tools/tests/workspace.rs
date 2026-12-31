@@ -699,3 +699,46 @@ fn a_picked_label_counts_the_programs_of_both_stores() {
     let classes = ["forked_built_in", "own"].map(|class| Json::String(class.into())).to_vec();
     assert_eq!(source.get("classes"), Some(&Json::Array(classes)), "{source:?}");
 }
+
+/// P6-H, part 2: a question reads only what its word reaches. Never: a block that the session keeps under the digest of
+/// another one stands in for that part, or a part, a pick or a list's producer that only one of the two stores has is
+/// missed. The rest of what a long solve keeps changes no answer.
+#[test]
+fn an_answer_over_a_long_solve_is_that_of_the_words_own_parts() {
+    let session = |blocks: &[&[u8]]| -> BTreeMap<String, String> {
+        blocks.iter().map(|block| (sha256_hex(block), text(block))).collect()
+    };
+    let mut store = RunStore::default();
+    let theirs = imported_tool_block();
+    let own = made(Author::Own, Profile::Solving, true, &[]);
+    let list = provenance::list_identity(&tool_of(Author::Own, Profile::Solving));
+    let picked = picked_from(&mut store, list, false, &[sha256(&own)]);
+    let inside = typed_with(&[sha256(&picked)]);
+    let word = typed_with(&[sha256(&inside)]);
+    let mut kept: BTreeMap<String, String> = (0..200)
+        .map(|n: u32| typed_with(&[sha256(&n.to_le_bytes())]))
+        .map(|block| (sha256_hex(&block), text(&block)))
+        .collect();
+    kept.extend(session(&[&theirs]));
+
+    // The pick is only the host's, and the producer of its list only the session's.
+    let reader = Reader::new(tool::pins());
+    reader.keep_run(&store);
+    kept.extend(session(&[&inside, &picked]));
+    let lost = reader.admit_kept(&word, &kept).unwrap_err();
+    assert_eq!(lost.code, code::NOT_GRANTED, "{}", lost.detail);
+    assert_eq!(reader.pick_origin(&picked, &kept), None);
+    kept.extend(session(&[&own]));
+    assert_eq!(reader.admit_kept(&word, &kept), Ok(()));
+    assert_eq!(reader.pick_origin(&picked, &kept), Some(PickOrigin::Producer(text(&own))));
+
+    // A part of another person's at that depth is refused, and so is one whose place another block takes.
+    let word = typed_with(&[sha256(&typed_with(&[sha256(&theirs)]))]);
+    kept.extend(session(&[&typed_with(&[sha256(&theirs)])]));
+    let refused = reader.admit_kept(&word, &kept).unwrap_err();
+    assert_eq!(refused.code, code::NOT_GRANTED, "{}", refused.detail);
+    assert!(refused.detail.contains(&sha256_hex(&theirs)), "{}", refused.detail);
+    kept.insert(sha256_hex(&theirs), text(&own));
+    let refused = reader.admit_kept(&word, &kept).unwrap_err();
+    assert!(refused.detail.contains("no stored content"), "{}", refused.detail);
+}

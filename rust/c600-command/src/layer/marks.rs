@@ -57,14 +57,14 @@ impl Marks {
         self.kept.get(self.returns.get(&node)?)
     }
 
-    /// The action that saved the mark that the return `node` stands at, and `None` for any other node.
-    pub(super) fn saved_at(&self, node: u64) -> Option<u64> {
-        self.returns.get(&node).copied()
-    }
-
     /// The returns, each with the action whose state its mark has.
     pub(super) fn returns(&self) -> BTreeMap<u64, u64> {
         self.returns.iter().filter_map(|(node, mark)| Some((*node, self.kept.get(mark)?.entry))).collect()
+    }
+
+    /// The action that saved the mark that the return `node` stands at, and `None` for any other node.
+    pub(super) fn saved_at(&self, node: u64) -> Option<u64> {
+        self.returns.get(&node).copied()
     }
 
     /// The node of the mark that the `CheckpointRef` `named` names.

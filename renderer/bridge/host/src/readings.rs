@@ -13,6 +13,8 @@
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
+//! | `{"read": "macro.places", "macro", "at", "limit", "after"}` | where the macro can lie through a position: `places.rs` |
+//! | `{"read": "macro.placed", "macro", "rotation"[, "limit", "after"]}` | the macro's turns at one of them: `places.rs` |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase], "committed", "recordings"}`; `committed`: the turns that were just committed from it, or null |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
@@ -33,8 +35,10 @@
 //! `{"version", "read", "request", "opening", "revision", "reading", "refused", "value"}`. `request` is the request as it
 //! was read. `opening` names this opening of the solve, which no other one has, `revision` is the layer's revision
 //! (session, epoch, head, digest and the rest), and `reading` is what a further page gives back as its `at`. Of `refused`,
-//! `{"code", "message"}`, and `value` one is null: a reading that failed has no value, so it is never an empty list. A
-//! request of another form, and a session that is not open, answer an error code and no answer.
+//! `{"code", "message", "passes"}`, and `value` one is null: a reading that failed has no value, so it is never an empty
+//! list. `passes` says that the same request can have an answer in a moment although nobody did anything: work in the
+//! background broke. Any other refusal stands until the solver does something, so a window that asks in each frame stops
+//! asking. A request of another form, and a session that is not open, answer an error code and no answer.
 //!
 //! ## Pages
 //!
@@ -97,6 +101,7 @@ pub(crate) mod effects;
 mod goals;
 mod locks;
 pub(crate) mod piece;
+pub(crate) mod places;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -132,6 +137,7 @@ fn invalid(what: &str) -> Failure {
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
+    pub laying: places::Laying,
     pub names: crate::find::Names,
     pub pieces: piece::Pieces,
     /// Where the page of a piece reads; a session without a journal has none.
@@ -143,8 +149,8 @@ impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
-        let pieces = services.pieces.clone();
-        Self { setups, effects, names, pieces, source: turns.piece_source(), route: turns.route() }
+        let (pieces, laying) = (services.pieces.clone(), services.laying.clone());
+        Self { setups, effects, laying, names, pieces, source: turns.piece_source(), route: turns.route() }
     }
 }
 
@@ -163,6 +169,8 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
+        "macro.places" => places::places(&beside.laying, layer, &asked),
+        "macro.placed" => places::placed(&beside.laying, layer, &asked),
         "solve.completion" => completion(layer, &asked),
         "solve.time" if bare => {
             let mut time = layer.solve_time();
@@ -192,7 +200,11 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     };
     let (refused, value) = match value {
         Ok(value) => (Value::Null, value),
-        Err(error) => (why(&error), Value::Null),
+        Err(error) => {
+            let passes = Value::Bool(error.code == code::ENGINE_LOST);
+            let why = [("code", text(error.code)), ("message", text(&error.detail)), ("passes", passes)];
+            (json::object(why), Value::Null)
+        }
     };
     Ok(json::object([
         ("version", Value::Int(READINGS_VERSION)),

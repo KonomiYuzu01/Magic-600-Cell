@@ -11,6 +11,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod fault;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod ffi;

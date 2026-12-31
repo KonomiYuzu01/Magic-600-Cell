@@ -169,6 +169,16 @@ fn mpult_fixtures_import_to_the_states_04_reaches() {
             assert_eq!(compiled.state().unwrap().digest(), session.as_str().unwrap(), "{name}");
         }
     }
+    // How long the solve is, read without the replay: what stands before the pointer and is no scramble.
+    for name in MPULT {
+        let (bytes, p) = (mpult_fixture(name), profile());
+        let plan = mpult::check(k, p, &bytes).unwrap();
+        let solve = plan.events[..plan.selected_count].iter().filter(|e| e.assistance == "manual-native-import");
+        let letters: Vec<u64> = solve.map(|e| e.word.len() as u64).collect();
+        let work = mpult::work(k, p, &bytes).unwrap();
+        assert_eq!((work.moves, work.letters), (letters.len() as u64, letters.iter().sum()), "{name}");
+        assert_eq!(work.timer, plan.timer, "{name}");
+    }
     // The partial-redo log keeps its redo tail after the saved cursor.
     let log = mpult::import(k, profile(), &mpult_fixture("mpult-partial-redo.log.gz")).unwrap();
     assert_eq!(commits(&log).len(), 3);
@@ -209,6 +219,8 @@ fn a_session_crosses_between_the_formats() {
     let plan = mpult::check(k, profile(), &native).unwrap();
     assert_eq!(plan.state.digest(), text(expected(), &["c600", "c600-scramble.c600.json", "session"]));
     assert_eq!((plan.shuffle, plan.events.len()), (30, 32));
+    let work = mpult::work(k, profile(), &native).unwrap();
+    assert_eq!((work.moves, work.letters), (2, plan.primitive_count - 30), "the scramble is no step");
     assert!(plan.events[..30].iter().all(|e| e.assistance == "recorded-scramble-native-import"));
     // An MPUlt import exports as a 0.4 proof log that 0.4's checks accept with the same state.
     let log = mpult::import(k, profile(), &mpult_fixture("mpult-negative.log.gz")).unwrap();

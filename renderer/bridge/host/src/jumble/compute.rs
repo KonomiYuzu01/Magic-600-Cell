@@ -1,4 +1,4 @@
-//! Worker-side exact computations for the five detailed Jumble observations.
+//! Worker-side exact computations for the detailed Jumble observations; those of the gauges are in [`super::after`].
 //! Delegates all math to `c600_jumble` (`state`, `observe::cuts`, `nu`, `corrections`, `levels`) on a read-only clone.
 
 use c600_jumble::corrections;
@@ -12,14 +12,14 @@ use c600_jumble::twist::Menu;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 
-use super::{Outcome, Payload, QueryKey, QueryKind};
+use super::{after, Outcome, Payload, QueryKey, QueryKind};
 
 const EXIT_CANCEL_STRIDE: usize = 4096;
 
 fn text(s: &str) -> Value { Value::String(s.to_owned()) }
 fn int(n: i64) -> Value { Value::Int(n) }
 
-pub(super) fn run_query(exact: &Exact, derived: &Derived, q: &QueryKey, cancel: Cancel) -> Result<Outcome, Halt> {
+pub(super) fn run_query(exact: &Exact, derived: &Derived, q: &QueryKey, given: after::Given, cancel: Cancel) -> Result<Outcome, Halt> {
     cancel.check()?;
     match q.kind {
         QueryKind::Straddlers => compute_straddlers(exact, derived, q.cap.unwrap_or(0), q.budget, cancel),
@@ -27,6 +27,8 @@ pub(super) fn run_query(exact: &Exact, derived: &Derived, q: &QueryKey, cancel: 
         QueryKind::Nu => compute_nu(exact, derived, &q.corrections, cancel),
         QueryKind::SeatChecks => compute_seat_checks(exact, derived, q.cap.unwrap_or(0), q.seat.unwrap_or(1), q.budget, cancel),
         QueryKind::ExitPieces => compute_exit_pieces(exact, derived, cancel),
+        QueryKind::After => after::after(exact, derived.state(), q, given, cancel),
+        QueryKind::Trend => after::trend(exact, derived.state(), given, cancel),
     }
 }
 

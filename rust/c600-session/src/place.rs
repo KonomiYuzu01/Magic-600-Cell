@@ -20,9 +20,12 @@ impl Input for fs::File {}
 impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
-pub(crate) const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
+/// What an uncertain end says of a file that was read back whole under its new name, in a folder that has no way to confirm
+/// that it outlasts a loss of power.
+pub const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
 type SyncHook = Box<dyn Fn(&Path) -> Option<io::Result<()>>>;
 type StepHook = Box<dyn Fn(&str, &Path)>;
+type LinkHook = Box<dyn Fn(&Path) -> io::Result<()>>;
 thread_local! { static HOOKS: std::cell::RefCell<(Option<SyncHook>, Option<StepHook>)> = const { std::cell::RefCell::new((None, None)) }; }
 #[doc(hidden)]
 pub fn on_sync_directory(h: Option<SyncHook>) {
@@ -31,6 +34,12 @@ pub fn on_sync_directory(h: Option<SyncHook>) {
 #[doc(hidden)]
 pub fn on_durable_step(h: Option<StepHook>) {
     HOOKS.with_borrow_mut(|s| s.1 = h);
+}
+thread_local! { static LINKS: std::cell::RefCell<Option<LinkHook>> = const { std::cell::RefCell::new(None) }; }
+/// Test hook: asked for the new name before each hard link. An error stands for a drive that has none.
+#[doc(hidden)]
+pub fn on_hard_link(h: Option<LinkHook>) {
+    LINKS.set(h);
 }
 pub(crate) fn durable_step(tag: &str, at: &Path) {
     if let Some(h) = HOOKS.with_borrow_mut(|s| s.1.take()) {
@@ -58,16 +67,9 @@ fn plain(entry: &EntryMetadata) -> io::Result<()> {
     Ok(())
 }
 
-/// What stands at `path` itself. Windows marks the files of a synchronised place as reparse points too; only a link or a
-/// junction leads elsewhere.
-fn entry(path: &Path) -> io::Result<EntryMetadata> {
-    let own = fs::symlink_metadata(path)?;
-    Ok(EntryMetadata { link: own.is_symlink(), regular: own.is_file(), ..entry_metadata(path)? })
-}
-
 /// Refuses a folder that is itself a link or a junction.
 pub(crate) fn no_link(path: &Path) -> io::Result<()> {
-    match entry(path)?.link {
+    match entry_metadata(path)?.link {
         true => Err(io::Error::other("link or junction refused")),
         false => Ok(()),
     }
@@ -116,7 +118,7 @@ pub(crate) fn temporary_name(name: &str) -> bool {
 }
 
 pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
-    match entry(path) {
+    match entry_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(entry) => {
@@ -130,7 +132,7 @@ pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
 }
 
 pub(crate) fn open(path: &Path, single: Single) -> io::Result<File> {
-    plain(&entry(path)?)?;
+    plain(&entry_metadata(path)?)?;
     checked_file(path, single)
 }
 fn checked_file(path: &Path, single: Single) -> io::Result<File> {
@@ -176,10 +178,33 @@ pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> 
         publish(&new)
     });
     drop(out);
-    if published.is_ok() {
-        sweep_temps(folder);
-    }
     published
+}
+
+/// Gives the whole file `new`, which has `bytes`, the name `path`. [`io::ErrorKind::AlreadyExists`] says that a file has or
+/// got the name, and that one is never written over. A second name does this in one step. A drive that makes none, as one
+/// with exFAT or FAT, gets the file anew under its name: its creation refuses a name that is taken, and what is written goes
+/// into that very file, whatever has the name by then. There a stop can leave a beginning of the file.
+pub(crate) fn take_name(new: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let asked = LINKS.with_borrow(|h| h.as_ref().map_or(Ok(()), |h| h(path)));
+    match asked.and_then(|()| fs::hard_link(new, path)) {
+        Ok(()) => return fs::remove_file(new),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        // Whatever else refused the second name shows itself at the file as well.
+        Err(_) => {}
+    }
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let made = c600_platform::legacy::handle_metadata(&file)?;
+    durable_step("name", path);
+    let written = io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all());
+    let ours = entry_metadata(path).is_ok_and(|now| same_temp(&made, None, &now));
+    drop(file);
+    if ours && written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written?;
+    ours.then_some(()).ok_or(io::ErrorKind::AlreadyExists)?;
+    fs::remove_file(new)
 }
 
 fn can_sweep_entry(name: &str, meta: &EntryMetadata, modified: Option<SystemTime>, start: SystemTime) -> bool {
@@ -189,8 +214,10 @@ fn can_sweep_entry(name: &str, meta: &EntryMetadata, modified: Option<SystemTime
 }
 
 /// Removes leftover `c600-<16 lowercase hex>.tmp` files in `folder` that are plain files older than this
-/// program's start and not held open. Never removes another file and never acts through a link.
-pub(crate) fn sweep_temps(folder: &Path) {
+/// program's start and not held open. Never removes another file and never acts through a link. Only for a folder that the
+/// program alone fills ([`sweep_solve_temps`]): elsewhere a name shows nobody that the file is a leftover, and what a stopped
+/// program left there stays.
+fn sweep_temps(folder: &Path) {
     let start = started();
     let Ok(dir_before) = entry_metadata(folder) else { return };
     if dir_before.link || !dir_before.directory {

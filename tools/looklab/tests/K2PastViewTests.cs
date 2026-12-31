@@ -272,10 +272,16 @@ internal static partial class Program
         view.SetRoom(hasSlot: false, fits: true);
         Check(!view.CanBindPane && !view.ShowsPicture, "must not bind when no slot is free");
         Equal(view.StatusSentence, PastView.NoSlotWords, "short sentence when 4 panes are full");
+        // The window measures the stage by what the view wants. By what it can bind now, no later pass would look for room again.
+        Check(view.WantsPane, "the view still wants its pane"); view.SetRoom(hasSlot: true, fits: false); Check(view.WantsPane && !view.CanBindPane, "nor does a stage outside the window end it"); view.SetRoom(hasSlot: false, fits: true);
+        string stage = Repo("tools/looklab/app/Chrome/Ui/HistoryViewPanel.cs");
+        Check(stage.Contains("!IsVisibleInTree() || !_view.WantsPane) return null;", StringComparison.Ordinal) && stage.Contains("Openings() => _view.CanBindPane && StageRect()", StringComparison.Ordinal), "the stage is measured before there is room, and opened only with it");
 
         // Slot becomes free again -> recovers automatically.
         view.SetRoom(hasSlot: true, fits: true);
         Check(view.CanBindPane && view.ShowsPicture, "must recover when slot frees up");
+        // A drag needs the picture and not only its frame, in both further views.
+        Check(Repo("renderer/shell/project/ShellAdapters.Past.cs").Contains("InPast(Vector2 point) => _panedPast is not null &&", StringComparison.Ordinal) && Repo("renderer/shell/project/ShellAdapters.Own.cs").Contains("InOwn(Vector2 point) => _panedOwn is not null &&", StringComparison.Ordinal), "an empty stage takes no drag");
 
         string pastAdapter = Repo("renderer/shell/project/ShellAdapters.Past.cs");
         Check(!pastAdapter.Contains("Frame.Global", StringComparison.Ordinal) && !pastAdapter.Contains("Frame.Local", StringComparison.Ordinal),
