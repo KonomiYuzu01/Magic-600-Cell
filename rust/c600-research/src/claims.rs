@@ -32,9 +32,9 @@
 //! - A text is counted in Unicode characters, is one line and is not blank. It is refused, never trimmed or cut. A
 //!   picture's caption and the origin's value have the limit of a line. The whole record's limit counts the bytes of
 //!   its canonical JSON text as the store keeps it.
-//! - The disk's paths: a file's name is a bare name, and a text with an absolute path, a drive, a share, a home folder
-//!   or a file address is refused. A path in another form that the solver types is not recognised, and a formula that
-//!   looks like a drive (`f:\...`) needs a blank after its colon.
+//! - The disk's paths are kept out where a machine puts the text, which is the origin alone: a file's name is a bare
+//!   name, and the value taken from the window has no absolute path, drive, share, home folder or file address. What
+//!   the solver writes is mathematics and is taken as typed, a path that they type included.
 //! - A number is one more than the highest in the store, whatever became of that claim's record.
 //! - A record's provenance block is not read here; who may write a claim's record is the command layer's rule.
 
@@ -514,11 +514,17 @@ fn exact(value: &Json, names: &[&str]) -> Result<(), String> {
     }
 }
 
-/// A line the solver wrote: 1 to [`LINE`] characters on one line, not blank, with no path of a disk.
+/// A line the solver wrote: 1 to [`LINE`] characters on one line, not blank. It is mathematics and is not searched for a
+/// path: `f:\mathbb{R}` and `(a+b)/2/3` look like one.
 fn line(value: &Json) -> Result<(), String> {
-    plain(value, LINE)?;
+    plain(value, LINE)
+}
+
+/// A value the window took: a line with no path of a disk.
+fn taken(value: &Json) -> Result<(), String> {
+    line(value)?;
     match value.as_text() {
-        Some(text) if disk_path(text) => Err("it has a path of a disk; write the file's name only".into()),
+        Some(text) if disk_path(text) => Err("it has a path of a disk".into()),
         _ => Ok(()),
     }
 }
@@ -629,20 +635,21 @@ fn check(value: &Json) -> Result<(), String> {
     part(value, "claims", digest)
 }
 
-/// A link: another claim by its number, or a claim group's obligation. The group's name is a plain text here (some have
-/// a file and pointers in them); whether there is such a group is [`linked`]'s question to the host.
+/// A link: another claim by its number, or a claim group's obligation. The group's name is a plain line here; whether
+/// there is such a group is [`linked`]'s question to the host.
 fn link(value: &Json) -> Result<(), String> {
     match value.as_text() {
         Some(text) if number(text).is_some() => Ok(()),
         Some(text) => match text.strip_prefix(OBLIGATION) {
-            Some(group) => plain(&Json::text(group), LINE),
+            Some(group) => line(&Json::text(group)),
             None => Err(format!("it is neither a claim's number nor {OBLIGATION} and a claim group")),
         },
         None => Err("it is no text".into()),
     }
 }
 
-/// Where a claim came from: null by hand, a file by its bare name, or a value of the solve with its moment.
+/// Where a claim came from: null by hand, a file by its bare name, or a value of the solve with its moment. A machine
+/// fills it, so it is the one place where a path of the disk could come in unseen.
 fn origin(value: &Json) -> Result<(), String> {
     if value == &Json::Null {
         return Ok(());
@@ -655,7 +662,7 @@ fn origin(value: &Json) -> Result<(), String> {
         }
         Some("solve") => {
             exact(value, &["from", "value", "state", "turns", "step", "jumble", "picture", "taken"])?;
-            part(value, "value", line)?;
+            part(value, "value", taken)?;
             part(value, "state", digest)?;
             for name in ["turns", "step", "taken"] {
                 part(value, name, whole)?;

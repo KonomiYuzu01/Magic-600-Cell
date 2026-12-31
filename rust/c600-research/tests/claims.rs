@@ -3,7 +3,7 @@
 //!
 //! What must never happen is tested first: a pass without a run that is there, finished and made for this very
 //! sentence; a way from a claim back into a solve; an origin that an edit reaches; a dead link without a word; a text
-//! cut without saying so; a path of the solver's disk in a record.
+//! cut without saying so; a path of the solver's disk where a machine writes the text.
 //!
 //! The runs are real check jobs on the owned engines. The reopened session is on the product's disk, in a scratch
 //! folder. What is not run: the two rows of package R0, the host and the window, which join in the second part.
@@ -69,6 +69,11 @@ fn at<'a>(value: &'a Json, path: &[&str]) -> &'a Json {
 
 fn text_at<'a>(value: &'a Json, path: &[&str]) -> &'a str {
     at(value, path).as_text().unwrap_or_else(|| panic!("{path:?} is not text"))
+}
+
+fn members(value: &Json) -> impl Iterator<Item = (&str, &Json)> {
+    let Json::Object(members) = value else { panic!("not an object: {value:?}") };
+    members.iter().map(|(name, member)| (name.as_str(), member))
 }
 
 fn items(value: &Json) -> &[Json] {
@@ -1120,12 +1125,11 @@ fn a_member_of_another_form_is_refused() {
 
 // ------------------------------------------------------------------------------------------ a path of the disk
 
-/// A file is named by its bare name, and no text has a path of the solver's disk; what only looks a little like one,
-/// in a formula or an address, is taken as typed.
+/// No path of the solver's disk comes into a record where a machine puts the text: a file is named by its bare name, and
+/// the value a claim starts from has no path.
 #[test]
-fn no_record_has_a_path_of_the_disk() {
-    let mut records = Records::new();
-    let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
+fn an_origin_has_no_path_of_the_disk() {
+    let records = Records::new();
     for name in [
         "C:\\Users\\someone\\notes.txt",
         "C:notes.txt",
@@ -1158,33 +1162,57 @@ fn no_record_has_a_path_of_the_disk() {
         "~/a.txt",
         "in ~/Documents",
     ] {
-        for change in [
-            sentence(path),
-            obj(&[("assumes", texts(&[path]))]),
-            obj(&[("tried", Json::List(vec![tried(path, Json::Null)]))]),
-            obj(&[("pictures", Json::List(vec![picture(path)]))]),
-            obj(&[("links", texts(&[&format!("research.obligation/{path}")]))]),
-        ] {
-            let refusal = refused(edit(&records, &Runs::default(), &id, 1, &change));
+        for origin in [with(&solve_origin(), "value", t(path)), file_origin(path)] {
+            let refusal = refused(make(&records, &Runs::default(), &sentence("x"), &origin));
             assert_eq!(refusal.code, code::ARGUMENT_FORM, "{path}");
             assert!(!refusal.detail.contains("someone"), "{}", refusal.detail);
         }
-        let origin = with(&solve_origin(), "value", t(path));
-        assert_eq!(
-            refused(make(&records, &Runs::default(), &sentence("x"), &origin)).code,
-            code::ARGUMENT_FORM,
-            "{path}"
-        );
     }
+    for value in ["N = 14", "N/2 and/or 3/4 of the turns", "x / y / z", "the ratio 1:2", "a \\ b"] {
+        let origin = with(&solve_origin(), "value", t(value));
+        make(&records, &Runs::default(), &sentence("x"), &origin).unwrap_or_else(|error| panic!("{value}: {error:?}"));
+    }
+}
+
+/// What the solver writes is mathematics and is taken as typed, however much of it looks like a path: in the sentence,
+/// an assumption, an attempt and a caption, of a new claim and of an edited one.
+#[test]
+fn what_the_solver_writes_is_never_taken_for_a_path() {
+    let held = Runs::default();
     for text in [
+        r"f:\mathbb{R}\to\mathbb{R}",
+        r"g:\{0,1\}",
+        "(a+b)/2/3",
         "N/2 and/or 3/4 of the turns",
         "f:X → Y, a ~ b, x / y / z",
-        "A \\ B, then \\\\ a new row",
+        r"A \ B, then \\ a new row",
+        r"\\alpha\beta, ~/2, /G/H/",
         "https://example.org/a/b",
         "see research/jumbling/README.md, section 3",
-        "the ratio 1:2",
     ] {
-        edit(&records, &Runs::default(), &id, 1, &sentence(text)).unwrap_or_else(|error| panic!("{text}: {error:?}"));
+        let claim = obj(&[
+            ("sentence", t(text)),
+            ("assumes", texts(&[text])),
+            ("tried", Json::List(vec![tried(text, Json::Null)])),
+            ("pictures", Json::List(vec![picture(text)])),
+        ]);
+        let mut records = Records::new();
+        let write = make(&records, &held, &claim, &Json::Null);
+        put(&mut records, write.unwrap_or_else(|error| panic!("{text}: {error:?}")));
+        made(&mut records, &sentence(SENTENCE), &Json::Null);
+        for (name, member) in members(&claim) {
+            let change = obj(&[(name, member.clone())]);
+            let at_revision = revision(&records, "c2");
+            let write = edit(&records, &held, "c2", at_revision, &change);
+            put(&mut records, write.unwrap_or_else(|error| panic!("{name} {text}: {error:?}")));
+        }
+        for id in ["c1", "c2"] {
+            let page = shown(&records, &held, id);
+            assert_eq!(text_at(&page, &["state"]), "there", "{text}");
+            for (name, member) in members(&claim) {
+                assert_eq!(at(&page, &["record", name]), member, "as typed");
+            }
+        }
     }
 }
 
@@ -1342,7 +1370,7 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
         ("revision 0", with(&good, "revision", Json::Int(0))),
         ("a word in its origin", with(&good, "origin", Json::List(vec![Json::Int(3)]))),
         ("over 256 KiB", with(&good, "sentence", t(&"a".repeat(262_144)))),
-        ("a path", with(&good, "sentence", t("C:\\Users\\someone\\a.txt"))),
+        ("a path", with(&good, "origin", with(&solve_origin(), "value", t("C:\\Users\\someone\\a.txt")))),
     ];
     let count = damages.len();
     for (index, (what, payload)) in damages.into_iter().enumerate() {
