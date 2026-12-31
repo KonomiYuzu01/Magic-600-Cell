@@ -1973,6 +1973,39 @@ fn a_script_of_the_researcher_makes_and_edits_a_claim_in_research_alone() {
     assert!(layer.take_program_job().is_none() && layer.records().is_empty());
 }
 
+/// A script takes a claim all the way: it makes it, starts its check and attaches the run, and the verdict is the one that
+/// the check gives, also after a reopen. A check of a shipped claim, or of none, is not a script's to start.
+#[test]
+fn a_script_starts_the_check_of_a_claim_and_the_session_opens_again() {
+    let folder = scratch("claims-script-check");
+    let mut p = Panel::on_disk(&folder, false);
+    let run = script(&mut p.layer, &mut p.shell);
+    for (n, args) in [(10, r01_check()), (11, check_alone())] {
+        let Status::Refused(why) = call(&mut p.layer, &run, n, panel::rows::CHECK, &args).status else {
+            panic!("{args:?}")
+        };
+        assert_eq!(why.code, code::NOT_GRANTED, "{}", why.detail);
+    }
+    let mut done = |n: usize, row: &str, args: &Json| {
+        let done = p.called(&run, n, row, args);
+        assert!(matches!(done, Status::Completed(_)), "{done:?}");
+    };
+    done(1, CLAIM_MAKE, &made(sentence("the word of R01 is an identity"), Json::Null));
+    done(2, panel::rows::CHECK, &check_of("c1"));
+    let page = p.page("c1");
+    assert_eq!(verdict_of(&page), ("not_checked", vec![]), "a check that nobody attached");
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+    let of = text_at(&items(at(&runs, &["rows"]))[0], &["run"]).to_owned();
+    let attach = p.called(&run, 3, CLAIM_EDIT, &edited("c1", 1, attached(&of, at(&page, &["claims"]))));
+    assert!(matches!(attach, Status::Completed(_)), "{attach:?}");
+    assert_eq!(verdict_of(&p.page("c1")), ("pass", vec![]));
+    drop(p);
+
+    let mut p = Panel::on_disk(&folder, true);
+    p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&of))]));
+    assert_eq!(verdict_of(&p.page("c1")), ("pass", vec![]));
+}
+
 /// Never: a script that gives a claim a verdict, or that says it comes from where the script was not. A script of
 /// research has no solve, so it takes no value from one; a file it names is one that the researcher granted, with that
 /// name and those bytes. The researcher's own hand is not asked.
