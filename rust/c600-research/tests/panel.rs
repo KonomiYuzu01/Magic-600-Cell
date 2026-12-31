@@ -1391,10 +1391,10 @@ fn a_claim_is_made_edited_read_and_listed_through_the_rows() {
     assert_eq!(late.detail, "c1 is at revision 2; this edit was made at revision 1");
     assert_eq!(text_at(&p.page("c1"), &["sentence"]), "N falls by one at every repair");
 
-    // A second claim, with a link to the first one and a run that was made for its sentence.
+    // A second claim, with a link to the first one and a run that was started for its sentence.
     let linked = with(&with(&sentence("the lemma"), "links", texts(&["c1"])), "assumes", texts(&["the cap is 3"]));
     assert_eq!(p.answer(CLAIM_MAKE, made(linked, Json::Null)).1, reference("c2", 1));
-    let (_, run) = p.answer(panel::rows::CHECK, r01_check());
+    let (_, run) = p.answer(panel::rows::CHECK, check_of("c2"));
     let name = format!("research.run/{}", text_at(&run, &["run"]));
     let digest = at(&p.page("c2"), &["claims"]).clone();
     let check = obj(&[("kind", t("run")), ("run", t(&name)), ("claims", digest)]);
@@ -1890,6 +1890,7 @@ fn a_run_whose_record_does_not_read_is_said_to_be_damaged() {
     let other = format!("research.run/{}", sha(b"no run"));
     let claim = with(&sentence("x"), "tried", Json::List(vec![tried(&name), tried(&other)]));
     p.answer(CLAIM_MAKE, made(claim, Json::Null));
+    p.answer(panel::rows::CHECK, check_of("c1"));
     let digest = at(&p.page("c1"), &["claims"]).clone();
     let check = obj(&[("kind", t("run")), ("run", t(&name)), ("claims", digest)]);
     p.answer(CLAIM_EDIT, edited("c1", 1, obj(&[("check", check)])));
@@ -1978,7 +1979,7 @@ fn no_answer_of_a_claim_holds_a_word_a_preview_or_a_macro() {
     let mut p = Panel::new();
     let letters = with(&sentence("[3, -7, 12] lowers N"), "assumes", texts(&["{\"moves\":[3,-7,12]}"]));
     let (first, made_it) = p.answer(CLAIM_MAKE, made(letters, Json::Null));
-    let (_, run) = p.answer(panel::rows::CHECK, r01_check());
+    let (_, run) = p.answer(panel::rows::CHECK, check_of("c1"));
     let digest = at(&p.page("c1"), &["claims"]).clone();
     let name = format!("research.run/{}", text_at(&run, &["run"]));
     let check = obj(&[("kind", t("run")), ("run", t(&name)), ("claims", digest)]);
@@ -1997,4 +1998,229 @@ fn no_answer_of_a_claim_holds_a_word_a_preview_or_a_macro() {
         assert!(!names.contains(none), "{none} in {names:?}");
     }
     assert!(p.layer.live_jobs().is_empty());
+}
+
+// ------------------------------------------------------------------------- a run belongs to the text it is started for
+
+/// R01's check, started from the claim `id`.
+fn check_of(id: &str) -> Json {
+    with(&r01_check(), "group", t(&format!("claim/{id}")))
+}
+
+/// R01's check, started from no claim at all.
+fn check_alone() -> Json {
+    let Json::Object(mut fields) = r01_check() else { panic!("no object") };
+    fields.remove("group");
+    Json::Object(fields)
+}
+
+/// The edit that attaches the run `run` as the check of the text with the digest `claims`.
+fn attached(run: &str, claims: &Json) -> Json {
+    let check = [("kind", t("run")), ("run", t(&format!("research.run/{run}"))), ("claims", claims.clone())];
+    obj(&[("check", obj(&check))])
+}
+
+fn verdict_of(page: &Json) -> (&str, Vec<&str>) {
+    let lines = items(at(page, &["verdict", "lines"])).iter().map(|line| line.as_text().expect("a line")).collect();
+    (text_at(page, &["verdict", "kind"]), lines)
+}
+
+/// Never: a run that was started for one text and passes another. The host keeps with a run from which claim and for
+/// which text it was started, and only that text takes it as its check, in this launch and after a reopen. A run that
+/// was started elsewhere is something that was tried.
+#[test]
+fn a_run_passes_only_the_text_that_it_was_started_for() {
+    let folder = scratch("claim-binding");
+    let mut p = Panel::on_disk(&folder, false);
+    let digest = |p: &mut Panel<JournalStore>, id: &str| at(&p.page(id), &["claims"]).clone();
+    p.answer(CLAIM_MAKE, made(sentence("text A"), Json::Null));
+    p.answer(CLAIM_MAKE, made(sentence("text A"), Json::Null));
+    let a = digest(&mut p, "c1");
+    assert_eq!(digest(&mut p, "c2"), a, "two claims may say the same");
+
+    // The same run, started from no claim: it is nobody's check, and may stand among what was tried.
+    let (_, run) = p.answer(panel::rows::CHECK, check_alone());
+    assert_eq!(at(&run, &["claim"]), &Json::Null);
+    let run = text_at(&run, &["run"]).to_owned();
+    let error = p.error(CLAIM_EDIT, &edited("c1", 1, attached(&run, &a)));
+    assert_eq!(error.code, code::ARGUMENT_FORM);
+    let elsewhere = "check: this run was not started from c1; a run that was started elsewhere can only be named \
+                     among what was tried";
+    assert_eq!(error.detail, elsewhere);
+    let line = obj(&[("text", t("the same check, on its own")), ("run", t(&format!("research.run/{run}")))]);
+    p.answer(CLAIM_EDIT, edited("c1", 1, obj(&[("tried", Json::List(vec![line]))])));
+    let page = p.page("c1");
+    assert_eq!((verdict_of(&page), at(&page, &["tried"])), (("not_checked", vec![]), &texts(&["there"])));
+
+    // Started from the claim, for text A; the claim then says B.
+    let (_, started) = p.answer(panel::rows::CHECK, check_of("c1"));
+    assert_eq!(text_at(&started, &["run"]), run, "a run is named by what it says");
+    assert_eq!(at(&started, &["group"]), &Json::Null);
+    assert_eq!(at(&started, &["claim"]), &obj(&[("record", t("claim/c1")), ("claims", a.clone())]));
+    p.answer(CLAIM_EDIT, edited("c1", 2, sentence("text B")));
+    let b = digest(&mut p, "c1");
+    let error = p.error(CLAIM_EDIT, &edited("c1", 3, attached(&run, &b)));
+    assert_eq!(error.code, code::ARGUMENT_FORM);
+    let another = "check: this run was started for another text of c1; start it again for the present one";
+    assert_eq!(error.detail, another);
+    assert_eq!(verdict_of(&p.page("c1")), ("not_checked", vec![]));
+    // It is no check of another claim either, with the same words though it has.
+    assert_eq!(p.error(CLAIM_EDIT, &edited("c2", 1, attached(&run, &a))).detail, elsewhere.replace("c1", "c2"));
+
+    // The text it was started for takes it.
+    p.answer(CLAIM_EDIT, edited("c1", 3, sentence("text A")));
+    p.answer(CLAIM_EDIT, edited("c1", 4, attached(&run, &a)));
+    assert_eq!(verdict_of(&p.page("c1")), ("pass", vec![]));
+    let before = p.stored("c1");
+    drop(p);
+
+    let mut p = Panel::on_disk(&folder, true);
+    assert_eq!(p.stored("c1"), before);
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+    let claims: Vec<&Json> = items(at(&runs, &["rows"])).iter().map(|run| at(run, &["claim"])).collect();
+    assert_eq!(claims, [&Json::Null, &obj(&[("record", t("claim/c1")), ("claims", a.clone())])]);
+    p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&run))]));
+    assert_eq!(verdict_of(&p.page("c1")), ("pass", vec![]));
+    assert_eq!(p.error(CLAIM_EDIT, &edited("c2", 1, attached(&run, &a))).detail, elsewhere.replace("c1", "c2"));
+    p.answer(CLAIM_EDIT, edited("c1", 5, sentence("text B")));
+    assert_eq!(p.error(CLAIM_EDIT, &edited("c1", 6, attached(&run, &b))).code, code::ARGUMENT_FORM);
+    // Started once more, for B: one run, and both texts have been checked with it.
+    p.host.grant_mut().add(grant(&folder));
+    p.answer(panel::rows::CHECK, check_of("c1"));
+    p.answer(CLAIM_EDIT, edited("c1", 6, attached(&run, &b)));
+    assert_eq!(verdict_of(&p.page("c1")), ("pass", vec![]));
+}
+
+/// A record that names a run which was not started for it passes nothing, whoever wrote it.
+#[test]
+fn a_check_past_the_host_passes_nothing_without_its_start() {
+    let folder = scratch("claim-binding-past");
+    let mut p = Panel::on_disk(&folder, false);
+    p.answer(CLAIM_MAKE, made(sentence("the first"), Json::Null));
+    let digest = at(&p.page("c1"), &["claims"]).clone();
+    let (_, run) = p.answer(panel::rows::CHECK, check_alone());
+    let check = attached(text_at(&run, &["run"]), &digest);
+    let unstarted = with(&p.stored("c1"), "check", at(&check, &["check"]).clone());
+    past_the_host(&mut p, "c2", &unstarted);
+    p.press(CLAIM_EDIT, edited("c1", 1, obj(&[("tried", Json::List(Vec::new()))])));
+    let page = p.page("c2");
+    assert_eq!(verdict_of(&page), ("not_checked", vec!["The run was not started for this sentence."]));
+    assert_eq!((at(&page, &["checked"]), at(&page, &["start"])), (&Json::Null, &Json::Null));
+}
+
+/// A run is for the text that its solver saw. A claim that was written after the check was asked for, and before it
+/// begins, stops it; so does a claim that is not there or cannot be read. None of them leaves a run.
+#[test]
+fn a_run_is_not_started_for_a_text_that_its_solver_did_not_see() {
+    let folder = scratch("claim-start");
+    let mut p = Panel::on_disk(&folder, false);
+    p.answer(CLAIM_MAKE, made(sentence("text A"), Json::Null));
+    let edit = invoke(&mut p.shell, &mut p.layer, CLAIM_EDIT, &edited("c1", 1, sentence("text B"))).expect("sent");
+    let check = invoke(&mut p.shell, &mut p.layer, panel::rows::CHECK, &check_of("c1")).expect("sent");
+    assert!(p.host.run_pending(&mut p.layer).is_empty());
+    assert_eq!(p.host.read(&p.layer, &edit).status, "completed");
+    assert_eq!(p.host.read(&p.layer, &check).state, D2::Error { code: code::REVISION_CHANGED });
+
+    // A write of another claim is nothing to it.
+    invoke(&mut p.shell, &mut p.layer, CLAIM_MAKE, &made(sentence("another"), Json::Null)).expect("sent");
+    let check = invoke(&mut p.shell, &mut p.layer, panel::rows::CHECK, &check_of("c1")).expect("sent");
+    assert!(p.host.run_pending(&mut p.layer).is_empty());
+    assert_eq!(p.host.read(&p.layer, &check).status, "completed");
+
+    let runs = |p: &mut Panel<JournalStore>| items(at(&p.answer(panel::rows::RUNS, obj(&[])).1, &["rows"])).len();
+    assert_eq!(runs(&mut p), 1);
+    past_the_host(&mut p, "c3", &obj(&[("torn", Json::Null)]));
+    p.press(CLAIM_EDIT, edited("c2", 1, sentence("the host sees the third")));
+    for (id, expected) in
+        [("c9", code::NAMED_OBJECT_INVALID), ("", code::NAMED_OBJECT_INVALID), ("c3", code::PERSISTENCE_FORMAT)]
+    {
+        assert_eq!(p.error(panel::rows::CHECK, &check_of(id)).code, expected, "{id}");
+    }
+    assert_eq!(runs(&mut p), 1);
+}
+
+/// Never: a check of one state that passes a claim about another. A claim that took a value of a solve along is about
+/// that value's state, and a run on another state says so and decides nothing.
+#[test]
+fn a_check_on_another_state_than_the_claims_is_no_pass_of_it() {
+    let folder = scratch("claim-state");
+    let mut p = Panel::on_disk(&folder, false);
+    for (id, state, kind, lines) in [
+        ("c1", R01_TABLE_DIGEST.to_owned(), "pass", vec![]),
+        (
+            "c2",
+            sha(b"state"),
+            "not_checked",
+            vec!["The check was made on another state than the claim's own.", "there: pass"],
+        ),
+    ] {
+        let bytes = png(id.as_bytes());
+        p.show(&sha(&bytes), &bytes);
+        let origin = with(&from_solve(&sha(&bytes)), "state", t(&state));
+        p.answer(CLAIM_MAKE, made(sentence("N = 14 here"), origin));
+        let (_, run) = p.answer(panel::rows::CHECK, check_of(id));
+        let digest = at(&p.page(id), &["claims"]).clone();
+        p.answer(CLAIM_EDIT, edited(id, 1, attached(text_at(&run, &["run"]), &digest)));
+        let page = p.page(id);
+        assert_eq!(verdict_of(&page), (kind, lines), "{id}");
+        assert_eq!(text_at(&page, &["checked", "input", "digest"]), R01_TABLE_DIGEST, "{id}: which state it was");
+        let row = p.own().into_iter().find(|row| text_at(row, &["id"]) == id).expect("a row");
+        for member in ["verdict", "start"] {
+            assert_eq!(at(&row, &[member]), at(&page, &[member]), "{id}: the list says the same");
+        }
+    }
+}
+
+/// `ClaimRef.version` is the claim's revision, which its page and its row give, and not the store's count of the
+/// record's writes: the two differ after a write that no edit made.
+#[test]
+fn an_edit_is_made_at_the_claims_revision_and_not_at_the_stores_count() {
+    let folder = scratch("claim-revision");
+    let mut p = Panel::on_disk(&folder, false);
+    p.answer(CLAIM_MAKE, made(sentence("the first text"), Json::Null));
+    let first = p.stored("c1");
+    p.answer(CLAIM_EDIT, edited("c1", 1, sentence("the text that is taken back")));
+    past_the_host(&mut p, "c1", &first);
+    drop(p);
+
+    let mut p = Panel::on_disk(&folder, true);
+    assert_eq!(p.layer.records()["claim/c1"].version, 3);
+    assert_eq!((at(&p.page("c1"), &["revision"]), at(&p.own()[0], &["revision"])), (&Json::Int(1), &Json::Int(1)));
+    for stale in [2, 3] {
+        let error = p.error(CLAIM_EDIT, &edited("c1", stale, sentence("late")));
+        assert_eq!(error.code, code::REVISION_CHANGED);
+        assert_eq!(error.detail, format!("c1 is at revision 1; this edit was made at revision {stale}"));
+    }
+    assert_eq!(p.answer(CLAIM_EDIT, edited("c1", 1, sentence("the next text"))).1, reference("c1", 4));
+    assert_eq!(p.answer(CLAIM_EDIT, edited("c1", 4, sentence("and one more"))).1, reference("c1", 5));
+}
+
+/// Two claims that are asked for at once get two numbers: a claim's number is counted and written in one job, and a
+/// job that was counted before another one wrote is refused and writes over nothing.
+#[test]
+fn two_claims_made_at_once_never_share_a_number() {
+    let folder = scratch("claim-numbers");
+    let mut p = Panel::on_disk(&folder, false);
+    let make = |p: &mut Panel<JournalStore>, text: &str| {
+        invoke(&mut p.shell, &mut p.layer, CLAIM_MAKE, &made(sentence(text), Json::Null)).expect("sent")
+    };
+    let asked = [make(&mut p, "one"), make(&mut p, "two")];
+    assert!(p.host.run_pending(&mut p.layer).is_empty());
+    for receipt in &asked {
+        assert_eq!(p.host.read(&p.layer, receipt).status, "completed");
+    }
+    assert_eq!((text_at(&p.stored("c1"), &["sentence"]), text_at(&p.stored("c2"), &["sentence"])), ("one", "two"));
+
+    let asked = [make(&mut p, "three"), make(&mut p, "four")];
+    let computed = [(); 2].map(|()| {
+        let job = p.layer.take_program_job().expect("queued");
+        p.host.compute(job).unwrap_or_else(|_| panic!("the panel's job"))
+    });
+    for done in computed {
+        assert!(p.host.finish(&mut p.layer, done).is_some());
+    }
+    assert_eq!(p.host.read(&p.layer, &asked[0]).status, "completed");
+    assert_eq!(p.host.read(&p.layer, &asked[1]).state, D2::Error { code: code::REVISION_CHANGED });
+    assert_eq!(text_at(&p.stored("c3"), &["sentence"]), "three");
+    assert_eq!(p.own().len(), 3);
 }

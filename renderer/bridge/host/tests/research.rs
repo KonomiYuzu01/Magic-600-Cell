@@ -868,6 +868,76 @@ fn a_claim_with_a_picture_is_made_edited_and_read_through_the_c_interface() {
     assert_eq!(array(&read, "answer/answer/own").len(), 2);
 }
 
+/// `args` for R01's check, started from the solver's own claim `id`.
+fn check_from_claim(id: &str) -> Value {
+    let Value::Object(mut args) = r01_check_args() else { panic!("no object") };
+    args.insert("group".into(), string(&format!("claim/{id}")));
+    Value::Object(args)
+}
+
+fn edit_of(id: &str, version: i64, edit: Value) -> Value {
+    let claim = json::object([("record", string(&format!("claim/{id}"))), ("version", int(version))]);
+    json::object([("claim", claim), ("edit", edit)])
+}
+
+/// The edit that makes the run of a check's answer the check of the text that it was started for.
+fn attach(answer: &Value) -> Value {
+    let check = json::object([
+        ("kind", string("run")),
+        ("run", field(answer, "record")),
+        ("claims", field(answer, "claim/claims")),
+    ]);
+    json::object([("check", check)])
+}
+
+/// A check that is started from a claim says for which text it was started, and is the check of that text alone, also
+/// after a reopen: the window attaches what the check's own answer names.
+#[test]
+fn a_run_that_is_started_from_a_claim_is_the_check_of_that_text_alone() {
+    let mut run = Run::new();
+    let folder = fresh("claim-check");
+    run.research_open(&folder, false);
+    run.grant_exported_files("claim-check-files");
+    let page = |run: &Run| {
+        let read = run.research_run(panel::rows::CLAIMS, json::object([("group", string("claim/c1"))])).1;
+        assert_eq!(field(&read, "state"), string("current"), "{}", read.canonical());
+        field(&read, "answer/answer")
+    };
+    let edit = |run: &Run, version: i64, edit: Value| {
+        run.research_run(panel::rows::CLAIM_EDIT, edit_of("c1", version, edit)).1
+    };
+    let claim = json::object([("claim", json::object([("sentence", string("text A"))]))]);
+    run.research_run(panel::rows::CLAIM_MAKE, claim);
+    let (_, checked) = run.research_run(panel::rows::CHECK, check_from_claim("c1"));
+    let checked = field(&checked, "answer/answer");
+    let text = json::object([("record", string("claim/c1")), ("claims", field(&page(&run), "claims"))]);
+    assert_eq!((field(&checked, "claim"), field(&checked, "group")), (text.clone(), Value::Null));
+
+    let sentence = |text: &str| json::object([("sentence", string(text))]);
+    edit(&run, 1, sentence("text B"));
+    let mut of_b = attach(&checked);
+    let Value::Object(members) = &mut of_b else { unreachable!() };
+    let Some(Value::Object(check)) = members.get_mut("check") else { unreachable!() };
+    check.insert("claims".into(), field(&page(&run), "claims"));
+    let refused = edit(&run, 2, of_b.clone());
+    assert_eq!(field(&refused, "code"), string("KN5:input.argument_form"));
+    let detail = "check: this run was started for another text of c1; start it again for the present one";
+    assert_eq!(field(&refused, "detail"), string(detail));
+
+    edit(&run, 2, sentence("text A"));
+    assert_eq!(field(&edit(&run, 3, attach(&checked)), "answer/answer/claim/version"), int(4));
+    assert_eq!(field(&page(&run), "verdict/kind"), string("pass"));
+    run.research_close();
+
+    run.research_open(&folder, true);
+    let (_, runs) = run.research_run(panel::rows::RUNS, json::object([]));
+    assert_eq!(field(&array(&runs, "answer/answer/rows")[0], "claim"), text);
+    run.research_run(panel::rows::REPRODUCE, json::object([("run", field(&checked, "run"))]));
+    assert_eq!(field(&page(&run), "verdict/kind"), string("pass"));
+    edit(&run, 4, sentence("text B"));
+    assert_eq!(field(&edit(&run, 5, of_b), "detail"), string(detail));
+}
+
 /// Item 3: every answer is bound to both command revision and research-data digest; changed data marks it stale.
 #[test]
 fn answers_bind_revision_and_research_digest_and_stale_when_data_changes() {

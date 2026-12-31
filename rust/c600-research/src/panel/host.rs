@@ -28,7 +28,7 @@ use super::wire::{
     arg_map, arg_nat, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha,
     texts, utf8,
 };
-use crate::claims::{self, HeldRun};
+use crate::claims::{self, HeldRun, Started};
 use crate::job::{codes as job_codes, Budget, Cancel, Check, CheckJob, CheckRun, Granted, Pinned};
 use crate::record::{certificate_name, kind_from, provenance, sources};
 use std::sync::{Arc, OnceLock};
@@ -60,11 +60,13 @@ pub(super) struct Import {
     entry: Json,
 }
 
-/// A check run the host holds, with the claim group it was asked for.
+/// A check run the host holds, with the claim group or the solver's own claim it was asked for.
 pub(super) struct RunEntry {
     /// The SHA-256 of the run record's bytes, the run's name on the panel.
     pub(super) sha: String,
     pub(super) group: Option<String>,
+    /// The claim of the solver's own that it was started from, with the text that the claim had then.
+    pub(super) claim: Option<claims::Start>,
     /// The claim group it was recorded with, when a reopen could not confirm that claim. `group` is then none, and the
     /// record keeps the name, so a later reopen that has the files again confirms it.
     lost: Option<String>,
@@ -95,6 +97,16 @@ impl RunEntry {
             Evidence::Live(run) => run.record(),
             Evidence::Recorded { record, .. } => record,
         }
+    }
+
+    /// What the session keeps of one start of the run: its number, and the claim group or the claim it was started for.
+    fn started(&self) -> Json {
+        let mut fields = vec![
+            ("group", super::wire::opt_text(self.group.as_deref().or(self.lost.as_deref()))),
+            ("order", Json::Int(self.order)),
+        ];
+        fields.extend(self.claim.as_ref().map(|start| ("claim", start.json())));
+        object(fields)
     }
 }
 
@@ -189,6 +201,8 @@ pub struct Host<'a> {
     pub(super) exports: Vec<ExportEntry>,
     /// The records of the solver's own claims as the command layer has them, so that a job reads them without it.
     pub(super) own: claims::Records,
+    /// Of each of them, its version and the workspace revision at which the host saw it first, no earlier than its write.
+    seen: BTreeMap<String, (u64, u64)>,
     /// The runs whose record did not read when the session was reopened.
     torn: BTreeSet<String>,
     answers: BTreeMap<u64, Stored>,
@@ -216,6 +230,8 @@ struct Pending {
     files: Vec<Vec<u8>>,
     /// The files that the job has prepared already.
     parts: Parts,
+    /// The version of the claim's record that the job read and is about to write over; 0 when there was none.
+    over: u64,
 }
 
 /// A job the host ran and has not reported yet.
@@ -272,6 +288,7 @@ impl<'a> Host<'a> {
             reproductions: Vec::new(),
             exports: Vec::new(),
             own: claims::Records::new(),
+            seen: BTreeMap::new(),
             torn: BTreeSet::new(),
             answers: BTreeMap::new(),
             cancel: Cancel::new(),
@@ -456,8 +473,7 @@ impl<'a> Host<'a> {
             let prepare = (|| {
                 checkpoint(&self.cancel)?;
                 for (name, _) in result.records.iter().filter(|(name, _)| name.starts_with(claims::RECORD)) {
-                    let version = |records: &claims::Records| records.get(name).map(|record| record.version);
-                    if version(layer.records()) != version(&self.own) {
+                    if layer.records().get(name).map_or(0, |record| record.version) != pending.over {
                         let detail = format!("`{name}` was written since the host read the claims; ask once more");
                         return Err(Error::new(code::REVISION_CHANGED, detail));
                     }
@@ -467,17 +483,14 @@ impl<'a> Host<'a> {
                         saved.input(&mut parts, bytes)?;
                     }
                     if let Some(entry) = &pending.run {
-                        let history = list(
-                            self.runs.iter().filter(|other| other.sha == entry.sha).chain(std::iter::once(entry)).map(
-                                |e| {
-                                    object(vec![
-                                        ("run", Json::text(&e.sha)),
-                                        ("order", Json::Int(e.order)),
-                                        ("group", super::wire::opt_text(e.group.as_deref().or(e.lost.as_deref()))),
-                                    ])
-                                },
-                            ),
-                        );
+                        let same = self.runs.iter().filter(|other| other.sha == entry.sha);
+                        let history = list(same.chain(std::iter::once(entry)).map(|entry| {
+                            let mut start = entry.started();
+                            if let Json::Object(fields) = &mut start {
+                                fields.insert("run".into(), Json::text(&entry.sha));
+                            }
+                            start
+                        }));
                         let key = saved.occurrences(&mut parts, &history)?;
                         if let Json::Object(fields) = &mut result.records[0].1 {
                             fields.insert("occurrences".into(), Json::text(&key));
@@ -779,6 +792,9 @@ impl<'a> Host<'a> {
         let own = records.range(claims::RECORD.to_owned()..).take_while(|(name, _)| name.starts_with(claims::RECORD));
         for (name, record) in own {
             self.own.entry(name.clone()).or_insert_with(|| record.clone());
+            if self.seen.get(name).is_none_or(|(version, _)| *version != record.version) {
+                self.seen.insert(name.clone(), (record.version, layer.revision().workspace));
+            }
         }
     }
 
@@ -793,7 +809,8 @@ impl<'a> Host<'a> {
     /// The run that a workspace record of an earlier launch holds, with the number it was recorded under and what is not
     /// there ([`Evidence::Recorded`]). The record must be this host's (its provenance block) and its bytes the ones its
     /// name and its outputs state. An occurrence whose claim group does not stand ([`Host::claim_stands`]), or whose
-    /// run lacks a captured input, loses that claim and nothing else.
+    /// run lacks a captured input, loses that claim and nothing else. The claim of the solver's own that it was started
+    /// from is what the record says, for that text and no other.
     fn recorded(&self, saved: &Saved, sha: &str, value: &RecordValue) -> Result<Vec<RunEntry>, &'static str> {
         if value.provenance.as_bytes() != canonical(&provenance()) {
             return Err(code::PROVENANCE_INCOMPATIBLE);
@@ -817,9 +834,14 @@ impl<'a> Host<'a> {
             Json::Null => vec![object(vec![
                 ("run", Json::text(sha)),
                 ("group", field("group").clone()),
+                ("claim", field("claim").clone()),
                 ("order", Json::Int(*order)),
             ])],
             _ => return Err(code::PERSISTENCE_FORMAT),
+        };
+        let claim = |item: &Json| match item.get("claim") {
+            None | Some(Json::Null) => Ok(None),
+            Some(start) => claims::Start::read(start).map(Some).ok_or(code::PERSISTENCE_FORMAT),
         };
         let whole = record.key.parameters.captured.iter().all(|captured| saved.bytes(&captured.sha256).is_some());
         let code = if whole { code::RESULT_GONE } else { run_codes::INPUT_MISSING };
@@ -841,9 +863,11 @@ impl<'a> Host<'a> {
                 _ => return Err(code::PERSISTENCE_FORMAT),
             };
             let run = Evidence::Recorded { record: Box::new(record.clone()), bytes: bytes.clone(), code };
-            entries.push(RunEntry { sha: sha.to_owned(), group, lost, run, order: *n });
+            entries.push(RunEntry { sha: sha.to_owned(), group, claim: claim(item)?, lost, run, order: *n });
         }
-        if previous != *order || history.last().and_then(|item| item.get("group")) != Some(field("group")) {
+        // The record tells of the last start itself, and so does the history.
+        let last = history.last().ok_or(code::PERSISTENCE_FORMAT)?;
+        if previous != *order || last.get("group") != Some(field("group")) || claim(last)? != claim(&payload)? {
             return Err(code::PERSISTENCE_FORMAT);
         }
         Ok(entries)
@@ -1017,8 +1041,20 @@ impl<'a> Host<'a> {
         Ok(report)
     }
 
+    /// What a run of `job` is started for when it names the solver's own claim `id`: the text that the claim has. The
+    /// solver saw that text when they asked, or the claim was written since, and then the run does not begin.
+    fn start(&self, id: &str, job: &ProgramJob) -> Result<claims::Start, Error> {
+        let start = claims::start(&self.own, id)?;
+        if self.seen.get(&start.record).is_none_or(|(_, workspace)| *workspace > job.revision.workspace) {
+            let detail = format!("{id} was written since this check was asked for; ask once more");
+            return Err(Error::new(code::REVISION_CHANGED, detail));
+        }
+        Ok(start)
+    }
+
     /// `research.check.run`: one KN6 check through the job adapter at the stated input; its run record is the row's
-    /// workspace record.
+    /// workspace record. `group` names the claim group it is for, or a claim of the solver's own as `research.claims`
+    /// takes it, `claim/<id>`: the run is then started for the text which that claim has, and for no other.
     fn check(&mut self, args: &Json, job: &ProgramJob) -> Result<Done, Error> {
         let checker = arg_text(args, "checker")?;
         let kind = kind_from(checker, None)
@@ -1029,7 +1065,10 @@ impl<'a> Host<'a> {
         for (role, name) in arg_map(args, "inputs")? {
             inputs.push(Granted { role, bytes: self.resolve(&name)?.0 });
         }
-        let group = arg_opt_text(args, "group")?.map(str::to_owned);
+        let named = arg_opt_text(args, "group")?;
+        let claim =
+            named.and_then(|name| name.strip_prefix(claims::RECORD)).map(|id| self.start(id, job)).transpose()?;
+        let group = named.filter(|_| claim.is_none()).map(str::to_owned);
         if let Some(group) = &group {
             self.resolve_claim(group, checker, &c600_digest::sha256_hex(&certificate))?;
         }
@@ -1079,13 +1118,13 @@ impl<'a> Host<'a> {
         }
         let sha = c600_digest::sha256_hex(run.bytes());
         let record = format!("{RUN_RECORD}{sha}");
-        let payload = object(vec![
-            ("record", utf8(run.bytes())),
-            ("reports", list(run.outputs().iter().map(|bytes| utf8(bytes)))),
-            ("group", super::wire::opt_text(group.as_deref())),
-            ("order", Json::Int(self.next_run)),
-        ]);
-        let entry = RunEntry { order: self.next_run, sha, group, lost: None, run: Evidence::Live(Box::new(run)) };
+        let (record_text, reports) = (utf8(run.bytes()), list(run.outputs().iter().map(|bytes| utf8(bytes))));
+        let run = Evidence::Live(Box::new(run));
+        let entry = RunEntry { order: self.next_run, sha, group, claim, lost: None, run };
+        let mut payload = entry.started();
+        if let Json::Object(fields) = &mut payload {
+            fields.extend([("record".to_owned(), record_text), ("reports".to_owned(), reports)]);
+        }
         let answer = super::answers::run_json(self, &entry);
         self.pending.run = Some(entry);
         Ok(Done { answer, records: vec![(record, payload)] })
@@ -1125,7 +1164,9 @@ impl<'a> Host<'a> {
         {
             return Err(Error::new(code::BY_USER, "the reproduction was stopped"));
         }
-        if let (Some(live), Reproduction::Same(_)) = (again.run, &again.answer) {
+        // An equal payload under an equal key is the same record. A run is held under the digest of its own bytes only.
+        let same = |live: &CheckRun| c600_digest::sha256_hex(live.bytes()) == run;
+        if let (Some(live), Reproduction::Same(_)) = (again.run.filter(same), &again.answer) {
             self.pending.revive = Some((run.to_owned(), Box::new(live)));
         }
         let answer =
@@ -1139,7 +1180,7 @@ impl<'a> Host<'a> {
         let given = |name: &str| args.get(name).unwrap_or(&Json::Null);
         let (name, record) = claims::make(&self.own, self, given("claim"), given("origin"))?;
         self.pending.parts = self.claim_pictures(&record, &[])?;
-        Ok(claim_written(name, record))
+        Ok(self.claim_written(name, record))
     }
 
     /// `research.claim.edit`: the claim at the revision that the solver read, with the members the edit names. The
@@ -1154,7 +1195,15 @@ impl<'a> Host<'a> {
             self.pending.parts =
                 self.claim_pictures(&record, &present.as_ref().map(claims::pictures).unwrap_or_default())?;
         }
-        Ok(claim_written(name, record))
+        Ok(self.claim_written(name, record))
+    }
+
+    /// What a row of a claim did: its record, over the one that the job read, and the reference that the next edit takes.
+    fn claim_written(&mut self, name: String, record: Json) -> Done {
+        self.pending.over = self.own.get(&name).map_or(0, |record| record.version);
+        let version = record.get("revision").cloned().unwrap_or(Json::Null);
+        let claim = object(vec![("record", Json::text(&name)), ("version", version)]);
+        Done { answer: object(vec![("claim", claim)]), records: vec![(name, record)] }
     }
 
     /// The files of the pictures that a claim's `record` names, ready to be published with it. A new picture is granted,
@@ -1302,6 +1351,16 @@ impl claims::Held for Host<'_> {
         }
     }
 
+    fn started(&self, sha: &str, text: &claims::Start) -> Started {
+        let starts = self.runs.iter().filter(|entry| entry.sha == sha).filter_map(|entry| entry.claim.as_ref());
+        let from_it: Vec<_> = starts.filter(|start| start.record == text.record).collect();
+        match from_it.contains(&text) {
+            true => Started::Here,
+            false if from_it.is_empty() => Started::Elsewhere,
+            false => Started::Before,
+        }
+    }
+
     fn obligation(&self, group: &str) -> bool {
         self.bindings.find(group).is_some()
     }
@@ -1348,13 +1407,6 @@ impl PreflightHost for Host<'_> {
             InputState::Missing
         }
     }
-}
-
-/// What a row of a claim did: its record, and the reference that the next edit takes.
-fn claim_written(name: String, record: Json) -> Done {
-    let version = record.get("revision").cloned().unwrap_or(Json::Null);
-    let claim = object(vec![("record", Json::text(&name)), ("version", version)]);
-    Done { answer: object(vec![("claim", claim)]), records: vec![(name, record)] }
 }
 
 /// `research.obligation.export`'s `statement` argument (PS1.46): a typed StatementId, given as its content's SHA-256,

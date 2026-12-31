@@ -146,8 +146,10 @@ fn recorded_checks(record: &Record) -> Vec<Json> {
     children.iter().enumerate().map(check).collect()
 }
 
-/// One run as `research.runs` and `research.check.run` show it: its branch (the pinned input), key, outcome, DET.30
-/// reading, each check's ledger entry with its verdict, its reports by digest and its latest reproduction.
+/// One run as `research.runs` and `research.check.run` show it: the claim group it was asked for, or the claim of the
+/// solver's own with the digest of the text that it was started for, which is what a check of that text names; its
+/// branch (the pinned input), key, outcome, DET.30 reading, each check's ledger entry with its verdict, its reports by
+/// digest and its latest reproduction.
 pub(super) fn run_json(host: &Host<'_>, entry: &RunEntry) -> Json {
     let record = entry.record();
     let key = &record.key;
@@ -186,6 +188,7 @@ pub(super) fn run_json(host: &Host<'_>, entry: &RunEntry) -> Json {
         ("run", Json::text(&entry.sha)),
         ("record", Json::text(&format!("research.run/{}", entry.sha))),
         ("group", opt_text(entry.group.as_deref())),
+        ("claim", entry.claim.as_ref().map_or(Json::Null, claims::Start::json)),
         (
             "branch",
             object(vec![

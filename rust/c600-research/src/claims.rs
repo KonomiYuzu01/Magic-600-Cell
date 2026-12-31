@@ -10,17 +10,21 @@
 //!
 //! A verdict is derived each time a page is read, never stored and never given: no member of the record has one, and a
 //! record with one more member than its own is damaged. It comes from a [`CheckRun`], which only a job's own run or a
-//! matching reproduction makes, under all of these: the claim names the run, the host has it, its bytes have the digest
-//! the claim names, and the check's `claims` digest is that of the present sentence and assumptions. A run that only a
-//! record of an earlier launch tells of is no evidence until it is reproduced (as `panel::host` has it). The kind and
-//! the checker's claim, code and reason are the ones [`report_json`] publishes, the scope is `c600_evidence`'s
-//! [`scope_phrase`] of what the run covered, and the order in which several checks count is the one the window reads a
-//! run by. The words on the screen are ADR-D02.46's, which the window has; this module adds none.
+//! matching reproduction makes, under all of these: the claim names the run, the host has it under the digest the claim
+//! names, the check's `claims` digest is that of the present sentence and assumptions, and the run was started for them.
+//! A run that only a record of an earlier launch tells of is no evidence until it is reproduced (as `panel::host` has
+//! it). The kind and the checker's claim, code and reason are the ones [`report_json`] publishes, the scope is
+//! `c600_evidence`'s [`scope_phrase`] of what the run covered, and the order in which several checks count is the one
+//! the window reads a run by. The words on the screen are ADR-D02.46's, which the window has; this module adds none.
+//!
+//! A run is bound to a claim's text by being started from the claim: the host keeps the claim and the digest of its text
+//! at that moment with the run ([`Start`]), and no edit moves it to another text or another claim. A run that was started
+//! elsewhere can be named among what was tried and is never the check. That the certificate says what the sentence says
+//! is the solver's own statement, made by starting the run from the claim.
 //!
 //! Beside the verdict stands whether its checks read the run's start state (`start`), and the page says what the run was
-//! about: its pinned input, each checker, each certificate and the start state the checker read. A run cannot tell for
-//! which sentence it was made: that the certificate says what the sentence says is the solver's own statement, made by
-//! attaching the run.
+//! about: its pinned input, each checker, each certificate and the start state the checker read. A claim that took a
+//! value of a solve along is about the state of that moment: a run on another state decides nothing for it.
 //!
 //! # Nothing goes back into a solve
 //!
@@ -75,6 +79,12 @@ pub const FILE_NAME: usize = 255;
 /// The line of a check that was made for another sentence or other assumptions.
 pub const CHANGED: &str = "The sentence was changed after the check.";
 
+/// The line of a check whose input is not the state that the claim's value was taken from.
+const ELSEWHERE: &str = "The check was made on another state than the claim's own.";
+
+/// How the reason ends when a record has something that this build does not know.
+const NEWER: &str = "; a newer program may have written it";
+
 const RUN: &str = "research.run/";
 const OBLIGATION: &str = "research.obligation/";
 /// The largest whole number FP.5's reader takes.
@@ -96,10 +106,48 @@ pub enum HeldRun<'a> {
     Damaged,
 }
 
+/// The claim and the text that a run was started for. The host makes it with [`start`] when the run begins, keeps it with
+/// the run's record and never changes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    /// The claim's record, `claim/<id>`.
+    pub record: String,
+    /// The digest of its sentence and assumptions, as a check's `claims` and a page's have it.
+    pub claims: String,
+}
+
+impl Start {
+    pub fn json(&self) -> Json {
+        Json::object([("record", Json::text(&self.record)), ("claims", Json::text(&self.claims))])
+    }
+
+    /// The start that a run's record tells of, or none when it is not one.
+    pub fn read(value: &Json) -> Option<Start> {
+        exact(value, &["record", "claims"]).and_then(|()| part(value, "claims", digest)).ok()?;
+        let record = value.get("record")?.as_text()?;
+        number(record.strip_prefix(RECORD)?)?;
+        Some(Start { record: record.to_owned(), claims: value.get("claims")?.as_text()?.to_owned() })
+    }
+}
+
+/// Whether a run was started for a text of a claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Started {
+    /// For this very text.
+    Here,
+    /// From this claim, and only while it had another text.
+    Before,
+    /// Never from this claim, as far as the host's records tell.
+    Elsewhere,
+}
+
 /// What a claim's links and its page ask the research host.
 pub trait Held {
-    /// The run whose record has this SHA-256.
+    /// The run whose record has this SHA-256. The host takes the digest of a run's bytes when it takes the run, so no
+    /// answer reads them again.
     fn run(&self, sha: &str) -> Option<HeldRun<'_>>;
+    /// Whether the run with this SHA-256 was started for the text that `text` tells of.
+    fn started(&self, sha: &str, text: &Start) -> Started;
     /// Whether a claim group is there for a link to its obligation.
     fn obligation(&self, group: &str) -> bool;
     /// Whether the file of the picture with this SHA-256 is there with those bytes.
@@ -145,10 +193,11 @@ pub fn make(records: &Records, held: &dyn Held, claim: &Json, origin: &Json) -> 
 /// one, so `records` must be the ones the record is then written into. The revision grows by one with each edit, and by
 /// more after an undo: the revision of a text that was undone is given to no other text.
 ///
-/// A run is attached to a text that is written already: an edit with a new check changes neither the sentence nor an
-/// assumption, and the check's `claims` is the digest of the two as they stand. So no check waits for a text that is
-/// written afterwards. The check that the claim has stays with it when the text changes, and speaks again only when
-/// the text is the old one again.
+/// A run is attached to the text that it was started for, and that text is written already: an edit with a new check
+/// changes neither the sentence nor an assumption, the check's `claims` is the digest of the two as they stand, and the
+/// run was started from this claim while they stood. So no check waits for a text that is written afterwards, and none
+/// comes from another text or another claim. The check that the claim has stays with it when the text changes, and speaks
+/// again only when the text is the old one again.
 pub fn edit(records: &Records, held: &dyn Held, id: &str, revision: u64, edit: &Json) -> Result<(String, Json), Error> {
     let name = format!("{RECORD}{id}");
     let present = stored(records, id)
@@ -188,9 +237,32 @@ pub fn edit(records: &Records, held: &dyn Held, id: &str, revision: u64, edit: &
             let reason = "check: its claims are not the digest of the claim's sentence and assumptions";
             return Err(form(reason.into()));
         }
+        let run = check.get("run").and_then(Json::as_text).and_then(|run| run.strip_prefix(RUN)).unwrap_or_default();
+        let reason = match held.started(run, &Start { record: name.clone(), claims: now }) {
+            Started::Here => None,
+            Started::Before => Some(format!(
+                "check: this run was started for another text of {id}; start it again for the present one"
+            )),
+            Started::Elsewhere => Some(format!(
+                "check: this run was not started from {id}; a run that was started elsewhere can only be named among \
+                 what was tried"
+            )),
+        };
+        if let Some(reason) = reason {
+            return Err(form(reason));
+        }
     }
     linked(records, held, &record, &texts(&present, "links").unwrap_or_default())?;
     Ok((name, record))
+}
+
+/// What a run that begins now is started for: the claim `id` and the text it has. A claim that is not there, or whose
+/// record is damaged, starts none.
+pub fn start(records: &Records, id: &str) -> Result<Start, Error> {
+    let present = stored(records, id)
+        .ok_or_else(|| unknown(id))?
+        .map_err(|reason| Error::new(code::PERSISTENCE_FORMAT, format!("no run is started from {id}: {reason}")))?;
+    Ok(Start { record: format!("{RECORD}{id}"), claims: claims(&present) })
 }
 
 /// The members of what the solver sent, each one of `known`.
@@ -227,8 +299,9 @@ fn unchecked() -> Json {
     Json::object([("kind", Json::text("none"))])
 }
 
+/// A refusal of what was sent. A record says that a newer program may have written it; what is sent now nobody wrote.
 fn form(reason: String) -> Error {
-    Error::new(code::ARGUMENT_FORM, reason)
+    Error::new(code::ARGUMENT_FORM, reason.strip_suffix(NEWER).unwrap_or(&reason))
 }
 
 fn unknown(id: &str) -> Error {
@@ -259,7 +332,7 @@ pub fn page(records: &Records, held: &dyn Held, id: &str) -> Result<Json, Error>
             return Ok(Json::Object(page));
         }
     };
-    let answer = answer(held, &record);
+    let answer = answer(held, id, &record);
     let checked = answer.checked.clone();
     let state =
         |link: &str| Json::object([("link", Json::text(link)), ("state", Json::text(link_state(records, held, link)))]);
@@ -293,7 +366,7 @@ pub fn list(records: &Records, held: &dyn Held) -> Json {
     ids.sort_by_key(|id| (number(id).unwrap_or(i64::MAX), *id));
     let rows = ids.into_iter().filter_map(|id| {
         Some(Json::Object(match stored(records, id)? {
-            Ok(record) => entry(id, Ok(&record), answer(held, &record)),
+            Ok(record) => entry(id, Ok(&record), answer(held, id, &record)),
             Err(reason) => entry(id, Err(&reason), Answer::none(&[])),
         }))
     });
@@ -349,6 +422,11 @@ fn shown(record: &Json) -> Vec<&str> {
     pictures.iter().filter_map(|picture| picture.get("digest")?.as_text()).collect()
 }
 
+/// The digest of the state that the claim's value was taken from.
+fn taken_at(record: &Json) -> Option<&str> {
+    record.get("origin")?.get("state")?.as_text()
+}
+
 /// The digest of the picture that the origin took along.
 fn taken_along(record: &Json) -> Option<&str> {
     record.get("origin")?.get("picture")?.as_text()
@@ -377,6 +455,13 @@ fn decided(kind: Json, scope: Option<&str>, lines: Vec<String>) -> Json {
     Json::Object(out)
 }
 
+/// The verdict of a claim whose check was made on another state than its own: none, with what the check said there.
+fn elsewhere(verdict: &Json) -> Json {
+    let kind = verdict.get("kind").and_then(Json::as_text).unwrap_or_default();
+    let more = texts(verdict, "lines").unwrap_or_default().into_iter().map(str::to_owned);
+    not_checked([ELSEWHERE.to_owned(), format!("there: {kind}")].into_iter().chain(more).collect())
+}
+
 /// What a claim's check says: the verdict, whether the checks that gave it read the run's start state, and what the run
 /// was about. The last two are null when no run speaks for this very sentence.
 struct Answer {
@@ -393,19 +478,23 @@ impl Answer {
     }
 }
 
-fn answer(held: &dyn Held, record: &Json) -> Answer {
+fn answer(held: &dyn Held, id: &str, record: &Json) -> Answer {
     let check = |name: &str| record.get("check").and_then(|check| check.get(name)).and_then(Json::as_text);
     let Some(name) = check("run") else { return Answer::none(&[]) };
-    if check("claims") != Some(claims(record).as_str()) {
+    let text = Start { record: format!("{RECORD}{id}"), claims: claims(record) };
+    if check("claims") != Some(text.claims.as_str()) {
         return Answer::none(&[CHANGED]);
     }
     let sha = name.strip_prefix(RUN).unwrap_or_default();
     Answer::none(&[match held.run(sha) {
-        Some(HeldRun::Ran(run)) if sha256_hex(run.bytes()) == sha => {
-            let (verdict, start) = said(run);
+        Some(HeldRun::Ran(run)) if held.started(sha, &text) == Started::Here => {
+            let (mut verdict, mut start) = said(run);
+            if taken_at(record).is_some_and(|state| state != run.input().digest) {
+                (verdict, start) = (elsewhere(&verdict), None);
+            }
             return Answer { verdict, start: start.map_or(Json::Null, Json::text), checked: about(name, run) };
         }
-        Some(HeldRun::Ran(_)) => "The run that is there is not the one the claim names.",
+        Some(HeldRun::Ran(_)) => "The run was not started for this sentence.",
         Some(HeldRun::Recorded) => "The run is only a record of an earlier launch; it has to be reproduced first.",
         Some(HeldRun::Damaged) => "The run's record is there, but the run could not be read from it.",
         None => "The run is not there.",
@@ -513,18 +602,18 @@ fn read(record: &Json) -> Result<(), String> {
     }
     let own = ["format", "origin", "revision"];
     let Json::Object(members) = record else { return Err("the record is no object".into()) };
-    if let Some(name) = own.iter().chain(&TEXT).find(|name| !members.contains_key(**name)) {
-        return Err(format!("{name}: it is missing"));
+    if let Some(format) = members.get("format").filter(|format| format.as_text() != Some(FORMAT)) {
+        return Err(another("format", format));
     }
     let known = |name: &str| name == "away" || own.iter().chain(&TEXT).any(|own| *own == name);
     let unknown: Vec<&str> = members.keys().map(String::as_str).filter(|name| !known(name)).collect();
     if !unknown.is_empty() {
         return Err(newer(&unknown));
     }
-    let of = |name: &'static str, result: Result<(), String>| result.map_err(|reason| format!("{name}: {reason}"));
-    if members["format"].as_text() != Some(FORMAT) {
-        return Err(format!("format: it is not {FORMAT}"));
+    if let Some(name) = own.iter().chain(&TEXT).find(|name| !members.contains_key(**name)) {
+        return Err(format!("{name}: it is missing"));
     }
+    let of = |name: &'static str, result: Result<(), String>| result.map_err(|reason| format!("{name}: {reason}"));
     of("sentence", line(&members["sentence"]))?;
     of("assumes", each(&members["assumes"], LINES, line))?;
     of("tried", each(&members["tried"], LINES, tried))?;
@@ -542,21 +631,33 @@ fn read(record: &Json) -> Result<(), String> {
     }
 }
 
-/// Why a record with members of these names is damaged: this build does not know them. It names the first few, so that the
-/// solver sees that a newer program may have written the record. A name that is no plain word is not repeated.
+/// Whether a name may stand in a reason: a plain word, which can hold neither a path nor a line of somebody's text.
+fn word(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// Why a record with members of these names, at its top or inside one of its members, is damaged: this build does not
+/// know them. It names the first few, so that the solver sees that a newer program may have written the record. A name
+/// that is no plain word is not repeated.
 fn newer(unknown: &[&str]) -> String {
     const NAMED: usize = 4;
-    let plain = |name: &&str| {
-        (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    };
-    let named: Vec<&str> = unknown.iter().copied().filter(plain).take(NAMED).collect();
+    let named: Vec<&str> = unknown.iter().copied().filter(|name| word(name)).take(NAMED).collect();
     let names = match unknown.len() - named.len() {
         _ if named.is_empty() => "a member without a plain name".to_owned(),
         0 => named.join(", "),
         more => format!("{} and {more} more", named.join(", ")),
     };
     let them = if unknown.len() == 1 || named.is_empty() { "it" } else { "them" };
-    format!("{names}: no claim of this program has {them}; a newer program may have written it")
+    format!("{names}: no claim of this program has {them}{NEWER}")
+}
+
+/// Why a record is damaged whose member `name`, a word that says what the rest is, has a word that this build does not
+/// know: a newer format, a newer kind of check, another place that a claim can come from.
+fn another(name: &str, value: &Json) -> String {
+    match value.as_text().filter(|text| word(text)) {
+        Some(text) => format!("{name} {text}: no claim of this program has it{NEWER}"),
+        None => format!("{name}: no claim of this program has this one{NEWER}"),
+    }
 }
 
 fn items<'a>(record: &'a Json, name: &str) -> Result<&'a [Json], String> {
@@ -582,13 +683,15 @@ fn each(value: &Json, most: usize, one: fn(&Json) -> Result<(), String>) -> Resu
         .try_for_each(|(index, item)| one(item).map_err(|reason| format!("entry {}: {reason}", index + 1)))
 }
 
-/// An object with exactly these members.
+/// An object with exactly these members. One with more of them is a newer program's; one without some is broken.
 fn exact(value: &Json, names: &[&str]) -> Result<(), String> {
-    match value {
-        Json::Object(members) if members.len() == names.len() && names.iter().all(|n| members.contains_key(*n)) => {
-            Ok(())
-        }
-        _ => Err(format!("it is no object with exactly {}", names.join(", "))),
+    let broken = || format!("it is no object with exactly {}", names.join(", "));
+    let Json::Object(members) = value else { return Err(broken()) };
+    let unknown: Vec<&str> = members.keys().map(String::as_str).filter(|name| !names.contains(name)).collect();
+    match unknown.is_empty() {
+        false => Err(newer(&unknown)),
+        true if members.len() < names.len() => Err(broken()),
+        true => Ok(()),
     }
 }
 
@@ -702,15 +805,16 @@ fn picture(value: &Json) -> Result<(), String> {
 }
 
 fn check(value: &Json) -> Result<(), String> {
-    if value == &unchecked() {
-        return Ok(());
+    let kind = value.get("kind").ok_or("it is none, or a run with its claims")?;
+    match kind.as_text() {
+        Some("none") => exact(value, &["kind"]),
+        Some("run") => {
+            exact(value, &["kind", "run", "claims"])?;
+            part(value, "run", run)?;
+            part(value, "claims", digest)
+        }
+        _ => Err(another("kind", kind)),
     }
-    if value.get("kind").and_then(Json::as_text) != Some("run") {
-        return Err("it is none, or a run with its claims".into());
-    }
-    exact(value, &["kind", "run", "claims"])?;
-    part(value, "run", run)?;
-    part(value, "claims", digest)
 }
 
 /// A link: another claim by its number, or a claim group's obligation. The group's name is a plain line here; whether
@@ -732,7 +836,8 @@ fn origin(value: &Json) -> Result<(), String> {
     if value == &Json::Null {
         return Ok(());
     }
-    match value.get("from").and_then(Json::as_text) {
+    let from = value.get("from").ok_or("it is neither null nor from a solve or a file")?;
+    match from.as_text() {
         Some("file") => {
             exact(value, &["from", "name", "digest"])?;
             part(value, "name", file_name)?;
@@ -751,7 +856,7 @@ fn origin(value: &Json) -> Result<(), String> {
             })?;
             part(value, "picture", or_null(digest))
         }
-        _ => Err("it is neither null nor from a solve or a file".into()),
+        _ => Err(another("from", from)),
     }
 }
 

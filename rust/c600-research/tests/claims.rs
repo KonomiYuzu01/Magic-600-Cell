@@ -2,7 +2,7 @@
 //! page and its list, as functions over the command layer's workspace records.
 //!
 //! What must never happen is tested first: a pass without a run that is there, finished and made for this very
-//! sentence; a way from a claim back into a solve; an origin that an edit reaches; a dead link without a word; a text
+//! sentence, on the state that the claim is about; a way from a claim back into a solve; an origin that an edit reaches; a dead link without a word; a text
 //! cut without saying so; a path of the solver's disk where a machine writes the text.
 //!
 //! The runs are real check jobs on the owned engines. The reopened session is on the product's disk, in a scratch
@@ -20,7 +20,7 @@ use c600_command::{
     code, CommandLayer, Error, JobOutput, Macro, MemoryStore, Overlay, Profile, RecordValue, Secret, Shell, Status,
     Store, StoredFilter, Worksheet, WorkspaceRecord, RECORD_ROW,
 };
-use c600_research::claims::{edit, list, make, page, Held, HeldRun, Records};
+use c600_research::claims::{edit, list, make, page, start, Held, HeldRun, Records, Start, Started};
 use c600_research::panel::{self, invoke, rows};
 use c600_research::{Budget, Cancel, Check, CheckJob, CheckRun, Pinned};
 use c600_session::disk::FsDisk;
@@ -186,9 +186,11 @@ fn ran(checks: Vec<Check>, budget: Budget) -> CheckRun {
 
 // ---------------------------------------------------------------------------------------------------- the store
 
-/// What the host keeps of the runs and pictures, and the claim groups that are obligations.
+/// What the host keeps of the runs and pictures, and the claim groups that are obligations. Every run was started for the
+/// text it is asked about, unless `started` says something else.
 #[derive(Default)]
 struct Runs {
+    started: Option<Started>,
     ran: BTreeMap<String, CheckRun>,
     recorded: Vec<String>,
     damaged: Vec<String>,
@@ -210,6 +212,10 @@ impl Held for Runs {
             .or_else(|| one_of(&self.damaged).then_some(HeldRun::Damaged))
     }
 
+    fn started(&self, _: &str, _: &Start) -> Started {
+        self.started.unwrap_or(Started::Here)
+    }
+
     fn obligation(&self, group: &str) -> bool {
         group == GROUP
     }
@@ -227,6 +233,10 @@ impl Held for AnyGroup {
         None
     }
 
+    fn started(&self, _: &str, _: &Start) -> Started {
+        Started::Elsewhere
+    }
+
     fn obligation(&self, _: &str) -> bool {
         true
     }
@@ -242,6 +252,10 @@ struct Shipped(Bindings);
 impl Held for Shipped {
     fn run(&self, _: &str) -> Option<HeldRun<'_>> {
         None
+    }
+
+    fn started(&self, _: &str, _: &Start) -> Started {
+        Started::Elsewhere
     }
 
     fn obligation(&self, group: &str) -> bool {
@@ -783,8 +797,7 @@ fn a_run_that_failed_was_stopped_or_did_not_finish_never_reads_as_passed() {
     }
 }
 
-/// A run that is not there, one that only a record of an earlier launch tells of, and one that is another run than the
-/// claim names.
+/// A run that is not there, one that only a record of an earlier launch tells of, and one whose record does not read.
 #[test]
 fn a_run_that_is_not_there_never_reads_as_passed() {
     let (held, run) = Runs::of(finished_run());
@@ -801,11 +814,111 @@ fn a_run_that_is_not_there_never_reads_as_passed() {
     let line = "The run's record is there, but the run could not be read from it.";
     assert_eq!(verdict(&records, &damaged, "c1"), ("not_checked".into(), vec![line.into()]));
 
-    let other = ran(vec![short_check(&[9])], WIDE);
-    let swapped = Runs { ran: BTreeMap::from([(run, other)]), ..Runs::default() };
-    let line = "The run that is there is not the one the claim names.";
-    assert_eq!(verdict(&records, &swapped, "c1"), ("not_checked".into(), vec![line.into()]));
     assert_eq!(verdict(&records, &held, "c1").0, "pass");
+}
+
+/// A run passes the text that it was started for and no other: one that was started from the claim while it said something
+/// else, or from no claim, or from another one, is not taken as its check, and a record that names one all the same is not
+/// checked.
+#[test]
+fn a_run_that_was_not_started_for_the_text_is_no_check_of_it() {
+    let (mut held, run) = Runs::of(finished_run());
+    let mut records = Records::new();
+    let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
+    let check = obj(&[("check", check_for(&records, &id, &run))]);
+    let text = start(&records, &id).expect("a claim that is there");
+    assert_eq!((text.record.as_str(), t(&text.claims)), ("claim/c1", at(&check, &["check", "claims"]).clone()));
+    assert_eq!(Start::read(&text.json()), Some(text));
+
+    let mut attached = records.clone();
+    edited_with(&mut attached, &held, &id, &check);
+    assert_eq!(verdict(&attached, &held, &id), ("pass".into(), vec![]));
+    for (started, expected) in [
+        (Started::Before, "check: this run was started for another text of c1; start it again for the present one"),
+        (
+            Started::Elsewhere,
+            "check: this run was not started from c1; a run that was started elsewhere can only be named among what was \
+             tried",
+        ),
+    ] {
+        held.started = Some(started);
+        let refusal = refused(edit(&records, &held, &id, 1, &check));
+        assert_eq!((refusal.code, refusal.detail.as_str()), (code::ARGUMENT_FORM, expected));
+        let line = "The run was not started for this sentence.";
+        assert_eq!(verdict(&attached, &held, &id), ("not_checked".into(), vec![line.into()]));
+        let page = shown(&attached, &held, &id);
+        assert_eq!((at(&page, &["checked"]), at(&page, &["start"])), (&Json::Null, &Json::Null));
+        // What the claim has already is no new check, and what was tried may be any run.
+        edit(&attached, &held, &id, 2, &check).expect("no new check");
+        let line = tried("elsewhere", t(&run_name(&run)));
+        edit(&records, &held, &id, 1, &obj(&[("tried", Json::List(vec![line]))])).expect("it was tried");
+    }
+    assert_eq!(refused(start(&records, "c2")).code, code::NAMED_OBJECT_INVALID);
+    put(&mut records, ("claim/c2".into(), t("torn")));
+    assert_eq!(refused(start(&records, "c2")).code, code::PERSISTENCE_FORMAT);
+}
+
+/// What a run's record says of its start is one claim by its number and one digest, and nothing else is one.
+#[test]
+fn a_start_of_another_form_is_none() {
+    let good = obj(&[("record", t("claim/c3")), ("claims", t(&hex_of("text")))]);
+    assert_eq!(Start::read(&good), Some(Start { record: "claim/c3".into(), claims: hex_of("text") }));
+    for bad in [
+        Json::Null,
+        t("claim/c3"),
+        obj(&[]),
+        without(&good, "claims"),
+        without(&good, "record"),
+        with(&good, "verdict", t("pass")),
+        with(&good, "claims", t("text")),
+        with(&good, "record", t("c3")),
+        with(&good, "record", t("claim/c03")),
+        with(&good, "record", t("claim/15/macro:a.json#")),
+        with(&good, "record", t("research.claim/c3")),
+    ] {
+        assert_eq!(Start::read(&bad), None, "{bad:?}");
+    }
+}
+
+/// A claim that took a value of a solve along is about the state of that moment. A run on another state decides nothing
+/// for it, whatever it said there, and the lines give that; a claim from a file or by hand is about no state.
+#[test]
+fn a_run_on_another_state_decides_nothing_for_a_claim_of_a_solve() {
+    let apart = "The check was made on another state than the claim's own.";
+    let cut = |budget| ran(vec![short_check(&[1, 2]), wrong_check(100)], budget);
+    for (kind, run, more) in [
+        ("pass", &finished_run as &dyn Fn() -> CheckRun, vec![]),
+        ("fail", &|| ran(vec![wrong_check(2)], WIDE), vec![]),
+        ("cut_off", &|| cut(Budget { kernel_cost: 9, ..WIDE }), vec!["covered 9"]),
+        ("not_checked", &|| ran(vec![], WIDE), vec!["the check reached no report"]),
+    ] {
+        let decided = matches!(kind, "pass" | "fail");
+        let state = run().input().digest.clone();
+        for (origin, elsewhere) in [
+            (with(&solve_origin(), "state", t(&state)), false),
+            (Json::Null, false),
+            (file_origin("a.txt"), false),
+            (solve_origin(), true),
+        ] {
+            let mut records = Records::new();
+            let id = made(&mut records, &sentence(SENTENCE), &origin);
+            let (held, name) = Runs::of(run());
+            let check = check_for(&records, &id, &name);
+            edited(&mut records, &id, &obj(&[("check", check)]));
+            if elsewhere {
+                let there = format!("there: {kind}");
+                let lines = [apart, there.as_str()].into_iter().chain(more.clone()).map(str::to_owned).collect();
+                assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), lines));
+                assert_eq!(start_of(&records, &held, &id), Json::Null);
+            } else {
+                let lines: Vec<String> = more.iter().map(|line| (*line).to_owned()).collect();
+                assert_eq!(verdict(&records, &held, &id), (kind.into(), lines));
+                assert_eq!(start_of(&records, &held, &id), if decided { t("not read") } else { Json::Null });
+            }
+            let page = shown(&records, &held, &id);
+            assert_eq!(text_at(&page, &["checked", "input", "digest"]), state, "which state it was");
+        }
+    }
 }
 
 /// A check stands for the sentence and the assumptions it was made for: a change of either takes the verdict away with
@@ -1589,6 +1702,75 @@ fn a_member_that_this_build_does_not_know_is_named() {
     let many = (0..40).fold(good.clone(), |record, n| with(&record, &format!("m{n:02}"), t("x")));
     let said = reason(many);
     assert_eq!(said, format!("m00, m01, m02, m03 and 36 more: no claim of this program has them; {newer}"));
+}
+
+/// A member that this build does not know is named inside every member of a claim too, and so is a word that says what
+/// something is: a newer kind of check, another place a claim comes from, a newer format. One that is broken without
+/// anything new in it is said to be broken only. What the solver sends now is refused without speaking of a newer program.
+#[test]
+fn something_new_inside_a_member_is_named_as_well() {
+    let mut records = Records::new();
+    let run = obj(&[("kind", t("run")), ("run", t(&run_name(&hex_of("run")))), ("claims", t(&hex_of("text")))]);
+    let full = with(&sentence(SENTENCE), "tried", Json::List(vec![tried("by hand", Json::Null)]));
+    let full = with(&full, "pictures", Json::List(vec![picture("one"), picture("two")]));
+    let id = made(&mut records, &full, &solve_origin());
+    let good = stored(&records, &id);
+    let more = |value: &Json| with(value, "weight", t("x"));
+    let entry = |name: &str, index: usize, value: &dyn Fn(&Json) -> Json| {
+        let mut all = items(at(&good, &[name])).to_vec();
+        all[index] = value(&all[index]);
+        with(&good, name, Json::List(all))
+    };
+    let member = |name: &str, value: Json| with(&good, name, value);
+    let it = "no claim of this program has it; a newer program may have written it";
+    let one = "no claim of this program has this one; a newer program may have written it";
+    let mut reason = |record: Json| {
+        put(&mut records, ("claim/c1".into(), record));
+        let page = shown(&records, &Runs::default(), "c1");
+        assert_eq!((text_at(&page, &["state"]), at(&page, &["record"])), ("damaged", &Json::Null));
+        text_at(&page, &["reason"]).to_owned()
+    };
+    for (record, expected) in [
+        (member("check", more(&run)), format!("check: weight: {it}")),
+        (member("check", more(&obj(&[("kind", t("none"))]))), format!("check: weight: {it}")),
+        (member("check", with(&run, "kind", t("proof"))), format!("check: kind proof: {it}")),
+        (member("check", obj(&[("kind", t("two-runs")), ("runs", texts(&[]))])), format!("check: kind two-runs: {it}")),
+        (member("check", with(&run, "kind", Json::Int(2))), format!("check: kind: {one}")),
+        (member("check", with(&run, "kind", t("C:\\Users\\someone"))), format!("check: kind: {one}")),
+        (member("origin", more(&solve_origin())), format!("origin: weight: {it}")),
+        (member("origin", more(&file_origin("a.txt"))), format!("origin: weight: {it}")),
+        (member("origin", obj(&[("from", t("web")), ("address", t("x"))])), format!("origin: from web: {it}")),
+        (entry("tried", 0, &more), format!("tried: entry 1: weight: {it}")),
+        (entry("pictures", 1, &more), format!("pictures: entry 2: weight: {it}")),
+        // A member that took the place of an older one is new as well.
+        (entry("tried", 0, &|line| more(&without(line, "run"))), format!("tried: entry 1: weight: {it}")),
+        (without(&more(&good), "links"), format!("weight: {it}")),
+        (member("format", t("research-claim-2")), format!("format research-claim-2: {it}")),
+        (without(&member("format", t("research-claim-2")), "links"), format!("format research-claim-2: {it}")),
+        // Broken, and nothing new about it.
+        (without(&good, "links"), "links: it is missing".into()),
+        (without(&good, "format"), "format: it is missing".into()),
+        (member("check", without(&run, "claims")), "check: it is no object with exactly kind, run, claims".into()),
+        (member("check", obj(&[])), "check: it is none, or a run with its claims".into()),
+        (member("origin", obj(&[])), "origin: it is neither null nor from a solve or a file".into()),
+        (
+            entry("tried", 0, &|line| without(line, "run")),
+            "tried: entry 1: it is no object with exactly text, run".into(),
+        ),
+    ] {
+        assert_eq!(reason(record), expected);
+    }
+
+    let records = Records::new();
+    for (claim, origin, expected) in [
+        (with(&full, "tried", Json::List(vec![more(&tried("a", Json::Null))])), Json::Null, "tried: entry 1: weight"),
+        (with(&full, "check", with(&run, "kind", t("proof"))), Json::Null, "check: kind proof"),
+        (full.clone(), more(&solve_origin()), "origin: weight"),
+    ] {
+        let refusal = refused(make(&records, &Runs::default(), &claim, &origin));
+        assert_eq!(refusal.code, code::ARGUMENT_FORM);
+        assert_eq!(refusal.detail, format!("{expected}: no claim of this program has it"));
+    }
 }
 
 /// A payload that the claim's own reader cannot take, a number no JSON of the store may have, is a damaged claim too.
