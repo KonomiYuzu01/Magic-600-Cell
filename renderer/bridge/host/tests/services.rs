@@ -868,6 +868,76 @@ fn a_notebook_is_a_document_and_each_kind_has_its_shelf() {
     assert_eq!(field(&run.document(&word(&told, "document")), "contents"), made);
 }
 
+/// ADR-D01.79: the box has the files that the solve opened or saved, the closed ones too and at the next opening as well, each
+/// where the solver put it. What the disk has of them is known after a look that was asked for, and never before.
+#[test]
+fn the_box_has_the_closed_files_too() {
+    let run = Run::open("box-files");
+    let folder = run.docs();
+    std::fs::write(run.docs.join("a.6cs"), b"// one\n").expect("a file");
+    let (script, book) = (format!("{folder}/a.6cs"), format!("{folder}/b.6nb"));
+    let id = word(&run.told("file.document.open", args([("file", &script)])), "document");
+    let set = |run: &Run, document: &str, shelf: &str, pinned: bool| {
+        let args = [("document", string(document)), ("pinned", truth(pinned)), ("shelf", string(shelf))];
+        run.done("file.box.set", json::object(args));
+    };
+    set(&run, &script, "trials", true);
+    let of = |kind: &str, shelf: &str, pinned| (kind.to_owned(), shelf.to_owned(), truth(pinned));
+    assert_eq!(run.boxed(), [of("script", "trials", true)]);
+    let new = word(&run.told("file.document.new", args([("kind", "notebook")])), "document");
+    let (code, why) = run.refused("file.box.set", args([("document", &new), ("shelf", "results")]));
+    assert_eq!(code, "KN5:input.argument_form");
+    assert!(why.contains("Save it first"), "{why}");
+    run.done("file.document.save_as", args([("destination", &book), ("document", &new)]));
+    run.done("file.document.close", args([("document", &id)]));
+
+    let entry = |file: &str, kind: &str, shelf: &str, pinned, document: Value, there: Value| {
+        json::object([
+            ("file", string(file)),
+            ("kind", string(kind)),
+            ("shelf", string(shelf)),
+            ("pinned", truth(pinned)),
+            ("document", document),
+            ("there", there),
+        ])
+    };
+    let boxed = |run: &Run| field(&run.documents(), "box");
+    let pictures = |entry: &Value, pictures: Value| with_fields(entry, [("pictures", pictures)]);
+    let unseen = |document: Value| {
+        let notebook = entry(&book, "notebook", "notes", false, document, Value::Null);
+        let script = entry(&script, "script", "trials", true, Value::Null, Value::Null);
+        Value::Array(vec![script, pictures(&notebook, Value::Null)])
+    };
+    assert_eq!(boxed(&run), unseen(string(&new)));
+    let look = |run: &Run| {
+        run.ok(unsafe { m6h_look_at_box(run.host) });
+        let end = Instant::now() + Duration::from_secs(60);
+        while field(&run.documents(), "looking") == truth(true) {
+            assert!(Instant::now() < end, "the look does not end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let seen = |document: Value, there: bool| {
+        let notebook = entry(&book, "notebook", "notes", false, document, truth(true));
+        let script = entry(&script, "script", "trials", true, Value::Null, truth(there));
+        Value::Array(vec![script, pictures(&notebook, Value::Array(vec![]))])
+    };
+    look(&run);
+    assert_eq!(boxed(&run), seen(string(&new), true));
+
+    // The session ends without an exit. The box is as it was, with its files' names and the notebook that was saved, and
+    // what the disk has of them is to be looked at anew.
+    run.reopen(|| ());
+    assert_eq!(boxed(&run), unseen(string(&new)));
+    std::fs::remove_file(run.docs.join("a.6cs")).expect("the file is gone");
+    look(&run);
+    assert_eq!(boxed(&run), seen(string(&new), false));
+    // Out of the box, and still on the disk.
+    run.done("file.box.set", args([("document", &book), ("shelf", "")]));
+    assert_eq!(field(&run.documents(), "box").as_array().expect("a list").len(), 1);
+    assert!(run.docs.join("b.6nb").exists());
+}
+
 /// What a log says of its solve is the answer of a job, and nothing of the solve or its documents changes.
 #[test]
 fn a_logs_summary_is_a_jobs_answer() {

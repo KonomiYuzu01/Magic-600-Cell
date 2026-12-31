@@ -76,10 +76,12 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::{COMMIT_FATE, ENGINE_LOST};
 use c600_command::documents::{
-    DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_EXPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
+    DocumentKind, Documents, Opened, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
+    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_EXPORT_ROW,
+    RECORD_FILE_ROW, SESSION_DOCUMENT,
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
+use c600_command::layer::kept::{Boxed, Shelf};
 use c600_command::{
     CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table, SCRAMBLE_ROW,
 };
@@ -489,24 +491,35 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
 }
 
 /// The document `told` with its place in the box (ADR-D01.79): `shelf`, one of `notes`, `tools`, `results`, `trials` and
-/// `pictures`, and `pinned`, whether it stays as a tab. The kind decides the shelf until the solver moves the file, and
-/// nothing is pinned until the solver does it: both come with `file.box.set`, which is not built yet.
-fn shelved(mut told: Value) -> Value {
-    let kind = told.get("kind").and_then(Value::as_str).and_then(DocumentKind::named);
+/// `pictures`, and `pinned`, whether it stays as a tab. They are those of the record that its file has in `places`, and
+/// without one the shelf of its kind and no pin. A document that came back without its file has the place of that one.
+fn shelved(mut told: Value, open: &[Opened], places: &BTreeMap<String, Boxed>) -> Value {
+    let id = told.get("document").and_then(Value::as_str);
+    let of = open.iter().find(|of| Some(of.document.as_str()) == id);
+    let place = of.and_then(|of| places.get(of.file.as_ref()?)).cloned().unwrap_or_default();
+    let shelf = place.shelf.map(Shelf::name).or_else(|| of.map(|of| of.kind.shelf()));
     if let Value::Object(fields) = &mut told {
-        fields.insert("shelf".to_owned(), kind.map_or(Value::Null, |kind| text(kind.shelf())));
-        fields.insert("pinned".to_owned(), Value::Bool(false));
+        fields.insert("shelf".to_owned(), shelf.map_or(Value::Null, text));
+        fields.insert("pinned".to_owned(), Value::Bool(place.pinned == Some(true)));
     }
     told
 }
 
-/// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "drafts",
-/// "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
-/// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
+/// The files that have a place in the box of `layer`'s solve.
+fn places(layer: &CommandLayer<JournalStore>) -> BTreeMap<String, Boxed> {
+    layer.in_the_box().map(|(file, place)| (file.to_owned(), place)).collect()
+}
+
+/// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "box",
+/// "looking", "drafts", "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the
+/// answer is of, as a receipt's revisions do; `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
 /// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
 /// closed; each document is the module's object, with `shelf` and `pinned` ([`shelved`]), and with `detached` and `place`
 /// while it has no file, or none that has its text, for a reason that lies outside the program (`DocumentStore::listed`):
-/// the path in `place` is for the window alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
+/// the path in `place` is for the window alone; `box` lists the files that have a place in the box, open or closed, each as
+/// `{"file", "kind", "shelf", "pinned", "document", "there"}` and a notebook with `pictures` (`DocumentStore::in_the_box`),
+/// where `there` and `pictures` are of the last [`m6h_look_at_box`], and `looking` says whether one is under way; a document
+/// without a file of its own is in `documents` alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
 /// an export wrote and whose folder was found moved after that (`{"file", "code", "message"}`); the export is completed all
 /// the same, and this can come after its receipt. `recordings` are the session's, by name:
 /// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
@@ -522,14 +535,18 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
         with_host(handle, |shell| {
             let turns = shell.turns()?;
             let revision = turns.position().revision.clone();
-            let recordings = turns.layer().map(|layer| recordings(layer));
+            let of_layer = |layer: &mut CommandLayer<JournalStore>| (Some(recordings(layer)), places(layer));
+            let (recordings, places) = turns.layer().map(of_layer).unwrap_or_default();
             let services = open(shell)?;
-            let recordings = recordings.ok().filter(|_| !services.absent.contains_key("recording"));
+            let recordings = recordings.filter(|_| !services.absent.contains_key("recording"));
             let (folders, documents) = services.documents()?;
             let names = folders.names().iter().map(|name| text(name)).collect();
+            let looking = documents.looking();
             let fields = documents.with(|store| {
-                let rows =
-                    store.open_documents().into_iter().filter_map(|id| store.listed(id).ok().map(shelved)).collect();
+                let open = store.opened();
+                let told = store.open_documents().into_iter().filter_map(|id| store.listed(id).ok());
+                let rows = told.map(|told| shelved(told, &open, &places)).collect();
+                let boxed = store.in_the_box(places.iter().map(|(file, place)| (file.as_str(), place.clone())));
                 json::object([
                     ("session", text(&revision.session)),
                     ("epoch", Value::Int(revision.epoch as i64)),
@@ -537,12 +554,35 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
                     ("session_file", text(store.session_file())),
                     ("active", store.active().map_or(Value::Null, text)),
                     ("documents", Value::Array(rows)),
+                    ("box", boxed),
+                    ("looking", Value::Bool(looking)),
                     ("drafts", store.drafts()),
                     ("moved", store.moved()),
                     ("recordings", recordings.unwrap_or(Value::Null)),
                 ])
             });
             shell.answer = versioned(stamped(fields, &shell.opening));
+            Ok(())
+        })
+    }
+}
+
+/// Begins a look at the disk for the files in the box: whether each one is there, and which pictures its notebooks have.
+/// The answer, `{"version", "looking"}`, waits for no disk. The look is taken beside the frame, and [`m6h_documents`] has
+/// what it found once its `looking` is false. A call while one is under way has the box of that call looked at after it.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_look_at_box(handle: *mut ShellHost) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let files = shell.turns()?.layer().map(|layer| places(layer).into_keys().collect());
+            let documents = &open(shell)?.documents()?.1;
+            documents.look_at(files.unwrap_or_default());
+            shell.answer = versioned(json::object([("looking", Value::Bool(documents.looking()))]));
             Ok(())
         })
     }
