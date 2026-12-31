@@ -1,13 +1,11 @@
-//! KN2.9's agreement test of the composed words (`src/compose.rs`): a word that is composed in stretches, on any number
-//! of threads, has the effect, the digests, the verdict and the refused prefix of the word that is played turn by turn
-//! ([`Kernel::effect_by_replay`] and [`Kernel::replay`], which compose nothing). The words are those that an opening
+//! KN2.9's agreement test of the composed words (`src/compose.rs`): a word that is composed in stretches, at once
+//! or played ahead of its state, has the effect, the digests, the verdict and the refused prefix of the word that is
+//! played turn by turn ([`Kernel::effect_by_replay`] and [`Kernel::replay`], which compose nothing). The words are those that an opening
 //! replays (`docs/progress/1.0/k2-fast-resume.md`, N1, N3 and N7): one seed in many setups, seeds that hold repeats of
 //! their own, words near the length from which a repeat is looked for, and words with one letter that is another.
 
-use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Instant;
 
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode, Recipe, Snapshot, PIECES};
@@ -68,18 +66,16 @@ fn recipe(word: &[i64], size: usize) -> Recipe {
     kernel().recipe(&Value::Array(word.chunks(size).map(step).collect())).unwrap()
 }
 
-fn threads() -> impl Iterator<Item = NonZeroUsize> {
-    [1, 2, 3, 8].into_iter().map(|n| NonZeroUsize::new(n).unwrap())
-}
+/// Both ways to derive a word: at once, and from letters that were played before the state was known.
+const WAYS: [&str; 2] = ["at once", "played ahead"];
 
-fn composed(
-    threads: NonZeroUsize,
-    mode: ProtectionMode,
-    base: &Snapshot,
-    word: &Recipe,
-    set: &ProtectedSet,
-) -> Derivation {
-    kernel().derive_on(threads, mode, base, word, set, &mut || true).unwrap().expect("nothing stops it")
+fn composed(way: &str, mode: ProtectionMode, base: &Snapshot, word: &Recipe, set: &ProtectedSet) -> Derivation {
+    if way == WAYS[0] {
+        return kernel().derive_while(mode, base, word, set, &mut || true).unwrap().expect("nothing stops it");
+    }
+    let played = kernel().play_while(word.clone(), &mut || true).unwrap().expect("nothing stops it");
+    assert_eq!(played.recipe(), word);
+    kernel().derive_played(mode, base, &played, set).unwrap()
 }
 
 /// The words, each with its name.
@@ -118,8 +114,8 @@ fn words() -> Vec<(&'static str, Vec<i64>)> {
     words
 }
 
-/// N1: the effect, every digest and the state are those of the replay turn by turn, whatever the threads, and however
-/// the word is cut into steps.
+/// N1: the effect, every digest and the state are those of the replay turn by turn, however the word is cut into
+/// steps.
 #[test]
 fn a_composed_word_is_the_word_played_turn_by_turn() {
     let kernel = kernel();
@@ -135,11 +131,11 @@ fn a_composed_word_is_the_word_played_turn_by_turn() {
         replay.push(&word).unwrap();
         let Derivation::Derived(walked) = replay.finish() else { panic!("{name}: refused") };
         assert_eq!(walked.effect, played, "{name}");
-        for threads in threads() {
-            let Derivation::Derived(made) = composed(threads, ProtectionMode::Net, &start.state, &whole, &none) else {
+        for way in WAYS {
+            let Derivation::Derived(made) = composed(way, ProtectionMode::Net, &start.state, &whole, &none) else {
                 panic!("{name}: refused")
             };
-            assert_eq!(made.effect, played, "{name}, {threads} threads");
+            assert_eq!(made.effect, played, "{name}, {way}");
             assert_eq!((made.state.digest(), &made.word), (walked.state.digest(), &walked.word), "{name}");
         }
         assert_eq!(
@@ -165,13 +161,13 @@ fn stars_between_the_steps_keep_their_place() {
     }
     let recipe = kernel.recipe(&Value::Array(steps)).unwrap();
     let played = kernel.effect_by_replay(&recipe).unwrap();
-    for threads in threads() {
+    for way in WAYS {
         let Derivation::Derived(made) =
-            composed(threads, ProtectionMode::Net, &kernel.solved(), &recipe, &ProtectedSet::none())
+            composed(way, ProtectionMode::Net, &kernel.solved(), &recipe, &ProtectedSet::none())
         else {
             panic!("refused without a protection")
         };
-        assert_eq!(made.effect, played, "{threads} threads");
+        assert_eq!(made.effect, played, "{way}");
     }
 }
 
@@ -191,8 +187,8 @@ fn a_composed_word_is_judged_by_its_literal_letters() {
             replay.push(&word).unwrap();
             let strict = replay.finish();
             let net = kernel.checked_protection(&kernel.effect_by_replay(&whole).unwrap(), set).unwrap();
-            for threads in threads() {
-                match (&strict, composed(threads, ProtectionMode::Strict, &start, &whole, set)) {
+            for way in WAYS {
+                match (&strict, composed(way, ProtectionMode::Strict, &start, &whole, set)) {
                     (Derivation::Refused(played), Derivation::Refused(made)) => {
                         assert_eq!(made.first_refused_prefix, played.first_refused_prefix, "{name}");
                         assert_eq!((&made.certificates, &made.protection), (&played.certificates, &played.protection));
@@ -202,9 +198,9 @@ fn a_composed_word_is_judged_by_its_literal_letters() {
                     (Derivation::Derived(played), Derivation::Derived(made)) => {
                         assert_eq!(made.state.digest(), played.state.digest(), "{name}")
                     }
-                    _ => panic!("{name}: Strict differs on {threads} threads"),
+                    _ => panic!("{name}: Strict differs {way}"),
                 }
-                match composed(threads, ProtectionMode::Net, &start, &whole, set) {
+                match composed(way, ProtectionMode::Net, &start, &whole, set) {
                     Derivation::Refused(made) => {
                         assert_eq!(made.protection, net, "{name}");
                         refused[1] += 1;
@@ -217,59 +213,24 @@ fn a_composed_word_is_judged_by_its_literal_letters() {
     assert!(refused[0] > refused[1] && refused[1] > 0, "{refused:?} refusals under Strict and under Net");
 }
 
-/// N7: every thread ends within a few letters of the no, not at the end of its share.
-#[test]
-fn a_no_ends_the_work_on_every_thread() {
-    let (kernel, none) = (kernel(), ProtectedSet::none());
-    let (word, base) = (recipe(&Drawn(8).word(100_000), 100_000), kernel.solved());
-    let time = |goes_on: bool| {
-        let once = || {
-            let start = Instant::now();
-            let made =
-                kernel.derive_on(NonZeroUsize::new(8).unwrap(), ProtectionMode::Net, &base, &word, &none, &mut || {
-                    goes_on
-                });
-            assert_eq!(made.unwrap().is_some(), goes_on);
-            start.elapsed()
-        };
-        (0..3).map(|_| once()).min().unwrap()
-    };
-    let (whole, stopped) = (time(true), time(false));
-    assert!(stopped * 4 < whole, "{stopped:?} to stop, {whole:?} for the whole word");
-}
-
-/// N7: the caller is asked once for every letter and star, on its own thread, and a no ends the work: at the first
-/// question before anything is done, and in the middle of a long word long before its end.
+/// N7: the caller is asked once for every letter, and a no ends the work: at the first question before anything is done,
+/// and in the middle of a long word long before its end.
 #[test]
 fn a_word_is_asked_for_every_letter_and_stops_at_a_no() {
-    let (kernel, none) = (kernel(), ProtectedSet::none());
+    let kernel = kernel();
     let mut drawn = Drawn(7);
     for word in
         [drawn.word(30_000), drawn.conjugates(&[3, -9, 400, 8, 1, 2, 5, 90, 33, 47, 11, 4, 6, 77, 8, 3, 1], 900, 9)]
     {
         let recipe = recipe(&word, 100_000);
-        for threads in threads() {
+        for last in [1, 5_000, word.len(), word.len() + 1] {
             let mut asked = 0;
-            let mut count = || {
+            let made = kernel.play_while(recipe.clone(), &mut || {
                 asked += 1;
-                true
-            };
-            let base = kernel.solved();
-            assert!(kernel
-                .derive_on(threads, ProtectionMode::Net, &base, &recipe, &none, &mut count)
-                .unwrap()
-                .is_some());
-            assert_eq!(asked, word.len(), "{threads} threads");
-            for last in [1, 5_000] {
-                let mut asked = 0;
-                let mut until = || {
-                    asked += 1;
-                    asked < last
-                };
-                let made = kernel.derive_on(threads, ProtectionMode::Net, &base, &recipe, &none, &mut until).unwrap();
-                assert!(made.is_none(), "it went on after a no");
-                assert_eq!(asked, last, "it asked again after a no");
-            }
+                asked < last
+            });
+            assert_eq!(made.unwrap().is_some(), last > word.len(), "a no at question {last}");
+            assert_eq!(asked, last.min(word.len()), "it asked again after a no, or not for every letter");
         }
     }
 }

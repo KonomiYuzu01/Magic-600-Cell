@@ -5,18 +5,12 @@
 //! - A stretch of letters that stands several times in the word is played once, and its net map stands for it in every
 //!   place. Which stretches are tried is a guess that decides the speed alone: a place counts only where all its
 //!   letters are the stretch's.
-//! - What is left can be cut into parts for several threads. Each part is played from the identity, and the maps are
-//!   multiplied in the word's order.
 //! - Nothing here is kept: the maps of the stretches end with the word (KN2.9, KN7.8). No protection is judged here:
 //!   Strict reads the literal letters themselves (KN2.7).
 
-use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex, PoisonError};
-use std::thread;
 
-use crate::engine::{apply, net_from_map, Net};
+use crate::engine::{apply, net_from_map};
 use crate::model::{Model, SLOTS};
 
 /// Two places are compared from this many equal letters on, so no shorter stretch is found.
@@ -25,169 +19,43 @@ const WINDOW: usize = 8;
 const SPARED: usize = 256;
 /// The most stretches that one word is searched for, those that spare the most letters first.
 const STRETCHES: usize = 32;
-/// The most letters between two looks at whether the work goes on.
-const LETTERS: usize = 128;
-/// The least work, counted in letters, that a thread is started for.
-const SHARE: usize = 512;
 
 const NONE: u32 = u32::MAX;
 
-/// A part of a word: letters that are played, or a place of a stretch whose map is at hand.
-struct Part {
-    letters: Range<usize>,
-    stretch: Option<usize>,
-    /// For how many letters the caller is asked before this part.
-    asks: usize,
-}
-
-/// What a word is played with: its letters, and the maps of its stretches.
-struct Play<'a> {
-    model: &'a Model,
-    word: &'a [i32],
-    nets: &'a [Net],
-}
-
-/// Plays `word` on `map`. `go_on` is asked on this thread, once for each letter, before it is played there; once it says
-/// no, the work ends within a few letters on every thread, `map` holds no result and the answer is `false`.
-pub(crate) fn play(
-    model: &Model,
-    word: &[i32],
-    map: &mut Vec<i32>,
-    threads: NonZeroUsize,
-    go_on: &mut dyn FnMut() -> bool,
-) -> bool {
-    let stretches = stretches(word);
-    let mut nets = Vec::with_capacity(stretches.len());
-    for places in &stretches {
-        // The first place's letters are asked for here, where they are played.
-        let mut net = (0..SLOTS as i32).collect();
-        let parts = letters(places[0].clone()).collect::<Vec<_>>();
-        if !(Play { model, word, nets: &[] }).run(&parts, &mut net, threads, go_on) {
+/// Plays `word` on `map`. `go_on` is asked once for each letter, and before the letter is played; once it says no, the
+/// answer is `false` and `map` holds no result.
+pub(crate) fn play(model: &Model, word: &[i32], map: &mut [i32], go_on: &mut dyn FnMut() -> bool) -> bool {
+    let mut scratch = Vec::new();
+    let mut letters = |range: Range<usize>, map: &mut [i32], go_on: &mut dyn FnMut() -> bool| {
+        word[range].iter().all(|&m| {
+            let on = go_on();
+            if on {
+                let (source, destination) = model.pairs(m);
+                apply(map, source, destination, &mut scratch);
+            }
+            on
+        })
+    };
+    let (mut nets, mut places) = (Vec::new(), Vec::new());
+    for (stretch, found) in stretches(word).into_iter().enumerate() {
+        let mut net: Vec<i32> = (0..SLOTS as i32).collect();
+        if !letters(found[0].clone(), &mut net, go_on) {
             return false;
         }
         nets.push(net_from_map(&net));
-    }
-    let mut places: Vec<(Range<usize>, usize, bool)> = Vec::new();
-    for (stretch, found) in stretches.into_iter().enumerate() {
         places.extend(found.into_iter().enumerate().map(|(n, place)| (place, stretch, n == 0)));
     }
     places.sort_unstable_by_key(|(place, ..)| place.start);
-    let (mut parts, mut at) = (Vec::new(), 0);
+    let (mut at, mut moved) = (0, Vec::new());
     for (place, stretch, first) in places {
-        parts.extend(letters(at..place.start));
-        at = place.end;
-        let asks = if first { 0 } else { place.len() };
-        parts.push(Part { letters: place, stretch: Some(stretch), asks });
-    }
-    parts.extend(letters(at..word.len()));
-    Play { model, word, nets: &nets }.run(&parts, map, threads, go_on)
-}
-
-/// The parts of letters that are played one by one.
-fn letters(range: Range<usize>) -> impl Iterator<Item = Part> {
-    let end = range.end;
-    range.step_by(LETTERS).map(move |at| {
-        let letters = at..end.min(at + LETTERS);
-        Part { asks: letters.len(), letters, stretch: None }
-    })
-}
-
-impl Play<'_> {
-    fn part(&self, part: &Part, map: &mut [i32], scratch: &mut Vec<i32>) {
-        match part.stretch {
-            Some(stretch) => apply(map, &self.nets[stretch].0, &self.nets[stretch].1, scratch),
-            None => {
-                for &m in &self.word[part.letters.clone()] {
-                    let (source, destination) = self.model.pairs(m);
-                    apply(map, source, destination, scratch);
-                }
-            }
-        }
-    }
-
-    /// The work of a part, counted in letters.
-    fn work(&self, part: &Part) -> usize {
-        match part.stretch {
-            Some(stretch) => 1 + self.nets[stretch].0.len() / self.model.pairs(1).0.len().max(1),
-            None => part.letters.len(),
-        }
-    }
-
-    /// The parts in shares of about the same work, in order, one for each thread that is worth its start.
-    fn shares<'a>(&self, parts: &'a [Part], threads: NonZeroUsize) -> Vec<&'a [Part]> {
-        let whole: usize = parts.iter().map(|part| self.work(part)).sum();
-        let shares = threads.get().min(whole / SHARE).max(1);
-        let (mut cut, mut from, mut done) = (Vec::with_capacity(shares), 0, 0);
-        for (at, part) in parts.iter().enumerate() {
-            done += self.work(part);
-            if done * shares >= whole * (cut.len() + 1) || at + 1 == parts.len() {
-                cut.push(&parts[from..=at]);
-                from = at + 1;
-            }
-        }
-        cut
-    }
-
-    /// Plays `parts` on `map`, as [`play`] says.
-    fn run(&self, parts: &[Part], map: &mut Vec<i32>, threads: NonZeroUsize, go_on: &mut dyn FnMut() -> bool) -> bool {
-        let shares = self.shares(parts, threads);
-        let (stopped, next) = (AtomicBool::new(false), AtomicUsize::new(1));
-        let made: Vec<Mutex<Option<Vec<i32>>>> = shares.iter().map(|_| Mutex::new(None)).collect();
-        // One share from the identity. `ask` is told of each part before it is played.
-        let share = |parts: &[Part], ask: &mut dyn FnMut(usize) -> bool| {
-            let (mut map, mut scratch) = ((0..SLOTS as i32).collect::<Vec<i32>>(), Vec::new());
-            for part in parts {
-                if !ask(part.asks) {
-                    return None;
-                }
-                self.part(part, &mut map, &mut scratch);
-            }
-            Some(map)
-        };
-        let shares = &shares;
-        // The shares after the first are taken by whoever is free, so a thread that does not start is not missed.
-        let take = |ask: &mut dyn FnMut(usize) -> bool| loop {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(parts) = shares.get(index) else { return true };
-            let Some(map) = share(parts, ask) else { return false };
-            *made[index].lock().unwrap_or_else(PoisonError::into_inner) = Some(map);
-        };
-        let whole = thread::scope(|scope| {
-            let (tell, told) = mpsc::channel::<usize>();
-            for _ in 1..shares.len() {
-                let (tell, take, stopped) = (tell.clone(), &take, &stopped);
-                let mut ask = move |asks: usize| !stopped.load(Ordering::Relaxed) && tell.send(asks).is_ok();
-                if thread::Builder::new().spawn_scoped(scope, move || take(&mut ask)).is_err() {
-                    break;
-                }
-            }
-            drop(tell);
-            // Asks for this thread's letters and for those that the others have begun meanwhile.
-            let mut ask = |asks: usize| (0..told.try_iter().sum::<usize>() + asks).all(|_| go_on());
-            let mut scratch = Vec::new();
-            let mine = shares.first().is_none_or(|parts| {
-                parts.iter().all(|part| {
-                    let on = ask(part.asks);
-                    if on {
-                        self.part(part, map, &mut scratch);
-                    }
-                    on
-                })
-            });
-            let on = mine && take(&mut ask) && told.iter().all(|asks| (0..asks).all(|_| go_on()));
-            stopped.store(!on, Ordering::Relaxed);
-            on
-        });
-        if !whole {
+        // The first place's letters were asked for where they were played.
+        if !letters(at..place.start, map, go_on) || !first && !place.clone().all(|_| go_on()) {
             return false;
         }
-        for made in made.into_iter().skip(1) {
-            let made = made.into_inner().unwrap_or_else(PoisonError::into_inner).expect("every share was played");
-            // What stands in a slot after the share stood before it in the slot that the share's map names.
-            *map = made.into_iter().map(|slot| map[slot as usize]).collect();
-        }
-        true
+        apply(map, &nets[stretch].0, &nets[stretch].1, &mut moved);
+        at = place.end;
     }
+    letters(at..word.len(), map, go_on)
 }
 
 /// The stretches of `word` that stand in several places, with all their places in the word's order: no two places

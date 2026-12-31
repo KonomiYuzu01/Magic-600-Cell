@@ -9,7 +9,7 @@
 use std::io;
 
 use crate::disk::Disk;
-use crate::journal::{self, Tail};
+use crate::journal::{self, Scan, Tail};
 
 pub(crate) const JOURNAL: &str = "journal";
 
@@ -33,11 +33,11 @@ pub(crate) struct Store {
 /// What opening found.
 pub(crate) struct Opened {
     pub store: Store,
-    pub records: Vec<Vec<u8>>,
-    /// The offset of a damaged frame; the records stop before it.
-    pub damaged: Option<u64>,
-    /// What follows the last whole frame, when there is a journal.
-    tail: Option<Tail>,
+    /// The journal's whole frames; those of an empty one while there is no journal.
+    pub scan: Scan,
+    there: bool,
+    /// The journal's bytes, when its end is torn.
+    pub torn: Option<Vec<u8>>,
 }
 
 impl Opened {
@@ -45,22 +45,25 @@ impl Opened {
     /// now. A torn final frame, which a crash during an append leaves, is cut off first. A damaged journal is left as
     /// it is.
     pub(crate) fn settle(&mut self) -> io::Result<()> {
-        match self.tail {
-            None | Some(Tail::Damaged(_)) => Ok(()),
-            Some(tail) => {
-                if tail == Tail::Torn {
-                    self.store.disk.truncate(JOURNAL, self.store.len)?;
-                }
-                self.store.disk.sync(JOURNAL)
-            }
+        if !self.there || self.scan.damaged().is_some() {
+            return Ok(());
         }
+        if self.scan.tail == Tail::Torn {
+            self.store.disk.truncate(JOURNAL, self.store.len)?;
+        }
+        self.store.disk.sync(JOURNAL)
     }
 }
 
 impl Store {
     /// The store of a journal that was just made and is empty: nothing is read, settled or cut.
     pub(crate) fn fresh(disk: Box<dyn Disk>) -> Store {
-        Store { disk, len: 0, reads: 0 }
+        Store::at(disk, 0)
+    }
+
+    /// The store of a journal that was read under its lock and whose whole frames end at `len`.
+    pub(crate) fn at(disk: Box<dyn Disk>, len: u64) -> Store {
+        Store { disk, len, reads: 0 }
     }
 
     /// Reads the journal and settles it (see [`Opened::settle`]).
@@ -76,35 +79,31 @@ impl Store {
     pub(crate) fn read_journal(mut disk: Box<dyn Disk>) -> io::Result<Opened> {
         disk.lock()?;
         let mut store = Store::fresh(disk);
-        let Some(bytes) = store.read(JOURNAL)? else {
-            return Ok(Opened { store, records: Vec::new(), damaged: None, tail: None });
-        };
+        let bytes = store.read(JOURNAL)?;
+        let there = bytes.is_some();
+        let bytes = bytes.unwrap_or_default();
         let scan = journal::scan(&bytes);
         store.len = scan.end;
-        let damaged = match scan.tail {
-            Tail::Damaged(at) => Some(at),
-            _ => None,
-        };
-        Ok(Opened { store, records: scan.payloads, damaged, tail: Some(scan.tail) })
+        let torn = (scan.tail == Tail::Torn).then_some(bytes);
+        Ok(Opened { store, scan, there, torn })
     }
 
     /// Reads the journal again and settles it as an open does, keeping the disk: after a write whose fate was unknown,
-    /// what the journal holds decides it, and the durable length is taken from there. Returns the whole frames and the
-    /// offset of a damaged one, which is left as it is.
-    pub(crate) fn reread(&mut self) -> io::Result<(Vec<Vec<u8>>, Option<u64>)> {
+    /// what the journal holds decides it, and the durable length is taken from there. A damaged frame is left as it is.
+    pub(crate) fn reread(&mut self) -> io::Result<Scan> {
         let Some(bytes) = self.read(JOURNAL)? else {
             self.len = 0;
-            return Ok((Vec::new(), None));
+            return Ok(journal::scan(&[]));
         };
         let scan = journal::scan(&bytes);
         self.len = scan.end;
         match scan.tail {
-            Tail::Damaged(at) => return Ok((scan.payloads, Some(at))),
+            Tail::Damaged(_) => return Ok(scan),
             Tail::Torn => self.disk.truncate(JOURNAL, self.len)?,
             Tail::Clean => {}
         }
         self.disk.sync(JOURNAL)?;
-        Ok((scan.payloads, None))
+        Ok(scan)
     }
 
     pub(crate) fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {

@@ -28,6 +28,7 @@ use c600_kernel::codes::IDENTITY_MISMATCH;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{self as wire, Binding, MenuPin, Operation};
 use c600_kernel::{ProtectedSet, ProtectionMode};
+use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::disk::{Disk, Fault, MemDisk};
 use c600_session::journal::{self, Tail};
 use c600_session::persist::codec::Json;
@@ -836,6 +837,82 @@ fn a_wrong_letter_in_a_repeated_stretch_ends_the_opening_at_its_action() {
                 (3, "e1"),
                 "{what}, jumbled {jumbled}"
             );
+        }
+    }
+}
+
+/// The solve on `disk` opened over `pending`, as the host opens one: nothing is written before the opening is accepted.
+fn replayed(pending: &PendingOpen) -> CommandLayer<JournalStore> {
+    let store = JournalStore::open_pending(pending.clone()).expect("the store opens");
+    let (k, table, secret) = (common::kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET));
+    CommandLayer::open_with_menu(k, table, secret, store, ctx(), pinned()).expect("the session reopens")
+}
+
+/// N5: the journal is read once, and an opening goes on from what that reading found or not at all. Whatever happens to
+/// the journal between the reading and the acceptance, the opening is refused and the journal stays as it then is. In
+/// both puzzles.
+#[test]
+fn an_opening_goes_on_from_the_journal_that_it_read_or_not_at_all() {
+    for jumbled in [false, true] {
+        let disk = MemDisk::new();
+        let mut live = long_solve(&disk, jumbled);
+        let read_then = disk.durable("journal").unwrap();
+        assert!(committed(&live.step(Direction::Redo)));
+        let longer = disk.durable("journal").unwrap();
+        assert!(longer.starts_with(&read_then) && longer.len() > read_then.len());
+        drop(live);
+        disk.end_holder();
+        let held = records(&read_then);
+        let mut another = held.clone();
+        *field(another.last_mut().unwrap(), &["transaction", "command"]) = text("shell/other");
+        let mut flipped = read_then.clone();
+        flipped[read_then.len() / 2] ^= 1;
+        let torn = [&read_then[..], &longer[read_then.len()..read_then.len() + 40]].concat();
+        let shorter = framed(&held[..held.len() - 1]);
+        for (what, before, after) in [
+            ("one more action", &read_then, &longer),
+            ("another last action", &read_then, &framed(&another)),
+            ("the last action gone", &read_then, &shorter),
+            ("a byte changed", &read_then, &flipped),
+            ("a torn end that was not there", &read_then, &torn),
+            ("a torn end that became whole", &torn, &longer),
+            ("a torn end that is longer", &torn, &longer[..longer.len() - 1].to_vec()),
+        ] {
+            disk.overwrite("journal", before);
+            let locked = SessionDisk::lock_disk(Box::new(disk.clone())).unwrap();
+            let pending = locked.read_once(true).unwrap().prepare();
+            let layer = replayed(&pending);
+            assert!(layer.recovery().is_none(), "{what}: {:?}", layer.recovery());
+            assert_eq!(disk.durable("journal").as_ref(), Some(before), "{what}: a replay writes nothing");
+            disk.overwrite("journal", after);
+            let mut cut = false;
+            let refused = pending.accept_with_cut(layer.revision().epoch, &mut cut);
+            assert!(refused.is_err() && !cut, "{what}, jumbled {jumbled}: {refused:?}");
+            assert_eq!(disk.durable("journal").as_ref(), Some(after), "{what}: a refused opening writes nothing");
+            disk.end_holder();
+        }
+        // The journal that was read is accepted, with one reading for the replay and one for the acceptance.
+        for (before, torn) in [(&read_then, false), (&torn, true)] {
+            disk.overwrite("journal", before);
+            let locked = SessionDisk::lock_disk(Box::new(disk.clone())).unwrap();
+            assert_eq!(
+                locked.read_once(false).unwrap().damaged().is_some(),
+                torn,
+                "a torn end is damage unless allowed"
+            );
+            let read = locked.read_once(true).unwrap();
+            assert_eq!(read.torn(), torn.then_some(&before[..]), "the bytes before the cut");
+            assert_eq!(read.transactions().len(), held.len() - 1);
+            let pending = read.prepare();
+            let layer = replayed(&pending);
+            let mut cut = false;
+            pending.accept_with_cut(layer.revision().epoch, &mut cut).unwrap();
+            assert_eq!(cut, torn);
+            let after = disk.durable("journal").unwrap();
+            let scan = journal::scan(&after);
+            assert_eq!((scan.tail, scan.payloads.len()), (Tail::Clean, held.len() + 1), "one epoch more");
+            assert!(after.starts_with(&read_then));
+            disk.end_holder();
         }
     }
 }

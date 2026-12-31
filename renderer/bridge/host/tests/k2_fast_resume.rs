@@ -1,7 +1,7 @@
 //! How long a long solve takes to open again (`docs/progress/1.0/k2-fast-resume.md`), without a window.
 //!
-//! Both tests are `#[ignore]`d, and both take the folder `C600_LONG_SOLVE`: the first makes the solve there, once; the
-//! second opens a copy of it through the host's own `session.resume` and times the parts of an opening.
+//! The tests are `#[ignore]`d and take the folder `C600_LONG_SOLVE`: the first makes the solve there, once; the others
+//! open a copy of it, through the host's own `session.resume` or part by part, and commit words to one.
 //!
 //! ```text
 //! C600_LONG_SOLVE=DIR cargo test --release --manifest-path renderer/bridge/Cargo.toml -p c600-shell-host \
@@ -55,6 +55,21 @@ fn part() -> usize {
 
 fn text(s: &str) -> Value {
     Value::String(s.to_owned())
+}
+
+/// Letters of a scramble, drawn once and for all: no stretch of them comes again.
+fn drawn(count: usize) -> Vec<i64> {
+    let mut drawn = 600_u64;
+    let mut letter = || {
+        drawn = drawn.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let letter = 1 + (drawn >> 34) as i64 % 1_200 / 2;
+        if drawn >> 63 == 0 {
+            letter
+        } else {
+            -letter
+        }
+    };
+    (0..count).map(|_| letter()).collect()
 }
 
 struct Solver {
@@ -123,19 +138,7 @@ fn make_a_long_solve() {
     let mut solver = Solver { turns, actions: 0, left_out: Vec::new() };
     let start = Instant::now();
 
-    // A scramble of 1,000 turns, drawn once and for all.
-    let mut drawn = 600_u64;
-    let scramble: Vec<i64> = (0..1_000)
-        .map(|_| {
-            drawn = drawn.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            let letter = 1 + (drawn >> 34) as i64 % 1_200 / 2;
-            if drawn >> 63 == 0 {
-                letter
-            } else {
-                -letter
-            }
-        })
-        .collect();
+    let scramble = drawn(1_000);
     solver.word(&scramble);
 
     let every: Vec<i64> = (0..c600_kernel::PIECES as i64).collect();
@@ -250,6 +253,41 @@ fn a_long_solve_opens() {
     host.close().unwrap();
 }
 
+/// Whether the way an opening is made costs a commit anything (N8): words of one turn, of a long commit of the schedule
+/// and of as many turns without a repeat, each previewed, shown and committed nine times.
+#[test]
+#[ignore = "times the commits to a long solve that was opened"]
+fn a_commit_after_the_opening() {
+    let solve = copied("commits");
+    let kernel = Arc::new(Kernel::load(&repo().join("assets")).unwrap());
+    let exact = load_exact(&repo().join("assets")).unwrap();
+    let (gate, menu) = (overlay::checkout_gate().unwrap(), menu());
+    let opening = Opening {
+        kernel,
+        exact: Box::new(|| Ok(exact.clone())),
+        folder: &solve.0,
+        menu_file: &menu,
+        overlay: None,
+        gate: &gate,
+        disk: None,
+    };
+    let turns = timed("the opening", || Turns::resume(opening).unwrap());
+    let mut solver = Solver { turns, actions: 1_000_000, left_out: Vec::new() };
+    solver.does("protection.orbit.set", json::parse(br#"{"confirm": true, "orbits": []}"#).unwrap());
+    let long = build_schedule().0.into_iter().map(|(_, letters)| letters).max_by_key(Vec::len).unwrap();
+    for (what, word) in [("one turn", vec![7]), ("a long commit", long.clone()), ("no repeat", drawn(long.len()))] {
+        let mut times: Vec<f64> = (0..9)
+            .map(|_| {
+                let start = Instant::now();
+                solver.word(&word);
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("{:>9.1} ms {what}, {} turns; {:.1} to {:.1}", times[4], word.len(), times[0], times[8]);
+    }
+}
+
 #[test]
 #[ignore = "times the parts of an opening of a long solve"]
 fn the_parts_of_an_opening() {
@@ -264,11 +302,12 @@ fn the_parts_of_an_opening() {
     });
     timed("writing them canonically once", || values.iter().map(|v| v.canonical().len()).sum::<usize>());
     let disk = SessionDisk::existing(&solve.0).unwrap();
-    let history = timed("SessionDisk::inspect_for_resume", || disk.inspect_for_resume().unwrap().0);
-    println!("            {} transactions", history.transactions.len());
+    let read = timed("SessionDisk::read_once", || disk.read_once(true).unwrap());
+    let actions = read.transactions().to_vec();
+    println!("            {} transactions", actions.len());
     let kernel = timed("the kernel's model", || Kernel::load(&repo().join("assets")).unwrap());
     let recipes = timed("its recipes, read", || {
-        let recipes = history.transactions.iter().filter(|t| t.recipe != Value::Null);
+        let recipes = actions.iter().filter(|t| t.recipe != Value::Null);
         recipes.map(|t| kernel.recipe(&t.recipe).unwrap()).collect::<Vec<_>>()
     });
     let turns: usize = recipes.iter().map(|recipe| recipe.primitive_count()).sum();
@@ -279,17 +318,17 @@ fn the_parts_of_an_opening() {
             assert_eq!(kernel.state_from_labels(solved.labels().to_vec()).unwrap().digest(), solved.digest());
         }
     });
-    drop((disk, recipes, values, scan, bytes));
+    drop((recipes, values, scan, bytes));
 
     // The replay itself, on the store that an opening makes, by the row of each action.
     let exact = load_exact(&repo().join("assets")).unwrap();
     let file = json::parse(&fs::read(menu()).unwrap()).unwrap();
     let pinned = c600_jumble::twist::Menu::from_record(&exact, file.get("menu").unwrap()).unwrap();
-    let store = timed("JournalStore::open", || JournalStore::open(Box::new(FsDisk::new(&solve.0).unwrap())).unwrap());
+    let store = timed("JournalStore::open_pending", || JournalStore::open_pending(read.prepare()).unwrap());
     let (start, mut last) = (Instant::now(), Instant::now());
     let (mut at, mut rows) = (None::<usize>, BTreeMap::new());
     let mut goes_on = |done: usize, _: usize| {
-        let row = at.map_or("before the first action", |at| history.transactions[at].row.as_str());
+        let row = at.map_or("before the first action", |at| actions[at].row.as_str());
         let spent: &mut (usize, f64) = rows.entry(row.to_owned()).or_default();
         *spent = (spent.0 + 1, spent.1 + last.elapsed().as_secs_f64());
         (at, last) = (Some(done), Instant::now());

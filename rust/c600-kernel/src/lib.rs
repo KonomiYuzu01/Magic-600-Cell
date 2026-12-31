@@ -709,6 +709,20 @@ pub enum Derivation {
     Refused(Refused),
 }
 
+/// A recipe with the effect of its letters, played by [`Kernel::play_while`] before the state is known that it is derived
+/// from ([`Kernel::derive_played`]). Only the kernel puts the two together.
+#[derive(Clone, Debug)]
+pub struct Played {
+    recipe: Recipe,
+    effect: Effect,
+}
+
+impl Played {
+    pub fn recipe(&self) -> &Recipe {
+        &self.recipe
+    }
+}
+
 /// Home positions 0 to 177,119, refused with 0.4's `PuzzleState.piece` text.
 fn named_positions(positions: &[i64]) -> Result<Vec<usize>, Refusal> {
     let named = |p: &i64| usize::try_from(*p).ok().filter(|&p| p < PIECES);
@@ -1031,19 +1045,13 @@ impl Kernel {
 
     /// The effect of a recipe, with star nets from the star cache.
     pub fn effect(&self, recipe: &Recipe) -> Result<Effect, Error> {
-        Ok(self.effect_while(NonZeroUsize::MIN, recipe, &mut || true)?.expect("nothing stops it"))
+        Ok(self.effect_while(recipe, &mut || true)?.expect("nothing stops it"))
     }
 
-    /// [`Kernel::effect`] on up to `threads` threads, which asks `go_on` on this one before every letter of a word step
-    /// and every star, and gives up with `None` once it says no. Word steps that follow each other are composed
-    /// together ([`compose`]), and stars come from the star cache, which is held for one star at a time, so a long word
-    /// on one thread does not hold up another thread's effect.
-    fn effect_while(
-        &self,
-        threads: NonZeroUsize,
-        recipe: &Recipe,
-        go_on: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<Effect>, Error> {
+    /// [`Kernel::effect`], which asks `go_on` before every letter of a word step and every star, and gives up with `None`
+    /// once it says no. Word steps that follow each other are composed together ([`compose`]). The star cache is held for
+    /// one star at a time, so a long word on one thread does not hold up another thread's effect.
+    fn effect_while(&self, recipe: &Recipe, go_on: &mut dyn FnMut() -> bool) -> Result<Option<Effect>, Error> {
         self.same_model(&recipe.model_id)?;
         let mut map: Vec<i32> = (0..SLOTS as i32).collect();
         let mut scratch = Vec::new();
@@ -1058,7 +1066,7 @@ impl Kernel {
                     while let Some(Step::Word(next)) = steps.next_if(|step| follows(step, word.len())) {
                         word.to_mut().extend_from_slice(next);
                     }
-                    if !compose::play(&self.model, &word, &mut map, threads, go_on) {
+                    if !compose::play(&self.model, &word, &mut map, go_on) {
                         return Ok(None);
                     }
                 }
@@ -1325,23 +1333,41 @@ impl Kernel {
         protected: &ProtectedSet,
         go_on: &mut dyn FnMut() -> bool,
     ) -> Result<Option<Derivation>, Error> {
-        self.derive_on(NonZeroUsize::MIN, mode, base, recipe, protected, go_on)
+        self.same_model(base.model_id())?;
+        self.same_set(protected)?;
+        let Some(effect) = self.effect_while(recipe, go_on)? else { return Ok(None) };
+        Ok(Some(self.judged(mode, base, recipe, effect, protected)))
     }
 
-    /// [`Kernel::derive_while`] with up to `threads` threads on a long word, for a caller that has the machine to itself,
-    /// as an opening has. The answer is the same for every number of threads, and `go_on` is asked on this thread.
-    pub fn derive_on(
+    /// Plays `recipe` for a derivation that comes later, or `None` when `go_on` says no, as [`Kernel::derive_while`] asks
+    /// it: what the letters do does not depend on the state that they are applied to.
+    pub fn play_while(&self, recipe: Recipe, go_on: &mut dyn FnMut() -> bool) -> Result<Option<Played>, Error> {
+        Ok(self.effect_while(&recipe, go_on)?.map(|effect| Played { recipe, effect }))
+    }
+
+    /// [`Kernel::derive_while`] of the recipe that `played` holds, whose letters are played already.
+    pub fn derive_played(
         &self,
-        threads: NonZeroUsize,
+        mode: ProtectionMode,
+        base: &Snapshot,
+        played: &Played,
+        protected: &ProtectedSet,
+    ) -> Result<Derivation, Error> {
+        self.same_model(base.model_id())?;
+        self.same_model(&played.recipe.model_id)?;
+        self.same_set(protected)?;
+        Ok(self.judged(mode, base, &played.recipe, played.effect.clone(), protected))
+    }
+
+    /// The derivation of `recipe`, whose effect is `effect`, judged as `mode` says.
+    fn judged(
+        &self,
         mode: ProtectionMode,
         base: &Snapshot,
         recipe: &Recipe,
+        effect: Effect,
         protected: &ProtectedSet,
-        go_on: &mut dyn FnMut() -> bool,
-    ) -> Result<Option<Derivation>, Error> {
-        self.same_model(base.model_id())?;
-        self.same_set(protected)?;
-        let Some(effect) = self.effect_while(threads, recipe, go_on)? else { return Ok(None) };
+    ) -> Derivation {
         let (protection, certificates) = match mode {
             ProtectionMode::Net => {
                 let certificates = self.certificates(&effect.source, &effect.destination, protected);
@@ -1349,7 +1375,7 @@ impl Kernel {
             }
             ProtectionMode::Strict => self.strict(&self.expansion(recipe), protected),
         };
-        Ok(Some(self.conclude(base.digest(), base.labels(), effect, protection, certificates)))
+        self.conclude(base.digest(), base.labels(), effect, protection, certificates)
     }
 
     /// The derivation from a judged effect: the refusal with its prefix and certificates, or the derived state.

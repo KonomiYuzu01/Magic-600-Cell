@@ -111,7 +111,6 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -125,8 +124,8 @@ use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{
-    parallel, CellComparison, Derivation, Effect, IdentityBlock, Kernel, LayerCounts, LayerMembers, PiecePosition,
-    ProtectedSet, Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
+    CellComparison, Derivation, Effect, IdentityBlock, Kernel, LayerCounts, LayerMembers, PiecePosition, ProtectedSet,
+    Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
 };
 
 use crate::assistance::Import;
@@ -171,6 +170,7 @@ use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
 use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
+mod ahead;
 pub mod check;
 pub mod completion;
 pub mod computing;
@@ -1272,8 +1272,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     desk: customisation::Desk,
     /// What a host hears of the action that runs now ([`effort`]).
     told: effort::Told,
-    /// The threads that a derivation may take: one, except while an opening replays ([`Self::derive`]).
-    threads: NonZeroUsize,
+    /// While an opening replays an action: its word, when it was played ahead ([`ahead`]).
+    ahead: Option<c600_kernel::Played>,
     /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
     names: names::NamesState,
     /// The macro `macro.select` marked (P4-04; [`library`]). It is view state: a reopen keeps none.
@@ -1384,7 +1384,7 @@ impl<S: Store> CommandLayer<S> {
             docs: documents::Docs::default(),
             desk: customisation::Desk::default(),
             told: effort::Told::default(),
-            threads: NonZeroUsize::MIN,
+            ahead: None,
             names: names::NamesState::default(),
             selected: None,
             values,
@@ -1469,7 +1469,7 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, None, &mut |_, _| true)
+        Self::open_inner(kernel, table, secret, store, None, ahead::helpers(), &mut |_, _| true)
     }
 
     /// [`CommandLayer::open`] with the twist menu `menu`, read in the exact model `context`, pinned before the replay
@@ -1505,15 +1505,17 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, Some((context, menu)), goes_on)
+        Self::open_inner(kernel, table, secret, store, Some((context, menu)), ahead::helpers(), goes_on)
     }
 
+    /// `helpers` threads play the journal's words ahead of the replay ([`ahead`]); how many there are changes no answer.
     fn open_inner(
         kernel: Arc<Kernel>,
         table: Table,
         secret: Secret,
         mut store: S,
         pin: Option<(Arc<Context>, Menu)>,
+        helpers: usize,
         goes_on: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<CommandLayer<S>, Error>
     where
@@ -1543,24 +1545,28 @@ impl<S: Store> CommandLayer<S> {
             digest: initial.digest().to_owned(),
         };
         let profile = genesis.profile;
-        let mut layer = Self::empty(kernel, table, secret, store, revision, initial, protected);
+        let mut layer = Self::empty(kernel.clone(), table, secret, store, revision, initial, protected);
         layer.profile = profile;
         if let Some((context, menu)) = pin {
             layer.pin_menu(context, menu)?;
         }
         layer.epochs.extend(history.epochs.iter().copied());
-        layer.threads = parallel::beside_a_window();
         let (total, stopped) = (history.transactions.len(), || Error::new(code::BY_USER, "the opening was stopped"));
-        for (done, transaction) in history.transactions.iter().enumerate() {
-            if !goes_on(done, total) {
-                return Err(stopped());
+        ahead::Ahead::of(&kernel, &history.transactions, helpers, |words| {
+            for (done, transaction) in history.transactions.iter().enumerate() {
+                if !goes_on(done, total) {
+                    return Err(stopped());
+                }
+                layer.ahead = words.take(done);
+                let replayed = layer.replay(transaction);
+                layer.ahead = None;
+                if let Err(error) = replayed {
+                    layer.recovery = Some(error);
+                    break;
+                }
             }
-            if let Err(error) = layer.replay(transaction) {
-                layer.recovery = Some(error);
-                break;
-            }
-        }
-        layer.threads = NonZeroUsize::MIN;
+            Ok(())
+        })?;
         if !goes_on(total, total) {
             return Err(stopped());
         }
@@ -2155,21 +2161,24 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Derives `recipe` from `base` under `protected` in the policy in force: Net judges the end of the complete
-    /// operation, Strict every executed literal prefix (KN2.7, LB2.3). An opening, which has nothing else to do, takes the
-    /// machine's threads for a long word; a live action keeps to its own, so that the window keeps its time.
+    /// operation, Strict every executed literal prefix (KN2.7, LB2.3). A word that an opening played ahead is not played
+    /// again.
     fn derive(
         &self,
         base: &Snapshot,
         recipe: &Recipe,
         protected: &ProtectedSet,
     ) -> Result<Derivation, c600_kernel::Error> {
+        if let Some(played) = self.ahead.as_ref().filter(|played| played.recipe() == recipe) {
+            return self.kernel.derive_played(self.policy, base, played, protected);
+        }
         let mut done = self.told.done();
         let mut next = || {
             self.told.reach(done);
             done += 1;
             true
         };
-        let derivation = self.kernel.derive_on(self.threads, self.policy, base, recipe, protected, &mut next)?;
+        let derivation = self.kernel.derive_while(self.policy, base, recipe, protected, &mut next)?;
         Ok(derivation.expect("nothing stops it"))
     }
 
