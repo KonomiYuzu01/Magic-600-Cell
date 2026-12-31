@@ -10,6 +10,7 @@ claims:
   - {id: styles-rules, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-picked, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-last-drawing, evidence_kind: decision, checked_at: 2026-12-31}
+  - {id: styles-last-word, evidence_kind: decision, checked_at: 2026-12-31}
 ---
 
 # Owner decisions: the six window styles (31 December 2026)
@@ -49,3 +50,18 @@ Paper and Graphite each come in three strengths: reserved, expanded, bold. The o
 ## One last drawing each (styles-last-drawing)
 
 Each of the four styles gets one last moving picture. When the owner has passed them, the art round colours the program in this direction.
+
+## What the owner said to the four drawings (styles-last-word)
+
+The owner looked at the four drawings on the same morning.
+
+| Style | Drawing | The owner's word |
+| --- | --- | --- |
+| Graphite, expanded | the colliding particles | final: "already perfect" |
+| Graphite, bold | the exposure hall, a lithography machine that fills the window | its material and its light are liked very much; a machine drawn into the interface is too literal. What the style is to show is a craft and a beauty as complex as the making of a chip, so it is drawn once more, without the machine |
+| Paper, expanded | one tape | very good; its patterns become geometrically more exact |
+| Paper, bold | the living water | very good |
+
+Both Paper styles get shaders for real texture and more detail. The owner added that a shader alone is not enough: forms and parts gain detail as well.
+
+The six styles are the main part of the art round, and its preparation starts now: the inventory of parts, the format of a style file and the shared materials.
