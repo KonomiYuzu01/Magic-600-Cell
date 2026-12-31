@@ -179,7 +179,7 @@ impl Head {
             ReadOutcome::Damaged(_) => Err(bad()),
         }
     }
-    fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>) -> Res<()> {
+    fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>, stop: &Stop) -> Res<()> {
         let (r, pl, notice, num, menu) = c;
         let Some(place) = pl.acquire(&FsFiles::of(r.clone()), SELECTED)? else { return Err(stale()) };
         let mut rej = None;
@@ -201,8 +201,10 @@ impl Head {
         if !p.keep {
             return Err(storage(e));
         }
-        let (err, good) =
-            (Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"), find_good(h, menu));
+        let (err, good) = (
+            Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"),
+            find_good(h, menu, stop),
+        );
         h.with(|s| {
             menu.inspect(|m| s.drafts.menu = Some((*m).clone()));
             (s.drafts.opening, s.drafts.good) = (Opening::Refused(err.clone()), good);
@@ -363,8 +365,9 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         Ok(())
     })();
     if let Err(e) = &attempt {
+        // A stop during the look at the other generations ends that look, and does not take the place of the error.
         let op = if stop.load(Ordering::Acquire) { Opening::Refused(e.clone()) } else { Opening::Unread(e.clone()) };
-        let good = find_good(held, eff_menu.as_ref());
+        let good = find_good(held, eff_menu.as_ref(), stop);
         return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(attempt);
     }
     (sweep_if_locked(held), look(held, stop, make)).1
@@ -385,9 +388,9 @@ fn record_kept(s: &mut DocumentStore, name: String) {
         s.drafts.kept.push(name);
     }
 }
-fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(String, Tabs)>, Vec<String>)> {
+fn generations(root: &Root, skip: Option<&str>, stop: &Stop) -> Res<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for entry in std::fs::read_dir(&c.2.path).map_err(storage)? {
+    for entry in std::fs::read_dir(&root.path).map_err(storage)? {
         check_stop(stop)?;
         if let Ok(n) = entry.map_err(storage)?.file_name().into_string() {
             if is_gen_name(&n) && Some(n.as_str()) != skip {
@@ -395,8 +398,11 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
             }
         }
     }
+    Ok(names)
+}
+fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(String, Tabs)>, Vec<String>)> {
     let (mut whole, mut unpinned) = (Vec::new(), Vec::new());
-    for name in &names {
+    for name in &generations(c.2, skip, stop)? {
         match read_art(c, name, None, stop) {
             Ok(ReadOutcome::Whole(tabs)) => whole.push((name.clone(), tabs)),
             Ok(ReadOutcome::Missing | ReadOutcome::Damaged(_)) => {}
@@ -406,14 +412,25 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
     }
     Ok((whole, unpinned))
 }
-fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>) -> Vec<String> {
+/// The generations and the log that read, for a person to choose from. One that does not read is passed over; a stop ends
+/// the look without any.
+fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop) -> Vec<String> {
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
     let Ok((Some(dir), r, k, p, log, m)) = held.with(|s| Ok(store_ctx(s))) else { return vec![] };
     let Some(root) = saves_root(&dir, false).ok().flatten() else { return vec![] };
     let disk = Fs::new(p, crate::fresh::one_name);
     let b = Backup::new(&k, menu.or(m.as_ref()), &disk);
-    let res = scan_saves((&r, &b, &root), None, &Stop::new(false));
-    let mut g: Vec<_> = res.map(|(w, _)| w.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
-    let b_log = root.file(&log).and_then(std::fs::read).ok();
+    let mut g: Vec<_> = generations(&root, None, stop).unwrap_or_default().into_iter().collect();
+    g.retain(|n| matches!(read_art((&r, &b, &root), n, None, stop), Ok(ReadOutcome::Whole(_))));
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
+    let b_log = root.file(&log).ok().and_then(|p| read_raw(&p, stop).ok().flatten()).map(|(_, b)| b);
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
     if b_log.and_then(|x| c600_log::read(&x).ok()).is_some_and(|l| Tabs::known(l).1.is_none()) {
         g.push(log);
     }
@@ -581,9 +598,13 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     }
     let next = Head::default().next(prepared.artifact)?;
     let next_digest = next.current.as_ref().unwrap().digest.clone();
-    next.commit(held, (&root, &places, notice, true, eff_menu.as_ref()), &mut prepared.pending, &mut |p| {
-        (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale)
-    })?;
+    next.commit(
+        held,
+        (&root, &places, notice, true, eff_menu.as_ref()),
+        &mut prepared.pending,
+        &mut |p| (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale),
+        stop,
+    )?;
     held.with(|s| {
         s.drafts.menu = eff_menu.or_else(|| s.drafts.menu.take());
         // What was typed, made or closed since the snapshot stays, and is still to be saved.
@@ -737,6 +758,7 @@ fn sweep_if_locked(held: &mut impl Held) {
     }) else {
         return;
     };
+    place::sweep_solve_temps(&folder);
     let Some(root) = saves_root(&folder, false).ok().flatten() else { return };
     if Head::read(&root).ok().as_ref() != Some(&head) {
         return;
@@ -829,21 +851,25 @@ impl Drop for Pending {
 }
 type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
 type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
-pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending) -> Res<()> {
+pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending, stop: &Stop) -> Res<()> {
     let ((artifact, tabs), (inventory, notice), menu) = a;
     if let Some(m) = menu {
         h.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
     }
     let (places, old) = h.with(|s| Ok((s.places.clone(), s.drafts.opening.ready()?.clone())))?;
     if old.current.is_none() {
-        look(h, &Stop::new(false), false)?;
+        look(h, stop, false)?;
     }
     let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
     h.with(|s| Ok(s.drafts.written_heads.push(next.clone())))?;
-    next.commit(h, (r, &places, notice, old.serial <= 1, menu), p, &mut |_| {
-        (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f())
-    })?;
+    next.commit(
+        h,
+        (r, &places, notice, old.serial <= 1, menu),
+        p,
+        &mut |_| (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f()),
+        stop,
+    )?;
     h.with(|s| {
         if let Some(tabs) = tabs {
             s.drafts.selected_tabs = Some((next_digest, tabs));
@@ -869,7 +895,8 @@ pub(super) struct Prepared {
 impl Prepared {
     pub(super) fn commit(self, held: &mut impl Held, notice: Option<&Notice>) -> Res<()> {
         let Self { inventory, root, artifact, tabs, mut pending } = self;
-        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending)
+        let go = Stop::new(false);
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending, &go)
     }
 }
 impl Input {
@@ -903,5 +930,54 @@ impl Input {
         }
         let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex) };
         Ok(Prepared { inventory, root, artifact, tabs: snapshot.tabs, pending })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{disk::FsDisk, JournalStore};
+
+    /// A store whose stop is raised at its use of this number.
+    struct Late<'a>(&'a mut DocumentStore, &'a Stop, usize, usize);
+    impl Held for Late<'_> {
+        fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Res<T>) -> Res<T> {
+            self.3 += 1;
+            if self.3 == self.2 {
+                self.1.store(true, Ordering::Release);
+            }
+            f(self.0)
+        }
+    }
+
+    /// The selection does not read, and the stop comes while the other generations are looked for: the answer and the
+    /// store say what does not read, and not that somebody stopped it.
+    #[test]
+    fn a_stop_after_the_read_failed_hides_no_error() {
+        let base = std::env::current_exe().unwrap().with_file_name(format!("late-stop-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("saves")).unwrap();
+        std::fs::write(base.join("saves").join(SELECTED), b"damaged").unwrap();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let kernel = Arc::new(Kernel::load(&assets).unwrap());
+        let journal = JournalStore::create(Box::new(FsDisk::new(&base).unwrap())).unwrap();
+        let restored = |at: usize| {
+            let files = Box::new(MemFiles::new());
+            let (table, history) = (Table::h08(), journal.history_reader());
+            let mut store = DocumentStore::new(kernel.clone(), table, history, files, "session.c600log");
+            store.set_session_files(Box::new(FsFiles::inside(&base, "saves").unwrap()));
+            let stop = Stop::new(false);
+            let mut held = Late(&mut store, &stop, at, 0);
+            let error = restore(&mut held, None, &stop, false).unwrap_err();
+            let uses = held.3;
+            (uses, stop.load(Ordering::Acquire), error, store.drafts())
+        };
+        let (uses, _, plain, drafts) = restored(0);
+        assert_eq!(plain.code, FORMAT);
+        // The last use keeps what was found, and the one before it begins the look at the other generations.
+        let (_, stopped, late, late_drafts) = restored(uses - 1);
+        assert!(stopped);
+        assert_eq!((late.code, late.detail, late_drafts), (plain.code, plain.detail, drafts));
+        drop(journal);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

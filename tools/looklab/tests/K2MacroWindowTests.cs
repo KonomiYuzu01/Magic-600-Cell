@@ -89,12 +89,13 @@ internal static partial class Program
 
     private static void K2MwTheRowSaysWhatTheHostTold()
     {
-        K2MacHost host = K2MacHolds(("a", 1, 1), ("b", 3, 8), ("c", 1, 8), ("d", 1, 8), ("e", 1, 2)); TimeZoneInfo zone = TimeZoneInfo.CreateCustomTimeZone("two", TimeSpan.FromHours(2), "two", "two");
+        K2MacHost host = K2MacHolds(("a", 1, 1), ("b", 3, 8), ("c", 1, 8), ("d", 1, 8), ("e", 1, 2), ("f", 1, 2)); TimeZoneInfo zone = TimeZoneInfo.CreateCustomTimeZone("two", TimeSpan.FromHours(2), "two", "two");
         host.Told["b"] = K2MwTold("""{"origin":{"kind":"phase","phase":"Core","entries":null,"label":null},"saved":"2026-12-26T23:03:04Z","ways":[{"x":1}]}"""); host.Told["c"] = K2MwTold("""{"origin":{"kind":"history","phase":null,"entries":{"first":4,"last":7},"label":null}}""");
-        host.Told["d"] = K2MwTold("""{"origin":{"kind":"history","phase":null,"entries":{"first":4,"last":4},"label":{"classes":["x"]}},"effect":null,"pending":true}"""); host.Told["e"] = K2MwTold("""{"origin":{"kind":"program","phase":null,"entries":null,"label":{"classes":[]}},"effect":[[-1,2,2],[0,14,28],[33,9,180]]}""");
+        host.Told["d"] = K2MwTold("""{"origin":{"kind":"history","phase":null,"entries":{"first":4,"last":4},"label":{"classes":["x"],"read_state":true}},"effect":null,"pending":true}"""); host.Told["e"] = K2MwTold("""{"origin":{"kind":"program","phase":null,"entries":null,"label":{"classes":[]}},"effect":[[-1,2,2],[0,14,28],[33,9,180]]}"""); host.Told["f"] = K2MwTold("""{"origin":{"kind":"program","phase":null,"entries":null,"label":{"classes":[],"read_state":true}}}""");
         SolveMacros macros = K2MacOpen(host); string[] said = macros.Rows.Select(macro => SolveMacroWords.Detail(macro, null, zone)).ToArray(); const string dot = " \u00b7 ";
         Sequence(said, new[] { "typed" + dot + "1 turn" + dot + "version 1", "from Core" + dot + "with 1 way of the program's table" + dot + "8 turns" + dot + "saved 2026-12-27 01:03" + dot + "version 3", "from entries 4 to 7 of the history" + dot + "8 turns" + dot + "version 1",
-            "from entry 4 of the history" + dot + "a program had a part in it" + dot + "8 turns" + dot + "version 1", "made by a program" + dot + "2 turns" + dot + "version 1" }, string.Join(" | ", said));
+            "from entry 4 of the history" + dot + "a program had a part in it" + dot + "read the state" + dot + "8 turns" + dot + "version 1", "made by a program" + dot + "2 turns" + dot + "version 1",
+            "made by a program" + dot + "read the state" + dot + "2 turns" + dot + "version 1" }, string.Join(" | ", said));
         // The effect: the host's own count for each orbit it names, nothing for the others, and nothing at all where it says none.
         IReadOnlyDictionary<int, int> moved = SolveMacroWords.Moved(macros.Rows[4])!; Equal((moved.Count, moved[0], moved[1], moved[33], moved[-1]), (36, 14, 0, 9, 2)); Equal(SolveMacroWords.Moved(macros.Rows[3]), null, "an effect that is not known");
         Equal(SolveMacroWords.Effect(macros.Rows[4]), "Moves pieces of 2 of the 35 orbits and 2 centres; no certificate"); Equal(SolveMacroWords.Effect(macros.Rows[3]), "What it moves is still worked out"); Equal(SolveMacroWords.Effect(macros.Rows[4] with { Effect = null }), "What it moves is not known");

@@ -6,7 +6,7 @@ import quadratic "quadratic";
 # Each command shows one read: its name, its argument and the fields that it asks for.
 # One answer may hold 16 MiB, so ask a mixed solve only for the fields that you use.
 
-# "heights" also has the map poses, which is too large on a mixed solve. The example that draws points reads it.
+# "heights" also has the map poses, which is too large on a mixed solve. Read it in portions, as below.
 export command heights_in_short() -> record { max_left_height: Nat, off: Nat, phi: Nat } effects [snapshot] {
     return read_snapshot<record { max_left_height: Nat, off: Nat, phi: Nat }>("heights");
 }
@@ -32,9 +32,31 @@ export command straddlers_of_a_cap() -> record { cap: Nat, pieces: List<Nat>, st
 }
 
 # A unit also has heights: List<Nat>, branches: List<Int>, domain: Text and pose: Text. On a mixed solve read the lists
-# one after the other. domain and pose are too large there for all units: name the pieces of one, as in list<Nat>(9).
+# one after the other. domain and pose are too large there for all units: read them in portions, as below, or name the
+# pieces of one, as in list<Nat>(9).
 export command units_of_all_pieces() -> record { units: List<record { members: List<Nat> }> } effects [snapshot] {
     return read_snapshot<record { units: List<record { members: List<Nat> }> }>("units", "all");
+}
+
+# A portion has at most 4,096 entries. next says where the next portion begins, or -1 after the last one. "rim_summary"
+# is read like "heights", and "covers" and "straddlers" with record { cap = 0, from = 0, limit = 100 }.
+export command units_in_portions() -> record { next: Int, units: List<record { domain: Text, members: List<Nat> }> } effects [snapshot] {
+    return read_snapshot<record { next: Int, units: List<record { domain: Text, members: List<Nat> }> }>("units", record { from = 0, limit = 100 });
+}
+
+# This one goes through all portions and counts the poses, also those on the lattice. 44 portions are enough for every piece.
+export command poses_in_portions() -> record { next: Int, poses: Nat } effects [snapshot] {
+    return repeat(44, record { next = 0, poses = 0 }, fn(done: record { next: Int, poses: Nat }) -> record { next: Int, poses: Nat } {
+        return match exact_less(done.next, 0) {
+            true => done;
+            _ => with_the_next_portion(done);
+        };
+    });
+}
+
+fn with_the_next_portion(done: record { next: Int, poses: Nat }) -> record { next: Int, poses: Nat } effects [snapshot] {
+    let portion = read_snapshot<record { next: Int, poses: Map<Text, record { count: Nat }> }>("heights", record { from = done.next, limit = 4096 });
+    return record { next = portion.next, poses = exact_add(done.poses, length(entries(portion.poses, ascending))) };
 }
 
 export command journal_entries() -> record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text } effects [snapshot] {

@@ -53,7 +53,7 @@ use c600_kernel::SLOTS;
 
 use crate::disk::Disk;
 use crate::fresh::Fresh;
-use crate::journal::MAX_PAYLOAD;
+use crate::journal::{Scan, Tail, MAX_PAYLOAD};
 use crate::persist::codec::charge;
 use crate::store::{self as journal, Fate as Written};
 use crate::types::code;
@@ -120,8 +120,13 @@ pub(crate) struct Prefix {
 
 impl Prefix {
     pub(crate) fn include(&mut self, payload: &[u8]) {
-        self.end += (payload.len() + crate::journal::FRAMING) as u64;
-        self.digests.update(&c600_digest::sha256(payload));
+        self.frame(payload.len(), &c600_digest::sha256(payload));
+    }
+
+    /// [`Prefix::include`] of a payload of `length` bytes whose SHA-256 is `sum`.
+    fn frame(&mut self, length: usize, sum: &[u8; 32]) {
+        self.end += (length + crate::journal::FRAMING) as u64;
+        self.digests.update(sum);
     }
 }
 
@@ -342,13 +347,54 @@ fn read_timed(payload: &[u8], elapsed: &mut u64) -> Option<Record> {
     }
 }
 
+/// What names a journal as it was read: its whole frames, by the SHA-256 of their checksums, which are over all that a
+/// frame holds, and a torn end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Frames {
+    end: u64,
+    digest: [u8; 32],
+    torn: Option<[u8; 32]>,
+}
+
+impl Frames {
+    fn of(scan: &Scan, torn: Option<&[u8]>) -> Frames {
+        let torn = torn.map(|bytes| c600_digest::sha256(&bytes[scan.end as usize..]));
+        Frames { end: scan.end, digest: c600_digest::sha256(&scan.sums.concat()), torn }
+    }
+}
+
+fn torn_tail() -> Error {
+    Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail")
+}
+
+/// Reads the journal once and writes nothing: what it holds, its frames, and its bytes when nothing but its end is
+/// torn. A journal without a session's start is refused.
+fn read_once(disk: Box<dyn Disk>) -> Result<(Held, Frames, Option<Vec<u8>>), Error> {
+    let mut opened = journal::Store::read_journal(disk).map_err(open_io)?;
+    if let Some(record) = opened.scan.payloads.first().and_then(|bytes| json::parse(bytes).ok()) {
+        if record.get("record").and_then(Value::as_str) == Some(SESSION)
+            && record.get("format").and_then(Value::as_str) != Some(FORMAT)
+        {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, "unsupported command session format"));
+        }
+    }
+    let frames = Frames::of(&opened.scan, opened.torn.as_deref());
+    let held = load(&mut opened.store, opened.scan)?;
+    if held.genesis.is_none() {
+        return Err(Error::new(code::UNKNOWN_SESSION, "no session start"));
+    }
+    let torn = opened.torn.filter(|_| held.damaged.is_none());
+    Ok((held, frames, torn))
+}
+
 /// Reads what the journal holds: the session record first, then epochs and actions. The start state's object must be
 /// on the disk and match its name. A record that does not read, a record object that does not read, a second session
 /// record or a damaged frame ends the history there.
-fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>) -> Result<Held, Error> {
-    let mut records = records.into_iter();
+fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
+    let damaged = scan.damaged();
+    let mut records = scan.payloads.into_iter().zip(scan.sums);
     let mut held = Held::default();
-    let Some(first) = records.next() else {
+    let Some((first, sum)) = records.next() else {
         return match damaged {
             None => Ok(held),
             Some(at) => Err(Error::new(code::PERSISTENCE_FORMAT, format!("the journal is damaged at byte {at}"))),
@@ -357,15 +403,15 @@ fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>)
     let Some(Record::Session { session, identity, epoch, start, orbits, profile }) = read_record(&first) else {
         return Err(Error::new(code::UNKNOWN_SESSION, "the disk holds no command-layer session"));
     };
-    held.prefix.include(&first);
+    held.prefix.frame(first.len(), &sum);
     let bytes = store.get_object(&start).map_err(io)?;
     let labels = bytes.filter(|bytes| sha256_hex(bytes) == start).and_then(|bytes| object_labels(&bytes));
     let Some(labels) = labels else {
         return Err(Error::new(code::PERSISTENCE_FORMAT, "the start state's object is missing or damaged"));
     };
     held.genesis = Some(Genesis { session, identity, epoch, labels, digest: start, orbits, profile });
-    for (index, payload) in records.enumerate() {
-        held.prefix.include(&payload);
+    for (index, (payload, sum)) in records.enumerate() {
+        held.prefix.frame(payload.len(), &sum);
         let read = match read_timed(&payload, &mut held.timer.elapsed) {
             Some(Record::Epoch(epoch)) => {
                 held.epochs.push(epoch);
@@ -374,7 +420,7 @@ fn load(store: &mut journal::Store, records: Vec<Vec<u8>>, damaged: Option<u64>)
             Some(Record::Action(transaction)) => match read_action(store, transaction)? {
                 Some(transaction) => {
                     held.transactions.push(transaction);
-                    held.digests.push(sha256_hex(&payload));
+                    held.digests.push(c600_digest::hex(&sum));
                     true
                 }
                 None => false,
@@ -401,20 +447,9 @@ impl JournalStore {
     /// Read the recoverable prefix under the disk lock. In particular, do not settle a torn
     /// append, start an epoch or repair anything while inspecting a refused session.
     pub fn inspect(disk: Box<dyn Disk>) -> Result<History, Error> {
-        let mut opened = journal::Store::read_journal(disk).map_err(open_io)?;
-        if let Some(record) = opened.records.first().and_then(|bytes| json::parse(bytes).ok()) {
-            if record.get("record").and_then(Value::as_str) == Some(SESSION)
-                && record.get("format").and_then(Value::as_str) != Some(FORMAT)
-            {
-                return Err(Error::new(code::PERSISTENCE_FORMAT, "unsupported command session format"));
-            }
-        }
-        let mut held = load(&mut opened.store, opened.records, opened.damaged)?;
-        if held.damaged.is_none() {
-            let bytes = opened.store.read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
-            if crate::journal::scan(&bytes).tail == crate::journal::Tail::Torn {
-                held.damaged = Some(Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail"));
-            }
+        let (mut held, _, torn) = read_once(disk)?;
+        if torn.is_some() {
+            held.damaged = Some(torn_tail());
         }
         let genesis = held.genesis.ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
         Ok(History { genesis, epochs: held.epochs, transactions: held.transactions, damaged: held.damaged })
@@ -427,7 +462,7 @@ impl JournalStore {
     pub fn create(disk: Box<dyn Disk>) -> Result<JournalStore, Error> {
         let source = disk.backup_files();
         let mut opened = journal::Store::read_journal(disk).map_err(open_io)?;
-        if !opened.records.is_empty() || opened.damaged.is_some() {
+        if !opened.scan.payloads.is_empty() || opened.scan.damaged().is_some() {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "the disk already holds a journal"));
         }
         opened.settle().map_err(io)?;
@@ -453,20 +488,43 @@ impl JournalStore {
     /// its history is refused with `KN4:input.unknown_session`. A session whose lock another opener holds is refused
     /// with `KN4:busy.session_locked` (draft) before its journal is read (KN4.1).
     pub fn open(disk: Box<dyn Disk>) -> Result<JournalStore, Error> {
+        Self::open_inner(disk, true)
+    }
+
+    fn open_inner(disk: Box<dyn Disk>, sweep: bool) -> Result<JournalStore, Error> {
         let source = disk.backup_files();
         let opened = journal::Store::open(disk).map_err(open_io)?;
         let mut store = opened.store;
-        let held = load(&mut store, opened.records, opened.damaged)?;
+        let held = load(&mut store, opened.scan)?;
+        if sweep && held.damaged.is_none() {
+            if let Some(root) = source.as_ref().and_then(|s| s.root()) {
+                crate::place::sweep_solve_temps(root);
+            }
+        }
+        Ok(Self::holding(store, source, held))
+    }
+
+    fn holding(journal: journal::Store, source: Option<crate::disk::BackupFiles>, held: Held) -> JournalStore {
         let (synced, notes) = (BTreeSet::new(), notes::End::Open);
-        let inner = Inner { opening: None, journal: store, source, held, unsettled: false, synced, notes };
-        Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
+        let inner = Inner { opening: None, journal, source, held, unsettled: false, synced, notes };
+        JournalStore(Arc::new(Mutex::new(inner)), None)
     }
 
     /// Bind rollback to the very disk this store opened. No caller can
     /// supply another session's disk when requesting the opening undo.
+    /// An opening that was prepared from a [`Reading`] goes on from that and reads no journal.
     pub fn open_pending(opening: PendingOpen) -> Result<Self, Error> {
         let disk = opening.disk.clone();
-        let mut store = Self::open(Box::new(opening.clone()))?;
+        let read = opening.read.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut store = match read {
+            Some(held) => {
+                let end = opening.frames.as_ref().map_or(0, |frames| frames.end);
+                let journal = journal::Store::at(Box::new(opening.clone()), end);
+                Self::holding(journal, opening.backup_files(), held)
+            }
+            // What an interrupted write left is swept after the opening is taken over, not before.
+            None => Self::open_inner(Box::new(opening.clone()), false)?,
+        };
         store.inner().opening = Some(opening);
         store.1 = Some(disk);
         Ok(store)
@@ -542,8 +600,8 @@ impl Inner {
         if !self.unsettled {
             return;
         }
-        let Ok((records, damaged)) = self.journal.reread() else { return };
-        if let Ok(mut held) = load(&mut self.journal, records, damaged) {
+        let Ok(scan) = self.journal.reread() else { return };
+        if let Ok(mut held) = load(&mut self.journal, scan) {
             held.prefix.notes_revision = self.held.prefix.notes_revision;
             held.prefix.pending_note = self.held.prefix.pending_note.filter(|&n| n == held.transactions.len() as u64);
             self.held = held;
@@ -1001,38 +1059,55 @@ impl SessionDisk {
         JournalStore::inspect(Box::new(self.clone()))
     }
 
-    /// Inspects the journal without modifying it, separating a power-cut torn tail from real damage.
-    /// Returns the history (with `damaged == None` when only a torn tail is present) and, if a torn
-    /// tail was found, the raw journal bytes before any truncation.
-    pub fn inspect_for_resume(&self) -> Result<(History, Option<Vec<u8>>), Error> {
-        let mut opened = journal::Store::read_journal(Box::new(self.clone())).map_err(open_io)?;
-        if let Some(record) = opened.records.first().and_then(|bytes| json::parse(bytes).ok()) {
-            if record.get("record").and_then(Value::as_str) == Some(SESSION)
-                && record.get("format").and_then(Value::as_str) != Some(FORMAT)
-            {
-                return Err(Error::new(code::PERSISTENCE_FORMAT, "unsupported command session format"));
-            }
+    /// Reads the journal once under this disk's lock and writes nothing. A torn end is damage, as [`SessionDisk::inspect`]
+    /// says, unless `torn` allows it: then [`Reading::torn`] has the journal's bytes as they are before any cut.
+    pub fn read_once(&self, torn: bool) -> Result<Reading, Error> {
+        let (mut held, frames, bytes) = read_once(Box::new(self.clone()))?;
+        if !torn && bytes.is_some() {
+            held.damaged = Some(torn_tail());
         }
-        let held = load(&mut opened.store, opened.records, opened.damaged)?;
-        let torn = if held.damaged.is_none() {
-            let bytes = opened.store.read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
-            (crate::journal::scan(&bytes).tail == crate::journal::Tail::Torn).then_some(bytes)
-        } else {
-            None
-        };
-        let genesis = held.genesis.ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
-        Ok((History { genesis, epochs: held.epochs, transactions: held.transactions, damaged: held.damaged }, torn))
+        Ok(Reading { disk: self.clone(), held, frames, torn: bytes })
     }
 
     /// The layer's normal open records a new epoch. Stage exactly that frame until
     /// the host also accepts the replay, menu, document inventory and head.
     pub fn prepare(&self) -> PendingOpen {
-        PendingOpen { disk: self.clone(), pending: Arc::new(Mutex::new(Some(Vec::new()))), allow_torn: false }
+        PendingOpen::of(self.clone(), false, None, None)
+    }
+}
+
+/// A journal that was read once under its lock ([`SessionDisk::read_once`]): what a host looks at before it replays the
+/// solve, and what the store then goes on from ([`Reading::prepare`]), so that nothing is read, checked and parsed twice.
+pub struct Reading {
+    disk: SessionDisk,
+    held: Held,
+    frames: Frames,
+    torn: Option<Vec<u8>>,
+}
+
+impl Reading {
+    pub fn genesis(&self) -> &Genesis {
+        self.held.genesis.as_ref().expect("a journal without a start is refused when it is read")
     }
 
-    /// Like [`SessionDisk::prepare`], also staging the cut of a torn append until [`PendingOpen::accept`].
-    pub fn prepare_torn(&self) -> PendingOpen {
-        PendingOpen { disk: self.clone(), pending: Arc::new(Mutex::new(Some(Vec::new()))), allow_torn: true }
+    pub fn transactions(&self) -> &[Transaction] {
+        &self.held.transactions
+    }
+
+    /// Where the history stops early.
+    pub fn damaged(&self) -> Option<&Error> {
+        self.held.damaged.as_ref()
+    }
+
+    /// The journal's bytes before any cut, when its end is torn and the reading allowed that.
+    pub fn torn(&self) -> Option<&[u8]> {
+        self.torn.as_deref()
+    }
+
+    /// The opening that replays what was read, as [`SessionDisk::prepare`] stages it, with the cut of a torn end until
+    /// [`PendingOpen::accept`]. That refuses once the journal is not the one that was read.
+    pub fn prepare(self) -> PendingOpen {
+        PendingOpen::of(self.disk, self.torn.is_some(), Some(self.held), Some(self.frames))
     }
 }
 
@@ -1096,9 +1171,18 @@ pub struct PendingOpen {
     disk: SessionDisk,
     pending: Arc<Mutex<Option<Vec<u8>>>>,
     allow_torn: bool,
+    /// What a [`Reading`] found, until the store takes it.
+    read: Arc<Mutex<Option<Held>>>,
+    /// The journal that was read, when this opening goes on from a [`Reading`].
+    frames: Option<Frames>,
 }
 
 impl PendingOpen {
+    fn of(disk: SessionDisk, allow_torn: bool, read: Option<Held>, frames: Option<Frames>) -> PendingOpen {
+        let pending = Arc::new(Mutex::new(Some(Vec::new())));
+        PendingOpen { disk, pending, allow_torn, read: Arc::new(Mutex::new(read)), frames }
+    }
+
     /// The exact staged epoch suffix. A host can recognise its own extra
     /// acceptance on retry without ignoring any third-party journal edit.
     pub fn epoch_frame(&self) -> Option<Vec<u8>> {
@@ -1121,24 +1205,23 @@ impl PendingOpen {
         let bad = || Error::new(code::PERSISTENCE_FORMAT, "the session did not open a fresh epoch");
         let scan = crate::journal::scan(pending.as_ref().ok_or_else(bad)?);
         let [frame] = scan.payloads.as_slice() else { return Err(bad()) };
-        if scan.tail != crate::journal::Tail::Clean
-            || !matches!(read_record(frame), Some(Record::Epoch(n)) if n == epoch)
-        {
+        if scan.tail != Tail::Clean || !matches!(read_record(frame), Some(Record::Epoch(n)) if n == epoch) {
             return Err(bad());
         }
         // Use the store's own sync and rollback path. The original lock has never been released.
         let mut disk = self.disk.clone();
         let mut opened = journal::Store::read_journal(Box::new(disk.clone())).map_err(open_io)?;
-        if opened.damaged.is_some() {
+        if opened.scan.damaged().is_some() {
             return Err(bad());
         }
-        let bytes = disk.read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
-        let tail = crate::journal::scan(&bytes);
-        if tail.tail == crate::journal::Tail::Torn {
+        if self.frames.as_ref().is_some_and(|read| *read != Frames::of(&opened.scan, opened.torn.as_deref())) {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, "the journal changed while it was being opened"));
+        }
+        if opened.scan.tail == Tail::Torn {
             if !self.allow_torn {
-                return Err(Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail"));
+                return Err(torn_tail());
             }
-            disk.truncate(journal::JOURNAL, tail.end).map_err(io)?;
+            disk.truncate(journal::JOURNAL, opened.scan.end).map_err(io)?;
             *cut = true;
             disk.sync(journal::JOURNAL).map_err(io)?;
         }
@@ -1147,6 +1230,9 @@ impl PendingOpen {
             Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
         })?;
         *pending = None;
+        if let Some(root) = self.disk.backup_files().and_then(|s| s.root().map(Path::to_owned)) {
+            crate::place::sweep_solve_temps(&root);
+        }
         Ok(())
     }
 }

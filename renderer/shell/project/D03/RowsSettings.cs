@@ -8,8 +8,7 @@ namespace Magic600.Shell.D03;
 
 /// <summary>K2 SM-01 and SM-12: the rows of the program's own settings, sound.set and reward.set, and the file that keeps them
 /// (<see cref="OwnSettings"/>). What the rows mean and who may ask for them is <see cref="SettingRows"/>'s. A change is one edit of
-/// the appearance, as the panel's own switches make it, so it is one step of the layout history. A mark's switch hides a drawing
-/// only.</summary>
+/// the appearance, as the panel's own switches make it. A mark's switch hides a drawing only.</summary>
 public sealed class RowsSettings : IShellRows
 {
     private IReadOnlyDictionary<string, bool>? _cues;

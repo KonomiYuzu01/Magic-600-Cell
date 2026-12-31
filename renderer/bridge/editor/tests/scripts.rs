@@ -439,3 +439,21 @@ fn another_solve_knows_its_own_script_by_the_same_id() {
     window.types(&own, &format!("{VALUE}\n"));
     assert_eq!(window.result(), ("void".to_owned(), Some(VOID.to_owned())));
 }
+
+/// Never 5 again, where another script has run since: the last result is that one's, and the preview is still of the older text.
+#[test]
+fn a_later_run_takes_no_mark_from_an_open_preview() {
+    let window = Window::open("older-later");
+    let id = window.writes(WORD);
+    window.activates(WORD);
+    window.runs(WORD_ROW);
+    let open = window.host.preview().get("preview").cloned();
+    window.types(&id, &WORD.replace("[1, 3]", "[5]"));
+    window.writes(VALUE);
+    window.activates(VALUE);
+    let (receipt, _) = window.host.invoke(VALUE_ROW);
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    window.ends(VALUE_ROW);
+    assert_eq!((window.host.preview().get("preview").cloned(), window.result().0.as_str()), (open, "value"));
+    assert_eq!(window.host.preview().get("older"), Some(&Value::Bool(true)), "{}", window.host.preview().canonical());
+}

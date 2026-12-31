@@ -49,6 +49,24 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>
         new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
+
+    /// <summary>The lines of a question's losses: each heading once above its items.</summary>
+    public static IEnumerable<string> Lines(IReadOnlyList<Loss> things) =>
+        Under(things).SelectMany(part => part.Things.Select(one => one.Words).Prepend(part.Heading));
+
+    /// <summary>Whether <paramref name="line"/> is one of the loss headings (<see cref="Lost"/> or <see cref="Kept"/>).</summary>
+    public static bool IsHeading(string line) => line == Lost || line == Kept;
+
+    /// <summary>Drops heading items in <paramref name="rows"/> whose heading already appears in <paramref name="above"/>, so a heading never appears twice.</summary>
+    public static IEnumerable<T> WithoutRepeatHeadings<T>(IEnumerable<string> above, IEnumerable<T> rows, Func<T, string?> headingOf)
+    {
+        var seen = new HashSet<string>(above.Where(IsHeading), StringComparer.Ordinal);
+        foreach (var one in rows)
+        {
+            if (headingOf(one) is { } heading && IsHeading(heading) && !seen.Add(heading)) continue;
+            yield return one;
+        }
+    }
 }
 
 /// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
@@ -570,7 +588,7 @@ internal sealed class SessionServices
             var told = did.Why == null ? ServiceAnswers.Exited(did.Call?.Receipt) : null;
             // The solver sees what the session has now, and decides on that.
             Refresh(true);
-            if (told == null || told.Documents < shown.Documents.Count || told.File == null && shown.Documents.Count > 0)
+            if (told == null || told.Documents < shown.Documents.Count)
             {
                 words.Add($"The session was not saved: {did.Why ?? SessionFeed.OutcomeUnknown}");
                 if (ServiceAnswers.Unsaved(did.Call?.Answer) is { } now)
@@ -666,6 +684,9 @@ internal sealed class SessionServices
     /// <summary>The host took a version of a module of the solver's own (m6h_set_program), which is the session's active one from
     /// then on. Whether a recording plays depends on it.</summary>
     public void Activated() => _unread |= _opening != null;
+
+    /// <summary>Whether the window has the documents of the open session as they are now.</summary>
+    public bool Read => _opening != null && !_begin && !_unread;
 
     /// <summary>The main views that the window draws changed: the session's views, and whether they still follow it, are read
     /// again.</summary>
@@ -1203,8 +1224,14 @@ internal sealed class SessionServices
     }
 
     // The receipt of a save names the file that has the text now. The session's own log has a name of its own until one is chosen.
+    // A session that converts to no log has no file: its save keeps the open texts with the solve, or is refused.
     private Did Saved(HeldDocument shown, Did did, string row, string? file)
     {
+        if (did.Why == null && row == Save && shown.Kind == DocumentKind.Session && Of(did.Told, shown) && did.Told!.Of is { File: null, Digest: "", Dirty: false })
+        {
+            Tell(row, "the open texts are saved with the solve, for its next opening" + did.Told.Without);
+            return did;
+        }
         if (did.Why != null || !Of(did.Told, shown) || did.Told!.Of is not { File: { } saved, Digest.Length: > 0 } of || saved != (file ?? saved) || shown.Kind == DocumentKind.Session && of.Dirty)
         {
             return did.Why != null ? did : Unknown();

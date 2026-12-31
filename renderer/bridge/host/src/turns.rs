@@ -717,7 +717,7 @@ fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> V
     let now = layer.revision().to_json();
     let named = layer.table().row(row).map(|row| &row.arguments);
     if let (Some(named), Value::Object(fields)) = (named, &mut args) {
-        for (name, value) in
+        for (_, value) in
             fields.iter_mut().filter(|(name, _)| named.get(*name).is_some_and(|ty| ty == "RevisionRef"))
         {
             let mut then = value.clone();
@@ -1212,7 +1212,8 @@ impl Turns {
         let mut steps = Vec::new();
         if let Some(Sent { source, input, row, args, answer, work }) = sent {
             let after = played.first().map_or(&now, |child| &child.before).clone();
-            work.route(input.as_ref(), self.pressed.take(), &row, &args);
+            let command = answer.as_ref().ok().map(|receipt| &*receipt.command);
+            work.route(input.as_ref(), self.pressed.take(), &row, &args, command);
             let paused = work.paused(layer, &at, &after);
             work.refusal(answer.as_ref(), paused.as_ref().unwrap_or(&at), &after);
             let told = work.id();

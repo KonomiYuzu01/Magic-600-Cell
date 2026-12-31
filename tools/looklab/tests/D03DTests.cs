@@ -619,7 +619,7 @@ internal static partial class Program
 
         // The row runs: the log's pane is open, as a host shows it, and the layout history is tracked.
         Check(frame.Drop(Pane(log), FrameModel.Pair, DropZone.Right), "the log's pane did not open");
-        var history = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, history);
+        var history = new LayoutHistory(); var tracker = new LayoutTracker(() => { }, history);
         tracker.Track(() => new[] { "look", "solve", frame.Store(), "off", "keys" }, parts => frame.Apply(parts[2]));
         before = frame.Store(); int steps = history.Steps.Count; bool applied = false;
         Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row with the log's pane open");

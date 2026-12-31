@@ -136,6 +136,8 @@ internal sealed class DraftAdapter : IPartAdapter, IDraftHost
         if (_seat is { } seat) seat.Frame.Say($"{seat.Registry.Commands[row].Label}: {RowWords.Plain(why)}", true);
     }
 
+    public void Tell(string words) => _seat?.Frame.Say(words);
+
     /// <summary>The facts of a press now: what the next key carries to the session, so the switch shows no other route.</summary>
     int IDraftHost.Route() => _seat is { Library: { } library } seat && library.KeyFacts(seat.Host, out var facts) == HostLibrary.Ok ? (int)facts.Route : 0;
 

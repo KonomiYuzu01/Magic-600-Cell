@@ -531,6 +531,28 @@ fn agt03_manual_setup_preserves_a_later_program_label() {
     assert_eq!(entries("tools"), [text("run"), text("list")]);
 }
 
+/// A draft of several words read the state when the program of one of them did (owner, 31 December 2026, Q9.5): the label
+/// that stands for the preview says so, whichever word comes first.
+#[test]
+fn a_draft_with_one_word_of_a_program_that_read_the_state_says_so() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    let read = PROGRAM.replace("imported", "own").replace(r#""entry":"run""#, r#""entry":"reader""#);
+    let read = read.replace(r#""profile""#, r#""depends":{"choices":[],"read_state":"yes"},"profile""#);
+    f.write(RECORD_ROW, stored("blind", PROGRAM));
+    f.write(RECORD_ROW, stored("reader", &read));
+    f.write(EDIT, edit("Prepare", reference("blind")));
+    f.write(EDIT, edit("Core", reference("blind")));
+    for (core, told) in [("blind", None), ("reader", Some(Value::Bool(true)))] {
+        f.write(EDIT, edit("Core", reference(core)));
+        assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+        f.layer.run_jobs();
+        let source = f.layer.preview().unwrap().source.as_ref().expect("program origin");
+        assert_eq!(source.get("program").unwrap().get("entry"), Some(&text("run")));
+        assert_eq!(source.get("read_state"), told.as_ref(), "{core}: {}", source.canonical());
+    }
+}
+
 #[test]
 fn agt04_target_tracks_the_restored_state() {
     let mut f = fixture();
@@ -704,4 +726,164 @@ fn the_shells_key_route_goes_by_the_route() {
     assert_eq!((f.layer.revision().digest.clone(), draft(&f)[2].len()), (head, 2 * retained(2).len()));
     assert_eq!(press(&mut f, "Ctrl+KeyZ", Some(cleanup)).unwrap().status.code(), None, "an undo is no turn");
     assert_eq!(draft(&f)[2], retained(2));
+}
+
+// ----- after a commit (owner, 31 December 2026, Q5.3) -----
+
+const NONE: [Vec<i64>; 3] = [vec![], vec![], vec![]];
+
+fn take_back() -> Value {
+    edit("Prepare", reference("solving/draft"))
+}
+
+fn taken_back(f: &mut Fixture) {
+    let receipt = f.call(EDIT, take_back());
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+}
+
+fn commit(f: &mut Fixture, frames: &mut c600_command::HeadlessFrames) {
+    commit_of(f, frames, preview());
+}
+
+fn commit_of(f: &mut Fixture, frames: &mut c600_command::HeadlessFrames, word: Value) {
+    let Status::Running(id) = f.call("operation.preview", word).status else { panic!("no preview") };
+    f.layer.run_jobs();
+    frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+    let built = f.layer.preview().unwrap().id as i64;
+    let answer = f.call("operation.execute", json::object([("preview", Value::Int(built))]));
+    assert!(matches!(answer.status, Status::Committed(_)), "{:?}", answer.status);
+}
+
+fn go(f: &mut Fixture, direction: Direction) {
+    let hint = f.layer.undo_hint(direction).unwrap();
+    let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+    assert_eq!(f.call(row, json::object([("hint", hint.to_json())])).status.code(), None);
+}
+
+fn draft(f: &Fixture) -> [Vec<i64>; 3] {
+    f.layer.current_draft().unwrap()
+}
+
+/// Never: a committed step stands in the draft as if it still had to be done, or a step back and forward tells it otherwise
+/// than the press did, or the next opening does.
+#[test]
+fn a_commit_empties_the_draft_and_an_undo_of_it_brings_the_steps_back() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Prepare", typed("word[2]")));
+    f.write(EDIT, edit("Core", typed("word[3, 4]")));
+    let whole = draft(&f);
+    assert_eq!(f.layer.just_committed(), None);
+    commit(&mut f, &mut frames);
+    assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(3)));
+    assert!(f.layer.draft_phases().iter().all(|phase| phase.parts.is_empty() && phase.word == Ok(vec![])));
+    f.refused("operation.preview", preview(), code::NAMED_OBJECT_INVALID);
+    f.refused(
+        "operation.cleanup.from_prepare",
+        json::object([("draft", c600_command::solving::draft_ref())]),
+        code::NAMED_OBJECT_INVALID,
+    );
+    go(&mut f, Direction::Undo);
+    assert_eq!((draft(&f), f.layer.just_committed()), (whole.clone(), None));
+    go(&mut f, Direction::Redo);
+    assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(3)));
+    // A turn on the puzzle is no step of the draft.
+    let Value::Object(mut live) = turn(2) else { unreachable!() };
+    live.remove("phase");
+    let answer = f.shell.invoke(&mut f.layer, "twist.apply", Value::Object(live)).unwrap();
+    assert!(matches!(answer.status, Status::Committed(_)), "{:?}", answer.status);
+    assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(3)));
+    go(&mut f, Direction::Undo);
+    // The line is of the opening in which the solver committed. What the draft holds is of the solve.
+    let restored = reopen(f.layer.store().clone()).unwrap();
+    assert!(restored.recovery().is_none());
+    assert_eq!((restored.current_draft().unwrap(), restored.just_committed()), (NONE, None));
+    f.write(EDIT, edit("Core", typed("word[5]")));
+    assert_eq!((draft(&f), f.layer.just_committed()), ([vec![], vec![5], vec![]], None));
+    let restored = reopen(f.layer.store().clone()).unwrap();
+    assert_eq!(restored.current_draft().unwrap(), draft(&f));
+    go(&mut f, Direction::Undo);
+    assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(3)));
+}
+
+/// Never: the press undoes something, brings back a step that was not in the commit, or a second one doubles the steps.
+#[test]
+fn take_back_puts_the_same_steps_into_the_draft_again() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.refused(EDIT, take_back(), code::NAMED_OBJECT_INVALID);
+    f.write(EDIT, edit("Prepare", typed("word[2]")));
+    f.write(EDIT, edit("Core", typed("word[3]")));
+    commit(&mut f, &mut frames);
+    f.write(EDIT, edit("Core", typed("word[4]")));
+    f.refused(EDIT, take_back(), code::NAMED_OBJECT_INVALID);
+    commit(&mut f, &mut frames);
+    let (head, only) = (f.layer.revision().digest.clone(), [vec![], vec![4], vec![]]);
+    for _ in 0..2 {
+        taken_back(&mut f);
+        assert_eq!((draft(&f), f.layer.just_committed()), (only.clone(), None));
+        assert_eq!(f.layer.revision().digest, head, "nothing is undone");
+        f.refused(EDIT, take_back(), code::NAMED_OBJECT_INVALID);
+        let restored = reopen(f.layer.store().clone()).unwrap();
+        assert!(restored.recovery().is_none());
+        assert_eq!(restored.current_draft().unwrap(), only);
+        go(&mut f, Direction::Undo);
+        assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(1)));
+    }
+    go(&mut f, Direction::Redo);
+    f.write(EDIT, edit("Prepare", typed("word[6]")));
+    assert_eq!(draft(&f), [vec![6], vec![4], vec![]]);
+    commit(&mut f, &mut frames);
+    taken_back(&mut f);
+    assert_eq!(draft(&f), [vec![6], vec![4], vec![]]);
+    f.layer = reopen(f.layer.store().clone()).unwrap();
+    assert_eq!(draft(&f), [vec![6], vec![4], vec![]]);
+}
+
+/// Never: the steps of an older solve that committed its draft twice stand in the draft after the second commit, as if they
+/// still had to be done. There the phases kept their steps, so the second word had those of the first one again. This build
+/// commits that word only as a typed one, and the journal has the same transaction for both.
+#[test]
+fn an_older_solve_that_committed_its_standing_draft_twice_has_none_of_it_left() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Prepare", typed("word[2]")));
+    f.write(EDIT, edit("Core", typed("word[3]")));
+    commit(&mut f, &mut frames);
+    f.write(EDIT, edit("Core", typed("word[3, 5]")));
+    let core = [vec![], vec![3, 5], vec![]];
+    assert_eq!(draft(&f), core);
+    let whole = json::parse(br#"{"draft": {"recipe": [{"kind": "word", "moves": [2, 3, 5]}]}}"#).unwrap();
+    commit_of(&mut f, &mut frames, whole);
+    let restored = reopen(f.layer.store().clone()).unwrap();
+    assert!(restored.recovery().is_none());
+    assert_eq!((draft(&f), restored.current_draft().unwrap()), (NONE, NONE));
+    // Each step back has the draft as it stood there.
+    for before in [core, NONE, [vec![2], vec![3], vec![]]] {
+        go(&mut f, Direction::Undo);
+        let restored = reopen(f.layer.store().clone()).unwrap();
+        assert_eq!((draft(&f), restored.current_draft().unwrap()), (before.clone(), before));
+    }
+    for after in [NONE, [vec![], vec![3, 5], vec![]], NONE] {
+        go(&mut f, Direction::Redo);
+        assert_eq!(draft(&f), after);
+    }
+}
+
+/// Never: a solve from before the draft was emptied does not open any more. There a turn went behind the committed ones.
+#[test]
+fn an_older_solve_that_went_on_from_a_committed_draft_still_opens() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(APPEND, turn(2));
+    commit(&mut f, &mut frames);
+    f.write(APPEND, turn(5));
+    assert_eq!(draft(&f)[1], retained(5));
+    let mut old = f.layer.store().clone();
+    let first = old.log[0].record.as_ref().unwrap().value.as_ref().unwrap().payload.get("parts").unwrap().clone();
+    let last = old.log.last_mut().unwrap().record.as_mut().unwrap();
+    let value = last.value.as_mut().unwrap();
+    let parts = |payload: &Value| payload.get("parts").unwrap().as_array().unwrap().to_vec();
+    let all = [first.as_array().unwrap().to_vec(), parts(&value.payload)].concat();
+    value.payload = json::object([("parts", Value::Array(all))]);
+    value.provenance = format!("{APPEND}/{CORE}/{}", c600_command::digest(&value.payload));
+    let restored = reopen(old).unwrap();
+    assert!(restored.recovery().is_none());
+    assert_eq!(restored.current_draft().unwrap()[1], [retained(2), retained(5)].concat());
 }

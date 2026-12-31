@@ -247,7 +247,10 @@ fn a_check_of_a_notebook_names_the_cell_and_runs_nothing() {
         Cell { id: id.into(), body, extra: Vec::new() }
     };
     let mut book = Notebook::new("t").unwrap();
-    for (at, cell) in [script("a", ""), script("b", "query {"), script("c", "%")].into_iter().enumerate() {
+    // The last one is whole, with the line ends of Windows.
+    let whole = "edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n";
+    let cells = [script("a", ""), script("b", "query {"), script("c", "%"), script("d", &whole.replace('\n', "\r\n"))];
+    for (at, cell) in cells.into_iter().enumerate() {
         notebook::apply(&mut book, Edit::Insert { at, cell }).unwrap();
     }
     let made = create(&mut docs, &notebook::write(&book));
@@ -270,6 +273,7 @@ fn a_check_of_a_notebook_names_the_cell_and_runs_nothing() {
         .map(|p| (p.get("cell").unwrap().clone(), p.get("code").unwrap().clone(), p.get("message").cloned()));
     assert_eq!(found.collect::<Vec<_>>(), expected);
     assert!(expected.iter().any(|(cell, ..)| *cell == Value::Int(3)));
+    assert!(problems.iter().all(|problem| problem.get("cell") != Some(&Value::Int(4))), "{answer:?}");
     assert_eq!(files(&desk.root), before);
 
     // A text that is no notebook has its line and its cell.

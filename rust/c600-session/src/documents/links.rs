@@ -161,7 +161,13 @@ fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(
     held.with(|s| {
         let doc = s.current(document, number)?;
         let was = (doc.note, doc.sure);
+        let unconfirmed = !doc.sure
+            && doc.note.is_none()
+            && found.as_ref().is_some_and(|(sha256, _)| doc.saved.as_deref() == Some(sha256.as_str()));
         judge(doc, found.as_ref().map(|(sha256, _)| sha256.clone()));
+        if unconfirmed {
+            doc.sure = false;
+        }
         let other = was != (doc.note, doc.sure);
         s.inventory += u64::from(other);
         Ok(())

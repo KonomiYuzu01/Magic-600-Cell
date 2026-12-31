@@ -2,7 +2,7 @@
 
 Status: **Accepted** with revision 3a (owner, 23 November 2026, at A7; [freeze record](../../../../wiki/decisions/owner-decisions-2026-11-23-a7-freeze.md), [README](README.md)). Written by adr-line on 22 November 2026. The owner took every recommended option of section 7 on 22 November 2026 ("all as recommended"), so no item of this file is open.
 
-**Read with [revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026). It changes ADR-D01.64 to .66, .68, .69, .72 to .74 and .76 to .78, this file's lines on ADR-D01.13 and ADR-D01.36 to .39, its words "Draft and Direct" and "Prepare, Core, Cleanup", and three slot names.
+**Read with [revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026). It changes ADR-D01.63 to .66, .68, .69, .72 to .74 and .76 to .78, this file's lines on ADR-D01.13, .31 and .36 to .39, its words "Draft and Direct" and "Prepare, Core, Cleanup", and three slot names.
 
 These amendments are a separate file on purpose. The A5 build reads `ADR-D01-design-system.md` (revision 3a) as its spec while it runs, so that file is unchanged. The amendments are merged into it at A5's stop or in K2, whichever the owner chooses.
 

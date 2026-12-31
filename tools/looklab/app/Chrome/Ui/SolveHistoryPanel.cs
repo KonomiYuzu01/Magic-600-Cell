@@ -15,11 +15,10 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     // How many rows before the last one the next page is asked for.
     private const int Ahead = 8;
     private readonly SolveHistory history;
-    private readonly LayoutHistory window;
     private readonly Func<TokenSet> tokens;
     private readonly Func<string, string?> label;
-    // A side dock at its least width has no room for the two tabs and the three presses in one line: they go on in a second one.
     private readonly HFlowContainer head = new() { Name = "HistoryHead" };
+    private readonly Label undoes = Words("HistoryUndoes"), redoes = Words("HistoryRedoes");
     private readonly VBoxContainer said = new() { Name = "HistorySaid" };
     private readonly ScrollContainer scroll;
     // The height that every row has: the taller of a plain and a selected one under these tokens.
@@ -42,12 +41,14 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     public Func<string, string?, string?>? Unavailable { get; set; }
     // The macro of a record, for its tile beside its name.
     public Func<string, SolveMacro?>? MacroOf { get; set; }
+    // What the next undo (true) and the next redo do, in words.
+    public Func<bool, string>? Next { get; set; }
     public event Action<string, string?>? Command;
 
-    public SolveHistoryPanel(SolveHistory history, LayoutHistory window, Func<TokenSet> tokens, Func<string, string?> label)
+    public SolveHistoryPanel(SolveHistory history, Func<TokenSet> tokens, Func<string, string?> label)
     {
-        (this.history, this.window, this.tokens, this.label, Name) = (history, window, tokens, label, "SolveHistoryPanel");
-        AddChild(head); AddChild(new HSeparator()); AddChild(said); AddChild(PlaceName);
+        (this.history, this.tokens, this.label, Name) = (history, tokens, label, "SolveHistoryPanel");
+        AddChild(head); AddChild(undoes); AddChild(redoes); AddChild(new HSeparator()); AddChild(said); AddChild(PlaceName);
         PlaceName.GuiInput += e =>
         {
             if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { PlaceName.AcceptEvent(); Callable.From(history.Stay).CallDeferred(); }
@@ -59,17 +60,17 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         bar.ValueChanged += Moved;
         bar.Changed += Settle;
         scroll.Resized += Follow;
-        history.Changed += Refresh; window.Changed += Refresh;
+        history.Changed += Refresh;
         // Deferred: a panel that is just entering the tree has no theme yet to be measured with.
-        VisibilityChanged += () => { if (IsVisibleInTree() && (stale || !history.Showing.Stands)) Callable.From(Refresh).CallDeferred(); };
+        VisibilityChanged += () => { if (IsVisibleInTree() && (stale || !history.Moves.Stands)) Callable.From(Refresh).CallDeferred(); };
     }
 
-    private IReadOnlyList<SolveEntry> Entries => history.Showing.Shown?.Entries ?? Array.Empty<SolveEntry>();
+    private IReadOnlyList<SolveEntry> Entries => history.Moves.Shown?.Entries ?? Array.Empty<SolveEntry>();
     private int Index(long entry) => Entries.TakeWhile(one => one.Entry > entry).Count();
     private int OpenAt => history.Opened is { } open && Index(open) is var at && at < Entries.Count && Entries[at].Entry == open ? at : -1;
     private double OffsetOf(int index) => top + index * tall + (OpenAt >= 0 && OpenAt < index ? tools : 0);
     // Where the list belongs: at the solver's entry, or at the newest one.
-    private double Target => history.Showing.Place is var place && place == 0 ? 0 : OffsetOf(Index(place)) + into;
+    private double Target => history.Moves.Place is var place && place == 0 ? 0 : OffsetOf(Index(place)) + into;
 
     // The entries in view, with some to spare on both sides (VirtualRows).
     private (int First, int Count) InView(int spare)
@@ -103,7 +104,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         int at = tall <= 0 ? 0 : Math.Clamp((int)((value - top) / tall), 0, Math.Max(0, Entries.Count - 1));
         while (at > 0 && OffsetOf(at) > value) at--;
         (int first, int count) = InView(0);
-        history.Showing.Seen(at == 0 ? 0 : Entries[at].Entry, Entries[first + count - 1].Entry);
+        history.Moves.Seen(at == 0 ? 0 : Entries[at].Entry, Entries[first + count - 1].Entry);
         into = value - OffsetOf(at);
         Follow();
     }
@@ -115,7 +116,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         if (first < built.First || first + count > built.First + built.Count) Refresh(); else More();
     }
 
-    private void More() { if (built.First + built.Count + Ahead >= Entries.Count) history.Showing.More(); }
+    private void More() { if (built.First + built.Count + Ahead >= Entries.Count) history.Moves.More(); }
 
     // The bar knows its new length, or a frame has passed.
     private void Settle()
@@ -131,16 +132,18 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         if (!IsInstanceValid(this)) return;
         stale = !IsVisibleInTree();
         if (stale) return;
-        TokenSet t = tokens(); SolveList list = history.Showing;
+        TokenSet t = tokens(); SolveList list = history.Moves;
+        // The keys stay at the compare button that they reached, over the rebuild that its own press causes.
+        long? keysAt = GetViewport().GuiGetFocusOwner() is Button { Name: var name } held && name == "Compare" && List.IsAncestorOf(held) && held.HasFocus(true) ? (long)held.GetMeta("entry") : null;
         SessionWidgets.Clear(head); SessionWidgets.Clear(said); SessionWidgets.Clear(List);
         if (!ReferenceEquals(t, measured)) Measure(t);
         Head(t); Said(t, list);
         if (!history.Naming) PlaceName.Text = "";
-        bool naming = history.Naming && !history.ShowsLayout;
+        bool naming = history.Naming;
         if (naming && !PlaceName.Visible) PlaceName.CallDeferred(Control.MethodName.GrabFocus);
         PlaceName.Visible = naming;
         var above = new VBoxContainer { Name = "HistoryAbove" }; List.AddChild(above);
-        if (history.ShowsLayout) Window(t, above); else if (places) Places(t, above);
+        if (places) Places(t, above);
         Notices(above, list);
         top = above.GetCombinedMinimumSize().Y;
         above.Resized += () => { top = above.Size.Y; Settle(); };
@@ -161,6 +164,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         int below = page.Entries.Count - built.First - built.Count;
         if (below > 0) List.AddChild(Room("RowsBelow", below * tall + (OpenAt >= built.First + built.Count ? tools : 0)));
         End(t, list, page);
+        if (keysAt is { } kept) (List.GetChildren().OfType<Control>().FirstOrDefault(row => row.HasMeta("entry") && (long)row.GetMeta("entry") == kept)?.FindChild("Compare", true, false) as Button)?.GrabFocus();
         Callable.From(Settle).CallDeferred();
         More();
     }
@@ -171,7 +175,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         float most = 0;
         foreach (bool selected in new[] { false, true })
         {
-            Control row = Row(selected, false, "0", "0", SessionWidgets.Tool("fold.closed", "", t, () => { }), null); List.AddChild(row);
+            Control row = Row(selected, false, "0", "0", SessionWidgets.Tool("fold.closed", "", t, () => { }), SessionWidgets.Tool(PastView.Icon, "", t, () => { })); List.AddChild(row);
             most = Math.Max(most, row.GetCombinedMinimumSize().Y);
         }
         SessionWidgets.Clear(List);
@@ -192,48 +196,31 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
 
     private void Head(TokenSet t)
     {
-        foreach ((bool layout, string title, string tip) in new[] { (false, "Moves", "The move history: committed transactions"), (true, "Layout", "The layout history: views, workspaces and appearance") })
-        {
-            string argument = layout ? "layout" : "moves";
-            Button tab = ChromeWidgets.Tool("", tip, true, "TabButton"); ChromeIcons.Apply(tab, SolveHistory.ShowRow, t, t.Px("icon.small"), argument); tab.SetPressedNoSignal(history.ShowsLayout == layout); tab.SetMeta("history", title);
-            tab.Pressed += () => Send(SolveHistory.ShowRow, argument); head.AddChild(SessionWidgets.Gate(tab, Unavailable, SolveHistory.ShowRow, argument));
-        }
-        head.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
-        bool own = history.ShowsLayout;
-        if (!own)
-        {
-            SolveHistoryPage? page = history.Moves.Shown;
-            head.AddChild(Press(t, SolveHistory.PartialRow, "Step back one move inside the last entry", SolveHistory.Of(page?.Inside?.Entry ?? page?.At ?? 0)));
-        }
-        head.AddChild(Press(t, own ? "layout.undo" : SessionRows.Undo, own ? "Undo the last layout change (Ctrl+Alt+Z)" : "Undo the last entry (Ctrl+Z)"));
-        head.AddChild(Press(t, own ? "layout.redo" : SessionRows.Redo, own ? "Redo the layout change (Ctrl+Alt+Y)" : "Redo (Ctrl+Y)"));
+        SolveHistoryPage? page = history.Moves.Shown;
+        head.AddChild(undo = Press(t, SessionRows.Undo, "")); head.AddChild(redo = Press(t, SessionRows.Redo, ""));
+        head.AddChild(Press(t, SolveHistory.PartialRow, "Step back one move inside the last entry", SolveHistory.Of(page?.Inside?.Entry ?? page?.At ?? 0)));
+        SayNext();
     }
 
-    // The arrangement of this window is not kept in the solve: its steps have a list of their own above the solve's.
-    private void Window(TokenSet t, Control above)
+    // What the two do stands under them at every width, so that the buttons themselves never move. The words alone changed: no
+    // row of the list is drawn anew for that.
+    private Button? undo, redo;
+    private static Label Words(string name) => new() { Name = name, AutowrapMode = TextServer.AutowrapMode.WordSmart, ThemeTypeVariation = "DimLabel" };
+    public void SayNext()
     {
-        above.AddChild(ChromeWidgets.Text("In this window", "MicroLabel"));
-        for (int i = window.Steps.Count - 1; i >= 0; i--)
-        {
-            string to = i.ToString(CultureInfo.InvariantCulture);
-            Control row = Row(i == window.Cursor, i > window.Cursor, window.Steps[i].Name, i == window.Cursor ? "now" : " ", null,
-                Press(t, "layout.roll", "Roll to here", to));
-            row.SetMeta("layout", i); above.AddChild(row);
-        }
-        if (window.Steps.Count == 0) above.AddChild(ChromeWidgets.Text("No layout change yet.", "DimLabel"));
-        above.AddChild(ChromeWidgets.Text("In this solve", "MicroLabel"));
+        if (!IsInstanceValid(this) || undo is not { } back || redo is not { } forth || !IsInstanceValid(back) || !IsInstanceValid(forth)) return;
+        (undoes.Text, redoes.Text) = (Next?.Invoke(true) ?? "Undo", Next?.Invoke(false) ?? "Redo");
+        StepButtons.Say(back, undoes.Text, RowGate.Tip(Unavailable, SessionRows.Undo, null), "Ctrl+Z");
+        StepButtons.Say(forth, redoes.Text, RowGate.Tip(Unavailable, SessionRows.Redo, null), "Ctrl+Y");
     }
 
     // What the solver has to see wherever the list stands: a jump that stopped, a question, and why a press was not carried out.
     private void Said(TokenSet t, SolveList list)
     {
-        if (!history.ShowsLayout)
-        {
-            var row = new HFlowContainer { Name = "HistoryPlaces" }; said.AddChild(row);
-            row.AddChild(Press(t, SolveHistory.MarkRow, "Mark this place in the solve, to return to it later", text: "Mark this place"));
-            if (history.Marks.Count > 0) row.AddChild(SessionWidgets.Tool(places ? "fold.open" : "fold.closed", "The places that you marked", t, () => { places = !places; Refresh(); }, $"Marked places ({(history.Marks.Count < SolveRequests.PageLimit ? "" : "the newest ")}{history.Marks.Count})"));
-            if (history.Unmarked is { } unread) { said.AddChild(Line("The marked places could not be read: " + unread, "DimLabel")); said.AddChild(ReadAgain()); }
-        }
+        var row = new HFlowContainer { Name = "HistoryPlaces" }; said.AddChild(row);
+        row.AddChild(Press(t, SolveHistory.MarkRow, "Mark this place in the solve, to return to it later", text: "Mark this place"));
+        if (history.Marks.Count > 0) row.AddChild(SessionWidgets.Tool(places ? "fold.open" : "fold.closed", "The places that you marked", t, () => { places = !places; Refresh(); }, $"Marked places ({(history.Marks.Count < SolveRequests.PageLimit ? "" : "the newest ")}{history.Marks.Count})"));
+        if (history.Unmarked is { } unread) { said.AddChild(Line("The marked places could not be read: " + unread, "DimLabel")); said.AddChild(ReadAgain()); }
         if (list.Shown?.Rollback is { Target: { } target } stopped && stopped.Landed < stopped.Of)
         {
             said.AddChild(Line(SolveHistoryWords.Stopped(stopped), "AccentLabel"));
@@ -241,7 +228,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         }
         if (history.Going is { } going) said.AddChild(Line(going, "AccentLabel"));
         if (history.Asked is { } asked) said.AddChild(Question(asked));
-        if (history.Refused is { } refused && refused.Layout == history.ShowsLayout)
+        if (history.Refused is { } refused)
         {
             Label line = Line(refused.Why, "AccentLabel");
             line.Name = "Refusal"; line.Draw += () => line.SetMeta("drawn", true);
@@ -269,7 +256,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         if (list.Shown is { } page)
         {
             if (page.Unrecorded is { } left) above.AddChild(Line(left, "MicroLabel"));
-            if (page.Entries.Count == 0) above.AddChild(Line(history.ShowsLayout ? SolveHistoryWords.NoStep : SolveHistoryWords.None, "DimLabel"));
+            if (page.Entries.Count == 0) above.AddChild(Line(SolveHistoryWords.None, "DimLabel"));
         }
         else if (list.Untold is { } why) { above.AddChild(Line(SolveHistoryWords.Failed(why), "DimLabel")); above.AddChild(ReadAgain()); }
         else above.AddChild(Line(history.Present == null ? SolveHistoryWords.NoSolve : SolveHistoryWords.Reading, "DimLabel"));
@@ -280,7 +267,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     {
         if (list.Untold is { } why) { List.AddChild(Line(SolveHistoryWords.RestFailed(why), "DimLabel")); List.AddChild(ReadAgain()); }
         else if (page.Next != null) List.AddChild(Line(SolveHistoryWords.Reading, "DimLabel"));
-        else if (!page.Layout) List.AddChild(Row(page.At == 0, false, SolveHistoryWords.Start, page.At == 0 ? "now" : " ", null, Roll(t, 0)));
+        else List.AddChild(Row(page.At == 0, false, SolveHistoryWords.Start, page.At == 0 ? "now" : " ", null, Compare(t, 0), Roll(t, 0)));
     }
 
     private static Label Line(string text, string style)
@@ -299,12 +286,22 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     private Control EntryRow(TokenSet t, SolveHistoryPage page, SolveEntry entry)
     {
         bool open = history.Opened == entry.Entry, here = page.At == entry.Entry; string argument = SolveHistory.Of(entry.Entry);
-        string marks = page.Layout ? "" : string.Concat(history.Marks.Where(one => one.Entry == entry.Entry).Select(one => $"marked \u201c{one.Name}\u201d \u00b7 "));
+        string marks = string.Concat(history.Marks.Where(one => one.Entry == entry.Entry).Select(one => $"marked \u201c{one.Name}\u201d \u00b7 "));
         string detail = marks + SolveHistoryWords.Detail(entry, TimeZoneInfo.Local) + (here ? " \u00b7 now" : "");
         Control row = Row(here, entry.State is not ("applied" or "not_undoable"), SolveHistoryWords.Name(entry, label), detail,
-            SessionWidgets.Gate(SessionWidgets.Tool(open ? "fold.open" : "fold.closed", open ? "Hide what can be done with this entry" : "Show what can be done with this entry", t, () => Send(SolveHistory.ToggleRow, argument)), Unavailable, SolveHistory.ToggleRow, argument), null, SolveHistoryWords.Macros(entry.Origin));
+            SessionWidgets.Gate(SessionWidgets.Tool(open ? "fold.open" : "fold.closed", open ? "Hide what can be done with this entry" : "Show what can be done with this entry", t, () => Send(SolveHistory.ToggleRow, argument)), Unavailable, SolveHistory.ToggleRow, argument), Compare(t, entry.Entry), named: SolveHistoryWords.Macros(entry.Origin));
         row.SetMeta("entry", entry.Entry);
         return row;
+    }
+
+    // One press shows the puzzle as it was after this step, beside the present one; another row changes the step, and the same
+    // one closes the view.
+    private Button Compare(TokenSet t, long entry)
+    {
+        bool shown = history.Compared == entry; string row = shown ? HistoryViews.CloseRow : HistoryViews.OpenRow; string? argument = shown ? null : PastView.Argument(entry);
+        Button press = SessionWidgets.Tool(PastView.Icon, shown ? "Close the view of this step" : entry == 0 ? "Compare: show the start beside the present state" : "Compare: show the puzzle after this step beside the present state", t, () => Send(row, argument));
+        press.Name = "Compare"; press.ToggleMode = true; press.SetPressedNoSignal(shown); press.FocusMode = FocusModeEnum.All; press.SetMeta("entry", entry);
+        return SessionWidgets.Gate(press, Unavailable, row, argument);
     }
 
     // The jump has a control only where the host says how many steps it takes; else none stands there.
@@ -314,21 +311,16 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     private Control Tools(TokenSet t, SolveHistoryPage page, SolveEntry entry)
     {
         var row = new HFlowContainer { Name = "EntryTools" }; string argument = SolveHistory.Of(entry.Entry);
-        row.AddChild(Press(t, page.Layout ? "layout.undo" : SessionRows.Undo, "Undo this entry", argument));
-        row.AddChild(Press(t, page.Layout ? "layout.redo" : SessionRows.Redo, "Redo this entry", argument));
-        if (!page.Layout)
-        {
-            string pastArg = PastView.Argument(entry.Entry);
-            row.AddChild(SessionWidgets.Gate(PastViewPanel.Button(t, "Show the puzzle right after this entry", () => Send(HistoryViews.OpenRow, pastArg)), Unavailable, HistoryViews.OpenRow, pastArg));
-            row.AddChild(Press(t, SolveHistory.PartialRow, "Step back one move inside this entry", argument));
-            if (Roll(t, entry.Entry) is { } roll) row.AddChild(roll);
-            foreach (SolveMark place in history.Marks.Where(one => one.Entry == entry.Entry)) row.AddChild(Return(t, place, $"Return to \u201c{place.Name}\u201d \u2026"));
-            row.AddChild(Press(t, HistoryWord.CopyRow, "Copy this entry's moves as script text", argument));
-            row.AddChild(Press(t, PreviewWords.BuildRow, "Bring this entry's moves back as a preview you commit; the replay itself never commits", argument, "history"));
-            (long first, long last) = history.Stretch(entry.Entry);
-            row.AddChild(Press(t, LibraryModel.SaveRow, first == last ? "Save this entry's moves as a macro" : $"Save the moves of entries {first} to {last} as a macro", argument));
-            Button mark = ChromeWidgets.Tool("Mark", "Mark one end of a stretch; then save it from the entry at its other end", true, "TabButton"); mark.SetPressedNoSignal(history.Marked == entry.Entry); mark.Pressed += () => history.Mark(entry.Entry); row.AddChild(mark);
-        }
+        row.AddChild(Press(t, SessionRows.Undo, "Undo this entry", argument));
+        row.AddChild(Press(t, SessionRows.Redo, "Redo this entry", argument));
+        row.AddChild(Press(t, SolveHistory.PartialRow, "Step back one move inside this entry", argument));
+        if (Roll(t, entry.Entry) is { } roll) row.AddChild(roll);
+        foreach (SolveMark place in history.Marks.Where(one => one.Entry == entry.Entry)) row.AddChild(Return(t, place, $"Return to \u201c{place.Name}\u201d \u2026"));
+        row.AddChild(Press(t, HistoryWord.CopyRow, "Copy this entry's moves as script text", argument));
+        row.AddChild(Press(t, PreviewWords.BuildRow, "Bring this entry's moves back as a preview you commit; the replay itself never commits", argument, "history"));
+        (long first, long last) = history.Stretch(entry.Entry);
+        row.AddChild(Press(t, LibraryModel.SaveRow, first == last ? "Save this entry's moves as a macro" : $"Save the moves of entries {first} to {last} as a macro", argument));
+        Button mark = ChromeWidgets.Tool("Mark", "Mark one end of a stretch; then save it from the entry at its other end", true, "TabButton"); mark.SetPressedNoSignal(history.Marked == entry.Entry); mark.Pressed += () => history.Mark(entry.Entry); row.AddChild(mark);
         return row;
     }
 
@@ -343,7 +335,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
     }
 
     // Every row has a name and a line below it, so that all have one height.
-    private Control Row(bool selected, bool dim, string name, string detail, Button? fold, Button? roll, IEnumerable<string>? named = null)
+    private Control Row(bool selected, bool dim, string name, string detail, Button? fold, Button? end, Button? roll = null, IEnumerable<string>? named = null)
     {
         var holder = new PanelContainer { ThemeTypeVariation = selected ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, tall) };
         var line = new HBoxContainer(); holder.AddChild(line);
@@ -353,7 +345,7 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         Label title = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); title.SizeFlagsHorizontal = SizeFlags.ExpandFill; title.TooltipText = name; words.AddChild(title);
         Label under = ChromeWidgets.Text(detail, "MicroLabel", true); under.TooltipText = detail; words.AddChild(under);
         line.AddChild(words);
-        if (roll != null) line.AddChild(roll);
+        foreach (Button? press in new[] { end, roll }) if (press != null) line.AddChild(press);
         return holder;
     }
 }

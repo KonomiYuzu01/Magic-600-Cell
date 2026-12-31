@@ -34,6 +34,7 @@ internal sealed partial class EditorLookupPopup : PanelContainer
     private (int Start, int End)? _replace;
     private IReadOnlyList<RefEntry> _shown = Array.Empty<RefEntry>();
     private int _selected, _caretLine, _caretCol;
+    private bool _glsl;
     private string _text = string.Empty;
     private CodeEdit? _code;
     private Action<RefEntry, (int Start, int End)?>? _pick;
@@ -48,10 +49,11 @@ internal sealed partial class EditorLookupPopup : PanelContainer
         _search.TextChanged += _ => Rebuild(); _search.GuiInput += OnKey; _close.Pressed += () => Close(true);
     }
 
-    public void Open(CodeEdit code, Control overlay, Action<RefEntry, (int Start, int End)?> pick, Action<string> say)
+    public void Open(CodeEdit code, Control overlay, Action<RefEntry, (int Start, int End)?> pick, Action<string> say, bool glsl = false)
     {
         (_code, _pick, _say, _caretLine, _caretCol) = (code, pick, say, code.GetCaretLine(), code.GetCaretColumn());
-        (_text, _fits, _replace) = (code.Text, Array.Empty<(string, string)>(), null);
+        (_text, _fits, _replace, _glsl) = (code.Text, Array.Empty<(string, string)>(), null, glsl || ScriptReference.IsGlslStage(code.Text));
+        _search.PlaceholderText = _glsl ? "Search GLSL names" : "Search reads, operations, records, inks, statements";
         Rect2I raw = code.GetRectAtLineColumn(_caretLine, _caretCol);
         Vector2 origin = code.GlobalPosition - overlay.GlobalPosition, area = overlay.Size;
         var caret = new BoxRect(Math.Max(0f, origin.X + Math.Max(0, raw.Position.X)), Math.Max(0f, origin.Y + Math.Max(0, raw.Position.Y)), Math.Max(8f, raw.Size.X), Math.Max(18f, raw.Size.Y > 0 ? raw.Size.Y : code.GetLineHeight()));
@@ -78,7 +80,7 @@ internal sealed partial class EditorLookupPopup : PanelContainer
 
     private void Rebuild()
     {
-        _shown = ScriptReference.List(_fits, _search.Text); _selected = _shown.Count == 0 ? -1 : Math.Clamp(_selected, 0, _shown.Count - 1);
+        _shown = ScriptReference.List(_fits, _search.Text, _glsl); _selected = _shown.Count == 0 ? -1 : Math.Clamp(_selected, 0, _shown.Count - 1);
         _count.Text = $"{_shown.Count}";
         foreach (Node child in _list.GetChildren()) { _list.RemoveChild(child); child.QueueFree(); }
         _rowBoxes.Clear();

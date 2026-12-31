@@ -384,8 +384,11 @@ class ShellProject(unittest.TestCase):
         activate = panel[panel.index("private void Activate()"):panel.index("private void Pump()")]
         check = panel[panel.index("private void Check()"):panel.index("private void Activate()")]
         self.assertNotIn("RegisterRow", check)
-        self.assertNotIn("_library.Activate", check)
-        self.assertLess(activate.index("_library.Activate("), activate.index("RegisterRow("))
+        self.assertNotIn("Switch(", check)
+        # The library's switch has one place, for the solver's press and for a version that was active when the solve was closed.
+        self.assertEqual(panel.count("_library.Activate("), 1)
+        self.assertIn("_library.Activate(", panel[panel.index("private (int Code, string Program) Switch("):panel.index("private void Take()")])
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("RegisterRow("))
         self.assertEqual(panel.count("RegisterRow("), 1)
         # The row's key is no default binding of the one checked key map (LP4-8 moved it to c600_command::keys, which
         # c600-input re-exports), and the panel's own entries have none.
@@ -396,14 +399,14 @@ class ShellProject(unittest.TestCase):
         # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
         # checks for the author class that the host answers.
         self.assertEqual(panel.count(".SetProgram("), 1)
-        self.assertLess(activate.index("_library.Activate("), activate.index("Context.Host.SetProgram("))
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("Context.Host.SetProgram("))
         self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
         changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
         self.assertIn("_code.TextChanged += Changed;", panel)
         sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
         self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, opened)"),
-                        sync.index("_library.SetAuthor(_editor, "))
+                        sync.index("_library.SetAuthor(editor, "))
         show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
         self.assertIn("Sync(Opened);", show)
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);", show)
@@ -1928,7 +1931,7 @@ class SampleMode(unittest.TestCase):
         # K2 P4: the History dock is the host's history of the open solve, and the position is the newest receipt's. Only the
         # sample window has a list of its own.
         self.assertIn("HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
-        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));', chrome)
+        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));', chrome)
         self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
         # The Library dock is the host's library of the open solve; the sample window puts its own there after the frame stands.
         self.assertIn('panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)', chrome)
@@ -4965,7 +4968,7 @@ class ControlRows(unittest.TestCase):
         ("Layout", "LayoutPreviews.cs", 'ApplyRow = "work.layout.set"', "work.layout.set", "RowsA.cs", "LayoutRow or FocusRow"),
         ("Reset the layout", "RowsC.cs", 'LayoutResetRow = "work.layout.reset"', "work.layout.reset", "RowsC.cs", "LayoutResetRow =>"),
         ("Go on from here", "SolveHistoryPanel.cs", "SolveHistory.RollRow, SolveHistory.Of(target)", "session.rollback", "SolveHistory.cs", "PartialRow or RollRow"),
-        ("View after entry", "SolveHistoryPanel.cs", "PastViewPanel.Button(t,", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
+        ("View after entry", "SolveHistoryPanel.cs", "PastView.Argument(entry)", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
         ("Orbit", "OrbitRail.cs", 'Safe.Raise(Command, "orbit.switch"', "orbit.switch", "table.rs", '"orbit.switch",'),
         ("Theme", "AppearancePanel.cs", 'Choice("Theme"', "theme.select", "ShellChrome.cs", 'case "theme.select":'),
         ("Density", "AppearancePanel.cs", 'Choice("Density"', "density.preset.set", "ShellChrome.cs", 'case "density.preset.set":'),
@@ -5020,7 +5023,7 @@ class ControlRows(unittest.TestCase):
         known = {control for control, *_ in self.CONTROLS} | self.NO_ROW.keys()
         self.assertEqual(named - known, set(), "a control of the panel has no row and no reason")
         self.assertLessEqual({"Rewards", "Rewards of one moment", "ReducedMotion", "HighContrast", "PieceButtons", "Knob"}, named)
-        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 10, "a control of the panel has no name")
+        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 11, "a control of the panel has no name")
         self.assertEqual([name for name, why in {**self.WINDOW_ROWS, **self.NO_ROW}.items() if len(why) < 30], [], "an exception without a reason")
 
     def test_a_program_is_refused_the_settings(self):

@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("height_counts"), Read("heights")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3279fc0487608917ef6580017f014fd02d8d09566505d28ba77bbe37551ad7e9` line 4, column 1 (bytes 53..1799)
 
 ## `fn counted(holds: Bool, count: Nat) -> Nat`

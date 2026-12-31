@@ -199,7 +199,7 @@ internal static partial class Program
     private static void SettingsComeBackAndAnUndoWritesThemAgain()
     {
         using var folder = new TestFolder(); var (window, own, _) = SettingsOpen(folder); void Press(string row) { window.Press(row); own.Keep(window.Look); }
-        window.Tune(a => { a.Sound.Muted = true; a.Sound.Level = 7; a.Sound.Set("cue.lock", true); }); own.Keep(window.Look); window.Tune(a => { a.SetMark(Occasions.Insertion, false); a.HighContrast = a.ReducedMotion = true; a.PieceButtons = false; }); own.Keep(window.Look);
+        window.RunLook(a => { a.Sound.Muted = true; a.Sound.Level = 7; a.Sound.Set("cue.lock", true); }); own.Keep(window.Look); window.RunLook(a => { a.SetMark(Occasions.Insertion, false); a.HighContrast = a.ReducedMotion = true; a.PieceButtons = false; }); own.Keep(window.Look);
         JsonNode expected = JsonNode.Parse("""{"format":"magic600-own-settings","version":1,"sound":{"on":false,"level":7,"cues":{"cue.lock":true}},"marks":{"all":true,"first_insertion":false,"first_block":true,"orbit":true,"whole":true},"high_contrast":true,"reduced_motion":true,"piece_buttons":false,"left_out":"faded"}""")!;
         Check(JsonNode.DeepEquals(SettingsJson(folder), expected), "the form of the file: " + File.ReadAllText(SettingsFile(folder))); string after = File.ReadAllText(SettingsFile(folder)), look = window.Look.Store();
         // One undo is one step, and the file goes back with it and forth again.
@@ -243,7 +243,7 @@ internal static partial class Program
     private static void SettingsAThemeOfAnOpenSolveOutlivesTheProgram()
     {
         using var folder = new TestFolder(); var host = new K2C1Host(); var w = HandWindow(host, settings: folder); OwnSettings own = w.Overlay.Settings!;
-        w.Tune(a => HandWear(a, "paper", 1.75, .75)); w.Frame(); own.Keep(w.Look); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); own.Keep(w.Look); w.Arrange(.6); w.Frame(); string worn = HandWorn(w);
+        w.RunLook(a => HandWear(a, "paper", 1.75, .75)); w.Frame(); own.Keep(w.Look); w.RunLook(a => a.SetDensity("comfortable")); w.Frame(); own.Keep(w.Look); w.RunPair(.6); w.Frame(); string worn = HandWorn(w);
         Check(SettingsLines(folder).Contains("theme=paper") && SettingsLines(folder).Contains("scale=1.75") && SettingsLines(folder).Length == 5 && !File.ReadAllText(SettingsFile(folder)).Contains("density", StringComparison.Ordinal), "the file: " + string.Join("; ", SettingsLines(folder)));
         // The close names what it loses: the look comes back, so it is not among that. The list still says that the customisations do not have it.
         Check(w.Overlay.Lost.Count > 0 && w.Overlay.Lost.All(loss => !loss.ToString()!.Contains("Paper", StringComparison.Ordinal) && !loss.ToString()!.Contains("1.75", StringComparison.Ordinal)), "the close: " + string.Join("; ", w.Overlay.Lost));
@@ -254,7 +254,7 @@ internal static partial class Program
         w = HandWindow(new K2C1Host(), solve: false, settings: folder); Equal((HandWorn(w), w.Look.Density), (worn, "compact"), "a start without a solve");
         w = HandWindow(HandOldSolve(), settings: folder); own = w.Overlay.Settings!; Equal((HandWorn(w), w.Look.Density), (worn, "comfortable"), "a start with an older solve");
         // Its own undo is written too, and what is as the program ships it has no line.
-        w.Tune(a => a.SetTheme("graphite")); w.Frame(); own.Keep(w.Look); Check(SettingsLines(folder).All(line => !line.StartsWith("theme=", StringComparison.Ordinal)), "the shipped theme"); w.Press(K2C1Undo); own.Keep(w.Look); Check(SettingsLines(folder).Contains("theme=paper"), "the undo is not written");
+        w.RunLook(a => a.SetTheme("graphite")); w.Frame(); own.Keep(w.Look); Check(SettingsLines(folder).All(line => !line.StartsWith("theme=", StringComparison.Ordinal)), "the shipped theme"); w.Press(K2C1Undo); own.Keep(w.Look); Check(SettingsLines(folder).Contains("theme=paper"), "the undo is not written");
         // A slider that is being dragged writes nothing of the look; a setting does not wait for it.
         string before = File.ReadAllText(SettingsFile(folder)); w.Tune(a => a.SetDisplayScale(1.1)); own.Keep(w.Look, rests: false); Equal(File.ReadAllText(SettingsFile(folder)), before, "each step of a slider is written");
         w.Tune(a => a.PieceButtons = false); own.Keep(w.Look, rests: false); Check(!(bool)SettingsJson(folder)["piece_buttons"]! && SettingsLines(folder).Contains("scale=1.75"), "a setting waits for the slider"); own.Keep(w.Look); Check(SettingsLines(folder).Contains("scale=1.1"), "the slider was let go");

@@ -979,3 +979,27 @@ fn r4_12_the_document_fixture_reserves_at_admission() {
     let result = f.layer.outcome(&started.command, &started.request).unwrap();
     assert_eq!(f.answer(&result).get("file"), Some(&text(LOG_FILE)));
 }
+
+/// A script whose file has Windows line ends compiles as the editor reads it, whose field has one form of line end, and
+/// the result is bound to the bytes of the file. A line end that no field makes is refused as before (LG1.3).
+#[test]
+fn a_script_with_windows_line_ends_compiles_as_the_editor_reads_it() {
+    let files = MemFiles::new();
+    let script = "edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n";
+    let mut f = fixture(&files, "{}");
+    let mut compiled = |name: &str, contents: String| {
+        files.put(name, contents.as_bytes());
+        f.press(DOCUMENT_OPEN_ROW, json::object([("file", text(name))]));
+        let compiled = f.job(DOCUMENT_COMPILE_ROW, json::object([("document", text(name))]));
+        assert_eq!(compiled.get("sha256"), Some(&text(&c600_digest::sha256_hex(contents.as_bytes()))), "{name}");
+        (compiled.get("passed").cloned(), compiled.get("problems").cloned())
+    };
+    let good = compiled("logs/unix.6cs", script.to_owned());
+    assert_eq!(good, (Some(Value::Bool(true)), Some(Value::Array(Vec::new()))));
+    assert_eq!(compiled("logs/windows.6cs", script.replace('\n', "\r\n")), good);
+    let bad = compiled("logs/unix-bad.6cs", script.replace("return 1", "return x"));
+    assert_eq!(bad.0, Some(Value::Bool(false)));
+    assert_eq!(compiled("logs/windows-bad.6cs", script.replace("return 1", "return x").replace('\n', "\r\n")), bad);
+    let lone = compiled("logs/lone.6cs", script.replace("return 1;\n", "return 1;\r"));
+    assert_eq!(lone.0, Some(Value::Bool(false)));
+}

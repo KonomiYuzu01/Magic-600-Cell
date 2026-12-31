@@ -129,6 +129,7 @@ impl RunOptions {
             sources,
             menu: self.menu.as_deref(),
             relation: self.relation.as_deref(),
+            shares: 0,
         };
         f(&options)
     }

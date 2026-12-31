@@ -103,10 +103,10 @@ FILES_THEME = [None, "paper"] + ["graphite"] * 8
 FILES_LOADED = ["Wide views", "Plain"]
 FILES_KEPT = [("solve", [], 0)] * 5 + [("user:Wide views", FILES_LOADED, 2)] + [("solve", FILES_LOADED, 2)] * 3 + [("user:Plain", FILES_LOADED, 2)]
 # The layout history after each step from the second theme on: its step count past that step's, and the name of the
-# step it stands at. The load is one step; its undo stands at the theme's step again; a refusal makes none.
-FILES_THEME_STEP, FILES_STEP = "Appearance: theme graphite", "Layout file"
-FILES_HISTORY = {2: (0, FILES_THEME_STEP), 3: (0, FILES_THEME_STEP), 4: (0, FILES_THEME_STEP), 5: (1, FILES_STEP), 6: (1, FILES_THEME_STEP),
-                 7: (1, FILES_THEME_STEP), 8: (1, FILES_THEME_STEP), 9: (1, "Workspace: Plain")}
+# step it stands at. What the solver chooses is no step (Q2.3, owner, 31 December 2026); the load of a file is one, and its
+# undo stands at the opening again; a refusal makes none.
+FILES_OPENED, FILES_STEP = "Opened", "Layout file"
+FILES_HISTORY = {**{step: (0, FILES_OPENED) for step in (2, 3, 4)}, 5: (1, FILES_STEP), **{step: (1, FILES_OPENED) for step in (6, 7, 8, 9)}}
 FILES_SAID = {3: "no theme family is named slate; the families are graphite, paper",
               4: "sample-layouts.json: 2 layouts, each a legal arrangement",
               5: "Loaded 2 layouts from sample-layouts.json; showing Wide views",
@@ -126,8 +126,8 @@ def expect_files(dumps: list[dict], source: dict, state: str | None) -> list[str
         problems.append(f"the sample opens in the theme family {opened!r}")
     history = [list(((dump.get("d03") or {}).get("c_views") or {}).get("layout_steps") or [None, None]) for dump in dumps]
     base = history[2][0]
-    # Graphite after paper is always a change, so it is always one step.
-    if not isinstance(base, int) or history[1][0] != base - 1 or history[2][1] != FILES_THEME_STEP:
+    # Graphite after paper is always a change, and yet it is no step.
+    if not isinstance(base, int) or history[1] != history[2] or history[2][1] != FILES_OPENED:
         problems.append(f"the layout history is {history[1]!r} after paper and {history[2]!r} after graphite")
         base = None
     for step, (dump, theme, (in_use, saved, writes)) in enumerate(zip(dumps, FILES_THEME, FILES_KEPT)):

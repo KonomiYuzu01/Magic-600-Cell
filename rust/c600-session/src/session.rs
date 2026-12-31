@@ -275,7 +275,7 @@ impl Session {
     /// `KN4:busy.session_locked` (draft).
     pub fn create(kernel: Arc<Kernel>, disk: Box<dyn Disk>, id: &str, options: Options) -> Result<Session, Error> {
         let mut opened = Store::read_journal(disk).map_err(open_error)?;
-        if !opened.records.is_empty() || opened.damaged.is_some() {
+        if !opened.scan.payloads.is_empty() || opened.scan.damaged().is_some() {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "the disk already holds a journal"));
         }
         opened.settle().map_err(io_error)?;
@@ -298,7 +298,8 @@ impl Session {
     /// refused with `KN4:busy.session_locked` (draft) before its journal is read (KN4.1).
     pub fn open(kernel: Arc<Kernel>, disk: Box<dyn Disk>, options: Options) -> Result<Session, Error> {
         let opened = Store::open(disk).map_err(open_error)?;
-        let mut records = opened.records.into_iter();
+        let damaged = opened.scan.damaged();
+        let mut records = opened.scan.payloads.into_iter();
         let header = match records.next().as_deref().and_then(wire::read_record) {
             Some(Stored::Header(header)) => header,
             _ => return Err(Error::new(code::UNKNOWN_SESSION, "the disk holds no session journal")),
@@ -332,7 +333,7 @@ impl Session {
                     }
                 }
             }
-            if opened.damaged.is_some() {
+            if damaged.is_some() {
                 core.read_only = Some(code::COMMIT_FATE);
             }
         }

@@ -231,9 +231,10 @@ const HELD: [&str; 9] = [
 ];
 
 /// The design's rows whose key is free here.
-const ABSENT: [&str; 26] = [
+const ABSENT: [&str; 27] = [
     "global F1: help.open",
     "global Space: command.find",
+    "global Ctrl+K: command.find",
     "global Shift+Slash: help.open",
     "global 1: workspace.set",
     "global 2: workspace.set",
