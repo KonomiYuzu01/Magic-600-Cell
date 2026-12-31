@@ -20,12 +20,15 @@ public sealed partial class KeyMapPanel : PanelContainer
     public IReadOnlyList<IReadOnlyList<KeyCap>> Caps { get; private set; } = Array.Empty<IReadOnlyList<KeyCap>>();
     public string Header => head.Text;
     public Button PinButton { get; }
+    // Q2.2: why a row would be refused now, and whether the held seats' keys turn a named cap; the row of key caps leaves out what does nothing.
+    public Func<string, string?, string?>? Refuses { get; set; }
+    public Func<bool>? SeatsTurn { get; set; }
     public event Action? List;
     private string keySet = "default";
     public string KeySet { get => keySet; set { if (keySet == value) return; keySet = value; Refresh(); } }
     private readonly ChromeFrame frame; private readonly CommandRegistry registry; private readonly Label head, legend; private readonly Board board;
     private readonly HashSet<string> down = new(StringComparer.Ordinal); private string seen = "";
-    // Contexts pinned for a picture or a test; null follows the pointer.
+    // Contexts pinned for a picture or a test; null follows the choice.
     public IReadOnlyList<string>? ContextsOverride { get; set; }
     public (bool Ctrl, bool Alt, bool Shift)? ModifiersOverride { get; set; }
     // ADR-D02.42's held seat entries, while D02 is on: holding a seat key lights its seat's twelve twist keys.
@@ -166,7 +169,7 @@ public sealed partial class KeyMapPanel : PanelContainer
 
     public KeyMapPanel(ChromeFrame frame, CommandRegistry registry)
     {
-        this.frame = frame; this.registry = registry; Name = "KeyMap"; ThemeTypeVariation = "KeyMapBody"; Visible = false;
+        this.frame = frame; this.registry = registry; if (frame.KeyCaps == null) frame.SetKeyCaps(new KeyRowBar(frame, Hints)); Name = "KeyMap"; ThemeTypeVariation = "KeyMapBody"; Visible = false;
         // ADR-D03 A8: a key the frame carries out is that key's use; its first use quietens it, and the map draws again.
         frame.KeyCommand += binding => { if (IsInstanceValid(this)) Disclosure.Use(binding.Key); };
         Disclosure.Changed += () => { if (IsInstanceValid(this) && Visible) Refresh(); };
@@ -226,11 +229,25 @@ public sealed partial class KeyMapPanel : PanelContainer
         if (Visible) Refresh();
     }
 
+    // What the row of key caps has now (KeyRow): the named grip's turns, or a seat's, and the rows of the chosen pane.
+    private IReadOnlyList<KeyHint> Hints()
+    {
+        if (frame.Keys is not { } keys || frame.OpenOverlay != null) return Array.Empty<KeyHint>();
+        IReadOnlyList<string> contexts = ContextsOverride ?? frame.KeyContexts();
+        (bool ctrl, bool alt, bool shift) = ModifiersOverride ?? (Input.IsKeyPressed(Key.Ctrl), Input.IsKeyPressed(Key.Alt), Input.IsKeyPressed(Key.Shift));
+        string held = Keymap.KeyName(ctrl, alt, shift, "");
+        string[]? turns = held.Length == 0 && seats != null && SeatsTurn?.Invoke() == true
+            ? (seats.Down(down) is { } seat ? KeyMapModel.HeldSeat(seats, seat.Seat).Select(one => one.Key) : seats.Held.Select(one => one.Key)).ToArray()
+            : grip is not { Ready: true } ? null : grip.KeyMeanings.Select(one => KeyMapModel.GripName(one.Chord))
+                .Where(key => key[..^Keymap.KeyOf(key).Length] == held && !Host.ContainsKey(key) && keys.Resolve(key, contexts) is var row && (row == null || KeyMapModel.IsTwist(row.Command))).ToArray();
+        return KeyRow.Of(keys, contexts, frame.KeysWait, ctrl, alt, shift, turns, row => Refuses?.Invoke(row.Command, row.Argument) == null, Host);
+    }
+
     // K2 P4-09: the release of a key that is let go in another window never comes here.
     public override void _Notification(int what)
     {
         if (what != NotificationWMWindowFocusOut && what != NotificationApplicationFocusOut) return;
-        down.Clear();
+        down.Clear(); frame.LookAtKeys();
         if (IsInsideTree() && Visible) Refresh();
     }
 

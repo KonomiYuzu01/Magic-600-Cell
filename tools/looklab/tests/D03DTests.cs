@@ -823,7 +823,7 @@ internal static partial class Program
         const string compile = "file.document.compile", chord = "Ctrl+B";
         foreach (string? view in new string?[] { null, "global-view", "local-view" })
             foreach (string? mode in new string?[] { null, "editor", "preview" })
-                Equal(keys.Resolve(chord, Keymap.Chain(mode == null ? null : new[] { mode }, view, null))?.Command, compile, chord + " in " + (mode ?? "no mode") + " on " + (view ?? "no view"));
+                Equal(keys.Resolve(chord, Keymap.Chain(mode == null ? null : new[] { mode }, view))?.Command, compile, chord + " in " + (mode ?? "no mode") + " on " + (view ?? "no view"));
         Sequence(keys.Bindings.Where(binding => binding.Command == compile).Select(binding => binding.Key + " " + binding.Context).ToArray(), new[] { "Ctrl+B global" }, "the compile row's keys");
         Equal(keys.KeysFor(compile, null), chord, "the key the palette shows on the row");
         Check(defaults.Bindings.All(binding => binding.Key != chord && binding.Command != compile), "the default keys bind the chord or the row");

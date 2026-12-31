@@ -203,18 +203,8 @@ public sealed class DockSetting
 // the undefined numeral, Local's empty sentence and its four headers.
 public static class JumbleChrome
 {
-    public const string Mark = "mark.jumble";
-    public const string MarkWords = "jumble";
     // Local's sections in order: the named-cap cell, the kept twist checks, Cap covers and the repair slot.
     public static readonly IReadOnlyList<string> LocalSections = new[] { "named_cap", "twist_check", "cap_covers", "repair_list" };
-
-    // The host-drawn cell in the top bar, or none with Jumble off.
-    public static string? ModeCell(JumbleState state) =>
-        !state.Mode ? null : "Jumble · " + (state.LatticeFlag ? "on the lattice" : "off the lattice");
-
-    // The views that carry the Jumble mark: every one while Jumble is on, none otherwise.
-    public static IReadOnlyList<string> Marked(JumbleState state, IEnumerable<string> views) =>
-        state.Mode ? views.ToArray() : Array.Empty<string>();
 
     // A section's display name: the record's names where it has one.
     public static string SectionName(string section, IReadOnlyDictionary<string, string> names) =>

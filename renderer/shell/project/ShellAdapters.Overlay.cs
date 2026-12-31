@@ -67,12 +67,8 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         RenderingServer.FramePostDraw += Session.Drawn;
         seat.Frame.Dragged += Session.Dragged;
         Session.Attach(this);
-        if (Session.SafeMode)
-        {
-            PanelContainer safe = SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, "severity.warning", OverlaySession.SafeModeLine);
-            safe.Name = "SafeModeChip";
-            First(safe);
-        }
+        // Q1.4: the band above the views says it. What is not in use now can only come with another start.
+        seat.Frame.States.Say(Special.SafeMode, StateBand.SafeMode(Session.SafeMode, OverlaySession.SafeModeLine), () => seat.Frame.RunRow(SessionLifecycle.Exit));
         if (Session.Off is not null)
         {
             return;

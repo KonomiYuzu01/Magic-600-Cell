@@ -40,7 +40,7 @@ public sealed class RowsSettings : IShellRows
         string shipped = appearance.Look.Store();
         var own = new OwnSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()))
         {
-            Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null,
+            Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null, Sides = frame.Sizes,
         };
         (overlay.Settings, OwnSettings.Sound) = (own, appearance.Look.Sound);
         void Say(string? line)
@@ -56,6 +56,7 @@ public sealed class RowsSettings : IShellRows
         Kept = () => { waits = Held(); Say(own.Keep(appearance.Look, !waits)); };
         appearance.Changed += (_, _) => Kept();
         appearance.Look.ButtonNames.Changed += () => Kept?.Invoke();
+        frame.Sizes.Changed += () => Kept?.Invoke();
         // What is kept in the customisations goes from this file.
         overlay.Changed += () => Kept?.Invoke();
         SceneTree tree = frame.GetTree();

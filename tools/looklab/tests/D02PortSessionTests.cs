@@ -37,40 +37,35 @@ internal static partial class Program
     {
         var model = new SessionCellModel();
         var facts = new SessionFacts(2, 4, 1, null, null, null, null, null, null);
-        model.Update(facts, recording: true, practice: false);
+        model.Update(facts);
         Check(!model.Expanded, "the Session cell starts expanded");
         Sequence(model.Facts().Select(fact => fact.Name),
             new[] { "entries", "moves", "completions", "log head", "revision", "state hash", "session", "model", "build" });
         Sequence(model.Facts().Take(3).Select(fact => fact.Value), new[] { "2", "4", "1" });
         Check(model.Facts().Take(3).All(fact => !fact.Waiting), "known counts are waiting");
         Check(model.Facts().Skip(3).All(fact => fact.Waiting && fact.Value == "waits for its row"), "missing facts need their waiting words");
-        Sequence(model.Lamps.Select(lamp => lamp.Slot), new[] { "lamp.recording", "lamp.revision", "lamp.practice" });
-        Sequence(model.Lamps.Select(lamp => lamp.Lit), new[] { true, false, false });
+        Sequence(model.Lamps.Select(lamp => lamp.Slot), new[] { "lamp.revision" });
+        Sequence(model.Lamps.Select(lamp => lamp.Lit), new[] { false });
 
         facts = facts with { Revision = 7, LogHead = "head", StateHash = "hash", Session = "session", Model = "model", Build = "build" };
-        model.Update(facts, recording: true, practice: true);
-        Check(!model.Lamps[1].Lit, "the first known revision lit the lamp");
+        model.Update(facts);
+        Check(!model.Lamps[0].Lit, "the first known revision lit the lamp");
         Sequence(model.Facts().Skip(3).Select(fact => fact.Value), new[] { "head", "7", "hash", "session", "model", "build" });
         Check(model.Facts().All(fact => !fact.Waiting), "the supplied facts are waiting");
-        model.Update(facts with { Revision = 8 }, recording: false, practice: true);
-        Sequence(model.Lamps.Select(lamp => lamp.Lit), new[] { false, true, true });
+        model.Update(facts with { Revision = 8 });
+        Sequence(model.Lamps.Select(lamp => lamp.Lit), new[] { true });
         model.Toggle();
-        Check(model.Expanded && !model.Lamps[1].Lit, "expanding did not clear the revision lamp");
-        model.Update(facts with { Revision = 9 }, recording: false, practice: true);
+        Check(model.Expanded && !model.Lamps[0].Lit, "expanding did not clear the revision lamp");
+        model.Update(facts with { Revision = 9 });
         model.Toggle();
-        Check(!model.Expanded && !model.Lamps[1].Lit, "the expanded cell missed a revision");
+        Check(!model.Expanded && !model.Lamps[0].Lit, "the expanded cell missed a revision");
     }
 
     private static void D02PortPracticeMarkFollowsEachView()
     {
-        foreach (string view in new[] { "Global", "Local", "Free" })
-        {
-            Equal(PracticeMark.BorderMarks(false, view).Count, 0);
-            ViewMark mark = PracticeMark.BorderMarks(true, view).Single();
-            Equal(mark.Glyph, "mark.practice");
-            Equal(mark.Words, "practice copy");
-            Check(mark.Tooltip.Contains("practice copy"), "the border mark does not explain practice");
-        }
+        // The owner's Q1.4: the band above the views says it once, for all of them.
+        Equal(StateBand.Practice(false, false, false).State, null);
+        Check(StateBand.Practice(true, false, true).State!.Words.StartsWith("Practice copy", System.StringComparison.Ordinal), "the band does not name the practice copy");
     }
 
     private static void D02PortCompletionLogChecksEveryLabel()

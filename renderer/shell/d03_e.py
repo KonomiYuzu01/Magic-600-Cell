@@ -18,7 +18,7 @@ import glance  # noqa: E402
 LEARN = Path(__file__).resolve().parents[2] / "tools" / "looklab" / "data" / "learn"
 LADDER_STEPS = ["start", "wait 2000 ms", "command learn.card.open LV3", "command learn.level.try LV3",
                 "command learn.level.try LV3", "wait 1500 ms"]
-PRACTICE_ON = {"on": True, "global": 1, "local": 1}
+PRACTICE_ON = {"on": True, "band": True}
 
 
 def _load(name: str) -> dict:
@@ -55,7 +55,7 @@ def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[st
     if task not in _lines(tried):
         problems.append("Try did not say the fixture's task")
     if (again.get("session") or {}).get("practice") != PRACTICE_ON:
-        problems.append(f"a second Try changed the practice marks: {(again.get('session') or {}).get('practice')!r}")
+        problems.append(f"a second Try changed the practice band: {(again.get('session') or {}).get('practice')!r}")
     if any("already a practice copy" in text for text in _lines(again)):
         problems.append("a second Try was refused as a practice copy")
     return problems

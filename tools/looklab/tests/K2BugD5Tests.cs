@@ -154,7 +154,7 @@ internal static partial class Program
         model.Bring("log"); keeps.Keep("study", model.Store(), own); Equal(Why("layout:study"), "study" + LayoutKeeps.NothingOfYours); model.Drop("editor", FrameModel.Pair, DropZone.Left); keeps.Keep("study", model.Store(), own); Equal(Why("layout:study"), null, "a rearranged layout cannot be reset");
         keeps.Keep("study", own, own); Equal(Why("layout:study"), "study is at its preset already"); Equal((Why(null), Why(null, brought: true), Why(null, rearranged: true, brought: true)), ("solve is at its preset already", "solve" + LayoutKeeps.NothingOfYours, null), "the layout in use");
         // 14: what the window opens for a row is no step of the solver's.
-        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"); K2P4InOrder(K2P4Body(frame, "public void RevealAndFocus(DockSide side, string id, Control target)"), "RevealAndFocus", "Model.Itself(", "Model.RevealDock(side, id, Folds(side))", "if (!opened) return;"); Check(frame.Contains("Model.Plain() != Model.Arranged()", StringComparison.Ordinal), "the frame does not say whose panes stand");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"); K2P4InOrder(K2P4Body(frame, "public void RevealAndFocus(DockSide side, string id, Control target)"), "RevealAndFocus", "Model.Itself(", "Model.RevealDock(side, id, Folds(side) && !Sizes.Pinned(Workspace, id))", "if (!opened) return;"); Check(frame.Contains("Model.Plain() != Model.Arranged()", StringComparison.Ordinal), "the frame does not say whose panes stand");
     }
 
     // D-146 and 16. A file that is damaged while the program runs, one of a later version, and one that could not be written.

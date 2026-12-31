@@ -37,7 +37,7 @@ internal sealed class WindowInput
     private bool KeyMapPinned => _keyMap() is { Shown.Pinned: true };
 
     /// <summary>Whether Esc closes something that lies nearer than the preview.</summary>
-    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _tuning() is { InView: true, Model.Pending: true }) || ShellAdapters.Record.InView;
+    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _frame.DrawerOpen, _tuning() is { InView: true, Model.Pending: true }) || ShellAdapters.Record.InView;
 
     /// <summary>Where the keyboard is now.</summary>
     internal InputPlace Place()
@@ -107,7 +107,7 @@ internal sealed class WindowInput
         var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);
         if (beside) drawn = null;
         else if (over == null && !onMap && _frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);
-        else if (!IsMenu(over)) Views.End();
+        else if (!IsMenu(over) && !_frame.KeepsChoice(down.Position)) Views.End();
         var on = over != null ? (IsMenu(over) ? PressOn.Menu : PressOn.Dialog) : drawn != null && !onMap ? PressOn.View : PressOn.Panel;
         var own = (MouseButtonMask)(1 << ((int)down.ButtonIndex - 1));
         return _routes.Press((long)down.ButtonIndex, on, drawn, (down.ButtonMask & ~own & (MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle)) != 0);
@@ -125,7 +125,8 @@ internal sealed class WindowInput
     /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
     internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);
     private bool OnCheckList(Vector2 at) => ShellPreview.Listed(_frame.GetCanvasTransform().AffineInverse() * at);
-    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at);
+    // The record's panel, a side panel's drawer or the band of special states: they lie over the views, and what is done there is not the view's.
+    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OverViews(at);
 
     internal void EndDrag() => _routes.EndDrag();
 

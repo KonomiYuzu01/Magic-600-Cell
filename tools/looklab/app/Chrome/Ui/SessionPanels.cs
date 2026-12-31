@@ -170,6 +170,8 @@ public sealed partial class CommitBar : PanelContainer
     private bool? shownSettling;
     // Why the commit is off, as the bar says it.
     private string? shownWhy;
+    // Whether the commit is on has changed.
+    public event Action? Allowed;
     private Control? lamp;
     public bool Settling => shownSettling == true;
     // The acceptance run of 8 December 2026 (A8): a click on Commit said what it committed only in the frame's notice,
@@ -246,6 +248,7 @@ public sealed partial class CommitBar : PanelContainer
         (shownSettling, shownWhy) = (settling, refusal);
         // What held the last press back is over.
         if (!settling) Model.Refuse(null);
+        Safe.Raise(Allowed);
         TokenSet t = tokens();
         (string text, string colour) = settling ? ("settling", "text.dim") : Said(p);
         if (IsInstanceValid(State))

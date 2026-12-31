@@ -110,6 +110,7 @@ namespace Magic600.Shell.D02
             bar.Look.Read = () => preview?.Facts is { } facts && library.PreviewLook(host, facts.Id, ShellAdapters.Piece.Picked?.Piece ?? -1) == HostLibrary.Ok ? CommitLook.Read(library.Answer(host), facts.Id) : null;
             bar.Look.Of = () => (ShellAdapters.Piece.Picked?.Piece, stands());
             bar.Look.State.Setting = () => D03.RowsA.Look is { } look && GodotObject.IsInstanceValid(look) ? look.Look.CheckList : CheckListOpens.Long;
+            bar.Allowed += frame.LookAtKeys;
             // D02-06: the preview checks the marks the palette's protection row sets and the status drawing draws.
             // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.
             preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build,
@@ -517,15 +518,12 @@ namespace Magic600.Shell.D02
             foreach (var mark in marks)
                 if (GodotObject.IsInstanceValid(mark)) { ChromeWidgets.Detach(mark); mark.QueueFree(); }
             marks.Clear();
+            // Q1.4: the preview's bar says what the preview is; what a view itself lacks stands on the view. One that cannot be shown has no bar.
+            frame.States.Say(Special.Unread, StateBand.Unread(Unshown, NotReadMark.Text, NotRead, NotReadMark.Colour), () => frame.RunRow(CancelRow));
             if (!Holds) return;
             foreach (var view in new[] { frame.Global, frame.Local })
             {
                 if (view == null || !GodotObject.IsInstanceValid(view)) continue;
-                var chip = SessionWidgets.Chip(dressed.Text, frame.Tokens.C(dressed.Colour));
-                chip.Name = "PreviewPending";
-                var border = new StyleBoxFlat { BgColor = frame.Tokens.C("panel.background"), BorderColor = frame.Tokens.C("pattern.preview") };
-                border.SetBorderWidthAll(frame.Tokens.Px("border.width")); chip.AddThemeStyleboxOverride("panel", border);
-                view.Tools.AddChild(chip); marks.Add(chip);
                 if ((view == frame.Global ? hidden.Global : hidden.Local) is { } missing)
                 {
                     var note = SessionWidgets.Chip(missing, frame.Tokens.C("severity.warning"), missing);

@@ -135,7 +135,7 @@ internal static partial class Program
         show.Press(40); show.Release(40.1); Check(!show.Visible && changes == 8, "a short press did not let it go");
         // The header names the active key set, the place and the held modifiers.
         string[] local = { "local-view", "global" }, global = { "global-view", "global" }, none = { "global" };
-        Check(KeyMapModel.Header("default", local, false, false, false) == "Key set: default \u00b7 pointer over Local \u00b7 no modifier held", KeyMapModel.Header("default", local, false, false, false));
+        Check(KeyMapModel.Header("default", local, false, false, false) == "Key set: default \u00b7 with Local chosen \u00b7 no modifier held", KeyMapModel.Header("default", local, false, false, false));
         Check(KeyMapModel.Header("left-hand with your bindings", none, true, false, true) == "Key set: left-hand with your bindings \u00b7 everywhere \u00b7 with Ctrl+Shift", "the header");
         // Every key of the keymap that has a cap is on the board once.
         string[] caps = KeyMapModel.Rows.SelectMany(r => r).Select(k => k.Key).ToArray();

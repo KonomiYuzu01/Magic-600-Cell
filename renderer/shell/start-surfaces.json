@@ -199,8 +199,8 @@
    {"at": "samples: ShellJumble.Watched", "verdict": "left out", "what": "the Word, corrections and sample filter panels, the repair stage, the pick-layer keys and two of Local's sections"},
    {"at": "ShellJumble.Watched) keyMap.Seats", "verdict": "left out", "what": "the four seats in the key map"},
    {"at": "jobs.ArmsFirst = true; _stopArm = jobs;", "verdict": "live", "what": "the first Esc readies a job's stop and the second stops it"},
-   {"at": "Gestures(ShellJumble.On, session, true)", "verdict": "live", "what": "what a drag does, in Global's line"},
-   {"at": "Gestures(ShellJumble.On, session, false)", "verdict": "live", "what": "what a drag does, in Local's line"}
+   {"at": "Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session)", "verdict": "live", "what": "what a drag does, in Global's line"},
+   {"at": "Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session)", "verdict": "live", "what": "what a drag does, in Local's line"}
   ],
   "tools/looklab/app/Live/SampleMount.cs": [
    {"at": "\"M600_D02_DATA\"", "verdict": "sample", "what": "the samples' folder"},

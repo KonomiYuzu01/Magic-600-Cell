@@ -173,7 +173,7 @@ internal static partial class Program
         // It hears a key or a press only to end the wait, and hands it on.
         Check(Regex.IsMatch(view, @"public override void _Input\(InputEvent input\)\s*\{\s*if \(input is InputEventKey \{ Pressed: true, Echo: false \} or InputEventMouseButton \{ Pressed: true \}\) Safe\.Raise\(Heard\);\s*\}"), "what it does with a key");
         // A press, the wheel and the pointer over it are its own, so that nothing turns behind it.
-        Check(input.Contains("private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at);", StringComparison.Ordinal), "nobody knows where it lies");
+        Check(input.Contains("private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OverViews(at);", StringComparison.Ordinal), "nobody knows where it lies");
         foreach (string where in new[] { "var onMap = OnRecord(down.Position) ||", "internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);", "|| ShellAdapters.Record.InView;" }) Check(input.Contains(where, StringComparison.Ordinal), "the window's input does not have: " + where);
     }
 

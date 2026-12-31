@@ -121,6 +121,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _view.Forget();
         if (_seat is { } seat && _panel is { } panel)
         {
+            Tell(seat);
             seat.Frame.Recoloured -= panel.Refresh;
             seat.Frame.Recoloured -= Undress;
             seat.Frame.Rebuilt -= Undress;
@@ -138,6 +139,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (_view.Follow(host))
         {
             panel.Refresh();
+            Tell(seat);
         }
         Pick(library, seat, panel);
         _marks.Step(seat, _view, adopted);
@@ -200,6 +202,9 @@ internal sealed class ViewsAdapter : IViewsAdapter
     }
 
     private void Undress() => _line = null;
+
+    // Q1.4: the band above the views says that a script's drawing is out of date. The panel beside them says why.
+    private void Tell(AdapterSeat seat) => seat.Frame.States.Say(Special.Drawing, StateBand.Drawing(_view.Stale), () => seat.Frame.RunRow(AgainRow));
 
     public bool Waits => _view.Asks != null;
 
@@ -300,6 +305,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (_view.Follow(host))
         {
             panel.Refresh();
+            Tell(seat);
         }
         if (_view.Again is not { } row)
         {

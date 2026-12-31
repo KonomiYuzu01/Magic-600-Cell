@@ -119,9 +119,7 @@ internal static class ShellSession
                 }
                 practice = true;
                 Refresh();
-                Marks(frame.Global);
-                Marks(frame.Local);
-                frame.Say("Practice copy (sample): every view border carries the practice mark");
+                frame.Say("Practice copy (sample)");
                 break;
             case "session.completion":
                 if (argument == null || Standing().FirstOrDefault(found => found.Name == argument) is not { } entry)
@@ -142,8 +140,7 @@ internal static class ShellSession
         Refresh();
     }
 
-    /// <summary>K2 P2: whether the open solve is a practice copy. Every view carries the mark from the next drawn head on.
-    /// </summary>
+    /// <summary>K2 P2: whether the open solve is a practice copy, which the band above the views says.</summary>
     internal static void Practice(bool on)
     {
         practice = on;
@@ -154,12 +151,6 @@ internal static class ShellSession
     /// opens again.</summary>
     internal static void Restart() => timer.Restart(Now());
     internal static void Bind(SolveTime? time) { liveTime = time; timerControl?.Bind(time); }
-
-    public static void Marks(ViewFrame view)
-    {
-        foreach (ViewMark mark in PracticeMark.BorderMarks(practice, view.ViewName))
-            view.AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip).SetMeta("slot", PracticeMark.Slot);
-    }
 
     private static double Now() => Time.GetTicksMsec() / 1000.0;
 
@@ -172,10 +163,19 @@ internal static class ShellSession
             Standing().Count, head, revision, SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest),
             sampleOn ? "sample session" : null,
             sampleOn ? "600-cell-Full sample" : "600-cell-Full", build, Sample: sampleOn);
-        cell.Update(facts, ShellDocuments.Recording, practice);
+        cell.Update(facts);
+        if (frame is not { } host) return;
+        OpenSolve open = ShellAdapters.Lifecycle.Open;
+        var (copy, row) = StateBand.Practice(practice, PracticeWindow.Own, open.Practice);
+        host.States.Say(Special.Practice, copy, () =>
+        {
+            if (sampleOn) { practice = false; Refresh(); }
+            else host.RunRow(row, row == SessionLifecycle.Resume && open.Folder is { } folder ? PracticeWindow.SolveOf(folder) : null);
+        });
+        host.States.Say(Special.Recording, StateBand.Recording(ShellDocuments.Recording), () => host.RunRow(RecordingCall.Stop));
     }
 
-    /// <summary>K2 P3: the session's recorder started or stopped, so its lamp changes.</summary>
+    /// <summary>K2 P3: the session's recorder started or stopped, so the band above the views says so.</summary>
     internal static void Recorded() => Refresh();
 
     public static void Dump(Utf8JsonWriter json)
@@ -222,8 +222,7 @@ internal static class ShellSession
 
         json.WriteStartObject("practice");
         json.WriteBoolean("on", practice);
-        json.WriteNumber("global", PracticeMarks(host.Global));
-        json.WriteNumber("local", PracticeMarks(host.Local));
+        json.WriteBoolean("band", host.States.Has(Special.Practice));
         json.WriteEndObject();
 
         json.WriteStartArray("completions");
@@ -246,7 +245,4 @@ internal static class ShellSession
     }
 
     private static bool InTree(Control? control) => control != null && GodotObject.IsInstanceValid(control) && control.IsInsideTree();
-
-    private static int PracticeMarks(ViewFrame? view) => view?.Marks.GetChildren().Count(mark =>
-        mark.HasMeta("slot") && mark.GetMeta("slot").AsString() == PracticeMark.Slot) ?? 0;
 }

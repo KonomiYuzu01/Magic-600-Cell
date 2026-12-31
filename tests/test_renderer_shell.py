@@ -2386,9 +2386,7 @@ class D02Host(unittest.TestCase):
         for view in ("Global", "Local"):
             clear = describe.index(f"Frame.{view}.ClearMarks();")
             self.assertLess(clear, describe.index(f"Jumble?.Marks(Frame.{view});"))
-            sample = describe.index(f"Sample?.Marks(Frame.{view});")
-            self.assertLess(clear, sample)
-            self.assertLess(sample, describe.index(f"ShellSession.Marks(Frame.{view});"))
+            self.assertLess(clear, describe.index(f"Sample?.Marks(Frame.{view});"))
 
     def test_the_host_expectation_sees_each_part(self):
         run = shell_module("d02_run")
@@ -2421,7 +2419,7 @@ class D02Host(unittest.TestCase):
 
         samples = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble"
 
-        def dumps(cell, undefined, marks=True, state="ia-40", drop=None, empty=False):
+        def dumps(cell, undefined, state="ia-40", drop=None, empty=False):
             # B8: the cap map's head and its class counts; a sample without rim rows leaves every cap pending.
             classes = json.loads(text(samples / state / "totals.json"))["cap_classes"]
             if not (samples / state / "rim.json").is_file():
@@ -2436,19 +2434,17 @@ class D02Host(unittest.TestCase):
             lines += [["panel:jumble.cap_map", f"{words[key]} · {classes[key]}"] for key in words if key != drop]
             lines += [["view:Local", f"▸ {name} · 0"] for name in ("Named cap", "Twist check", "Cap covers", "Repair list")]
             lines += [["frame", "undefined"]] * undefined
-            tips = {"Global": ["jumble: Jumble is on"], "Local": ["jumble: Jumble is on"]} if marks else {}
             local = {"cap": -1 if empty else 0, "framed": -1, "opening": False, "words": "" if empty else run.LOCAL_DEFAULT}
-            return [{"do": do, "lines": lines, "marks": tips, "named": -1, "local": local} for do in steps]
-        self.assertEqual(run.expect_host(dumps("Jumble · off the lattice", 2), {}, "ia-40"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, empty=True), {}, "ia-40")), 3)
-        self.assertEqual(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero"), {}, "on-zero"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, drop="blocked"), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 0, state="ia-40"), {}, "on-zero")), 5)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, marks=False), {}, "ia-40")), 2)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 2), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 1, state="on-zero"), {}, "on-zero")), 1)
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero")[:2], {}, "on-zero"))
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0), {}, None))
+            return [{"do": do, "lines": lines, "named": -1, "local": local} for do in steps]
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[True], 2), {}, "ia-40"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, empty=True), {}, "ia-40")), 3)
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero"), {}, "on-zero"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, drop="blocked"), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="ia-40"), {}, "on-zero")), 5)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 2), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 1, state="on-zero"), {}, "on-zero")), 1)
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero")[:2], {}, "on-zero"))
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0), {}, None))
 
 
 class D02NameCap(unittest.TestCase):
@@ -4463,8 +4459,8 @@ class OverlayShellTests(unittest.TestCase):
                 self.assertEqual(adapter.count(joint.format(way)), 1, joint.format(way))
         # Keep and put back are the solver's press, by the row that the palette runs too.
         self.assertIn("_sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));", adapter)
-        # Safe mode stays on the screen after its notice is gone.
-        self.assertIn('SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, "severity.warning", OverlaySession.SafeModeLine)', adapter)
+        # Safe mode stays on the screen, in the band above the views.
+        self.assertIn("States.Say(Special.SafeMode, StateBand.SafeMode(Session.SafeMode, OverlaySession.SafeModeLine)", adapter)
         # A drop and both kinds of divider tell of the drag.
         self.assertEqual((frame.count("split.DragEnded += () =>"), frame.count("TellDrag(split);")), (2, 2))
         self.assertIn("frame.DragBegins();\n        bool dropped = Release(drop);\n        frame.DragEnds();\n        return dropped;", drag)
