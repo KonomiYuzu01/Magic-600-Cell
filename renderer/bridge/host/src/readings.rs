@@ -23,7 +23,8 @@
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
-//! | `solve.goals`, `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
+//! | `{"read": "solve.goals"}` | [`CommandLayer::solve_goals`]: the solver's goals in this solve, each with its steps for each line |
+//! | `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
 //!
 //! ## An answer
 //!

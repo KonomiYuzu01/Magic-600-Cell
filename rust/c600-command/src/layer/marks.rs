@@ -57,6 +57,11 @@ impl Marks {
         self.kept.get(self.returns.get(&node)?)
     }
 
+    /// The action that saved the mark that the return `node` stands at, and `None` for any other node.
+    pub(super) fn saved_at(&self, node: u64) -> Option<u64> {
+        self.returns.get(&node).copied()
+    }
+
     /// The node of the mark that the `CheckpointRef` `named` names.
     pub(super) fn place(&self, named: &Value) -> Option<u64> {
         let named = reference(named)?;
@@ -64,7 +69,7 @@ impl Marks {
     }
 }
 
-fn nameable(name: &str) -> bool {
+pub(super) fn nameable(name: &str) -> bool {
     (1..=NAME_LENGTH).contains(&name.chars().count()) && name.trim() == name && !name.chars().any(char::is_control)
 }
 
@@ -81,7 +86,7 @@ fn is_mark(write: &RecordWrite) -> bool {
     nameable(name) && value.provenance == SAVE_ROW && value.payload.get("name") == Some(&text(name))
 }
 
-fn none<T>(code: &'static str, why: impl Into<String>) -> Result<T, Error> {
+pub(super) fn none<T>(code: &'static str, why: impl Into<String>) -> Result<T, Error> {
     Err(Error::new(code, why))
 }
 

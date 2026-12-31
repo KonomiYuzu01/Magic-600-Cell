@@ -852,6 +852,34 @@ fn the_marks_say_where_a_return_leads_and_why_there_is_none() {
     solve.refused(&bare("checkpoints"), c600_command::code::ARGUMENT_FORM);
 }
 
+/// `solve.goals`: the layer's own rows, whose reference the rows of a goal take, and whose `undo` a rollback goes to.
+#[test]
+fn the_goals_give_what_their_rows_take() {
+    let mut solve = Solve::new();
+    assert_eq!(get(&solve.value(&bare("solve.goals")), "value"), &json::parse(br#"{"goals":[]}"#).unwrap());
+    solve.commit(&[1]);
+    solve.run("solve.goal.begin", json::object([("name", text("ring")), ("done", text("when it is closed"))]));
+    solve.commit(&[2, 3]);
+    let goal = |solve: &mut Solve| rows(&solve.value(&bare("solve.goals")), "value.goals")[0].clone();
+    let first = goal(&mut solve);
+    assert_eq!((get(&first, "name"), get(&first, "done")), (&text("ring"), &text("when it is closed")));
+    assert_eq!((get(&first, "from"), get(&first, "to"), get(&first, "undo")), (&number(1), &Value::Null, &number(1)));
+    let named = json::object([("goal", get(&first, "goal").clone()), ("name", text("outer ring"))]);
+    solve.run("solve.goal.name", named);
+    let now = goal(&mut solve);
+    solve.run("solve.goal.end", json::object([("goal", get(&now, "goal").clone())]));
+    let target = get(&goal(&mut solve), "undo").as_i64().unwrap() as u64;
+    let hint = solve.layer.rollback_hint(target).unwrap();
+    solve.run("session.rollback", json::object([("hint", hint.to_json())]));
+    let back = goal(&mut solve);
+    assert_eq!(
+        (get(&back, "undo"), get(&back, "to"), get(&rows(&back, "on")[0], "turns")),
+        (&Value::Null, &number(4), &number(2))
+    );
+    let more = json::object([("read", text("solve.goals")), ("limit", number(1))]);
+    solve.refused(&more, c600_command::code::ARGUMENT_FORM);
+}
+
 /// `tests/data/solve-readings.json` is what this module answers now, but for the epoch, which is random: 7 stands for it.
 /// Run with `C600_WRITE_READINGS=1` to write it anew, and run LookLab's tests on it then.
 #[cfg(debug_assertions)]

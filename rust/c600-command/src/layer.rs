@@ -1281,6 +1281,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     drafted: solving::Drafted,
     timer: Box<timer::Timer>,
     marks: marks::Marks,
+    /// The solve as a tree of lines (ADR-D01.16; [`crate::tree`]).
+    lines: branches::Lines,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// The actions on these two stacks that wrote something else than the puzzle: the opening's record and the workspace
@@ -1464,6 +1466,7 @@ impl<S: Store> CommandLayer<S> {
             ledger,
             completion,
             marks: marks::Marks::default(),
+            lines: branches::Lines::default(),
             timer: Box::default(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1748,6 +1751,7 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
@@ -3170,6 +3174,7 @@ impl<S: Store> CommandLayer<S> {
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
+        self.check_goal(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -4766,6 +4771,7 @@ impl<S: Store> CommandLayer<S> {
         self.follow_history(&transaction, &tree);
         let solve = self.completion.solve;
         self.follow_completion(&transaction, &tree);
+        self.follow_lines(&transaction, &tree);
         let another = self.completion.solve != solve;
         self.beginnings += u64::from(another || crossed);
         // A picked piece is a choice of the solve in which it was picked.
