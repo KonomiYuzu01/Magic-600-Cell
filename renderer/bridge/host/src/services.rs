@@ -17,10 +17,10 @@
 //! ## A document in an answer
 //!
 //! Every answer names a document by the same object, `{"document", "number", "kind", "file", "sha256", "edit", "dirty",
-//! "readable"}`: its id; the number of this opening of it, which no other opening in the session has; `script` or `log`; its
-//! file as `file.document.open` takes it, or null while it is untitled; the SHA-256 and the number of its text (`edit`, new
-//! with every change of the text); whether no file holds that text for certain, which is so while a save of it is under
-//! way; and whether the text is UTF-8. What is not known is null.
+//! "readable"}`: its id; the number of this opening of it, which no other opening in the session has; `script`, `log` or
+//! `notebook`; its file as `file.document.open` takes it, or null while it is untitled; the SHA-256 and the number of its
+//! text (`edit`, new with every change of the text); whether no file holds that text for certain, which is so while a save
+//! of it is under way; and whether the text is UTF-8. What is not known is null.
 //! [`m6h_documents`] lists one for each open document, [`m6h_document`] adds the text, and [`m6h_edit_document_on`] answers the
 //! new one.
 //!
@@ -486,12 +486,25 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
     }
 }
 
+/// The document `told` with its place in the box (ADR-D01.79): `shelf`, one of `notes`, `tools`, `results`, `trials` and
+/// `pictures`, and `pinned`, whether it stays as a tab. The kind decides the shelf until the solver moves the file, and
+/// nothing is pinned until the solver does it: both come with `file.box.set`, which is not built yet.
+fn shelved(mut told: Value) -> Value {
+    let kind = told.get("kind").and_then(Value::as_str).and_then(DocumentKind::named);
+    if let Value::Object(fields) = &mut told {
+        fields.insert("shelf".to_owned(), kind.map_or(Value::Null, |kind| text(kind.shelf())));
+        fields.insert("pinned".to_owned(), Value::Bool(false));
+    }
+    told
+}
+
 /// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "drafts",
 /// "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
 /// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
 /// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
-/// closed; each document is the module's object, with `detached` and `place` while it has no file, or none that has its text,
-/// for a reason that lies outside the program (`DocumentStore::listed`): the path in `place` is for the window alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
+/// closed; each document is the module's object, with `shelf` and `pinned` ([`shelved`]), and with `detached` and `place`
+/// while it has no file, or none that has its text, for a reason that lies outside the program (`DocumentStore::listed`):
+/// the path in `place` is for the window alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
 /// an export wrote and whose folder was found moved after that (`{"file", "code", "message"}`); the export is completed all
 /// the same, and this can come after its receipt. `recordings` are the session's, by name:
 /// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
@@ -513,7 +526,8 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
             let (folders, documents) = services.documents()?;
             let names = folders.names().iter().map(|name| text(name)).collect();
             let fields = documents.with(|store| {
-                let rows = store.open_documents().into_iter().filter_map(|id| store.listed(id).ok()).collect();
+                let rows =
+                    store.open_documents().into_iter().filter_map(|id| store.listed(id).ok().map(shelved)).collect();
                 json::object([
                     ("session", text(&revision.session)),
                     ("epoch", Value::Int(revision.epoch as i64)),

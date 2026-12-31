@@ -301,9 +301,21 @@ impl Run {
         id
     }
 
-    /// The open documents as [`m6h_documents`] lists them.
+    /// The open documents that [`m6h_documents`] lists, as every answer names them: without their places in the box
+    /// ([`Run::boxed`]).
     fn listed(&self) -> Vec<Value> {
-        field(&self.documents(), "documents").as_array().expect("a list").to_vec()
+        let mut all = field(&self.documents(), "documents").as_array().expect("a list").to_vec();
+        for one in &mut all {
+            let Value::Object(fields) = one else { panic!("no document: {one:?}") };
+            assert!(fields.remove("shelf").is_some() && fields.remove("pinned").is_some(), "{fields:?}");
+        }
+        all
+    }
+
+    /// The kind, the shelf and the pin of each open document.
+    fn boxed(&self) -> Vec<(String, String, Value)> {
+        let all = field(&self.documents(), "documents").as_array().expect("a list").to_vec();
+        all.iter().map(|one| (word(one, "kind"), word(one, "shelf"), field(one, "pinned"))).collect()
     }
     /// The value a completed job of `receipt` gave.
     fn result(&self, receipt: &Value) -> Value {
@@ -833,6 +845,41 @@ fn a_new_documents_answer_names_it() {
     let again = run.documents();
     assert_eq!(field(&again, "session"), field(&inventory, "session"));
     assert_ne!(field(&again, "epoch"), field(&inventory, "epoch"), "another opening of the session");
+}
+
+/// ADR-D01.79: a notebook is a document as a script is, by its own name's end, and each kind has its shelf in the box.
+#[test]
+fn a_notebook_is_a_document_and_each_kind_has_its_shelf() {
+    let run = Run::open("box");
+    for kind in ["log", "script", "notebook"] {
+        run.done("file.document.new", args([("kind", kind)]));
+    }
+    let of = |kind: &str, shelf: &str| (kind.to_owned(), shelf.to_owned(), truth(false));
+    assert_eq!(run.boxed(), [of("log", "results"), of("script", "tools"), of("notebook", "notes")]);
+
+    let (id, file) = (word(&run.listed()[2], "document"), format!("{}/a.6nb", run.docs()));
+    let made = field(&run.document(&id), "contents");
+    run.done("file.document.save_as", args([("destination", &file), ("document", &id)]));
+    let written = std::fs::read_to_string(run.docs.join("a.6nb")).expect("the file");
+    assert_eq!(string(&written), made);
+    run.done("file.document.close", args([("document", &id)]));
+    let told = run.told("file.document.open", args([("file", &file)]));
+    assert_eq!((word(&told, "file"), word(&told, "kind")), (file, "notebook".to_owned()));
+    assert_eq!(field(&run.document(&word(&told, "document")), "contents"), made);
+}
+
+/// What a log says of its solve is the answer of a job, and nothing of the solve or its documents changes.
+#[test]
+fn a_logs_summary_is_a_jobs_answer() {
+    let run = Run::open("summary");
+    let file = format!("{}/a.c600log", run.docs());
+    run.done("file.document.save_as", args([("destination", &file), ("document", "session")]));
+    let before = run.documents();
+    let receipt = run.done("file.log.summary", args([("file", &file)]));
+    let says = run.result(&receipt);
+    assert_eq!((field(&says, "steps"), field(&says, "turns"), field(&says, "seconds")), (int(0), int(0), Value::Null));
+    assert_eq!(field(&says, "checked"), Value::Null);
+    assert_eq!(run.documents(), before);
 }
 
 /// K2 P3, P3-12: a file that is open already, here by another name, answers the document that has it, with its unsaved text.
