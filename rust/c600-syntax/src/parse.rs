@@ -301,10 +301,10 @@ impl Parser {
                 self.take();
             }
             self.expect(";")?;
-            let glsl = if in_glsl { Some(self.glsl(source)?) } else { None };
+            let (glsl, refusal) = in_glsl.then(|| self.glsl(source)).unzip();
             let stage = Some(StageHeader { kind, ops, overdraw, inputs, glsl });
             file.module = Some(ModuleHeader { name, requires: Vec::new(), stage, loc: Loc(self.since(start)) });
-            return Ok(());
+            return refusal.flatten().map_or(Ok(()), Err);
         }
         self.expect("module")?;
         let name = self.name()?;
@@ -315,13 +315,21 @@ impl Parser {
         Ok(())
     }
 
-    /// The GLSL after a stage header that ends with `glsl;`, to the end of the file (RPI.68).
-    fn glsl(&mut self, source: &str) -> R<crate::glsl::Glsl> {
+    /// The GLSL after a stage header that ends with `glsl;`, to the end of the file (RPI.68). A text with a mistake is
+    /// kept beside it, unread, so that an editor still knows what stands under the header.
+    fn glsl(&mut self, source: &str) -> (crate::glsl::Glsl, Option<Problem>) {
         let from = self.tokens[self.pos.saturating_sub(1)].span.end;
         let tokens = self.tokens.split_off(self.pos);
         let out = crate::glsl::parse(&source[from..], &tokens);
         self.tokens.extend(tokens.last().cloned());
-        out.map_err(|refusal| Problem { code: UNEXPECTED_TOKEN, message: refusal.message, span: refusal.span })
+        match out {
+            Ok(glsl) => (glsl, None),
+            Err(refusal) => {
+                let crate::glsl::Refusal { span, message } = refusal;
+                let unread = crate::glsl::Glsl::unread(&source[from..], span);
+                (unread, Some(Problem { code: UNEXPECTED_TOKEN, message, span }))
+            }
+        }
     }
 
     fn item(&mut self) -> R<Item> {

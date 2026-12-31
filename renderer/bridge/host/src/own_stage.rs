@@ -216,10 +216,12 @@ fn prepare(request: &Request) -> Result<Ready, Box<Told>> {
     };
     let limits = c600_render::stage::parse_limits(LIMITS.as_bytes()).map_err(|e| refused("", None, e))?;
     let file = c600_syntax::parse(request.text.as_bytes());
+    let place = |s: c600_syntax::Span| (s.line as u32, s.column as u32);
     if let Some(d) = file.diagnostics.first() {
-        return Err(refused(d.code, d.span.map(|s| (s.line as u32, s.column as u32)), d.message.clone()));
+        return Err(refused(d.code, d.span.map(place), d.message.clone()));
     }
-    let lowered = c600_syntax::lower(std::slice::from_ref(&file)).map_err(|e| refused("", None, e.to_string()))?;
+    let lowered =
+        c600_syntax::lower(std::slice::from_ref(&file)).map_err(|e| refused("", e.span.map(place), e.message))?;
     let modules = &lowered.program.modules;
     let stages: Vec<_> = modules.iter().filter(|m| matches!(m.kind, ModuleKind::Stage(_))).collect();
     let [module] = stages.as_slice() else {
@@ -233,7 +235,17 @@ fn prepare(request: &Request) -> Result<Ready, Box<Told>> {
         let (code, text) = error.map_or((String::new(), String::new()), |e| (e.code.to_string(), e.to_string()));
         refused(&code, None, text)
     };
-    c600_display::stage::take_up(&admission).map_err(first)?;
+    let source = lowered.source(&name);
+    let found = |d: &c600_check::Diagnostic| {
+        let source = source?;
+        source.span(&d.function, &d.path).or_else(|| source.declarations.get(&d.function).copied())
+    };
+    let at = admission.diagnostics.first().and_then(found).map(place);
+    c600_display::stage::take_up(&admission).map_err(|errors| {
+        let mut told = first(errors);
+        told.place = at;
+        told
+    })?;
     let Some(stage) = &admission.stage else {
         return Err(refused("", None, "The stage was not admitted.".to_owned()));
     };

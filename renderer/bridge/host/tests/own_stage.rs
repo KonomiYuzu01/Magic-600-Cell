@@ -494,6 +494,17 @@ fn a_refusal_names_the_place_and_the_view_keeps_its_stage() {
     run.frame();
     assert_eq!(run.told("state"), "refused", "the picture of the older stage hid the answer");
     assert_eq!(run.held("fragment").as_deref(), Some(COLOUR));
+    // A mistake in GLSL that only its meaning shows, and one that only the stage checker finds.
+    let glsl = |body: &str| format!("edition \"6cs-1\";\nstage fragment s ops 40 overdraw 108 glsl;\n{body}\n");
+    for (body, line) in [
+        ("vec3 main(vec3 p) {\n  float a = p.x;\n  return p.xy;\n}", 5),
+        ("vec3 main(vec3 p) {\n  for (int i = 0; i < 99; ++i) { p.x += p.y; }\n  return p;\n}", 4),
+    ] {
+        run.ask("glsl.6cs", &glsl(body));
+        assert_eq!(run.answered(), "refused");
+        let told = run.state().as_object().unwrap()["asked"].as_object().unwrap().clone();
+        assert_eq!(told["line"], Value::Int(line), "{told:?}");
+    }
     // The card's compiler refuses: its own words stay in the detail.
     run.fake().stage_error = Some("error X1234: \"no\"".to_owned());
     run.ask(MAP, &example(MAP));

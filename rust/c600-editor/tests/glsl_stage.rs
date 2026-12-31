@@ -47,6 +47,22 @@ fn completion_offers_glsl_and_the_names_of_the_text() {
     assert!(labels(&document, whole.find(".xyz").unwrap() + 1).is_empty());
 }
 
+/// While a line is typed the text has a mistake most of the time, and the names of GLSL are what helps then.
+#[test]
+fn completion_knows_glsl_in_a_text_that_does_not_read_yet() {
+    for (from, to, typed, name) in [
+        ("away(p.w);", "aw", "= aw", "away"),
+        ("away(p.w);", "smoo", "= smoo", "smoothstep"),
+        ("p.xyz / depth;", "p.xyz / de", "/ de", "depth"),
+        ("    return p.xyz / depth;\n}\n", "    ex", "    ex", "exclude"),
+    ] {
+        let body = BODY.replacen(from, to, 1);
+        let found = labels(&open(&body), HEAD.len() + body.rfind(typed).unwrap() + typed.len());
+        assert!(found.iter().any(|l| l == name), "no `{name}` in {found:?}");
+        assert!(!found.iter().any(|l| l.starts_with("approx_") || l == "declassified"), "{found:?}");
+    }
+}
+
 #[test]
 fn no_service_falls_at_any_place() {
     let whole = format!("{HEAD}{BODY}");
