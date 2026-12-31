@@ -384,7 +384,7 @@ internal static partial class Program
         // The session takes the text into its log: nothing is asked, and the text is the session's still.
         Equal(docs.Leaves(), ""); Sequence(docs.Logged, new[] { "let a = 1;" }); Check(docs.Docs[id].Dirty, "the exit gives the text up");
         // A session that cannot take it: the question names it, and one that was left decides nothing.
-        docs.Jumble = true; string asks = docs.Leaves(); Check(asks.StartsWith("The session was not saved: ", StringComparison.Ordinal) && asks.EndsWith(name + " [save as " + id + "]", StringComparison.Ordinal), asks);
+        docs.Refuse(); string asks = docs.Leaves(); Check(asks.StartsWith("The session was not saved: ", StringComparison.Ordinal) && asks.EndsWith(name + " [save as " + id + "]", StringComparison.Ordinal), asks);
         Equal(docs.Leaves(), asks, "a cancelled close is not asked about again"); Equal(docs.Texts, "let a = 1;"); Equal(docs.Decides(), "", "the solver's yes does not close the window");
         // The answer is good for the texts that it was given for, and for no later one.
         docs.Leaves(); docs.Writes(id, "let a = 2;"); Check(docs.Decides() != "", "one answer lets a later text go"); Equal(docs.Texts, "let a = 2;");
@@ -840,7 +840,7 @@ internal static partial class Program
         window = new K2P2Window(); docs = window.Docs; docs.Opened("a.6cs", "old a"); window.Asks(SessionLifecycle.New, null); K2P3Host late = docs; bool came = false; window.Host.Before = () => { if (!came) { came = true; late.Writes("solves/a.6cs", "newer a"); } };
         Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Asked, "this session has unsaved documents (1): save or close them first")); Sequence(window.Named, new[] { ("solves/a.6cs", (string?)"newer a") }); Equal(window.Life.Open.Folder, @"C:\solves\one"); Equal(window.Yes(SessionLifecycle.New), new SolveCall(SolveEnd.Switched));
         // At a close the same: a yes is for what its question named.
-        window = new K2P2Window(); docs = window.Docs; docs.Opened("a.6cs", "old a"); window.Text("let a = 1;"); docs.Jumble = true; string asks = docs.Leaves(); docs.Writes("solves/a.6cs", "newer a"); string again = docs.Decides(); Check(again != "" && again != asks && again.Contains("a.6cs", StringComparison.Ordinal), "the window closes over a text that nobody was asked about: " + again); Equal(docs.Decides(), "");
+        window = new K2P2Window(); docs = window.Docs; docs.Opened("a.6cs", "old a"); window.Text("let a = 1;"); docs.Refuse(); string asks = docs.Leaves(); docs.Writes("solves/a.6cs", "newer a"); string again = docs.Decides(); Check(again != "" && again != asks && again.Contains("a.6cs", StringComparison.Ordinal), "the window closes over a text that nobody was asked about: " + again); Equal(docs.Decides(), "");
     }
 
     // Item 4: every way to another solve goes through one function, which clears what the earlier one left.
@@ -1094,7 +1094,7 @@ internal static partial class Program
         (_, SessionLifecycle life) = K2P2Open(); SolveQuestion told = life.Closed(false, true, why, "")!;
         Equal(told.Title, "The solve did not close"); Sequence(told.Lines, new[] { plain, @"Solve folder: C:\solves\one" }); Sequence(told.Answers, new[] { "Close", "Cancel" }); Check(life.Open.IsOpen, "the solve that the host kept is gone");
         // The next exit asks again, whatever was answered before.
-        var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Jumble = true; string asks = window.Docs.Leaves(); Check(asks != "", "the exit does not ask"); Equal(window.Docs.Decides(), ""); window.Life.Closed(false, true, why, ""); Equal(window.Docs.Leaves(), asks, "a refused close forgets to ask at the next one");
+        var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Refuse(); string asks = window.Docs.Leaves(); Check(asks != "", "the exit does not ask"); Equal(window.Docs.Decides(), ""); window.Life.Closed(false, true, why, ""); Equal(window.Docs.Leaves(), asks, "a refused close forgets to ask at the next one");
         string shell = Repo(K2P2Source + "Shell.cs"), tell = shell.Split("private bool TellClose(")[1].Split("\n    }")[0], tells = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split("public bool Tells(")[1].Split("\n    }")[0];
         Check(tells.Contains("if (_lifecycle is not { } lifecycle || lifecycle.Closed(answered, stays, error, check) is not { } question)", StringComparison.Ordinal), "only a solve in its own folder is told");
         Check(Regex.IsMatch(tell, @"catch \(Exception error\)[^}]*\}""\);\s*if \(!stays\)\s*\{\s*return false;"), "a sheet that fails drops the session that the host kept");
@@ -1113,7 +1113,7 @@ internal static partial class Program
             SessionLifecycle run = Run(); Equal((run.Closed(answered, stays, error, check), run.ExitCode), ((SolveQuestion?)null, exit), "a measured run waits for an answer to: " + error + check);
         }
         // The question before the close names a text in three ways. A running job and a preview are none.
-        var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Jumble = true; Check(window.Docs.Leaves() != "", "the exit does not ask"); Parting parting = window.Docs.Question!;
+        var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Refuse(); Check(window.Docs.Leaves() != "", "the exit does not ask"); Parting parting = window.Docs.Question!;
         Equal((window.Life.Passes(parting), window.Life.ExitCode), ((string?)null, 0), "a solver's window goes past its question");
         foreach (var (loss, exit) in new[] { (parting.Losses[0], code), (new Loss("a.6cs", Saved: true), code), (new Loss("a.6cs: the text that the session did not take", Copies: true), code), (new Loss("A running job: Compile"), 0) })
         {
