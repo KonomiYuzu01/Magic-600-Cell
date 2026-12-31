@@ -98,9 +98,9 @@ internal interface ISolveHost
     void Drop(ulong job) { }
 }
 
-/// <summary>What a question is about: a row that waits for the solver's confirmation, how a close ended, the mix of a new
-/// solve, or a practice copy in a window of its own.</summary>
-internal enum SolveAsks { Row, Ended, Mix, Copy }
+/// <summary>What a question is about: a row that waits for the solver's confirmation, how a close ended, or the mix of a new
+/// solve.</summary>
+internal enum SolveAsks { Row, Ended, Mix }
 
 /// <summary>A question to the solver: its title, its lines and its answers. The first one has the keyboard. The last answer is the one
 /// that changes nothing more, unless <see cref="Stays"/> names it: leaving the question gives it.</summary>
@@ -188,8 +188,8 @@ internal sealed class SessionLifecycle
     public const string ConfirmWord = "Confirm", CancelWord = "Cancel", CloseWord = "Close";
     /// <summary>The words of a mix: its stop, and the one button of a mix that ended before it was whole.</summary>
     public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Clear the draft";
-    /// <summary>A practice copy's: the last one once more, by the argument of that answer, or a new one.</summary>
-    public const string AgainArgument = "again", AgainWord = "Open the copy again", AnotherWord = "A new copy";
+    /// <summary>The argument of session.practice that opens the last copy once more. Without one it makes a new copy.</summary>
+    public const string AgainArgument = "again";
     /// <summary>The host's names of the two puzzles of a new solve.</summary>
     public const string Standard = "jumble-off", Jumbling = "jumble-on";
     // The way that mixes a new solve of each puzzle. A puzzle that has none here starts solved.
@@ -263,6 +263,8 @@ internal sealed class SessionLifecycle
     /// <summary>The mix of the solve that was made last, while it runs or the solver has not answered how it ended, or null. It goes
     /// with the opening that it is for (<see cref="Adopt"/>).</summary>
     public SolveMix? Mix { get; private set; }
+    // The mix that nobody is asked about any more. The receipt of its commit may still come.
+    private SolveMix? unmixed;
     /// <summary>Whether the host left the last solve by itself (<see cref="Follows"/>): nobody was asked then about what the window
     /// held of it.</summary>
     public bool ByHost { get; private set; }
@@ -318,7 +320,7 @@ internal sealed class SessionLifecycle
         host = null;
         Open = OpenSolve.None;
         ModeChanged = null;
-        (practised, copy, Named, Unread, Mix, plain, looks) = (null, null, null, null, null, false, null);
+        (practised, copy, Named, Unread, Mix, unmixed, plain, looks) = (null, null, null, null, null, null, false, null);
         Opens(null);
         Decline();
     }
@@ -334,7 +336,7 @@ internal sealed class SessionLifecycle
             if (now.Puzzle != wasMode) ModeChanged?.Invoke(wasMode, now.Puzzle);
             return;
         }
-        (Mix, ByHost, looks) = (null, !anew, Open.IsOpen && !Measured && !InCopy ? 0 : null);
+        (Mix, unmixed, ByHost, looks) = (null, null, !anew, Open.IsOpen && !Measured && !InCopy ? 0 : null);
         Decline();
         Changed();
     }
@@ -385,15 +387,14 @@ internal sealed class SessionLifecycle
         // A text of this solve that a long act keeps back goes to the session before anything leaves the solve.
         if (command != Exit && Texts()?.Waits is { } waits) return waits;
         string? given = Given(argument);
-        if (given == ConfirmArgument) return Question is { Asks: SolveAsks.Row or SolveAsks.Copy } asked && asked.Row == command ? null : SessionGate.NotConfirmed;
-        if (command == Practice && given == AgainArgument) return Question is { Asks: SolveAsks.Copy } ? null : SessionGate.NotConfirmed;
+        if (given == ConfirmArgument) return Question is { Asks: SolveAsks.Row } asked && asked.Row == command ? null : SessionGate.NotConfirmed;
         return command switch
         {
             Exit => null,
             _ when host == null => SessionRows.NoSession,
             New or Resume or Practice when CopyWindow => CopysWindow,
             New or Resume when Starts => resumes == null ? OpensLast : OpensOne,
-            Practice when given == null && !Open.Practice && Beside is { Stands: true } => null,
+            Practice when given is null or AgainArgument && !Open.Practice && Beside is { Stands: true } => null,
             Reset or Practice when resumes != null => OpensOne,
             Practice when Measured || !Open.IsOpen => Unread ?? NeedsSolve,
             Reset when !Open.IsOpen => Measured ? NoSolve : Unread ?? SessionRows.NoSession,
@@ -402,7 +403,7 @@ internal sealed class SessionLifecycle
             New when given != null && PuzzleOf(given) == null => Puzzles,
             Resume when given == null => Listed == null ? NeedsFolder : null,
             Practice when Open.Copy && !Open.Practice => InACopy,
-            Practice when given == null && !Open.Practice => Beside == null ? NoWindow : Open.Puzzle is Jumbling or SolveCrossing.JumbleOn ? NeedsJumbleOff : null,
+            Practice when given is null or AgainArgument && !Open.Practice => Beside == null ? NoWindow : Open.Puzzle is Jumbling or SolveCrossing.JumbleOn ? NeedsJumbleOff : null,
             _ => null,
         };
     }
@@ -519,39 +520,35 @@ internal sealed class SessionLifecycle
 
     /// <summary>
     /// Runs a row. session.resume begins to open its solve (<see cref="Step"/>), or shows the list of solves where it names none, and
-    /// app.exit asks the window for its close, at the solver's own key or click. The other three ask first, and only the press of the question's own button
+    /// app.exit asks the window for its close, at the solver's own key or click. A new solve and a reset ask first, and only the press of the question's own button
     /// sends one, with the confirmation the host asks for: no other call can confirm. Where the open solve has unsaved texts, that
-    /// one question names them too, also for session.resume. Only a new solve whose puzzle was not named with the row asks for that
-    /// first (<see cref="Choose"/>), and about the texts after it. A practice copy without a fixture leaves nothing, so its
-    /// question names no texts: the copy opens in <see cref="Beside"/>, and while it is there the row brings it forward.
+    /// one question names them too, also for session.resume and a practice fixture, which ask nothing else. Only a new solve whose puzzle was not named with the row asks for that
+    /// first (<see cref="Choose"/>), and about the texts after it. A practice copy without a fixture leaves nothing, so nothing is
+    /// asked: the copy opens in <see cref="Beside"/>, and while it is there the row brings it forward.
     /// </summary>
     public SolveCall Run(string command, string? argument, UserEvent? asked)
     {
         if (Reason(command, argument) is { } why) return new SolveCall(SolveEnd.Refused, why);
         string? given = Given(argument);
         if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);
-        if (given == AgainArgument && command == Practice) return asked is { Kind: "click", Input: QuestionInput } ? Copied(true) : new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);
-        if (command == Practice && given == null && !Open.Practice) return !Beside!.Stands ? AsksCopy() : asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : new SolveCall(SolveEnd.Beside, Beside.Forward());
+        if (command == Practice && given is null or AgainArgument && !Open.Practice)
+            return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly)
+                : Beside!.Stands ? new SolveCall(SolveEnd.Beside, Beside.Forward())
+                : Copied(given == AgainArgument);
         if (command is Resume or Exit)
             return asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : command == Exit ? new SolveCall(SolveEnd.Leaves) : given == null ? new SolveCall(SolveEnd.Listed) : Send(command, given);
         SolveCall? leaving = Leaving(command, given, Array.Empty<Loss>());
+        if (command == Practice)
+            return leaving ?? (asked == null ? new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly) : Send(command, given));
         return leaving == null || command == New && given == null && leaving.End == SolveEnd.Asked ? Asking(command, given, Array.Empty<HeldDocument>()) : leaving;
     }
 
-    private SolveCall AsksCopy()
-    {
-        questioned = null;
-        Question = new SolveQuestion(SolveAsks.Copy, Practice, Label(Practice), new[] { "A copy of this solve opens in a window of its own. Your solve stays as it is." },
-            PracticeWindow.Last(Open.Folder!) == null ? new[] { ConfirmWord, CancelWord } : new[] { AgainWord, AnotherWord, CancelWord });
-        return new SolveCall(SolveEnd.Asked);
-    }
-
-    // The solver's yes to a copy: the last one opens again, or the host makes a new one while the solve goes on.
+    // The last copy opens again, or the host makes a new one while the solve goes on.
     private SolveCall Copied(bool again)
     {
         SolveOpening of = Open.Opening;
         if (Follow() == null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
-        string? folder = again ? PracticeWindow.Last(Open.Folder!) : PracticeWindow.Next(Open.Folder!);
+        string? folder = again ? Beside!.Newest(Open.Folder!) : PracticeWindow.Next(Open.Folder!);
         string? why = folder == null ? PracticeWindow.Gone : Beside!.Begin(folder, again ? null : Request(Practice, null, folder));
         return why == null ? new SolveCall(SolveEnd.Beside) : new SolveCall(SolveEnd.Refused, Plain(why));
     }
@@ -569,8 +566,7 @@ internal sealed class SessionLifecycle
     // goes.
     private SolveCall Confirmed(string command, UserEvent asked)
     {
-        if (Question!.Asks == SolveAsks.Copy) return Copied(false);
-        (MixWish? mix, string? puzzle) = (Question.Mix, questioned);
+        (MixWish? mix, string? puzzle) = (Question!.Mix, questioned);
         SolveCall call = Carried(command, asked);
         if (mix == null) return call;
         // Asked about texts or once more, the solver still wants the solve mixed. Only the solve that this very press made is.
@@ -607,10 +603,13 @@ internal sealed class SessionLifecycle
     // to lose just that. A reset leaves no session.
     private SolveCall? Leaving(string command, string? given, IReadOnlyList<Loss> agreed)
     {
+        if (command == Reset) return null;
         SolveOpening of = Open.Opening;
-        if (command == Reset || Texts()?.Read() is not { } read) return null;
-        if (Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
-        return (read.Refused ?? Texts()?.Waits) is { } held ? new SolveCall(SolveEnd.Refused, held) : read.Unsaved.Count > 0 || !Drops().All(agreed.Contains) ? Asking(command, given, read.Unsaved) : null;
+        var read = Texts()?.Read();
+        if (read != null && Open.Opening != of) return new SolveCall(SolveEnd.Refused, SessionRows.OtherSession);
+        if ((read?.Refused ?? Texts()?.Waits) is { } held) return new SolveCall(SolveEnd.Refused, held);
+        IReadOnlyList<HeldDocument> unsaved = read?.Unsaved ?? Array.Empty<HeldDocument>();
+        return unsaved.Count > 0 || !Drops().All(agreed.Contains) ? Asking(command, given, unsaved) : null;
     }
 
     // The session has other texts than the solver was asked about. They are asked about what it has now, and are told why.
@@ -675,7 +674,10 @@ internal sealed class SessionLifecycle
     }
 
     /// <summary>The solver has the answer about the mix, and nothing of it is asked any more.</summary>
-    public void Unmix() => Mix = null;
+    public void Unmix() => (unmixed, Mix) = (Mix ?? unmixed, null);
+
+    /// <summary>Whether a receipt is of a command that the mix sent (<see cref="SolveMix.Sent"/>), and of no act of the solver's.</summary>
+    public bool Mixed(CommandReceipt receipt) => Mix?.Sent(receipt) == true || unmixed?.Sent(receipt) == true;
 
     /// <summary>The solver left the question: nothing is sent.</summary>
     public void Decline() => (Question, questioned) = (null, null);

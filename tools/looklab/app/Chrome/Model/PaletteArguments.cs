@@ -133,3 +133,259 @@ public static class BufferSteps
         return demo.AssignBuffer(role + CallLine.Join + OrbitAtlas.Position(to));
     }
 }
+
+public enum ArgumentFieldKind { Number, Choice, Piece, Cap, Orbit, File, Text }
+
+public sealed record FormFieldSpec(string Name, string Kind, ArgumentFieldKind FieldKind, bool Optional,
+    IReadOnlyList<string> Choices, string Placeholder);
+
+// Q3.3: in-place argument form for a palette row that lacks inputs. Holds typed values and per-field errors across refusals.
+public sealed class PaletteForm
+{
+    public const int CompletionsShown = 6;
+    public const string NoColon = "Leave out the colon: it separates what the command takes";
+    private static bool IsInternal(string kind) => kind.TrimEnd('?') is
+        "ActionHint" or "Revision" or "RevisionRef" or "StateRef" or "SessionRef" or "ProvenanceBlock" or CallLine.Token;
+    private readonly string[] values;
+    private readonly string?[] errors;
+    public PaletteRow Row { get; }
+    public string QueryKept { get; }
+    public IReadOnlyList<FormFieldSpec> Fields { get; }
+    public IReadOnlyList<string> Values => values;
+    public IReadOnlyList<string?> Errors => errors;
+    public string? GeneralError { get; private set; }
+    public int ActiveField { get; set; }
+
+    private PaletteForm(PaletteRow row, string queryKept, IReadOnlyList<FormFieldSpec> fields)
+    {
+        Row = row; QueryKept = queryKept; Fields = fields;
+        values = new string[fields.Count];
+        Array.Fill(values, "");
+        errors = new string?[fields.Count];
+    }
+
+    public static FormFieldSpec Classify(string name, string kind)
+    {
+        bool optional = kind.EndsWith('?');
+        string clean = kind.TrimEnd('?').Trim();
+        if (clean.Contains('|'))
+        {
+            string[] parts = clean.Split('|').Select(p => p.Trim()).Where(p => p.Length > 0).ToArray();
+            if (parts.Length >= 2 && !parts.All(p => p.EndsWith("Ref", StringComparison.Ordinal)))
+                return new FormFieldSpec(name, kind, ArgumentFieldKind.Choice, optional, parts, string.Join(" / ", parts));
+        }
+        return clean switch
+        {
+            "Bool" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "on", "off" }, "on / off"),
+            "PhaseId" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "Prepare", "Core", "Cleanup" }, "Prepare / Core / Cleanup"),
+            "LogFormat" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "1.0", "0.4", "mpult" }, "1.0 / 0.4 / mpult"),
+            "DensityPresetId" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "compact", "default", "comfortable" }, "compact / default / comfortable"),
+            "ThemeFamilyId" => new(name, kind, ArgumentFieldKind.Choice, optional, new[] { "graphite", "paper" }, "graphite / paper"),
+            "Nat" or "PositiveNat" or "ActionNumber" or "Seed" or "WordPosition" or "Int" or "DisplayScale" or "DisplayRotation"
+                => new(name, kind, ArgumentFieldKind.Number, optional, Array.Empty<string>(), clean is "DisplayScale" or "DisplayRotation" ? "number" : "whole number"),
+            _ when clean.StartsWith("PositiveNat<", StringComparison.Ordinal)
+                => new(name, kind, ArgumentFieldKind.Number, optional, Array.Empty<string>(), "whole number"),
+            "CapId" or "CellId" or ArgumentReader.CapNumber
+                => new(name, kind, ArgumentFieldKind.Cap, optional, Array.Empty<string>(), CapNaming.Form),
+            "OrbitId" or "OrbitIds"
+                => new(name, kind, ArgumentFieldKind.Orbit, optional, Array.Empty<string>(), "O##"),
+            "PositionId" => new(name, kind, ArgumentFieldKind.Piece, optional, Array.Empty<string>(), "p####"),
+            "PieceId" => new(name, kind, ArgumentFieldKind.Piece, optional, Array.Empty<string>(), "pc####"),
+            "CanonicalObjectRef" => new(name, kind, ArgumentFieldKind.Piece, optional, Array.Empty<string>(), "piece or position"),
+            ArgumentReader.ObjectName => new(name, kind, ArgumentFieldKind.Piece, optional, Array.Empty<string>(), "O##.C##.abc"),
+            "FileRef" or "CheckedFileRef" or "FileDigestRef"
+                => new(name, kind, ArgumentFieldKind.File, optional, Array.Empty<string>(), "path to file"),
+            _ => new(name, kind, ArgumentFieldKind.Text, optional, Array.Empty<string>(), name),
+        };
+    }
+
+    public static IReadOnlyList<FormFieldSpec> FieldsOf(ChromeCommand command, ArgumentForm? form = null)
+    {
+        if (form != null && form.Kinds.Count > 0)
+        {
+            CommandArgument[] visible = command.Arguments.Where(a => !IsInternal(a.Kind)).ToArray();
+            var list = new List<FormFieldSpec>(form.Kinds.Count);
+            for (int i = 0; i < form.Kinds.Count; i++)
+            {
+                string? part = form.Parts != null && i < form.Parts.Count ? form.Parts[i] : null;
+                FormFieldSpec field = Classify(i < visible.Length ? visible[i].Name : part ?? "value", form.Kinds[i]);
+                // A row that takes a place alone says so with the @ of its form.
+                list.Add(form.Kinds[i] == ArgumentReader.ObjectName && part?.Contains('@') == true ? field with { Placeholder = "@" + field.Placeholder } : field);
+            }
+            return list;
+        }
+        return command.Arguments.Where(a => !IsInternal(a.Kind))
+            .Select(a => Classify(a.Name, a.Kind)).ToArray();
+    }
+
+    // A file that a row writes, which need not be there yet; every other file is read and has to be.
+    public static bool Writes(FormFieldSpec field) => field.Name == "destination";
+
+    // The field that may hold the sign that parts a call's words, as a path of a drive does: the last one, or a file with nothing
+    // but choices after it, which are read from the end.
+    private static int Unparted(IReadOnlyList<FormFieldSpec> fields)
+    {
+        int at = fields.Count - 1;
+        while (at > 0 && fields[at].FieldKind == ArgumentFieldKind.Choice) at--;
+        return fields[at].FieldKind == ArgumentFieldKind.File ? at : fields.Count - 1;
+    }
+
+    // `kept` is what was typed into this row's form before (PaletteModel.Keep); the words that the query gives come before it.
+    public static PaletteForm? Open(PaletteRow row, ChromeCommand command, ArgumentForm? form, string queryKept, string? given = null, IReadOnlyList<string>? kept = null)
+    {
+        IReadOnlyList<FormFieldSpec> fields = FieldsOf(command, form);
+        if (fields.Count == 0) return null;
+        var built = new PaletteForm(row, queryKept, fields);
+        for (int i = 0; i < Math.Min(kept?.Count ?? 0, fields.Count); i++) built.values[i] = kept![i];
+        if (!string.IsNullOrEmpty(given))
+        {
+            List<string> parts = given.Split(CallLine.Join).ToList();
+            int over = parts.Count - fields.Count, at = Unparted(fields);
+            if (over > 0) { parts[at] = string.Join(CallLine.Join, parts.GetRange(at, over + 1)); parts.RemoveRange(at + 1, over); }
+            for (int i = 0; i < parts.Count; i++) if (parts[i].Trim() is { Length: > 0 } part) built.values[i] = part;
+        }
+        built.ActiveField = Math.Max(0, Array.FindIndex(built.values, v => v.Trim().Length == 0));
+        return built;
+    }
+
+    public void SetValue(int index, string value)
+    {
+        if (index < 0 || index >= values.Length) return;
+        values[index] = value;
+        errors[index] = null;
+        GeneralError = null;
+    }
+
+    public IReadOnlyList<string> Completions(int index, Func<FormFieldSpec, string, IReadOnlyList<string>>? provider = null)
+    {
+        if (index < 0 || index >= Fields.Count) return Array.Empty<string>();
+        FormFieldSpec field = Fields[index];
+        string prefix = values[index].Trim();
+        switch (field.FieldKind)
+        {
+            case ArgumentFieldKind.Choice: return field.Choices;
+            case ArgumentFieldKind.Cap:
+                if (CapPrompt.Digits(prefix) is not { } digits) return Array.Empty<string>();
+                return Enumerable.Range(0, CapLayout.Caps)
+                    .Where(c => (c + 1).ToString(System.Globalization.CultureInfo.InvariantCulture).StartsWith(digits, StringComparison.Ordinal))
+                    .Take(CompletionsShown).Select(CapNaming.Cell).ToArray();
+            case ArgumentFieldKind.Orbit:
+                string o = prefix.StartsWith("O", StringComparison.OrdinalIgnoreCase) ? prefix : prefix.All(char.IsDigit) && prefix.Length > 0 ? "O" + prefix : prefix;
+                return Enumerable.Range(0, OrbitAtlas.Count).Select(OrbitAtlas.Name)
+                    .Where(n => o.Length == 0 || n.StartsWith(o, StringComparison.OrdinalIgnoreCase)).Take(CompletionsShown).ToArray();
+            case ArgumentFieldKind.Piece:
+            case ArgumentFieldKind.File:
+                return provider?.Invoke(field, prefix).Take(CompletionsShown).ToArray() ?? Array.Empty<string>();
+            default:
+                return Array.Empty<string>();
+        }
+    }
+
+    public (string? Argument, bool Ok) Validate(Func<string, bool, (string? Path, string? Why)>? resolveFile = null)
+    {
+        Array.Fill(errors, null); GeneralError = null;
+        var parts = new List<string>();
+        // The words of a call are told apart by their places alone: a field that is left empty before one that is filled would give its
+        // place to the next.
+        int last = Array.FindLastIndex(values, v => v.Trim().Length > 0), whole = Unparted(Fields);
+        for (int i = 0; i < Fields.Count; i++)
+        {
+            FormFieldSpec field = Fields[i];
+            string raw = values[i].Trim();
+            if (raw.Length == 0)
+            {
+                if (!field.Optional || i < last) errors[i] = $"Enter {field.Name}";
+                continue;
+            }
+            if (i != whole && raw.Contains(CallLine.Join) && !RecordingCall.Is(Row.Command)) { errors[i] = NoColon; continue; }
+            string cleanKind = field.Kind.TrimEnd('?').Trim();
+            switch (field.FieldKind)
+            {
+                case ArgumentFieldKind.Number:
+                    if (cleanKind is "DisplayScale" or "DisplayRotation")
+                    {
+                        if (!double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) || !double.IsFinite(d))
+                            errors[i] = "Enter a number";
+                        else parts.Add(raw);
+                    }
+                    else
+                    {
+                        bool okNum = long.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long n);
+                        bool positive = cleanKind == "PositiveNat" || cleanKind.StartsWith("PositiveNat<", StringComparison.Ordinal);
+                        bool nonNeg = cleanKind is "Nat" or "ActionNumber" or "Seed" or "WordPosition";
+                        if (!okNum || (positive && n <= 0) || (nonNeg && n < 0))
+                            errors[i] = positive ? "Enter a whole number above zero" : "Enter a whole number";
+                        else parts.Add(n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    break;
+                case ArgumentFieldKind.Choice:
+                    string? chosen = field.Choices.FirstOrDefault(c => string.Equals(c, raw, StringComparison.OrdinalIgnoreCase));
+                    if (chosen == null) errors[i] = "Choose one of: " + string.Join(", ", field.Choices);
+                    else parts.Add(chosen);
+                    break;
+                case ArgumentFieldKind.Cap:
+                    if (ArgumentReader.Read(ArgumentReader.CapNumber, raw) is { } cap) parts.Add(cap);
+                    else errors[i] = CapNaming.BadCap;
+                    break;
+                case ArgumentFieldKind.Orbit:
+                    if (ArgumentReader.Read("OrbitId", raw) is { } orb && int.TryParse(orb.AsSpan(1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int oi) && oi < OrbitAtlas.Count)
+                        parts.Add(orb);
+                    else errors[i] = "Enter an orbit from O00 to O34";
+                    break;
+                case ArgumentFieldKind.Piece:
+                    if (cleanKind == "PositionId" && string.Equals(raw, SolvingDemo.NextWord, StringComparison.OrdinalIgnoreCase)) parts.Add(SolvingDemo.NextWord);
+                    else if (ArgumentReader.Read(field.Kind, raw) is { } obj) parts.Add(obj);
+                    else if (cleanKind == ArgumentReader.ObjectName && SolveFind.Read(raw) is { Name.Length: > 0 } rf && ArgumentReader.Read(ArgumentReader.ObjectName, rf.Name) != null) parts.Add(raw);
+                    else errors[i] = "Enter " + field.Placeholder;
+                    break;
+                case ArgumentFieldKind.File:
+                    var (path, why) = resolveFile != null ? resolveFile(raw, !Writes(field)) : FileChoice.ResolveTyped(null, null, raw, false, !Writes(field));
+                    if (path == null) errors[i] = why ?? "Enter a valid path";
+                    else parts.Add(path);
+                    break;
+                default:
+                    parts.Add(raw);
+                    break;
+            }
+        }
+        int bad = Array.FindIndex(errors, e => e != null);
+        if (bad >= 0) { ActiveField = bad; return (null, false); }
+        if (RecordingCall.Is(Row.Command))
+        {
+            RecordingCall? rec = RecordingCall.Of(Row.Command, parts);
+            if (rec == null) { GeneralError = "Enter the recording name"; return (null, false); }
+            return (rec.Argument, true);
+        }
+        return (parts.Count == 0 ? null : string.Join(CallLine.Join, parts), true);
+    }
+
+    public void ApplyRefusal(string label, string refusal)
+    {
+        Array.Fill(errors, null); GeneralError = null;
+        string prefix = label + ": ";
+        string clean = refusal.StartsWith(prefix, StringComparison.Ordinal) ? refusal[prefix.Length..] : refusal;
+        if (Fields.Count == 1) { errors[0] = clean; ActiveField = 0; return; }
+        int target = -1;
+        for (int i = 0; i < Fields.Count && target < 0; i++)
+        {
+            FormFieldSpec f = Fields[i];
+            if (clean.Contains(f.Name, StringComparison.OrdinalIgnoreCase)) target = i;
+            else if (f.FieldKind == ArgumentFieldKind.Piece && (clean.Contains("position", StringComparison.OrdinalIgnoreCase) || clean.Contains("place", StringComparison.OrdinalIgnoreCase) || clean.Contains("piece", StringComparison.OrdinalIgnoreCase))) target = i;
+            else if (f.FieldKind == ArgumentFieldKind.Cap && clean.Contains("cap", StringComparison.OrdinalIgnoreCase)) target = i;
+            else if (f.FieldKind == ArgumentFieldKind.Orbit && clean.Contains("orbit", StringComparison.OrdinalIgnoreCase)) target = i;
+            else if (f.FieldKind == ArgumentFieldKind.File && (clean.Contains("file", StringComparison.OrdinalIgnoreCase) || clean.Contains("path", StringComparison.OrdinalIgnoreCase))) target = i;
+            else if (f.FieldKind == ArgumentFieldKind.Number && (clean.Contains("number", StringComparison.OrdinalIgnoreCase) || clean.Contains("step", StringComparison.OrdinalIgnoreCase))) target = i;
+        }
+        if (target < 0) target = Fields.Count - 1;
+        errors[target] = clean;
+        ActiveField = target;
+    }
+
+    public string CallPreview()
+    {
+        // An empty field before a filled one still wants its word.
+        string[] filled = values.Take(Array.FindLastIndex(values, v => v.Trim().Length > 0) + 1).Select(v => v.Trim() is { Length: > 0 } word ? word : "\u2026").ToArray();
+        string? arg = filled.Length == 0 ? null : RecordingCall.Is(Row.Command) && RecordingCall.Of(Row.Command, filled) is { } rec ? rec.Argument : string.Join(CallLine.Join, filled);
+        return CallLine.Echo(Row.Command, arg);
+    }
+}

@@ -24,7 +24,7 @@ internal static partial class Program
     // 1. The host lists the counts that wait or run, and such a one is waited for by the clock of the window's own frames.
     private static void K2D5ACountIsWaitedForWhileItRuns()
     {
-        var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2); panel.Choose(30); panel.Choose(34); panel.SetNear("C3");
+        var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2); panel.Choose(30); panel.Choose(34);
         host.Goes("counting"); ulong job = host.State["counting"]![0]!["job"]!.GetValue<ulong>(); host.Goes("nothing"); panel.Follow(host, 2);
         host.Answers = _ => K2P5Answered("preview, sent") with { Job = job }; panel.CountConditions(host); Check(panel.Busy, "nothing is counted: " + panel.Problem);
         void Frames(int count, long each) { for (int i = 0; i < count; i++) { host.Now += each; panel.Follow(host, 2); } }
@@ -154,7 +154,7 @@ internal static partial class Program
         model.Bring("log"); keeps.Keep("study", model.Store(), own); Equal(Why("layout:study"), "study" + LayoutKeeps.NothingOfYours); model.Drop("editor", FrameModel.Pair, DropZone.Left); keeps.Keep("study", model.Store(), own); Equal(Why("layout:study"), null, "a rearranged layout cannot be reset");
         keeps.Keep("study", own, own); Equal(Why("layout:study"), "study is at its preset already"); Equal((Why(null), Why(null, brought: true), Why(null, rearranged: true, brought: true)), ("solve is at its preset already", "solve" + LayoutKeeps.NothingOfYours, null), "the layout in use");
         // 14: what the window opens for a row is no step of the solver's.
-        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"); K2P4InOrder(K2P4Body(frame, "public void RevealAndFocus(DockSide side, string id, Control target)"), "RevealAndFocus", "Model.Itself(", "Model.RevealDock(side, id, Folds(side))", "if (!opened) return;"); Check(frame.Contains("Model.Plain() != Model.Arranged()", StringComparison.Ordinal), "the frame does not say whose panes stand");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"); K2P4InOrder(K2P4Body(frame, "public void RevealAndFocus(DockSide side, string id, Control target)"), "RevealAndFocus", "Model.Itself(", "Model.RevealDock(side, id, Folds(side) && !Sizes.Pinned(Workspace, id))", "if (!opened) return;"); Check(frame.Contains("Model.Plain() != Model.Arranged()", StringComparison.Ordinal), "the frame does not say whose panes stand");
     }
 
     // D-146 and 16. A file that is damaged while the program runs, one of a later version, and one that could not be written.

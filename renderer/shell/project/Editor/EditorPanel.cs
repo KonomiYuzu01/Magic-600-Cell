@@ -255,6 +255,7 @@ public sealed class EditorPanel : IShellModule
         _code.AddChild(_mark);
         _mark.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _mark.Draw += DrawMark;
+        _mark.Draw += () => CapNoteLines.Draw(_code, _mark);
         // Where the word stands is known once the field has drawn its lines.
         _code.Draw += _mark.QueueRedraw;
         upper.AddChild(_code);

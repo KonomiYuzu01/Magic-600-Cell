@@ -29,7 +29,7 @@ internal static partial class Program
         Equal(prompt.Rows.Count, 600, "a bare C");
         prompt.Type("x");
         Equal(prompt.Rows.Count, 0, "a text that starts no cap cell name");
-        Check(prompt.Accept() == null && prompt.Said == CapNaming.BadCap, "Enter on no rows said " + prompt.Said);
+        Check(prompt.Accept() == null && prompt.Said == CapNotes.None, "Enter on no rows said " + prompt.Said);
         // The model has no member that orders, ranks or picks a best cap.
         string[] forbidden = { "sort", "order", "filter", "rank", "best", "compare", "score", "top", "suggest", "recommend" };
         foreach (Type type in new[] { typeof(CapPrompt), typeof(CapPromptRow) })

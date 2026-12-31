@@ -201,10 +201,10 @@ internal static class LabFrame
         frame.OverlayCommands.Add(PaletteSelection.ShowAllRow);
         Button find = ChromeWidgets.Tool("", $"Find a command ({keymap.KeysFor("command.find", null)})"); find.Name = "FindButton";
         Button help = ChromeWidgets.Tool("", $"Key map: hold {keymap.KeysFor("help.open", null)}, or press it shortly to pin"); help.Name = "ShortcutsButton";
-        void Glyphs() { ChromeIcons.Apply(find, "search", frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.keys", frame.Tokens.Px("icon.small")); }
+        void Glyphs() { ChromeIcons.Apply(find, "command.find", frame.Tokens, frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.open", frame.Tokens, frame.Tokens.Px("icon.small")); }
         Glyphs(); frame.Rebuilt += Glyphs;
         // The key map: shown while the help key is held, pinned by a short press or by this button.
-        var keys = new KeyMapPanel(frame, registry); frame.Overlays.AddChild(keys); keys.List += sheet.Open; KeyMaps.Add(frame, keys);
+        var keys = new KeyMapPanel(frame, registry) { Refuses = Unavailable }; frame.Overlays.AddChild(keys); keys.List += sheet.Open; KeyMaps.Add(frame, keys);
         foreach ((string key, string label) in new[] { ("O", "Orbit jump: hold, then two digits"), ("F4", "Command bar"), ("F7", "Compare"), ("F8", "Compare"), ("F9", "Tour: next stop"), ("F10", "Inactive cells"),
             ("F11", "Next demo state"), ("F12", "Panel states (demo)"), ("6", "Pick layer"), ("7", "Pick layer"), ("8", "Pick layer"), ("9", "Pick layer"), ("0", "Pick layer") }) keys.Host[key] = label;
         find.Pressed += palette.Open; help.Pressed += () => keys.Shown.Pin(!keys.Shown.Pinned);
@@ -232,6 +232,7 @@ internal static class LabFrame
                 case "help.open": if (sheet.IsOpen) sheet.Close(); else sheet.Open(); break;
                 case "transient.close": keys.Shown.Pin(false);
                     if (frame.OpenOverlay is { } open) open.Close();
+                    else if (frame.CloseDrawer()) { }
                     else if (inspect.Feedback.CancelLatest()) { }
                     else if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);
                     else if (frame.Model.PairMaximised) frame.Model.SetPairMaximised(false);
@@ -357,7 +358,7 @@ internal static class LabFrame
         }
         var clock = new Godot.Timer { WaitTime = .25, Autostart = true }; clock.Timeout += Readouts; frame.AddChild(clock);
         frame.Rebuilt += () => { foreach (Readout cell in new[] { revision, position, waiting }) if (GodotObject.IsInstanceValid(cell)) cell.Dress(); };
-        // Pick-layer keys beside each view: 6 to 0 pick a layer in the view under the pointer, F10 cycles how the others show.
+        // Pick-layer keys beside each view: 6 to 0 pick a layer in the view that was chosen, F10 cycles how the others show.
         string LayerKey(string id) => PickLayer.KeyOf(id);
         void DressViews()
         {

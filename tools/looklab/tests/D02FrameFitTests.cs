@@ -40,22 +40,16 @@ internal static partial class Program
         Check(FrameFit.MinSlotHeight >= 128, "a view's least opening is at least the core's 128 px surface");
     }
 
-    // ADR-D03 A4, the owner's pick O-2 (1): a side panel opened by hand over the fold scales with the window like the
-    // automatic ones, never below its hand floor; its contents keep their least width and scroll sideways under it.
+    // The owner's Q2.1 (it takes the place of O-2): a panel narrows with the window only down to the fold, and one that is opened over the
+    // fold has a readable width in a drawer.
     private static void D03HandOpenedSideDock()
     {
-        Equal(FrameFit.SideDockWidth(184, 1920, 1080, .16, false), 184, "at the reference window a panel keeps its token width");
-        Equal(FrameFit.SideDockWidth(184, 1600, 900, .16, false), 128, "an automatic panel rounds up after scaling with the room");
+        Equal(FrameFit.SideDockWidth(184, 1920, 1080, .16), 184, "at the reference window a panel keeps its token width");
+        Equal(FrameFit.SideDockWidth(184, 1600, 900, .16), 128, "a panel rounds up after scaling with the room");
         Check(FrameFit.SideDockFolds(184, 1280, 720, 1440), "at 1280x720 the panel folds");
-        Equal(FrameFit.SideDockWidth(184, 1280, 720, .16, true), 82, "a hand-opened panel scales with the room too");
-        Equal(FrameFit.SideDockWidth(184, 1500, 1080, .16, true), 144, "below the dock's width a hand-opened panel scales by the room");
-        Equal(FrameFit.SideDockWidth(184, 640, 360, .16, true), 46, "a hand-opened panel keeps its hand floor");
-        Equal(FrameFit.SideDockWidth(184, 200, 360, .16, true), 32, "and never more than the dock's share of the window");
+        Equal(FrameFit.Drawer(1280, 77, 184, 0), 300, "a panel that a person opens there is readable");
         Equal(FrameFit.SideDockContentLeast(184), 92, "the contents keep the least width an automatic panel has");
-        Check(FrameFit.SideDockWidth(184, 1280, 720, .16, true) < FrameFit.SideDockContentLeast(184), "so at 1280x720 the contents scroll sideways");
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
-        Check(frame.Contains("if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px(\"dock.width\")))"),
-            "the frame gives a hand-opened panel's contents their least width");
         Check(frame.Contains("Name = \"DockScroll\", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto"), "the dock scrolls sideways");
     }
 

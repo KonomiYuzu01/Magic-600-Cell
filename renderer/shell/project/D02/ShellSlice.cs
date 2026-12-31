@@ -39,6 +39,11 @@ public static class ShellSlice
     /// <summary>The pure model: the split, the shell, the preview and the named twist.</summary>
     public static CutSlice Model { get; } = new();
 
+    /// <summary>The stretch of the named cap's turns that a person has checked with one press (Q10.5); it never turns.</summary>
+    public static TwistStretch Stretch { get; } = new();
+    /// <summary>Starts it at the named cap, or says why not.</summary>
+    public static string? CheckStretch() => ShellRaw.On ? SliceKeys.RawView : Stretch.Start(ShellJumble.Host?.Naming.Named, _revision, _locks);
+
     /// <summary>Whether the split key is held (Local's pane table holds two copies).</summary>
     public static bool Split => Model.Split;
 
@@ -192,17 +197,19 @@ public static class ShellSlice
     {
         var asked = Model.Checking;
         if (Model.Judge(ShellRaw.On ? null : ShellTurn.Cap, revision, ShellJumble.Host?.Checks,
-            turn => library.SliceCheck(host, turn.Revision, turn.Twist.Cap, turn.Twist.Item) switch
-            {
-                HostLibrary.Ok => SliceAnswer.Read(library.Answer(host), turn.Twist.Item),
-                HostLibrary.Unavailable => SliceAnswer.Gone,
-                _ => SliceAnswer.Failed,
-            }))
+            turn => Answer(library, host, turn.Revision, turn.Twist.Cap, turn.Twist.Item)))
         {
             Restyle = true;
             if (SliceKeys.Ended(Model, asked, ShellTurn.Cap, revision) is { } none) Tell(none);
         }
     }
+
+    private static SliceAnswer Answer(HostLibrary library, IntPtr host, ulong revision, int cap, int item) => library.SliceCheck(host, revision, cap, item) switch
+    {
+        HostLibrary.Ok => SliceAnswer.Read(library.Answer(host), item),
+        HostLibrary.Unavailable => SliceAnswer.Gone,
+        _ => SliceAnswer.Failed,
+    };
 
     /// <summary>K2 P7: whether a turn is previewed, asked for or checked in Local, whose puzzle then keeps its size.</summary>
     public static bool Previews => (Model.InAir ?? Model.Barred) != null;
@@ -229,6 +236,7 @@ public static class ShellSlice
     {
         FocusLost();
         Model.Forget();
+        Stretch.Forget();
     }
 
     public static byte[]? MovingAt(ulong revision) =>
@@ -255,6 +263,8 @@ public static class ShellSlice
             _locks = ShellJumble.Locks;
         }
         Judge(library, host, revision);
+        // The host checks one turn at a time, so the one that was let go goes first.
+        Stretch.Step(ShellJumble.Host?.Naming.Named, revision, _locks, Model.Checking != null, (cap, item) => Answer(library, host, revision, cap, item));
         (int, ulong, bool)? inside = ShellTurn.Cap is int cap ? (cap, revision, ShellTurn.Row is not null) : null;
         if (inside != _inside)
         {

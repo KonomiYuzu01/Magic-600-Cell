@@ -166,9 +166,9 @@ public sealed class SessionGate
             : new SentCall(SentState.Ended, sent.job != 0 ? sent.job : null) { Receipt = own }) with { Answer = answer };
     }
 
-    /// <summary>Whether a row writes to the session: the commits, the history's rows among them, and the rows of the workspace,
-    /// a release of protection among them. A row that the command table does not have is held to be one.</summary>
-    public bool Changes(string row) => !registry.Commands.TryGetValue(row, out ChromeCommand? command) || command.Kind is "commit" or "workspace";
+    /// <summary>Whether a row writes to the session: the commits, the history's rows among them, the rows of the workspace,
+    /// a release of protection among them, and app.exit. A row that the command table does not have is held to be one.</summary>
+    public bool Changes(string row) => row == "app.exit" || !registry.Commands.TryGetValue(row, out ChromeCommand? command) || command.Kind is "commit" or "workspace";
 
     private static bool Confirms(string args)
     {

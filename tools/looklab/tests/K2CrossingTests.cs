@@ -331,7 +331,7 @@ internal static partial class Program
         Equal(JumbleTint.Mode(settings), TintMode.ContactClass, "contact classes should arm on jumble_on");
         slot.Follow(JumbleState.Off(6), docks: false);
         Equal(JumbleTint.Mode(settings), TintMode.None, "contact classes still armed after jumble_off");
-        Equal(JumbleChrome.ModeCell(JumbleState.Off(6)), null, "mode cell still shown in jumble_off");
+        Equal(StateBand.Jumble(JumbleState.Off(6)), null, "the band still names Jumble in jumble_off");
 
         // Live ShellFilter uses SolveFilter's single mode guard; ShellCards follows Feed.Changed and ShellChrome drops preview slice and raw view on puzzle switch.
         string filterUi = Repo("renderer/shell/project/D02/ShellFilter.cs");
@@ -461,8 +461,7 @@ internal static partial class Program
         var filterHost = new K2P5Host();
         filter.Follow(filterHost, 1);
         filter.SetText("O30 & unsolved");
-        filter.SetNear("C12");
-        filter.SetAround("C05");
+        filter.SetCell("C12");
         filter.Choose(30);
 
         var frame = new FrameModel();
@@ -526,8 +525,7 @@ internal static partial class Program
             (SolveCrossing.JumbleOn, SolveCrossing.JumbleOff),
         });
         Equal(filter.Text, "O30 & unsolved", "unfinished filter expression lost on crossing");
-        Equal(filter.Near, "C12", "filter near cell lost on crossing");
-        Equal(filter.Around, "C05", "filter around cell lost on crossing");
+        Equal(filter.Cell, "C12", "the cell of a place lost on crossing");
         Check(filter.Orbits.Contains(30), "chosen filter orbit lost on crossing");
         Equal(pinnedCards, 2, "pinned cards cleared on crossing");
         Equal(docsForgotten, 0, "editor forgotten on crossing");
@@ -596,16 +594,16 @@ internal static partial class Program
         filter.Follow(host, 2);
 
         filter.SetText("all");
-        filter.SetNear("C12");
-        filter.SetAround("C05");
-        filter.SetDepth(1);
+        filter.SetCell("C12");
         filter.Choose(30);
+        filter.Place(host, FilterSentence.WhereWord, "layer", 1, false);
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "a word of the sentence reached host in Jumble");
 
         filter.CountText(host);
         Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Enter in expression field reached host in Jumble");
 
         filter.CountConditions(host);
-        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Enter in near-cell field reached host in Jumble");
+        Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "the sentence reached host in Jumble");
 
         filter.CountLayer(host);
         Equal((host.Prepared.Count, host.Sent.Count, filter.Problem), (0, 0, SolveRail.JumbleOff), "Enter in layer field reached host in Jumble");
@@ -631,7 +629,7 @@ internal static partial class Program
             "FiltersAdapter does not share SolveFilter.Closed with command search");
 
         // All typed text and selections stay intact for when standard mode returns.
-        Equal((filter.Text, filter.Near, filter.Around, filter.Depth), ("all", "C12", "C05", 1), "typed filter fields were lost in Jumble");
+        Equal((filter.Text, filter.Cell, filter.Sentence.Text), ("all", "C12", "O30 & layer(C12, L1)"), "typed filter fields were lost in Jumble");
         Check(filter.Orbits.Contains(30), "chosen orbit lost in Jumble");
         foreach (string row in SolveFilterRows.All) Equal(filter.ClosedFor(row), SolveRail.JumbleOff, row + " is open in Jumble");
 

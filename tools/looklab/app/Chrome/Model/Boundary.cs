@@ -57,13 +57,13 @@ public static class PreviewAdmission
         solvingSession && (origin == Origin.Research || provenance.Contains(Origin.Research)) ? ResearchRefused : null;
 }
 
-// One letter of a word: a twist of a cap by an item of its menu. ToString is what a person reads: the cap's cell, as the
-// kept checks write it (C58·12). A letter does not carry the menu its item belongs to, so its turn is not written in
-// corner letters here (PinnedMenu does that where the menu is known). Json is what a dump, a record or a log holds: the
+// One letter of a word: a twist of a cap by an item of its menu. ToString is what a person reads: the turn, as every
+// place of the window writes it (C58(0abdc) 72°). Typed is how it is typed as an argument (C58:12). Json is what a dump, a record or a log holds: the
 // cap's ID (57·12).
 public readonly record struct Letter(int Cap, int Item)
 {
     public override string ToString() => KeptChecks.Glyph(Cap, Item);
+    public string Typed() => CapNaming.Cell(Cap) + ":" + Item.ToString(CultureInfo.InvariantCulture);
     public string Json() => Cap.ToString(CultureInfo.InvariantCulture) + "·" + Item.ToString(CultureInfo.InvariantCulture);
 }
 

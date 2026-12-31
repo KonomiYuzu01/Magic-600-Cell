@@ -182,7 +182,7 @@ class ShellProject(unittest.TestCase):
         preview_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_preview_[a-z_]+)\(', preview)
         self.assertEqual(preview_exports, ["m6h_preview_bind", "m6h_preview_build", "m6h_preview_scrub", "m6h_preview_clear",
                                            "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report",
-                                           "m6h_preview_state", "m6h_preview_result"])
+                                           "m6h_preview_state", "m6h_preview_look", "m6h_preview_result"])
         results = text(ROOT / "renderer" / "bridge" / "host" / "src" / "results.rs")
         results_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_[a-z_]+)\(', results)
         self.assertEqual(results_exports, ["m6h_receipts", "m6h_jobs", "m6h_job_result", "m6h_job_cancel", "m6h_record",
@@ -2386,9 +2386,7 @@ class D02Host(unittest.TestCase):
         for view in ("Global", "Local"):
             clear = describe.index(f"Frame.{view}.ClearMarks();")
             self.assertLess(clear, describe.index(f"Jumble?.Marks(Frame.{view});"))
-            sample = describe.index(f"Sample?.Marks(Frame.{view});")
-            self.assertLess(clear, sample)
-            self.assertLess(sample, describe.index(f"ShellSession.Marks(Frame.{view});"))
+            self.assertLess(clear, describe.index(f"Sample?.Marks(Frame.{view});"))
 
     def test_the_host_expectation_sees_each_part(self):
         run = shell_module("d02_run")
@@ -2421,7 +2419,7 @@ class D02Host(unittest.TestCase):
 
         samples = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble"
 
-        def dumps(cell, undefined, marks=True, state="ia-40", drop=None, empty=False):
+        def dumps(cell, undefined, state="ia-40", drop=None, empty=False):
             # B8: the cap map's head and its class counts; a sample without rim rows leaves every cap pending.
             classes = json.loads(text(samples / state / "totals.json"))["cap_classes"]
             if not (samples / state / "rim.json").is_file():
@@ -2436,19 +2434,17 @@ class D02Host(unittest.TestCase):
             lines += [["panel:jumble.cap_map", f"{words[key]} · {classes[key]}"] for key in words if key != drop]
             lines += [["view:Local", f"▸ {name} · 0"] for name in ("Named cap", "Twist check", "Cap covers", "Repair list")]
             lines += [["frame", "undefined"]] * undefined
-            tips = {"Global": ["jumble: Jumble is on"], "Local": ["jumble: Jumble is on"]} if marks else {}
             local = {"cap": -1 if empty else 0, "framed": -1, "opening": False, "words": "" if empty else run.LOCAL_DEFAULT}
-            return [{"do": do, "lines": lines, "marks": tips, "named": -1, "local": local} for do in steps]
-        self.assertEqual(run.expect_host(dumps("Jumble · off the lattice", 2), {}, "ia-40"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, empty=True), {}, "ia-40")), 3)
-        self.assertEqual(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero"), {}, "on-zero"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, drop="blocked"), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 0, state="ia-40"), {}, "on-zero")), 5)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, marks=False), {}, "ia-40")), 2)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 2), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 1, state="on-zero"), {}, "on-zero")), 1)
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero")[:2], {}, "on-zero"))
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0), {}, None))
+            return [{"do": do, "lines": lines, "named": -1, "local": local} for do in steps]
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[True], 2), {}, "ia-40"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, empty=True), {}, "ia-40")), 3)
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero"), {}, "on-zero"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, drop="blocked"), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="ia-40"), {}, "on-zero")), 5)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 2), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 1, state="on-zero"), {}, "on-zero")), 1)
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero")[:2], {}, "on-zero"))
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0), {}, None))
 
 
 class D02NameCap(unittest.TestCase):
@@ -2484,7 +2480,7 @@ class D02NameCap(unittest.TestCase):
                  "text > jumble.capmap.threshold.set N_c >= 50", "chord Enter", "wait 3000 ms"]
         # Local is never empty (owner, 26 November 2026): before the naming it draws the default cap C1 and says so.
         unnamed = [[panel, "no cap named"], ["view:Local", "▸ Named cap · 0"], ["view:Local", run.LOCAL_DEFAULT]]
-        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"], ["view:Local", "▸ Named cap · 1"]]
+        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps · 30 in a script"], ["view:Local", "▸ Named cap · 1"]]
         tier1 += [["view:Local", str(row[key])] for key in ("In_c", "Out_c", "A_c", "N_c")]
 
         def dumps(count=counts, empty=False, kept=30):
@@ -2721,7 +2717,7 @@ class D02Documents(unittest.TestCase):
         editor = text(PROJECT / "Editor" / "EditorPanel.cs")
         self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
         self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
-        self.assertIn("public void Typed() => _services?.Field.Read();", adapter)
+        self.assertIn("public void Typed() => _services?.Field.Typed();", adapter)
 
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
@@ -2811,7 +2807,7 @@ class D02Q3b(unittest.TestCase):
         record = json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300" / "cap-150.json"))
         kept = run.q3b_kept(record)
         self.assertEqual([line.startswith("not checked:") for line in kept], [True, False, True, False, True, False, True, False])
-        self.assertEqual(kept[0], "not checked: C151·1 C151·2")
+        self.assertEqual(kept[0], "not checked: C151(ad)(bc) C151(acb)")
         lines = [["view:Local", f"▾ Twist check · {len(kept)}"]] + [["view:Local", line] for line in kept if line.startswith("not")]
 
         closed = [["view:Local", f"▸ Twist check · {len(kept)}"]]
@@ -2916,8 +2912,9 @@ class D02Repair(unittest.TestCase):
                  ("#", "first turn", "neighbour's turn", "last turn", "ΔN", "1", "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)", "-434")]
 
         letters = {s["row"]: s for s in record["repair_steps"]}[2]["letters"]
-        # The dump's word holds the caps' IDs; Local shows the same letters by their cells.
-        staged, shown = ("[" + " ".join(f"{c}·{i}" for c, i in ((write(cap), item) for cap, item in letters)) + "]" for write in (str, run.cell_name))
+        # The dump's word holds the caps' IDs; Local shows the same letters as turns.
+        staged, shown = ("[" + " ".join(write(cap, item) for cap, item in letters) + "]"
+                         for write in (lambda cap, item: f"{cap}·{item}", run.menu_turn))
 
         def dumps(picks=(2,), opened_focus=0, unasked=0, said=shown):
             out = [{"do": do, "lines": []} for do in run.REPAIR_STEPS]
@@ -2944,7 +2941,7 @@ class D02Repair(unittest.TestCase):
         wrong = dumps()
         wrong[run.REPAIR_STEPS.index("wait 801 ms")]["overlay"]["trace_cap"] = 150
         self.assertEqual(len(run.expect_repair(wrong, {}, "wj-ia-300")), 1)
-        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151·1 C216·21 C151·1]"))
+        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151(ad)(bc) C216(0a)(bd) 180° C151(ad)(bc)]"))
         self.assertEqual(len(run.expect_repair(dumps(said=staged), {}, "wj-ia-300")), 1)
 
     def test_the_repair_key_route_expectation(self):
@@ -4364,7 +4361,7 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertTrue(place.splitlines()[2].strip().startswith("if (holding > 0) { placeDue = true; return; }"))
         self.assertIn("if (holding > 0 && --holding == 0 && placeDue) { placeDue = false; Place(); }", host)
         surface = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleSurface.cs")
-        self.assertEqual(surface.count("RefreshOrHold();"), 7)  # six setters and the section counts
+        self.assertEqual(surface.count("RefreshOrHold();"), 8)  # seven setters and the section counts
         readouts = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleReadouts.cs")
         self.assertIn("if (ReferenceEquals(t, shownTokens) && SameShape(slots))", readouts)
         shell = text(PROJECT / "Shell.cs")
@@ -4462,8 +4459,8 @@ class OverlayShellTests(unittest.TestCase):
                 self.assertEqual(adapter.count(joint.format(way)), 1, joint.format(way))
         # Keep and put back are the solver's press, by the row that the palette runs too.
         self.assertIn("_sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));", adapter)
-        # Safe mode stays on the screen after its notice is gone.
-        self.assertIn('SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, "severity.warning", OverlaySession.SafeModeLine)', adapter)
+        # Safe mode stays on the screen, in the band above the views.
+        self.assertIn("States.Say(Special.SafeMode, StateBand.SafeMode(Session.SafeMode, OverlaySession.SafeModeLine)", adapter)
         # A drop and both kinds of divider tell of the drag.
         self.assertEqual((frame.count("split.DragEnded += () =>"), frame.count("TellDrag(split);")), (2, 2))
         self.assertIn("frame.DragBegins();\n        bool dropped = Release(drop);\n        frame.DragEnds();\n        return dropped;", drag)
@@ -4612,15 +4609,15 @@ class K2P2Lifecycle(unittest.TestCase):
         run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
         self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
                       'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
-        # Without that press only the row that needs none is sent: session.resume, and the solve that the start names.
+        # Without that press only rows that need none are sent: session.resume, session.practice when nothing is lost (B-42), and the solve that the start names.
         self.assertIn("if (command is Resume or Exit)", run)
-        self.assertEqual(run.count("Send("), 1)
+        self.assertEqual(run.count("Send("), 2)
         self.assertLess(run.index("Confirmed("), run.index("Send(command, given)"))
         self.assertEqual(self.model.count(" Confirmed("), 2)
         # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
         confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
         self.assertEqual(confirmed.count("Send("), 2)
-        self.assertEqual(self.model.count("Send("), 5)
+        self.assertEqual(self.model.count("Send("), 6)
         self.assertIn("return Send(Resume, folder, start: true);", self.model)
         self.assertEqual(self.model.count(".Choose("), 1)
         self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given, drops)"))
@@ -4953,6 +4950,9 @@ class ControlRows(unittest.TestCase):
         "Scene look": "theme.select takes the family and its look in one argument; this is the look alone",
         "HighContrast": "the draft row appearance.high_contrast.set",
         "PieceButtons": "the draft row appearance.piece_buttons.set",
+        "Names of buttons": "window setting for short names below icons (until I know them / always / never), kept in settings.json",
+        "ButtonNamesReset": "resets the window's per-button use counts back to zero so short names show again",
+        "EdgeSigns": "a setting of the look, kept as the others are; the row view.mark.next goes to a mark without it",
         "the two bodies to nudge": "a picture in the window for a new solve, with no state",
         "the window after a whole solve": "it follows an event of the session (T-13); its marks are reward.set's",
         "the position in an open replay": "a gesture of that view, like its camera; view.preview.scrub moves a preview only",
@@ -5015,12 +5015,12 @@ class ControlRows(unittest.TestCase):
         panel = self.sources["AppearancePanel.cs"]
         named = set(re.findall(r'\bChoice\("([^"]+)"', panel)) | set(re.findall(r'\bName = "(\w+)"', panel)) - {"AppearancePanel"}
         named |= {{"SettingsList.RewardsControl": "Rewards", "SettingsList.MarkControl(occasion)": "Rewards of one moment",
-                   "SettingsList.ButtonsControl": "PieceButtons"}[name] for name in re.findall(r"\bName = (SettingsList\.(?!ChoiceControl)\w+(?:\(\w+\))?)", panel)}
+                   "SettingsList.ButtonsControl": "PieceButtons", "SettingsList.SignsControl": "EdgeSigns"}[name] for name in re.findall(r"\bName = (SettingsList\.(?!ChoiceControl)\w+(?:\(\w+\))?)", panel)}
         named |= {"Knob"} if 'slider.Name = id + "Knob"' in panel else set()
         known = {control for control, *_ in self.CONTROLS} | self.NO_ROW.keys()
         self.assertEqual(named - known, set(), "a control of the panel has no row and no reason")
         self.assertLessEqual({"Rewards", "Rewards of one moment", "ReducedMotion", "HighContrast", "PieceButtons", "Knob"}, named)
-        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 9, "a control of the panel has no name")
+        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 10, "a control of the panel has no name")
         self.assertEqual([name for name, why in {**self.WINDOW_ROWS, **self.NO_ROW}.items() if len(why) < 30], [], "an exception without a reason")
 
     def test_a_program_is_refused_the_settings(self):

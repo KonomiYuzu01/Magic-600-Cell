@@ -659,7 +659,7 @@ internal static partial class Program
         string Key(string row, params string[] from) { list.From = from.Length == 0 ? null : from; return list.Rows(row).First(one => one.Command == row && one.Argument == null).Keys; }
         Equal((Key("operation.preview", "global"), Key("operation.execute", "global")), ("Shift+Enter", "Ctrl+Enter")); Equal((Key("operation.preview", "editor", "global"), Key("operation.execute", "editor", "global")), ("Ctrl+Enter", "Ctrl+Shift+Enter"));
         // A key that runs another row there is not named, nor one of a place where the solver is not.
-        Equal((Key("view.reset", "local-view", "global"), Key("view.reset", "global-view", "global"), Key("view.global", "global"), Key("view.global", "local-view", "global")), ("", "R", "", "G"));
+        Equal((Key("view.reset", "local-view", "global"), Key("view.reset", "global-view", "global"), Key("view.global", "global"), Key("view.global", "local-view", "global")), ("R", "R", "", "G"));
         Equal(Key("operation.preview"), "Ctrl+Enter, Shift+Enter", "a host that does not say where");
         // The place is taken before the list has the keys, and the editor's text is one.
         Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("{ if (!key.ShiftPressed) Accept(); }", StringComparison.Ordinal), "the preview's key runs the highlighted row");

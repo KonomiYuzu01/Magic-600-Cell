@@ -13,7 +13,7 @@ What is not frozen:
 
 ## The record
 
-ADR-D01 is one record in four revisions, plus its dependency list:
+ADR-D01 is one record in five revisions, plus its dependency list:
 
 | File | Revision | Items |
 | --- | --- | --- |
@@ -21,9 +21,10 @@ ADR-D01 is one record in four revisions, plus its dependency list:
 | [ADR-D01-rev4-solving-surface.md](ADR-D01-rev4-solving-surface.md) | 4: the solving surface (section 15) | ADR-D01.61 to .78 |
 | [ADR-D01-rev5-documents.md](ADR-D01-rev5-documents.md) | 5: documents and the log file | ADR-D01.79 to .84 |
 | [ADR-D01-rev6-a6-fixes.md](ADR-D01-rev6-a6-fixes.md) | 6: fixes from the A6 review and its re-check | amends .1 to .84 |
+| [ADR-D01-rev7-owner-picks.md](ADR-D01-rev7-owner-picks.md) | 7: the owner's picks after run 1 | amends .2 to .82; adds .85 to .88; amends clauses of ADR-D02 and ADR-D03 |
 | [ADR-D01-dependencies.md](ADR-D01-dependencies.md) | the product dependencies the owner approved on 22 November 2026 | |
 
-Where two revisions differ, the later one wins: 6 over 5, 5 over 4, and 4 over 3a. Earlier files were not edited in
+Where two revisions differ, the later one wins: 7 over 6, 6 over 5, 5 over 4, and 4 over 3a. Revision 7 also wins over ADR-D02 and ADR-D03 where they differ from it. Earlier files were not edited in
 place. They were written as private drafts and are published at A7 unchanged in substance. Only two kinds of edit
 were made for publication:
 - The status lines were updated.

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Magic600.Chrome;
@@ -14,6 +15,9 @@ internal interface IViewsAdapter : IShellAdapter
 
     /// <summary>Whether a script waits for a click, as the views last read it.</summary>
     bool Waits { get; }
+
+    /// <summary>The marks of a script that stand on the puzzle now.</summary>
+    IReadOnlyList<PuzzleMark> Marked { get; }
 }
 
 internal static partial class ShellAdapters
@@ -41,6 +45,8 @@ internal sealed class ViewsAdapter : IViewsAdapter
     private (string Row, UserEvent? By)? _wish;
 
     public string? Missing => null;
+
+    public IReadOnlyList<PuzzleMark> Marked => _marks.Shown;
 
     public bool Handles(string command, string? argument) => _seat != null && (command == AgainRow || command == OwnView.PoseTreeRow);
 
@@ -115,6 +121,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _view.Forget();
         if (_seat is { } seat && _panel is { } panel)
         {
+            Tell(seat);
             seat.Frame.Recoloured -= panel.Refresh;
             seat.Frame.Recoloured -= Undress;
             seat.Frame.Rebuilt -= Undress;
@@ -132,6 +139,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (_view.Follow(host))
         {
             panel.Refresh();
+            Tell(seat);
         }
         Pick(library, seat, panel);
         _marks.Step(seat, _view, adopted);
@@ -194,6 +202,9 @@ internal sealed class ViewsAdapter : IViewsAdapter
     }
 
     private void Undress() => _line = null;
+
+    // Q1.4: the band above the views says that a script's drawing is out of date. The panel beside them says why.
+    private void Tell(AdapterSeat seat) => seat.Frame.States.Say(Special.Drawing, StateBand.Drawing(_view.Stale), () => seat.Frame.RunRow(AgainRow));
 
     public bool Waits => _view.Asks != null;
 
@@ -294,6 +305,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (_view.Follow(host))
         {
             panel.Refresh();
+            Tell(seat);
         }
         if (_view.Again is not { } row)
         {

@@ -61,13 +61,13 @@ internal static partial class Program
     // The field of a long word swallowed every key but Tab and Esc.
     private static void K2TidyALongWordsFieldKeepsTheKeysOfATextOnly()
     {
-        foreach (string key in new[] { "F1", "F6", "F12", "Shift+F6", "Ctrl+F6", "Alt+F4", "Ctrl+S", "Ctrl+B", "Ctrl+Shift+S", "Ctrl+Space", "Ctrl+1", "Ctrl+Alt+Z", "Ctrl+Alt+Y" }) Check(!KeyMapModel.FieldKeeps(key), key + " does not reach the window");
+        foreach (string key in new[] { "F1", "F6", "F12", "Shift+F6", "Ctrl+F6", "Alt+F4", "Ctrl+K", "Ctrl+S", "Ctrl+B", "Ctrl+Shift+S", "Ctrl+Space", "Ctrl+1", "Ctrl+Alt+Z", "Ctrl+Alt+Y" }) Check(!KeyMapModel.FieldKeeps(key), key + " does not reach the window");
         // What a text takes stays with it: nothing here turns the puzzle, undoes a turn, previews or commits.
         foreach (string key in new[] { "J", "Shift+J", "F", "1", "Kp 1", "Space", "Slash", "Shift+Slash", "Enter", "Kp Enter", "Shift+Enter", "Ctrl+Enter", "Ctrl+Shift+Enter", "Ctrl+Kp Enter", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A",
             "Left", "Ctrl+Left", "Ctrl+Shift+Right", "Home", "Ctrl+End", "PageUp", "Delete", "Ctrl+Delete", "Backspace", "Ctrl+Backspace", "Shift+Insert", "Ctrl+Insert", "Alt+N", "Shift+N" }) Check(KeyMapModel.FieldKeeps(key), key + " leaves the text");
-        // Every row that a typing key, Enter or Ctrl+Z runs in the window is among those kept.
+        // Every row that a typing key, Enter or Ctrl+Z runs in the window is among those kept (Q3.2: Ctrl+K reaches the finder everywhere).
         string[] keys = JsonDocument.Parse(Read("data/design/keymap.json")).RootElement.GetProperty("bindings").EnumerateArray().Select(row => row.GetProperty("key").GetString()!).ToArray(); Check(keys.Contains("Ctrl+Z") && keys.Contains("Shift+Enter"), "the fixture: the window's keys");
-        foreach (string key in keys.Where(key => !key.StartsWith("Ctrl+Alt+", StringComparison.Ordinal) && !Regex.IsMatch(key, @"\AF\d+\z"))) Check(KeyMapModel.FieldKeeps(key), key + " runs its row out of the text");
+        foreach (string key in keys.Where(key => key != "Ctrl+K" && !key.StartsWith("Ctrl+Alt+", StringComparison.Ordinal) && !Regex.IsMatch(key, @"\AF\d+\z"))) Check(KeyMapModel.FieldKeeps(key), key + " runs its row out of the text");
     }
 
     // A box of the research pane was lost when its line was scrolled out of sight, and the next keys went to the puzzle.

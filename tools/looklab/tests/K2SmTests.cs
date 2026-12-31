@@ -75,9 +75,11 @@ internal static partial class Program
         // A puzzle that the solver named with the row is the one that the card begins with, and can still be changed there.
         (K2P2Host named, SessionLifecycle typed) = K2P2Open(); typed.Run(SessionLifecycle.New, "Jumble-On", UserEvent.Click("command palette")); Equal((typed.Question!.Puzzle, SmCard(typed).Chosen.Puzzle), (SessionLifecycle.Jumbling, SessionLifecycle.Jumbling));
         typed.Choose(typed.Question, SessionLifecycle.Standard); typed.Run(SessionLifecycle.New, SessionLifecycle.ConfirmArgument, K2P2Press); Equal(named.Arg("puzzle"), SessionLifecycle.Standard);
-        // No other row asks for a puzzle. A practice copy and a measured run answer as before.
-        (K2P2Host host2, SessionLifecycle life2) = K2P2Open(); foreach (var (row, argument) in new[] { (SessionLifecycle.Reset, (string?)null), (SessionLifecycle.Practice, @"C:\f\fixture.json") }) { Equal(life2.Run(row, argument, UserEvent.Key("Enter")).End, SolveEnd.Asked); Equal((life2.Question!.Puzzle, life2.Choose(life2.Question, SessionLifecycle.Jumbling)), (null, null), row + " asks for a puzzle"); }
-        Equal(life2.Run(SessionLifecycle.Practice, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched); Equal((life2.Run(SessionLifecycle.New, null, K2P2Press), life2.Question), (new SolveCall(SolveEnd.Refused, SessionLifecycle.InPractice), null)); Equal(host2.Rows.Count, 1);
+        // No other row asks for a puzzle. A practice copy without losses opens directly (B-42), and a measured run answers as before.
+        (K2P2Host host2, SessionLifecycle life2) = K2P2Open();
+        Equal(life2.Run(SessionLifecycle.Reset, null, UserEvent.Key("Enter")).End, SolveEnd.Asked); Equal((life2.Question!.Puzzle, life2.Choose(life2.Question, SessionLifecycle.Jumbling)), (null, null), "reset asks for a puzzle");
+        life2.Decline();
+        Equal(life2.Run(SessionLifecycle.Practice, @"C:\f\fixture.json", UserEvent.Key("Enter")).End, SolveEnd.Switched); Equal((life2.Run(SessionLifecycle.New, null, K2P2Press), life2.Question), (new SolveCall(SolveEnd.Refused, SessionLifecycle.InPractice), null)); Equal(host2.Rows.Count, 1);
         var measured = new SessionLifecycle(new K2P2Host(), @"C:\menu.json"); measured.Begins(true, @"C:\run"); Equal((measured.Run(SessionLifecycle.New, null, K2P2Press), measured.Question), (new SolveCall(SolveEnd.Refused, SessionLifecycle.MeasuredRun), null));
     }
 

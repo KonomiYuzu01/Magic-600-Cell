@@ -270,7 +270,7 @@ internal static partial class Program
         var kept = new KeptChecks(new ReleaseRecord(), 65, 2); slice.Check(2, kept.Release(asked.Item), 0);
         Check(slice.Judge(65, 2, kept, turn => SliceAnswer.Read(K2P7No(65, "7,1000,9"), turn.Twist.Item)), "the verdict is not taken");
         string line = slice.Line(65, true, true, 0, slice.Bar(CapClass.Blocked));
-        Check(line.StartsWith("Cut slice at cap C66: blocked, so no turn preview · press Down to see which pieces cross the cut", StringComparison.Ordinal) && line.EndsWith("Twist 1 cannot turn: 3 pieces cross the cut.", StringComparison.Ordinal), line);
+        Check(line.StartsWith("Cut slice at cap C66: blocked, so no turn preview · press Down to see which pieces cross the cut", StringComparison.Ordinal) && line.EndsWith("C66(ad)(bc) cannot turn: 3 pieces cross the cut.", StringComparison.Ordinal), line);
         Equal(slice.Crossing, "Pieces that cross the cut: " + string.Join(" ", new[] { 7, 1000, 9 }.Select(OrbitAtlas.Piece)));
         // No preview, but no piece in the way: a lock is the reason, and the release asks for nothing.
         Check(slice.Bar(CapClass.AtFloor).Contains("a protected piece would move", StringComparison.Ordinal) && !slice.Bar(CapClass.AtFloor).Contains("blocked", StringComparison.Ordinal), "a lock is called a crossing");
@@ -515,7 +515,7 @@ internal static partial class Program
         // While the next state's numbers are on their way a row has the fields that it had.
         IReadOnlyList<ReadoutSlot> waits = GlobalTotals.Pending.Slots("seams", "above 6"); Equal((ReadoutSlot.Known(waits, shown).Count, ReadoutSlot.Known(waits, all).Count, ReadoutSlot.Known(waits).Count), (9, 10, 10));
         var blocked = new CapReadout(57, Numeral.Undefined, Numeral.Undefined, Numeral.Undefined, Numeral.Undefined, Numeral.Undefined, Numeral.Of(3));
-        Equal(ReadoutSlot.Line(ReadoutSlot.Known(blocked.Slots("seams"))), "cap C58 · u 3", "a blocked cap");
+        Equal(ReadoutSlot.Line(ReadoutSlot.Known(blocked.Slots("seams"))), "cap C58 57 · u 3", "a blocked cap");
         string host = Read("app/Chrome/Ui/JumbleHost.cs");
         foreach (string row in new[] { "Shown(value.Slots(unit, above), totals)", "Shown(named.Slots(unit), cap)", "Samples ? slots : ReadoutSlot.Known(slots, before);" })
             Check(host.Contains(row, StringComparison.Ordinal), "a row of the solver's start: " + row);

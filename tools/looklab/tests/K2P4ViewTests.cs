@@ -70,8 +70,7 @@ internal static partial class Program
             Check(!line.Contains("ShellJumble.On", StringComparison.Ordinal), "Reset view asks for the D02 switch: " + line.Trim());
         // With no reason the key is the window's, with a session open as without one. A reason would hand R to the session,
         // whose own R names a grip (rust/c600-command/tests/keymap.rs, HELD).
-        string key = Keymap.Parse(Read("data/design/keymap.json"), LabRegistry()).Bindings.Single(b => b.Command == CameraRows.ResetRow).Key;
-        Equal(key, "R");
+        Sequence(Keymap.Parse(Read("data/design/keymap.json"), LabRegistry()).Bindings.Where(b => b.Command == CameraRows.ResetRow).Select(b => b.Key + " " + b.Context), new[] { "R global-view", "R local-view" });
         foreach (bool session in new[] { true, false })
             Check(SessionRows.ChromeTakes(CameraRows.ResetRow, CameraRows.ResetReason(null, false), session, false, "KeyR"), "R in Global goes to the session's router");
     }

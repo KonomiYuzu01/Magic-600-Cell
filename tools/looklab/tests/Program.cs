@@ -522,6 +522,9 @@ internal static partial class Program
         tests.AddRange(K2InsteadTests());
         // K2: where a piece is now, the buttons beside the selected one, and the working orbit.
         tests.AddRange(K2PieceTests());
+        // K2: the owner's answers of 31 December on the solving window.
+        tests.AddRange(K2SolvingTests());
+        tests.AddRange(K2SignsTests());
         // K2: the places for the live solve's missing parts, which leave the window as it is while nothing is in them.
         tests.AddRange(K2PlacesTests());
         tests.AddRange(K2ResearchTests());
@@ -531,11 +534,13 @@ internal static partial class Program
         tests.AddRange(K2StripTests());
         // K2: what a solver could not see or read in a small window.
         tests.AddRange(K2RoomTests());
-        tests.AddRange(K2PanelsTests()); tests.AddRange(K2NumbersTests()); tests.AddRange(K2NoticeTests());
+        tests.AddRange(K2PanelsTests()); tests.AddRange(K2NumbersTests()); tests.AddRange(K2NoticeTests()); tests.AddRange(K2FrameTests());
         tests.AddRange(A8Tests());
         // K2 gap package 6: one orbit of the open solve, opened on the rail.
         tests.AddRange(K2OrbitPageTests());
         tests.AddRange(K2FindTests());
+        // The answers of 31 December 2026 that the program says in words: the filter as a sentence, the record, the two names of a cap.
+        tests.AddRange(K2SayTests());
         // K2: a command opens the panel that it needs, and the fields that take plain keys.
         tests.AddRange(K2RevealTests());
         // K2 gap package 7: the draft of the open solve.
@@ -602,6 +607,12 @@ internal static partial class Program
         tests.AddRange(K2LookupTests());
         // k2-small: six small things in the window.
         tests.AddRange(K2SmallTests());
+        // k2-b-finder: Q3.3 (in-place forms, prerequisites, CallLine round-trip) and Q3.2 (unified finder, Ctrl+K).
+        tests.AddRange(K2FinderTests());
+        // k2-b-names (Q3.1): short names under icon buttons until used five times, setting, deferral, fallback, and orbit rail words.
+        tests.AddRange(K2NamesTests());
+        // k2-b-days: Q13.4, B-41, B-42, B-40, B-22.
+        tests.AddRange(K2DaysTests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

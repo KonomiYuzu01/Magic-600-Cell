@@ -69,6 +69,9 @@ public sealed class FileChoice
     private object? standing;
     private bool leaving, waited;
     public string? Folder { get; private set; }
+    /// <summary>Whether the system's dialog itself asked about the file that it answers with, so that it may be replaced: true only while a Save's answer is taken, for the path as
+    /// the dialog gave it and a file that is there then. One that comes later was not asked about.</summary>
+    public bool DialogConfirmed { get; private set; }
 
     public FileChoice(Showing show, string? folder = null, Action<string>? keep = null) => (this.show, Folder, this.keep) = (show, folder, keep);
 
@@ -112,7 +115,10 @@ public sealed class FileChoice
             if (paths.Count == 0) return;
             string? used = question.Ask == FileAsk.Folder ? paths[0] : Path.GetDirectoryName(paths[0]);
             if (!string.IsNullOrEmpty(used) && used != Folder) keep?.Invoke(Folder = used);
-            chosen(paths.Select(path => question.Named(path, kind)).ToArray());
+            string[] named = paths.Select(path => question.Named(path, kind)).ToArray();
+            DialogConfirmed = question.Ask == FileAsk.Save && named.Length == 1 && string.Equals(named[0], paths[0], PathOrder) && File.Exists(named[0]);
+            try { chosen(named); }
+            finally { DialogConfirmed = false; }
         });
         if (why != null) standing = null;
         return why;

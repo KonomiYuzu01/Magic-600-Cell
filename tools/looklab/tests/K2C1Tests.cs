@@ -949,7 +949,7 @@ internal static partial class Program
         {
             "Key F6: Theme: next of the six presets → unbound", "Key F9: unbound → tool.mine.count", "Layout Gallery: views side by side", "Layout Mine: new", "Layout Old: removed", "Layout Learn: views stacked",
             "Layout Script: panes rearranged", "Layout solve: Solve → Puzzle", "Density: Compact → Comfortable", "Contrast (Graphite): 1.000 → 1.100", "Colour of state.stale (Paper): shipped → 0.5 0.12 80",
-            "Key C (pointer over Global): Show or hide 600-cell frame → unbound", "panels.mine: changed",
+            "Key C (with Global chosen): Show or hide 600-cell frame → unbound", "panels.mine: changed",
             // Of the file's entries, those that no line above says: one that stands already, and one that is not in force.
             "Theme: Graphite", "Contrast (Paper): 1.000", "Not in use: tools.residuals: tool replacements are not in this build",
         };

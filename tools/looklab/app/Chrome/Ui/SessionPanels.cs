@@ -44,8 +44,16 @@ internal static class SessionWidgets
     {
         Button button = ChromeWidgets.Tool("", tooltip, toggle, variation);
         ChromeIcons.Apply(button, command, tokens, tokens.Px("icon.small"), place, textSize);
-        if (text != null) { button.Text = text; button.RemoveThemeFontOverride("font"); }
+        if (text != null) { IconMark.Drop(button); button.Text = text; button.RemoveThemeFontOverride("font"); }
         button.Pressed += pressed;
+        return button;
+    }
+
+    // Q3.1: an icon button that is no command row, with its short name. Its icon is its key, and a press is a use.
+    public static Button Named(string icon, string word, string tooltip, TokenSet tokens, Action pressed)
+    {
+        Button button = Tool(icon, tooltip, tokens, () => { tokens.ButtonNames.Use(icon); pressed(); });
+        ChromeIcons.Named(button, icon, tokens, tokens.Px("icon.small"), icon, word);
         return button;
     }
 
@@ -162,6 +170,8 @@ public sealed partial class CommitBar : PanelContainer
     private bool? shownSettling;
     // Why the commit is off, as the bar says it.
     private string? shownWhy;
+    // Whether the commit is on has changed.
+    public event Action? Allowed;
     private Control? lamp;
     public bool Settling => shownSettling == true;
     // The acceptance run of 8 December 2026 (A8): a click on Commit said what it committed only in the frame's notice,
@@ -170,10 +180,14 @@ public sealed partial class CommitBar : PanelContainer
     public string? LastCommit { get; private set; }
     public void Committed(string? line) { LastCommit = string.IsNullOrWhiteSpace(line) ? null : line; Refresh(); }
 
+    // K2 (the owner, 31 December 2026, Q5.1): the check list that opens over the bar before a commit.
+    public CheckListUi Look { get; }
+    public override void _Notification(int what) { if (what == NotificationTransformChanged || what == NotificationResized) Look?.Place(); }
+
     public CommitBar(PreviewModel model, Func<TokenSet> tokens)
     {
         Model = model; this.tokens = tokens; Name = "CommitBar"; ThemeTypeVariation = "BarBottom";
-        AddChild(row); model.Changed += Follow; model.Refusing += () => ShowRefusal(refusal, model); Refresh();
+        AddChild(row); AddChild(Look = new CheckListUi(model, tokens, this)); SetNotifyTransform(true); model.Changed += Follow; model.Refusing += () => ShowRefusal(refusal, model); Refresh();
     }
 
     // K2 P4-05: what the preview is called now, and why the last press about it did nothing, where that press was made.
@@ -234,6 +248,7 @@ public sealed partial class CommitBar : PanelContainer
         (shownSettling, shownWhy) = (settling, refusal);
         // What held the last press back is over.
         if (!settling) Model.Refuse(null);
+        Safe.Raise(Allowed);
         TokenSet t = tokens();
         (string text, string colour) = settling ? ("settling", "text.dim") : Said(p);
         if (IsInstanceValid(State))
@@ -379,6 +394,7 @@ public sealed partial class CommitBar : PanelContainer
             else if (!p.WholeOnly)
                 row.AddChild(Gate(SessionWidgets.FaceTool(LibraryModel.SaveRow, "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
             if (Model.Working == null) row.AddChild(Gate(SessionWidgets.FaceTool("operation.preview.cancel", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), textSize: true), "operation.preview.cancel"));
+            if (Look.Switch(p) is { } list) row.AddChild(list);
             string? prefix = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : null;
             Commit = SessionWidgets.FaceTool("operation.execute", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,
                 () => Safe.Raise(Command, "operation.execute", null), text: prefix, textSize: true);
@@ -402,6 +418,7 @@ public sealed partial class CommitBar : PanelContainer
         Commit.Name = "CommitButton"; row.AddChild(Commit);
         row.AddChild(new VSeparator()); row.AddChild(Tools);
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
+        Look.Follow(true);
     }
 }
 
@@ -1043,7 +1060,7 @@ public sealed partial class HistoryPanel : VBoxContainer
         Label label = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill; label.TooltipText = name; words.AddChild(label);
         if (detail.Length > 0) words.AddChild(ChromeWidgets.Text(detail, "MicroLabel", true));
         line.AddChild(words);
-        Button here = rollRow is { } rolled ? Gate(SessionWidgets.FaceTool(rolled.Command, "Roll to here", t, roll), rolled.Command, rolled.Argument) : SessionWidgets.Tool("history.roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(here);
+        Button here = rollRow is { } rolled ? Gate(SessionWidgets.FaceTool(rolled.Command, "Roll to here", t, roll), rolled.Command, rolled.Argument) : SessionWidgets.Named("history.roll", "Roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(here);
         return holder;
     }
 }

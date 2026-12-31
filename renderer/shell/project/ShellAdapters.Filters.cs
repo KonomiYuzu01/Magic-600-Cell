@@ -61,7 +61,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _seat = seat;
         _host = new Asked(seat);
         _panel = new D02.ShellFilter(_filter, () => seat.Frame.Tokens, act => Pressed(act, UserEvent.Click("focus layer")), WorkingOrbit,
-            () => Look is { } look ? FilterRest.Word(look) : "", way => SetRest(way));
+            () => Look is { } look ? FilterRest.Said(look) : "", way => SetRest(way));
         var dock = new VBoxContainer { Name = "FocusLayerDock" };
         dock.AddChild(_panel);
         // The jumbled puzzle has an editor of its own in the same dock, which goes on as it is. It counts a sample's pieces, so
@@ -101,6 +101,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _filter.Forget();
         if (_seat is { } seat)
         {
+            seat.Frame.States.Say(Special.Filter, null);
             seat.Feed.Received -= Received;
             seat.Frame.Recoloured -= Redraw;
             seat.Frame.Rebuilt -= Dress;
@@ -132,7 +133,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         Dress();
         if (_signed == null)
         {
-            _seat?.Frame.Say("Pieces outside a focus layer: " + FilterRest.Word(look));
+            _seat?.Frame.Say("Pieces outside a focus layer: " + FilterRest.Said(look));
         }
     }
 
@@ -230,11 +231,13 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         if (sign != _signed)
         {
             _signed = sign;
+            // Q1.4: the band above the views says it, and its button shows every piece again.
+            _seat?.Frame.States.Say(Special.Filter, StateBand.Filter(sign), () => Pressed(host => _filter.Everything(host), UserEvent.Click("focus layer band")));
             Dress();
         }
     }
 
-    // Both views say that a focus layer is on, and whether their picture is of an earlier state.
+    // While a focus layer is on, both views have the button for the pieces outside it.
     private void Dress()
     {
         foreach (var old in _signs.Where(GodotObject.IsInstanceValid))
@@ -258,7 +261,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             entry.SetMeta(Sign, true);
             entry.Pressed += Open;
         }
-        if (_signed is not var (text, token, more))
+        if (_signed == null)
         {
             return;
         }
@@ -268,15 +271,11 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             {
                 continue;
             }
-            var chip = SessionWidgets.Chip(text, seat.Frame.Tokens.C(token), more);
-            chip.Name = Sign;
-            view.Tools.AddChild(chip);
-            _signs.Add(chip);
             if (Look is not { } look)
             {
                 continue;
             }
-            var rest = ChromeWidgets.Tool(FilterRest.Word(look), FilterRest.Tip);
+            var rest = ChromeWidgets.Tool(FilterRest.Said(look), FilterRest.Tip);
             rest.Name = Sign + "Rest";
             rest.Pressed += () => SetRest(null);
             view.Tools.AddChild(rest);
@@ -284,11 +283,13 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
     }
 
-    private void Open()
+    private void Open() => Open(false);
+
+    private void Open(bool expression)
     {
         if (_seat is { } seat && _panel is { Visible: true } panel)
         {
-            seat.Frame.RevealAndFocus(DockSide.Right, Panel, panel.First);
+            seat.Frame.RevealAndFocus(DockSide.Right, Panel, expression ? panel.Expression : panel.First);
         }
     }
 
@@ -302,7 +303,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         SolveFilterRows.Working => SolveFilter.WorkingOrbit(argument, out _),
         SolveFilterRows.Save => _filter.NoSave ?? (string.IsNullOrWhiteSpace(argument) ? "it needs a name" : null),
         SolveFilterRows.Preview => argument is { Length: > 0 } || _filter.NoText == null || _filter.NoConditions == null ? null : "it needs an expression, as in O30 & unsolved",
-        SolveFilterRows.Layer => argument == null ? _filter.NoLayer : "the Focus layer panel takes the cell and the layer",
+        SolveFilterRows.Layer => argument == null ? _filter.NoLayer : "the sentence of the Focus layer panel takes the cell and the layer",
         // What is applied is the count that the solver sees.
         SolveFilterRows.Apply => _panel?.Drawn == null ? "the Focus layer panel shows no count of the present state" : null,
         _ => null,
@@ -377,7 +378,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
                 Pressed(host => _filter.Apply(host, count), asked);
                 break;
         }
-        Open();
+        Open(command == SolveFilterRows.Edit);
     }
 
     // "unsolved-in-orbit O30", with "working" for the working orbit, or without the orbit where exactly one is chosen on the panel.

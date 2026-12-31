@@ -5,7 +5,8 @@ using System.Linq;
 namespace Magic600.Chrome;
 
 // K2 P2: who gets a key or a drag, by the owner's picks of 25 December 2026 (B1.3, B1.5, B1.6, B1.7). They stand over
-// ADR-D01.19, ADR-D03.30 and ADR-D03.50 (keys went to the view under the pointer) and over ADR-D03.53 (with nothing open
+// ADR-D01.19, ADR-D03.30 and ADR-D03.50 (keys went to the view under the pointer; since the owner's answer Q2.2 of 31 December 2026
+// they do so nowhere any more, in a measured run and in Look Lab neither) and over ADR-D03.53 (with nothing open
 // the first Esc readied the stop of a job, also while a preview stood).
 //
 //   the keyboard is ...            | letter, digit          | Enter      | Esc        | every other key
@@ -49,6 +50,8 @@ public sealed class ViewChoice
     public const string Global = "Global", Local = "Local", GlobalRow = "view.global", LocalRow = "view.local", Choose = "choose";
     public string? Chosen { get; private set; }
     public string Last { get; private set; } = Global;
+    // Whether a view was chosen at all.
+    public bool Ever { get; private set; }
     public bool Kept { get; }
     public event Action? Changed;
 
@@ -57,7 +60,7 @@ public sealed class ViewChoice
     public void Take(string view)
     {
         if (Chosen == view) return;
-        Chosen = Last = view; Safe.Raise(Changed);
+        Chosen = Last = view; Ever = true; Safe.Raise(Changed);
     }
 
     public void End()
@@ -99,6 +102,10 @@ public sealed class InputRoutes
 
     // Whether a pointer press there gives up the view that was chosen: a view, its menu and a cell of the rail keep it.
     public static bool EndsChoice(PressOn on) => on is not (PressOn.View or PressOn.Menu or PressOn.Rail);
+
+    // Whether a press outside the views leaves the choice where it is: on a cell of the orbit rail and on the band of special states,
+    // since neither takes a key (Q2.2).
+    public static bool PressKeepsChoice(bool railCell, bool band) => railCell || band;
 
     // A letter or a digit by its name in the key map or, on another layout, by its place on the keyboard.
     public static bool Single(bool ctrl, bool alt, bool meta, string name, string? code) => !ctrl && !alt && !meta
@@ -206,18 +213,18 @@ public sealed class KeyGroup
 }
 
 // What one Esc does, from the inside out (B1.3): exactly one of these, the first that is there.
-public enum EscAct { PopUp, KeyMap, Tuning, Preview, Ready, Stop, Frame, Nothing }
+public enum EscAct { PopUp, KeyMap, Drawer, Tuning, Preview, Ready, Stop, Frame, Nothing }
 
 public static class EscOrder
 {
-    // popUp: an overlay; keyMap: the key map is pinned; tuning: a live change of the tuning panel; job: one runs; readied:
+    // popUp: an overlay; keyMap: the key map is pinned; drawer: a side panel lies over the views; tuning: a live change of the tuning panel; job: one runs; readied:
     // its stop is ready and the solver saw that; frame: focus mode or a maximised pair.
-    public static EscAct Next(bool popUp, bool keyMap, bool tuning, bool preview, bool job, bool readied, bool frame) =>
-        popUp ? EscAct.PopUp : keyMap ? EscAct.KeyMap : tuning ? EscAct.Tuning : preview ? EscAct.Preview
+    public static EscAct Next(bool popUp, bool keyMap, bool drawer, bool tuning, bool preview, bool job, bool readied, bool frame) =>
+        popUp ? EscAct.PopUp : keyMap ? EscAct.KeyMap : drawer ? EscAct.Drawer : tuning ? EscAct.Tuning : preview ? EscAct.Preview
         : job ? (readied ? EscAct.Stop : EscAct.Ready) : frame ? EscAct.Frame : EscAct.Nothing;
 
     // Whether something nearer than the preview is there, so that this Esc is not the preview's.
-    public static bool BeforePreview(bool popUp, bool keyMap, bool tuning) => Next(popUp, keyMap, tuning, true, false, false, false) != EscAct.Preview;
+    public static bool BeforePreview(bool popUp, bool keyMap, bool drawer, bool tuning) => Next(popUp, keyMap, drawer, tuning, true, false, false, false) != EscAct.Preview;
 }
 
 // A stop that is ready counts only once a frame has shown it, so an Esc that came before that frame stops nothing.

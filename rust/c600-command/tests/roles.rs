@@ -379,6 +379,55 @@ fn a_switch_lets_all_three_go_and_one_undo_brings_all_three_back() {
     assert_eq!(seen(&f.reopened()), after);
 }
 
+/// Never: an exchange of the buffers passes a state in which both stand at one place, takes two steps back, or is believed
+/// from a journal with other places than the two that stood there.
+#[test]
+fn the_buffers_change_places_in_one_action() {
+    let mut f = fixture();
+    let swap = || assign("swap", O33[1]);
+    f.done(SWITCH, orbit(33));
+    f.done(ASSIGN, assign("A", O33[0]));
+    f.refused(ASSIGN, swap(), code::NAMED_OBJECT_INVALID, "name both buffers first");
+    f.done(ASSIGN, assign("B", O33[1]));
+    f.refused(ASSIGN, assign("swap", O33[2]), code::NAMED_OBJECT_INVALID, "buffer B is not there any more");
+    let before = seen(&f.layer);
+    let order = f.done(ASSIGN, swap()) as usize;
+    assert_eq!(roles::buffers(&f.layer), [Some(O33[1]), Some(O33[0])]);
+    let after = seen(&f.layer);
+    assert_eq!(seen(&f.reopened()), after);
+    for change in [
+        (|tx| tx.records[0].value.as_mut().unwrap().payload = one("position", Value::Int(O33[2]))) as fn(&mut Transaction),
+        |tx| tx.records.truncate(1),
+        |tx| tx.caller = Caller::Runtime { run: "job-1".into() },
+        |tx| tx.confirm = true,
+    ] {
+        let mut store = f.layer.store().clone();
+        let at = store.log.iter().position(|tx| tx.records.len() == 2).unwrap();
+        change(&mut store.log[at]);
+        assert_eq!(reopen(store).recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
+    }
+    f.undo();
+    assert_eq!((seen(&f.layer), order > 0), (before, true));
+    f.redo();
+    assert_eq!(seen(&f.reopened()), after);
+}
+
+/// Never: letting the roles go costs the working orbit or a second step back, or is an action where none is named.
+#[test]
+fn the_roles_are_let_go_and_the_orbit_stays() {
+    let mut f = fixture();
+    f.roles_of_o33();
+    let before = seen(&f.layer);
+    f.done(SWITCH, orbit(33));
+    let roles = f.layer.roles().unwrap();
+    assert_eq!((roles.orbit, &roles.target, &roles.buffers), (Some(33), &None, &[None, None]));
+    f.refused(SWITCH, orbit(33), code::NAMED_OBJECT_INVALID, "O33 is the working orbit already");
+    let after = seen(&f.layer);
+    assert_eq!(seen(&f.reopened()), after);
+    f.undo();
+    assert_eq!(seen(&f.layer), before);
+}
+
 /// Never: a write that did not land, or of which nobody knows whether it did, leaves half a switch.
 #[test]
 fn a_switch_lands_whole_or_not_at_all() {
@@ -407,11 +456,14 @@ fn a_switch_lands_whole_or_not_at_all() {
 #[test]
 fn naming_what_stands_already_writes_nothing() {
     let mut f = fixture();
-    f.roles_of_o33();
+    f.done(SWITCH, orbit(33));
+    f.done(ASSIGN, assign("A", O33[0]));
     f.done(SWITCH, orbit(30));
     f.undo();
-    f.refused(SWITCH, orbit(33), code::NAMED_OBJECT_INVALID, "O33 is the working orbit already");
     f.refused(ASSIGN, assign("A", O33[0]), code::NAMED_OBJECT_INVALID, &format!("buffer A is at {} already", at(115)));
+    f.undo();
+    f.refused(SWITCH, orbit(33), code::NAMED_OBJECT_INVALID, "O33 is the working orbit already");
+    f.redo();
     f.redo();
     assert_eq!(roles::working_orbit(&f.layer), Some(30));
 }

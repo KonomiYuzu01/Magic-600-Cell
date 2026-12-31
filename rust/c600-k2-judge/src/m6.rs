@@ -491,10 +491,11 @@ pub fn m6(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture]
 }
 
 /// The panes of the original may move, since the solver opens the editor there. That writes the layout history and nothing of the solve.
+/// What they type there starts the program's own clock, which moves nothing either.
 fn unchanged(report: &Value, initial: &Value, prepared: u64) -> Check<Outcome> {
     if n(report, "exit")? != 0 { return Err(Unprovable) }
     let last = list(report, "entries")?.last().ok_or(Unprovable)?;
-    let panes = steps(report, prepared)?.all(|e| s(e, "history") == Ok("layout"));
+    let panes = steps(report, prepared)?.all(|e| s(e, "history") == Ok("layout") || s(e, "row").is_ok_and(|row| crate::m9::OWN.contains(&row)) && !moved(e));
     Ok(verdict(panes && last.get("after") == Some(initial)))
 }
 

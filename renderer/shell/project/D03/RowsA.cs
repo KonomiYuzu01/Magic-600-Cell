@@ -191,7 +191,7 @@ public sealed class RowsA : IShellRows
             // A23: the next two digits are the rail's, and Esc lets go.
             case ArmedJump.Row: RowsC.Sample?.Invoke()?.Solve.Rail?.Arm(); break;
             // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
-            case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
+            case ContrastRow when GodotObject.IsInstanceValid(Look): RowsSettings.Edit("high_contrast", asked, Look!, a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }
     }
 

@@ -46,8 +46,6 @@ internal static partial class Program
         Check(icons.Font.EndsWith("lucide.woff2", StringComparison.Ordinal) && icons.Icons.Count >= 20, "icon set");
         Equal(icons.Icons["panel.history"], new IconEntry("history", "H"));
         Check(icons.Icons.Values.Select(i => i.Glyph).Distinct().Count() == icons.Icons.Count, "two meanings share a glyph");
-        // A mark on a view without an icon would show its id as text.
-        Check(PracticeMark.BorderMarks(true, "Global").All(mark => icons.Icons.ContainsKey(mark.Glyph)), "the practice mark has no icon");
         Refuse(() => IconSet.Parse(text.Replace("\"fallback\": \"H\"", "\"fallback\": \"History\"")), "panel.history");
         Refuse(() => IconSet.Parse(text.Replace("\"font\": \"lucide-static", "\"font\": \"../lucide-static")), "icons");
         Refuse(() => IconSet.Parse(text.Replace("lucide.woff2", "lucide.ttf")), "icons");
@@ -65,17 +63,17 @@ internal static partial class Program
         string text = Read("data/design/keymap.json");
         Keymap keys = Keymap.Parse(text, registry);
         Check(registry.Commands.ContainsKey("radial.view") && keys.Radials["radial.view"].Entries.Count == 6, "a radial menu is not a command");
-        // The hovered view's context wins, then the focused one, then global; an unbound key resolves to nothing.
+        // The first context wins, then the next one, then global; an unbound key resolves to nothing.
         Equal(keys.Resolve("R", new[] { "global-view", "global" })!.Command, "view.reset");
-        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.local.configure");
+        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.reset");
         Check(keys.Resolve("R", new[] { "global" }) == null && keys.Resolve("F1", new[] { "local-view", "global" }) is { Command: "help.open", Argument: null }, "context fallback");
         Check(keys.Resolve("Shift+Slash", new[] { "global" }) is { Command: "help.open", Argument: HelpCatalog.Keys }, "shortcut sheet binding");
-        Equal(keys.KeysFor("command.find", null), "Space"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");
+        Equal(keys.KeysFor("command.find", null), "Space, Ctrl+K"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");
         // User overrides are a second file: rebind, add and remove without touching the defaults.
         string overrides = "{\"format\":\"magic600-design-keymap\",\"version\":1,\"radials\":{},\"bindings\":[{\"key\":\"F1\",\"context\":\"global\",\"command\":\"command.find\"}," +
             "{\"key\":\"Space\",\"context\":\"global\",\"command\":\"\"},{\"key\":\"Ctrl+K\",\"context\":\"global\",\"command\":\"command.find\"}]}";
         Keymap mine = Keymap.Parse(overrides, registry, keys);
-        Equal(mine.KeysFor("command.find", null), "F1, Ctrl+K"); Equal(mine.KeysFor("help.open", HelpCatalog.Keys), "Shift+Slash"); Equal(keys.KeysFor("command.find", null), "Space");
+        Equal(mine.KeysFor("command.find", null), "F1, Ctrl+K"); Equal(mine.KeysFor("help.open", HelpCatalog.Keys), "Shift+Slash"); Equal(keys.KeysFor("command.find", null), "Space, Ctrl+K");
         Check(mine.Resolve("Space", new[] { "global" }) == null && mine.Radials.Count == keys.Radials.Count, "override");
         foreach ((string from, string to, string name) in new[] {
             ("\"key\": \"Ctrl+Alt+Z\"", "\"key\": \"Alt+Ctrl+Z\"", "Alt+Ctrl+Z"), ("\"key\": \"Space\"", "\"key\": \"F1\"", "F1"),

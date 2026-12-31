@@ -164,5 +164,5 @@ public sealed partial class PastViewPanel : VBoxContainer
     }
 
     public IEnumerable<Rect2> Openings() => StageRect() is { } r ? new[] { new Rect2(r.X, r.Y, r.Width, r.Height) } : Array.Empty<Rect2>();
-    public static Button Button(TokenSet t, string tip, Action press) => SessionWidgets.Tool(PastView.Icon, tip, t, press);
+    public static Button Button(TokenSet t, string tip, Action press) => SessionWidgets.FaceTool(HistoryViews.OpenRow, tip, t, press);
 }

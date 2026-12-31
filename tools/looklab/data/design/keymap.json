@@ -73,6 +73,11 @@
       "command": "command.find"
     },
     {
+      "key": "Ctrl+K",
+      "context": "global",
+      "command": "command.find"
+    },
+    {
       "key": "Shift+Slash",
       "context": "global",
       "command": "help.open",
@@ -190,7 +195,7 @@
     {
       "key": "R",
       "context": "local-view",
-      "command": "view.local.configure"
+      "command": "view.reset"
     },
     {
       "key": "G",

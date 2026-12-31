@@ -89,18 +89,13 @@ internal static partial class Program
         Check(SampleJumbleSource.Read(Read("data/samples/jumble/on-zero/totals.json"), 1).LatticeFlag, "on-zero read as off the lattice");
     }
 
-    // ADR-D02.6: a Jumble mark on every view border while Jumble is on, differing in shape from the practice mark; the
-    // mode cell says the mode; the design data names the mark.
+    // ADR-D02.6 as the owner's Q1.4 changes it: the band above the views says that Jumble is on; the design data keeps the mark's cue.
     private static void D02MarkOnEveryViewBorder()
     {
-        string[] views = { "global", "local", "preview" };
-        Sequence(JumbleChrome.Marked(D02On(2), views).ToArray(), views, "the marked views");
-        Check(JumbleChrome.Marked(JumbleState.Off(2), views).Count == 0, "Jumble off still marks a view");
-        Check(JumbleChrome.Mark != "mark.practice", "the Jumble mark is the practice mark");
         string system = Read("data/design/system.json");
         Check(system.Contains("\"mark.jumble\"", StringComparison.Ordinal) && system.Contains("notched corner", StringComparison.Ordinal), "the design data does not name the Jumble mark's cue");
-        Check(JumbleChrome.ModeCell(JumbleState.Off(1)) == null, "Jumble off shows a mode cell");
-        Check(JumbleChrome.ModeCell(D02On(2)) == "Jumble · off the lattice" && JumbleChrome.ModeCell(D02On(2, lattice: true)) == "Jumble · on the lattice", "the mode cell's words");
+        Check(StateBand.Jumble(JumbleState.Off(1)) == null, "Jumble off is a special state");
+        Check(StateBand.Jumble(D02On(2)) is { Id: Special.Jumble } && StateBand.Jumble(D02On(2, lattice: true)) is { Id: Special.Jumble }, "the band does not say that Jumble is on");
     }
 
     // ADR-D02.2 and .6: every arrangement is a default: the cap map goes to any dock and a stored layout keeps it; Local's

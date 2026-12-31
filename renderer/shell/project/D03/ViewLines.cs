@@ -21,15 +21,13 @@ public static class ViewLines
     /// <summary>The pointer's gestures that need an open session: the pick and the context menu.</summary>
     public static readonly string[] WithSession = { "click: select", "right click: menu", "selection drag: reference" };
 
-    /// <summary>The twist keys of a live session, which Global's line named before C23.</summary>
-    public static readonly string[] TwistKeys = { "J K L: twist", "Shift: inverse" };
-
     /// <summary>Whether a session is open (Shell.cs sets it when the chrome is made; wiring only).</summary>
     internal static Func<bool>? Session { get; set; }
 
-    /// <summary>A drawn view's gestures: the pointer's with D02 on, the session's with a session, then the keys.</summary>
-    public static IReadOnlyList<ViewGesture> Gestures(bool pointer, bool session, bool keys) => ViewGestures.Of(
-        (pointer ? Pointer : Array.Empty<string>()).Concat(pointer && session ? WithSession : Array.Empty<string>()).Concat(keys ? TwistKeys : Array.Empty<string>()));
+    /// <summary>A drawn view's gestures: the pointer's with D02 on, and the session's with a session. The keys stand in the row of
+    /// key caps at the bottom (KeyRow).</summary>
+    public static IReadOnlyList<ViewGesture> Gestures(bool pointer, bool session) => ViewGestures.Of(
+        (pointer ? Pointer : Array.Empty<string>()).Concat(pointer && session ? WithSession : Array.Empty<string>()));
 
     /// <summary>A view's zoom as the wheel asked for it and the largest factor the core's limit allows it.</summary>
     public static (double Asked, double? Limit) ZoomOf(ulong view) => ShellJumble.On ? (ShellJumble.Zoom.Target(view), ShellShape.ZoomLimit(view)) : (1, null);
