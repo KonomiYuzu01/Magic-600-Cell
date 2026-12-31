@@ -188,7 +188,7 @@
    {"at": "if (ShellJumble.On && sample != null) FeedbackModel jobs", "verdict": "sample", "what": "sample mode's jobs"},
    {"at": "if (ShellJumble.On && sample != null) palette.RadialTargets", "verdict": "sample", "what": "the radial editor on the sample's store"},
    {"at": "appearance.StartTheme = startTheme", "verdict": "live", "what": "the palette's settings"},
-   {"at": "learnPane.Command += Execute", "verdict": "live", "what": "the Learn pane's buttons"},
+   {"at": "learnPane.Command += (command, argument)", "verdict": "live", "what": "the Learn pane's buttons"},
    {"at": "bool spoke = frame.Said != said;", "verdict": "live", "what": "a key says what it ran"},
    {"at": "KeySets.LayoutPart(keySets, ShellJumble.On)", "verdict": "live", "what": "the layout history keeps the key set"},
    {"at": "KeySets.Restores(keySets, ShellJumble.On, v)", "verdict": "live", "what": "and brings it back"},

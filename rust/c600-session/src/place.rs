@@ -176,9 +176,6 @@ pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> 
         publish(&new)
     });
     drop(out);
-    if published.is_ok() {
-        sweep_temps(folder);
-    }
     published
 }
 
@@ -189,8 +186,10 @@ fn can_sweep_entry(name: &str, meta: &EntryMetadata, modified: Option<SystemTime
 }
 
 /// Removes leftover `c600-<16 lowercase hex>.tmp` files in `folder` that are plain files older than this
-/// program's start and not held open. Never removes another file and never acts through a link.
-pub(crate) fn sweep_temps(folder: &Path) {
+/// program's start and not held open. Never removes another file and never acts through a link. Only for a folder that the
+/// program alone fills ([`sweep_solve_temps`]): elsewhere a name shows nobody that the file is a leftover, and what a stopped
+/// program left there stays.
+fn sweep_temps(folder: &Path) {
     let start = started();
     let Ok(dir_before) = entry_metadata(folder) else { return };
     if dir_before.link || !dir_before.directory {
