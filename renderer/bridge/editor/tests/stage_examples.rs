@@ -34,8 +34,7 @@ const FAST_CELLS: usize = 10;
 const FAST_TURNS: usize = 2;
 
 const CELL_SHRINK: f32 = 0.76;
-// Open sight lines through 02 for 06 without changing the projection or its depth coordinates.
-const DEPTH_CELL_SHRINK: f32 = 0.5625;
+const FIBRE_CELL_SHRINK: f32 = 0.46875;
 const STICKER_SHRINK: f32 = 0.82;
 const BUILTIN_D4: f32 = 1.18;
 const CAMERA_ZOOM: f32 = 1.15;
@@ -685,14 +684,28 @@ fn slot_class(turn_index: usize, cell: usize, local: u32) -> f32 {
     (label / BASE_STICKERS) as f32
 }
 
-/// Check 04 and 06 on 02, 05 on the built-in projection and also check 04 with the built-in map.
-fn check_fragment_stages(
-    examples: &[StageExample],
-    cap_shells: &StageExample,
-    mesh: &MeshData,
-    cells: &[usize],
-    turns: &[Mat4],
-) {
+/// Use 02 for 04, the built-in projection for 05 and 03 for 06 in both the sweep and the pictures.
+fn partner(index: usize, examples: &[StageExample]) -> Option<&StageExample> {
+    match index {
+        0..=2 => Some(&examples[index]),
+        3 => Some(&examples[1]),
+        4 => None,
+        5 => Some(&examples[2]),
+        _ => unreachable!(),
+    }
+}
+
+fn project_point(vertex: Option<&StageExample>, world: [f32; 4]) -> Option<[f32; 3]> {
+    let Some(vs) = vertex else { return builtin_project(world) };
+    let [x, y, z, w] = world;
+    let inputs = Inputs { x, y, z, w, ..Inputs::default() };
+    let ev = evaluate(&vs.stage, &vs.binding, &inputs, &[]).expect("paired vertex eval");
+    assert_ne!(ev.coverage, Coverage::Nonfinite);
+    (ev.coverage == Coverage::Point).then_some(ev.value)
+}
+
+fn check_fragment_stages(stages: &[StageExample], mesh: &MeshData, cells: &[usize], turns: &[Mat4]) {
+    let examples = &stages[3..];
     let indexed: Vec<(usize, &Mat4)> = turns.iter().enumerate().collect();
     let split = indexed.len() / 2;
     let (first_half, second_half) = indexed.split_at(split);
@@ -704,71 +717,40 @@ fn check_fragment_stages(
         for &(turn_idx, q) in slice {
             for &cell in cells {
                 let m = compose_cols(q, &mesh.frames[cell]);
-                let builtin_unique: Vec<[f32; 3]> = mesh
-                    .unique_base
-                    .iter()
-                    .map(|&(_, v)| {
-                        let world = apply_cols(&m, v);
-                        builtin_project(world).expect("built-in projection is finite on the 600-cell")
-                    })
-                    .collect();
-
-                let stereo_unique: Vec<Option<[f32; 3]>> = mesh
-                    .unique_base
-                    .iter()
-                    .map(|&(_, v)| {
-                        let world = apply_cols(&m, v);
-                        let inputs = Inputs { x: world[0], y: world[1], z: world[2], w: world[3], ..Inputs::default() };
-                        let eval =
-                            evaluate(&cap_shells.stage, &cap_shells.binding, &inputs, &[]).expect("paired vertex eval");
-                        (eval.coverage == Coverage::Point).then_some(eval.value)
-                    })
-                    .collect();
-
-                let mut builtin_shade = vec![0.75f32; u_len];
-                let mut stereo_shade = vec![0.75f32; u_len];
-                for tri in 0..BASE_TRIANGLES {
-                    let i0 = mesh.corner_to_unique[3 * tri] as usize;
-                    let i1 = mesh.corner_to_unique[3 * tri + 1] as usize;
-                    let i2 = mesh.corner_to_unique[3 * tri + 2] as usize;
-                    let sh = triangle_shade(builtin_unique[i0], builtin_unique[i1], builtin_unique[i2]);
-                    builtin_shade[i0] = sh;
-                    builtin_shade[i1] = sh;
-                    builtin_shade[i2] = sh;
-                    if let (Some(p0), Some(p1), Some(p2)) = (stereo_unique[i0], stereo_unique[i1], stereo_unique[i2]) {
-                        let ssh = triangle_shade(p0, p1, p2);
-                        stereo_shade[i0] = ssh;
-                        stereo_shade[i1] = ssh;
-                        stereo_shade[i2] = ssh;
+                let project = |vertex| {
+                    let mut points: Vec<_> = mesh
+                        .unique_base
+                        .iter()
+                        .map(|&(_, v)| project_point(vertex, apply_cols(&m, v)).map(|p| (p, 0.75)))
+                        .collect();
+                    for tri in mesh.corner_to_unique.chunks_exact(3) {
+                        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                        if let (Some((p, _)), Some((q, _)), Some((r, _))) = (points[a], points[b], points[c]) {
+                            let shade = triangle_shade(p, q, r);
+                            for i in [a, b, c] {
+                                points[i].as_mut().unwrap().1 = shade;
+                            }
+                        }
                     }
-                }
-
+                    points
+                };
+                let builtin = project(None);
                 for (si, ex) in examples.iter().enumerate() {
+                    let paired = partner(si + 3, stages).map(|vs| project(Some(vs)));
+                    let points = paired.as_ref().unwrap_or(&builtin);
                     let st = &mut stats[si];
                     let mut unique_rgb: Vec<Option<[f32; 3]>> = Vec::with_capacity(u_len);
                     for (ui, &(local, _)) in mesh.unique_base.iter().enumerate() {
                         let class = slot_class(turn_idx, cell, local);
-                        let (pos_opt, shade) = if si == 0 {
+                        if si == 0 {
                             // Also check 04 stays valid in [0, 1] if paired with the built-in projection.
-                            let bp = builtin_unique[ui];
-                            let bi = Inputs {
-                                class,
-                                shade: builtin_shade[ui],
-                                x: bp[0],
-                                y: bp[1],
-                                z: bp[2],
-                                ..Inputs::default()
-                            };
+                            let ([x, y, z], shade) = builtin[ui].expect("finite built-in projection");
+                            let bi = Inputs { class, shade, x, y, z, ..Inputs::default() };
                             let be = evaluate(&ex.stage, &ex.binding, &bi, &[]).expect("04 builtin eval");
                             assert_eq!(be.coverage, Coverage::Point);
                             assert!(be.value.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
-                            (stereo_unique[ui], stereo_shade[ui])
-                        } else if si == 2 {
-                            (stereo_unique[ui], stereo_shade[ui])
-                        } else {
-                            (Some(builtin_unique[ui]), builtin_shade[ui])
-                        };
-                        let Some(p) = pos_opt else {
+                        }
+                        let Some((p, shade)) = points[ui] else {
                             unique_rgb.push(None);
                             continue;
                         };
@@ -1079,20 +1061,9 @@ fn check_stated_approximation_bounds(examples: &[StageExample]) {
             "05 6-step Newton distance drifted at shell boundary {k} (d={boundary}): exact={exact_seam:?}, below={below:?}, above={above:?}"
         );
     }
-
-    // Hold hue direction and facet light fixed at the ends of 06's chosen depth range.
-    let light = &examples[5];
-    let back = knob(light, "mist_z");
-    let front = back + knob(light, "depth_span");
-    let sample = |z| {
-        let inputs = Inputs { class: 42.0, shade: 1.0, x: 1.0, y: 0.0, z, ..Inputs::default() };
-        evaluate(&light.stage, &light.binding, &inputs, &[]).unwrap().value
-    };
-    let (near, far) = (sample(front), sample(back));
-    assert!(near[0] - far[0] > 0.35 && near[1] - far[1] > 0.35 && far[2] > far[0]);
 }
 
-// --- Pure standard-// --- Pure standard-library PNG writer and 2x2 supersampled z-buffer / G-buffer triangle rasterizer ---
+// --- Pure standard-library PNG writer and 2x2 supersampled z-buffer / G-buffer triangle rasterizer ---
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -1299,25 +1270,6 @@ impl SupersampledCanvas {
     }
 }
 
-/// An `SU(2)` rotation in `SO(4)` acting on `(x + i y, z + i w)`.
-fn su2_camera(yaw: f32, pitch: f32, roll_x: f32) -> Mat4 {
-    let mul_c = |(ar, ai): (f32, f32), (br, bi): (f32, f32)| (ar * br - ai * bi, ar * bi + ai * br);
-    let add_c = |(ar, ai): (f32, f32), (br, bi): (f32, f32)| (ar + br, ai + bi);
-    let su2_step = |a: (f32, f32), b: (f32, f32), (z1, z2): ((f32, f32), (f32, f32))| {
-        let nb = (-b.0, b.1);
-        let ca = (a.0, -a.1);
-        (add_c(mul_c(a, z1), mul_c(nb, z2)), add_c(mul_c(b, z1), mul_c(ca, z2)))
-    };
-    let apply = |v: [f32; 4]| -> [f32; 4] {
-        let mut state = ((v[0], v[1]), (v[2], v[3]));
-        state = su2_step(((0.5 * yaw).cos(), (0.5 * yaw).sin()), (0.0, 0.0), state);
-        state = su2_step(((0.5 * pitch).cos(), 0.0), ((0.5 * pitch).sin(), 0.0), state);
-        state = su2_step(((0.5 * roll_x).cos(), 0.0), (0.0, (0.5 * roll_x).sin()), state);
-        [(state.0).0, (state.0).1, (state.1).0, (state.1).1]
-    };
-    [apply([1.0, 0.0, 0.0, 0.0]), apply([0.0, 1.0, 0.0, 0.0]), apply([0.0, 0.0, 1.0, 0.0]), apply([0.0, 0.0, 0.0, 1.0])]
-}
-
 /// Proper `SO(4)` rotation sending unit vector `from` to unit vector `to` (`Q * from = to`).
 fn rotate_from_to(from: [f32; 4], to: [f32; 4]) -> Mat4 {
     let u = normalize4(from);
@@ -1366,32 +1318,33 @@ fn portrait_camera(index: usize, mesh: &MeshData, examples: &[StageExample]) -> 
         0 => identity4(),
         // 02_cap_shells & 04_fourth_contours: identity pose unfolds the -w and +w 4D hemispheres symmetrically across w = 0.
         1 | 3 => identity4(),
-        // Align the vertex with the chosen pole.
-        2 => {
+        // Send +w to the pole and look down the fivefold axis (0, 1, phi, 0).
+        // Use the same openings for 03's built-in colours and 06's fibres.
+        2 | 5 => {
             let t = knob(&examples[2], "pole_turn");
             let d = 1.0 + t * t;
-            rotate_from_to([0.0, 0.0, 0.0, 1.0], [2.0 * t / d, 0.0, 0.0, (1.0 - t * t) / d])
+            let phi = (1.0 + 5.0_f32.sqrt()) * 0.5;
+            let [_, c, s, _] = normalize4([0.0, phi, 1.0, 0.0]);
+            let mut turn = identity4();
+            turn[1] = [0.0, c, s, 0.0];
+            turn[2] = [0.0, -s, c, 0.0];
+            let pole = rotate_from_to([0.0, 0.0, 0.0, 1.0], [2.0 * t / d, 0.0, 0.0, (1.0 - t * t) / d]);
+            compose_cols(&pole, &turn)
         }
         // 05_cap_shell_colours: turns cap 0 to the front horizon so all six distance shells sweep around it.
         4 => rotate_from_to(
             apply_cols(&mesh.frames[knob(&examples[4], "focus_cap") as usize], mesh.unit_n0),
             normalize4([0.07, 0.09, 0.522, 0.845]),
         ),
-        // 06_soft_depth_light: balanced 3/4 view showing front sunlit cells and receding back cells together.
-        _ => su2_camera(0.35, 0.28, 0.18),
+        _ => unreachable!(),
     }
 }
 
 fn render_portrait(index: usize, examples: &[StageExample]) -> SupersampledCanvas {
     // Use exactly the same pairs for the lesson checks and for both printed grounds.
-    let (vertex, fragment) = match index {
-        0 => (Some(&examples[0]), Some(&examples[5])),
-        1 | 2 => (Some(&examples[index]), None),
-        3 | 5 => (Some(&examples[1]), Some(&examples[index])),
-        4 => (None, Some(&examples[4])),
-        _ => unreachable!(),
-    };
-    let mesh = load_mesh(if index == 5 { DEPTH_CELL_SHRINK } else { CELL_SHRINK });
+    let vertex = partner(index, examples);
+    let fragment = (index >= 3).then_some(&examples[index]);
+    let mesh = load_mesh(if matches!(index, 2 | 5) { FIBRE_CELL_SHRINK } else { CELL_SHRINK });
     let q = portrait_camera(index, &mesh, examples);
     let mut canvas = SupersampledCanvas::new(PNG_WIDTH, PNG_HEIGHT);
     let project = |cell: usize| {
@@ -1399,21 +1352,14 @@ fn render_portrait(index: usize, examples: &[StageExample]) -> SupersampledCanva
         mesh.unique_base
             .iter()
             .map(|&(_, v)| {
-                let [x, y, z, w] = apply_cols(&m, v);
-                let p = if let Some(vs) = vertex {
-                    let inputs = Inputs { x, y, z, w, ..Inputs::default() };
-                    let ev = evaluate(&vs.stage, &vs.binding, &inputs, &[]).expect("portrait vertex");
-                    assert_ne!(ev.coverage, Coverage::Nonfinite);
-                    (ev.coverage == Coverage::Point).then_some(ev.value)?
-                } else {
-                    builtin_project([x, y, z, w])?
-                };
+                let p = project_point(vertex, apply_cols(&m, v))?;
                 Some((p, project_to_raster(p, PNG_WIDTH * 2, PNG_HEIGHT * 2)?))
             })
             .collect::<Vec<_>>()
     };
-    // RPI.72 uses the full surface, not the downsampled illustration. Measure both
-    // lessons at all three gate sizes, counting every triangle before occlusion.
+    // RPI.72 uses the full surface. Measure the diagram and both views of
+    // the ball at all three gate sizes, counting every triangle before occlusion.
+    let check_overdraw = matches!(index, 0 | 2 | 5);
     let surfaces = [(1920, 1080), (2560, 1440), (2560, 1600)].map(|(width, height)| Surface { width, height });
     let mut costs = [0u64; 3];
     // Bound scratch memory by projecting two small batches at a time. Keep cell
@@ -1432,7 +1378,7 @@ fn render_portrait(index: usize, examples: &[StageExample]) -> SupersampledCanva
                     continue;
                 };
                 let shade = triangle_shade(p0, p1, p2);
-                if index == 0 || index == 5 {
+                if check_overdraw {
                     for (surface, cost) in surfaces.iter().zip(&mut costs) {
                         let screen = [p0, p1, p2].map(|p| {
                             let [x, y, _, _] =
@@ -1446,7 +1392,7 @@ fn render_portrait(index: usize, examples: &[StageExample]) -> SupersampledCanva
             }
         }
     }
-    if index == 0 || index == 5 {
+    if check_overdraw {
         let ceiling = u64::from(examples[index].stage.declaration().overdraw);
         for (surface, cost) in surfaces.iter().zip(costs) {
             let overdraw = cost as f64 / surface.pixels() as f64;
@@ -1505,7 +1451,6 @@ fn hopf_fibres(mesh: &MeshData, turn: bool) -> Vec<Vec<Vec<usize>>> {
 #[derive(Clone, Copy)]
 struct VisiblePixel {
     xy: [f32; 2],
-    z: f32,
     rgb: [f32; 3],
 }
 
@@ -1523,7 +1468,6 @@ impl SupersampledCanvas {
             if ids.iter().all(|&j| self.hit[j] != 0 && self.payload[j].class == class) {
                 cells[class as usize].push(VisiblePixel {
                     xy: [x as f32 + 0.5 - PNG_WIDTH as f32 / 2.0, PNG_HEIGHT as f32 / 2.0 - y as f32 - 0.5],
-                    z: ids.iter().map(|&j| self.payload[j].pos[2]).sum::<f32>() / 4.0,
                     rgb: std::array::from_fn(|k| f32::from(pixel[k]) / 255.0),
                 });
             }
@@ -1550,7 +1494,33 @@ fn hopf_loops_are_visible_and_separate() {
     let units = (PNG_HEIGHT as f32 * 0.5) * CAMERA_ZOOM / 5.0;
     let spacing = 0.5 * units * knob(&examples[0], "ring_scale");
     let loop_radius = units * knob(&examples[0], "loop_radius");
-    let pixels = render_portrait(0, &examples).visible_pixels();
+    assert!(loop_radius >= 11.0, "01 loop diameter only {} px", 2.0 * loop_radius);
+    let canvas = render_portrait(0, &examples);
+    // Include partially covered pixels. A gap between centroids alone can hide
+    // two triangles touching at their tips.
+    let mut loop_id = [0; TOTAL_CELLS];
+    for (i, fibre) in levels.iter().flatten().enumerate() {
+        for &cell in fibre {
+            loop_id[cell] = i;
+        }
+    }
+    // At 2x sampling the two nearest marks must have at least two clear samples between them.
+    for (i, &hit) in canvas.hit.iter().enumerate() {
+        if hit == 0 {
+            continue;
+        }
+        let a = loop_id[canvas.payload[i].class as usize];
+        let (x, y) = (i % canvas.w, i / canvas.w);
+        for row in y..=(y + 2).min(canvas.h - 1) {
+            for col in x.saturating_sub(2)..=(x + 2).min(canvas.w - 1) {
+                let j = row * canvas.w + col;
+                if canvas.hit[j] != 0 {
+                    assert_eq!(a, loop_id[canvas.payload[j].class as usize], "01 loops touch near ({x}, {y})");
+                }
+            }
+        }
+    }
+    let pixels = canvas.visible_pixels();
     let visible = pixels.iter().filter(|p| !p.is_empty()).count();
     assert_eq!(visible, TOTAL_CELLS, "01 must show a mark for every centre");
     let means: Vec<_> = pixels
@@ -1562,8 +1532,8 @@ fn hopf_loops_are_visible_and_separate() {
             (xy, rgb)
         })
         .collect();
-    // Test each fibre against its next neighbour in true base azimuth, including
-    // the wrap. The 90 ordered within-fibre pairs omit self-comparisons.
+    // Test each fibre against its next neighbour in true base azimuth, including the wrap.
+    let flat_light = triangle_shade([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
     let mut outer = 0.0_f32;
     for (row, level) in levels.iter().enumerate() {
         let mut next_outer = 0.0_f32;
@@ -1574,10 +1544,11 @@ fn hopf_loops_are_visible_and_separate() {
             let actual = distance(centre, [0.0; 2]);
             assert!((actual - expected).abs() < 1.5, "01 row {row} radius {actual}, expected {expected}");
             let mut angles = Vec::new();
-            let mut within = [0.0; 2];
-            let mut between = [0.0; 2];
+            let mut within = 0.0;
+            let mut between = 0.0;
             for &a in fibre {
                 let (xy, rgb) = means[a];
+                assert!(distance(rgb, builtin_fragment_rgb(a as u32, flat_light)) < 0.004, "01 cap {a} colour");
                 let radius = distance(xy, [0.0; 2]);
                 assert!(radius > outer + 1.0, "01 overlapping tori at {radius}, last {outer}");
                 next_outer = next_outer.max(radius);
@@ -1587,8 +1558,7 @@ fn hopf_loops_are_visible_and_separate() {
                 for (other, sum) in [(fibre, &mut within), (neighbour, &mut between)] {
                     for &b in other {
                         if a != b {
-                            sum[0] += distance(xy, means[b].0);
-                            sum[1] += distance(rgb, means[b].1);
+                            *sum += distance(xy, means[b].0);
                         }
                     }
                 }
@@ -1596,36 +1566,148 @@ fn hopf_loops_are_visible_and_separate() {
             angles.sort_by(f32::total_cmp);
             angles.push(angles[0] + std::f32::consts::TAU);
             assert!(angles.windows(2).all(|a| (0.25..1.0).contains(&(a[1] - a[0]))), "01 open loop {angles:?}");
-            for k in 0..2 {
-                assert!(within[k] / 90.0 < between[k] / 100.0, "01 position/colour sums {within:?} vs {between:?}");
-            }
+            assert!(within / 90.0 < between / 100.0, "01 position sums {within} vs {between}");
         }
         outer = next_outer;
     }
 }
 
+// Choose the base point independently by the two moduli and the difference of
+// arguments. Undo 03's pole turn so that the actual stage does the forward map.
+fn fibre_point(map: &StageExample, h: f32, longitude: f32, phase: f32) -> [f32; 3] {
+    let r = ((1.0 + h) * 0.5).sqrt();
+    let s = ((1.0 - h) * 0.5).sqrt();
+    let (b, a) = (phase + longitude).sin_cos();
+    let (d, c) = phase.sin_cos();
+    let t = knob(map, "pole_turn");
+    let sin = 2.0 * t / (1.0 + t * t);
+    let cos = (1.0 - t * t) / (1.0 + t * t);
+    let inputs = Inputs {
+        x: cos * r * a + sin * s * d,
+        y: r * b,
+        z: s * c,
+        w: cos * s * d - sin * r * a,
+        ..Inputs::default()
+    };
+    let ev = evaluate(&map.stage, &map.binding, &inputs, &[]).unwrap();
+    assert_eq!(ev.coverage, Coverage::Point);
+    assert!(ev.value.iter().all(|c| c.is_finite()));
+    ev.value
+}
+
+fn fibre_rgb(colour: &StageExample, [x, y, z]: [f32; 3], shade: f32) -> [f32; 3] {
+    let inputs = Inputs { x, y, z, shade, ..Inputs::default() };
+    let ev = evaluate(&colour.stage, &colour.binding, &inputs, &[]).unwrap();
+    assert_eq!(ev.coverage, Coverage::Point);
+    assert!(ev.value.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)), "{ev:?}");
+    ev.value
+}
+
 #[test]
-fn depth_separates_visible_pixels_of_the_same_cap() {
+fn fibre_colour_survives_a_full_turn_through_the_movable_pole_map() {
     let examples = load_all_examples(&gate_limits());
-    let pixels = render_portrait(5, &examples).visible_pixels();
-    let brightness = |p: &VisiblePixel| 0.2126 * p.rgb[0] + 0.7152 * p.rgb[1] + 0.0722 * p.rgb[2];
-    let back = knob(&examples[5], "mist_z");
-    let span = knob(&examples[5], "depth_span");
-    let mut pairs = 0;
-    for ps in &pixels {
-        let Some(near) = ps.iter().max_by(|a, b| a.z.total_cmp(&b.z)) else { continue };
-        let far = ps.iter().min_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
-        // Cover at least two thirds of the fade, with the far point in its first sixth.
-        if near.z - far.z >= 2.0 * span / 3.0
-            && near.z > back + 0.625 * span
-            && far.z < back + span / 6.0
-            && brightness(near) - brightness(far) > 0.35
-        {
-            pairs += 1;
+    let (map, colour) = (&examples[2], &examples[5]);
+    let mut worst = 0.0_f32;
+    for i in 0..200 {
+        // Even the nearest circle clears 03's excluded cap at phase pi/2.
+        let h = -0.984375 + 1.984375 * i as f32 / 199.0;
+        let longitude = (i as f32 * 2.3999631).rem_euclid(std::f32::consts::TAU);
+        let mut low = [1.0_f32; 3];
+        let mut high = [0.0_f32; 3];
+        for j in 0..100 {
+            let phase = std::f32::consts::TAU * j as f32 / 100.0;
+            let rgb = fibre_rgb(colour, fibre_point(map, h, longitude, phase), 1.0);
+            for k in 0..3 {
+                low[k] = low[k].min(rgb[k]);
+                high[k] = high[k].max(rgb[k]);
+                worst = worst.max(high[k] - low[k]);
+            }
         }
     }
-    eprintln!("06: {pairs} visible same-class pairs");
-    assert!(pairs >= 2, "06 only {pairs} caps show a front/back brightness gain above 0.35");
+    eprintln!("06: largest within-fibre channel range {worst}");
+    assert!(worst < 0.0001, "06 colour drift at fixed shade {worst}");
+}
+
+#[test]
+fn pole_and_fibre_lessons_share_a_radius_and_a_finite_limit() {
+    let examples = load_all_examples(&gate_limits());
+    let (map, colour) = (&examples[2], &examples[5]);
+    let radius = knob(map, "ball_radius");
+    assert_eq!(radius, knob(colour, "ball_radius"));
+    for (stage, partner) in [(map, colour), (colour, map)] {
+        let head = std::str::from_utf8(&stage.source).unwrap().lines().take(5).collect::<Vec<_>>().join(" ");
+        assert!(head.contains(&partner.stem) && head.contains("ball_radius"));
+    }
+    // Both the pole and its antipode lie on the same exceptional fibre.
+    for shade in [0.5, 1.0] {
+        let centre = fibre_rgb(colour, [0.0; 3], shade);
+        for axis in 0..3 {
+            for scale in [-1.0, -0.999999, -0.000001, 0.000001, 0.999999, 1.0] {
+                let mut p = [0.0; 3];
+                p[axis] = radius * scale;
+                assert!(distance(centre, fibre_rgb(colour, p, shade)) < 0.0001);
+            }
+        }
+    }
+}
+
+#[test]
+fn torus_lines_preserve_distinct_fibres_and_facet_light() {
+    let examples = load_all_examples(&gate_limits());
+    let (map, colour) = (&examples[2], &examples[5]);
+    let step = knob(colour, "torus_step");
+    let spread = knob(colour, "spread");
+    let point = |height: f32, angle| {
+        // Invert the palette's latitude scale to sample actual marked tori.
+        let aa = (1.0 + height) / (1.0 + height + spread * spread * (1.0 - height));
+        fibre_point(map, 2.0 * aa - 1.0, angle, 0.0)
+    };
+    let luma = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let levels = [-step, 0.0, step].map(|h| {
+        let sample = |height, angle| fibre_rgb(colour, point(height, angle), 1.0);
+        let mut ring = Vec::new();
+        for i in 0..64 {
+            let angle = std::f32::consts::TAU * i as f32 / 64.0;
+            let rgb = sample(h, angle);
+            let dim = fibre_rgb(colour, point(h, angle), 0.5);
+            assert!(luma(rgb) - luma(dim) > 0.04);
+            for side in [-1.0, 1.0] {
+                assert!(luma(sample(h + side * step * 0.25, angle)) - luma(rgb) > 0.09);
+            }
+            ring.push(rgb);
+        }
+        for i in 0..64 {
+            assert!(distance(ring[i], ring[(i + 1) % 64]) < 0.08);
+            for j in 16..=32 {
+                assert!(distance(ring[i], ring[(i + j) % 64]) > 0.15, "06 repeated hue at height {h}");
+            }
+        }
+        ring.iter().copied().map(luma).sum::<f32>() / 64.0
+    });
+    let [low, mid, high] = levels;
+    assert!(mid > low && (low + high - 2.0 * mid).abs() < 0.002, "06 lightness {levels:?}");
+
+    // Try the three edits offered by the lesson, on the checked stage itself.
+    let edit = |name: &str, value: &str| {
+        let text = std::str::from_utf8(&colour.source).unwrap();
+        let prefix = format!("let {name} = ~24\"");
+        let source = text.replace(&format!("{prefix}{}\"", knob(colour, name)), &format!("{prefix}{value}\""));
+        let stage = admit_source(name, source.as_bytes(), &gate_limits()).0;
+        let binding = bind(&stage).unwrap();
+        move |height| {
+            let [x, y, z] = point(height, 0.0);
+            let inputs = Inputs { x, y, z, shade: 1.0, ..Inputs::default() };
+            evaluate(&stage, &binding, &inputs, &[]).unwrap().value
+        }
+    };
+    let original = |h| fibre_rgb(colour, point(h, 0.0), 1.0);
+    let clear = edit("ink", "0");
+    let closer = edit("torus_step", "0.375");
+    let straight = edit("twist", "0");
+    assert!(luma(clear(0.0)) - luma(original(0.0)) > 0.1);
+    assert!(luma(original(0.375)) - luma(closer(0.375)) > 0.1);
+    assert!(distance(straight(0.0), original(0.0)) < 0.0001);
+    assert!(distance(straight(step), original(step)) > 0.15);
 }
 
 #[test]
@@ -1650,7 +1732,7 @@ fn every_stage_example_admits_generates_and_evaluates_cleanly() {
     let cells: Vec<usize> = (0..FAST_CELLS).map(|i| i * (TOTAL_CELLS / FAST_CELLS)).collect();
     let turns = seeded_turns();
     check_vertex_stages(&examples[..3], &mesh, &cells, &turns[..FAST_TURNS]);
-    check_fragment_stages(&examples[3..], &examples[1], &mesh, &cells, &turns[..FAST_TURNS]);
+    check_fragment_stages(&examples, &mesh, &cells, &turns[..FAST_TURNS]);
 
     let sample_png = encode_png_rgb(PNG_WIDTH as u32, PNG_HEIGHT as u32, &vec![128u8; PNG_WIDTH * PNG_HEIGHT * 3]);
     assert_eq!(&sample_png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
@@ -1673,7 +1755,7 @@ fn full_sixty_cell_twenty_turn_sweep() {
     assert_eq!(turns.len(), SEEDED_TURNS);
 
     check_vertex_stages(&examples[..3], &mesh, &cells, &turns);
-    check_fragment_stages(&examples[3..], &examples[1], &mesh, &cells, &turns);
+    check_fragment_stages(&examples, &mesh, &cells, &turns);
 }
 
 /// Writes the twelve 640x480 dark-ground and light-ground PNGs to the directory named by `STAGEBOOK_DIR`.
