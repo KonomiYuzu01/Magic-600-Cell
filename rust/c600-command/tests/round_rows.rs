@@ -21,9 +21,9 @@ const ROWS: [(&str, &str, bool); 20] = [
     ("session.branch.name", r#"{"line": 0, "name": "n"}"#, false),
     ("session.branch.take", r#"{"line": 0}"#, false),
     ("session.branch.drop", r#"{"line": 0, "on": true}"#, false),
-    ("solve.goal.begin", r#"{"name": "the first ring", "done": "when it is closed"}"#, false),
-    ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, false),
-    ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, false),
+    ("solve.goal.begin", r#"{"name": "the first ring", "done": "when it is closed"}"#, true),
+    ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, true),
+    ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, true),
     ("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 0, "name": "n"}"#, false),
     ("protection.layer.save", r#"{"holds": {"orbits": [1]}, "name": "n", "on": true}"#, false),
     ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, false),
@@ -35,8 +35,8 @@ const ROWS: [(&str, &str, bool); 20] = [
         false,
     ),
     ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, false),
-    ("file.box.set", r#"{"document": "a.c600log", "pinned": true, "shelf": "rings"}"#, false),
-    ("file.log.summary", r#"{"file": "a.c600log"}"#, false),
+    ("file.box.set", r#"{"document": "docs/a.c600log", "pinned": true, "shelf": "results"}"#, true),
+    ("file.log.summary", r#"{"file": "a.c600log"}"#, true),
     ("research.claim.make", r#"{"claim": {"sentence": "s"}}"#, false),
     ("research.claim.edit", r#"{"claim": {"record": "claim/c1", "version": 1}, "edit": {}}"#, false),
     ("desk.undo", r#"{"hint": {"order": 1, "target": 1}}"#, true),
@@ -46,6 +46,8 @@ const ROWS: [(&str, &str, bool); 20] = [
 /// The two rows of a claim, which the research host serves as it serves the rows of its panel. They are the
 /// researcher's, by their hand and by their scripts.
 const CLAIMS: [&str; 2] = ["research.claim.make", "research.claim.edit"];
+/// The research host's row of a check, which a script starts from a claim only.
+const CHECK: &str = "research.check.run";
 
 /// The rows whose words or numbers no recording keeps. The locks and the steps of the desk history are not among them.
 const UNRECORDED: [&str; 10] = [
@@ -397,7 +399,7 @@ fn scripted(profile: Profile) -> (Fixture, Caller) {
     let mut layer = CommandLayer::new_with_profile(k, table, secret, store, "study", start, protected, profile);
     layer.set_provenance(Box::new(Reader));
     layer.set_program_capacity(4);
-    for row in CLAIMS.into_iter().chain(["theme.select"]) {
+    for row in CLAIMS.into_iter().chain(["theme.select", CHECK, "research.run.reproduce"]) {
         layer.serve_row(row, overlay("entry")).unwrap();
     }
     layer.register_overlay("tool.m.run", Kind::Query, &[], overlay("run")).unwrap();
@@ -456,6 +458,59 @@ fn a_researchers_script_makes_and_edits_a_claim_and_writes_nothing_else() {
             let Status::Refused(why) = call(&mut f, &run, row, args).status else { panic!("{row} in {profile:?}") };
             assert_eq!(why.code, code::NOT_GRANTED);
             assert!(why.detail.starts_with("a claim belongs to research"), "{}", why.detail);
+        }
+        assert!(f.layer.store().log.is_empty());
+    }
+}
+
+/// Never: the check that a script started for a claim is refused, or the session does not open again after it. The script
+/// names one of its researcher's claims with it: it starts no other check and repeats none, and no other profile lets it.
+#[test]
+fn a_researchers_script_starts_the_check_of_a_claim_and_no_other() {
+    let args = |group: &str| {
+        let group = if group.is_empty() { String::new() } else { format!(r#""group": "{group}", "#) };
+        let digest = "0".repeat(64);
+        format!(
+            r#"{{{group}"checker": "s15.macro", "certificate": "a.json", "inputs": {{}}, "level": "poses",
+                "digest": "{digest}", "puzzle": "jumbling"}}"#
+        )
+    };
+    let call = |f: &mut Fixture, run: &Caller, row: &str, args: &str| {
+        let epoch = f.layer.revision().epoch;
+        let command = format!("run-{row}-{}-{}", args.len(), f.layer.store().log.len());
+        let budget = Some(c600_command::Budget::CEILING);
+        f.layer.invoke(run, Invocation { command, row: row.into(), args: parse(args), token: None, epoch, budget })
+    };
+    let (mut f, run) = scripted(Profile::Research);
+    let before = stands(&f.layer);
+    for group in ["", "15/macro:a.json#", "claims/c1", "claim", "claim/"] {
+        let Status::Refused(why) = call(&mut f, &run, CHECK, &args(group)).status else { panic!("{group}") };
+        assert_eq!(why.code, code::NOT_GRANTED, "{group}: {}", why.detail);
+        assert!(why.detail.starts_with("a script starts a check from a claim"), "{}", why.detail);
+    }
+    let again = call(&mut f, &run, "research.run.reproduce", r#"{"run": "r"}"#);
+    assert_eq!(again.status.code(), Some(code::NOT_GRANTED));
+    assert_eq!(stands(&f.layer), before);
+
+    let taken = call(&mut f, &run, CHECK, &args("claim/c1")).status;
+    let Status::Running(job) = taken else { panic!("{taken:?}") };
+    assert_eq!(f.layer.take_program_job().expect("the job").caller, run);
+    let value = RecordValue { payload: text("a run"), provenance: "block".into() };
+    let records = [("research.run/1".to_owned(), value)].into_iter().collect();
+    let done = f.layer.finish_program_job_with(job, Ok(JobOutput { value: Value::Null, views: Vec::new(), records }));
+    assert!(matches!(done.unwrap().status, Status::Completed(_)));
+    let open = |store| CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    let mut store = f.layer.store().clone();
+    let again = open(store.clone());
+    assert_eq!((again.recovery(), again.records()), (None, f.layer.records()));
+    store.genesis.as_mut().unwrap().profile = Profile::Solving;
+    assert!(open(store).recovery().is_some(), "no solve's journal can say it");
+
+    for profile in [Profile::Solving, Profile::ToolAuthoring] {
+        let (mut f, run) = scripted(profile);
+        for group in ["claim/c1", ""] {
+            let Status::Refused(why) = call(&mut f, &run, CHECK, &args(group)).status else { panic!("{profile:?}") };
+            assert_eq!(why.code, code::NOT_GRANTED, "{}", why.detail);
         }
         assert!(f.layer.store().log.is_empty());
     }

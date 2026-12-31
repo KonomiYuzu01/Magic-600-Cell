@@ -709,6 +709,7 @@ pub mod shell;
 pub mod store;
 pub mod table;
 pub mod token;
+pub mod tree;
 pub mod twist;
 pub mod values;
 pub mod view;
@@ -719,11 +720,11 @@ pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
-    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved,
-    SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
-    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, Made,
+    Opened, Reserved, SolveMoment, TextsMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW,
+    RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 pub use filter::{
     decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
@@ -755,6 +756,7 @@ pub use layer::listing::{BuiltRepairList, RepairListJob};
 pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
 pub use layer::marks::{MARK_PREFIX, RESTORE_ROW as CHECKPOINT_RESTORE_ROW, SAVE_ROW as CHECKPOINT_SAVE_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
+pub use layer::piece::{HeldBy, Holders, Holding, LibraryRecords, LineEnd};
 pub use layer::scramble::{
     jumble_scramble_draft, jumble_scramble_letters, BuiltJumbleScramble, JumbleScrambleJob, Scramble, GENERATOR,
     JUMBLE_GENERATOR, JUMBLE_LATTICE_TURNS, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW,
@@ -767,9 +769,9 @@ pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
     ExpectedKind, FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError,
     NameReason, NamesBuild, NamesTable, Object, Played, Position, Preview, PreviewHead, PreviewState, ProgramJob,
-    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WordPreview, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW, DESK_REDO_ROW,
-    DESK_UNDO_ROW, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW,
-    PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WayHere, WordPreview, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW,
+    DESK_REDO_ROW, DESK_UNDO_ROW, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW,
+    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -857,6 +859,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
+    ("c600-command/src/layer/piece.rs", include_bytes!("layer/piece.rs")),
     ("c600-command/src/layer/plan.rs", include_bytes!("layer/plan.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
@@ -865,6 +868,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
     ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
     ("c600-command/src/layer/setups.rs", include_bytes!("layer/setups.rs")),
+    ("c600-command/src/layer/shelves.rs", include_bytes!("layer/shelves.rs")),
     ("c600-command/src/layer/sockets.rs", include_bytes!("layer/sockets.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
@@ -881,6 +885,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/store.rs", include_bytes!("store.rs")),
     ("c600-command/src/table.rs", include_bytes!("table.rs")),
     ("c600-command/src/token.rs", include_bytes!("token.rs")),
+    ("c600-command/src/tree.rs", include_bytes!("tree.rs")),
     ("c600-command/src/twist.rs", include_bytes!("twist.rs")),
     ("c600-command/src/values.rs", include_bytes!("values.rs")),
     ("c600-command/src/view.rs", include_bytes!("view.rs")),

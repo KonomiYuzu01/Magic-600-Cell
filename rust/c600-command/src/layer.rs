@@ -177,6 +177,7 @@ use crate::workspace::{
     PickOrigin, Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW,
 };
 use library::MACRO_SELECT_ROW;
+use locks::{End, Judged, Locks, Motion, Turned};
 use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
 use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
@@ -207,6 +208,7 @@ pub mod marks;
 mod names;
 pub mod notes;
 mod origins;
+pub mod piece;
 pub mod plan;
 mod playback;
 pub mod preview;
@@ -215,6 +217,7 @@ pub mod roles;
 mod run_preview;
 pub mod scramble;
 pub mod setups;
+mod shelves;
 pub mod sockets;
 pub mod solve_record;
 pub mod solving;
@@ -223,6 +226,7 @@ use timer::{REPORT, START, STOP};
 
 use check::{Check, CHECK_ROW};
 use computing::Held;
+pub use lifecycle::WayHere;
 use listing::Listing;
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, NamesBuild,
@@ -253,6 +257,8 @@ pub const DESK_REDO_ROW: &str = "desk.redo";
 /// H-08's rows of a claim, which the research host answers as it answers the rows of its panel (ADR-D02.1).
 pub const CLAIM_MAKE_ROW: &str = "research.claim.make";
 pub const CLAIM_EDIT_ROW: &str = "research.claim.edit";
+/// H-08's row of a check, which a script of the research panel starts from a claim only.
+const CLAIM_CHECK_ROW: &str = "research.check.run";
 pub(crate) const HAND: &str = "overlay/hand1";
 
 // Opaque to the engine. Only the window decodes the two arrangements. The existing
@@ -459,6 +465,8 @@ pub struct Preview {
     pub protection: Protection,
     /// The protected orbits it was judged under.
     pub protected: Vec<usize>,
+    /// What the closed locks said of it.
+    pub judged: Judged,
     /// The provenance block of a run's word ([`CommandLayer::finish_run`]), which no record holds; `None` for every other
     /// preview, whose block, if any, is its records' ([`CommandLayer::commit_block`]). A part has its whole's.
     pub block: Option<String>,
@@ -905,25 +913,25 @@ pub(crate) struct Jumbled {
     pub(crate) digest: String,
 }
 
-/// The jumbling engine's value after `word` from `head`, under `policy` with the orbits `locked`
+/// The jumbling engine's value after `word` from `head`, unless one of `locks` refuses it
 /// ([`CommandLayer::pose_word`], which says what it refuses).
 fn derived_after(
     twists: &Twists,
     head: &Jumbled,
-    policy: ProtectionMode,
-    locked: &[usize],
+    locks: &Locks,
     word: &[Twist],
     go_on: &mut dyn FnMut(usize) -> bool,
 ) -> Result<Option<Jumbled>, Error> {
     let ctx = &*twists.context;
     let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
-    let protect = jumble::protected_pieces(twists, locked);
-    let derivation = levels::derive_flat_while(ctx, base, identity, word, policy, &protect, go_on);
+    // The engine turns no further than to the first turn that a lock refuses. Which locks those are says the judge.
+    let watch = locks.watch(ctx, head.derived.state()).map_err(Judged::refusal)?;
+    let derivation = levels::derive_flat_while(ctx, base, identity, word, locks.policy(), watch.guard(), go_on);
     let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
     let Some(derivation) = derivation.map_err(engine)? else { return Ok(None) };
     match derivation {
         Err(refusal) => Err(refusal.into()),
-        Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
+        Ok(levels::Derivation::Refused(refused)) => Err(locks.refused(ctx, head.derived.state(), word, refused)),
         Ok(levels::Derivation::Derived(derived)) => {
             let digest = derived.digest(ctx);
             Ok(Some(Jumbled { derived, digest }))
@@ -1080,10 +1088,16 @@ fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>
     Err(Error::new(code, detail))
 }
 
-/// Whether `id` is one of the two rows of a claim, which a script of the research panel may run as its researcher does
-/// (ADR-D02.1). A solve has no claims.
+/// Whether `id` is a row that a script of the research panel may run as its researcher does (ADR-D02.1): the two of a
+/// claim, and the check that it starts from one ([`from_claim`]). A solve has no claims.
 fn claims(id: &str) -> bool {
-    matches!(id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW)
+    matches!(id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW | CLAIM_CHECK_ROW)
+}
+
+/// Whether the arguments of a check name one of the researcher's own claims, as the text it is started for.
+fn from_claim(args: &Value) -> bool {
+    let group = args.as_object().and_then(|args| args.get("group")).and_then(Value::as_str);
+    group.and_then(|group| group.strip_prefix("claim/")).is_some_and(|id| !id.is_empty())
 }
 
 /// Whether `id` is a row of the round of the ADR changes, or an older one of the same owner, that is the solver's hand
@@ -1215,7 +1229,6 @@ fn nat(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok())
 }
 
-
 /// The names of what an action wrote: one for a record write, each of a workspace completion's, [`LOCKED`] or [`POLICY`]
 /// for a change of either, none otherwise.
 fn written(change: &Change) -> Box<dyn Iterator<Item = &str> + '_> {
@@ -1292,6 +1305,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     policy: ProtectionMode,
     pub(crate) revision: Revision,
     pub(crate) current: Snapshot,
+    /// The state at which the session began: solved, or an imported solve's head.
+    start: Snapshot,
     /// The digest of the identity block's canonical JSON, which a token binds (L9).
     identity: String,
     /// The current durable action-order number (LI.9).
@@ -1307,6 +1322,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     drafted: solving::Drafted,
     timer: Box<timer::Timer>,
     marks: marks::Marks,
+    /// The solve as a tree of lines (ADR-D01.16; [`crate::tree`]).
+    lines: branches::Lines,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// The actions on these two stacks that wrote something else than the puzzle: the opening's record and the workspace
@@ -1481,6 +1498,7 @@ impl<S: Store> CommandLayer<S> {
             policy: ProtectionMode::Net,
             epochs: BTreeSet::from([revision.epoch]),
             revision,
+            start: initial.clone(),
             current: initial,
             identity,
             order: 0,
@@ -1490,6 +1508,7 @@ impl<S: Store> CommandLayer<S> {
             ledger,
             completion,
             marks: marks::Marks::default(),
+            lines: branches::Lines::default(),
             timer: Box::default(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1774,6 +1793,7 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
@@ -1788,6 +1808,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a return that was not confirmed, or that ends at no mark of the solve"));
         }
         self.replay_mark(stored).map_err(|detail| unadmitted(&detail))?;
+        if stored.row == BOX_ROW {
+            self.replay_box(stored).map_err(|detail| unadmitted(&detail))?;
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1820,16 +1843,11 @@ impl<S: Store> CommandLayer<S> {
                 if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe, stored.block.as_deref()) {
                     return Err(unadmitted("a one-key commit of a word that no record the solver kept holds"));
                 }
-                match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
-                    Derivation::Derived(d) => self.commit_adoption(meta, recipe, d.state, d.word, None),
-                    Derivation::Refused(r) => {
-                        let error = Error::from(r.refusal);
-                        return Err(match error.code {
-                            code::ORBIT_WOULD_MOVE => unadmitted("a commit that moves a protected orbit"),
-                            _ => error,
-                        });
-                    }
+                let turned = self.turned(&self.current, &recipe, &self.locks())?;
+                if !turned.judged.is_free() {
+                    return Err(unadmitted("a commit that moves a protected orbit"));
                 }
+                self.commit_adoption(meta, recipe, turned.state, turned.word, None)
             }
             TransactionKind::Undo | TransactionKind::Redo => {
                 let direction = match stored.kind {
@@ -1883,7 +1901,7 @@ impl<S: Store> CommandLayer<S> {
                 if stored.target != self.stack(history, direction).last().copied() {
                     return Err(broken("the action does not invert or repeat the top of its stack"));
                 }
-                self.plan_step(meta, history, direction, &ProtectedSet::none()).map_err(release)?
+                self.plan_step(meta, history, direction, &Locks::none()).map_err(release)?
             }
             TransactionKind::Protection => {
                 let orbits: Vec<i64> = stored.orbits.iter().map(|&orbit| orbit as i64).collect();
@@ -1896,7 +1914,7 @@ impl<S: Store> CommandLayer<S> {
                 };
                 // No run reaches a stored workspace row's job (ONE.52, findings B3 and B4: [`Self::runtime_may`]), a
                 // layout-history step included (ADR-D01.14), so a completion the journal gives to a run was never
-                // admitted (B7). A claim of a research session is the one that a script may write (ADR-D02.1).
+                // admitted (B7). A script of a research session may write a claim and start its check (ADR-D02.1).
                 let stored_workspace = self.table.row(&stored.row).is_some_and(|row| row.kind == Kind::Workspace);
                 let by_script = claims(&stored.row) && self.profile == Profile::Research;
                 if stored_workspace && !by_script && !matches!(stored.caller, Caller::Shell) {
@@ -2344,26 +2362,24 @@ impl<S: Store> CommandLayer<S> {
         self.profile
     }
 
-    /// Derives `recipe` from `base` under `protected` in the policy in force: Net judges the end of the complete
-    /// operation, Strict every executed literal prefix (KN2.7, LB2.3). A word that an opening played ahead is not played
-    /// again.
-    fn derive(
-        &self,
-        base: &Snapshot,
-        recipe: &Recipe,
-        protected: &ProtectedSet,
-    ) -> Result<Derivation, c600_kernel::Error> {
-        if let Some(played) = self.ahead.as_ref().filter(|played| played.recipe() == recipe) {
-            return self.kernel.derive_played(self.policy, base, played, protected);
-        }
-        let mut done = self.told.done();
-        let mut next = || {
-            self.told.reach(done);
-            done += 1;
-            true
+    /// Turns `recipe` from `base` and asks `locks` about it: Net judges the end of the complete operation, Strict every
+    /// executed literal prefix (KN2.7, LB2.3). A word that an opening played ahead is not played again.
+    fn turned(&self, base: &Snapshot, recipe: &Recipe, locks: &Locks) -> Result<Turned, Error> {
+        let (net, none) = (ProtectionMode::Net, ProtectedSet::none());
+        let turned = match self.ahead.as_ref().filter(|played| played.recipe() == recipe) {
+            Some(played) => self.kernel.derive_played(net, base, played, &none),
+            None => {
+                let mut done = self.told.done();
+                let mut next = || {
+                    self.told.reach(done);
+                    done += 1;
+                    true
+                };
+                let turned = self.kernel.derive_while(net, base, recipe, &none, &mut next);
+                turned.map(|turned| turned.expect("nothing stops it"))
+            }
         };
-        let derivation = self.kernel.derive_while(self.policy, base, recipe, protected, &mut next)?;
-        Ok(derivation.expect("nothing stops it"))
+        locks.turned(&self.kernel, base, recipe, turned.map_err(kernel_error)?)
     }
 
     /// The pending preview of a retained word; a menu word's is [`CommandLayer::word_preview`].
@@ -3048,7 +3064,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The value record `name` holds, if any.
     pub fn record(&self, name: &str) -> Option<&RecordValue> {
-        self.records.get(name).and_then(|record| record.value.as_ref())
+        self.records.get(name).and_then(|record| record.value.as_deref())
     }
 
     /// Holds or releases the commit lane, as an unsettled commit of another invocation would. A test hook: it exists
@@ -3196,6 +3212,7 @@ impl<S: Store> CommandLayer<S> {
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
+        self.check_goal(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -3304,16 +3321,9 @@ impl<S: Store> CommandLayer<S> {
                 if p.deps != self.deps(&self.draft_now(p)) {
                     return Err(Error::new(code::REVISION_CHANGED, "the preview is stale"));
                 }
-                let moves = match self.policy {
-                    ProtectionMode::Net => self.kernel.protection(&p.effect, &self.protected).verdict,
-                    // The build judged every prefix under the set and the policy in force: a change of either advances
-                    // the protection revision, and the preview's dependencies are current.
-                    ProtectionMode::Strict => p.protection.verdict,
-                };
-                if moves == Verdict::Moves {
-                    return Err(Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE));
-                }
-                Ok(())
+                // The build asked the locks and the policy in force: a change of either advances the protection
+                // revision, and the preview's dependencies are current.
+                p.judged.free()
             }
             // A preview that is still building waits as a job on the exclusive lane, and `cancel` takes it from there.
             "operation.preview.cancel" => {
@@ -3482,12 +3492,12 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
-    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
-    /// backup vouches for it.
+    /// only a document holds must still be saved or discarded there (K2 P3); an import, an exit and a change of the box write
+    /// the session, and a backup vouches for it.
     fn mutates(row: &Row) -> bool {
         use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW | BOX_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
@@ -3627,10 +3637,10 @@ impl<S: Store> CommandLayer<S> {
     /// Whether this session's profile lets a run invoke `row`, which [`CommandLayer::runtime_may`] allows: BND.16's
     /// table of rows by profile, from chapter 07 section 8 (draft). The kernel knows no profile, so the table sits here
     /// (KN2.6, BND.17).
-    /// - `solving`: every row `runtime_may` allows but the two of a claim. At `operation.preview` the host's reader admits
+    /// - `solving`: every row `runtime_may` allows but those of a claim. At `operation.preview` the host's reader admits
     ///   a record's word (KN5.26), and a run's preview is admitted as the run's command allows.
-    /// - `research` alone: the two rows of a claim, which its researcher writes by hand or by a script (ADR-D02.1). The
-    ///   completion of one is the only durable action that a run makes.
+    /// - `research` alone: the two rows of a claim, which its researcher writes by hand or by a script, and the check that
+    ///   a script starts from one (ADR-D02.1). Their completions are the only durable actions that a run makes.
     /// - `tool_authoring` and `research`: the same rows except `operation.preview`, refused with
     ///   `LG3:capability.not_granted`. A run's `propose` there goes to a capture in the runtime, and no engine preview
     ///   exists, so no token and no commit can follow (BND.60). An entry that requires the row is unavailable.
@@ -3742,6 +3752,11 @@ impl<S: Store> CommandLayer<S> {
                     true => format!("a claim belongs to research: a run in a {name} session writes none (ADR-D02.1)"),
                     false => format!("a run in a {name} session prepares no engine preview (BND.60)"),
                 };
+                return refused(code::NOT_GRANTED, detail);
+            }
+            if row.id == CLAIM_CHECK_ROW && !from_claim(&invocation.args) {
+                let detail =
+                    "a script starts a check from a claim of its researcher, and `group` names none (ADR-D02.1)";
                 return refused(code::NOT_GRANTED, detail);
             }
             if invocation.token.is_some() {
@@ -4037,7 +4052,7 @@ impl<S: Store> CommandLayer<S> {
     /// `block`, when it has one, that record's: the only commit the live press makes (ADR-D01.12).
     pub(crate) fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
         self.records.iter().any(|(name, record)| {
-            let value = record.value.as_ref();
+            let value = record.value.as_deref();
             let word = value.and_then(RecordValue::operation).and_then(|letters| self.kernel.word(&letters).ok());
             let origin = block.is_none() || block == value.map(|value| value.provenance.as_str());
             self.kept_now(name) && origin && word.is_some_and(|word| word == *recipe)
@@ -4452,14 +4467,9 @@ impl<S: Store> CommandLayer<S> {
         }
         // Step 8 judges the operation again under the policy in force: Net its effect, Strict every executed prefix of
         // its recipe's literal expansion.
-        let protection = match self.policy {
-            ProtectionMode::Net => self.kernel.protection(&p.effect, &self.protected),
-            ProtectionMode::Strict => self.kernel.strict_protection(&p.recipe, &self.protected)?,
-        };
-        match (&p.end, protection.verdict) {
-            (Some(end), Verdict::Clear) => Ok(end.clone()),
-            _ => Err(Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)),
-        }
+        let (kernel, base, recipe, effect) = (&*self.kernel, &p.base, &p.recipe, &p.effect);
+        self.locks().judge(Motion::Word { kernel, base, recipe, effect })?.free()?;
+        p.end.clone().ok_or_else(locks::orbits_held)
     }
 
     // ----- operation.preview.commit -----
@@ -4504,10 +4514,10 @@ impl<S: Store> CommandLayer<S> {
         let resolved = self.resolve_record(&draft, &name)?;
         let recipe = self.kernel.word(&resolved.letters)?;
         let base = self.current.clone();
-        let (end, effect, protection) = match self.derive(&base, &recipe, &self.protected).map_err(kernel_error)? {
-            Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
-            Derivation::Refused(r) => (None, r.effect, r.protection),
-        };
+        let locks = self.locks();
+        let turned = self.turned(&base, &recipe, &locks)?;
+        let protection = locks.row(&self.kernel, &recipe, &turned)?;
+        let (end, effect, judged) = turned.shown();
         let id = self.next_job();
         // The press's preview takes the place of one that a worker still computes, as it does of the pending one.
         self.end_computing(CancelReason::Superseded(invocation.command.clone()));
@@ -4532,6 +4542,7 @@ impl<S: Store> CommandLayer<S> {
             effect,
             protection,
             protected: self.protected.orbits().to_vec(),
+            judged,
             block: None,
         };
         self.hold(Slot::Retained(Box::new(preview)));
@@ -4739,7 +4750,7 @@ impl<S: Store> CommandLayer<S> {
         for RecordWrite { name, value } in transaction.record.iter().chain(&transaction.records) {
             let record = self.records.entry(name.clone()).or_default();
             record.version += 1;
-            let before = std::mem::replace(&mut record.value, value.clone());
+            let before = std::mem::replace(&mut record.value, value.clone().map(Arc::new));
             let words = before.and_then(|before| solve_record::read(name, &before));
             self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
         }
@@ -4784,6 +4795,7 @@ impl<S: Store> CommandLayer<S> {
         self.follow_history(&transaction, &tree);
         let solve = self.completion.solve;
         self.follow_completion(&transaction, &tree);
+        self.follow_lines(&transaction, &tree);
         let another = self.completion.solve != solve;
         self.beginnings += u64::from(another || crossed);
         // A picked piece is a choice of the solve in which it was picked.
@@ -5050,10 +5062,7 @@ impl<S: Store> CommandLayer<S> {
         if self.current.digest() != self.nodes[&self.head].digest {
             return refused(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state");
         }
-        let derived = match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
-            Derivation::Derived(derived) => derived,
-            Derivation::Refused(refusal) => return Err(refusal.refusal.into()),
-        };
+        let derived = self.turned(&self.current, &recipe, &self.locks())?.free()?;
         let meta = Meta::of(caller, invocation, request);
         let mut adoption = self.commit_adoption(meta, recipe, derived.state, derived.word, None);
         adoption.transaction.rotation = Some(resolution.to_json());
@@ -5101,10 +5110,7 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state");
         }
         let recipe = self.partial_recipe(entry, applied, keep)?;
-        let derived = match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
-            Derivation::Derived(derived) => derived,
-            Derivation::Refused(refusal) => return Err(refusal.refusal.into()),
-        };
+        let derived = self.turned(&self.current, &recipe, &self.locks())?.free()?;
         if keep == 0 && derived.state.digest() != self.nodes[&self.nodes[&entry].parent].digest {
             return refused(code::STATE_HASH_MISMATCH, "the partial undo does not reach the entry's recorded start");
         }
@@ -5152,10 +5158,9 @@ impl<S: Store> CommandLayer<S> {
         Ok(self.kernel.recipe(&Value::Array(steps))?)
     }
 
-    /// The state at node `to`, derived from the current state along the path under `protected` in the policy in force
-    /// (LI.26's normal permission path); it must reach the node's recorded digest. Returns the state and the path's
-    /// literal digest.
-    fn walk(&self, to: u64, protected: &ProtectedSet) -> Result<(Snapshot, String), Error> {
+    /// The state at node `to`, derived from the current state along the path under `locks` (LI.26's normal permission
+    /// path); it must reach the node's recorded digest. Returns the state and the path's literal digest.
+    fn walk(&self, to: u64, locks: &Locks) -> Result<(Snapshot, String), Error> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state"));
         }
@@ -5163,10 +5168,7 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head is the action's target already"));
         }
         let recipe = self.path(to)?;
-        let derived = match self.derive(&self.current, &recipe, protected).map_err(kernel_error)? {
-            Derivation::Derived(derived) => derived,
-            Derivation::Refused(refusal) => return Err(refusal.refusal.into()),
-        };
+        let derived = self.turned(&self.current, &recipe, locks)?.free()?;
         if derived.state.digest() != self.nodes[&to].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the path does not reach the action's recorded state"));
         }
@@ -5179,20 +5181,14 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// An undo or redo of the action on top of its stack, through the original permission path: a head change derives
-    /// its path under `protected`, and a protection change that releases an orbit needs `confirm` (LI.26). A pose
+    /// its path under `locks`, and a protection change that releases an orbit needs `confirm` (LI.26). A pose
     /// move's undo applies the exact inverse of its twist and its redo the twist again; an exit's undo returns to the
     /// poses before it and its redo checks A5's label checkpoint again (JI.27; draft).
     ///
     /// A step of the layout history ([`History::Layout`]) inverts or repeats a workspace completion's records, as a
     /// workspace inverse; it is journaled as an undo or redo whose row is `layout.undo` or `layout.redo` (ADR-D01.14). A
     /// step of the desk's history does so too, under `desk.undo` or `desk.redo`.
-    fn plan_step(
-        &self,
-        meta: Meta,
-        history: History,
-        direction: Direction,
-        protected: &ProtectedSet,
-    ) -> Result<Adoption, Error> {
+    fn plan_step(&self, meta: Meta, history: History, direction: Direction, locks: &Locks) -> Result<Adoption, Error> {
         let (kind, tree) = match (history, direction) {
             (History::Moves, Direction::Undo) => (TransactionKind::Undo, Tree::Undo),
             (History::Moves, Direction::Redo) => (TransactionKind::Redo, Tree::Redo),
@@ -5240,7 +5236,7 @@ impl<S: Store> CommandLayer<S> {
         match change {
             Change::Head { before, after } => {
                 let to = if direction == Direction::Undo { before } else { after };
-                let (state, literal) = self.walk(to, protected)?;
+                let (state, literal) = self.walk(to, locks)?;
                 transaction.literal = literal;
                 transaction.post = state.digest().to_owned();
                 transaction.revision.head = format!("e{to}");
@@ -5370,7 +5366,13 @@ impl<S: Store> CommandLayer<S> {
                 let jumbled = if steps.iter().all(|step| twists.menu.contains(&twists.context, step)) {
                     self.pose_word(&steps)?
                 } else {
-                    self.replayed_poses(to)?
+                    // The menu holds no inverse to turn, so the judge walks the word forward from its start: what no
+                    // turn of it moves, no turn of the way back moves either.
+                    let (poses, head) = (self.replayed_poses(to)?, self.jumbled.as_ref().expect("Jumble is on"));
+                    let (context, base) = (&*twists.context, poses.derived.state());
+                    let end = End::At(head.derived.state());
+                    locks.judge(Motion::Turns { context, base, word, end })?.unless_free(locks::pieces_held)?;
+                    poses
                 };
                 if jumbled.digest != self.nodes[&to].digest {
                     let detail = "the step does not reach the move's recorded poses";
@@ -5462,8 +5464,7 @@ impl<S: Store> CommandLayer<S> {
         if history == History::Layout {
             self.overlay_steps(direction)?;
         }
-        let protected = self.protected.clone();
-        let adoption = self.plan_step(Meta::of(caller, invocation, request), history, direction, &protected)?;
+        let adoption = self.plan_step(Meta::of(caller, invocation, request), history, direction, &self.locks())?;
         if history == History::Desk {
             self.free(&adoption.transaction.writes())?;
         }
@@ -5536,9 +5537,9 @@ impl<S: Store> CommandLayer<S> {
         for (step, order) in steps.iter().zip(span) {
             let turned = self.told.done() + self.step_effort(order).turns;
             let request = self.request(caller, step, &[]);
-            let protected = self.protected.clone();
             let meta = Meta::of(caller, step, &request);
-            let outcome = self.plan_step(meta, History::Moves, direction, &protected).and_then(|a| self.transact(a));
+            let planned = self.plan_step(meta, History::Moves, direction, &self.locks());
+            let outcome = planned.and_then(|adoption| self.transact(adoption));
             let (job, status) = outcome.unwrap_or_else(|error| (None, Status::Refused(error)));
             let receipt =
                 Receipt { command: step.command.clone(), request: request.clone(), job, status: status.clone() };
@@ -5816,7 +5817,7 @@ impl<S: Store> CommandLayer<S> {
             history,
         };
         let tree = Self::push(transaction.stands_in(&self.table), || {
-            let value = |name: &str| self.records.get(name).and_then(|record| record.value.clone());
+            let value = |name: &str| self.record(name).cloned();
             let before = |write: &RecordWrite| RecordWrite { name: write.name.clone(), value: value(&write.name) };
             let (before, after) = (transaction.records.iter().map(before).collect(), transaction.records.clone());
             Change::Records { before, after, origins: self.origins_around(&transaction) }
@@ -6060,7 +6061,7 @@ impl<S: Store> CommandLayer<S> {
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();
         revision.workspace += 1;
-        let before = self.records.get(&name).and_then(|record| record.value.clone());
+        let before = self.record(&name).cloned();
         let transaction = Transaction {
             kind: TransactionKind::Record,
             event: format!("e{order}"),
@@ -6579,10 +6580,10 @@ impl<S: Store> CommandLayer<S> {
     fn analyse(&self, letters: &[i64]) -> Result<Value, Error> {
         let recipe = self.kernel.word(letters)?;
         let base = &self.current;
-        let (end, effect, protection) = match self.derive(base, &recipe, &self.protected).map_err(kernel_error)? {
-            Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
-            Derivation::Refused(r) => (None, r.effect, r.protection),
-        };
+        let locks = self.locks();
+        let turned = self.turned(base, &recipe, &locks)?;
+        let protection = locks.row(&self.kernel, &recipe, &turned)?;
+        let (end, effect, _) = turned.shown();
         analysis(&self.kernel, base, end.as_ref(), &effect, &protection)
     }
 
@@ -6956,10 +6957,7 @@ impl<S: Store> CommandLayer<S> {
         let meta = Meta::of(caller, invocation, request);
         let adoption = match recipe {
             Some(recipe) => {
-                let derived = match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
-                    Derivation::Derived(derived) => derived,
-                    Derivation::Refused(refusal) => return Err(refusal.refusal.into()),
-                };
+                let derived = self.turned(&self.current, &recipe, &self.locks())?.free()?;
                 let mut adoption = self.commit_adoption(meta, recipe, derived.state, derived.word, None);
                 adoption.transaction.rotation = Some(resolution.to_json());
                 adoption
@@ -7214,14 +7212,13 @@ impl<S: Store> CommandLayer<S> {
             self.told.reach(from + at as u64);
             true
         };
-        let derived = derived_after(twists, head, self.policy, self.protected.orbits(), word, &mut next)?;
+        let derived = derived_after(twists, head, &self.locks(), word, &mut next)?;
         Ok(derived.expect("nothing stops it"))
     }
 
     /// The jumbling engine's value at node `to` for an undo whose exact inverse the menu does not hold (draft): the
-    /// jumbling journal to `to` replayed from solved ([`jumble::replay_poses`]), whose claim is flat. Such an undo has
-    /// no verdict and needs none: every protection change made after the move it takes back is undone before it, so the
-    /// protection in force is the one the move was judged under, and the inverse moves only the pieces the move moved.
+    /// jumbling journal to `to` replayed from solved ([`jumble::replay_poses`]), whose claim is flat. The step that takes
+    /// it asks the locks itself.
     /// A menu record must be inverse-closed (`Menu::from_record`), so a menu the layer pins holds every inverse and
     /// this replay, linear in the journal, runs for none of its moves.
     fn replayed_poses(&self, to: u64) -> Result<Jumbled, Error> {

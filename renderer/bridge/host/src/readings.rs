@@ -13,6 +13,8 @@
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
+//! | `{"read": "macro.places", "macro", "at", "limit", "after"}` | where the macro can lie through a position: `places.rs` |
+//! | `{"read": "macro.placed", "macro", "rotation"[, "limit", "after"]}` | the macro's turns at one of them: `places.rs` |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase], "committed", "recordings"}`; `committed`: the turns that were just committed from it, or null |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
@@ -21,17 +23,21 @@
 //! | `{"read": "checkpoints", "limit", "after"}` | [`CommandLayer::checkpoints`]'s page of the marked places, the newest first |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `{"read": "solve.piece", "piece", "before", "limit"}` | the page of a piece: `readings/piece.rs` |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
-//! | `solve.goals`, `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
+//! | `{"read": "solve.goals"}` | [`CommandLayer::solve_goals`]: the solver's goals in this solve, each with its steps for each line |
+//! | `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
 //!
 //! ## An answer
 //!
 //! `{"version", "read", "request", "opening", "revision", "reading", "refused", "value"}`. `request` is the request as it
 //! was read. `opening` names this opening of the solve, which no other one has, `revision` is the layer's revision
 //! (session, epoch, head, digest and the rest), and `reading` is what a further page gives back as its `at`. Of `refused`,
-//! `{"code", "message"}`, and `value` one is null: a reading that failed has no value, so it is never an empty list. A
-//! request of another form, and a session that is not open, answer an error code and no answer.
+//! `{"code", "message", "passes"}`, and `value` one is null: a reading that failed has no value, so it is never an empty
+//! list. `passes` says that the same request can have an answer in a moment although nobody did anything: work in the
+//! background broke. Any other refusal stands until the solver does something, so a window that asks in each frame stops
+//! asking. A request of another form, and a session that is not open, answer an error code and no answer.
 //!
 //! ## Pages
 //!
@@ -93,6 +99,8 @@ mod day;
 pub(crate) mod effects;
 mod goals;
 mod locks;
+pub(crate) mod piece;
+pub(crate) mod places;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -128,7 +136,11 @@ fn invalid(what: &str) -> Failure {
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
+    pub laying: places::Laying,
     pub names: crate::find::Names,
+    pub pieces: piece::Pieces,
+    /// Where the page of a piece reads; a session without a journal has none.
+    pub source: Option<piece::Source>,
     pub route: Route,
 }
 
@@ -136,7 +148,8 @@ impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
-        Self { setups, effects, names, route: turns.route() }
+        let (pieces, laying) = (services.pieces.clone(), services.laying.clone());
+        Self { setups, effects, laying, names, pieces, source: turns.piece_source(), route: turns.route() }
     }
 }
 
@@ -155,6 +168,8 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
+        "macro.places" => places::places(&beside.laying, layer, &asked),
+        "macro.placed" => places::placed(&beside.laying, layer, &asked),
         "solve.completion" => completion(layer, &asked),
         "solve.time" if bare => {
             let mut time = layer.solve_time();
@@ -175,6 +190,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
+        "solve.piece" => piece::page(&beside.pieces, beside.source.as_ref(), layer, &asked),
         "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
@@ -183,7 +199,11 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     };
     let (refused, value) = match value {
         Ok(value) => (Value::Null, value),
-        Err(error) => (why(&error), Value::Null),
+        Err(error) => {
+            let passes = Value::Bool(error.code == code::ENGINE_LOST);
+            let why = [("code", text(error.code)), ("message", text(&error.detail)), ("passes", passes)];
+            (json::object(why), Value::Null)
+        }
     };
     Ok(json::object([
         ("version", Value::Int(READINGS_VERSION)),

@@ -220,7 +220,7 @@ impl<S: Store> CommandLayer<S> {
         let whole = direction == Direction::Undo && self.opening_undo.is_some();
         let way = &steps[..if whole { steps.len() } else { edge + 1 }];
         let locks = |step| matches!(self.changes.get(step), Some(Change::Protection { .. }));
-        if !self.protected.orbits().is_empty() || way.iter().any(locks) {
+        if !self.locks().is_empty() || way.iter().any(locks) {
             let (caller, row) = (Caller::Shell, ROLLBACK_ROW.to_owned());
             let (command, request) = (String::new(), String::new());
             let step = Meta { caller, command, row, request, confirm, stored: None };

@@ -25,6 +25,7 @@ use c600_command::Error;
 
 use super::Turns;
 use crate::filters::{self, Applied, FiltersNow, Listed};
+use crate::readings::piece::Source;
 
 /// The evaluation that runs, the applied filter as the display has it, and the model's tables, which the first
 /// evaluation makes on its thread.
@@ -66,6 +67,13 @@ impl Turns {
     pub(crate) fn typed_counts(&self) -> BTreeSet<u64> {
         let Some(layer) = self.layer.as_deref() else { return BTreeSet::new() };
         layer.live_jobs().into_iter().filter(|job| filters::serves(&job.row)).map(|job| job.id).collect()
+    }
+
+    /// Where the page of a piece reads: the session's journal, its models and the tables of the filters.
+    pub(crate) fn piece_source(&self) -> Option<Source> {
+        let journal = Arc::new(self.layer.as_deref()?.store().history_reader());
+        let (kernel, exact, filters) = (self.kernel.clone(), self.exact.clone(), self.counts.tables.clone());
+        Some(Source { journal, kernel, exact, filters })
     }
 
     /// Takes the evaluation that has ended, and starts the next one. It waits for none.

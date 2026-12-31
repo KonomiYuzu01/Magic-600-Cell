@@ -127,7 +127,7 @@ public sealed class FilterPicture
 
     public FilterPicture(string opening, string key, ulong revision, byte[] mask)
     {
-        (Opening, Key, Revision, Mask, Outside) = (opening, key, revision, mask, new bool[mask.Length]);
+        (Opening, Key, Revision, Mask, Outside, Whole) = (opening, key, revision, mask, new bool[mask.Length], Array.TrueForAll(mask, of => (of & Scope) != 0));
         // What the solver protects, previews, may not move or has selected shows, whatever the filter says.
         for (int piece = 0; piece < mask.Length; piece++) Outside[piece] = (mask[piece] & (Scope | Protected | Preview | Blocked | Selected)) == 0;
     }
@@ -137,6 +137,8 @@ public sealed class FilterPicture
     public ulong Revision { get; }
     public byte[] Mask { get; }
     public bool[] Outside { get; }
+    /// <summary>Whether the filter leaves no piece out. A piece that it leaves out and that shows for another reason is no match.</summary>
+    public bool Whole { get; }
 
     /// <summary>What a view leaves out: its own layer's pieces and the filter's, without those of a pressed number and without the
     /// piece that the window has selected, which the host may not know yet; or null for nothing. A layer of another length is none.</summary>
@@ -176,7 +178,7 @@ public sealed class SolveFilter
     // that stood still has not waited.
     public const long Patience = 10_000, StepAtMost = 100;
     public const string Late = "The state changed meanwhile. Count again.", Other = "These are not the pieces that were counted. Count again.",
-        OnItsWay = "The picture of this state is on its way.", Earlier = "This is of an earlier state.";
+        OnItsWay = "The picture of this state is on its way.", Earlier = "This is of an earlier state.", Works = "It still works on the last press.";
 
     private enum Doing { Nothing, Staging, Staged, Counting, Applying, Saving }
 
@@ -214,6 +216,9 @@ public sealed class SolveFilter
         public FilterSentence? Applying;
         // The typed expression, and the cell that the next place is chosen by.
         public string Text = "", Cell = "";
+        // The typed name, and what the host has of both: the expression that Enter counted last, and the name that was saved last.
+        public string Name = "";
+        public string? Entered, Stored;
         // The script's run whose filter was pressed last, and the one whose request waits: since when, and when that was looked at last.
         public ulong? Ran, Waits;
         public long Since, Seen;
@@ -441,13 +446,25 @@ public sealed class SolveFilter
     private static string Pieces(long number) => number.ToString("N0", CultureInfo.InvariantCulture) + (number == 1 ? " piece" : " pieces");
 
     public void SetText(string text) { if (s.Text == text) return; s.Text = text; Edited(); }
+    public string Name => s.Name;
+    public void SetName(string name) => s.Name = name;
+
+    /// <summary>The expression and the name that the solver typed and that the host does not have, each "" where there is none.</summary>
+    public (string Text, string Name) Typed => (Untaken(s.Text, s.Entered), Untaken(s.Name, s.Stored));
+    private static string Untaken(string typed, string? had) => typed.Trim() is { Length: > 0 } words && words != had ? typed : "";
+    /// <summary>They go along into the next solve where the host left the one before by itself.</summary>
+    public void Type((string Text, string Name) typed) { SetText(typed.Text); SetName(typed.Name); }
+
+    /// <summary>What a close of the window or another solve would lose here, by name, and what exactly each is.</summary>
+    public IReadOnlyList<(string Name, string Of)> Unentered => Typed is var (text, name)
+        ? new[] { ("Focus layer: a typed expression that is not counted", text), ("Focus layer: a typed name that is not saved", name) }.Where(one => one.Item2.Length > 0).ToArray() : Array.Empty<(string, string)>();
 
     /// <summary>The applied filter's text comes into the field.</summary>
     public string? NoEdit => s.Now?.Filter is not { } filter ? "Nothing is applied" : filter.Plain ? null : "Only one rule fits the line";
-    public void Edit() { if (NoEdit == null) SetText(s.Now!.Filter!.Text); }
+    public void Edit() { if (NoEdit != null) return; SetText(s.Now!.Filter!.Text); s.Entered = s.Text; }
 
     // Why nothing can be asked of the host now, or null. A count that still runs gives way to the next one.
-    private string? Not() => s.Now == null ? SessionRows.NoSession : s.Now.Jumble ? SolveRail.JumbleOff : !s.Current ? Earlier : s.Doing is Doing.Applying or Doing.Saving ? "It still works on the last press." : null;
+    private string? Not() => s.Now == null ? SessionRows.NoSession : s.Now.Jumble ? SolveRail.JumbleOff : !s.Current ? Earlier : s.Doing is Doing.Applying or Doing.Saving ? Works : null;
 
     private bool Begin(Action<IFilterHost>? again)
     {
@@ -480,10 +497,14 @@ public sealed class SolveFilter
     {
         if ((Not() ?? NoText) is { } no) { s.Problem = no; return; }
         Prepare(host, "{\"text\":" + JsonSerializer.Serialize(s.Text.Trim()) + "}", CountText);
+        if (s.Asked != null) s.Entered = s.Text.Trim();
     }
 
     /// <summary>Shows every piece again: one press counts the filter "all" and applies it.</summary>
-    public string? NoEverything => s.Now is { Applied: "none" } or null ? "Every piece shows" : s.Now.Pairs.TryGetValue("left_out", out FilterPair left) && left.Pieces == 0 ? "Every piece shows" : null;
+    public string? NoEverything => On ? null : "Every piece shows";
+    // Whether a filter is on: it is applied and has a condition. How many pieces it leaves out at this moment says nothing of that,
+    // since the next turn may change them.
+    private bool On => s.Now is { Applied: not "none" } now && now.Filter is not { Plain: true, Text: "all" };
     public void Everything(IFilterHost host)
     {
         if (Not() is { } no) { s.Problem = no; return; }
@@ -550,8 +571,11 @@ public sealed class SolveFilter
     }
 
     public string? NoSave => s.Now?.Filter?.Predicate == null || s.Now.Applied == "none" ? "Apply a focus layer first" : null;
-    /// <summary>The same for the panel, where a sentence that is not applied would be taken for the saved one.</summary>
-    public string? NoStore => Differs ? "Apply this sentence first" : NoSave;
+    /// <summary>The same for the panel, where a sentence that is not applied would be taken for the saved one, and so would a filter
+    /// that is on its way, as one that a script asks for is. The button and Enter in the name's field both ask this.</summary>
+    public string? NoStore => Not() ?? (Differs ? "Apply this sentence first" : Busy ? Works : NoSave);
+    /// <summary>Saves the applied filter under the typed name.</summary>
+    public void Store(IFilterHost host) { if (NoStore is { } no) s.Problem = no; else Save(host, s.Name); }
     /// <summary>Saves the applied filter, the one that the views show, under a name.</summary>
     public void Save(IFilterHost host, string name)
     {
@@ -615,7 +639,8 @@ public sealed class SolveFilter
         (s.Doing, s.Job, s.Command, s.Pending) = (was == Doing.Staging ? Doing.Staged : Doing.Nothing, null, null, 0);
         // A word that was chosen meanwhile makes another sentence, which stays the solver's own and is not applied.
         if (was == Doing.Applying) (s.Asked, s.AskedText, s.Again, s.Problem, s.Own, s.Done) = (null, null, null, null, !s.Said.Is(s.Applying!), "Applied.");
-        if (was == Doing.Saving) (s.Saving, s.Done) = (null, "Saved as " + s.Saving!.Value.Name + ".");
+        if (was == Doing.Saving) (s.Saving, s.Stored, s.Done) = (null, s.Saving!.Value.Name, "Saved as " + s.Saving.Value.Name + ".");
+        if (s.Problem == Works) s.Problem = null;
         Release();
     }
 
@@ -626,6 +651,8 @@ public sealed class SolveFilter
         // Nothing came of one press that shows something at once, so the sentence is of what shows.
         if (s.Everything) Stay();
         (s.Doing, s.Job, s.Command, s.Pending, s.Everything, s.Saving, s.Problem) = (Doing.Nothing, null, null, 0, false, null, Words(why));
+        // An expression whose count did not come is only typed.
+        if (!saving && s.Again == CountText) s.Entered = null;
         if (!saving) (s.Asked, s.AskedText) = (null, null);
         Release();
     }
@@ -780,12 +807,12 @@ public sealed class SolveFilter
         return Words(said);
     }
 
-    /// <summary>What both views say of the applied filter, and in which colour, or null while every piece shows.</summary>
-    public (string Text, string Token, string More)? Sign => s.Now is not { Applied: not "none" } now ? null
+    /// <summary>What both views say of the applied filter, and in which colour, or null while none is on.</summary>
+    public (string Text, string Token, string More)? Sign => !On || s.Now is not { } now ? null
         : now.Shown == "unavailable" ? ("Focus layer off", "severity.warning", "Every piece shows: " + Words(now.Why))
-        : s.Drawn == null ? now.Pairs.TryGetValue("left_out", out FilterPair left) && left.Pieces == 0 ? null : ("Focus layer: counting", "state.pending", "Every piece shows until it is counted")
+        : s.Drawn == null ? ("Focus layer: counting", "state.pending", "Every piece shows until it is counted")
         : s.Before || !s.Current ? ("Focus layer: earlier state", "state.stale", "The pieces were chosen before the last change. The count runs.")
-        : s.Drawn.Outside.AsSpan().Contains(true) ? ("Focus layer on", "lamp.active", Standing.Said) : null;
+        : (s.Drawn.Whole ? "Focus layer on: every piece matches now" : "Focus layer on", "lamp.active", Standing.Said);
 }
 
 /// <summary>The rows of the session that the panel sends.</summary>
