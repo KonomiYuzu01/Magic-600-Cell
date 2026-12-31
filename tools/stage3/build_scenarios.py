@@ -87,7 +87,11 @@ def check_source(source: str, known: dict[str, set[str]], rows: dict[str, dict])
     if source.startswith("ADR-"):
         return source in known["adr"]
     if "/" in source:
-        return (ROOT / source).is_file()
+        path, _, line = source.partition(":")
+        if not (ROOT / path).is_file():
+            return False
+        # A line has to be there and to say something; whether it still says what the rule says is for a reader.
+        return not line or line.isdecimal() and bool("".join(read(path).splitlines()[int(line) - 1:int(line)]).strip())
     return source in known["clauses"]
 
 
@@ -152,8 +156,8 @@ def check_rules(rules: dict, table: dict) -> list[str]:
                 wrong.append(f"{where}: asks {rule['ask']!r}, which is no question")
             if not {"expect", "says", "sources"} & set(rule):
                 return
-            if rule.get("codes") != []:
-                wrong.append(f"{where}: a rule that states an outcome asks only for a code, with an empty `codes`")
+            if rule.get("codes") != [] and rule.get("expect") != "completes":
+                wrong.append(f"{where}: a rule that states a refusal asks only for its code, with an empty `codes`")
         elif rule.get("codes") == []:
             wrong.append(f"{where}: no document names the code, so the rule has to ask for it")
         if not rule.get("sources") or not rule.get("says"):
@@ -309,7 +313,8 @@ def build(rules: dict | None = None, table: dict | None = None) -> dict:
                   for context in rules["contexts"] for rule in context["outcomes"]},
         "effects": {f"{context['id']}/{rule['id']}": {k: rule[k] for k in ("says", "sources", "ask") if k in rule}
                     for context in rules["contexts"] for rule in context.get("effects", [])},
-        "questions": {q["id"]: {"asks": q["asks"], "see": q["see"], "scenarios": asked[q["id"]]} for q in rules["questions"]},
+        "questions": {q["id"]: {**{k: q[k] for k in ("asks", "see", "proposal") if k in q}, "scenarios": asked[q["id"]]}
+                      for q in rules["questions"]},
         "row_checks": {c["id"]: {k: c[k] for k in ("says", "codes", "sources", "ask") if k in c} for c in rules["row_checks"]},
         "read_checks": {c["id"]: {k: c[k] for k in ("says", "codes", "sources", "ask") if k in c} for c in rules["read_checks"]},
         "command_scenarios": commands,
@@ -373,7 +378,8 @@ The catalogue says what should happen. It holds no result: no scenario in it has
 
 An entry names its rule, and `rules`, `effects`, `row_checks` and `read_checks` hold each rule once, with its text and
 its sources. A source is a clause (`KN5.6`), an ADR item, the note on a row of the command table (`table:session.reset`),
-an error code of chapter 13 (`code:...`) or a file.
+an error code of chapter 13 (`code:...`) or a file. A line of code as a source (`path:line`) shows what the program does
+today. Such a rule guards the behaviour against a change; no document has asked for it.
 
 - `completes`: the command ends with the receipt in `terminal`.
 - `refused`: it is refused with one of `codes` and changes nothing.
@@ -396,10 +402,11 @@ How to set each context up:
 
 {waiting[0]} of the {len(commands)} command scenarios and {waiting[1]} of the {len(catalogue['row_scenarios'])} row checks wait for one of these {len(questions)} answers. None has
 been guessed.
-"See" names what bears on the question without settling it.
+"See" names what bears on the question without settling it. A proposal is nobody's decision: no rule states it, and no
+scenario is judged by it.
 
-{table_of(["Question", "Scenarios", "Contexts", "What is asked", "See"], [
-    [f"`{name}`", q['scenarios'], ", ".join(f"{c} {n}" for c, n in where[name].items()), q['asks'], q['see']]
+{table_of(["Question", "Scenarios", "Contexts", "What is asked", "See", "Proposal"], [
+    [f"`{name}`", q['scenarios'], ", ".join(f"{c} {n}" for c, n in where[name].items()), q['asks'], q['see'], q.get('proposal', '')]
     for name, q in questions.items()])}
 
 To answer one, edit `tools/stage3/scenario_rules.json`: in every rule that asks it, put `expect`, `says` and `sources` in

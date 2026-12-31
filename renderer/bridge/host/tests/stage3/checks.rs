@@ -178,7 +178,7 @@ impl Worker {
             "palette" => return self.palette(row),
             _ => {}
         }
-        if let Some(who) = self.samples.carried(row) {
+        if let Some(who) = self.samples.carried(row, "") {
             return Err(who);
         }
         let context = self.samples.checked_in(row);
@@ -364,11 +364,25 @@ impl Worker {
                 Worker::undone(stand, place, row, check, &args).map(|verdict| (verdict, false))
             }
             "undo-new-session" => {
+                let hint = at(&stand.status(), "mechanical/undo");
                 let sent = Worker::send(stand, row, &args);
-                let then = does(place, "session.undo", json::object([("hint", open_place("status/mechanical/undo"))]));
-                let then = then.map_or_else(|why| why, |()| "session.undo is committed".to_owned());
-                Ok((Verdict { result: SEEN, reason: format!("{}; then {then}", sent.told()) }, false))
+                done(&sent)?;
+                if row == "session.practice" {
+                    // The copy has nothing to undo and so no hint; the one of the solve that it was made of has the form.
+                    let undone = Worker::send(stand, "session.undo", &json::object([("hint", hint)]));
+                    return refused(&undone, codes, "session.undo in the new copy").map(|verdict| (verdict, false));
+                }
+                let undo = json::object([("hint", open_place("status/mechanical/undo"))]);
+                let told = match does(place, "session.undo", undo) {
+                    Err(why) => format!("session.undo does not go back: {why}"),
+                    Ok(()) if word(&stand.status(), "revision/digest") == sent.before.digest() => String::new(),
+                    Ok(()) => "session.undo goes to another state than the one before".to_owned(),
+                };
+                let back = told.is_empty();
+                let told = if back { "session.undo goes back to the solve before".to_owned() } else { told };
+                Ok((Verdict::when(back, told), false))
             }
+            "key-set-check" => Err("the window reads the file of a key set itself".to_owned()),
             "job" => {
                 let answered = stand.send(row, &args);
                 let (answer, job) = answered.map_err(|broken| format!("the row does not start here: {broken:?}"))?;

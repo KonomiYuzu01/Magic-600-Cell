@@ -111,7 +111,9 @@ class CatalogueTests(unittest.TestCase):
         checks = {(s["command"], s["check"]) for s in self.catalogue["row_scenarios"]}
         for row in self.table["commands"]:
             for gate in row["gates"]:
-                self.assertIn((row["id"], gate.replace("_", "-")), checks)
+                # The window takes a key set that it has loaded, so this gate of file.keymap.apply is a question of its own.
+                asked = (row["id"], gate) == ("file.keymap.apply", "file_check")
+                self.assertIn((row["id"], "key-set-check" if asked else gate.replace("_", "-")), checks)
 
     def test_every_name_in_an_entry_is_defined(self):
         c = self.catalogue
@@ -136,7 +138,17 @@ class CatalogueTests(unittest.TestCase):
                     self.assertTrue(rule["sources"])
                     self.assertEqual("terminal" in scenario, scenario["expect"] != "refused")
                 if scenario["expect"] == "refused":
-                    self.assertTrue(scenario["codes"])
+                    # Where no document names the code, the scenario asks for it.
+                    self.assertTrue(scenario.get("codes") or scenario["asks"])
+
+    def test_a_proposal_stands_beside_its_question_and_in_no_rule(self):
+        c, page = self.catalogue, (ROOT / bs.PAGE).read_text(encoding="utf-8")
+        proposals = [question["proposal"] for question in c["questions"].values() if "proposal" in question]
+        self.assertTrue(proposals)
+        rules = json.dumps([c[part] for part in ("rules", "effects", "row_checks", "read_checks")], ensure_ascii=False)
+        for proposal in proposals:
+            self.assertIn(proposal, page)
+            self.assertNotIn(proposal, rules)
 
     def test_the_items_of_the_three_records_are_all_there(self):
         ids = {item["id"] for item in self.catalogue["items"]}
@@ -161,8 +173,9 @@ class CatalogueTests(unittest.TestCase):
                 ("preview_open/operation.execute", "completes", {"effect": "preview_open/committed"}),
                 ("preview_open/transient.close", "completes", {"effect": "preview_open/transient"}),
                 ("program_running/session.undo", "completes", {"effect": "program_running/by-undo-target"}),
-                ("no_solve/session.undo", "unstated", {"asks": ["no-solve-commit"]}),
-                ("safe_mode/twist.apply", "unstated", {"asks": ["safe-mode-rest"]})):
+                ("no_solve/session.undo", "refused", {"asks": ["no-solve-code"], "codes": None}),
+                ("no_solve/panel.mount", "unstated", {"asks": ["no-solve-design"]}),
+                ("safe_mode/twist.apply", "completes", {"terminal": "committed"})):
             with self.subTest(scenario):
                 self.assertEqual(self.by_id[scenario]["expect"], expect)
                 self.assertEqual({key: self.by_id[scenario].get(key) for key in extra}, extra)
@@ -206,6 +219,10 @@ class CatalogueTests(unittest.TestCase):
         for change, part in (
                 (lambda r: first(r).update(sources=["KN99.1"]), "no document holds the source 'KN99.1'"),
                 (lambda r: first(r).update(sources=["table:session.new"]), "no document holds the source 'table:session.new'"),
+                (lambda r: first(r).update(sources=[bs.TABLE + ":0"]), f"no document holds the source '{bs.TABLE}:0'"),
+                (lambda r: first(r).update(sources=[bs.TABLE + ":9999999"]), f"holds the source '{bs.TABLE}:9999999'"),
+                (lambda r: first(r).update(sources=["tools/stage3/made_up.py:1"]), "holds the source 'tools/stage3/made_up.py:1'"),
+                (lambda r: first(r).update(ask=r["questions"][0]["id"]), "a refusal asks only for its code"),
                 (lambda r: first(r).update(sources=[]), "needs `says` and `sources`"),
                 (lambda r: first(r).update(codes=["KN5:stale.made_up"]), "chapter 13 has no code KN5:stale.made_up"),
                 (lambda r: first(r).update(says="Refused with KN5:stale.made_up."), "chapter 13 has no code KN5:stale.made_up"),
@@ -298,7 +315,10 @@ class PlayerFiles(unittest.TestCase):
         contexts = {context["id"] for context in catalogue["contexts"]}
         self.assertEqual(contexts - set(samples["contexts"]), set())
         rows = {row["id"] for row in table["commands"]}
-        self.assertEqual((set(samples["rows"]) | set(samples["carried"])) - rows, set())
+        self.assertEqual(set(samples["rows"]) - rows, set())
+        for name in samples["carried"]:
+            context, _, row = name.rpartition("/")
+            self.assertTrue(row in rows and (not context or context in contexts), name)
         for name, row in samples["rows"].items():
             self.assertLessEqual(set(row.get("in", {})), contexts, name)
         reads = {(row["puzzle"], row["id"]) for row in table["reads"]["rows"]}

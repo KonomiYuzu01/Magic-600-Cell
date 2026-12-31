@@ -714,7 +714,11 @@
       "args": {"session": {"@file": "new"}, "confirm": true},
       "in": {"no_solve": {"args": {"session": {"@file": "new"}, "menu": {"@menu": true}, "confirm": true}}}
     },
-    "session.practice": {"args": {"confirm": true}, "prepare": [{"fixture": "start"}]},
+    "session.practice": {
+      "args": {"confirm": true},
+      "prepare": [{"fixture": "start"}],
+      "in": {"no_solve": {"args": {"menu": {"@menu": true}, "confirm": true}, "prepare": []}}
+    },
     "session.redo": {"args": {"hint": {"@": "status/mechanical/redo"}}},
     "session.reset": {"args": {"session": {"@": "status/revision/session"}, "confirm": true}},
     "session.resume": {
@@ -769,6 +773,14 @@
     "workspace.set": {"args": {"record": "theirs"}}
   },
   "carried": {
+    "no_solve/app.exit": {
+      "by": "window",
+      "says": "lane B: with no solve open the window carries this row out itself, and never asks the host"
+    },
+    "no_solve/command.find": {
+      "by": "window",
+      "says": "lane B: with no solve open the window carries this row out itself, and never asks the host"
+    },
     "app.reconnect": {
       "by": "window",
       "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"

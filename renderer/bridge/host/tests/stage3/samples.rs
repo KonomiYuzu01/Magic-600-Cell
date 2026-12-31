@@ -64,9 +64,10 @@ impl Samples {
         commands.iter().find(|command| word(command, "id") == row).cloned().unwrap_or(Value::Null)
     }
 
-    /// Who carries the row out when it is not the host's own invocation.
-    pub fn carried(&self, row: &str) -> Option<String> {
-        let by = self.file.get("carried")?.get(row)?;
+    /// Who carries the row out, everywhere or in `context` alone, when it is not the host's own invocation.
+    pub fn carried(&self, row: &str, context: &str) -> Option<String> {
+        let carried = self.file.get("carried")?;
+        let by = carried.get(row).or_else(|| carried.get(&format!("{context}/{row}")))?;
         Some(word(by, "says"))
     }
 

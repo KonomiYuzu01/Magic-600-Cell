@@ -261,7 +261,7 @@ impl Worker {
 
     fn command(&mut self, entry: &Value) -> Result<Verdict, String> {
         let (row, context) = (word(entry, "command"), word(entry, "context"));
-        if let Some(who) = self.samples.carried(&row) {
+        if let Some(who) = self.samples.carried(&row, &context) {
             return Err(who);
         }
         let sample = self.samples.of(&row, &context)?;

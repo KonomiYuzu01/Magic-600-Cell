@@ -67,6 +67,8 @@ pub fn effect(name: &str, before: &Look, after: &Look, receipts: &[Value]) -> Re
             "protection" => &["stale"],
             "draft" => &["stale", "replaced"],
             "exit" => &["kept", "dropped"],
+            // The solve that is open afterwards is another one, and it has no preview.
+            "session-switch" => &["gone"],
             _ => &[],
         };
         (format!("the preview is {}", fate(before, after)), wanted)
@@ -76,11 +78,13 @@ pub fn effect(name: &str, before: &Look, after: &Look, receipts: &[Value]) -> Re
             "replaced" => &["cancelled with KN7:cancelled.revision_replaced"],
             "by-undo-target" if moved => &["cancelled with KN7:cancelled.revision_replaced"],
             "by-undo-target" | "no-state-move" | "refused-commit" | "goes-on" => &["goes on"],
+            "session-switch" => &["cancelled with m6h:cancelled.session_closed"],
+            // `exit` is the window's: it asks, and only then the solve closes.
             _ => &[],
         };
         (format!("the program {}", ran(before, after, receipts)), wanted)
     };
-    // An effect whose words are an open question is told and not judged.
+    // An effect that these receipts do not show is told and not judged.
     if wanted.is_empty() || wanted.iter().any(|wanted| is.ends_with(wanted)) {
         Ok(is)
     } else {
