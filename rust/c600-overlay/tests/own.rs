@@ -8,21 +8,24 @@
 //! 6. A module goes that something needs, or the folder grows over its bound.
 //! 7. Of two windows that write at the same time one loses a module.
 //! 8. A refusal does not name the module, what is wrong and what still works.
+//! 9. A store from before the versions no longer opens, or lists otherwise.
+//! 10. A number of the library stands for two texts, whatever was removed, damaged, lost or stopped between.
+//! 11. A version goes that another one uses, or a version of a copy's name comes.
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Once};
 use std::time::{Duration, Instant};
 
 use c600_command::customisation::{Operation, OverlayStep, Run};
 use c600_overlay::own::{MAX_ARCHIVE_BYTES, MAX_FILES, MAX_LINE};
 use c600_overlay::{
-    changes, content, lay, plan, replace, step, take_back, Archive, Copies, Held, KeepStep, Laid, Overlay, Own,
-    Product, Store, Tool, WriteStep, FILE, IDENTITY, LOCK, MODULES, VERSIONS,
+    changes, content, lay, plan, replace, step, take_back, versioned, Archive, Copies, Held, KeepStep, Laid, Overlay,
+    Own, Product, Store, Tool, WriteStep, FILE, IDENTITY, LIBRARY, LOCK, MODULES, VERSIONS,
 };
 use common::{folder, PRODUCT};
 
@@ -832,4 +835,513 @@ fn n9_a_store_from_before_the_versions_opens_and_lists_the_same() {
     assert_eq!(archive.keep(&two).unwrap().digest, second);
     let after: Vec<_> = tree(&folder).into_iter().filter(|(name, _)| name != LOCK).collect();
     assert_eq!(after, before);
+}
+
+/// Saves the text `text` of the module `module`, which imports the versions `uses`, and gives its name with its number.
+fn save(archive: &Archive, module: &str, text: &str, uses: &[&str]) -> Result<String, String> {
+    save_with(archive, module, text, uses, &mut |_| Ok(())).map(|(name, _)| name)
+}
+
+fn save_with(
+    archive: &Archive,
+    module: &str,
+    text: &str,
+    uses: &[&str],
+    hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
+) -> Result<(String, Vec<String>), String> {
+    let uses = uses.iter().map(|name| ((*name).to_owned(), digest(archive, name))).collect();
+    let (number, saved) = archive.save_with_hook(&own(module, text), &uses, hook)?;
+    Ok((versioned(module, number), saved.told))
+}
+
+/// The digest of the file of the version `name`.
+fn digest(archive: &Archive, name: &str) -> String {
+    let (module, number) = name.split_once('@').unwrap();
+    archive.library().unwrap()[module][&number.parse().unwrap()].digest.clone()
+}
+
+/// Every version of the library with the last line of its text, or with why it cannot be used.
+fn shelf(archive: &Archive) -> Vec<(String, Result<String, String>)> {
+    let mut all = Vec::new();
+    for (module, versions) in archive.library().unwrap() {
+        for (number, version) in versions {
+            let text = version.held.map(|made| made.own.text.lines().last().unwrap().to_owned());
+            all.push((versioned(&module, number), text));
+        }
+    }
+    all
+}
+
+fn whole(rows: &[(&str, &str)]) -> Vec<(String, Result<String, String>)> {
+    rows.iter().map(|(name, text)| ((*name).to_owned(), Ok((*text).to_owned()))).collect()
+}
+
+fn archive_in(name: &str) -> (PathBuf, Archive) {
+    let folder = folder(name);
+    let archive = Store::open(&folder, false).archive().unwrap();
+    (folder, archive)
+}
+
+#[test]
+fn n10_each_save_is_the_next_version_and_the_earlier_ones_stay() {
+    let (folder, archive) = archive_in("own-n10-count");
+    assert_eq!(archive.library().unwrap(), BTreeMap::new());
+    assert_eq!(save(&archive, "b", "one", &[]).unwrap(), "b@1");
+    assert_eq!(save(&archive, "a", "over one", &["b@1"]).unwrap(), "a@1");
+    let kept = tree(&folder);
+    // The same text once more is a version too: the solver saved it.
+    assert_eq!(save(&archive, "b", "one", &[]).unwrap(), "b@2");
+    assert_eq!(save(&archive, "b", "three", &[]).unwrap(), "b@3");
+    let all = whole(&[("a@1", "over one"), ("b@1", "one"), ("b@2", "one"), ("b@3", "three")]);
+    assert_eq!(shelf(&archive), all);
+    for (name, bytes) in kept.iter().filter(|(name, _)| !name.ends_with(LIBRARY)) {
+        assert_eq!(std::fs::read(folder.join(name)).unwrap(), *bytes, "{name}");
+    }
+    let library = archive.library().unwrap();
+    let made = library["a"][&1].held.as_ref().unwrap();
+    assert_eq!(made.own, own("a", "over one"));
+    assert_eq!(made.uses, BTreeMap::from([("b@1".to_owned(), library["b"][&1].digest.clone())]));
+    assert!(made.saved > 1_700_000_000, "{}", made.saved);
+    assert_ne!(library["b"][&1].digest, library["b"][&2].digest);
+    // They are no copies: they are not listed among them and take no module's place.
+    assert_eq!(archive.list().unwrap(), Vec::new());
+    let why = archive.line("b", &library["b"][&2].digest).unwrap_err();
+    assert!(why.starts_with("your module b cannot be used: ") && why.ends_with(" holds b@2 of your library"), "{why}");
+    let why = confirm(&folder, &[tool("words", "b", &library["b"][&2].digest)]).unwrap_err();
+    assert!(why.contains("holds b@2 of your library"), "{why}");
+    // Another start reads the same.
+    assert_eq!(shelf(&Store::open(&folder, false).archive().unwrap()), all);
+}
+
+#[test]
+fn n10_a_save_that_does_not_fit_the_library_writes_no_version() {
+    let (_, archive) = archive_in("own-n10-refused");
+    save(&archive, "b", "one", &[]).unwrap();
+    let copy = archive.keep(&[own("words_2", "a copy")]).unwrap().digest;
+    let first = digest(&archive, "b@1");
+    let refused = |module: &str, uses: &[(&str, &str)]| {
+        let uses = uses.iter().map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned())).collect();
+        archive.save(&own(module, "text"), &uses).unwrap_err()
+    };
+    let stays = "; what you had stays as it is";
+    assert_eq!(refused("a", &[("b@2", &first)]), format!("a was not saved: b@2 is not there any more{stays}"));
+    let other = format!("a was not saved: b@1 is another one now than when it was looked at; save it again{stays}");
+    assert_eq!(refused("a", &[("b@1", &copy)]), other);
+    let taken = "your copy of a module of the program has this name; give yours another";
+    assert_eq!(refused("words_2", &[]), format!("words_2 was not saved: {taken}{stays}"));
+    for (module, uses) in [("a@1", "b@1"), ("", "b@1"), ("a", "b"), ("a", "b@0"), ("a", "b@01"), ("a", "b@4294967295")]
+    {
+        let why = refused(module, &[(uses, &first)]);
+        assert!(why.contains("have not the form of the archive"), "{module} {uses}: {why}");
+    }
+    // A copy cannot take the name of a module of the library either.
+    let why = archive.keep(&[own("b", "a copy")]).unwrap_err();
+    let taken = "your library has a module b of its own; give the copy another name";
+    assert_eq!(why, format!("your module b was not kept: {taken}{stays}"));
+    assert_eq!(shelf(&archive), whole(&[("b@1", "one")]));
+    assert_eq!(archive.list().unwrap().len(), 1);
+}
+
+/// The steps of a save when two versions are there.
+const SAVE: [KeepStep; 9] = [
+    KeepStep::MakeFolder,
+    KeepStep::Lock,
+    KeepStep::SyncFolder,
+    KeepStep::WriteTemp,
+    KeepStep::Publish,
+    KeepStep::SyncModules,
+    KeepStep::WriteTemp,
+    KeepStep::Publish,
+    KeepStep::SyncModules,
+];
+
+/// A stop of the whole program at a step: nothing after it runs, not even what tidies up.
+fn killed(act: impl FnOnce(&mut dyn FnMut(KeepStep) -> io::Result<()>), at: usize) -> bool {
+    static QUIET: Once = Once::new();
+    QUIET.call_once(|| {
+        let tell = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| match panic.payload().downcast_ref::<&str>() {
+            Some(&"killed") => {}
+            _ => tell(panic),
+        }));
+    });
+    let mut left = at;
+    let mut hook = |_| {
+        if left == 0 {
+            std::panic::panic_any("killed");
+        }
+        left -= 1;
+        Ok(())
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&mut hook))).is_err()
+}
+
+#[test]
+fn n10_a_stop_at_any_step_of_a_save_loses_no_earlier_version() {
+    let two = |folder: &Path| {
+        let archive = Store::open(folder, false).archive().unwrap();
+        save(&archive, "b", "one", &[]).unwrap();
+        save(&archive, "b", "two", &[]).unwrap();
+        archive
+    };
+    let archive = two(&folder("own-n10-steps"));
+    let mut steps = Vec::new();
+    let mut seen = |step| {
+        steps.push(step);
+        Ok(())
+    };
+    save_with(&archive, "b", "three", &[], &mut seen).unwrap();
+    assert_eq!(steps, SAVE);
+
+    for at in 0..=SAVE.len() {
+        for kill in [true, false] {
+            let folder = folder("own-n10-stop");
+            let archive = two(&folder);
+            let mut told = Err(String::new());
+            if kill {
+                let ended = killed(|hook| told = save_with(&archive, "b", "three", &[], hook), at);
+                assert_eq!(ended, at < SAVE.len());
+                // A process that ends leaves its temporary file, which an unwinding one does not.
+                std::fs::write(folder.join(MODULES).join("overlay.own-1.tmp"), "half").unwrap();
+            } else {
+                let mut left = at;
+                let mut hook = |_| match left {
+                    0 => Err(io::Error::from(io::ErrorKind::StorageFull)),
+                    _ => {
+                        left -= 1;
+                        Ok(())
+                    }
+                };
+                told = save_with(&archive, "b", "three", &[], &mut hook);
+                // It is not saved until its file has its name, and from there on it is, with what went wrong beside it.
+                assert_eq!(told.is_ok(), at >= 5, "{at}: {told:?}");
+                assert_eq!(told.as_ref().is_ok_and(|(_, told)| told.is_empty()), at == SAVE.len(), "{at}: {told:?}");
+            }
+            // The next start has both, and the third one if its file was there.
+            let archive = Store::open(&folder, false).archive().unwrap();
+            let mut all = vec![("b@1", "one"), ("b@2", "two")];
+            all.extend((at >= 5).then_some(("b@3", "three")));
+            assert_eq!(shelf(&archive), whole(&all), "{at} {kill}: {told:?}");
+            // The next save goes on from there, and the list is whole again.
+            let next = save(&archive, "b", "next", &["b@2"]).unwrap();
+            assert_eq!(next, format!("b@{}", all.len() + 1), "{at} {kill}");
+            all.push((&next, "next"));
+            assert_eq!(shelf(&archive), whole(&all), "{at} {kill}");
+            assert!(tree(&folder).iter().all(|(name, _)| !name.ends_with(".tmp")), "{at} {kill}");
+        }
+    }
+
+    // The first save of all: the list is there before a version is.
+    for at in 0..=14 {
+        let folder = folder("own-n10-first");
+        let archive = Store::open(&folder, false).archive().unwrap();
+        let ended = killed(|hook| drop(save_with(&archive, "b", "one", &[], hook)), at);
+        let archive = Store::open(&folder, false).archive().unwrap();
+        let there = shelf(&archive);
+        assert!(there.is_empty() || there == whole(&[("b@1", "one")]), "{at}: {there:?}");
+        assert!(there.is_empty() || folder.join(MODULES).join(LIBRARY).exists(), "{at}");
+        let next = save(&archive, "b", "next", &[]).unwrap();
+        assert_eq!(next, format!("b@{}", there.len() + 1), "{at}");
+        assert_eq!(ended, at < 14, "{at}");
+    }
+}
+
+#[test]
+fn n10_a_number_is_never_given_twice() {
+    let (folder, archive) = archive_in("own-n10-numbers");
+    for text in ["one", "two", "three"] {
+        save(&archive, "b", text, &[]).unwrap();
+    }
+    // Neither after the newest one was removed, nor when its file is gone or damaged.
+    archive.remove(&digest(&archive, "b@3"), None).unwrap();
+    assert_eq!(shelf(&archive), whole(&[("b@1", "one"), ("b@2", "two")]));
+    assert_eq!(save(&archive, "b", "four", &[]).unwrap(), "b@4");
+    std::fs::remove_file(path(&folder, &digest(&archive, "b@4"))).unwrap();
+    assert_eq!(save(&archive, "b", "five", &[]).unwrap(), "b@5");
+    std::fs::write(path(&folder, &digest(&archive, "b@5")), "gone").unwrap();
+    assert_eq!(save(&archive, "b", "six", &[]).unwrap(), "b@6");
+    // Nor after all are removed.
+    for (name, _) in shelf(&archive) {
+        archive.remove(&digest(&archive, &name), None).unwrap();
+    }
+    assert_eq!(archive.library().unwrap(), BTreeMap::new());
+    assert_eq!(save(&archive, "b", "seven", &[]).unwrap(), "b@7");
+    // A file that the solver puts back is the version that it was.
+    let two = own("b", "eight");
+    let (number, saved) = archive.save(&two, &BTreeMap::new()).unwrap();
+    let bytes = std::fs::read(path(&folder, &saved.digest)).unwrap();
+    archive.remove(&saved.digest, None).unwrap();
+    assert_eq!(save(&archive, "b", "nine", &[]).unwrap(), versioned("b", number + 1));
+    std::fs::write(path(&folder, &saved.digest), bytes).unwrap();
+    assert_eq!(shelf(&archive), whole(&[("b@7", "seven"), ("b@8", "eight"), ("b@9", "nine")]));
+}
+
+#[test]
+fn n10_a_lost_list_is_made_again_from_the_files_or_not_at_all() {
+    let make = |name: &str| {
+        let (folder, archive) = archive_in(name);
+        save(&archive, "b", "one", &[]).unwrap();
+        save(&archive, "b", "two", &[]).unwrap();
+        save(&archive, "a", "over two", &["b@2"]).unwrap();
+        (folder, archive)
+    };
+    let all = [("a@1", "over two"), ("b@1", "one"), ("b@2", "two")];
+    type Harm = fn(String) -> Option<String>;
+    let harms: [(&str, Harm); 10] = [
+        ("missing", |_| None),
+        ("damaged", |_| Some(String::new())),
+        ("damaged", |_| Some("{}".to_owned())),
+        ("damaged", |_| Some("[1]\n".to_owned())),
+        ("damaged", |list| Some(list[..list.len() / 2].to_owned())),
+        ("damaged", |list| Some(list + " ")),
+        ("damaged", |list| Some(list.replace("\"next\":3", "\"next\":2"))),
+        ("damaged", |list| Some(list.replace("\"next\":3", "\"next\":-3"))),
+        ("damaged", |list| Some(list.replace("{\"1\":", "{\"01\":"))),
+        ("damaged", |list| Some(list.replace("{\"1\":\"", "{\"1\":\"x"))),
+    ];
+    for (what, harm) in harms {
+        let (folder, archive) = make("own-n10-list");
+        let list = folder.join(MODULES).join(LIBRARY);
+        let had = std::fs::read_to_string(&list).unwrap();
+        match harm(had.clone()) {
+            None => std::fs::remove_file(&list).unwrap(),
+            Some(text) => {
+                assert_ne!(text, had);
+                std::fs::write(&list, text).unwrap();
+            }
+        }
+        let before = tree(&folder);
+        assert_eq!(shelf(&archive), whole(&all), "{what}");
+        assert_eq!(tree(&folder), before, "{what}: reading repairs nothing");
+        let (name, told) = save_with(&archive, "b", "three", &[], &mut |_| Ok(())).unwrap();
+        assert_eq!(name, "b@3");
+        let again = format!("modules/library.json was {what} and was made again from your saved modules");
+        assert_eq!(told.last(), Some(&again));
+        assert_eq!(told.len(), if what == "damaged" { 2 } else { 1 }, "{told:?}");
+        assert_eq!(archive.list().unwrap().len(), told.len() - 1, "the damaged one is there beside it");
+        assert_eq!(shelf(&archive).len(), 4);
+    }
+    // With a damaged file beside it nobody knows which numbers there were, unless a version still names it.
+    let harm = |archive: &Archive, folder: &Path, name: &str| {
+        let file = path(folder, &digest(archive, name));
+        let list = folder.join(MODULES).join(LIBRARY);
+        std::fs::write(&file, "damaged").unwrap();
+        std::fs::remove_file(list).unwrap();
+        file
+    };
+    let (folder, archive) = make("own-n10-both");
+    let file = harm(&archive, &folder, "b@1");
+    let why = save(&archive, "b", "three", &[]).unwrap_err();
+    assert!(why.starts_with("b was not saved: modules/library.json is missing, and modules/"), "{why}");
+    assert!(why.contains("so nothing tells which versions you had"), "{why}");
+    assert_eq!(shelf(&archive), whole(&[all[0], all[2]]), "the others still work");
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(save(&archive, "b", "three", &[]).unwrap(), "b@3");
+    let (folder, archive) = make("own-n10-named");
+    let file = harm(&archive, &folder, "b@2");
+    let why = shelf(&archive)[2].1.clone().unwrap_err();
+    assert!(why.ends_with("is damaged: it does not match its digest"), "{why}");
+    std::fs::remove_file(file).unwrap();
+    assert!(shelf(&archive)[2].1.clone().unwrap_err().ends_with(" is missing"));
+    assert_eq!(save(&archive, "b", "three", &[]).unwrap(), "b@3", "a@1 says that there was b@2");
+    // A list of a later version of the program is not touched, and what it lists is read from the files.
+    let (folder, archive) = make("own-n10-later");
+    let later = "{\"format\": \"magic600-own-library\", \"version\": 2}";
+    std::fs::write(folder.join(MODULES).join(LIBRARY), later).unwrap();
+    assert_eq!(shelf(&archive), whole(&all));
+    let why = save(&archive, "b", "three", &[]).unwrap_err();
+    assert!(why.contains("modules/library.json was written by a later version of the program"), "{why}");
+    let why = archive.remove(&digest(&archive, "b@1"), None).unwrap_err();
+    assert!(why.contains("later version") && why.starts_with("your module b@1 stays: "), "{why}");
+}
+
+#[test]
+fn n10_a_version_from_another_folder_is_not_used() {
+    let ((folder, archive), (away, other)) = (archive_in("own-n10-here"), archive_in("own-n10-away"));
+    save(&archive, "b", "one", &[]).unwrap();
+    save(&other, "b", "theirs", &[]).unwrap();
+    save(&other, "b", "theirs too", &[]).unwrap();
+    let foreign = digest(&other, "b@2");
+    std::fs::copy(path(&away, &foreign), path(&folder, &foreign)).unwrap();
+    assert_eq!(shelf(&archive), whole(&[("b@1", "one")]));
+    let listed = archive.list().unwrap();
+    let why = format!("modules/{foreign}.txt comes from another folder");
+    assert_eq!(listed, [(foreign.clone(), Held::Damaged(why))]);
+    assert_eq!(save(&archive, "b", "two", &[]).unwrap(), "b@2");
+    // Two whole files for one number: the list says which one it is, and without a list nobody does.
+    let ours = own("b", "ours");
+    let twin = |archive: &Archive, folder: &Path| {
+        let (number, saved) = archive.save(&ours, &BTreeMap::new()).unwrap();
+        let bytes = String::from_utf8(std::fs::read(path(folder, &saved.digest)).unwrap()).unwrap();
+        let bytes = bytes.replace("ours", "twin");
+        let twin = c600_digest::sha256_hex(bytes.as_bytes());
+        std::fs::write(path(folder, &twin), bytes).unwrap();
+        (versioned("b", number), twin)
+    };
+    std::fs::remove_file(path(&folder, &foreign)).unwrap();
+    let (name, twin) = twin(&archive, &folder);
+    assert_eq!(shelf(&archive).last().unwrap(), &(name.clone(), Ok("ours".to_owned())));
+    let [(stray, Held::Damaged(why))] = &archive.list().unwrap()[..] else { panic!() };
+    assert!(*stray == twin && why.ends_with(&format!("both say to be {name}")), "{why}");
+    std::fs::remove_file(folder.join(MODULES).join(LIBRARY)).unwrap();
+    let why = shelf(&archive).pop().unwrap().1.unwrap_err();
+    assert!(why.contains("both say to be b@3; move the wrong one out of modules"), "{why}");
+    assert!(save(&archive, "b", "four", &[]).unwrap_err().contains("nothing tells which versions you had"));
+}
+
+#[test]
+fn n11_a_version_that_another_one_uses_stays() {
+    let (folder, archive) = archive_in("own-n11");
+    for (module, text, uses) in [
+        ("low", "one", vec![]),
+        ("low", "two", vec![]),
+        ("middle", "over one", vec!["low@1"]),
+        ("top", "over both", vec!["middle@1", "low@1"]),
+    ] {
+        save(&archive, module, text, &uses).unwrap();
+    }
+    let remove = |name: &str| archive.remove(&digest(&archive, name), None);
+    let before = tree(&folder);
+    let stays = "your module low@1 stays: middle@1 and top@1 use it";
+    assert_eq!(remove("low@1").unwrap_err(), stays);
+    assert_eq!(remove("middle@1").unwrap_err(), "your module middle@1 stays: top@1 uses it");
+    // Also when its own file is gone or damaged: the solver may put it back.
+    let file = path(&folder, &digest(&archive, "low@1"));
+    let bytes = std::fs::read(&file).unwrap();
+    for harm in [Some("damaged"), None] {
+        match harm {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        assert_eq!(remove("low@1").unwrap_err(), stays);
+        std::fs::write(&file, &bytes).unwrap();
+    }
+    assert_eq!(tree(&folder), before);
+    // A saved recording that names it keeps it, and one that nobody can tell of does not.
+    let two = digest(&archive, "low@2");
+    let why = archive.remove(&two, Some(&BTreeSet::from([two.clone()]))).unwrap_err();
+    assert_eq!(why, "your module low@2 stays: a saved recording needs it");
+    // What nobody uses goes, and then what only that one used.
+    remove("low@2").unwrap();
+    assert_eq!(archive.remove(&two, None).unwrap_err(), format!("there is no module {two}"));
+    remove("top@1").unwrap();
+    remove("middle@1").unwrap();
+    remove("low@1").unwrap();
+    assert_eq!(archive.library().unwrap(), BTreeMap::new());
+    let left: Vec<_> = tree(&folder).into_iter().map(|(name, _)| name).filter(|name| name != LOCK).collect();
+    assert_eq!(left, [format!("{MODULES}/{IDENTITY}"), format!("{MODULES}/{LIBRARY}")]);
+}
+
+#[test]
+fn n11_a_removal_that_stops_leaves_the_version_or_removes_it() {
+    let steps = [
+        KeepStep::Lock,
+        KeepStep::WriteTemp,
+        KeepStep::Publish,
+        KeepStep::SyncModules,
+        KeepStep::Remove,
+        KeepStep::SyncModules,
+    ];
+    for at in 0..=steps.len() {
+        for kill in [true, false] {
+            let folder = folder("own-n11-stop");
+            let archive = Store::open(&folder, false).archive().unwrap();
+            save(&archive, "b", "one", &[]).unwrap();
+            save(&archive, "b", "two", &[]).unwrap();
+            let two = digest(&archive, "b@2");
+            if kill {
+                killed(|hook| drop(archive.remove_with_hook(&two, None, hook)), at);
+            } else {
+                let mut seen = Vec::new();
+                let done = archive.remove_with_hook(&two, None, &mut |step| {
+                    seen.push(step);
+                    if seen.len() > at {
+                        Err(io::Error::from(io::ErrorKind::StorageFull))
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert_eq!(done.is_ok(), at == steps.len(), "{at}: {done:?}");
+                assert_eq!(seen, steps[..steps.len().min(at + 1)]);
+            }
+            let archive = Store::open(&folder, false).archive().unwrap();
+            let gone = at >= 3;
+            let left = if gone { vec![("b@1", "one")] } else { vec![("b@1", "one"), ("b@2", "two")] };
+            assert_eq!(shelf(&archive), whole(&left), "{at} {kill}");
+            assert_eq!(archive.list().unwrap(), Vec::new(), "{at} {kill}");
+            // The next save deletes what the stop left, and gives another number.
+            assert_eq!(save(&archive, "b", "three", &[]).unwrap(), "b@3", "{at} {kill}");
+            assert_eq!(path(&folder, &two).exists(), !gone, "{at} {kill}");
+        }
+    }
+}
+
+#[test]
+fn n7_windows_that_save_at_the_same_time_give_each_version_its_number() {
+    let folder = folder("own-n7-library");
+    let start = Arc::new(Barrier::new(4));
+    let windows: Vec<_> = (0..4)
+        .map(|window| {
+            let (start, folder) = (Arc::clone(&start), folder.clone());
+            std::thread::spawn(move || {
+                let archive = Store::open(&folder, false).archive().unwrap();
+                start.wait();
+                (0..5).map(|n| save(&archive, "b", &format!("{window} {n}"), &[]).unwrap()).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let mut names: Vec<_> = windows.into_iter().flat_map(|window| window.join().unwrap()).collect();
+    names.sort_by_key(|name| name[2..].parse::<u32>().unwrap());
+    assert_eq!(names, (1..=20).map(|n| format!("b@{n}")).collect::<Vec<_>>());
+    let archive = Store::open(&folder, false).archive().unwrap();
+    let texts: BTreeSet<_> = shelf(&archive).into_iter().map(|(_, text)| text.unwrap()).collect();
+    assert_eq!(texts.len(), 20);
+}
+
+#[test]
+fn n1_a_version_that_is_damaged_cut_exchanged_or_gone_is_told_and_no_other_one_suffers() {
+    type Harm = fn(&Path, &Path);
+    let harms: [(&str, &str, Harm); 5] = [
+        ("damaged", "is damaged: it does not match its digest", |file, _| {
+            let mut bytes = std::fs::read(file).unwrap();
+            let at = bytes.len() - 2;
+            bytes[at] ^= 1;
+            std::fs::write(file, bytes).unwrap();
+        }),
+        ("cut", "is damaged: it does not match its digest", |file, _| {
+            let bytes = std::fs::read(file).unwrap();
+            std::fs::write(file, &bytes[..60]).unwrap();
+        }),
+        ("exchanged", "is damaged: it does not match its digest", |file, other| {
+            std::fs::write(file, std::fs::read(other).unwrap()).unwrap();
+        }),
+        ("a folder", "is not a file of the archive", |file, _| {
+            std::fs::remove_file(file).unwrap();
+            std::fs::create_dir(file).unwrap();
+        }),
+        ("gone", "is missing", |file, _| std::fs::remove_file(file).unwrap()),
+    ];
+    for (what, words, harm) in harms {
+        let (folder, archive) = archive_in("own-n1-version");
+        for (module, text) in [("b", "one"), ("b", "two"), ("c", "three")] {
+            save(&archive, module, text, &[]).unwrap();
+        }
+        save(&archive, "a", "over one", &["b@1"]).unwrap();
+        let copy = archive.keep(&[own("words_2", "a copy")]).unwrap().digest;
+        let one = digest(&archive, "b@1");
+        harm(&path(&folder, &one), &path(&folder, &digest(&archive, "b@2")));
+        let before = tree(&folder);
+        let archive = Store::open(&folder, false).archive().unwrap();
+        let mut left = whole(&[("a@1", "over one"), ("b@1", ""), ("b@2", "two"), ("c@1", "three")]);
+        left[1].1 = Err(format!("modules/{one}.txt {words}"));
+        assert_eq!(shelf(&archive), left, "{what}");
+        assert_eq!(archive.list().unwrap().len(), 1, "{what}: the version is told once");
+        archive.line("words_2", &copy).unwrap();
+        assert_eq!(tree(&folder), before, "{what}: reading repairs nothing");
+        // Nothing new is saved on it, and everything else goes on.
+        let why = save(&archive, "d", "text", &["b@1"]).unwrap_err();
+        assert!(why.starts_with(&format!("d was not saved: b@1 cannot be used: modules/{one}.txt {words}")), "{why}");
+        assert_eq!(save(&archive, "b", "four", &["b@2"]).unwrap(), "b@3", "{what}");
+        assert_eq!(shelf(&archive)[1], left[1], "{what}: the next save repairs nothing either");
+    }
 }
