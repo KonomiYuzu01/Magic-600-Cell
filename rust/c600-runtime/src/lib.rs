@@ -12,11 +12,11 @@
 //! - Frame: a little-endian `u32` length and the payload, at most [`wire::MAX_FRAME`] (16 MiB) either way; the
 //!   payload starts with the protocol byte [`wire::PROTOCOL`] and a kind byte ([`message::kind`]).
 //! - Child to parent: `hello` (protocol, IR version, execution contract) once; `call` (run, call id, acknowledged
-//!   call id, and a `tariff`, `perform` or `sink` request); `done` (run, acknowledgement, and the summary, value and
+//!   call id, and a `tariff`, `perform`, `sink` or `more` request); `done` (run, acknowledgement, and the summary, value and
 //!   output, or the refusal stage, codes and detail).
-//! - Parent to child: `run` (sources, module, entry, arguments, limits, tariffs, seed, record flag, profile, grant,
-//!   declassifiers, policy table version 1's inputs, source-range flag), `answer` (tariff, value, delivered, or refusal
-//!   code), `cancel` (run, why).
+//! - Parent to child: `run` (sources, module, entry, arguments, limits, shares, tariffs, seed, record flag, profile,
+//!   grant, declassifiers, policy table version 1's inputs, source-range flag), `answer` (tariff, value, delivered,
+//!   refusal code, or whether the run gets a share), `cancel` (run, why), `hold` (run, whether it stands still).
 //! - Values, types and summaries use [`codec`]'s canonical tagged encoding: exactly one encoding per value.
 //! - KI.5: a new call acknowledges the last answer; the parent answers a repeated delivery of the open call from its
 //!   record, at most [`parent::MAX_REPEATS`] times, and never calls the host twice for it.
@@ -29,7 +29,7 @@
 //! Every choice below fills a hole the frozen architecture leaves open. Each names the clause it touches; none of
 //! them is accepted, and each may change with the protocol byte.
 //!
-//! 1. **Messages and framing** (KI.15, "the concrete ABI or messages"; ONE.69): six message kinds over the child's
+//! 1. **Messages and framing** (KI.15, "the concrete ABI or messages"; ONE.69): seven message kinds over the child's
 //!    standard streams, length-prefixed frames, one protocol byte. `hello` names the IR version and the execution
 //!    contract, and the parent refuses a child that names others.
 //! 2. **Transfer encoding** (KI.15, "canonical transfer encoding"; DET.59): DET.59's `c600-json-1` unit measures
@@ -150,11 +150,18 @@
 //!     `c600-runtime-hooked`, built only with the feature, records the hook's calls and injects nothing.
 //! 17. **Bound jobs** (EV1.7, EV1.11; LP4-2): [`bound::BoundJob`] builds a job wholly from one checked module version,
 //!     a `c600_module::Binding`, and [`Runtime::run_bound`] runs it. An entry that the host approved under policy table
-//!     version 1 (OV-5) crosses with that policy's inputs ([`EntryPolicy`]; protocol byte 3), and the child admits it
-//!     under the same table; before, the child read every bound entry under the interim reading and refused an own
+//!     version 1 (OV-5) crosses with that policy's inputs ([`EntryPolicy`]; protocol byte 3, and byte 4 with the
+//!     puzzle that version 3 of the table asks for), and the child admits it under the same table; before, the child
+//!     read every bound entry under the interim reading and refused an own
 //!     tool that prepares a preview. The policy is an admission input, no authority (draft 10). The child gets the bound
 //!     bytes with the run and holds them to its end, so a run suspended at a host call resumes on them after another
 //!     version activates. The drafts of the binding are in [`bound`].
+//! 18. **Another share** (KN7.7, KN7.10; OV-11; owner, 31 December 2026; protocol byte 5): at its step limit the child
+//!     asks its host with the call `more`, as it asks for anything else, so KI.5's record keeps one yes at one share. At
+//!     the deadline the parent sends `hold`, asks the host itself, and sends the end of the `hold` after a yes. The
+//!     child's input thread applies a `hold` at once, and the interpreter waits before its next operation; a `cancel`
+//!     ends the wait. A share of steps is in the summary and in the job, since a repeat needs it; a share of time is
+//!     neither, since a clock is never in the key (DET.17).
 
 #![forbid(unsafe_code)]
 

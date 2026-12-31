@@ -54,11 +54,12 @@ fn identity(menu_id: &str) -> MenuIdentity {
 fn entry_policy(class: AuthorClass) -> EntryPolicy {
     let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
     EntryPolicy {
-        identity: PolicyTable::v2().unwrap().identity().to_string(),
+        identity: PolicyTable::v3().unwrap().identity().to_string(),
         class,
         shipped: names(&["a", "b"]).into_iter().collect(),
         lineage: names(&["z", "a"]),
         research: names(&["r", "s"]).into_iter().collect(),
+        puzzle: Some(Puzzle::Full),
     }
 }
 
@@ -134,10 +135,13 @@ fn samples() -> Vec<Enc> {
             code: "KN2:input.rotation_request_malformed".into(),
             fact: FailedFact::MalformedField { field: "request.token.0".into() },
         },
+        Answer::More(true),
     ] {
         out.push(recorded(|e| message::encode_answer(1, 1, &a, e).unwrap()));
     }
     out.push(recorded(|e| message::encode_cancel(1, Interruption::ByUser, e)));
+    out.push(recorded(|e| message::encode_hold(1, true, e)));
+    out.push(recorded(|e| message::encode_call(1, 1, 0, &Call::More(2), e).unwrap()));
     out.push(recorded(message::encode_hello));
     for r in &requests {
         out.push(recorded(|e| message::encode_call(1, 1, 0, &Call::Tariff(r), e).unwrap()));
@@ -318,15 +322,22 @@ fn an_entry_policy_crosses_with_the_run_and_never_admits_by_itself() {
     assert_eq!(with("forked_built_in", "solver").unwrap_err(), "an unknown author class");
     assert_eq!(with("s", "r").unwrap_err(), "policy names out of order or repeated");
     assert_eq!(with("s", "a").unwrap_err(), "policy names out of order or repeated");
+    let mut unnamed = bytes.clone();
+    let research = [&1u64.to_le_bytes()[..], b"s"].concat();
+    let puzzle = bytes.windows(research.len()).position(|w| w == research).expect("the last research name") + 9;
+    assert_eq!(unnamed[puzzle], 1, "Full");
+    unnamed[puzzle] = 3;
+    let refused = message::decode_to_child(&unnamed).map(|_| ()).unwrap_err();
+    assert_eq!(refused.to_string(), "an unknown puzzle");
 
     let mut process = runtime();
-    let mut both = |options: JobOptions| {
-        let job = run(options);
-        let here = run_in_process(&job, &mut NoHost, None);
-        let there = process.run(&job, &mut NoHost, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr));
+    let mut of_job = |job: &c600_runtime::Job| {
+        let here = run_in_process(job, &mut NoHost, None);
+        let there = process.run(job, &mut NoHost, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr));
         assert_same_end(&here, &there);
         there
     };
+    let mut both = |options: JobOptions| of_job(&run(options));
     let own = || entry_policy(AuthorClass::Own);
     assert!(matches!(both(JobOptions { policy: Some(own()), ..solving() }), Ended::Ran(_)));
     let forked = |lineage: &[&str]| EntryPolicy {
@@ -352,6 +363,28 @@ fn an_entry_policy_crosses_with_the_run_and_never_admits_by_itself() {
         let Ended::Refused(refused) = both(options) else { panic!("{reason}: it ran") };
         assert_eq!(refused.stage, Stage::Admit);
         assert!(refused.detail.contains(reason), "{}", refused.detail);
+    }
+    // The puzzle decides as it does in the host: one command of an own tool reads and prepares on Full alone.
+    let joint = "edition \"6cs-1\";\nmodule m requires [];\n\nexport command go(w: Word, t: Target) -> Text effects \
+                 [snapshot, preview] {\n    let read = read_snapshot<Int>(\"positions\");\n    \
+                 return receipt_id(propose(w, t));\n}\n";
+    for (class, puzzle, admitted) in [
+        (AuthorClass::Own, Some(Puzzle::Full), true),
+        (AuthorClass::Own, Some(Puzzle::Jumbling), false),
+        (AuthorClass::Own, None, false),
+        (AuthorClass::ForkedBuiltIn, Some(Puzzle::Full), false),
+        (AuthorClass::Imported, Some(Puzzle::Full), false),
+    ] {
+        let policy = EntryPolicy { puzzle, ..entry_policy(class) };
+        let options = JobOptions { policy: Some(policy), ..solving() };
+        let job = job(joint, "go", vec![Value::word(&[1]), Value::target("c0")], options);
+        match of_job(&job) {
+            Ended::Ran(_) => assert!(admitted, "{class:?} on {puzzle:?} ran"),
+            Ended::Refused(refused) => {
+                assert!(!admitted, "{class:?} on {puzzle:?}: {}", refused.detail);
+                assert_eq!((refused.stage, &*refused.codes), (Stage::Admit, &[NOT_GRANTED.to_string()][..]));
+            }
+        }
     }
 }
 

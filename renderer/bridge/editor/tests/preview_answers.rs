@@ -26,6 +26,12 @@ use driver::*;
 const FILE: &str = "../../../tools/looklab/tests/host_preview_answers.json";
 const PROGRAM: &str = "edition \"6cs-1\";\nmodule flow requires [];\n\n\
                        export command shown() -> Word effects [] {\n    return word[+1, -2, +3];\n}\n";
+/// The solver's own tool that works its word out from the state (owner, 31 December 2026, Q9.5).
+const READER: &str = "edition \"6cs-1\";\nmodule reader requires [];\n\n\
+                      export command shown() -> Word effects [snapshot] {\n    \
+                      let rows = read_snapshot<List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, \
+                      slots: List<Nat> }>>(\"positions\", list<Nat>(364));\n    \
+                      return match length(rows) {\n        0 => word[+1];\n        _ => word[+1, -2, +3];\n    };\n}\n";
 /// A word that a control has an input for.
 const ASKS: &str = "edition \"6cs-1\";\nmodule asks requires [];\n\n\
                     export command shown(n: Nat) -> Word effects [] {\n    return word[+1, -2, +3];\n}\n";
@@ -299,6 +305,14 @@ fn the_windows_tests_have_the_hosts_own_answers() {
     assert_eq!(field(&host.ran().1, "state"), "preview");
     host.edit_script(&script, "// another text\n");
     kept.case(&host, "program, older text");
+    // The word of a program that read the state says so.
+    let (document, program) = editor.program(READER);
+    host.text(&document);
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    assert_eq!(host.register("reader", "shown", "Show the word of the state", ""), M6H_OK, "{}", host.error());
+    host.invoke("tool.reader.shown");
+    assert_eq!(field(&host.ran().1, "state"), "preview");
+    kept.case(&host, "program that read the state");
     // So does the word of another input than its control shows by now. The panel reads that beside the run and its result.
     let open = host.preview().get("preview").and_then(Value::as_i64).expect("the preview's number") as u64;
     host.invoke_with("operation.preview.cancel", &named(open));

@@ -1191,6 +1191,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     opening_range: Option<u64>,
     jobs: VecDeque<Job>,
     running: BTreeMap<u64, ProgramJob>,
+    /// The running jobs that have stood at a limit of theirs ([`CommandLayer::let_stand`]).
+    stood: BTreeSet<u64>,
     /// View runners a newer request of their row fenced (LI.23): settled as superseded, they hold their row's runner
     /// slot until the host reports them, and their result is dropped.
     fenced: BTreeMap<u64, ProgramJob>,
@@ -1354,6 +1356,7 @@ impl<S: Store> CommandLayer<S> {
             opening_range: None,
             jobs: VecDeque::new(),
             running: BTreeMap::new(),
+            stood: BTreeSet::new(),
             fenced: BTreeMap::new(),
             program_capacity: 1,
             host_ceiling: None,
@@ -3885,14 +3888,17 @@ impl<S: Store> CommandLayer<S> {
                 }
             }
         }
-        // One label stays as it is. Several are all listed, and the first program's stands for the word.
+        // One label stays as it is. Several are all listed, and the first program's stands for the word. It says that a
+        // program read the state when one of them did.
         let program = |source: &&Value| source.get("producer").and_then(Value::as_str) == Some("program");
         let mut source = sources.iter().find(program).or_else(|| sources.first())?.clone();
         if sources.len() > 1 {
             let classes = sources.iter().filter_map(|source| source.get("classes")?.as_array()).flatten();
             let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
             let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
+            let read = sources.iter().find_map(|source| source.get("read_state")).cloned();
             if let Value::Object(fields) = &mut source {
+                fields.extend(read.map(|read| ("read_state".to_owned(), read)));
                 fields.insert("classes".to_owned(), Value::Array(classes));
                 fields.insert("tools".to_owned(), Value::Array(tools.into_values().collect()));
                 fields.insert("sources".to_owned(), Value::Array(sources));
@@ -3937,7 +3943,14 @@ impl<S: Store> CommandLayer<S> {
             let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
             fields.insert("classes".to_owned(), Value::Array(classes));
         }
-        let tools = Self::tools_of([block, maker].into_iter().chain(parts.values().map(String::as_str)));
+        let blocks = || [block, maker].into_iter().chain(parts.values().map(String::as_str));
+        let tools = Self::tools_of(blocks());
+        // The solver's own words around it do not hide that a program read the state.
+        let alone = BTreeMap::new();
+        let read = |block| label(block, &alone).is_some_and(|label| label.get("read_state").is_some());
+        if let (Value::Object(fields), true) = (&mut source, blocks().any(read)) {
+            fields.insert("read_state".to_owned(), Value::Bool(true));
+        }
         let made = source.get("program").is_some_and(|program| *program != Value::Null);
         if tools.is_empty() {
             return None;
@@ -4638,6 +4651,12 @@ impl<S: Store> CommandLayer<S> {
         self.lost.remove(&key);
         let record = Record { request: transaction.request.clone(), receipt: receipt.clone(), durable: true };
         self.receipts.insert(key, record);
+        if self.completion.solve != solve {
+            // Another solve, also when it begins at the same state: no run stands on into it.
+            for job in std::mem::take(&mut self.stood) {
+                self.end_running(job);
+            }
+        }
         match moved {
             true => self.end_revision(preview),
             false => self.end_outdated(),
@@ -4662,7 +4681,8 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Ends what read the state an action replaced: the pending preview, and every job but file jobs (KN5.18).
+    /// Ends what read the state an action replaced: the pending preview, and every job but file jobs (KN5.18) and the ones
+    /// that stood at a limit of theirs in this solve and mode ([`CommandLayer::let_stand`]).
     fn end_revision(&mut self, committed: Option<u64>) {
         self.last_seen = None;
         let state = match &self.slot {
@@ -4690,16 +4710,23 @@ impl<S: Store> CommandLayer<S> {
         // one), and a repair list speaks only of the input it read (JI.12).
         self.comparison = None;
         self.repairs.clear();
-        let running = std::mem::take(&mut self.running);
-        for (id, program) in running {
-            if program.kind == Kind::File {
-                self.running.insert(id, program);
-            } else {
-                self.drop_pending_filter_job(id);
-                let key = (program.caller.scope(), program.command);
-                self.settle(&key, Status::Cancelled(CancelReason::ReplacedRevision));
-            }
+        let now = &self.revision;
+        let over = self.running.iter().filter(|(id, program)| {
+            let then = &program.revision;
+            let stands = self.stood.contains(id) && (&then.identity, then.mode) == (&now.identity, now.mode);
+            program.kind != Kind::File && !stands
+        });
+        for job in over.map(|(&id, _)| id).collect::<Vec<_>>() {
+            self.end_running(job);
         }
+    }
+
+    /// Ends running program job `job`, which read a revision that an action replaced.
+    fn end_running(&mut self, job: u64) {
+        let Some(program) = self.running.remove(&job) else { return };
+        self.drop_pending_filter_job(job);
+        let key = (program.caller.scope(), program.command);
+        self.settle(&key, Status::Cancelled(CancelReason::ReplacedRevision));
     }
 
     // ----- twist.apply -----
@@ -7020,6 +7047,19 @@ impl<S: Store> CommandLayer<S> {
         let status = self.completed_program(&program, result).unwrap_or_else(Status::Failed);
         self.drop_pending_filter_job(job);
         self.close_program(&program, status)
+    }
+
+    /// Running job `job` stands at a limit until the solver gives it another share or ends it (KN7.7, KN7.10; OV-11). From
+    /// now on a turn, an undo or another change of the state does not end it: it goes on with the revision that it read, and
+    /// a word that it ends with is refused as [`CommandLayer::finish_run`] refuses it. A reset, a new solve and another mode
+    /// end it, and so do `job.stop` and a newer request of its row. Whether it stands: only a job that reads or draws does.
+    pub fn let_stand(&mut self, job: u64) -> bool {
+        self.stood.retain(|id| self.running.contains_key(id));
+        let stands = self.running.get(&job).is_some_and(|program| matches!(program.kind, Kind::Query | Kind::View));
+        if stands {
+            self.stood.insert(job);
+        }
+        stands
     }
 
     /// A fenced runner's report releases its row's runner slot; its result never publishes (LI.23).

@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("rim_summary"), Read("seam_facts")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `82dd8c66f30f969e2d73e1d43242a8f924b986086fec05ff0c1ae0345dd24f42` line 4, column 1 (bytes 49..2422)
 
 ## `fn value_of(field: List) -> Nat`

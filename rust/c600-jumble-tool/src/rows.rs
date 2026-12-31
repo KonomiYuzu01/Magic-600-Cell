@@ -89,6 +89,17 @@
 //! checker refuses any other), and [`convert`] gives it the verdict's outcome only: yes `holds`, no `fails` and unknown
 //! `unestablished`. The IR draft's verdict carries no evidence, reason or level, so those stay in the row's answer.
 //!
+//! # Portions
+//!
+//! The five observation rows whose answers can be long, [`PORTIONS`], are also read in portions (owner, 31 December
+//! 2026): the argument is `record { from, limit }`, with `cap` for a row of a named cap, a place and at most how many, 1
+//! to [`JOURNAL_PAGE_LIMIT`]. The answer is the row's own with its long lists cut to that portion, in the row's fixed
+//! order: `poses` by their keys, the rim's `rows` and the covers' `answers` by cap ID, `pieces` with their
+//! `certificates` by piece, and `units` by smallest member (`units` in portions are every unit off the lattice). It has
+//! one field more, `next`: where the next portion begins, or -1 after the last one; a place behind the last entry
+//! answers empty lists. The bridge reads one state, so the portions of a run, each from the `next` of the one before,
+//! hold every entry once. Each portion costs what the whole answer costs.
+//!
 //! A menu word is read as [`crate::word::LiteralWord::letters`] reads it: a word of another alphabet than the state's
 //! is `LB1:input.incompatible_alphabet`. Every field of an answer is written, null when undefined; a declared type that
 //! the answer does not have, or a declared field that it does not write, is `LG2:type.mismatch` ([`convert`]).
@@ -119,7 +130,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use c600_check::TYPE_MISMATCH;
-use c600_command::{code, CommandLayer, Store};
+use c600_command::{code, CommandLayer, Store, JOURNAL_PAGE_LIMIT};
 use c600_ir::{EndTestOutcome, QTy, Ty};
 use c600_jumble::codes::{IDENTITY_MISMATCH, MENU_BINDING_MISMATCH, NAMED_OBJECT_INVALID};
 use c600_jumble::corrections;
@@ -167,6 +178,15 @@ pub const ROWS: [(&str, bool); 19] = [
     ("sticker_test", false),
     ("retained_checkpoint", true),
     ("label_checkpoint", false),
+];
+
+/// The rows that are also read in portions, each with whether it names a cap and with the lists that a portion cuts.
+pub const PORTIONS: [(&str, bool, &[&str]); 5] = [
+    ("covers", true, &["answers"]),
+    ("heights", false, &["poses"]),
+    ("rim_summary", false, &["rows"]),
+    ("straddlers", true, &["certificates", "pieces"]),
+    ("units", false, &["units"]),
 ];
 
 /// The caps that meet one cap: the classifications a `covers` read adds to the named cap's own.
@@ -237,6 +257,8 @@ pub struct Rows<'a> {
     tower: tower::Tower<'a>,
     /// The record of each rotation request the run resolved (T3 draft; [`Rows::resolutions`]).
     resolutions: Vec<Value>,
+    /// The whole answer that the last portion was cut from, with its row and argument: the state does not change.
+    whole: Option<(String, Option<Json>, Value)>,
     /// Optional cooperative cancellation flag checked before and during slow reads (`rim_summary`, `covers`, `straddlers`).
     cancel: Option<Arc<AtomicBool>>,
 }
@@ -267,6 +289,7 @@ impl<'a> Rows<'a> {
             drafts: Vec::new(),
             tower: tower::Tower::default(),
             resolutions: Vec::new(),
+            whole: None,
             cancel: None,
         }
     }
@@ -539,6 +562,33 @@ impl<'a> Rows<'a> {
         }
     }
 
+    /// One portion of row `query`, cut from its whole answer.
+    fn portion(&mut self, query: &str, portion: Portion) -> Result<Value, &'static str> {
+        let Portion { arg, from, limit, lists } = portion;
+        if !self.whole.as_ref().is_some_and(|(row, of, _)| row == query && *of == arg) {
+            let answer = self.answer(query, arg.as_ref())?;
+            self.whole = Some((query.to_owned(), arg, answer));
+        }
+        let Some((_, _, Value::Object(whole))) = &self.whole else { return Err(code::STATE_HASH_MISMATCH) };
+        let mut count = 0;
+        let mut cut = |name: &String, value: &Value| match value {
+            Value::Array(items) if lists.contains(&name.as_str()) => {
+                count = count.max(items.len());
+                Value::Array(items.iter().skip(from).take(limit).cloned().collect())
+            }
+            Value::Object(items) if lists.contains(&name.as_str()) => {
+                count = count.max(items.len());
+                Value::Object(items.iter().skip(from).take(limit).map(|(k, v)| (k.clone(), v.clone())).collect())
+            }
+            other => other.clone(),
+        };
+        let mut answer: std::collections::BTreeMap<_, _> =
+            whole.iter().map(|(name, value)| (name.clone(), cut(name, value))).collect();
+        let next = from.saturating_add(limit);
+        answer.insert("next".to_owned(), Value::Int(if next < count { next as i64 } else { -1 }));
+        Ok(Value::Object(answer))
+    }
+
     /// The passes of a `repair_list` read at a named cap under the state's menu, at its worst case: the named cap's
     /// score and the classification of each of its [`MEETING_CAPS`]; then for each item other than the identity, its
     /// play, and for each meeting cap that cap's score, the play of y and the named cap's score again. A state with no
@@ -547,6 +597,34 @@ impl<'a> Rows<'a> {
         integer(arg).ok_or(code::ARGUMENT_FORM)?;
         let items = self.state().ok().and_then(State::menu).map_or(0, |menu| menu.items.len());
         Ok(repair_passes(items))
+    }
+}
+
+/// A read in portions: the argument of the whole row, the place, at most how many, and the lists to cut.
+struct Portion {
+    arg: Option<Json>,
+    from: usize,
+    limit: usize,
+    lists: &'static [&'static str],
+}
+
+impl Portion {
+    /// The portion that `arg` asks of row `query`; None for a read of the whole row, and `KN5:input.argument_form` for a
+    /// portion of another form.
+    fn of(query: &str, arg: Option<&Json>) -> Result<Option<Portion>, &'static str> {
+        let Some(&(_, cap, lists)) = PORTIONS.iter().find(|(row, ..)| *row == query) else { return Ok(None) };
+        let Some(Json::Object(fields)) = arg.filter(|arg| arg.get("limit").is_some()) else { return Ok(None) };
+        let number = |key: &str| fields.get(key).and_then(integer).and_then(|n| usize::try_from(n).ok());
+        let (Some(from), Some(limit)) = (number("from"), number("limit")) else { return Err(code::ARGUMENT_FORM) };
+        if fields.len() != 2 + usize::from(cap) || !(1..=JOURNAL_PAGE_LIMIT).contains(&(limit as u64)) {
+            return Err(code::ARGUMENT_FORM);
+        }
+        let arg = match query {
+            _ if cap => Some(fields.get("cap").cloned().ok_or(code::ARGUMENT_FORM)?),
+            "units" => Some(Json::text("all")),
+            _ => None,
+        };
+        Ok(Some(Portion { arg, from, limit, lists }))
     }
 }
 
@@ -571,6 +649,10 @@ impl Host for Rows<'_> {
             _ => return Err(NOT_GRANTED),
         };
         let takes = ROWS.iter().find(|(row, _)| *row == query).map(|&(_, takes)| takes).ok_or(NOT_GRANTED)?;
+        let arg = match Portion::of(query, arg.as_ref())? {
+            Some(portion) => portion.arg,
+            None => arg,
+        };
         let passes = match (takes, &arg) {
             (false, None) => match query {
                 "rim_summary" => 1 + POLES,
@@ -601,7 +683,11 @@ impl Host for Rows<'_> {
             // the bridge.
             return Err(TYPE_MISMATCH);
         }
-        convert(&self.answer(query, arg.as_ref())?, ty)
+        let answer = match Portion::of(query, arg.as_ref())? {
+            Some(portion) => self.portion(query, portion)?,
+            None => self.answer(query, arg.as_ref())?,
+        };
+        convert(&answer, ty)
     }
 
     fn sink(
