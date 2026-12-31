@@ -1,5 +1,7 @@
-//! What stands after a word (K2, package P8-H): what its parts cost, and that the repair list stays as it was.
+//! What stands at a state and after a word (K2, package P8-H): the read of the three gauges ([`cuts::standing_until`])
+//! against the reads that it joins, its stop, what its parts cost, and that the repair list stays as it was.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -7,7 +9,7 @@ use std::time::Instant;
 use c600_digest::sha256_hex;
 use c600_jumble::model::POLES;
 use c600_jumble::observe::{self, cuts};
-use c600_jumble::state::{Cancel, State, Status};
+use c600_jumble::state::{Cancel, Halt, State, Status};
 use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
@@ -151,6 +153,79 @@ fn timed(runs: usize, mut work: impl FnMut()) -> String {
         .collect();
     all.sort_unstable();
     format!("{:>8} / {:>8}", millis(all[runs / 2]), millis(all[runs - 1]))
+}
+
+/// The gauges of a state are what the reads of their own say: the survey of all 600 caps, the rim summary, the misaligned
+/// cut cells and the totals by height.
+fn stands_as_its_own_reads_say(name: &str, state: &State) {
+    let (ctx, all) = (&setup().ctx, (0..POLES).collect::<Vec<_>>());
+    let got = cuts::standing_until(ctx, &mut state.clone(), Cancel::NEVER).expect("the gauges");
+    let n = observe::seam_cells_until(ctx, state, Cancel::NEVER).expect("the cells").cells.len() as i64;
+    assert_eq!((got.n, cuts::misaligned_until(ctx, state, Cancel::NEVER).unwrap()), (n, n), "{name}: N");
+    assert_eq!(got.caps, state.clone().survey(ctx, &all, None).unwrap(), "{name}: the caps");
+
+    let rims = cuts::rim_summary(ctx, &mut state.clone(), None, None).unwrap();
+    let rims = rims.get("rows").and_then(Value::as_array).unwrap();
+    let blocked = |row: &Value| row.get("blocked") == Some(&Value::Bool(true));
+    assert_eq!(got.blocked(), (0..POLES as u32).filter(|&c| blocked(&rims[c as usize])).collect::<Vec<_>>(), "{name}");
+
+    let (totals, _) = observe::height_totals_until(ctx, state, 1, Cancel::NEVER).unwrap();
+    let totals = totals.get("height_counts").unwrap();
+    for (key, height) in [("n_0", 0), ("n_2", 2), ("n_4", 4), ("n_6", 6)] {
+        let there = got.heights.get(&height).copied().unwrap_or(0);
+        assert_eq!(totals.get(key).and_then(Value::as_i64), Some(there), "{name}: height {height}");
+    }
+    let above: i64 = got.heights.range(7..).map(|(_, pieces)| pieces).sum();
+    assert_eq!(totals.get("n_above_6").and_then(Value::as_i64), Some(above), "{name}: above 6");
+    assert_eq!(got.heights.values().sum::<i64>(), 177_120, "{name}: every piece has one height");
+}
+
+#[test]
+fn the_gauges_of_a_state_are_what_its_own_reads_say() {
+    let s = setup();
+    let solved = cuts::standing_until(&s.ctx, &mut State::new(Some(s.menu.clone())), Cancel::NEVER).unwrap();
+    assert_eq!((solved.n, solved.blocked()), (0, vec![]), "nothing is misaligned at the start");
+    for (name, _, start) in s.starts() {
+        stands_as_its_own_reads_say(name, &start);
+        let mut draw = Draw(1);
+        for word in 0..3 {
+            let mut end = start.clone();
+            s.legal_word(&start, 3, &mut draw).into_iter().for_each(|letter| s.play(&mut end, &s.twist(letter)));
+            stands_as_its_own_reads_say(&format!("{name}, word {word}"), &end);
+        }
+    }
+}
+
+/// The read ends at the first yes to its question, wherever that comes, asks nothing more and leaves the state with the
+/// caches that it had. It asks often: between two questions lies no more than one cap.
+#[test]
+fn the_read_of_the_gauges_stops_where_it_is_told_to() {
+    let s = setup();
+    // The shared tables ask too while they are built, which happens once.
+    observe::tables_until(&s.ctx, Cancel::NEVER).expect("the shared tables");
+    let state = s.after(40);
+    let stopped_at = |at: u64, read: &dyn Fn(&mut State, Cancel) -> Result<(), Halt>| {
+        let (asked, mut copy) = (Cell::new(0), state.clone());
+        let before = copy.cache_state();
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= at
+        };
+        let ended = read(&mut copy, Cancel(Some(&stop)));
+        assert!(ended.is_ok() || copy.cache_state() == before, "a stop at question {at} left something behind");
+        (ended, asked.get())
+    };
+    type Read<'a> = &'a dyn Fn(&mut State, Cancel) -> Result<(), Halt>;
+    let gauges: Read = &|state, cancel| cuts::standing_until(&s.ctx, state, cancel).map(|_| ());
+    let n: Read = &|state, cancel| cuts::misaligned_until(&s.ctx, state, cancel).map(|_| ());
+    for (read, least) in [(gauges, POLES as u64), (n, 40)] {
+        let (whole, questions) = stopped_at(u64::MAX, read);
+        assert_eq!(whole, Ok(()));
+        assert!(questions >= least, "{questions} questions");
+        for at in (1..=questions).step_by((questions / 24).max(1) as usize).chain([questions]) {
+            assert_eq!(stopped_at(at, read), (Err(Halt::Cancelled), at), "of {questions}");
+        }
+    }
 }
 
 /// The repair list is byte for byte the one from before the comparison of its rows was built (P8-H, test 6): the digests
