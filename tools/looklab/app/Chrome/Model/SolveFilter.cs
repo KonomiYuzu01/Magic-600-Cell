@@ -190,7 +190,7 @@ public sealed class SolveFilter
         // The count that the solver asked for: its predicate, its text, and what asks for it once more.
         public string? Asked, AskedText;
         public Action<IFilterHost>? Again;
-        // It is applied as soon as it is there: "Show everything" was pressed.
+        // It is applied as soon as it is there: "Show everything" or a stored sentence was pressed.
         public bool Everything;
         public Doing Doing;
         public ulong? Job, SentSerial;
@@ -200,9 +200,13 @@ public sealed class SolveFilter
         public (string Name, string Predicate)? Saving;
         public (string Name, string Predicate, string Existing)? Replaces;
         public string? Problem, Done;
-        public readonly SortedSet<int> Orbits = new();
-        public string Near = "", Text = "", Around = "";
-        public int? Depth;
+        // The sentence on the panel, and whether the solver, or a count, made it another one than the applied filter's.
+        public FilterSentence Said = FilterSentence.All;
+        public bool Own;
+        // What the last press on Apply applies.
+        public FilterSentence? Applying;
+        // The typed expression, and the cell that the next place is chosen by.
+        public string Text = "", Cell = "";
         // The layer that was asked for, until something else is.
         public (int Cell, int Depth)? Layer;
         public int? Told;
@@ -233,11 +237,11 @@ public sealed class SolveFilter
     public string? Done => s.Done;
     /// <summary>What a save would replace: the name, or null while nothing is asked.</summary>
     public string? Replaces => s.Replaces?.Name;
-    public IReadOnlyCollection<int> Orbits => s.Orbits;
-    public string Near => s.Near;
+    /// <summary>What the panel's sentence says: the applied filter, until the solver changes a word or counts another one.</summary>
+    public FilterSentence Sentence => s.Said;
+    public IReadOnlyCollection<int> Orbits => s.Said.Orbits;
     public string Text => s.Text;
-    public string Around => s.Around;
-    public int? Depth => s.Depth;
+    public string Cell => s.Cell;
     public string? AskedText => s.AskedText;
     public bool Busy => s.Doing != Doing.Nothing;
     /// <summary>The kept count that the solver asked for, fresh or not, or null while there is none.</summary>
@@ -291,6 +295,7 @@ public sealed class SolveFilter
         if (host.Filters() is not { } answer || FilterState.Read(answer) is not { } now || !Same(host, serial) || host.Opening.Length > 0 && host.Opening != now.Opening) return false;
         (s.Now, s.Serial, s.Current, s.Failed, s.Coming, s.ContextWait) = (now, serial, true, 0, null, 0);
         if (s.Replaces is { } rep && now.Filter?.Predicate != rep.Predicate) s.Replaces = null;
+        if (!s.Own) s.Said = Standing;
         if (s.Drawn is { } drawn && (drawn.Opening != now.Opening || drawn.Key != now.Key || now.Shown is not ("counting" or "ready"))) { s.Drawn = null; Version++; }
         (s.Before, s.Wanted, s.Wait, s.Missed) = (s.Drawn != null, now.Shown == "ready", 0, 0);
         Release();
@@ -352,11 +357,54 @@ public sealed class SolveFilter
         Release();
     }
 
-    public void Only(int orbit) { s.Orbits.Clear(); Choose(orbit); }
-    public void Choose(int orbit) { if (!s.Orbits.Remove(orbit)) s.Orbits.Add(orbit); Edited(); }
-    public void SetNear(string cell) { if (s.Near == cell) return; s.Near = cell; Edited(); }
-    public void SetAround(string cell) { if (s.Around == cell) return; s.Around = cell; Edited(); }
-    public void SetDepth(int steps) { if (s.Depth == steps) return; s.Depth = steps; Edited(); }
+    // The applied filter as a sentence.
+    private FilterSentence Standing => s.Now?.Filter is not { } filter ? FilterSentence.All : filter.Plain ? Told(filter.Text) : FilterSentence.All with { Other = filter.Text };
+
+    // The sentence of a text that the host wrote. The one on the panel stays where it says the same: no word changes its place.
+    private FilterSentence Told(string text) => FilterSentence.Read(text) is var read && read.Is(s.Said) ? s.Said : read;
+
+    private bool Say(FilterSentence next)
+    {
+        if (next.Text == s.Said.Text) return false;
+        (s.Said, s.Own) = (next, !next.Is(Standing)); Edited();
+        return true;
+    }
+
+    public void Only(int orbit) => Say(s.Said.Of(orbit, false));
+    public void Choose(int orbit) => Say(s.Said.Of(orbit, true));
+    public void SetCell(string cell) => s.Cell = cell;
+
+    /// <summary>The solver chose what a word says: the sentence is another one, and its pieces are counted at once. Apply stays a
+    /// press of its own.</summary>
+    public void Word(IFilterHost host, FilterSentence next)
+    {
+        // The same word again counts nothing twice.
+        if ((Say(next) || !Busy && Counted is not { Fresh: true }) && s.Own) CountConditions(host);
+    }
+
+    /// <summary>A place by the typed cell, for one word of the sentence.</summary>
+    public void Place(IFilterHost host, int word, string kind, int layer, bool not)
+    {
+        (int? cell, string? bad) = s.Cell.Trim().Length == 0 ? (null, NoCell) : CapNaming.Parse(s.Cell);
+        if (cell is { } at) Word(host, s.Said.With(word, new FilterCondition(kind, at, layer, not))); else s.Problem = bad;
+    }
+
+    public const string NoCell = "Type a cell first, as in C58";
+    public void Refuse(string why) => s.Problem = why;
+
+    /// <summary>Whether the sentence is another one than the applied filter, and the way back to that one.</summary>
+    public bool Differs => s.Own && !s.Said.Is(Standing);
+    public void Back() { Stay(); Edited(); }
+    private void Stay() => (s.Said, s.Own) = (Standing, false);
+    /// <summary>A sentence without a condition, to start from. What the views show stays.</summary>
+    public void Anew() => Say(FilterSentence.All);
+
+    /// <summary>How many pieces the sentence says, or why there is no number.</summary>
+    public string Amount => Counted is { Fresh: true } count ? Pieces((count.Pairs.TryGetValue("matched", out FilterPair matched) ? matched : count.Pairs["visible"]).Pieces)
+        : s.Doing is Doing.Staging or Doing.Staged or Doing.Counting ? "counting" : s.Own ? "not counted" : s.Now is not { } now ? "" : now.Applied == "none" ? Pieces(PieceCount)
+        : now.Shown == "ready" && s.Current ? Pieces(now.Pairs["work"].Pieces) : now.Shown == "unavailable" ? "off" : "counting";
+    private static string Pieces(long number) => number.ToString("N0", CultureInfo.InvariantCulture) + (number == 1 ? " piece" : " pieces");
+
     public void SetText(string text) { if (s.Text == text) return; s.Text = text; Edited(); }
 
     /// <summary>The applied filter's text comes into the field.</summary>
@@ -373,29 +421,23 @@ public sealed class SolveFilter
         return true;
     }
 
-    public string? NoConditions => s.Orbits.Count == 0 && s.Near.Trim().Length == 0 ? "Choose an orbit or a cell" : null;
+    public string? NoConditions => s.Said.Other != null || !s.Own && s.Said.Text == "all" ? "Choose a word of the sentence first" : null;
 
-    /// <summary>Counts the two conditions: any of the orbits, the places on the cells that share a face with the cell, or both.</summary>
+    /// <summary>Counts what the sentence says. A layer alone goes by its own row, as a script asks for it.</summary>
     public void CountConditions(IFilterHost host)
     {
         if ((Not() ?? NoConditions) is { } no) { s.Problem = no; return; }
-        (int? cell, string? bad) = s.Near.Trim().Length == 0 ? (null, null) : CapNaming.Parse(s.Near);
-        if (bad != null) { s.Problem = bad; return; }
-        var conditions = new List<string>();
-        if (s.Orbits.Count > 0) conditions.Add("\"orbits\":[" + string.Join(",", s.Orbits.Select(orbit => orbit.ToString(CultureInfo.InvariantCulture))) + "]");
-        if (cell is int near) conditions.Add("\"near\":{\"cell\":" + near.ToString(CultureInfo.InvariantCulture) + "}");
-        Prepare(host, "{\"conditions\":{" + string.Join(",", conditions) + "}}", CountConditions);
+        if (NoLayer == null) CountLayer(host); else Prepare(host, "{\"text\":" + JsonSerializer.Serialize(s.Said.Text) + "}", CountConditions);
     }
 
     /// <summary>Counts the places that are so many face steps from the cell. What stands in them is what the views show.</summary>
-    public string? NoLayer => s.Around.Trim().Length == 0 ? "Type a cell first" : s.Depth == null ? "Choose a layer" : null;
+    public string? NoLayer => s.Said is { Where: { Kind: FilterCondition.InLayer } where } && s.Said.Text == where.Text ? null : "Choose a layer around a cell, and nothing else, in the sentence";
     public void CountLayer(IFilterHost host)
     {
-        (int? cell, string? bad) = (Not() ?? NoLayer) is { } no ? (null, no) : CapNaming.Parse(s.Around);
-        if (cell is not { } around) { s.Problem = bad; return; }
+        if ((Not() ?? NoLayer) is { } no) { s.Problem = no; return; }
         if (!Begin(CountLayer)) return;
-        s.Layer = (around, s.Depth!.Value);
-        Send(host, Doing.Staging, SolveFilterRows.Layer, FormattableString.Invariant($"{{\"cell\":{around},\"layer\":{s.Depth}}}"));
+        s.Layer = (s.Said.Where!.Value.Cell, s.Said.Where.Value.Layer);
+        Send(host, Doing.Staging, SolveFilterRows.Layer, FormattableString.Invariant($"{{\"cell\":{s.Layer.Value.Cell},\"layer\":{s.Layer.Value.Depth}}}"));
     }
 
     public string? NoText => s.Text.Trim().Length == 0 ? "Type an expression first" : null;
@@ -414,6 +456,7 @@ public sealed class SolveFilter
         // "Count again" only counts, so this is no count that it repeats: the button of this press does it once more.
         Prepare(host, """{"text":"all"}""", null);
         s.Everything = s.Asked != null;
+        if (!s.Everything) Stay();
     }
 
     private void Prepare(IFilterHost host, string request, Action<IFilterHost>? again)
@@ -429,11 +472,11 @@ public sealed class SolveFilter
         Preview(host, candidate.Predicate!, FilterState.Raw(made, "revision")!, candidate.Text);
     }
 
-    public string? NoPreset => s.Orbits.Count == 1 ? null : "Choose one orbit first";
+    public string? NoPreset => s.Said.Orbits.Count == 1 ? null : "Choose one orbit first";
     public void Preset(IFilterHost host, string preset)
     {
         if ((Not() ?? NoPreset) is { } no) { s.Problem = no; return; }
-        int orbit = s.Orbits.First();
+        int orbit = s.Said.Orbits[0];
         Stage(host, SolveFilterRows.Preset, "{\"object\":{\"id\":" + orbit.ToString(CultureInfo.InvariantCulture) + ",\"kind\":\"orbit\"},\"preset\":" + JsonSerializer.Serialize(preset) + "}", again => Preset(again, preset));
     }
 
@@ -444,16 +487,20 @@ public sealed class SolveFilter
         Stage(host, SolveFilterRows.Load, "{\"filter\":" + s.Now!.Saved.First(one => one.Name == name).Filter + "}", again => Load(again, name));
     }
 
+    /// <summary>One press on a stored sentence: it is counted and applied, as every piece is.</summary>
+    public void Show(IFilterHost host, string name) { Load(host, name); s.Everything = Busy; }
+
     private void Stage(IFilterHost host, string row, string args, Action<IFilterHost> again) { if (Begin(again)) Send(host, Doing.Staging, row, args); }
 
     /// <summary>Whether what was asked for last can be counted once more: it is of an earlier state, or did not come.</summary>
-    public bool Repeats => s.Again != null && !Busy && (Applicable == null || s.Problem != null);
+    public bool Repeats => (s.Again != null || s.Own && NoConditions == null) && !Busy && (Applicable == null || s.Problem != null);
     /// <summary>Counts once more what was counted for an earlier state. Only the solver asks for it.</summary>
-    public void Again(IFilterHost host) => s.Again?.Invoke(host);
+    public void Again(IFilterHost host) { if (Repeats) (s.Again ?? CountConditions)(host); }
 
     private void Preview(IFilterHost host, string predicate, string revision, string text)
     {
-        (s.Asked, s.AskedText) = (predicate, text);
+        // What is counted is what the sentence says, whichever way it was asked for.
+        (s.Asked, s.AskedText, s.Said, s.Own) = (predicate, text, Told(text), true);
         Send(host, Doing.Counting, SolveFilterRows.Preview, "{\"predicate\":" + predicate + ",\"revision\":" + revision + "}");
     }
 
@@ -463,11 +510,13 @@ public sealed class SolveFilter
         if (Busy) return;
         if (Not() is { } no) { s.Problem = no; return; }
         if (Applicable != shown) { s.Problem = Late; return; }
-        (s.Problem, s.Done, s.Replaces) = (null, null, null);
+        (s.Problem, s.Done, s.Replaces, s.Applying) = (null, null, null, s.Said);
         Send(host, Doing.Applying, SolveFilterRows.Apply, "{\"preview\":" + shown + "}");
     }
 
     public string? NoSave => s.Now?.Filter?.Predicate == null || s.Now.Applied == "none" ? "Apply a focus layer first" : null;
+    /// <summary>The same for the panel, where a sentence that is not applied would be taken for the saved one.</summary>
+    public string? NoStore => Differs ? "Apply this sentence first" : NoSave;
     /// <summary>Saves the applied filter, the one that the views show, under a name.</summary>
     public void Save(IFilterHost host, string name)
     {
@@ -529,7 +578,8 @@ public sealed class SolveFilter
             return;
         }
         (s.Doing, s.Job, s.Command, s.Pending) = (was == Doing.Staging ? Doing.Staged : Doing.Nothing, null, null, 0);
-        if (was == Doing.Applying) (s.Asked, s.AskedText, s.Again, s.Done) = (null, null, null, "Applied.");
+        // A word that was chosen meanwhile makes another sentence, which stays the solver's own and is not applied.
+        if (was == Doing.Applying) (s.Asked, s.AskedText, s.Again, s.Problem, s.Own, s.Done) = (null, null, null, null, !s.Said.Is(s.Applying!), "Applied.");
         if (was == Doing.Saving) (s.Saving, s.Done) = (null, "Saved as " + s.Saving!.Value.Name + ".");
         Release();
     }
@@ -538,6 +588,8 @@ public sealed class SolveFilter
     private void Stop(string? why)
     {
         bool saving = s.Doing == Doing.Saving || s.Saving != null;
+        // Nothing came of one press that shows something at once, so the sentence is of what shows.
+        if (s.Everything) Stay();
         (s.Doing, s.Job, s.Command, s.Pending, s.Everything, s.Saving, s.Problem) = (Doing.Nothing, null, null, 0, false, null, Words(why));
         if (!saving) (s.Asked, s.AskedText) = (null, null);
         Release();
@@ -698,7 +750,7 @@ public sealed class SolveFilter
         : now.Shown == "unavailable" ? ("Focus layer off", "severity.warning", "Every piece shows: " + Words(now.Why))
         : s.Drawn == null ? now.Pairs.TryGetValue("left_out", out FilterPair left) && left.Pieces == 0 ? null : ("Focus layer: counting", "state.pending", "Every piece shows until it is counted")
         : s.Before || !s.Current ? ("Focus layer: earlier state", "state.stale", "The pieces were chosen before the last change. The count runs.")
-        : s.Drawn.Outside.AsSpan().Contains(true) ? ("Focus layer on", "lamp.active", now.Filter?.Text ?? "") : null;
+        : s.Drawn.Outside.AsSpan().Contains(true) ? ("Focus layer on", "lamp.active", Standing.Said) : null;
 }
 
 /// <summary>The rows of the session that the panel sends.</summary>

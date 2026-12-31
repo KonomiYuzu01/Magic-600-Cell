@@ -86,7 +86,7 @@ internal sealed class FindAdapter : IShellAdapter
             palette.Notices = () => (seat.Frame.Said, seat.Frame.Message, seat.Frame.MessageWarns);
         }
         if (_field != null || seat.Frame.FindChild("InspectorStrip", true, false) is not InspectorStrip strip) return;
-        var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find (Ctrl+K)", TooltipText = "Find commands, pieces, caps, scripts, macros and help (Ctrl+K)", CustomMinimumSize = new Vector2(220, 0) };
+        var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find (Ctrl+K)", TooltipText = "Find commands, pieces, caps (C58, or 57 as in a script), scripts, macros and help (Ctrl+K)", CustomMinimumSize = new Vector2(220, 0) };
         PlainField.Search(field);
         PlainField.Asks(field, (text, byKeyboard) => OpenUnified(seat, text, byKeyboard));
         strip.Model.Changed += () => field.Visible = strip.Model.Piece == null;

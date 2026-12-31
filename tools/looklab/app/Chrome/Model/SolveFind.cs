@@ -46,7 +46,7 @@ public sealed class SolveFind
     public const int Patience = 600;
     public const string NoAnswer = "the session gives no answer";
     private SolveMoment? present;
-    private (string Name, string? View)? asked;
+    private (string Name, string? View, string? Cap)? asked;
     private (int Orbit, int? After)? next;
     private int waited;
     private string? field;
@@ -72,7 +72,10 @@ public sealed class SolveFind
     public void Close() => (present, asked, next, Place) = (null, null, null, null);
     // The solver clicked: the click is what they want now, not a name from before it.
     public void Drop() => (asked, next, Place) = (null, null, null);
-    public void Ask(string? argument, string? typed = null) => (asked, next, waited, field) = (Read(argument), null, 0, typed);
+    public void Ask(string? argument, string? typed = null) => (asked, next, waited, field) = (Meant(Read(argument)), null, 0, typed);
+    // A cap is found by the place in its middle, by its cell or by its number in a script, and the answer says which one was read.
+    private static (string, string?, string?) Meant((string Name, string? View) read) => CapNotes.Find(read.Name) is { Cap: int cap } found
+        ? ("@" + CapNaming.Cell(cap) + ".0", read.View, found.Said ?? $"{CapNaming.Cell(cap)}, {CapNotes.Number(cap)} in a script") : (read.Name, read.View, null);
     // Another name is being typed in the field that has the keyboard: an answer now would take the field away, and the rest of the
     // letters would go to a view as its keys.
     public void Typing(string text) { if (text.Length > 0 && text != field) Drop(); }
@@ -91,7 +94,7 @@ public sealed class SolveFind
                 if (found.Kind is not ("piece" or "position")) return Refuse($"{found.Name} is neither a piece nor a place");
                 if (!show(found, wanted.View)) break;
                 (asked, Place) = (null, found.Kind == "position" ? found : null);
-                return (found.Also(wanted.Name) is { } also ? also + found.Line[found.Name.Length..] : found.Line, false);
+                return ((wanted.Cap ?? found.Also(wanted.Name)) is { } also ? also + found.Line[found.Name.Length..] : found.Line, false);
             case SolveUntold<Tuple<Found?>> { Reason: { Code: not SolveRequests.Stale } reason }: return Refuse(reason.Why);
         }
         return Wait();

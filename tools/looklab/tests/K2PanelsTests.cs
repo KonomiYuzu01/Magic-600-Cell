@@ -222,7 +222,7 @@ internal static partial class Program
     {
         // Case 1: preview receipt never arrives, but m6h_filters advances with the fresh count.
         var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2);
-        panel.Choose(30); panel.Choose(34); panel.SetNear("C3");
+        panel.Choose(30); panel.Choose(34);
         host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
         Check(panel.Busy && panel.Applicable == null, "count did not start");
         host.Goes("counted"); panel.Follow(host, 2);

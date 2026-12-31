@@ -61,7 +61,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _seat = seat;
         _host = new Asked(seat);
         _panel = new D02.ShellFilter(_filter, () => seat.Frame.Tokens, act => Pressed(act, UserEvent.Click("focus layer")), WorkingOrbit,
-            () => Look is { } look ? FilterRest.Word(look) : "", way => SetRest(way));
+            () => Look is { } look ? FilterRest.Said(look) : "", way => SetRest(way));
         var dock = new VBoxContainer { Name = "FocusLayerDock" };
         dock.AddChild(_panel);
         // The jumbled puzzle has an editor of its own in the same dock, which goes on as it is. It counts a sample's pieces, so
@@ -132,7 +132,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         Dress();
         if (_signed == null)
         {
-            _seat?.Frame.Say("Pieces outside a focus layer: " + FilterRest.Word(look));
+            _seat?.Frame.Say("Pieces outside a focus layer: " + FilterRest.Said(look));
         }
     }
 
@@ -276,7 +276,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
             {
                 continue;
             }
-            var rest = ChromeWidgets.Tool(FilterRest.Word(look), FilterRest.Tip);
+            var rest = ChromeWidgets.Tool(FilterRest.Said(look), FilterRest.Tip);
             rest.Name = Sign + "Rest";
             rest.Pressed += () => SetRest(null);
             view.Tools.AddChild(rest);
@@ -284,11 +284,13 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
     }
 
-    private void Open()
+    private void Open() => Open(false);
+
+    private void Open(bool expression)
     {
         if (_seat is { } seat && _panel is { Visible: true } panel)
         {
-            seat.Frame.RevealAndFocus(DockSide.Right, Panel, panel.First);
+            seat.Frame.RevealAndFocus(DockSide.Right, Panel, expression ? panel.Expression : panel.First);
         }
     }
 
@@ -302,7 +304,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         SolveFilterRows.Working => SolveFilter.WorkingOrbit(argument, out _),
         SolveFilterRows.Save => _filter.NoSave ?? (string.IsNullOrWhiteSpace(argument) ? "it needs a name" : null),
         SolveFilterRows.Preview => argument is { Length: > 0 } || _filter.NoText == null || _filter.NoConditions == null ? null : "it needs an expression, as in O30 & unsolved",
-        SolveFilterRows.Layer => argument == null ? _filter.NoLayer : "the Focus layer panel takes the cell and the layer",
+        SolveFilterRows.Layer => argument == null ? _filter.NoLayer : "the sentence of the Focus layer panel takes the cell and the layer",
         // What is applied is the count that the solver sees.
         SolveFilterRows.Apply => _panel?.Drawn == null ? "the Focus layer panel shows no count of the present state" : null,
         _ => null,
@@ -377,7 +379,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
                 Pressed(host => _filter.Apply(host, count), asked);
                 break;
         }
-        Open();
+        Open(command == SolveFilterRows.Edit);
     }
 
     // "unsolved-in-orbit O30", with "working" for the working orbit, or without the orbit where exactly one is chosen on the panel.

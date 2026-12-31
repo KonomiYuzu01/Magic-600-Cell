@@ -855,8 +855,10 @@ public sealed partial class ChromeFrame : Control
         message = text; messageWarns = warning; noticeLeft = 6; Said++;
         Notice.Text = text; Notice.TooltipText = text; Notice.Visible = true;
         Notice.AddThemeColorOverride("font_color", NoticeInk);
-        SeatNotice();
+        SeatNotice(); Safe.Raise(Spoke, text, warning);
     }
+    // Each notice, for the Console's record.
+    public event Action<string, bool>? Spoke;
     // The ink of what stands: the model's refusal and a warning have the one, a message has the other.
     private Color NoticeInk => Tokens.C(Model.Refusal is { } refusal && Notice.Text == refusal || messageWarns && Notice.Text == message ? "severity.warning" : "text.dim");
 

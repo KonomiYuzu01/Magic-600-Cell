@@ -82,7 +82,7 @@ public sealed partial class CapPromptOverlay : ChromeOverlay
                 TooltipText = row.Refusal ?? CapNaming.Hint,
             };
             var line = new HBoxContainer(); holder.AddChild(line);
-            line.AddChild(ChromeWidgets.Text(row.Label, row.Refusal == null ? "" : "DimLabel", true));
+            line.AddChild(ChromeWidgets.Text(row.Label, row.Refusal == null ? "" : "DimLabel", true)); line.AddChild(JumbleSurface.Script(row.Cap, t));
             if (row.Refusal != null) { Label tag = ChromeWidgets.Text("unavailable", "MicroLabel"); tag.AddThemeColorOverride("font_color", t.C("severity.warning")); line.AddChild(tag); }
             holder.GuiInput += e =>
             {
@@ -94,7 +94,7 @@ public sealed partial class CapPromptOverlay : ChromeOverlay
             list.AddChild(holder);
         }
         string? highlighted = Model.Highlighted is int h ? Model.Rows[h].Refusal : null;
-        help.Text = Model.Said ?? (highlighted != null ? "Unavailable: " + highlighted
+        help.Text = Model.Said ?? (highlighted != null ? "Unavailable: " + highlighted : Model.Highlighted == null && Model.Reads is { } read ? read + "   Enter names " + CapNaming.Cell(CapNotes.Find(Model.Query).Cap!.Value)
             : $"{Model.Rows.Count} caps in cap-id order   type to narrow   \u2191\u2193 choose   Enter or a click names   Esc close");
         help.AddThemeColorOverride("font_color", t.C(Model.Said != null || highlighted != null ? "severity.warning" : "text.dim"));
     }

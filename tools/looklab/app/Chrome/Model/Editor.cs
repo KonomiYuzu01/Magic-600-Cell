@@ -424,12 +424,12 @@ public sealed record ChartWidget(string Id, string Label, string Form, IReadOnly
 public sealed record CanvasWidget(string Id, string Label, IReadOnlyList<CanvasMark> Marks) : PanelWidget(Id, Label);
 
 // The rows of the console (ADR-D01.57), typed by what they are: an echoed action, a typed line, a result, an
-// error, and the refusal of a line that would commit.
-public enum ConsoleKind { Echo, Typed, Result, Error, Lock }
+// error, the refusal of a line that would commit, and what the frame said for a moment, as news or as a warning.
+public enum ConsoleKind { Echo, Typed, Result, Error, Lock, Notice, Warning }
 
 public static class ConsoleRows
 {
-    private static readonly (string Prefix, ConsoleKind Kind)[] Prefixes = { ("> ", ConsoleKind.Typed), ("= ", ConsoleKind.Result), ("! ", ConsoleKind.Error), ("~ ", ConsoleKind.Lock) };
+    private static readonly (string Prefix, ConsoleKind Kind)[] Prefixes = { ("> ", ConsoleKind.Typed), ("= ", ConsoleKind.Result), ("! ", ConsoleKind.Error), ("~ ", ConsoleKind.Lock), ("- ", ConsoleKind.Notice), ("x ", ConsoleKind.Warning) };
     public static string Write(ConsoleKind kind, string text) => Prefixes.FirstOrDefault(p => p.Kind == kind).Prefix + text;
     public static (ConsoleKind Kind, string Text) Read(string line)
     {
