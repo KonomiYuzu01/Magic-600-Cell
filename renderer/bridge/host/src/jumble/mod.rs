@@ -2,6 +2,7 @@
 //!
 //! Exposes `straddlers`, `covers`, `nu`, `seat_checks`, and `exit_pieces` through [`m6h_jumble_observe`].
 //! Every answer names the solve, head, and cap; at most one worker runs at a time; no frame call waits.
+//! The two questions of the gauges, `after` and `trend`, have one more worker of their own ([`after`]).
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -18,9 +19,11 @@ use c600_jumble::state::{Cancel, Halt};
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 
+use self::after::Gauges;
 use crate::results::RESULTS_VERSION;
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 
+mod after;
 mod compute;
 
 /// Maximum rows returned in one page of a paged observation.
@@ -35,7 +38,7 @@ const KEPT: usize = 4;
 pub type Probe = Arc<dyn Fn(&str, &str, u64, &AtomicBool) -> Result<(), String> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum QueryKind { Straddlers, Covers, Nu, SeatChecks, ExitPieces }
+pub(super) enum QueryKind { Straddlers, Covers, Nu, SeatChecks, ExitPieces, After, Trend }
 
 impl QueryKind {
     fn parse(name: &str) -> Option<QueryKind> {
@@ -45,6 +48,8 @@ impl QueryKind {
             "nu" => Some(Self::Nu),
             "seat_checks" => Some(Self::SeatChecks),
             "exit_pieces" => Some(Self::ExitPieces),
+            "after" => Some(Self::After),
+            "trend" => Some(Self::Trend),
             _ => None,
         }
     }
@@ -55,8 +60,12 @@ impl QueryKind {
             Self::Nu => "nu",
             Self::SeatChecks => "seat_checks",
             Self::ExitPieces => "exit_pieces",
+            Self::After => "after",
+            Self::Trend => "trend",
         }
     }
+    /// Whether the gauges ask it, and so their own worker answers it.
+    fn of_gauges(self) -> bool { matches!(self, Self::After | Self::Trend) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +78,10 @@ pub(super) struct QueryKey {
     pub(super) seat: Option<u8>,
     pub(super) corrections: Vec<(u32, i64)>,
     pub(super) budget: Option<u64>,
+    /// The word of an `after`.
+    pub(super) letters: Vec<Value>,
+    /// The journal's event whose trend is asked for: one state may stand at two places of a journal.
+    pub(super) event: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +92,7 @@ struct Page { limit: usize, after: Option<u64> }
 
 struct ParsedRequest { query: QueryKey, page: Page, cancel: bool }
 
-struct Present { key: HeadKey, jumble: bool, protection: u64, at: u64 }
+struct Present { key: HeadKey, jumble: bool, protection: u64, at: u64, event: Option<String> }
 
 pub(super) enum Payload {
     Straddlers { cap: u32, blocked: bool, counts: Value, exact_evaluations: u64, rows: Vec<(u32, String)> },
@@ -87,6 +100,9 @@ pub(super) enum Payload {
     Nu { value: Value },
     SeatChecks { value: Value },
     ExitPieces { allowed: bool, reason: Option<String>, detail: Option<String>, fact: Option<Value>, checkpoint: Option<Value>, pieces: Vec<u32> },
+    After(after::Numbers),
+    /// Every N of the trend is known; the pages are read from the gauges' own memory.
+    Trend,
 }
 
 pub(super) enum Outcome {
@@ -99,7 +115,7 @@ pub(super) enum Outcome {
 struct Run { key: WorkKey, cancel: Arc<AtomicBool>, thread: Option<JoinHandle<Option<Outcome>>> }
 
 impl Run {
-    fn start(key: WorkKey, exact: Arc<Exact>, derived: Derived, probe: Option<Probe>) -> std::io::Result<Run> {
+    fn start(key: WorkKey, exact: Arc<Exact>, derived: Derived, given: after::Given, probe: Option<Probe>) -> std::io::Result<Run> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (flag, digest, query) = (Arc::clone(&cancel), key.head.digest.clone(), key.query.clone());
         let kind_name = query.kind.name();
@@ -113,7 +129,7 @@ impl Run {
                 let _ = probed(looks.get());
                 flag.load(Ordering::Relaxed)
             };
-            let run = || compute::run_query(&exact, &derived, &query, Cancel(Some(&stopped)));
+            let run = || compute::run_query(&exact, &derived, &query, given, Cancel(Some(&stopped)));
             match catch_unwind(AssertUnwindSafe(run)) {
                 Ok(Ok(outcome)) => (!flag.load(Ordering::Relaxed)).then_some(outcome),
                 Ok(Err(Halt::Cancelled)) => None,
@@ -150,6 +166,7 @@ pub struct Jumble {
     run: Option<Run>,
     kept: VecDeque<(WorkKey, Outcome)>,
     counter: u64,
+    gauges: Gauges,
 }
 
 impl Jumble {
@@ -158,7 +175,8 @@ impl Jumble {
             opening: opening.to_owned(), session: now.session.clone(), epoch: now.epoch,
             digest: now.digest.clone(), menu: menu.to_owned(),
         };
-        self.present = Some(Present { key, jumble: now.mode == JUMBLE_ON_MODE, protection: now.protection, at });
+        if self.present.as_ref().is_some_and(|p| p.key.opening != key.opening) { self.gauges = Gauges::default(); }
+        self.present = Some(Present { key, jumble: now.mode == JUMBLE_ON_MODE, protection: now.protection, at, event: Some(now.head.clone()) });
         self.land();
     }
 
@@ -181,6 +199,7 @@ impl Jumble {
     }
 
     fn land(&mut self) {
+        self.gauges.land(self.present.as_ref());
         let want = self.want_key();
         let Some(run) = &mut self.run else { return };
         let matches = want.as_ref() == Some(&run.key);
@@ -229,8 +248,9 @@ fn parse_request(raw: &str) -> Result<ParsedRequest, Failure> {
         Some(Value::Bool(b)) => *b,
         _ => return Err(invalid("needs a boolean `cancel`")),
     };
-    let budget = parse_opt_u64(fields.get("budget"), "budget")?;
-    let after = parse_opt_u64(fields.get("after"), "after")?;
+    let mut budget = parse_opt_u64(fields.get("budget"), "budget")?;
+    let mut after = parse_opt_u64(fields.get("after"), "after")?;
+    let mut letters = Vec::new();
     let (cap, seat, corrections, limit) = match kind {
         QueryKind::Straddlers => (parse_cap(fields.get("cap"), true)?, None, Vec::new(), parse_limit(fields.get("limit"), 200, MAX_PAGE_ROWS)?),
         QueryKind::Covers => (parse_cap(fields.get("cap"), true)?, None, Vec::new(), parse_limit(fields.get("limit"), 80, 80)?),
@@ -257,8 +277,17 @@ fn parse_request(raw: &str) -> Result<ParsedRequest, Failure> {
             (cap, Some(seat), Vec::new(), 12)
         }
         QueryKind::ExitPieces => (parse_cap(fields.get("cap"), false)?, None, Vec::new(), parse_limit(fields.get("limit"), MAX_PAGE_ROWS, MAX_PAGE_ROWS)?),
+        QueryKind::After => {
+            let word = fields.get("letters").and_then(Value::as_array).ok_or_else(|| invalid("needs an array for `letters`"))?;
+            (letters, budget) = (word.to_vec(), None);
+            (parse_cap(fields.get("cap"), false)?, None, Vec::new(), 1)
+        }
+        QueryKind::Trend => {
+            (after, budget) = (parse_opt_u64(fields.get("after_step"), "after_step")?, None);
+            (None, None, Vec::new(), parse_limit(fields.get("limit"), 500, MAX_PAGE_ROWS)?)
+        }
     };
-    Ok(ParsedRequest { query: QueryKey { kind, cap, seat, corrections, budget }, page: Page { limit, after }, cancel })
+    Ok(ParsedRequest { query: QueryKey { kind, cap, seat, corrections, budget, letters, event: None }, page: Page { limit, after }, cancel })
 }
 
 fn page_serialized(rows: &[(u32, String)], page: Page) -> (String, Value) {
@@ -300,6 +329,8 @@ fn format_payload(payload: &Payload, page: Page) -> String {
             format!("{{\"domain\":{},\"next\":{},\"parameters\":{},\"rows\":{rows_json},\"total\":{}}}", domain.canonical(), next.canonical(), parameters.canonical(), rows.len())
         }
         Payload::Nu { value } | Payload::SeatChecks { value } => value.canonical(),
+        Payload::After(numbers) => numbers.json().canonical(),
+        Payload::Trend => "null".to_owned(),
         Payload::ExitPieces { allowed, reason, detail, fact, checkpoint, pieces } => {
             let (page_pieces, next) = page_u32(pieces, page);
             json::object([
@@ -314,6 +345,10 @@ fn format_payload(payload: &Payload, page: Page) -> String {
             ]).canonical()
         }
     }
+}
+
+fn refusal(code: &str, message: &str) -> Value {
+    json::object([("code", Value::String(code.to_owned())), ("message", Value::String(message.to_owned()))])
 }
 
 fn format_envelope(counter: u64, kind: QueryKind, state: &str, key: Option<(&HeadKey, Option<u32>)>, revision: u64, protection: Option<u64>, cut_off: Value, refusal: Value, message: Value, result_json: &str) -> String {
@@ -334,42 +369,62 @@ fn format_envelope(counter: u64, kind: QueryKind, state: &str, key: Option<(&Hea
 
 impl ShellHost {
     pub(crate) fn poll_jumble(&mut self) {
-        self.jumble.present.take_if(|p| p.key.opening != self.opening);
+        if self.jumble.present.take_if(|p| p.key.opening != self.opening).is_some() {
+            // The solve ended: the gauges' worker, which looks at its flag every 40 ms or sooner, ends with it.
+            self.jumble.gauges = Gauges::default();
+        }
         self.jumble.kept.retain(|(k, _)| k.head.opening == self.opening);
         self.jumble.land();
     }
 
-    fn handle_jumble_observe(&mut self, req: ParsedRequest) -> String {
+    fn handle_jumble_observe(&mut self, mut req: ParsedRequest) -> String {
         self.poll_jumble();
         self.jumble.counter += 1;
         let (counter, kind) = (self.jumble.counter, req.query.kind);
+        // The five older questions say that Jumble is off by the state alone.
+        let off = |why: &str| if !kind.of_gauges() { Value::Null } else { refusal(after::JUMBLE_OFF, why) };
         let Some(present) = &self.jumble.present else {
-            return format_envelope(counter, kind, "off", None, self.revision, None, Value::Null, Value::Null, Value::Null, "null");
+            return format_envelope(counter, kind, "off", None, self.revision, None, Value::Null, off("No solve is open."), Value::Null, "null");
         };
         let (revision, protection) = (present.at.max(self.revision), Some(present.protection));
         if !present.jumble {
-            return format_envelope(counter, kind, "off", None, revision, protection, Value::Null, Value::Null, Value::Null, "null");
+            let why = off("Jumble is off. N and the blocked caps are counted only with Jumble on.");
+            return format_envelope(counter, kind, "off", None, revision, protection, Value::Null, why, Value::Null, "null");
         }
         let head = present.key.clone();
+        if kind == QueryKind::Trend { req.query.event = present.event.clone(); }
         if req.cancel {
-            self.jumble.active = None;
+            if kind.of_gauges() { self.jumble.gauges.forget(&req.query); } else { self.jumble.active = None; }
             self.jumble.land();
             let cut = json::object([("reason", Value::String("cancelled".to_owned()))]);
             return format_envelope(counter, kind, "cancelled", Some((&head, req.query.cap)), revision, protection, cut, Value::Null, Value::Null, "null");
         }
         let shown = !self.keys.flying() && revision == self.revision && self.digests.get(&revision) == Some(&head.digest);
-        self.jumble.active = Some(req.query.clone());
-        self.jumble.land();
         let work_key = WorkKey { head: head.clone(), query: req.query.clone() };
-        if shown && self.jumble.run.is_none() && self.jumble.kept_get(&work_key).is_none() {
+        if kind.of_gauges() {
+            if shown { self.start_gauges(&work_key); }
+        } else {
+            self.jumble.active = Some(req.query.clone());
+        }
+        self.jumble.land();
+        if kind == QueryKind::Trend {
+            let (state, result, message) = if shown { self.jumble.gauges.trend(&work_key, req.page) } else { ("pending", "null".to_owned(), Value::Null) };
+            return format_envelope(counter, kind, state, Some((&head, None)), revision, protection, Value::Null, Value::Null, message, &result);
+        }
+        if shown && !kind.of_gauges() && self.jumble.run.is_none() && self.jumble.kept_get(&work_key).is_none() {
             if let Some((exact, derived)) = self.turns.as_ref().and_then(|t| t.jumbled_snapshot()) {
-                match Run::start(work_key.clone(), exact, derived, self.jumble.probe.clone()) {
+                match Run::start(work_key.clone(), exact, derived, after::Given::default(), self.jumble.probe.clone()) {
                     Ok(run) => self.jumble.run = Some(run),
                     Err(err) => self.jumble.keep(work_key.clone(), Outcome::Failed(format!("worker did not start: {err}"))),
                 }
             }
         }
-        match if shown { self.jumble.kept_get(&work_key) } else { None } {
+        let kept = match kind {
+            _ if !shown => None,
+            QueryKind::After => self.jumble.gauges.row(&work_key),
+            _ => self.jumble.kept_get(&work_key),
+        };
+        match kept {
             None => format_envelope(counter, kind, "pending", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::Null, "null"),
             Some(Outcome::Complete(payload)) => {
                 let res = format_payload(payload, req.page);
@@ -377,17 +432,32 @@ impl ShellHost {
             }
             Some(Outcome::CutOff(cut)) => format_envelope(counter, kind, "cut_off", Some((&head, req.query.cap)), revision, protection, cut.clone(), Value::Null, Value::Null, "null"),
             Some(Outcome::Refused { code, message }) => {
-                let r = json::object([("code", Value::String(code.clone())), ("message", Value::String(message.clone()))]);
+                let r = refusal(code, message);
                 format_envelope(counter, kind, "refused", Some((&head, req.query.cap)), revision, protection, Value::Null, r, Value::Null, "null")
             }
             Some(Outcome::Failed(msg)) => format_envelope(counter, kind, "failed", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::String(msg.clone()), "null"),
         }
     }
+
+    /// Notes a question of the gauges at the head `key` and starts their worker for it when its turn has come.
+    fn start_gauges(&mut self, key: &WorkKey) {
+        let (gauges, probe) = (&mut self.jumble.gauges, self.jumble.probe.clone());
+        let Some(turns) = self.turns.as_ref().filter(|_| gauges.starts(key)) else { return };
+        let Some(session) = turns.session() else { return };
+        // The layer may be a step ahead of what the host has taken in. Then the question waits for that.
+        let stands = session.layer.revision();
+        if stands.digest != key.head.digest || key.query.event.as_ref().is_some_and(|event| *event != stands.head) { return }
+        let journal = || Some((session.layer.store().history_reader(), session.layer.position().order));
+        if let (Some((exact, derived)), Some(given)) = (turns.jumbled_snapshot(), gauges.given(key, journal)) {
+            gauges.started(key.clone(), Run::start(key.clone(), exact, derived, given, probe));
+        }
+    }
 }
 
-/// Asks for or polls one of the five detailed observations of the open jumbled solve (`straddlers`, `covers`,
-/// `nu`, `seat_checks`, `exit_pieces`). `request` (`request_len` UTF-8 bytes) is a JSON request; [`crate::m6h_answer`]
-/// returns the canonical JSON answer. Never blocks on the worker; malformed requests answer [`M6H_E_INVALID_ARGUMENT`].
+/// Asks for or polls one of the detailed observations of the open jumbled solve (`straddlers`, `covers`, `nu`,
+/// `seat_checks`, `exit_pieces`) or one of the gauges' questions (`after`, `trend`). `request` (`request_len` UTF-8
+/// bytes) is a JSON request; [`crate::m6h_answer`] returns the canonical JSON answer. Never blocks on the worker;
+/// malformed requests answer [`M6H_E_INVALID_ARGUMENT`].
 ///
 /// # Safety
 /// `handle` is a live handle used by one thread at a time; `request` points to `request_len` readable bytes.
