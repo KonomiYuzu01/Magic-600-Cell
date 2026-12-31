@@ -232,6 +232,41 @@ fn drill_shard_resumes_only_its_own_successes() {
     assert_eq!(markers,["1 ok","2 ok"]);
 }
 
+/// What was not run, and a change that the judge answers as it answers the untouched unit, is no success of the drill.
+#[test]
+fn drill_tells_what_it_did_not_run_and_what_shows_nothing() {
+    let p = Played::new("untold","run1/M1/1","M1","m1");
+    let drill = |shard: usize, of: usize, expected: &str, other: bool| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_c600-k2-drill"));
+        run.arg(&p.unit_dir).arg("--world").arg(&p.world_dir).arg("--record").arg(&p.record_dir)
+            .arg("--handoff").arg(&p.handoff_file).arg("--start").arg(&p.start_file)
+            .arg("--progress").arg(p.root.join("progress")).args(["--shard",&format!("{shard}/{of}")])
+            .args(["--expect",expected,"--judge",env!("CARGO_BIN_EXE_c600-k2-judge")]);
+        if other { run.arg("--other").arg(&p.record_dir); }
+        let out = run.output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    // The one case that needs another unit's record. Its number is the same in every shard.
+    let (code, said) = drill(1,1000,"Passed",false);
+    assert_eq!(code, Some(0), "{said}");
+    let omitted = |said: &str| -> usize {
+        let line = said.lines().find(|l| l.starts_with("not run case=")).expect("the omitted case");
+        assert!(line.contains("foreign pair"), "{line}");
+        line["not run case=".len()..].split(' ').next().unwrap().parse().unwrap()
+    };
+    let foreign = omitted(&said);
+    let (code, said) = drill(foreign,foreign,"Passed",false);
+    assert!(code == Some(3) && said.contains("cases=0 ") && said.contains("not-run=1"), "{code:?} {said}");
+    // The record exchanged for itself changes nothing, so the drill has run the case and finds no other answer than before.
+    let (code, said) = drill(foreign,foreign,"Passed",true);
+    assert!(code == Some(0) && said.contains("cases=1 ") && said.contains("identical bytes") && said.contains("not-run=0"), "{code:?} {said}");
+    // A row that no judge knows leaves the unit open. A copy without an outcome gives the same answer then.
+    p.edit(|stream, _, _| set(stream.iter_mut().find(|r| is(r, "view") || is(r, "handed")).unwrap(), "kind", text("unfamiliar")));
+    let outcome = omitted(&drill(1,1000,"Unprovable",false).1) - 8;
+    let (code, said) = drill(outcome,outcome,"Unprovable",false);
+    assert!(code == Some(3) && said.contains("untold case=") && said.contains("missing outcome") && said.contains("outside=0 untold=1"), "{code:?} {said}");
+}
+
 #[test]
 fn m9_a_whole_unit_passes() {
     let p = unit("m9-whole", "m9", GOOD);

@@ -282,9 +282,9 @@ Build both binaries with `cargo build --offline -j2 -p c600-k2-judge --bins` in 
 c600-k2-drill UNIT --start START.json --expect Passed --handoff HANDOFF.json --other OTHER_RECORD_DIR
 ```
 
-`--world DIR` and `--record DIR` override the locations in `unit.json`. The other record directory holds another unit's stream and choices. Without it the drill reports the omitted exchange. Give `--expect` the actual verdict. Each `--shard k/n` starts at case k and takes every nth case. Repeat the command to resume. A new empty `--progress DIR` outside the inputs starts afresh. The default is the temporary directory. The progress file records only successful case numbers and is keyed by both binaries, all input bytes and the shard.
+`--world DIR` and `--record DIR` override the locations in `unit.json`. The other record directory holds another unit's stream and choices. Without it the drill names the exchange as not run. Give `--expect` the actual verdict. Each `--shard k/n` starts at case k and takes every nth case. Repeat the command to resume. A new empty `--progress DIR` outside the inputs starts afresh. The default is the temporary directory. The progress file records only the numbers of right answers and is keyed by both binaries, all input bytes and the shard.
 
-Each case changes a private scratch copy and restores the affected files. The drill checks the verdict file and exit code, demands a reason on failure and stops a child after ten minutes. A repeated judgment and reversed file creation order must agree before any case runs. A nonzero exit means an unexpected answer or an incomplete run. Keep the scratch area private even after a forced interruption.
+Each case changes a private scratch copy and restores the affected files. The drill checks the verdict file and exit code, demands a reason on failure and stops a child after ten minutes. A repeated judgment and reversed file creation order must agree before any case runs. A unit that is open or failed already can answer a change as it answers without it, and then nobody knows whether the judge saw the change. The drill names such a case as untold and does not count it as right. For a full proof give it a unit whose general checks passed. The exit is 0 if every case of the shard was run and answered right, 1 for a wrong answer, 3 if none was wrong and some were untold or not run, and 2 if the drill itself could not work. Keep the scratch area private even after a forced interruption.
 
 | Change | Required result |
 | --- | --- |
@@ -292,6 +292,7 @@ Each case changes a private scratch copy and restores the affected files. The dr
 | Unsealed M9 research payload removed, M10 starting files lost | Unprovable on the dependent line |
 | Unknown private row or missing copy outcome | Unprovable in the general checks |
 | Clock goes backwards | Failed in the general checks |
+| A help on another control, in M11 | Line 1 failed if no help was told before. Otherwise the same as untouched |
 | Extra launch, pause and resume, refusal, tooltip, theme, unknown public annotation or identical bytes | The same unit, task, end, general verdict, task verdict and lines |
 | M1 motion alone, missing or incorrect M5 or M9 statement | M1 unprovable, line 5 unprovable or line 5 failed respectively |
 
