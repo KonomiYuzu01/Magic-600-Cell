@@ -14,7 +14,8 @@ wiki records the owner decision at the next milestone exit.
 - It is the full regression that `AGENTS.md` "Verification" names for stage 3, run together:
   - every product-window script and the gate rows;
   - the slow and full-replay suites;
-  - the owner-machine, performance and long-session runs;
+  - the owner-machine runs, with the two-minute look at the frame rate (the long runs are dropped:
+    [owner, 31 December 2026](../../wiki/decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md));
   - and the acceptance scenarios of section 3.
 - It confirms more than it discovers. Most faults are found and fixed during K2 (section 7, measure 1).
 
@@ -26,7 +27,7 @@ Stage 3 ends when all of these hold on the release candidate:
 - every reference script of K2's benchmark passes, and so does every reproduction script that a finding added;
 - the full regression of section 1 passes;
 - the renderer gate (briefing, section 1) is met with the full chrome on the owner's machine, measured with
-  PresentMon, and the long-session run passes there;
+  PresentMon in the quick look at the heaviest row;
 - the owner has the list of open minor findings and has decided on each one.
 
 UX and release sign-off stay the owner's.
@@ -84,8 +85,8 @@ Each round is one night on the owner's machine plus one day of fixing in the clo
 2. **Round 2, regression and gap filling.** The failed items run again, with every scenario that touches a changed
    module and a random sample of the rest. The scenario writer adds scenarios for the blind spots that round 1 showed.
    The second batch is fixed.
-3. **Round 3, confirmation.** The full regression of section 1 runs on the release candidate. The renderer gate and
-   the long-session run run on the owner's machine. It passes on the exit criteria of section 2.
+3. **Round 3, confirmation.** The full regression of section 1 runs on the release candidate. The quick look at the
+   frame rate runs on the owner's machine. It passes on the exit criteria of section 2.
 
 ## 6. Stop rules
 

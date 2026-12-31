@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | Scripts set filters, GLSL in 600 Cell Script, no long frame-rate runs
+
+Recorded in [owner-decisions-2026-12-31-scripts-glsl-frame-rate](decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md): an own script may ask for a filter preset or a saved filter and bind either to a key, a stage may be written in GLSL, and only the two-minute look at the frame rate stays.
+
 ## [2026-12-31] decision | The dark styles are drawn again; the integrator builds the user shaders
 
 Recorded in [owner-decisions-2026-12-30-dark-styles-again](decisions/owner-decisions-2026-12-30-dark-styles-again.md): Graphite's expanded style goes to information graphics at their extreme instead of the terminal, the bold one has to be far bolder and livelier, Astra and Neon advise with run 1's unspent Gemini budget, and the user shaders are the integrator's.

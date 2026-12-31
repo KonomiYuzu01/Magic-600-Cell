@@ -176,9 +176,10 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    - The art line uses no API until the owner says so.
    - The six render-core changes of ADR-D03 section 9 are accepted for K2
      ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-k2-render-core.md)). Each is
-     built where K2 first needs it; this step's full frame-rate gate and run 2's entry gate measure them.
+     built where K2 first needs it; a quick look measures them (owner, 31 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md)).
    - User shaders (owner, 27 December 2026), after run 1 and only in a solver's own views; Global and Local never take one, and they are
      off by default.
+     - GLSL can be written directly in a `.6cs` stage and becomes the same checked definition (owner, 31 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md)).
      - A solver writes a stage in `.6cs`, never raw HLSL (LQ7, 6 November 2026). The checker, the HLSL generator and the core's run-time
        compile exist; the core's product frames do not run a user stage yet, and the shell has no entry for one.
      - First the vertex stage (an own 4D to 3D projection), then the fragment stage (colour), each with two or three examples to edit.
@@ -186,11 +187,11 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
        compile offline stays for the overlay; a user stage compiles at run time with DXC (owner, 18 November 2026).
      - **Accepted under PHS.52** (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-core-changes.md)):
        running user stages in the core's product frames, for one view at a time. It is not among the six changes above.
-     - It is measured with the light and the fog in this step's one full gate, as rows of that sitting. If it fails there, it is not in 1.0.
+     - It is measured with the light and the fog by this step's quick look. If it fails there, it is not in 1.0.
      - **Ceilings** (owner, 27 December 2026). The program allows what the gate has measured, and nothing above it.
        - The row is `RPI79`'s workload with the built-in light, fog and highlights and one user view at its ceiling: 256 operations per
          vertex, 256 per fragment, loops of at most 8 rounds, two deep. If 256 fails, 128 is next, then 64. The two-minute quick look finds
-         the value first, so that the row's three formal runs are made once.
+         the value; the row's three formal runs are dropped (owner, 31 December 2026).
        - Known so far: a vertex stage of 9 and a fragment stage of 6 operations met the bars on the RTX 4070 Laptop GPU
          ([C9, U5](../../wiki/evidence/c9-sitting-results.md)). It ran at the 60 Hz refresh, so it shows no headroom. 256 has never run on a GPU.
        - The overdraw allowance of 108 was sized for a whole window. A view in a smaller pane needs a sizing of its own, or its stage stops.
@@ -222,7 +223,7 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 7. **Run 2's entry gate.** All of these hold on the build that run 2 uses:
    - every reference script passes;
    - the six flows pass end to end;
-   - the full frame-rate gate passes on the owner's machine;
+   - the quick look at the heaviest row meets the frame-rate bars on the owner's machine;
    - every row from run 1 is closed;
    - every visible row works or says why (H1, swept again);
    - the driver and the prompts are frozen, built only from tested modules, checked by Astra and dry-run on a free
@@ -243,6 +244,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
     owner signs off the twist menu.
 
 ## Less time for the frame-rate gate
+
+Since 31 December 2026 the long runs are dropped altogether (owner: [decision](../../wiki/decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md)): the full gate of step 5 and of run 2's entry gate, and stage 3's
+long-session run. The quick look below decides, with the same bars, wherever this plan says "full gate". What follows is the state before.
 
 The owner asked on 27 December 2026 for shorter frame-rate tests. The bars, the three cold runs per row and the 180 s window stay.
 
