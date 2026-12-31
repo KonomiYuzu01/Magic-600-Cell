@@ -278,6 +278,13 @@ pub trait Files: Send + Sync {
     /// Whether something has the name `file`, by the same rule.
     fn exists(&self, file: &str) -> Result<bool, Error>;
 
+    /// `file` as the file system has it: with the letters' case of what exists of it, where names are compared without it
+    /// ([`c600_platform::compared_name`]). A file answers to that name alone. Whatever is not there, and a name that leads
+    /// elsewhere, is given back as it is.
+    fn spelled(&self, file: &str) -> String {
+        file.to_owned()
+    }
+
     /// Takes the file at `place` away that [`Files::create`] made for an operation that failed since, while it has the bytes
     /// with the digest `sha256`, and so is no other one.
     fn discard(&self, place: &Place, sha256: &str) -> Result<(), Error> {
@@ -836,10 +843,29 @@ impl Files for FsFiles {
         }
     }
 
+    fn spelled(&self, file: &str) -> String {
+        let root = self.root(false).ok().flatten();
+        let real = root.and_then(|root| {
+            // What is there of the name, the file or the nearest folder on the way to it.
+            let there = |n| std::fs::canonicalize(root.path.join(file.rsplitn(n, '/').last()?)).ok();
+            let real = (1..=file.split('/').count()).find_map(there)?;
+            let real = real.strip_prefix(&root.path).ok()?.to_str()?.replace('\\', "/");
+            respelled(file, &real, c600_platform::compared_name)
+        });
+        real.unwrap_or_else(|| file.to_owned())
+    }
+
     fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
         let (folder, name) = self.folder(file, make)?;
         Ok(FilePlace { folder: Some(folder), name })
     }
+}
+
+/// `file` with the names in `real` in place of the first ones of its own, when `form` makes no difference between them.
+fn respelled(file: &str, real: &str, form: impl Fn(&str) -> String) -> Option<String> {
+    let (own, real): (Vec<_>, Vec<_>) = (file.split('/').collect(), real.split('/').collect());
+    let same = real.len() <= own.len() && real.iter().zip(&own).all(|(real, own)| form(real) == form(own));
+    same.then(|| [&real[..], &own[real.len()..]].concat().join("/"))
 }
 
 /// The folders the solver opened to a session's documents (K2 P3). A document's name is the folder's name and the file's
@@ -984,6 +1010,12 @@ impl Files for Folders {
     fn exists(&self, file: &str) -> Result<bool, Error> {
         let (files, rest) = self.named(file, false)?;
         files.exists(rest)
+    }
+
+    fn spelled(&self, file: &str) -> String {
+        let named = file.split_once('/').and_then(|(name, rest)| Some((name, rest, self.folder(name, false)?)));
+        named
+            .map_or_else(|| file.to_owned(), |(name, rest, root)| format!("{name}/{}", FsFiles::of(root).spelled(rest)))
     }
 
     fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
@@ -3307,7 +3339,26 @@ impl Held for DocumentWorker {
 
 #[cfg(test)]
 mod tests {
-    use super::{with_ways, NOTE_MAX};
+    use super::{respelled, with_ways, NOTE_MAX};
+
+    /// On a file system that compares names without their case, a name means what is there with another case, and nothing
+    /// else. No such file system is at hand on every machine, so its comparison is given here.
+    #[test]
+    fn a_name_is_spelled_as_the_file_system_has_it() {
+        let caseless = |name: &str| name.to_lowercase();
+        for (file, real, spelled) in [
+            ("Ring.files/red.png", "ring.files/Red.PNG", Some("ring.files/Red.PNG")),
+            ("Ring.files/new.png", "ring.files", Some("ring.files/new.png")),
+            ("deep/Ring.files/new.png", "Deep/ring.files", Some("Deep/ring.files/new.png")),
+            ("ring.files/red.png", "ring.files/red.png", Some("ring.files/red.png")),
+            // A link leads to another name.
+            ("ring.files/red.png", "other/red.png", None),
+            ("ring.files/red.png", "ring.files/deep/red.png", None),
+        ] {
+            assert_eq!(respelled(file, real, caseless).as_deref(), spelled, "{file}");
+        }
+        assert_eq!(respelled("Ring.files/a.png", "ring.files", str::to_owned), None, "where the case counts");
+    }
 
     #[test]
     fn a_note_with_many_ways_stays_as_long_as_an_import_reads() {

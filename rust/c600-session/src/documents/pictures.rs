@@ -68,10 +68,11 @@ fn named(contents: &[u8]) -> Result<Vec<Named>, notebook::Problem> {
     Ok(pictures)
 }
 
-/// The file of the picture `name` of the notebook `file`, by the names that the documents have.
-fn beside(file: &str, name: &str) -> Option<String> {
+/// The file of the picture `name` of the notebook `file`, by the names that the documents have, and with the letters' case
+/// that it has on the disk: the notebook or the picture may have got another one since.
+fn beside(files: &dyn Files, file: &str, name: &str) -> Option<String> {
     let (folder, leaf) = file.rsplit_once('/').map_or(("", file), |(_, leaf)| file.split_at(file.len() - leaf.len()));
-    Some(format!("{folder}{}/{name}", notebook::pictures_folder(leaf)?))
+    Some(files.spelled(&format!("{folder}{}/{name}", notebook::pictures_folder(leaf)?)))
 }
 
 /// A problem of a notebook's text, as the answers have it: `cell` counts from 1 and is null for one of the whole file.
@@ -108,7 +109,7 @@ fn find(files: &dyn Files, own: &dyn Files, file: Option<&str>, picture: &Named)
     if !notebook::picture_name(&picture.name) {
         return (PictureState::Unread, Vec::new());
     }
-    let beside = file.and_then(|file| beside(file, &picture.name));
+    let beside = file.and_then(|file| beside(files, file, &picture.name));
     let there = beside.map_or((PictureState::Missing, Vec::new()), |at| look(files, &at, &picture.sha256));
     if there.0 == PictureState::Whole {
         return there;
@@ -138,7 +139,7 @@ impl Put {
             Err(_) if files.exists(&to.name) == Ok(false) => Vec::new(),
             Err(_) => return,
         };
-        let its: Vec<_> = there.iter().filter_map(|picture| beside(&to.name, &picture.name)).collect();
+        let its: Vec<_> = there.iter().filter_map(|picture| beside(files, &to.name, &picture.name)).collect();
         for (place, sha256) in self.made.into_iter().filter(|(place, _)| !its.contains(&place.name)) {
             let _ = files.discard(&place, &sha256);
         }
@@ -186,7 +187,7 @@ pub(super) fn put(
     };
     let mut missing = Vec::new();
     for picture in pictures {
-        let target = beside(&to.name, &picture.name).filter(|_| notebook::picture_name(&picture.name));
+        let target = beside(files, &to.name, &picture.name).filter(|_| notebook::picture_name(&picture.name));
         let Some(target) = target else {
             put.other.push((picture.name, PictureState::Unread));
             continue;
@@ -277,11 +278,16 @@ pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]
     })?;
     // Beside a notebook whose folder is gone nothing can be looked at. The next save there does it.
     let file = file.filter(|file| files.exists(file).is_ok());
+    // A folder of pictures that does not open, as a link, says so once, and not for each name.
+    if let Some(at) = file.as_deref().and_then(|file| beside(files.as_ref(), file, "c600-0.png")) {
+        let closed = |e: Error| Error::new(e.code, format!("the folder of the notebook's pictures: {}", e.detail));
+        files.exists(&at).map_err(closed)?;
+    }
     // A name is free when nothing has it but this very picture.
     let free = |name: &String| {
         let key = notebook::name_key(name);
         let had = pictures.iter().find(|had| notebook::name_key(&had.name) == key);
-        let beside = file.as_deref().and_then(|file| beside(file, name));
+        let beside = file.as_deref().and_then(|file| beside(files.as_ref(), file, name));
         had.is_none_or(|had| had.name == *name && had.sha256 == sha256)
             && beside.is_none_or(|at| {
                 files.exists(&at) == Ok(false) || look(files.as_ref(), &at, &sha256).0 == PictureState::Whole

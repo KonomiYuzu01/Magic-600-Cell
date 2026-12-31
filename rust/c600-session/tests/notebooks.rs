@@ -493,6 +493,129 @@ fn pictures_go_with_their_notebook() {
     assert_eq!(docs.add_picture(&other, "ring.png", &a).unwrap().get("name"), Some(&text("ring.png")));
 }
 
+/// A drive that compares names without their case, as the documents meet one on Windows: a file and a folder answer to the
+/// name that they have, and to no other one that means them. It counts the looks at names.
+#[derive(Clone)]
+struct Caseless {
+    files: MemFiles,
+    names: Arc<Mutex<Vec<String>>>,
+    looks: Arc<AtomicUsize>,
+    /// A folder that does not open.
+    closed: Option<&'static str>,
+}
+
+impl Caseless {
+    fn new(start: &[(&str, &[u8])]) -> Caseless {
+        let files = MemFiles::new();
+        start.iter().for_each(|(name, bytes)| files.put(name, bytes));
+        let names = start.iter().map(|(name, _)| name.to_string()).collect();
+        Caseless { files, names: Arc::new(Mutex::new(names)), looks: Arc::default(), closed: None }
+    }
+
+    fn docs(&self, desk: &Desk) -> SharedDocuments {
+        let history = desk.layer.store().history_reader();
+        let files = Box::new(self.clone());
+        let mut store = DocumentStore::new(common::kernel(), Table::h08(), history, files, SESSION_FILE);
+        store.set_session_files(Box::new(MemFiles::new()));
+        SharedDocuments::new(store)
+    }
+
+    fn own(&self, file: &str) -> Result<(), Error> {
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        let real = self.spelled(file);
+        let closed = self.closed.is_some_and(|folder| file.starts_with(folder));
+        (real == file && !closed)
+            .then_some(())
+            .ok_or_else(|| Error::new(code::ARGUMENT_FORM, format!("`{file}` is named `{real}`")))
+    }
+
+    fn all(&self) -> Vec<String> {
+        let mut names = self.names.lock().unwrap().clone();
+        names.sort();
+        names
+    }
+}
+
+impl Files for Caseless {
+    fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
+        self.own(file)?;
+        self.files.read(file)
+    }
+
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        self.own(place.name())?;
+        self.files.write_at(place, bytes, published)
+    }
+
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.own(place.name())?;
+        self.names.lock().unwrap().push(place.name().to_owned());
+        self.files.create(place, bytes)
+    }
+
+    fn exists(&self, file: &str) -> Result<bool, Error> {
+        self.own(file)?;
+        self.files.exists(file)
+    }
+
+    fn discard(&self, place: &Place, sha256: &str) -> Result<(), Error> {
+        self.files.discard(place, sha256)
+    }
+
+    fn spelled(&self, file: &str) -> String {
+        let parts: Vec<&str> = file.split('/').collect();
+        let same = |name: &String| {
+            let there = name.split('/').zip(&parts).take_while(|(a, b)| a.eq_ignore_ascii_case(b));
+            there.map(|(real, _)| real.to_owned()).collect::<Vec<_>>()
+        };
+        let names = self.names.lock().unwrap();
+        let mut real = names.iter().map(same).max_by_key(Vec::len).unwrap_or_default();
+        real.extend(parts[real.len()..].iter().map(|part| part.to_string()));
+        real.join("/")
+    }
+}
+
+/// A rename that changes only the letters' case, of the notebook or of a picture, takes no picture from it where the file
+/// system does not look at the case. The next picture has a place beside the others, and no second folder is made.
+#[test]
+fn a_rename_of_the_case_alone_keeps_the_pictures() {
+    let desk = Desk::new();
+    let (red, blue, green) = (picture(1), picture(2), picture(3));
+    let book = notebook("one", &[("red.png", &red), ("blue.png", &blue)]);
+    let start = [("home/Ring.6nb", &book[..]), ("home/ring.files/red.png", &red), ("home/ring.files/Blue.PNG", &blue)];
+    let disk = Caseless::new(&start);
+    let mut docs = disk.docs(&desk);
+    let id = id(&docs.open("home/Ring.6nb").unwrap());
+    shows(&docs, &id, "red.png", &red);
+    shows(&docs, &id, "blue.png", &blue);
+
+    disk.looks.store(0, Ordering::Relaxed);
+    let cell = docs.add_picture(&id, "RED.png", &green).unwrap();
+    assert_eq!(cell.get("name"), Some(&text("RED-2.png")));
+    assert!(disk.looks.load(Ordering::Relaxed) < 20, "{:?} looks", disk.looks);
+    let two = notebook("two", &[("red.png", &red), ("blue.png", &blue), ("RED-2.png", &green)]);
+    docs.with(|s| s.edit(&id, &two)).unwrap();
+    assert_eq!(told(&docs.save(&id).unwrap()), "[]");
+    let expected =
+        ["home/Ring.6nb", "home/ring.files/Blue.PNG", "home/ring.files/RED-2.png", "home/ring.files/red.png"];
+    assert_eq!(disk.all(), expected);
+    assert_eq!(disk.files.get("home/ring.files/RED-2.png"), Some(green));
+}
+
+/// A folder of pictures that does not open is asked once, and not for each of ten thousand names, and the refusal names it.
+#[test]
+fn a_picture_asks_a_closed_folder_once() {
+    let desk = Desk::new();
+    let mut disk = Caseless::new(&[("home/ring.6nb", &notebook("one", &[])), ("home/ring.files/a.png", b"a")]);
+    disk.closed = Some("home/ring.files");
+    let mut docs = disk.docs(&desk);
+    let id = id(&docs.open("home/ring.6nb").unwrap());
+    disk.looks.store(0, Ordering::Relaxed);
+    let refused = docs.add_picture(&id, "red.png", &picture(1)).unwrap_err();
+    assert!(refused.detail.contains("home/ring.files"), "{}", refused.detail);
+    assert!(disk.looks.load(Ordering::Relaxed) < 10, "{:?} looks", disk.looks);
+}
+
 /// What is no picture for a notebook is refused and kept nowhere.
 #[test]
 fn only_a_picture_is_kept_as_one() {
