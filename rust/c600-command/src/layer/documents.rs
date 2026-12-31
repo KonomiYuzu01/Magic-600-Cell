@@ -5,10 +5,11 @@
 //!   before LP4-14, or the host's own reason ([`CommandLayer::refuse_documents`]; K2 P3), and writes nothing.
 //! - `file.document.new`, `.open`, `.save`, `.save_as` and `.close` and `app.exit` are answered at once from the
 //!   service: a transient `completed(app)` or `completed(file)` whose result digests the service's answer
-//!   ([`CommandLayer::document_result`]). They take no action number and change no live state.
-//! - `file.document.compile`, `file.log.check` and `file.log.export` queue a job on the exclusive lane, which
-//!   [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and files,
-//!   not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
+//!   ([`CommandLayer::document_result`]). They take no action number and change no live state. Only where `.open` or
+//!   `.save_as` puts a file into the box, that is an action of its own (`layer/shelves.rs`, `file.box.set` too).
+//! - `file.document.compile`, `file.log.check`, `file.log.summary` and `file.log.export` queue a job on the exclusive
+//!   lane, which [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and
+//!   files, not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
 //!   ([`CommandLayer::set_document_worker`]) the job runs on a thread of its own and each `run_jobs` looks after it; until
 //!   it ends it is a live job, which `job.stop` ends (K2 P3). It may take as long as it needs; only a job that waits for
 //!   the thread of an earlier one has a limit ([`crate::documents::TURN_LIMIT`]). An export takes its destination when its
@@ -39,10 +40,10 @@ use c600_kernel::Kernel;
 use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
-    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, MacroSnap, Reserved,
-    SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
-    MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
+    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
+    Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
+    LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::macros::{macro_record, Macro, MACRO_PREFIX};
@@ -79,6 +80,8 @@ pub(super) struct Docs {
     backups: BTreeMap<u64, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
+    /// What the last import left in its file.
+    left_out: LeftOut,
     /// Check names and result digests, in completion order.
     pub(super) macro_checks: VecDeque<(String, String)>,
 }
@@ -256,7 +259,7 @@ impl Drop for Worker {
 /// What a document job of `row` completes.
 fn kind(row: &str) -> CompletionKind {
     match row {
-        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | MACRO_CHECK_ROW => CompletionKind::Query,
+        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_SUMMARY_ROW | MACRO_CHECK_ROW => CompletionKind::Query,
         _ => CompletionKind::File,
     }
 }
@@ -267,6 +270,7 @@ fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reser
     let answer = match row {
         DOCUMENT_COMPILE_ROW => service.compile(field("document")),
         LOG_CHECK_ROW => service.check(field("file")),
+        LOG_SUMMARY_ROW => service.summary(field("file")),
         MACRO_CHECK_ROW => {
             let snap = reserved.inspect(|s: &MacroSnap| s.clone()).unwrap_or_default();
             service.check_macros(field("file"), &snap)
@@ -307,7 +311,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
     matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW | RECORD_FILE_ROW)
-        || matches!(row, MACRO_EXPORT_ROW | MACRO_CHECK_ROW)
+        || matches!(row, LOG_SUMMARY_ROW | MACRO_EXPORT_ROW | MACRO_CHECK_ROW)
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -389,6 +393,11 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// The open documents with their files, as the host's service knows them.
+    pub(super) fn open_documents(&self) -> Vec<Opened> {
+        self.docs.service.as_ref().map(|service| service.opened()).unwrap_or_default()
+    }
+
     /// The service's answer that a document or log row's result digest names, while this layer runs (draft).
     pub fn document_result(&self, hash: &str) -> Option<&Value> {
         self.docs.results.get(hash).or_else(|| {
@@ -417,7 +426,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// What backup `job` published or may have published, `None` for any other: its `file`, the `basis` that it holds, its
-    /// `publication` (`published`, `uncertain` when it may not outlast a loss of power, or `unknown`), the service's
+    /// `publication` (`published`, `uncertain` when it may be lost all the same, or `unknown`), the service's
     /// `manifest`, and the `problem` of the last two. The receipt of an unknown one is `unknown_outcome` and stays so: it is
     /// for the solver to look at the file, and nothing tries again by itself.
     pub fn backup_result(&self, job: u64) -> Option<&Value> {
@@ -460,6 +469,11 @@ impl<S: Store> CommandLayer<S> {
     /// The recovery checkpoint the last `file.log.import` wrote before it committed (ADR-D01.82), while this layer runs.
     pub fn import_checkpoint(&self) -> Option<&str> {
         self.docs.checkpoint.as_deref()
+    }
+
+    /// What the last `file.log.import` left in its file, while this layer runs.
+    pub fn import_left_out(&self) -> LeftOut {
+        self.docs.left_out
     }
 
     // ----- availability and admission -----
@@ -508,6 +522,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == BACKUP_ROW {
             return self.admit_backup(caller, invocation, row, args);
         }
+        if row.id == BOX_ROW {
+            return self.set_box(caller, invocation, request, args);
+        }
         if document_job(&row.id) {
             self.exclusive_free()?;
             let made = (row.id == RECORD_FILE_ROW).then(|| self.record_file(&invocation.args)).transpose()?;
@@ -539,14 +556,20 @@ impl<S: Store> CommandLayer<S> {
         let (kind, answer) = match row.id.as_str() {
             DOCUMENT_NEW_ROW => {
                 let Some(kind) = DocumentKind::named(text(args, "kind")) else {
-                    return refused(code::ARGUMENT_FORM, "`kind` is `log` or `script`");
+                    return refused(code::ARGUMENT_FORM, "`kind` is `log`, `script` or `notebook`");
                 };
                 (CompletionKind::App, service.create(kind)?)
             }
-            DOCUMENT_OPEN_ROW => (CompletionKind::File, service.open(text(args, "file"))?),
+            DOCUMENT_OPEN_ROW => {
+                let answer = service.open(text(args, "file"))?;
+                (CompletionKind::File, self.put_in_box(invocation, None, answer))
+            }
             DOCUMENT_SAVE_ROW => (CompletionKind::File, service.save(text(args, "document"))?),
             DOCUMENT_SAVE_AS_ROW => {
-                (CompletionKind::File, service.save_as(text(args, "document"), text(args, "destination"))?)
+                let document = text(args, "document");
+                let old = service.opened().into_iter().find(|of| of.document == document).and_then(|of| of.file);
+                let answer = service.save_as(document, text(args, "destination"))?;
+                (CompletionKind::File, self.put_in_box(invocation, old.as_deref(), answer))
             }
             DOCUMENT_CLOSE_ROW => {
                 let discard = args.get("discard") == Some(&Value::Bool(true));
@@ -777,6 +800,7 @@ impl<S: Store> CommandLayer<S> {
             Err(error) => return Ok((None, Status::Failed(error))),
         };
         self.docs.checkpoint = Some(checkpoint);
+        self.docs.left_out = plan.left_out;
         if let Err(error) = self.stop_playbacks_for_import() {
             return Ok((None, Status::Failed(error)));
         }

@@ -90,9 +90,9 @@ public partial class Shell
         bool split = main != null && (D02.ShellRaw.On ? D02.ShellRaw.PaneKey.Antipode : D02.ShellSlice.Split);
         if (PastView.AllocatePaneSlot(primary.Length + (split ? 1 : 0) + previews.Length, true) is null) { ShellAdapters.Past.Room(false, true); return (area, main); }
         var size = DisplayServer.WindowGetSize();
-        bool fits = ViewPanes.Inside(new PaneRect(0, 0, size.X, size.Y), rect);
+        bool fits = ViewPanes.Inside(new PaneRect(0, 0, size.X, size.Y), rect) && !primary.Concat(previews).Any(p => p.Rect.Overlaps(rect));
         ShellAdapters.Past.Room(true, fits);
-        if (!fits || primary.Concat(previews).Any(p => p.Rect.Overlaps(rect))) return (area, main);
+        if (!fits) return (area, main);
         var all = ViewPanes.Layout(primary.Concat(previews).Append(new PaneSpec("History", rect)).ToArray());
         var s = all.Surface; previewPanes = all.Panes.Skip(primary.Length).Take(previews.Length).ToArray(); pastPane = all.Panes[^1];
         return (new Rect2I(s.X, s.Y, s.Width, s.Height), main == null ? null : new PaneLayout(s, all.Panes.Take(primary.Length).ToArray()));
@@ -110,7 +110,7 @@ public partial class Shell
         _panedPast = pastPane;
     }
 
-    private bool InPast(Vector2 point) => ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
+    private bool InPast(Vector2 point) => _panedPast is not null && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
 
     private bool TurnPast(InputEvent input, bool blocked) => TurnPane(_pastDrag, input, blocked, InPast);
 

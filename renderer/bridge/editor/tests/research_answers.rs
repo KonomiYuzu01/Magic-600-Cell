@@ -88,6 +88,13 @@ impl Kept {
             Value::String(mut said) => {
                 for (place, name) in &self.places {
                     said = said.replace(place, name);
+                    // What stands below a place has the separators of the window's system on every other one too.
+                    let mut from = 0;
+                    while let Some(at) = said[from..].find(name) {
+                        let below = from + at + name.len();
+                        from = said[below..].find('`').map_or(said.len(), |end| below + end);
+                        said.replace_range(below..from, &said[below..from].replace('/', "\\"));
+                    }
                 }
                 // The system's own sentence is in the language of the computer.
                 if let Some(end) = said.find(" (os error ") {

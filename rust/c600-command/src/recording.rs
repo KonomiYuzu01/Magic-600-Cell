@@ -849,15 +849,22 @@ pub fn convert(
 /// The module a source conversion writes (EV4.13): its entry proposes the whole word for a fresh preview, and each
 /// recorded call is named with its command, absolute arguments and revision guards. The draft edition has no
 /// primitive that invokes a stored view or workspace row, so a call is named in a `#` comment and runs nothing; the
-/// conversion's `calls` carry them as data. Each comment stays one line whatever the recording's name or a call's
-/// arguments hold ([`comment`]).
+/// conversion's `calls` carry them as data.
 fn source_text(recording: &Recording, letters: &[i64], calls: &[Value]) -> String {
     let digest = recording.digest();
-    let mut text = format!("edition \"{SOURCE_EDITION}\";\nmodule recording_{} requires [];\n\n", &digest[..12]);
-    text.push_str(&comment(&format!(
+    let from = format!(
         "Converted from the recording `{}` ({RECORDING_FORMAT} sha256 {digest}) under EV4.13 and EV4.23.",
         recording.name
-    )));
+    );
+    word_source(&format!("recording_{}", &digest[..12]), &from, letters, calls)
+}
+
+/// The module `module` whose entry proposes the word `letters` for a fresh preview, with `from`, which says where the word
+/// came from, as its first comment and one comment for each of `calls`. Each comment stays one line whatever the texts in
+/// it hold ([`comment`]). `module` is a name that the language takes.
+pub fn word_source(module: &str, from: &str, letters: &[i64], calls: &[Value]) -> String {
+    let mut text = format!("edition \"{SOURCE_EDITION}\";\nmodule {module} requires [];\n\n");
+    text.push_str(&comment(from));
     for call in calls {
         let step = call.get("step").and_then(Value::as_i64).unwrap_or(-1);
         let row = call.get("row").and_then(Value::as_str).unwrap_or("");

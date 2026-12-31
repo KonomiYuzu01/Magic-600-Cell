@@ -297,7 +297,8 @@ fn the_live_session_is_saved_at_exit_with_its_open_documents() {
 }
 
 /// ADR-D01.81 and revision 6's R-2: opening and compiling a log change no live state; a compile result names the
-/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state.
+/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state. What an opening adds to
+/// the solve is the file's place in the box, one record (ADR-D01.79).
 #[test]
 fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log() {
     let files = MemFiles::new();
@@ -319,7 +320,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
 
     let mut b = fixture(&files, "{}");
     b.commit(&[5]);
-    let before = b.live();
+    let mut before = b.live();
     for (file, bound) in [(LOG_FILE, true), ("logs/bad.c600log", false)] {
         let opened = b.press(DOCUMENT_OPEN_ROW, json::object([("file", text(file))]));
         assert_eq!(b.answer(&opened).get("document"), Some(&text(file)));
@@ -329,6 +330,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
         assert_eq!(compiled.get("bound"), Some(&Value::Bool(bound)), "{file}");
         let state = if bound { text(&a.digest()) } else { Value::Null };
         assert_eq!(compiled.get("state"), Some(&state), "{file}");
+        (before.1.workspace, before.2) = (before.1.workspace + 1, before.2 + 1);
         assert_eq!(b.live(), before, "{file}");
     }
 }

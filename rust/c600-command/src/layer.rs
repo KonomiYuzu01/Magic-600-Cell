@@ -219,6 +219,7 @@ pub mod roles;
 mod run_preview;
 pub mod scramble;
 pub mod setups;
+mod shelves;
 pub mod sockets;
 pub mod solve_record;
 pub mod solving;
@@ -227,6 +228,7 @@ use timer::{REPORT, START, STOP};
 
 use check::{Check, CHECK_ROW};
 use computing::Held;
+pub use lifecycle::WayHere;
 use listing::Listing;
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, NamesBuild,
@@ -257,6 +259,8 @@ pub const DESK_REDO_ROW: &str = "desk.redo";
 /// H-08's rows of a claim, which the research host answers as it answers the rows of its panel (ADR-D02.1).
 pub const CLAIM_MAKE_ROW: &str = "research.claim.make";
 pub const CLAIM_EDIT_ROW: &str = "research.claim.edit";
+/// H-08's row of a check, which a script of the research panel starts from a claim only.
+const CLAIM_CHECK_ROW: &str = "research.check.run";
 pub(crate) const HAND: &str = "overlay/hand1";
 
 // Opaque to the engine. Only the window decodes the two arrangements. The existing
@@ -1083,10 +1087,16 @@ fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>
     Err(Error::new(code, detail))
 }
 
-/// Whether `id` is one of the two rows of a claim, which a script of the research panel may run as its researcher does
-/// (ADR-D02.1). A solve has no claims.
+/// Whether `id` is a row that a script of the research panel may run as its researcher does (ADR-D02.1): the two of a
+/// claim, and the check that it starts from one ([`from_claim`]). A solve has no claims.
 fn claims(id: &str) -> bool {
-    matches!(id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW)
+    matches!(id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW | CLAIM_CHECK_ROW)
+}
+
+/// Whether the arguments of a check name one of the researcher's own claims, as the text it is started for.
+fn from_claim(args: &Value) -> bool {
+    let group = args.as_object().and_then(|args| args.get("group")).and_then(Value::as_str);
+    group.and_then(|group| group.strip_prefix("claim/")).is_some_and(|id| !id.is_empty())
 }
 
 /// Whether `id` is a row of the round of the ADR changes, or an older one of the same owner, that is the solver's hand
@@ -1293,6 +1303,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     policy: ProtectionMode,
     pub(crate) revision: Revision,
     pub(crate) current: Snapshot,
+    /// The state at which the session began: solved, or an imported solve's head.
+    start: Snapshot,
     /// The digest of the identity block's canonical JSON, which a token binds (L9).
     identity: String,
     /// The current durable action-order number (LI.9).
@@ -1310,6 +1322,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     drafted: solving::Drafted,
     timer: Box<timer::Timer>,
     marks: marks::Marks,
+    /// The solve as a tree of lines (ADR-D01.16; [`crate::tree`]).
+    lines: branches::Lines,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// The actions on these two stacks that wrote something else than the puzzle: the opening's record and the workspace
@@ -1484,6 +1498,7 @@ impl<S: Store> CommandLayer<S> {
             policy: ProtectionMode::Net,
             epochs: BTreeSet::from([revision.epoch]),
             revision,
+            start: initial.clone(),
             current: initial,
             identity,
             order: 0,
@@ -1494,6 +1509,7 @@ impl<S: Store> CommandLayer<S> {
             completion,
             marks: marks::Marks::default(),
             layers: lock_rows::Followed::default(),
+            lines: branches::Lines::default(),
             timer: Box::default(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1780,6 +1796,7 @@ impl<S: Store> CommandLayer<S> {
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_lock(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_block(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
@@ -1794,6 +1811,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a return that was not confirmed, or that ends at no mark of the solve"));
         }
         self.replay_mark(stored).map_err(|detail| unadmitted(&detail))?;
+        if stored.row == BOX_ROW {
+            self.replay_box(stored).map_err(|detail| unadmitted(&detail))?;
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1897,7 +1917,7 @@ impl<S: Store> CommandLayer<S> {
                 };
                 // No run reaches a stored workspace row's job (ONE.52, findings B3 and B4: [`Self::runtime_may`]), a
                 // layout-history step included (ADR-D01.14), so a completion the journal gives to a run was never
-                // admitted (B7). A claim of a research session is the one that a script may write (ADR-D02.1).
+                // admitted (B7). A script of a research session may write a claim and start its check (ADR-D02.1).
                 let stored_workspace = self.table.row(&stored.row).is_some_and(|row| row.kind == Kind::Workspace);
                 let by_script = claims(&stored.row) && self.profile == Profile::Research;
                 if stored_workspace && !by_script && !matches!(stored.caller, Caller::Shell) {
@@ -3202,6 +3222,7 @@ impl<S: Store> CommandLayer<S> {
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
         self.check_lock(&row.id, args)?;
+        self.check_goal(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -3482,12 +3503,12 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
-    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
-    /// backup vouches for it.
+    /// only a document holds must still be saved or discarded there (K2 P3); an import, an exit and a change of the box write
+    /// the session, and a backup vouches for it.
     fn mutates(row: &Row) -> bool {
         use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW | BOX_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
@@ -3628,10 +3649,10 @@ impl<S: Store> CommandLayer<S> {
     /// Whether this session's profile lets a run invoke `row`, which [`CommandLayer::runtime_may`] allows: BND.16's
     /// table of rows by profile, from chapter 07 section 8 (draft). The kernel knows no profile, so the table sits here
     /// (KN2.6, BND.17).
-    /// - `solving`: every row `runtime_may` allows but the two of a claim. At `operation.preview` the host's reader admits
+    /// - `solving`: every row `runtime_may` allows but those of a claim. At `operation.preview` the host's reader admits
     ///   a record's word (KN5.26), and a run's preview is admitted as the run's command allows.
-    /// - `research` alone: the two rows of a claim, which its researcher writes by hand or by a script (ADR-D02.1). The
-    ///   completion of one is the only durable action that a run makes.
+    /// - `research` alone: the two rows of a claim, which its researcher writes by hand or by a script, and the check that
+    ///   a script starts from one (ADR-D02.1). Their completions are the only durable actions that a run makes.
     /// - `tool_authoring` and `research`: the same rows except `operation.preview`, refused with
     ///   `LG3:capability.not_granted`. A run's `propose` there goes to a capture in the runtime, and no engine preview
     ///   exists, so no token and no commit can follow (BND.60). An entry that requires the row is unavailable.
@@ -3743,6 +3764,11 @@ impl<S: Store> CommandLayer<S> {
                     true => format!("a claim belongs to research: a run in a {name} session writes none (ADR-D02.1)"),
                     false => format!("a run in a {name} session prepares no engine preview (BND.60)"),
                 };
+                return refused(code::NOT_GRANTED, detail);
+            }
+            if row.id == CLAIM_CHECK_ROW && !from_claim(&invocation.args) {
+                let detail =
+                    "a script starts a check from a claim of its researcher, and `group` names none (ADR-D02.1)";
                 return refused(code::NOT_GRANTED, detail);
             }
             if invocation.token.is_some() {
@@ -4784,6 +4810,7 @@ impl<S: Store> CommandLayer<S> {
         self.follow_history(&transaction, &tree);
         let solve = self.completion.solve;
         self.follow_completion(&transaction, &tree);
+        self.follow_lines(&transaction, &tree);
         let another = self.completion.solve != solve;
         self.beginnings += u64::from(another || crossed);
         // A picked piece is a choice of the solve in which it was picked.
@@ -5852,11 +5879,29 @@ impl<S: Store> CommandLayer<S> {
     /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
     /// safe mode. An unavailable file cannot release a protected history entry.
     pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
-        let observed = digest.map(|digest| (digest, behind));
-        if self.desk.overlay != observed {
-            self.desk.overlay = observed;
+        self.stands_in_force(digest.map(|digest| customisation::InForce::new(digest, behind, None)));
+    }
+
+    /// [`Self::set_overlay`] with the settings themselves, so that a step of them is found also where the solve arranged
+    /// the window since ([`customisation::arranged`]).
+    pub fn set_settings(&mut self, settings: Value, behind: bool) {
+        self.stands_in_force(Some(customisation::InForce::new(digest(&settings), behind, Some(settings))));
+    }
+
+    fn stands_in_force(&mut self, now: Option<customisation::InForce>) {
+        let same = match (&self.desk.overlay, &now) {
+            (Some(before), Some(now)) => before.same(now),
+            (before, now) => before.is_none() && now.is_none(),
+        };
+        if !same {
+            self.desk.overlay = now;
             self.generation += 1;
         }
+    }
+
+    /// The stored arrangements that this solve's changes of the customisations led from and to.
+    pub fn arrangements(&self) -> Vec<Value> {
+        self.desk.arrangements()
     }
 
     /// How often the customisations' two records were written: a prepared change holds only until the next write.
@@ -5909,9 +5954,10 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The latest selection, when it is one of a layout alone or its settings are known to have stood in the file: they
-    /// do now, by `digest`, or a later change was made from them. An unpublished selection is not owed.
-    pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
-        self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
+    /// do now, by the content digest that `now` finds for the step, or a later change was made from them. An unpublished
+    /// selection is not owed.
+    pub fn owed_selection(&self, now: impl Fn(&OverlayStep) -> String) -> Option<&OverlayStep> {
+        self.selection_step().filter(|s| s.change.layout_only() || self.desk.continued(s) || s.to() == now(s))
     }
 
     /// Whether a step of this run waits for the host to take it.

@@ -196,6 +196,7 @@ impl Documents for OneLog {
             line: word(&self.0),
             state: reached(&self.0).digest().to_owned(),
             preferences: None,
+            left_out: Default::default(),
         })
     }
     fn checkpoint(&mut self) -> Result<String, Error> {

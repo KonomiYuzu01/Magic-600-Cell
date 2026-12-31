@@ -500,6 +500,22 @@ fn a_wait_ends_with_jumble_on() {
     assert!(give(&host, number, 7).is_err());
 }
 
+/// Another module that becomes active leaves the wait of a script alone whose own version stays, and the waiting script's own
+/// newer version ends it.
+#[test]
+fn a_wait_outlives_another_module() {
+    let (host, editor) = (Host::open("wait-beside"), Editor::new());
+    install(&host, &editor, &look(), ("look", "at"));
+    let number = waits(&host, LOOK);
+    install(&host, &editor, &table("plot", "draw", "", &["5"]), ("plot", "draw"));
+    assert_eq!(asks(&host).map(|asked| asked.0), Some(number), "it waits as before");
+    give(&host, number, 7).unwrap();
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["7".to_owned()]));
+    waits(&host, LOOK);
+    install(&host, &editor, &table("look", "at", "piece: Nat", &["piece", "3"]), ("look", "at"));
+    assert_eq!(asks(&host), None, "the version that waited is gone");
+}
+
 /// The controls of the one script that has some.
 fn controls(host: &Host) -> Value {
     let view = read_view(host);
@@ -759,6 +775,10 @@ fn a_number_is_set_with_jumble_on_too() {
     install(&host, &editor, &table("look", "at", "n: Nat", &["n"]), ("look", "at"));
     assert_eq!(hold(&host, LOOK, "[5]", true), Ok(true));
     assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["5".to_owned()]));
+    // The key runs it once more with the inputs of that run, whatever its control shows by now, as with Jumble off.
+    assert_eq!(hold(&host, LOOK, "[6]", false), Ok(false));
+    assert_eq!(again(&host, ""), Ok(LOOK.to_owned()));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host), inputs(&host).as_str()), ("completed", vec!["5".to_owned()], r#"[["n",5]]"#));
     install(&host, &editor, &look(), ("look", "at"));
     assert_eq!(pick(&host, LOOK, 0).unwrap_err(), "off while Jumble is on");
 }

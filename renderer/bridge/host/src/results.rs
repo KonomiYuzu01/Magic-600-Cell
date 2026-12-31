@@ -78,8 +78,10 @@ pub const M6H_JOB_VIEW: u32 = 1;
 pub const M6H_JOB_RESEARCH: u32 = 2;
 /// The solve that is being opened beside the open one ([`crate::lifecycle::m6h_lifecycle_start`]).
 pub const M6H_JOB_OPENING: u32 = 3;
+/// The 0.4 solve that is being imported ([`crate::lifecycle::import::m6h_import_start`]).
+pub const M6H_JOB_IMPORT: u32 = 4;
 /// The owners' names, by their code.
-pub const OWNERS: [&str; 4] = ["session", "view", "research", "opening"];
+pub const OWNERS: [&str; 5] = ["session", "view", "research", "opening", "import"];
 
 // ----- the extension modules' refusal
 
@@ -519,7 +521,8 @@ pub struct JobRow {
     pub row: Option<String>,
     /// Whether it runs; otherwise it waits.
     pub running: bool,
-    /// How much of it is done and how much there is, in pairs for a repair list and in transactions for an opening;
+    /// How much of it is done and how much there is, in pairs for a repair list, in transactions for an opening and
+    /// in parts for an import;
     /// `None` where nothing counts it.
     pub progress: Option<(u64, u64)>,
 }
@@ -861,6 +864,8 @@ impl ShellHost {
         jobs.extend(self.trees.jobs());
         self.land_opening();
         jobs.extend(self.openings.job());
+        self.land_import();
+        jobs.extend(self.imports.job());
         Ok(jobs)
     }
 
@@ -950,6 +955,11 @@ impl ShellHost {
                 self.settle_views();
             }
             M6H_JOB_OPENING => self.stop_opening(),
+            M6H_JOB_IMPORT => {
+                if let Some(late) = self.stop_import() {
+                    return Ok((false, Some(late)));
+                }
+            }
             _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))

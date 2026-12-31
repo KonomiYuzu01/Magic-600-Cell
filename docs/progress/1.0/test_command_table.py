@@ -955,7 +955,7 @@ class CommandTableTests(unittest.TestCase):
                                                     "command-rows-28b.json", "command-rows-28c.json",
                                                     "command-rows-round.json"))
         expected = {
-            "file.document.new": ("app", "none", False, {"kind": "log | script"}),
+            "file.document.new": ("app", "none", False, {"kind": "log | script | notebook"}),
             "file.document.open": ("file", "none", False, {"file": "FileRef"}),
             "file.document.save": ("file", "none", False, {"document": "DocumentRef"}),
             "file.document.save_as": ("file", "none", False, {"document": "DocumentRef", "destination": "FileRef"}),
