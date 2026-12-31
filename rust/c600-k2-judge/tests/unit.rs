@@ -967,6 +967,49 @@ fn never_passes_null_or_unsaid_fact() {
     assert_eq!(v(&val_u, "verdict"), &text("Unprovable"));
 }
 
+/// The handoff says which frame of the program each picture of the driver's log is. Every condition of that by itself.
+#[test]
+fn a_matched_picture_is_that_of_the_log_by_every_condition() {
+    let p = Played::new("pictures", "run2/M1/1", "M1", "m1");
+    let whole = json::parse(&fs::read(&p.handoff_file).unwrap()).unwrap();
+    let log = p.log();
+    let judged = |name: &str, change_second: &dyn Fn(&mut Value)| {
+        let mut handoff = whole.clone();
+        let Value::Array(pictures) = change(&mut handoff, "pictures") else { panic!() };
+        change_second(&mut pictures[1]);
+        fs::write(&p.handoff_file, handoff.canonical() + "\n").unwrap();
+        p.verdict(name)
+    };
+    assert_eq!(judged("whole.json", &|_| ()).0, 0);
+    let first = &v(&whole, "pictures").as_array().unwrap()[0];
+    let other = "the handoff has a picture that the evidence log does not have";
+    for (nth, (what, code, says, edit)) in [
+        ("another image of this unit", 4, other, &(|r: &mut Value| set(r, "image", v(first, "image").clone())) as &dyn Fn(&mut Value)),
+        ("another place in the journal", 4, other, &|r: &mut Value| set(r, "journal", Value::Array(vec![int(0), hash("")]))),
+        ("a look that the driver did not have", 4, other, &|r: &mut Value| set(r, "look", int(99))),
+        ("no frame of the program", 4, "no delivered frame", &|r: &mut Value| {
+            set(r, "frame", Value::Null);
+            set(r, "reason", text("no delivered frame before capture"));
+        }),
+    ].into_iter().enumerate() {
+        let (got, said) = judged(&format!("other-{nth}.json"), edit);
+        assert!(got == code && said.contains(says), "{what}: {got} {said}");
+    }
+    // The driver and the handoff agree on a journal that the closed solve never had.
+    let nth = log.iter().enumerate().filter(|(_, r)| is(r, "seen")).nth(1).unwrap().0;
+    let journal = Value::Array(vec![int(1), hash("another journal")]);
+    p.edit(|_, _, log| set(&mut log[nth], "journal", journal.clone()));
+    let (got, said) = judged("journal.json", &|r| set(r, "journal", journal.clone()));
+    assert!(got == 2 && said.contains("picture journal prefix disagrees with solve journal"), "{got} {said}");
+    // The driver's look names a row of the log that is no recorded picture.
+    p.edit(|_, _, rows| {
+        rows[nth] = log[nth].clone();
+        set(&mut rows[nth], "kind", text("annotation"));
+    });
+    let (got, said) = judged("pixels.json", &|_| ());
+    assert!(got == 4 && said.contains("no recorded pixels for the matched picture"), "{got} {said}");
+}
+
 #[test]
 fn never_passes_commit_without_solver_press() {
     let p = Played::new("never-unpressed", "run1/EJ/1", "EJ", "m5_unpressed");

@@ -924,3 +924,46 @@ fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>
     ]);
     Ok(Told { said, lost, open: sums.open })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The result of the action 3 waits for its picture, the frame 1 of the revision 7.
+    #[test]
+    fn a_result_stood_on_the_screen_by_every_condition() {
+        const WHOLE: [(&str, &str, u64); 4] = [
+            ("handed", r#"{"id":7,"opening":1,"order":3}"#, 0), ("done", r#"{"id":7,"state":"after"}"#, 0),
+            ("frame", r#"{"actions":1,"order":7}"#, 1), ("delivery", "{}", 1),
+        ];
+        let shown = |rows: &[(&str, &str, u64)]| {
+            let mut pending = Pending { opening: 1, order: 3, state: "after".into(), revision: None, adopted: false, frames: BTreeSet::new() };
+            let mut last = false;
+            for (kind, row, frame) in rows {
+                last = pending.shown(kind, &c600_kernel::json::parse(row.as_bytes()).unwrap(), [1, 1, 1, *frame]).map_err(|f| f.exit)?;
+            }
+            Ok(last)
+        };
+        assert_eq!(shown(&WHOLE), Ok(true));
+        let with = |at: usize, row: (&'static str, &'static str, u64)| { let mut rows = WHOLE.to_vec(); rows[at] = row; rows };
+        let then = |at: usize, row: (&'static str, &'static str, u64)| { let mut rows = WHOLE.to_vec(); rows.insert(at, row); rows };
+        for (what, rows, answer) in [
+            ("another opening was handed over", with(0, ("handed", r#"{"id":7,"opening":2,"order":3}"#, 0)), Ok(false)),
+            ("another action was handed over", with(0, ("handed", r#"{"id":7,"opening":1,"order":2}"#, 0)), Ok(false)),
+            ("nothing was handed over", WHOLE[1..].to_vec(), Ok(false)),
+            ("another revision was finished", with(1, ("done", r#"{"id":6,"state":"after"}"#, 0)), Ok(false)),
+            ("it was finished with another state", with(1, ("done", r#"{"id":7,"state":"other"}"#, 0)), Err(2)),
+            ("it was not finished", [&WHOLE[..1], &WHOLE[2..]].concat(), Ok(false)),
+            ("it was handed over again and not finished since", then(2, ("handed", r#"{"id":8,"opening":1,"order":3}"#, 0)), Ok(false)),
+            ("it was handed over again under its own number", then(2, ("handed", r#"{"id":7,"opening":1,"order":3}"#, 0)), Ok(false)),
+            ("another action was handed over behind it", then(2, ("handed", r#"{"id":8,"opening":1,"order":4}"#, 0)), Ok(true)),
+            ("the picture is of another revision", with(2, ("frame", r#"{"actions":1,"order":6}"#, 1)), Ok(false)),
+            ("the picture has no live view", with(2, ("frame", r#"{"actions":2,"order":7}"#, 1)), Ok(false)),
+            ("the picture was not drawn", [&WHOLE[..2], &WHOLE[3..]].concat(), Ok(false)),
+            ("another picture came to the screen", with(3, ("delivery", "{}", 2)), Ok(false)),
+            ("the picture did not come to the screen", WHOLE[..3].to_vec(), Ok(false)),
+        ] {
+            assert_eq!(shown(&rows), answer, "{what}");
+        }
+    }
+}

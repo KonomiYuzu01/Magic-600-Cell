@@ -2,6 +2,8 @@
 //! opening and answers once; a long unit needs the answer for each commit.
 use super::*;
 use m1::{parent, Sent};
+#[cfg(test)]
+mod tests;
 
 /// The rows of one launch by kind, in their order, and those that are asked for by a number.
 #[derive(Default)]

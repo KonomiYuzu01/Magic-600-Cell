@@ -563,6 +563,9 @@ fn trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         test("picked after the preview",2,Failed,report,&later);
         test("wrong index",2,Failed,report,&mutate("actions","row",int(0)));
         test("not chosen",2,Unprovable,report,&rows.iter().filter(|r| !is(r,"actions")).cloned().collect::<Vec<_>>());
+        // The commit is the first action behind the three of the start.
+        test("nobody knows where the word came from",2,Unprovable,&alter(3,"origin",Value::Null),rows);
+        test("typed word",2,Failed,&alter(3,"origin",object([("kind",text("typed"))])),rows);
         test("wrong delta",3,Failed,report,&mutate("actions","events",int(0)));
         test("partial undo",4,Failed,&alter(4,"target",int(2)),rows);
         test("partial redo",4,Failed,&alter(5,"target",int(2)),rows);

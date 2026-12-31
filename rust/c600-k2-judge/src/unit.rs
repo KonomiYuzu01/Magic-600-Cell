@@ -974,6 +974,56 @@ mod tests {
         general_commits(&report, &rows, &choices, 501, "EJ").unwrap();
     }
 
+    /// The window can store a layout some time after the input that changed it, and names that input then.
+    #[test]
+    fn a_stored_layout_names_its_input_by_every_condition() {
+        let row = |kind: &str, at: u64, fields: &[(&str, Value)]| {
+            let all = [("kind", text(kind)), ("launch", int(1)), ("at", int(at)), ("seq", int(at))].into_iter().chain(fields.iter().cloned());
+            Value::Object(all.map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let command = "work.layout.set";
+        let rows = [
+            row("opening", 1, &[("opening", int(1)), ("epoch", int(7))]),
+            row("press", 21, &[("id", int(5))]),
+            row("press", 31, &[("id", int(6))]),
+            row("begin", 40, &[("id", int(9)), ("work", text("dispatch")), ("opening", int(1))]),
+            row("dispatch", 41, &[("id", int(9)), ("row", text(&sha256_hex(command.as_bytes()))), ("press", int(0)), ("events", int(0)), ("layout_press", int(5))]),
+            row("action", 42, &[("id", int(9)), ("work", text("dispatch")), ("order", int(1)), ("state", text("same"))]),
+        ];
+        let sent = |press: u64, at: u64| [row("press", at, &[("press", int(press)), ("input", text("click"))]),
+            row("pressed", at + 2, &[("press", int(press)), ("events", int(2)), ("outcome", text("done"))])];
+        let choices = [sent(1, 20), sent(2, 30)].concat();
+        let entry = row("layout_change", 0, &[("number", int(1)), ("epoch", int(7)), ("caller", text("shell")), ("row", text(command)),
+            ("before", text("same")), ("after", text("same")), ("stored_layout", Value::Bool(true))]);
+        let report = object([("entries", Value::Array(vec![entry]))]);
+        let judged = |rows: &[Value], choices: &[Value]| general_commits(&report, rows, choices, 0, "M5").map_err(|f| (f.exit, f.detail));
+        judged(&rows, &choices).unwrap();
+        let named = |at: usize, key: &str, to: Value| {
+            let mut rows = rows.to_vec();
+            let Value::Object(fields) = &mut rows[at] else { panic!() };
+            fields.insert(key.into(), to);
+            rows
+        };
+        // The window says that no input changed it.
+        judged(&named(4, "layout_press", int(0)), &choices).unwrap();
+        let away = |outcome: &str| {
+            let mut choices = choices.clone();
+            let Value::Object(fields) = &mut choices[1] else { panic!() };
+            fields.insert("outcome".into(), text(outcome));
+            choices
+        };
+        for (what, rows, choices) in [
+            ("no such input", named(4, "layout_press", int(8)), choices.clone()),
+            ("it is a posted key", named(1, "kind", text("pressed")), choices.clone()),
+            ("the window heard it after the command", named(1, "seq", int(43)), choices.clone()),
+            ("the driver did not put it in", rows.to_vec(), choices[2..].to_vec()),
+            ("nobody knows what became of it", rows.to_vec(), away("unknown")),
+            ("nobody knows when the window heard it", named(1, "at", Value::Null), choices.clone()),
+        ] {
+            assert_eq!(judged(&rows, &choices), Err((4, "action 1 (work.layout.set): the window named no matching input for the layout change".into())), "{what}");
+        }
+    }
+
     #[test]
     fn a_key_is_down_until_it_is_let_go() {
         let input = |what: &str, key: &str| object([("kind", text("input")), ("action", object([("do", text(what)), ("key", text(key))]))]);
