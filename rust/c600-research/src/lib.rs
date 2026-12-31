@@ -30,7 +30,7 @@
 //!
 //! # The solver's own claims (package P9-H, ADR-D02.44)
 //!
-//! - [`claims`]: the record `research.claim/<id>`, its rules, its page with a derived verdict and its list, as functions
+//! - [`claims`]: the record `claim/<id>`, its rules, its page with a derived verdict and its list, as functions
 //!   over the command layer's records. No row and no host calls them yet.
 //!
 //! The crate reaches the engines through `c600_checkers::engines::Loaded` and the run record's types through

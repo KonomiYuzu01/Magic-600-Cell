@@ -1,5 +1,5 @@
-//! The solver's own claims (`c600_research::claims`, package P9-H, ADR-D02.44): the record `research.claim/<id>`, its
-//! rules, its page and its list, as functions over the command layer's workspace records.
+//! The solver's own claims (`c600_research::claims`, package P9-H, ADR-D02.44): the record `claim/<id>`, its rules, its
+//! page and its list, as functions over the command layer's workspace records.
 //!
 //! What must never happen is tested first: a pass without a run that is there, finished and made for this very
 //! sentence; a way from a claim back into a solve; an origin that an edit reaches; a dead link without a word; a text
@@ -219,20 +219,20 @@ fn put(records: &mut Records, (name, payload): (String, Json)) {
 
 /// The claim `id` as the store has it.
 fn stored(records: &Records, id: &str) -> Json {
-    let value = records[&format!("research.claim/{id}")].value.as_ref().expect("a value");
+    let value = records[&format!("claim/{id}")].value.as_ref().expect("a value");
     parse(value.payload.canonical().as_bytes()).expect("canonical JSON")
 }
 
 fn made(records: &mut Records, claim: &Json, origin: &Json) -> String {
     let write = make(records, claim, origin).unwrap_or_else(|error| panic!("refused: {error:?}"));
-    let id = write.0.strip_prefix("research.claim/").expect("a claim's name").to_owned();
+    let id = write.0.strip_prefix("claim/").expect("a claim's name").to_owned();
     put(records, write);
     id
 }
 
 fn edited(records: &mut Records, id: &str, change: &Json) {
     let write = edit(records, id, revision(records, id), change).unwrap_or_else(|error| panic!("refused: {error:?}"));
-    assert_eq!(write.0, format!("research.claim/{id}"));
+    assert_eq!(write.0, format!("claim/{id}"));
     put(records, write);
 }
 
@@ -365,7 +365,7 @@ fn a_claim_is_made_edited_and_reopened_with_the_same_bytes() {
     let first = make(layer.records(), &sentence("the first of three"), &Json::Null).expect("made");
     write(&mut layer, &mut shell, first);
     let made = make(layer.records(), &sentence(SENTENCE), &solve_origin()).expect("made");
-    assert_eq!(made.0, "research.claim/c2");
+    assert_eq!(made.0, "claim/c2");
     write(&mut layer, &mut shell, made);
     let change = obj(&[
         ("assumes", texts(&["the cap is 3"])),
@@ -392,7 +392,7 @@ fn a_claim_is_made_edited_and_reopened_with_the_same_bytes() {
         run = hex_of("run"),
     );
     let bytes = |layer: &CommandLayer<JournalStore>| {
-        layer.records()["research.claim/c2"].value.as_ref().expect("a value").payload.canonical()
+        layer.records()["claim/c2"].value.as_ref().expect("a value").payload.canonical()
     };
     assert_eq!(bytes(&layer), expected);
     let held = Runs::default();
@@ -406,7 +406,7 @@ fn a_claim_is_made_edited_and_reopened_with_the_same_bytes() {
     assert_eq!(list(layer.records(), &held), listed);
     assert_eq!(items(&listed).len(), 2);
     let third = make(layer.records(), &sentence("the third"), &Json::Null).expect("made after the reopen");
-    assert_eq!(third.0, "research.claim/c3", "the count goes on");
+    assert_eq!(third.0, "claim/c3", "the count goes on");
 }
 
 /// Of two edits made at one revision the second is refused, names the present revision and loses nothing.
@@ -453,15 +453,15 @@ fn a_number_is_never_used_again() {
     assert_eq!(made(&mut records, &sentence("two"), &Json::Null), "c2");
     edited(&mut records, "c2", &obj(&[("away", Json::Bool(true))]));
     assert_eq!(made(&mut records, &sentence("three"), &Json::Null), "c3");
-    records.insert("research.claim/c9".into(), WorkspaceRecord { version: 2, value: None });
+    records.insert("claim/c9".into(), WorkspaceRecord { version: 2, value: None });
     assert_eq!(made(&mut records, &sentence("ten"), &Json::Null), "c10", "a number counts, not a name's order");
-    put(&mut records, ("research.claim/c11".into(), t("torn")));
+    put(&mut records, ("claim/c11".into(), t("torn")));
     assert_eq!(made(&mut records, &sentence("twelve"), &Json::Null), "c12");
     for name in ["c013", "c+14", "c", "15", "c16x", "15/macro:some/record.json#"] {
-        put(&mut records, (format!("research.claim/{name}"), t("no claim's name")));
+        put(&mut records, (format!("claim/{name}"), t("no claim's name")));
     }
     assert_eq!(made(&mut records, &sentence("thirteen"), &Json::Null), "c13");
-    put(&mut records, (format!("research.claim/c{LARGEST}"), t("the last number")));
+    put(&mut records, (format!("claim/c{LARGEST}"), t("the last number")));
     assert_eq!(refused(make(&records, &sentence("one too many"), &Json::Null)).code, code::HOST_EXHAUSTED);
 }
 
@@ -1056,8 +1056,8 @@ fn a_claim_put_away_stays_listed_and_every_link_says_what_it_leads_to() {
     let links = ["c1", "c2", "c3", &format!("research.obligation/{GROUP}"), "research.obligation/19/not:there.json#"];
     let id = made(&mut records, &with(&sentence("the theorem"), "links", texts(&links)), &Json::Null);
     edited(&mut records, &first, &obj(&[("away", Json::Bool(true))]));
-    put(&mut records, (format!("research.claim/{torn}"), t("torn")));
-    records.remove(&format!("research.claim/{gone}"));
+    put(&mut records, (format!("claim/{torn}"), t("torn")));
+    records.remove(&format!("claim/{gone}"));
 
     let held = Runs::default();
     let states: Vec<(String, String)> = items(at(&shown(&records, &held, &id), &["links"]))
@@ -1089,7 +1089,7 @@ fn a_link_to_a_claim_that_is_not_there_yet_is_refused() {
     assert_eq!(refused(edit(&records, &id, 1, &obj(&[("links", texts(&["c2"]))]))).code, code::ARGUMENT_FORM);
     made(&mut records, &sentence("y"), &Json::Null);
     edited(&mut records, &id, &obj(&[("links", texts(&["c2"]))]));
-    records.remove("research.claim/c2");
+    records.remove("claim/c2");
     edited(&mut records, &id, &sentence("an edit of another member stays possible"));
     edited(&mut records, &id, &with(&sentence("and so does one with the links it has"), "links", texts(&["c2"])));
     assert_eq!(
@@ -1117,7 +1117,8 @@ fn a_run_that_was_tried_says_whether_it_is_there() {
 
 // ------------------------------------------------------------------------------------------ 5. damaged records
 
-/// A torn or damaged record says so on its page and in the list, cannot be edited, and hides no other claim.
+/// A torn or damaged record says so on its page and in the list, cannot be edited, and hides no other claim. A name of
+/// the shipped claim groups (`research.claim/`) is none of the solver's claims.
 #[test]
 fn a_damaged_claim_says_so_and_the_others_still_list() {
     let (held, run) = Runs::of(finished_run());
@@ -1141,7 +1142,7 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
     let count = damages.len();
     for (index, (what, payload)) in damages.into_iter().enumerate() {
         let id = format!("c{}", index + 3);
-        put(&mut records, (format!("research.claim/{id}"), payload));
+        put(&mut records, (format!("claim/{id}"), payload));
         let page = shown(&records, &held, &id);
         assert_eq!(text_at(&page, &["state"]), "damaged", "{what}");
         let reason = text_at(&page, &["reason"]);
@@ -1152,8 +1153,10 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
         assert_eq!(refusal.code, code::PERSISTENCE_FORMAT, "{what}");
         assert!(refusal.detail.contains(reason), "{what}: {}", refusal.detail);
     }
-    records.insert(format!("research.claim/c{}", count + 3), WorkspaceRecord { version: 2, value: None });
-    put(&mut records, ("research.claim/15/macro:a.json#".into(), good.clone()));
+    records.insert(format!("claim/c{}", count + 3), WorkspaceRecord { version: 2, value: None });
+    put(&mut records, ("claim/15/macro:a.json#".into(), good.clone()));
+    put(&mut records, (format!("research.claim/{GROUP}"), good.clone()));
+    put(&mut records, ("research.claim/c1".into(), good.clone()));
     put(&mut records, ("research.runs".into(), t("another record")));
 
     let listed = list(&records, &held);
@@ -1179,7 +1182,7 @@ fn a_payload_outside_the_stores_json_is_a_damaged_claim() {
     let text = text_of(&stored(&records, &id)).replace("\"turns\":1204", "\"turns\":9223372036854775807");
     let payload = c600_checkers::claims::document(text.as_bytes()).expect("the store reads it");
     records.insert(
-        "research.claim/c1".into(),
+        "claim/c1".into(),
         WorkspaceRecord { version: 2, value: Some(RecordValue { payload, provenance: String::new() }) },
     );
     assert_eq!(text_at(&shown(&records, &Runs::default(), &id), &["state"]), "damaged");
@@ -1203,7 +1206,7 @@ fn nothing_of_a_claim_can_enter_a_solve() {
     let id = made(&mut records, &claim, &solve_origin());
     let check = check_for(&records, &id, &run);
     edited(&mut records, &id, &obj(&[("check", check)]));
-    let value = records["research.claim/c1"].value.clone().expect("a value");
+    let value = records["claim/c1"].value.clone().expect("a value");
     assert_eq!((value.letters(), value.operation()), (None, None));
     assert_eq!(Worksheet::from_payload(&value.payload), None);
     assert!(Macro::from_payload(&value.payload).is_none());
@@ -1223,12 +1226,12 @@ fn nothing_of_a_claim_can_enter_a_solve() {
     let mut shell = Shell::new(secret, "solve");
     let word = Json::List([3, -7, 12].map(Json::Int).to_vec());
     write(&mut layer, &mut shell, ("a word".into(), word));
-    write(&mut layer, &mut shell, ("research.claim/c1".into(), stored(&records, &id)));
+    write(&mut layer, &mut shell, ("claim/c1".into(), stored(&records, &id)));
     let mut ask = |record: &str| {
         let args = obj(&[("draft", obj(&[("record", t(record))]))]);
         invoke(&mut shell, &mut layer, "operation.preview", &args).expect("sent").status
     };
-    assert!(matches!(ask("research.claim/c1"), Status::Refused(_)), "a claim is no draft");
+    assert!(matches!(ask("claim/c1"), Status::Refused(_)), "a claim is no draft");
     assert!(matches!(ask("a word"), Status::Running(_)), "the same row takes a word");
 }
 

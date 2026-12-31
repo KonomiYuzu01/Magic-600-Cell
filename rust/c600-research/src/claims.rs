@@ -1,6 +1,6 @@
 //! The solver's own claims: one sentence with a page of its own (ADR-D02.44; package P9-H, first part).
 //!
-//! A claim is the workspace record `research.claim/<id>` of a research session: the sentence, what it assumes, what was
+//! A claim is the workspace record `claim/<id>` of a research session: the sentence, what it assumes, what was
 //! tried, pictures by digest, the check, links and the origin. This module has the record's rules and four functions
 //! over the command layer's records: [`make`] and [`edit`] answer the record to write, [`page`] and [`list`] read. They
 //! write nothing themselves, and no row or host calls them yet (the second part of the package).
@@ -53,8 +53,8 @@ use crate::evidence::covered;
 use crate::job::{CheckRun, Det30};
 use crate::record::report_json;
 
-/// A claim's record is named `research.claim/<id>`.
-pub const RECORD: &str = "research.claim/";
+/// A claim's record is named `claim/<id>`. `research.claim/` is not it: that names the shipped claim groups.
+pub const RECORD: &str = "claim/";
 pub const FORMAT: &str = "research-claim-1";
 
 /// The most characters of the sentence, of a line, of a caption and of the origin's value.
@@ -133,8 +133,8 @@ pub fn make(records: &Records, claim: &Json, origin: &Json) -> Result<(String, J
 /// The record of claim `id` after an edit made at `revision`: every member that `edit` names is replaced and the others
 /// stay. `away` puts the claim away (true) or brings it back (false). The origin, the format, the revision and a
 /// verdict are not an edit's. A run is attached to a sentence that is written already, so an edit does not change the
-/// sentence or an assumption and bring a new check at once. An edit made at another revision than the present one is refused and names the present
-/// one, so `records` must be the ones the record is then written into.
+/// sentence or an assumption and bring a new check at once. An edit made at another revision than the present one is
+/// refused and names the present one, so `records` must be the ones the record is then written into.
 pub fn edit(records: &Records, id: &str, revision: u64, edit: &Json) -> Result<(String, Json), Error> {
     let name = format!("{RECORD}{id}");
     let present = stored(records, id)
