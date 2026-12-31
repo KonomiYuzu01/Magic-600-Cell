@@ -11,6 +11,7 @@ use c600_jumble::kplus::ORDER;
 use c600_jumble::levels::{self, Tables};
 use c600_jumble::model::{NP, NS, POLES};
 use c600_jumble::rigid::{copies_through, copy_lengths, copy_word, is_copy, moves, Copy, MOVES};
+use c600_jumble::state::EngineError;
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Effect, Kernel, GENERATORS};
@@ -44,7 +45,11 @@ impl Setup {
     }
 
     fn copies(&self, effect: &Effect, position: usize) -> Vec<Copy> {
-        copies_through(&self.ctx, &self.tables, effect, position).expect("the copies")
+        copies_through(&self.ctx, &self.tables, effect, position, &mut || true).expect("the copies").expect("all")
+    }
+
+    fn lengths(&self, letters: &[i64], rotations: &[u16]) -> Result<Vec<u64>, EngineError> {
+        copy_lengths(&self.ctx, letters, rotations, &mut || true).map(|lengths| lengths.expect("all"))
     }
 
     fn slot(&self, slot: i32, rotation: u16) -> i32 {
@@ -160,10 +165,10 @@ fn every_letter_of_a_copy_is_a_legal_turn() {
     for wrong in [0, GENERATORS as i64 + 1, -(GENERATORS as i64) - 1, i64::MIN, i64::MAX] {
         assert!(copy_word(&s.ctx, &[1, wrong], 0).is_err(), "{wrong}");
         assert!(copy_word(&s.ctx, &[1, wrong], 5).is_err(), "{wrong}");
-        assert!(copy_lengths(&s.ctx, &[1, wrong], &[5]).is_err(), "{wrong}");
+        assert!(s.lengths(&[1, wrong], &[5]).is_err(), "{wrong}");
     }
     assert!(copy_word(&s.ctx, &[1], ORDER as u16).is_err());
-    assert!(copy_lengths(&s.ctx, &[1], &[0, ORDER as u16]).is_err());
+    assert!(s.lengths(&[1], &[0, ORDER as u16]).is_err());
 }
 
 /// Never: the copy where the macro stands already is another word, a copy of a copy is another copy than the one of both
@@ -184,7 +189,7 @@ fn copies_go_together_as_the_rotations_do() {
         let back = s.effect(&s.copy(&s.copy(word, *first), s.ctx.kplus.inv[*first as usize]));
         assert_eq!(back.net_sha256, s.effect(word).net_sha256, "{word:?} there and back");
         let rotations = [0, *first, *second, both];
-        let told = copy_lengths(&s.ctx, word, &rotations).unwrap();
+        let told = s.lengths(word, &rotations).unwrap();
         assert_eq!(told, rotations.map(|rotation| s.copy(word, rotation).len() as u64), "{word:?}");
     });
     assert_eq!(copy_word(&s.ctx, &[], 7), Ok(Vec::new()));
@@ -290,7 +295,7 @@ fn another_orbit_has_no_place() {
     let nothing = s.effect(&[7, -7]);
     assert_eq!(nothing.moved_stickers(), 0);
     assert_eq!(s.copies(&nothing, 115), []);
-    assert!(copies_through(&s.ctx, &s.tables, &effect, NP).is_err(), "a position outside the puzzle");
+    assert!(copies_through(&s.ctx, &s.tables, &effect, NP, &mut || true).is_err(), "a position outside the puzzle");
 }
 
 /// Never: a long list of moves is cut without saying so, or without the piece at the position that was asked for.
@@ -317,6 +322,37 @@ fn a_long_list_of_moves_says_that_it_is_cut() {
         cut += usize::from(copy.more);
     }
     assert!(cut > 0, "no list was longer than {MOVES}");
+}
+
+/// Never: work that nobody waits for any more goes on over the other rotations, or a part of an answer passes for the whole.
+#[test]
+fn a_stop_ends_the_search_at_the_next_rotation() {
+    let s = setup();
+    let word = [1, 500, -900, 44, 1111, 7];
+    let effect = s.effect(&word);
+    let position = s.piece(effect.source()[0]) as usize;
+    let rotations: Vec<u16> = (0..ORDER as u16).collect();
+    // How often the search asked, when it is told to stop at the question with the number `at`.
+    let asked = |at: usize, search: &dyn Fn(&mut dyn FnMut() -> bool) -> bool| {
+        let mut asked = 0;
+        let whole = search(&mut || {
+            asked += 1;
+            asked != at
+        });
+        (whole, asked)
+    };
+    let places = |goes_on: &mut dyn FnMut() -> bool| {
+        copies_through(&s.ctx, &s.tables, &effect, position, goes_on).unwrap().is_some()
+    };
+    let lengths =
+        |goes_on: &mut dyn FnMut() -> bool| copy_lengths(&s.ctx, &word, &rotations, goes_on).unwrap().is_some();
+    assert_eq!(asked(0, &places), (true, 2 * ORDER - 1), "once for each rotation of the two searches");
+    assert_eq!(asked(0, &lengths), (true, ORDER));
+    for at in [1, 2, 700, ORDER] {
+        assert_eq!(asked(at, &places), (false, at));
+        assert_eq!(asked(at, &lengths), (false, at));
+    }
+    assert_eq!(asked(2 * ORDER - 1, &places), (false, 2 * ORDER - 1));
 }
 
 /// The times that the package reports: `cargo test --release -p c600-jumble --test rigid -- --ignored --nocapture`.
@@ -351,10 +387,10 @@ fn measured() {
         println!("{name}: {} turns, {} pieces, {} places", word.len(), effect.moved_pieces, copies.len());
         println!("  effect          {:?}", middle(&|| drop(s.effect(&word))));
         println!("  copies_through  {:?}", middle(&|| drop(s.copies(&effect, position))));
-        println!("  copy_lengths    {:?}", middle(&|| drop(copy_lengths(&s.ctx, &word, &rotations))));
+        println!("  copy_lengths    {:?}", middle(&|| drop(s.lengths(&word, &rotations))));
         println!("  copy_word       {:?}", middle(&|| drop(s.copy(&word, 512))));
         let all: Vec<u16> = (0..ORDER as u16).collect();
-        let lengths = copy_lengths(&s.ctx, &word, &all).unwrap();
+        let lengths = s.lengths(&word, &all).unwrap();
         let (least, most) = (lengths.iter().min().unwrap(), lengths.iter().max().unwrap());
         println!("  a copy has {least} to {most} turns over all rotations");
     }

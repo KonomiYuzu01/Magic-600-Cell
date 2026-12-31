@@ -96,16 +96,27 @@ pub fn copy_word(ctx: &Context, letters: &[i64], rotation: u16) -> Result<Vec<i6
 }
 
 /// The number of turns of [`copy_word`] under each of `rotations`. Each turn that the word has is carried once for a
-/// rotation, however often it stands in the word.
-pub fn copy_lengths(ctx: &Context, letters: &[i64], rotations: &[u16]) -> Result<Vec<u64>, EngineError> {
+/// rotation, however often it stands in the word. `goes_on` is asked before each rotation, and `None` is the answer once
+/// it says no.
+pub fn copy_lengths(
+    ctx: &Context,
+    letters: &[i64],
+    rotations: &[u16],
+    goes_on: &mut dyn FnMut() -> bool,
+) -> Result<Option<Vec<u64>>, EngineError> {
     let spelling = Spelling::of(ctx)?;
     let mut times: BTreeMap<i64, u64> = BTreeMap::new();
     letters.iter().for_each(|&letter| *times.entry(letter).or_default() += 1);
-    let length = |&rotation: &u16| {
+    let mut lengths = Vec::with_capacity(rotations.len());
+    for &rotation in rotations {
+        if !goes_on() {
+            return Ok(None);
+        }
         let rotation = within(rotation)?;
-        times.iter().map(|(&letter, times)| Ok(times * spelling.copy(ctx, letter, rotation)?.1.len() as u64)).sum()
-    };
-    rotations.iter().map(length).collect()
+        let turns = |(&letter, times): (&i64, &u64)| Ok(times * spelling.copy(ctx, letter, rotation)?.1.len() as u64);
+        lengths.push(times.iter().map(turns).sum::<Result<u64, EngineError>>()?);
+    }
+    Ok(Some(lengths))
 }
 
 /// Whether the copy under `rotation` of a word with `effect` moves `position`.
@@ -126,13 +137,15 @@ fn inside(position: usize) -> Result<usize, EngineError> {
 }
 
 /// The copies of a word with `effect` that move `position`, in ascending number of the rotation. Rotations that give the
-/// same net are one copy, under the lowest of their numbers. Empty when the word moves no piece of that orbit.
+/// same net are one copy, under the lowest of their numbers. Empty when the word moves no piece of that orbit. `goes_on`
+/// is asked before each rotation is looked at, and `None` is the answer once it says no.
 pub fn copies_through(
     ctx: &Context,
     tables: &Tables,
     effect: &Effect,
     position: usize,
-) -> Result<Vec<Copy>, EngineError> {
+    goes_on: &mut dyn FnMut() -> bool,
+) -> Result<Option<Vec<Copy>>, EngineError> {
     let (kp, model) = (&ctx.kplus, &ctx.model);
     let orbit = model.orbit_id[inside(position)?];
     let piece = |slot: i32| model.slot_piece[slot as usize];
@@ -141,12 +154,15 @@ pub fn copies_through(
     let mut original: Vec<[u32; 2]> = pairs.filter(|pair| model.orbit_id[pair[0] as usize] == orbit).collect();
     original.sort_unstable();
     original.dedup();
-    let Some(&[first, _]) = original.first() else { return Ok(Vec::new()) };
+    let Some(&[first, _]) = original.first() else { return Ok(Some(Vec::new())) };
     let found = |piece: u32| original.binary_search_by_key(&piece, |pair| pair[0]);
 
     // s and s·c give the same net exactly when c keeps the net. Such a c takes a moved piece to a moved piece.
     let mut keeping = Group::trivial();
     for c in 1..ORDER as u16 {
+        if !goes_on() {
+            return Ok(None);
+        }
         let may = !keeping.has[c as usize] && found(tables.image(ctx, first as usize, c)).is_ok();
         if may && is_copy(ctx, tables, effect, effect, c)? {
             keeping.add(ctx, c);
@@ -155,6 +171,9 @@ pub fn copies_through(
 
     let (mut given, mut copies) = (vec![false; ORDER], Vec::new());
     for rotation in 0..ORDER as u16 {
+        if !goes_on() {
+            return Ok(None);
+        }
         if given[rotation as usize] {
             continue;
         }
@@ -167,7 +186,7 @@ pub fn copies_through(
         moves.sort_unstable();
         copies.push(Copy { rotation, moves, more: original.len() > MOVES });
     }
-    Ok(copies)
+    Ok(Some(copies))
 }
 
 /// Whether `copy` does what `original` does, carried by `rotation`: it takes the image of every slot that the original

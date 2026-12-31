@@ -6,7 +6,9 @@
 //! | `{"read": "macro.places", "macro", "at": {"position"}, "limit", "after"}` | `{"places": [place, ...], "next", "pending"}` |
 //! | `{"read": "macro.placed", "macro", "rotation"[, "limit", "after"]}` | `{"letters", "next", "turns", "effect", "source", "notice", "pending"}` |
 //!
-//! - `macro` is a reference as `macro.library` gives it, and only the version that stands is taken.
+//! - `macro` is a reference as `macro.library` gives it, and only the version that stands is taken. A macro that the draft
+//!   does not take, because of who made it (KN5.26, BND.84), has no place and no copy either, for the same reason
+//!   ([`CommandLayer::admit_macro`]): its letters would come back as a word that nobody asks about.
 //! - The places are the copies that move the position, in the order of `rotation`, 0 to 7,199, which says nothing else.
 //!   Nothing here ranks a place, marks one, counts what is good about it or says that it solves something: the solver
 //!   looks at them and chooses.
@@ -17,7 +19,7 @@
 //! - `next` is the last rotation of the page when more places follow, for `after`. A page ends after `limit` places, 1 to
 //!   [`PAGE_LIMIT`], or before [`PLACES_BYTES`], with at least one place.
 //! - `effect` is `[[orbit, pieces, stickers], ...]` of the copy's own turns, and `source` a program of one entry that
-//!   proposes them ([`word_source`]).
+//!   proposes them ([`word_source`]). Its first line says whose parts the macro has ([`CommandLayer::makers`]).
 //! - A copy of more than [`LETTERS`] turns is too long for one answer: `letters` and `source` are null, and `notice` says
 //!   so. With `limit`, 1 to [`LETTERS`], and `after`, the number of turns before the part, `letters` is that part of them and
 //!   `next` the `after` of the next part, or null. A part is never given to a request that did not ask for one.
@@ -41,7 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::layer::library::MacroRevisionRef;
-use c600_command::macros::{literal_digest, Alphabet, Macro, MACRO_PROVENANCE};
+use c600_command::macros::{literal_digest, Alphabet, Macro};
 use c600_command::recording::word_source;
 use c600_command::{code, CommandLayer, Error, Store};
 use c600_jumble::kplus::ORDER;
@@ -70,8 +72,6 @@ const READY: usize = 8;
 const KEPT: usize = 4 << 20;
 /// The most letters of one step of a word (the kernel's).
 const STEP: usize = 100_000;
-/// The block of a word that the solver alone wrote, but for the contract that it names under `block`.
-const OWN: &str = r#"{"author":"own","declassified":[],"depends":{"read_state":"no"},"legacy":null,"parts":[],"pick":null,"producer":{"kind":"manual"},"profile":"none"}"#;
 
 /// One version of one macro. A version never comes back with other letters.
 type Version = (String, u64);
@@ -89,6 +89,8 @@ type Question = (Version, About);
 struct Job {
     question: Question,
     written: Written,
+    /// Whose parts the macro has, when it is not the solver's alone.
+    makers: Option<String>,
     kernel: Arc<Kernel>,
     exact: Arc<Exact>,
 }
@@ -162,6 +164,8 @@ struct Places {
 
 /// One copy, with the literal digest of its letters. `source` is `None` for one that is too long for an answer.
 struct Placed {
+    /// Whether the solver alone wrote the macro.
+    own: bool,
     literal: String,
     letters: Vec<i64>,
     effect: Value,
@@ -191,7 +195,14 @@ struct Shared {
     waiting: Mutex<Vec<Job>>,
     /// The answers that are not kept any more. They are many small lists, so the thread lets them go.
     old: Mutex<Vec<Option<Known>>>,
+    #[cfg(test)]
+    watch: Mutex<Option<Watch>>,
 }
+
+/// What a test does on the thread before it works a question out: with the question's position or rotation, and with
+/// whether the solve goes on.
+#[cfg(test)]
+type Watch = Box<dyn FnMut(usize, &dyn Fn() -> bool) + Send>;
 
 impl Shared {
     fn waiting(&self) -> MutexGuard<'_, Vec<Job>> {
@@ -200,6 +211,16 @@ impl Shared {
 
     fn goes_on(&self) -> bool {
         !self.stop.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn begins(&self, about: About) {
+        let about = match about {
+            About::Through(position) => position,
+            About::Under(rotation) => rotation.into(),
+        };
+        let mut watch = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
+        watch.iter_mut().for_each(|watch| watch(about, &|| self.goes_on()));
     }
 }
 
@@ -218,7 +239,7 @@ struct Held {
 }
 
 impl Drop for Held {
-    /// The thread ends at the next letter of the word that it has, and the worker waits for that.
+    /// The thread ends at the next letter of the word that it has or at the next rotation, and the worker waits for that.
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
     }
@@ -264,12 +285,18 @@ fn lost() -> Error {
 }
 
 impl Laying {
-    /// The answer to `question`, or `None` while it is worked out. `job` is what the thread needs for a question that is new.
+    /// The answer to `question`, or `None` while it is worked out. `job` is what the thread needs for a question that is
+    /// new, or why it has no answer. That the work broke is told once: who asks again asks anew.
     fn ask(&self, question: &Question, job: impl FnOnce() -> Result<Job, Error>) -> Result<Option<Arc<Answer>>, Error> {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         held.land();
         if let Some(known) = held.known.get(question) {
-            return known.clone().transpose();
+            let known = known.clone().transpose();
+            if known.as_ref().is_err_and(|error| error.code == code::ENGINE_LOST) {
+                held.known.remove(question);
+                held.size -= 1;
+            }
+            return known;
         }
         let job = job()?;
         if held.worker.is_none() {
@@ -291,6 +318,18 @@ impl Laying {
         held.known.insert(question.clone(), None);
         Ok(None)
     }
+
+    #[cfg(test)]
+    pub(crate) fn watch(&self, watch: impl FnMut(usize, &dyn Fn() -> bool) + Send + 'static) {
+        let held = self.0.lock().unwrap();
+        *held.shared.watch.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(watch));
+    }
+
+    /// Whether it has a thread.
+    #[cfg(test)]
+    pub(crate) fn works(&self) -> bool {
+        self.0.lock().unwrap().worker.is_some()
+    }
 }
 
 /// What the thread does each time that a question waits: the newest one.
@@ -300,8 +339,17 @@ fn work(shared: Arc<Shared>) -> impl FnMut(()) -> Option<(Question, Known)> {
         let old = std::mem::take(&mut *shared.old.lock().unwrap_or_else(PoisonError::into_inner));
         drop(old);
         let job = shared.waiting().pop().filter(|_| shared.goes_on())?;
-        let known = catch_unwind(AssertUnwindSafe(|| compute(&job, &mut ready, &shared)));
-        Some((job.question, known.unwrap_or_else(|_| Err(lost())).map(Arc::new)))
+        let known = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            shared.begins(job.question.1);
+            compute(&job, &mut ready, &shared)
+        }));
+        let known = known.unwrap_or_else(|_| {
+            // Nothing that the work left behind is used again.
+            ready.clear();
+            Err(lost())
+        });
+        Some((job.question, known.map(Arc::new)))
     }
 }
 
@@ -325,9 +373,13 @@ fn compute(job: &Job, ready: &mut Vec<Ready>, shared: &Shared) -> Result<Answer,
     let tables = levels::tables(exact).map_err(engine)?;
     match *about {
         About::Through(position) => {
-            let copies = rigid::copies_through(exact, &tables, effect, position).map_err(engine)?;
+            // At the end of the solve nobody reads the answer.
+            let mut goes_on = || shared.goes_on();
+            let copies = rigid::copies_through(exact, &tables, effect, position, &mut goes_on).map_err(engine)?;
+            let copies = copies.ok_or_else(lost)?;
             let rotations: Vec<u16> = copies.iter().map(|copy| copy.rotation).collect();
-            let turns = rigid::copy_lengths(exact, letters, &rotations).map_err(engine)?;
+            let turns = rigid::copy_lengths(exact, letters, &rotations, &mut goes_on).map_err(engine)?;
+            let turns = turns.ok_or_else(lost)?;
             let (copies, effect) = (copies.into_iter().zip(turns).collect(), Arc::clone(effect));
             Ok(Answer::Places(Places { exact: Arc::clone(exact), tables, effect, copies }))
         }
@@ -341,15 +393,16 @@ fn compute(job: &Job, ready: &mut Vec<Ready>, shared: &Shared) -> Result<Answer,
                 ));
             }
             let ((record, version), literal) = (version, literal_digest(Alphabet::Full, &letters));
-            let from =
+            let mut from =
                 format!("The copy of `{record}`, version {version}, under the rotation {rotation} of the puzzle.");
+            job.makers.iter().for_each(|makers| from.extend([" ", makers]));
             let source = || word_source(&format!("placed_{}", &literal[..12]), &from, &letters, &[]);
             let source = (letters.len() <= LETTERS).then(source);
             let row = |at: &c600_kernel::SupportRow| {
                 Value::Array([i64::from(at.orbit), at.pieces as i64, at.stickers as i64].map(Value::Int).to_vec())
             };
             let effect = Value::Array(copy.support.iter().map(row).collect());
-            Ok(Answer::Copy(Placed { literal, letters, effect, source }))
+            Ok(Answer::Copy(Placed { own: job.makers.is_none(), literal, letters, effect, source }))
         }
     }
 }
@@ -389,21 +442,15 @@ fn version<S: Store>(layer: &CommandLayer<S>, asked: &MacroRevisionRef) -> Resul
     Ok((record.clone(), *version))
 }
 
-/// What the thread needs for `question`.
+/// What the thread needs for `question`, which no answer is known to yet: here a macro is refused whose word the program
+/// takes into no preview, before any of its letters is copied.
 fn job<S: Store>(layer: &CommandLayer<S>, question: &Question) -> Result<Job, Error> {
     let exact = layer.exact_context();
     let exact = exact.ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "The model of the puzzle is not loaded."))?;
-    let written = Written::of(&layer.record(&question.0 .0).expect("its version stands").payload)?;
-    Ok(Job { question: question.clone(), written, kernel: Arc::clone(layer.kernel()), exact })
-}
-
-/// Whether the solver alone wrote the word that `block` belongs to.
-fn solvers_own(block: &str) -> bool {
-    let read = || match json::parse(block.as_bytes()).ok()? {
-        Value::Object(mut fields) => fields.remove("block").map(|_| Value::Object(fields)),
-        _ => None,
-    };
-    block == MACRO_PROVENANCE || read().is_some_and(|read| read.canonical() == OWN)
+    let held = layer.record(&question.0 .0).expect("its version stands");
+    layer.admit_macro(held)?;
+    let (written, makers) = (Written::of(&held.payload)?, layer.makers(&held.provenance));
+    Ok(Job { question: question.clone(), written, makers, kernel: Arc::clone(layer.kernel()), exact })
 }
 
 /// `macro.places`.
@@ -508,11 +555,9 @@ pub(crate) fn placed<S: Store>(laying: &Laying, layer: &mut CommandLayer<S>, ask
             (Some(&rest[..end - after]), (end < turns).then_some(end), None)
         }
     };
-    if letters.is_some() {
+    if letters.is_some() && !copy.own {
         let block = layer.record(&question.0 .0).expect("its version stands").provenance.clone();
-        if !solvers_own(&block) {
-            layer.run_handed_out(vec![copy.literal.clone()], &block, None);
-        }
+        layer.run_handed_out(vec![copy.literal.clone()], &block, None);
     }
     let number = |number: usize| Value::Int(number as i64);
     let fields = [
