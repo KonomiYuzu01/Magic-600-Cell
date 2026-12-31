@@ -200,7 +200,7 @@ impl ShellEditor {
             .collect();
         let told = |code: &str, summary: &str, span: Option<&SourceRange>| {
             let at = span.map_or(Json::Null, |span| self.place(span));
-            json::object([("code", text(code)), ("summary", text(summary)), ("at", at)])
+            json::object([("code", text(code)), ("summary", text(read.told(summary, span))), ("at", at)])
         };
         // What is wrong with an import says more than the services, which only miss its text.
         let at = |why: &Misplaced| SourceRange::new(&*digest, why.at.start, why.at.end);
@@ -234,6 +234,12 @@ impl ShellEditor {
     }
 
     fn complete(&mut self, position: usize) -> Result<(), Failure> {
+        if let Some((prefix, replace, names)) = imports::complete(&self.document, position, &self.stands) {
+            let answer =
+                [("prefix", text(prefix)), ("replace", self.place(&replace)), ("candidates", Json::Array(names))];
+            self.answer = json::object(answer).canonical();
+            return Ok(());
+        }
         let read = &self.read;
         let position = read.position(&self.document, position).map_err(envelope)?;
         let answer = complete(&read.document, read.document.digest(), position, &read.context).map_err(envelope)?;
@@ -284,7 +290,7 @@ impl ShellEditor {
             Verdict::Checked(candidate) => Ok(candidate.module),
             _ => {
                 let wrong = read.wrong.first().map(|why| (why.code, why.words.clone()));
-                let first = || diagnosis.diagnostics.first().map(|d| (d.code, d.summary.clone()));
+                let first = || diagnosis.diagnostics.first().map(|d| (d.code, read.told(&d.summary, d.span.as_ref())));
                 let (code, summary) = wrong.or_else(first).unwrap_or((MODULE_NOT_CHECKED, String::new()));
                 Err(refused(code, format!("the draft does not check yet: {summary}")))
             }
@@ -581,8 +587,9 @@ pub unsafe extern "C" fn m6e_edit(
 /// "module", "exports", "commands", "diagnostics"}`: the verdict `checked`, `refused` or `not_checked` (with the stage that
 /// stopped it: `encoding`, `syntax`, `dependencies` or `lowering`), the module a checked draft declares, the exported
 /// functions and commands, each exported command with the range of its item (`{"name", "at"}`), and each diagnostic as `{"code", "summary", "at"}`, `at` its range in the declared units
-/// with the start's line and column (`{"start", "end", "line", "column"}`) or null. A checked verdict is a candidate
-/// for the check, never a grant.
+/// with the start's line and column (`{"start", "end", "line", "column"}`) or null. What is wrong in the text of an imported
+/// module has no place here, and its summary begins with that module, its version and the line, as in `cycles@3, line 12: `.
+/// A checked verdict is a candidate for the check, never a grant.
 ///
 /// # Safety
 ///
@@ -595,7 +602,9 @@ pub unsafe extern "C" fn m6e_diagnose(handle: *mut ShellEditor) -> i32 {
 
 /// Completes at `position`, in the declared units (EV1.3, `c600_editor::complete`). [`m6e_answer`] gives `{"prefix",
 /// "replace", "candidates"}`: the identifier's part before the position, the range a candidate replaces, and each
-/// candidate as `{"label", "kind"}`. A position the document refuses answers [`M6E_E_REFUSED`].
+/// candidate as `{"label", "kind"}`. In the quotes of an import the identifier is the module's whole name, and the candidates
+/// are the shipped modules (`module`), then the solver's own with their newest versions (`own_module`), each with the
+/// `heading` that it stands under. A position the document refuses answers [`M6E_E_REFUSED`].
 ///
 /// # Safety
 ///
@@ -653,7 +662,8 @@ pub unsafe extern "C" fn m6e_set_author(
 }
 
 /// Tells the library which texts the solver's imports by name use: `stands` (UTF-8 JSON, `stands_len` bytes) is the host's
-/// answer to `{"do": "stands"}` (`m6h_overlay_copies`), or empty when nothing stands in for a shipped module. The panel
+/// answer to `{"do": "stands"}` (`m6h_overlay_copies`), best with the text of the document, or empty when nothing stands in for
+/// a shipped module and no own module is known. The panel
 /// gives it before each diagnosis and check. Each copy is read with its whole record; anything else answers
 /// [`M6E_E_INVALID_ARGUMENT`] and changes nothing. An import by a digest never asks it.
 ///
@@ -666,7 +676,7 @@ pub unsafe extern "C" fn m6e_set_modules(handle: *mut ShellEditor, stands: *cons
     // SAFETY: the contract.
     unsafe {
         with_editor(handle, |editor| {
-            let (stands, identity) = imports::stands(utf8(stands, stands_len, "list of modules")?)
+            let (stands, identity) = imports::stands(utf8(stands, stands_len, "list of modules")?, &editor.stands)
                 .ok_or_else(|| invalid("this is not the host's list of the modules in use"))?;
             if editor.identity != identity {
                 editor.identity = identity;
@@ -686,9 +696,10 @@ pub unsafe extern "C" fn m6e_set_modules(handle: *mut ShellEditor, stands: *cons
 /// creates the module's candidate and activates nothing. [`m6e_answer`] gives `{"module", "entries", "candidate",
 /// "reference", "source", "active"}` in hex: the candidate's closure digest and check reference, which
 /// [`m6e_activate`] takes, the digest of the buffer's text, and the active version's digest or null. For a text with an
-/// import it has `imports` too, in the text's order: `{"alias", "module", "copy", "digest", "pinned"}`, with the shipped
-/// module, the name and the digest of the solver's copy that is used in its place (both null for the shipped text), and
-/// whether the import names its text by a digest.
+/// import it has `imports` too, in the text's order: `{"alias", "module", "copy", "digest", "pinned", "version"}`, with the
+/// shipped module, the name and the digest of the solver's copy that is used in its place (both null for the shipped text),
+/// whether the import alone says which text this is, by a digest or by a version, and the version of a module of the solver's
+/// library, which is null for a shipped one.
 ///
 /// # Safety
 ///
