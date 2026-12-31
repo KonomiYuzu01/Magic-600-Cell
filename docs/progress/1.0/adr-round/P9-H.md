@@ -15,9 +15,9 @@ number of turns and the picture along."
 crosses into the solve.
 
 **Files you own.** New `rust/c600-research/src/claims.rs` with one `pub mod` line in `lib.rs`, new `rust/c600-research/tests/claims.rs`. **The two rows `research.claim.make` and `research.claim.edit` come with another package (R0), so in this
-part you do not touch `panel/rows.rs`, the command table or the host.** Build the record, `make`, `edit`, `page` and `list` as functions over the panel's record store; joining them to rows and to the host is the second part, when asked.
+part you do not touch `panel/rows.rs`, the command table or the host.** Build the record, `make`, `edit`, `page` and `list` as functions over the panel's record store; joining them to rows and to the host is the second part, below.
 
-**The record** `research.claim/<id>`, id = `c` and a number counted per profile, never used again:
+**The record** `claim/<id>`, id = `c` and a number counted per profile, never used again:
 ```json
 {"format":"research-claim-1","sentence":"N falls by one at every repair of this kind","assumes":["…"],"tried":[{"text":"…","run":"research.run/…"}],
  "pictures":[{"digest":"…","caption":"…"}],"check":{"kind":"none"},"links":["research.obligation/…","c3"],
@@ -30,7 +30,7 @@ part you do not touch `panel/rows.rs`, the command table or the host.** Build th
 A check whose `claims` digest is not that of the present sentence and assumptions: not checked, with the line "The sentence was changed after the check." A run that failed, was stopped or is missing never reads as passed.
 
 **Must never happen.** "Pass", or its word in the model, without a run that is there, finished and made for this very sentence. A way from a claim back into a solve: no word, preview, target or macro can be taken from it. A claim that loses
-its origin by an edit: `origin` is written once and no edit reaches it. A deleted claim that something links to and that leaves a dead link without a word: it stays listed as put away. A text cut without saying so. A path of the solver's
+its origin by an edit: `origin` is written once and no edit reaches it. A deleted claim that something links to and that leaves a dead link without a word: it stays listed as put away (`{"away":true}` is an edit, and so is bringing it back). A text cut without saying so. A path of the solver's
 disk in a record: file names only.
 
 **Tests first.**
@@ -42,5 +42,14 @@ disk in a record: file names only.
 6. The words "Pass" and its kin occur in no string of `claims.rs` other than by the model's own function.
 
 **Checks on Linux** (no window needed): `cd rust && cargo test --locked --offline -p c600-research -p c600-evidence -p c600-archive`, `cargo fmt`, `cargo clippy -D warnings` for what you touched.
+
+**Second part, when R0's rows are pushed** (merge `origin/claude/k2-adr-r0` into your branch).
+- The rows stand in `panel/rows.rs` (`ROWS`, 13 then): `research.claim.make {claim: ClaimText, origin: ClaimOrigin?}` and `research.claim.edit {claim: ClaimRef, edit: ClaimText}`; no token, no gate, undo `none`. `ClaimRef` is `{"record":"claim/c3","version":n}`, and `version` is the claim's `revision`. The researcher's own scripts, the
+  palette and keys may call both, as the other research rows (ADR-D02.1); a session of the solving profile never.
+- Serve both in `panel/host.rs`: one record in one write; a refusal writes nothing.
+- Reading without a new row or C function: `research.claims` without `group` gains the member `own`, which is `list`; with `group` = `claim/c3` it answers `page`. The answers on shipped claims stay byte for byte.
+- Pictures: the window grants the file with `m6h_research_grant_read` under the name `picture/<digest>`; the row checks PNG, digest and at most 16 MiB, copies it to `pictures/<digest>.png` in the research session's folder, and only then writes the record. A picture that is gone or changed reads "missing".
+- Files: `panel/{host,rows}.rs`, `renderer/bridge/host/src/research.rs`, `rust/c600-research/tests/{panel,claims}.rs`, the host's research tests. Tests: all four functions through the rows and after a reopen; a stop before and after the picture and before and after the record; a wrong digest, a file above the limit, no PNG; a call from an own
+  script, and the same call in a solving session refused; no answer of a claim holds a word, a preview or a macro.
 
 **Report.** Branch and last commit; the public functions of `claims.rs` with their types; which words you took for the verdict and from where; what the second part needs from R0 and from the host; anything in this brief that turned out wrong.
