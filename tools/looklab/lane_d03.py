@@ -12,7 +12,9 @@ CHECKS = (
 ALSO = {
     "d03-ui": (r"LOOKLAB_D03_HISTORY_OUTLINE entries=[1-9]\d* outlined=[1-9]\d*",
                # K2 gap package 7b: the draft's field, its preview key and the narrow preview (app/Live/K2DraftUi.cs).
-               r"LOOKLAB_K2_DRAFT_UI_PASS"),
+               r"LOOKLAB_K2_DRAFT_UI_PASS",
+               # The one finder and its forms, by keys and clicks (app/Live/D03UiA.cs).
+               r"LOOKLAB_K2_FINDER_UI_PASS ctrlk=1 form=1 prereq=1 unified=1 presses=[1-9]\d"),
     # F2, F27 and F32: tooltips; F13, F15 and F22: the docks and the views' feet.
     "k2-numbers": (r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS", r"LOOKLAB_K2_WORDS_PASS texts=[1-9]\d{4} caps=[1-9]\d{2}"),
 }

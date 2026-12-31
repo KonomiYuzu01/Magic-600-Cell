@@ -445,7 +445,8 @@ internal static partial class Program
         var all = Caps(none);
         var disclosure = new KeyDisclosure();
         Check(!disclosure.On && ReferenceEquals(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), all), "disclosure changes the map before any level opened a key");
-        Binding find = keys.Bindings.Single(b => b.Command == "command.find" && b.Context == Keymap.Global && b.Argument == null);
+        // Q3.2 adds Ctrl+K beside Space on command.find; Space is its unshifted key cap.
+        Binding find = keys.Bindings.Single(b => b.Command == "command.find" && b.Context == Keymap.Global && b.Argument == null && b.Key == "Space");
         Check(Cap(all, find.Key).State == KeyCapState.Bound, "the find key is not bound here");
         // Another key bound here, as the map resolves it.
         Binding other = all.SelectMany(row => row).Where(c => c.State == KeyCapState.Bound && c.Context == Keymap.Global && c.Key != find.Key)
@@ -746,7 +747,7 @@ internal static partial class Program
         string[] here = { Keymap.Global };
         Check(keys.Resolve("T", here) == null && keys.Resolve("D", here) == null, "T or D is still bound");
         Check(keys.Bindings.All(b => b.Command != "density.preset.set") && keys.KeysFor("theme.select", "next").Length == 0, "theme or density still has a single key");
-        Check(keys.Bindings.Count(b => b.Command == "command.find") == 1 && keys.KeysFor("command.find", null) == "Space", "the finder does not have one key, Space");
+        Check(keys.Bindings.Count(b => b.Command == "command.find") == 2 && keys.KeysFor("command.find", null) == "Space, Ctrl+K", "the finder does not have Space and Ctrl+K");
         // Every other default binding stands as it was.
         foreach (Binding was in defaults.Bindings)
             if (was.Command != "workspace.set" && !(was.Context == Keymap.Global && (was.Key == "T" || was.Key == "D")))

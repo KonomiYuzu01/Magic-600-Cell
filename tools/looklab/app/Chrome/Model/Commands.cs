@@ -252,6 +252,13 @@ public sealed class Keymap
             .FirstOrDefault(keys => keys.Length > 0) ?? Array.Empty<string>());
 }
 
+public sealed record PalettePrerequisite(string Reason, string ButtonLabel, string Command, string? Argument = null);
+
+public sealed record FinderEntry(string Kind, string Label, string Detail, string Command, string? Argument, string? Help = null);
+
+// What a search found: the entries that the list wants, and how many of a kind match where not all of them are given.
+public sealed record FinderFound(IReadOnlyList<FinderEntry> Entries, IReadOnlyDictionary<string, int> Totals);
+
 public sealed record PaletteRow(string Command, string? Argument, string Label, string Location, string Keys, string? Unavailable, string Help, bool Pinned)
 {
     public string Id => Command + "|" + (Argument ?? "");
@@ -261,6 +268,11 @@ public sealed record PaletteRow(string Command, string? Argument, string Label, 
     public string? Shipped { get; init; }
     // ADR-D03.9 (A19): the row is a setting whose value differs from its default; the palette marks it.
     public bool Changed { get; init; }
+    public string KindTag { get; init; } = "Command";
+    public bool IsMore { get; init; }
+    // A pin and an alias are for a row that the list has by itself; what a search found is found by its name again.
+    public bool Keeps => !IsMore && KindTag is "Command" or SettingTag;
+    public const string SettingTag = "Setting";
 }
 
 // The palette's rows (ADR-D01.18). A query only filters; the order comes from the solver's own pins, recency
@@ -377,7 +389,7 @@ public sealed class PaletteModel
     {
         string id = SettingsList.Row + "|" + setting.Id;
         return new PaletteRow(SettingsList.Row, setting.Id, setting.Line, SettingsList.Group + ": " + setting.Area, KeysOf(SettingsList.Row, setting.Id), unavailable(SettingsList.Row, setting.Id),
-            setting.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = setting.Words, Changed = setting.Differs };
+            setting.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = setting.Words, Changed = setting.Differs, KindTag = "Setting" };
     }
 
     // ADR-D03 A22 (ADR-D01.18; D03-L-08): opened over a selection, the palette lists the rows valid for it, each with
@@ -613,8 +625,9 @@ public sealed class PaletteModel
         if (text.StartsWith('>') || CallLine.Read(text, registry) is not { } call) return null;
         bool begun = Form(call.Command)?.Begun(call.Argument) is { Count: > 0 };
         if (!CallLine.IsForm(text) && !begun && (call.Argument == null || Rows(text).Count > 0)) return null;
-        // A recording's name keeps its quotes.
-        return "> " + (call.Argument != null && RecordingCall.Is(call.Command) ? CallLine.Echo(call.Command, call.Argument) : call.Command + (call.Argument == null ? "" : " " + call.Argument));
+        if (call.Argument != null && RecordingCall.Is(call.Command)) return "> " + CallLine.Echo(call.Command, call.Argument);
+        string plain = "> " + call.Command + (call.Argument == null ? "" : " " + call.Argument);
+        return CallLine.Read(plain, registry) == call ? plain : "> " + CallLine.Echo(call.Command, call.Argument);
     }
 
     // The palette's list for the text in its field (ADR-D01.18): a search, or typed mode's rows.
@@ -627,14 +640,15 @@ public sealed class PaletteModel
             // The acceptance run of 8 December 2026 (A1 b): where the search finds nothing, a filter that ends in the
             // argument of a row it names lists that row with its argument (WithArgument).
             IReadOnlyList<PaletteRow> found = Rows(text);
-            if (found.Count == 0) return WithArgument(text) ?? found;
-            // K2 P0 (R5 of ADR-D03's acceptance): a search that ends in the first words of a row's argument ("buffer b")
-            // lists that row, which still asks for the rest, before every ranked step, so that Enter runs none of them. Where
-            // such a text is a row's whole alias, it names that row, which then comes first. Any other search keeps its ranking.
-            string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            PaletteRow? begun = found.FirstOrDefault(r => r.Argument == null && Lacks(r) && Given(text, r) != null);
-            PaletteRow? first = begun == null ? null : found.FirstOrDefault(r => r.Alias != null && r.Alias.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(words, StringComparer.OrdinalIgnoreCase)) ?? begun;
-            return first == null || first == found[0] ? found : found.Where(r => r != first).Prepend(first).ToArray();
+            if (found.Count == 0) found = WithArgument(text) ?? found;
+            else
+            {
+                string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                PaletteRow? begun = found.FirstOrDefault(r => r.Argument == null && Lacks(r) && Given(text, r) != null);
+                PaletteRow? first = begun == null ? null : found.FirstOrDefault(r => r.Alias != null && r.Alias.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(words, StringComparer.OrdinalIgnoreCase)) ?? begun;
+                if (first != null && first != found[0]) found = found.Where(r => r != first).Prepend(first).ToArray();
+            }
+            return Finder == null || Filtering || string.IsNullOrWhiteSpace(text) ? found : Unified(text, found);
         }
         // Typed mode: "> command.id argument" names one row exactly. A call's several arguments reach the row joined.
         if (CallLine.Read(text, registry) is { } call)
@@ -649,6 +663,114 @@ public sealed class PaletteModel
         if (parts.Length == 0) return Array.Empty<PaletteRow>();
         return All("").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();
     }
+
+    private readonly Dictionary<string, int> expandedKinds = new(StringComparer.Ordinal);
+    private string lastFinderQuery = "";
+    private Dictionary<string, IReadOnlyList<string>> kept = new(StringComparer.Ordinal);
+    public static readonly IReadOnlyList<string> KindOrder = Array.AsReadOnly(new[] { "Command", "Piece", "Place", "Cap", "Script", "Macro", "Help", "Setting" });
+    public const int KindLimit = 4, KindStep = 100;
+    public const string MoreCommand = "finder.more";
+    public Func<PaletteRow, string?, PalettePrerequisite?>? Prerequisite { get; set; }
+    // What is found for a text, given how many rows of a kind the list wants (Wanted).
+    public Func<string, Func<string, int>, FinderFound>? Finder { get; set; }
+    public Func<FormFieldSpec, string, IReadOnlyList<string>>? Complete { get; set; }
+
+    public int Wanted(string kind) => expandedKinds.TryGetValue(kind, out int more) ? more : KindLimit;
+    public void ExpandKind(string kind) => expandedKinds[kind] = Wanted(kind) + KindStep;
+    public bool IsExpanded(string kind) => expandedKinds.ContainsKey(kind);
+    public void ResetExpanded() { expandedKinds.Clear(); lastFinderQuery = ""; }
+
+    // Where a row stands in a list that was made again: a run ranks it anew, so its number says nothing. A row that the list has no
+    // more comes back first in it: what stands under a row stands under that row and no other.
+    public static (IReadOnlyList<PaletteRow> Rows, int At) Standing(IReadOnlyList<PaletteRow> rows, PaletteRow row)
+    {
+        for (int i = 0; i < rows.Count; i++) if (rows[i].Id == row.Id) return (rows, i);
+        return (rows.Prepend(row).ToArray(), 0);
+    }
+
+    // What was typed into the forms of this opening, by row: a form that went away without a run has it again when it comes back.
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Kept => kept;
+    public void Keep(PaletteForm form) => kept[form.Row.Id] = form.Values.ToArray();
+    public void KeepAll(IReadOnlyDictionary<string, IReadOnlyList<string>> values) => kept = new(values, StringComparer.Ordinal);
+    public void ForgetForms() => kept = new(StringComparer.Ordinal);
+
+    private IReadOnlyList<PaletteRow> Unified(string query, IReadOnlyList<PaletteRow> commands)
+    {
+        if (!string.Equals(query, lastFinderQuery, StringComparison.Ordinal)) { expandedKinds.Clear(); lastFinderQuery = query; }
+        var byKind = new Dictionary<string, List<PaletteRow>>(StringComparer.Ordinal);
+        foreach (PaletteRow row in commands)
+        {
+            if (!byKind.TryGetValue(row.KindTag, out List<PaletteRow>? list)) byKind[row.KindTag] = list = new();
+            list.Add(row);
+        }
+        FinderFound found = Finder!(query, Wanted);
+        foreach (FinderEntry entry in found.Entries)
+        {
+            if (!registry.Commands.ContainsKey(entry.Command)) continue;
+            if (!byKind.TryGetValue(entry.Kind, out List<PaletteRow>? list)) byKind[entry.Kind] = list = new();
+            list.Add(new PaletteRow(entry.Command, entry.Argument, entry.Label, entry.Detail, KeysOf(entry.Command, entry.Argument), unavailable(entry.Command, entry.Argument), entry.Help ?? "", false) { KindTag = entry.Kind });
+        }
+        var result = new List<PaletteRow>();
+        foreach (string kind in KindOrder)
+        {
+            if (!byKind.TryGetValue(kind, out List<PaletteRow>? group) || group.Count == 0) continue;
+            int shown = Math.Min(group.Count, Wanted(kind)), rest = Math.Max(group.Count, found.Totals.GetValueOrDefault(kind)) - shown;
+            result.AddRange(group.Take(shown));
+            if (rest > 0) result.Add(new PaletteRow(MoreCommand, kind, FormattableString.Invariant($"More {KindPlural(kind)} ({rest:N0} more)"), kind, "", null, rest > KindStep ? $"Shows the next {KindStep}" : "Shows them all", false) { KindTag = kind, IsMore = true });
+        }
+        return result;
+    }
+
+    private static string KindPlural(string kind) => kind switch
+    {
+        "Command" => "commands", "Piece" => "pieces", "Place" => "places", "Cap" => "caps",
+        "Script" => "scripts", "Macro" => "macros", "Help" => "help topics", "Setting" => "settings",
+        _ => kind.ToLowerInvariant() + "s",
+    };
+
+    private static bool IsArgumentReason(string reason) =>
+        !reason.Contains("not in this build", StringComparison.OrdinalIgnoreCase) &&
+        (reason.StartsWith("it needs ", StringComparison.OrdinalIgnoreCase)
+            || reason.StartsWith("it takes ", StringComparison.OrdinalIgnoreCase)
+            || reason.StartsWith("give a ", StringComparison.OrdinalIgnoreCase));
+
+    // A "... first" leads to where the reason is met and by itself changes no puzzle, no solve and no file, whoever offers it: Enter
+    // on the row and Enter again would run it. Where only such a row meets the reason, the reason alone is said.
+    public bool MayLead(string command) => registry.Commands.TryGetValue(command, out ChromeCommand? row) && row.Kind is "view" or "query" or "workspace";
+    public PalettePrerequisite? NeedsFirst(PaletteRow row, string? why = null) => Offered(row, why) is { } first && MayLead(first.Command) ? first : null;
+
+    private PalettePrerequisite? Offered(PaletteRow row, string? why)
+    {
+        if (row.IsMore) return null;
+        string? reason = why ?? Why(row);
+        if (Prerequisite?.Invoke(row, reason) is { } custom) return custom;
+        if (string.IsNullOrEmpty(reason)) return null;
+        PalettePrerequisite? Make(string label, string command, string? argument = null) =>
+            registry.Commands.ContainsKey(command) ? new PalettePrerequisite(reason, label, command, argument) : null;
+        if (reason == HistoryViews.NotOpen || (reason.Contains("history", StringComparison.OrdinalIgnoreCase) && (reason.Contains("not open", StringComparison.OrdinalIgnoreCase) || reason.Contains("no history", StringComparison.OrdinalIgnoreCase))))
+            return Make("Open History first", HistoryViews.OpenRow) ?? Make("Open History first", "history.show", "moves");
+        if (reason == ExploreState.CommitRefusal || (reason.Contains("explore", StringComparison.OrdinalIgnoreCase) && reason.Contains("paused", StringComparison.OrdinalIgnoreCase)))
+            return Make("Leave Explore first", "explore.set", "off");
+        if (reason == LiveSeatHold.NoCap || reason.Contains("no cap is named", StringComparison.OrdinalIgnoreCase))
+            return Make("Name a cap first", SampleArguments.CapRow);
+        if (reason == SolveMacros.NeedsMacro)
+            return Make("Open Library first", SolveMacros.OpenRow);
+        return null;
+    }
+
+    public bool OpensForm(PaletteRow row, string? why = null)
+    {
+        if (row.IsMore || NeedsFirst(row, why) != null) return false;
+        string? reason = why ?? Why(row);
+        if (Lacks(row) && reason == null) return true;
+        if (row.Argument == null && reason != null && IsArgumentReason(reason) && registry.Commands.TryGetValue(row.Command, out ChromeCommand? cmd))
+            return PaletteForm.FieldsOf(cmd, Form(row.Command)).Count > 0;
+        return false;
+    }
+
+    public PaletteForm? OpenForm(PaletteRow row, string queryKept) =>
+        registry.Commands.TryGetValue(row.Command, out ChromeCommand? cmd)
+            ? PaletteForm.Open(row, cmd, Form(row.Command), queryKept, Given(queryKept, row), kept.GetValueOrDefault(row.Id)) : null;
 
     public string Store() => string.Join("\n", pins.Select(p => "pin|" + p).Concat(aliases.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => "alias|" + a.Key + "|" + a.Value))
         .Concat(uses.OrderBy(u => u.Key, StringComparer.Ordinal).Select(u => $"use|{u.Key}|{u.Value.Count.ToString(CultureInfo.InvariantCulture)}|{u.Value.Last.ToString(CultureInfo.InvariantCulture)}")));
@@ -833,8 +955,8 @@ public static class CallLine
                 parts.Add(last.Length >= 2 && last[0] == '"' && last[^1] == '"' && last.IndexOf('"', 1) == last.Length - 1 ? last.Substring(1, last.Length - 2) : last);
                 break;
             }
-            int start = at; string word;
-            if (text[at] == '"')
+            int start = at; string word; bool quoted = text[at] == '"';
+            if (quoted)
             {
                 int close = Closing(text, at + 1); if (close < 0) return null;
                 word = Unescape(text.Substring(at + 1, close - at - 1)); at = close + 1;
@@ -846,7 +968,7 @@ public static class CallLine
                 while (at < text.Length && text[at] != separator) at++;
                 word = text.Substring(start, at - start).Trim();
             }
-            if (word.Length == 0 && separator != ' ') return null;
+            if (!quoted && word.Length == 0 && separator != ' ') return null;
             parts.Add(word);
             if (at < text.Length && text[at] == separator) at++;
         }
@@ -985,4 +1107,80 @@ public static class LongLists
     // Which History entries, by their place from the newest, are built for this scroll offset.
     public static (int First, int Count) History(int entries, double rowHeight, double offset, double viewHeight) =>
         entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight > 0 ? viewHeight : rowHeight * Unlaid) : (0, Math.Max(0, entries));
+}
+
+public static class FinderSources
+{
+    // Asked at each key, so it makes only the rows that the list wants and counts the others. `names` gives the first names that begin
+    // as a text does, and how many do (PlaceNames.Beginning).
+    public static FinderFound Search(string query, Func<string, int> wanted, Func<string, int, (IReadOnlyList<string> Names, int Total)>? names = null, Func<int, string>? capLabel = null,
+        IEnumerable<(string Word, string Name)>? scripts = null, IEnumerable<string>? macros = null, HelpCatalog? help = null)
+    {
+        string q = (query ?? "").Trim();
+        var entries = new List<FinderEntry>(); var totals = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (q.Length == 0) return new(entries, totals);
+        string[] terms = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        // The view that is named after a name goes with each row of it.
+        (string objName, string? view) = SolveFind.Read(q);
+        string bare = objName.TrimStart('@'), turn = view == null ? "" : " " + view;
+        var (begun, total) = names?.Invoke(bare, Math.Max(wanted("Piece"), wanted("Place"))) ?? (Array.Empty<string>(), 0);
+        // A whole name that the places do not have, or that is typed before they are read, is the host's to answer.
+        if (ArgumentReader.Read(ArgumentReader.ObjectName, bare) != null && !begun.Any(name => name.Equals(bare, StringComparison.OrdinalIgnoreCase) || name.EndsWith("." + bare, StringComparison.OrdinalIgnoreCase)))
+            (begun, total) = (begun.Prepend(bare).ToArray(), total + 1);
+        void Objects(string kind, string mark)
+        {
+            foreach (string name in begun.Take(wanted(kind))) entries.Add(new FinderEntry(kind, mark + name, kind.ToLowerInvariant(), Found.Row, mark + name + turn, $"Locate {kind.ToLowerInvariant()} {mark}{name}"));
+            totals[kind] = total;
+        }
+        if (!objName.StartsWith('@')) Objects("Piece", "");
+        Objects("Place", "@");
+
+        string? capDigits = CapPrompt.Digits(q);
+        if (capDigits == null && terms.Length == 1 && terms[0].Equals("cap", StringComparison.OrdinalIgnoreCase)) capDigits = "";
+        else if (capDigits == null && terms.Length == 2 && terms[0].Equals("cap", StringComparison.OrdinalIgnoreCase))
+            capDigits = CapPrompt.Digits(terms[1]) ?? (terms[1].All(char.IsDigit) && terms[1].Length > 0 ? terms[1] : null);
+        if (capDigits != null)
+        {
+            int caps = 0, most = wanted("Cap");
+            for (int c = 0; c < CapLayout.Caps; c++)
+            {
+                if (!(c + 1).ToString(CultureInfo.InvariantCulture).StartsWith(capDigits, StringComparison.Ordinal) || ++caps > most) continue;
+                string cell = CapNaming.Cell(c);
+                entries.Add(new FinderEntry("Cap", capLabel != null ? capLabel(c) : cell, "cap", SampleArguments.CapRow, cell, Help: "Name cap " + cell));
+            }
+            totals["Cap"] = caps;
+        }
+
+        // A script that is open is the row that opens a file, with the word of its tab, so it is refused and recorded as that row is.
+        if (scripts != null)
+            foreach (var (word, name) in scripts)
+                if (MatchesName(name, terms))
+                    entries.Add(new FinderEntry("Script", name, "script", "file.document.open", word, Help: "Open script " + name));
+
+        if (macros != null)
+            foreach (string macro in macros)
+                if (MatchesName(macro, terms))
+                    entries.Add(new FinderEntry("Macro", macro, "macro", SolveMacros.SelectRow, macro, Help: "Select macro " + macro));
+
+        if (help != null)
+            foreach (HelpLevel level in help.Levels)
+                foreach (HelpTopic topic in level.Terms)
+                    if (MatchesName(topic.Title + " " + topic.Id, terms))
+                        entries.Add(new FinderEntry("Help", topic.Title, level.Name, "help.open", topic.Id, Help: topic.Text));
+
+        return new(entries, totals);
+    }
+
+    // The names that a form's field takes, for what is typed in it. A field for a number of the sample (p####, pc####) takes none of
+    // them, and one that takes a place alone, or in which an @ is typed, takes the place's.
+    public static IReadOnlyList<string> Names(FormFieldSpec field, string typed, Func<string, int, (IReadOnlyList<string> Names, int Total)> names)
+    {
+        if (field.Kind.TrimEnd('?') != ArgumentReader.ObjectName) return Array.Empty<string>();
+        string mark = typed.StartsWith('@') || field.Placeholder.StartsWith('@') ? "@" : "";
+        return names(typed.TrimStart('@'), PaletteForm.CompletionsShown).Names.Select(name => mark + name).ToArray();
+    }
+
+    private static bool MatchesName(string text, string[] terms) =>
+        terms.All(term => text.Contains(term, StringComparison.OrdinalIgnoreCase));
 }

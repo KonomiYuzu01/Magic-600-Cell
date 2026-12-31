@@ -120,7 +120,7 @@ internal static partial class Program
         }
         SolveFind cell = K2FindOpen("C3"); Equal(cell.Step((_, _) => K2FindSays(K2FindTold("find cell", "C3")), (_, _) => throw new Exception("a cell is shown")), ("C3 is neither a piece nor a place", true));
         string own = Repo(K2FindOwn);
-        Check(!Regex.IsMatch(own, @"\.Send(On)?\(|InvokeOn|KeyDown|target\.current|buffer\.assign|orbit\.switch|FilterContext|ShellAdapters\.(?!Strip\.Places|Find\b|Filters\.Orbit\b)\w+\."), "finding writes to the session");
+        Check(!Regex.IsMatch(own, @"\.Send(On)?\(|InvokeOn|KeyDown|target\.current|buffer\.assign|orbit\.switch|FilterContext|ShellAdapters\.(?!Strip\.Places|Find\b|Filters\.Orbit\b|Services\b|Macros\.KnownNames\b)\w+\."), "finding writes to the session");
         Check(!Regex.IsMatch(own + Read("app/Chrome/Model/SolveFind.cs"), @"\b(best|suggest\w*|did you mean|closest|OrderBy\w*)\b", RegexOptions.IgnoreCase), "finding ranks or offers");
     }
 
@@ -221,8 +221,8 @@ internal static partial class Program
     private static void K2FindTheWindowKeepsToTheRules()
     {
         string own = Repo(K2FindOwn); Check(Repo("renderer/shell/project/ShellAdapters.cs").Contains(", Find", StringComparison.Ordinal), "the package has no seat");
-        // The field stands only while nothing is selected, runs the same row as the palette, and hands on what was typed.
-        K2P4InOrder(own, "the field", "\"Find a piece or a place\"", "seat.Run(Found.Row, name, UserEvent.Click(\"find field\"))", "field.Visible = strip.Model.Piece == null;", "field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize", "strip.Tools.AddChild(field);");
+        // The field stands only while nothing is selected, and opens the unified finder carrying what was typed.
+        K2P4InOrder(own, "the field", "\"Find (Ctrl+K)\"", "PlainField.Asks(field, (text, byKeyboard) => OpenUnified(seat, text, byKeyboard));", "field.Visible = strip.Model.Piece == null;", "field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize", "strip.Tools.AddChild(field);");
         // A place ends with the next click, and Local frames its cell only while no piece is selected.
         K2P4InOrder(own, "a step", "public void Step(ulong adopted)", "Clicked();", "Ring(seat);", "if (D02.ShellPick.Clicks != _clicks) { _find.Drop();"); Check(Repo("renderer/shell/project/D02/ShellLocal.cs").Contains("ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell", StringComparison.Ordinal), "Local does not frame a found place");
         // Off and in the sample it is not there, and a solve that is closed or another one takes it along.

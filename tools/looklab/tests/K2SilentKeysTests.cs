@@ -163,7 +163,7 @@ internal static partial class Program
         Sequence(refused.OrderBy(k => k, StringComparer.Ordinal), SilentRefusedRows, "a refused row's key without words: " + string.Join(" ", refused));
     }
 
-    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B F F1 F2 F3 F6 G H M N P Shift+Enter Shift+N Shift+Slash Shift+V Space U V Y".Split(' ');
+    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N P Shift+Enter Shift+N Shift+Slash Shift+V Space U V Y".Split(' ');
 
     private static void K2SilentEnterSaysWhatIsInTheWay()
     {

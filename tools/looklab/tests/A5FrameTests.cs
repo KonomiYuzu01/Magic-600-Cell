@@ -70,12 +70,12 @@ internal static partial class Program
         Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.local.configure");
         Check(keys.Resolve("R", new[] { "global" }) == null && keys.Resolve("F1", new[] { "local-view", "global" }) is { Command: "help.open", Argument: null }, "context fallback");
         Check(keys.Resolve("Shift+Slash", new[] { "global" }) is { Command: "help.open", Argument: HelpCatalog.Keys }, "shortcut sheet binding");
-        Equal(keys.KeysFor("command.find", null), "Space"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");
+        Equal(keys.KeysFor("command.find", null), "Space, Ctrl+K"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");
         // User overrides are a second file: rebind, add and remove without touching the defaults.
         string overrides = "{\"format\":\"magic600-design-keymap\",\"version\":1,\"radials\":{},\"bindings\":[{\"key\":\"F1\",\"context\":\"global\",\"command\":\"command.find\"}," +
             "{\"key\":\"Space\",\"context\":\"global\",\"command\":\"\"},{\"key\":\"Ctrl+K\",\"context\":\"global\",\"command\":\"command.find\"}]}";
         Keymap mine = Keymap.Parse(overrides, registry, keys);
-        Equal(mine.KeysFor("command.find", null), "F1, Ctrl+K"); Equal(mine.KeysFor("help.open", HelpCatalog.Keys), "Shift+Slash"); Equal(keys.KeysFor("command.find", null), "Space");
+        Equal(mine.KeysFor("command.find", null), "F1, Ctrl+K"); Equal(mine.KeysFor("help.open", HelpCatalog.Keys), "Shift+Slash"); Equal(keys.KeysFor("command.find", null), "Space, Ctrl+K");
         Check(mine.Resolve("Space", new[] { "global" }) == null && mine.Radials.Count == keys.Radials.Count, "override");
         foreach ((string from, string to, string name) in new[] {
             ("\"key\": \"Ctrl+Alt+Z\"", "\"key\": \"Alt+Ctrl+Z\"", "Alt+Ctrl+Z"), ("\"key\": \"Space\"", "\"key\": \"F1\"", "F1"),

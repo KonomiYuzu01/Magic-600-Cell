@@ -73,6 +73,11 @@
       "command": "command.find"
     },
     {
+      "key": "Ctrl+K",
+      "context": "global",
+      "command": "command.find"
+    },
+    {
       "key": "Shift+Slash",
       "context": "global",
       "command": "help.open",
