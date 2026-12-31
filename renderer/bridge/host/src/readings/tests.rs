@@ -17,6 +17,7 @@ use c600_tools::workspace;
 use super::*;
 
 mod find;
+mod locks;
 mod piece;
 
 const SECRET: [u8; 32] = [7; 32];

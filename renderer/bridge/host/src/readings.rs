@@ -24,7 +24,9 @@
 //! | `{"read": "solve.piece", "piece", "before", "limit"}` | the page of a piece: `readings/piece.rs` |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
-//! | `solve.goals`, `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
+//! | `{"read": "solve.locks"}` | `{"policy", "layers": [layer, ...], "omitted"}`: `readings/locks.rs` |
+//! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
+//! | `solve.goals`, `solve.tree`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
 //!
 //! ## An answer
 //!

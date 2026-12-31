@@ -15,6 +15,8 @@ use c600_kernel::Kernel;
 
 const SECRET: [u8; 32] = [7; 32];
 
+const LAYER: &str = r#"{"holds": {"groups": [], "orbits": [1], "pieces": [], "places": []}, "name": "n", "on": true}"#;
+
 /// The rows with arguments of their forms. `built` is for the package that builds a row: it then has tests of its own.
 const ROWS: [(&str, &str, bool); 20] = [
     ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, false),
@@ -25,9 +27,9 @@ const ROWS: [(&str, &str, bool); 20] = [
     ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, false),
     ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, false),
     ("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 0, "name": "n"}"#, false),
-    ("protection.layer.save", r#"{"holds": {"orbits": [1]}, "name": "n", "on": true}"#, false),
-    ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, false),
-    ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, false),
+    ("protection.layer.save", LAYER, true),
+    ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, true),
+    ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, true),
     ("solve.plan.set", r#"{"plan": []}"#, false),
     (
         "solve.plan.take",
@@ -47,8 +49,9 @@ const ROWS: [(&str, &str, bool); 20] = [
 /// researcher's, by their hand and by their scripts.
 const CLAIMS: [&str; 2] = ["research.claim.make", "research.claim.edit"];
 
-/// The rows whose words or numbers no recording keeps. The locks and the steps of the desk history are not among them.
-const UNRECORDED: [&str; 10] = [
+/// The rows whose words or numbers no recording keeps: a layer's version means nothing in another solve. The steps of the
+/// desk history are not among them.
+const UNRECORDED: [&str; 13] = [
     "session.branch.open",
     "session.branch.name",
     "session.branch.take",
@@ -57,6 +60,9 @@ const UNRECORDED: [&str; 10] = [
     "solve.goal.name",
     "solve.goal.end",
     "recording.stretch.set",
+    "protection.layer.save",
+    "protection.layer.switch",
+    "protection.layer.remove",
     "solve.plan.set",
     "file.box.set",
 ];
@@ -475,20 +481,22 @@ fn no_entry_takes_the_place_of_the_solvers_rows() {
     }
 }
 
-/// A recording keeps the locks, the steps of the desk history and their undo and redo, and none of the solver's words.
+/// A recording keeps the steps of the desk history and their undo and redo, the solver's blocks, and none of the solver's
+/// words and locks.
 #[test]
 fn a_recording_keeps_the_desks_steps_and_no_words() {
     let mut f = fixture();
     let started = f.press(RECORDING_START_ROW, json::object([("name", text("r"))]));
     assert!(matches!(started.status, Status::Completed(_)), "{:?}", started.status);
-    for (id, args, _) in ROWS {
+    for (id, args) in ROWS.into_iter().map(|(id, args, _)| (id, args)).chain(OLDER) {
         f.press(id, parse(args));
     }
     f.press(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
     let kept: Vec<&str> =
         f.layer.recording("r").expect("the recording").steps.iter().map(|step| step.row.as_str()).collect();
-    let expected: Vec<&str> = ROWS.iter().map(|row| row.0).filter(|id| !UNRECORDED.contains(id)).collect();
-    assert_eq!(kept, expected);
+    let older = ["block.add_current", "block.add_home", "block.remove"];
+    let expected = ROWS.iter().map(|row| row.0).filter(|id| !UNRECORDED.contains(id)).chain(older);
+    assert_eq!(kept, expected.collect::<Vec<_>>());
 }
 
 /// The references name one version of one record under the prefix of their kind, the open types take an object or a
@@ -522,7 +530,29 @@ fn the_rounds_arguments_have_closed_forms() {
             cases.push((ty, bad, false));
         }
     }
-    for ty in ["LayerMembers", "PlanEdits", "SocketList", "ClaimText", "ClaimOrigin"] {
+    let members = |places: &str, groups: &str, orbits: &str| {
+        format!(r#"{{"groups": [{groups}], "orbits": [{orbits}], "pieces": [{places}], "places": [{places}]}}"#)
+    };
+    for good in [members("", "", ""), members("0, 177119", r#""set/a", "block/home""#, "0, 34")] {
+        cases.push(("LayerMembers", good, true));
+    }
+    let many: Vec<String> = (0..2_049).map(|n| n.to_string()).collect();
+    for bad in [
+        "{}".to_owned(),
+        "[]".to_owned(),
+        "null".to_owned(),
+        members("177120", "", ""),
+        members("-1", "", ""),
+        members("\"1\"", "", ""),
+        members("", "1", ""),
+        members("", "", "35"),
+        members(&many.join(", "), "", ""),
+        r#"{"groups": [], "orbits": [], "pieces": []}"#.to_owned(),
+        r#"{"groups": [], "more": [], "orbits": [], "pieces": [], "places": []}"#.to_owned(),
+    ] {
+        cases.push(("LayerMembers", bad, false));
+    }
+    for ty in ["PlanEdits", "SocketList", "ClaimText", "ClaimOrigin"] {
         let most = 256 * 1024;
         for good in ["{}".to_owned(), "[]".to_owned(), r#"{"a": [1]}"#.to_owned(), list(most - 4)] {
             cases.push((ty, good, true));

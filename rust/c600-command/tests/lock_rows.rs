@@ -1,0 +1,990 @@
+//! The layers of locks (ADR-D01.65, revision 7): the rows that keep, switch and take away a layer, every way that changes
+//! the puzzle against a closed one, and what the window reads of them. What must never happen:
+//!
+//! - A change of the puzzle, by whatever way, that moves something a closed layer holds.
+//! - A layer that lets something pass because nobody can say what it holds.
+//! - A layer that is opened or closed by the program, by a script, or by a step back or forward of either history.
+//! - A refused change that leaves a preview, a token or a record changed.
+//! - A set that a closed layer holds changes.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use c600_command::{
+    code, draft_args, Caller, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Overlay,
+    Provenance, Receipt, RecordValue, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
+    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SET_SAVE_RECORD, TWIST_ROW,
+};
+use c600_jumble::{codes::PIECE_WOULD_MOVE, twist::Menu, Context};
+use c600_kernel::json::{self, Value};
+use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+use c600_kernel::{Kernel, ProtectedSet, Snapshot};
+
+const SAVE: &str = "protection.layer.save";
+const SWITCH: &str = "protection.layer.switch";
+const REMOVE: &str = "protection.layer.remove";
+const RESTORE: &str = "session.checkpoint.restore";
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn kernel() -> Arc<Kernel> {
+    static KERNEL: OnceLock<Arc<Kernel>> = OnceLock::new();
+    KERNEL.get_or_init(|| Arc::new(Kernel::load(&repository().join("assets")).unwrap())).clone()
+}
+
+fn ctx() -> Arc<Context> {
+    static CTX: OnceLock<Arc<Context>> = OnceLock::new();
+    CTX.get_or_init(|| Arc::new(Context::load(&repository().join("assets")).unwrap())).clone()
+}
+
+fn menu() -> &'static Menu {
+    static MENU: OnceLock<Menu> = OnceLock::new();
+    MENU.get_or_init(read_menu)
+}
+
+fn read_menu() -> Menu {
+    let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    Menu::from_record(&ctx(), json::parse(&fixture).unwrap().get("menu").unwrap()).unwrap()
+}
+
+fn secret() -> Secret {
+    Secret::fixed([7; 32])
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.to_owned())
+}
+
+fn number(n: u64) -> Value {
+    Value::Int(n as i64)
+}
+
+fn numbers(list: &[u64]) -> Value {
+    Value::Array(list.iter().map(|&n| number(n)).collect())
+}
+
+fn word(letters: &[i64]) -> Value {
+    let moves = Value::Array(letters.iter().copied().map(Value::Int).collect());
+    Value::Array(vec![object([("kind", text("word")), ("moves", moves)])])
+}
+
+fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
+    Value::Object(fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
+}
+
+/// `args` with one member replaced, added or, for `None`, removed.
+fn with(args: &Value, name: &str, value: Option<Value>) -> Value {
+    let Value::Object(mut fields) = args.clone() else { panic!("an object") };
+    match value {
+        Some(value) => fields.insert(name.to_owned(), value),
+        None => fields.remove(name),
+    };
+    Value::Object(fields)
+}
+
+fn holds(places: &[u64], pieces: &[u64], groups: &[&str], orbits: &[u64]) -> Value {
+    let groups = Value::Array(groups.iter().map(|group| text(group)).collect());
+    object([("places", numbers(places)), ("pieces", numbers(pieces)), ("groups", groups), ("orbits", numbers(orbits))])
+}
+
+fn nothing() -> Value {
+    holds(&[], &[], &[], &[])
+}
+
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn admit(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+struct Solve {
+    layer: CommandLayer,
+    shell: Shell,
+    frames: HeadlessFrames,
+}
+
+fn landed(receipt: &Receipt) -> bool {
+    matches!(receipt.status, Status::Committed(_) | Status::Completed(_))
+}
+
+fn refusal(receipt: &Receipt) -> &Error {
+    match &receipt.status {
+        Status::Refused(error) => error,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// Menu item `index` at `cap`. At cap 0 the items 1 to 11 are retained, and 12 to 59 leave the grid.
+fn item(cap: u32, index: u64) -> Binding {
+    let menu = menu();
+    let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
+    let request = menu_request(&menu.identity, &menu.order, index);
+    Binding { request, cap, operation: Operation::MenuDirect, menu: Some(pin) }
+}
+
+fn letter(binding: &Binding) -> Value {
+    let Value::Object(mut fields) = binding.to_json() else { panic!("an object") };
+    let cap = fields.remove("cap").unwrap();
+    object([("cap", cap), ("letter", Value::Object(fields))])
+}
+
+impl Solve {
+    fn new() -> Solve {
+        let (k, start) = (kernel(), kernel().solved());
+        let store = MemoryStore::default();
+        let mut layer = CommandLayer::new(k, Table::h08(), secret(), store, "solve", start, ProtectedSet::none());
+        layer.pin_menu(ctx(), read_menu()).unwrap();
+        Solve::over(layer)
+    }
+
+    fn over(mut layer: CommandLayer) -> Solve {
+        layer.set_settle(Duration::ZERO);
+        layer.set_provenance(Box::new(Reader));
+        layer.serve_row("set.save", Overlay { module: "tools/sets".into(), entry: "save".into() }).unwrap();
+        Solve { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() }
+    }
+
+    /// The solve as a start of the program opens it. Every action is one that a journal on a disk can hold.
+    fn opened(store: MemoryStore) -> Solve {
+        for t in &store.log {
+            assert_eq!(c600_command::Transaction::from_json(&t.to_json()).as_ref(), Some(t), "{}", t.row);
+        }
+        let layer = CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, ctx(), read_menu()).unwrap();
+        assert_eq!(layer.recovery(), None);
+        Solve::over(layer)
+    }
+
+    fn press(&mut self, row: &str, args: Value) -> Receipt {
+        self.shell.invoke(&mut self.layer, row, args).unwrap()
+    }
+
+    fn done(&mut self, row: &str, args: Value) -> u64 {
+        let receipt = self.press(row, args);
+        assert!(landed(&receipt), "{row}: {:?}", receipt.status);
+        self.layer.position().order
+    }
+
+    /// Keeps a new layer and gives the name of its record.
+    fn keep(&mut self, name: &str, holds: Value, on: bool) -> String {
+        let before: Vec<String> = self.layer.records().keys().cloned().collect();
+        self.done(SAVE, object([("name", text(name)), ("holds", holds), ("on", Value::Bool(on))]));
+        let mut new = self.layer.records().keys().filter(|name| !before.contains(name));
+        new.next().expect("a record").clone()
+    }
+
+    fn at(&self, record: &str) -> Value {
+        let version = self.layer.records()[record].version;
+        object([("record", text(record)), ("version", number(version))])
+    }
+
+    fn switch(&mut self, record: &str, on: bool) {
+        let mut args = vec![("layer", self.at(record)), ("on", Value::Bool(on))];
+        args.extend((!on).then_some(("confirm", Value::Bool(true))));
+        self.done(SWITCH, object(args));
+    }
+
+    fn remove(&mut self, record: &str) {
+        let args = object([("layer", self.at(record)), ("confirm", Value::Bool(true))]);
+        self.done(REMOVE, args);
+    }
+
+    fn policy(&mut self, policy: &str) {
+        self.done(POLICY_ROW, object([("confirm", Value::Bool(true)), ("policy", text(policy))]));
+    }
+
+    fn lock_orbits(&mut self, orbits: &[u64]) {
+        let args = object([("confirm", Value::Bool(true)), ("orbits", numbers(orbits))]);
+        self.done("protection.orbit.set", args);
+    }
+
+    /// The press of `set.save` and the end of its job.
+    fn try_set(&mut self, name: &str, kind: &str, members: &[u64], replace: bool) -> Receipt {
+        let mut args = vec![("kind", text(kind)), ("members", numbers(members)), ("name", text(name))];
+        args.extend(replace.then_some(("replace", Value::Bool(true))));
+        let receipt = self.press("set.save", object(args));
+        let Status::Running(job) = receipt.status else { return receipt };
+        assert_eq!(self.layer.take_program_job().map(|taken| taken.job), Some(job));
+        let member = |&n: &u64| object([("int", text(&n.to_string()))]);
+        let members = Value::Array(members.iter().map(member).collect());
+        let payload = object([("kind", text(kind)), ("members", members), ("name", text(name))]);
+        let record = RecordValue { payload, provenance: "block".into() };
+        let records = BTreeMap::from([(SET_SAVE_RECORD.to_owned(), record)]);
+        self.layer
+            .finish_program_job_with(job, Ok(JobOutput { value: Value::Null, views: Vec::new(), records }))
+            .unwrap()
+    }
+
+    fn set(&mut self, name: &str, kind: &str, members: &[u64]) {
+        let receipt = self.try_set(name, kind, members, false);
+        assert!(landed(&receipt), "{:?}", receipt.status);
+    }
+
+    /// Previews `args` and shows the preview; gives the arguments of its commit.
+    fn preview(&mut self, args: Value) -> Value {
+        let receipt = self.press("operation.preview", args);
+        let Status::Running(id) = receipt.status else { panic!("no preview: {:?}", receipt.status) };
+        self.layer.run_jobs();
+        self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+        object([("preview", number(id))])
+    }
+
+    fn try_turn(&mut self, letters: &[i64]) -> Receipt {
+        let args = self.preview(draft_args(&word(letters)));
+        self.press("operation.execute", args)
+    }
+
+    fn turn(&mut self, letters: &[i64]) -> u64 {
+        let receipt = self.try_turn(letters);
+        assert!(landed(&receipt), "{:?}", receipt.status);
+        self.layer.position().order
+    }
+
+    fn try_step(&mut self, direction: Direction) -> Receipt {
+        let hint = self.layer.undo_hint(direction).expect("a target");
+        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        self.press(row, object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]))
+    }
+
+    fn step(&mut self, direction: Direction) {
+        let receipt = self.try_step(direction);
+        assert!(landed(&receipt), "{:?}", receipt.status);
+    }
+
+    fn desk(&mut self, direction: Direction) -> Receipt {
+        let hint = self.layer.desk_hint(direction).expect("a target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        self.press(row, object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]))
+    }
+
+    fn jumble_on(&mut self) {
+        let revision = self.layer.revision().to_json();
+        self.done(JUMBLE_ON_ROW, object([("revision", revision)]));
+    }
+
+    fn try_twist(&mut self, cap: u32, index: u64) -> Receipt {
+        let args = with(&letter(&item(cap, index)), "revision", Some(self.layer.revision().to_json()));
+        self.press(JUMBLE_TWIST_ROW, args)
+    }
+
+    /// Everything that a refused change may not touch.
+    fn stands(&self) -> (String, usize, Vec<(String, u64)>, [Option<u64>; 4]) {
+        let layer = &self.layer;
+        macro_rules! target {
+            ($hint:expr) => {
+                $hint.map(|hint| hint.target)
+            };
+        }
+        (
+            format!("{:?}", layer.revision()),
+            layer.store().log.len(),
+            layer.records().iter().map(|(name, held)| (name.clone(), held.version)).collect(),
+            [
+                target!(layer.undo_hint(Direction::Undo)),
+                target!(layer.undo_hint(Direction::Redo)),
+                target!(layer.desk_hint(Direction::Undo)),
+                target!(layer.desk_hint(Direction::Redo)),
+            ],
+        )
+    }
+
+    fn locks(&self, asked: Value) -> Value {
+        self.layer.solve_locks(&asked).unwrap()
+    }
+
+    /// The layers that the window reads.
+    fn layers(&self) -> Vec<Value> {
+        self.locks(object([])).get("layers").and_then(Value::as_array).unwrap().to_vec()
+    }
+
+    /// The piece that stands at `place` with Jumble off.
+    fn on(&self, place: u64) -> u64 {
+        standing(self.layer.snapshot(), place)
+    }
+}
+
+fn standing(state: &Snapshot, place: u64) -> u64 {
+    let slot = kernel().slot_positions().iter().position(|&at| at as u64 == place).unwrap();
+    kernel().slot_positions()[state.labels()[slot] as usize] as u64
+}
+
+/// The places that the letter `letter` moves a piece away from, ascending.
+fn moved_places(letter: i32) -> Vec<u64> {
+    let k = kernel();
+    let (from, to) = k.letter_pairs(letter).unwrap();
+    let at = |slot: i32| k.slot_positions()[slot as usize];
+    let mut places: Vec<u64> =
+        from.iter().zip(to).filter(|(from, to)| at(**from) != at(**to)).map(|(from, _)| at(*from) as u64).collect();
+    places.sort_unstable();
+    places.dedup();
+    places
+}
+
+fn orbit_of(place: u64) -> u64 {
+    kernel().position_orbits()[place as usize] as u64
+}
+
+/// The members of `touched` in the refusal `receipt`, which must be by a layer.
+fn touched(receipt: &Receipt) -> Vec<Value> {
+    let error = refusal(receipt);
+    assert_eq!(error.code, PIECE_WOULD_MOVE, "{error:?}");
+    let told = error.to_json().get("touched").and_then(Value::as_array).map(<[Value]>::to_vec);
+    told.unwrap_or_else(|| panic!("no layer refuses: {error:?}"))
+}
+
+// ----- the rows -----
+
+/// A new layer has the next number and a version, stands in no history, moves nothing, and the reading shows it.
+#[test]
+fn a_layer_is_kept_switched_and_taken_away_and_stands_in_no_history() {
+    let mut f = Solve::new();
+    f.turn(&[1]);
+    f.done("orbit.switch", object([("orbit", Value::Int(33))]));
+    f.lock_orbits(&[5]);
+    let (digest, hints) = (f.layer.revision().digest.clone(), f.stands().3);
+    let protection = f.layer.revision().protection;
+
+    let cross = f.keep("Cross", holds(&[812], &[7, 7, 3], &[], &[3]), true);
+    let open = f.keep("Later", nothing(), false);
+    assert_eq!((cross.as_str(), open.as_str()), ("lock/1", "lock/2"));
+    assert_eq!(f.layer.revision().protection, protection + 2, "a change of the locks makes an open preview old");
+    let payload = &f.layer.record(&cross).unwrap().payload;
+    let kept =
+        object([("name", text("Cross")), ("on", Value::Bool(true)), ("holds", holds(&[812], &[3, 7], &[], &[3]))]);
+    assert_eq!(payload, &kept);
+
+    f.switch(&open, true);
+    f.switch(&cross, false);
+    f.switch(&cross, true);
+    assert_eq!((f.at(&cross), f.at(&open)), (f.at("lock/1"), f.at("lock/2")));
+    assert_eq!(f.layer.records()[&cross].version, 3);
+    f.remove(&open);
+    assert_eq!(f.layer.record(&open).unwrap().payload, Value::Null);
+    assert_eq!(f.layers().len(), 2, "the layer Cross and the orbit that is locked by itself");
+    // A number is never given twice.
+    assert_eq!(f.keep("Again", nothing(), false), "lock/3");
+    assert_eq!((f.layer.revision().digest.clone(), f.stands().3), (digest, hints));
+
+    let again = Solve::opened(f.layer.store().clone());
+    assert_eq!((again.layers(), again.stands().2, again.stands().3), (f.layers(), f.stands().2, f.stands().3));
+}
+
+/// Never: a record that means something else than a layer closes one. An earlier build let another row write such a name:
+/// the solve opens with it, it is no layer, and the next new layer does not take its number.
+#[test]
+fn a_record_of_an_earlier_build_is_no_layer() {
+    let mut f = Solve::new();
+    let cross = object([("name", text("Cross")), ("on", Value::Bool(true)), ("holds", holds(&[], &[], &[], &[0]))]);
+    let mut own = |name: &str, payload: Value| {
+        f.done(RECORD_ROW, object([("payload", payload), ("provenance", text("{}\n")), ("record", text(name))]));
+    };
+    own("lock-4", cross);
+    own("lock-x", numbers(&[1]));
+    let mut store = f.layer.store().clone();
+    for (at, name) in ["lock/4", "lock/x"].into_iter().enumerate() {
+        store.log[at].record.as_mut().unwrap().name = name.to_owned();
+        store.log[at].history = None;
+    }
+    let mut f = Solve::opened(store);
+    assert_eq!(f.layers(), []);
+    f.turn(&[1]);
+    assert_eq!(f.keep("First", nothing(), false), "lock/5");
+    assert_eq!(f.layers().len(), 1);
+    let named = object([("layer", f.at("lock/4")), ("on", Value::Bool(false))]);
+    assert_eq!(refusal(&f.press(SWITCH, named)).code, code::REVISION_GONE);
+}
+
+/// Letting go of something asks once, whatever the way: the switch, the layer taken away, a member taken out. Closing, and
+/// what lets go of nothing, asks nothing.
+#[test]
+fn only_letting_go_asks() {
+    let mut f = Solve::new();
+    f.set("ring", "position", &[40, 41]);
+    let full = || holds(&[812], &[7], &["set/ring"], &[3]);
+    let record = f.keep("Cross", full(), true);
+    let save = |f: &Solve, holds: Value, on: bool, confirm: Option<bool>| {
+        let args =
+            object([("layer", f.at("lock/1")), ("name", text("Cross")), ("holds", holds), ("on", Value::Bool(on))]);
+        with(&args, "confirm", confirm.map(Value::Bool))
+    };
+    let less = [
+        holds(&[], &[7], &["set/ring"], &[3]),
+        holds(&[812], &[], &["set/ring"], &[3]),
+        holds(&[812], &[7], &[], &[3]),
+        holds(&[812], &[7], &["set/ring"], &[]),
+        holds(&[813], &[7], &["set/ring"], &[3]),
+    ];
+    let asks = |f: &mut Solve, row: &str, args: Value| {
+        let before = f.stands();
+        for confirm in [None, Some(Value::Bool(false))] {
+            let receipt = f.press(row, with(&args, "confirm", confirm));
+            assert_eq!(refusal(&receipt).code, code::CONFIRMATION_REQUIRED, "{row}");
+        }
+        assert_eq!(f.stands(), before);
+    };
+    for fewer in &less {
+        let args = save(&f, fewer.clone(), true, None);
+        asks(&mut f, SAVE, args);
+    }
+    let args = save(&f, full(), false, None);
+    asks(&mut f, SAVE, args);
+    let args = object([("layer", f.at(&record)), ("on", Value::Bool(false))]);
+    asks(&mut f, SWITCH, args);
+    let args = object([("layer", f.at(&record))]);
+    asks(&mut f, REMOVE, args);
+
+    // More, another name and the same again let go of nothing.
+    let args = save(&f, holds(&[812, 813], &[7, 8], &["set/ring"], &[3, 4]), true, None);
+    f.done(SAVE, args);
+    let args = save(&f, less[0].clone(), true, Some(true));
+    f.done(SAVE, args);
+    f.switch(&record, false);
+    // An open layer holds nothing, so nothing is let go.
+    let args = save(&f, nothing(), false, None);
+    f.done(SAVE, args);
+    f.done(SWITCH, object([("layer", f.at(&record)), ("on", Value::Bool(true))]));
+    // A closed layer that holds nothing lets nothing go either.
+    f.done(REMOVE, object([("layer", f.at(&record))]));
+}
+
+/// A press that is not in the form, or that names what is not there, is refused and changes nothing.
+#[test]
+fn a_layer_that_cannot_be_is_refused() {
+    let mut f = Solve::new();
+    f.set("ring", "position", &[40, 41]);
+    let record = f.keep("Cross", nothing(), false);
+    let old = f.at(&record);
+    f.switch(&record, true);
+    let new = object([("name", text("B")), ("holds", nothing()), ("on", Value::Bool(true))]);
+    let holding = |holds: Value| with(&new, "holds", Some(holds));
+    let of = |name: &str, value: Value| holding(with(&nothing(), name, Some(value)));
+    let many: Vec<u64> = (0..4_097).collect();
+    let form = [
+        with(&new, "name", None),
+        with(&new, "on", None),
+        with(&new, "holds", None),
+        with(&new, "on", Some(Value::Null)),
+        with(&new, "layer", Some(Value::Null)),
+        with(&new, "layer", Some(text("lock/1"))),
+        with(&new, "confirm", Some(Value::Null)),
+        with(&new, "more", Some(Value::Null)),
+        with(&new, "name", Some(text(""))),
+        with(&new, "name", Some(text(" B"))),
+        with(&new, "name", Some(text("two\nlines"))),
+        with(&new, "name", Some(text(&"n".repeat(81)))),
+        holding(Value::Null),
+        holding(with(&nothing(), "orbits", None)),
+        holding(with(&nothing(), "more", Some(numbers(&[])))),
+        of("places", numbers(&[177_120])),
+        of("pieces", Value::Array(vec![Value::Int(-1)])),
+        of("orbits", numbers(&[35])),
+        of("places", numbers(&many)),
+        of("pieces", numbers(&many)),
+        of("groups", Value::Array(vec![Value::Int(3)])),
+    ];
+    let gone = [
+        of("groups", Value::Array(vec![text("set/gone")])),
+        of("groups", Value::Array(vec![text("filter/saved/ring")])),
+        of("groups", Value::Array(vec![text("macro/ring")])),
+        of("groups", Value::Array(vec![text("block/current")])),
+    ];
+    let before = f.stands();
+    for args in &form {
+        let receipt = f.press(SAVE, args.clone());
+        assert_eq!(refusal(&receipt).code, code::ARGUMENT_FORM, "{args:?}: {:?}", receipt.status);
+    }
+    for args in &gone {
+        let receipt = f.press(SAVE, args.clone());
+        assert_eq!(refusal(&receipt).code, code::NAMED_OBJECT_INVALID, "{args:?}: {:?}", receipt.status);
+    }
+    let said = f.press(SAVE, gone[1].clone());
+    assert!(refusal(&said).detail.contains("no fixed members"), "{:?}", said.status);
+    // An older version of a layer, and one that nobody kept.
+    let other = object([("record", text("lock/9")), ("version", number(1))]);
+    for layer in [old, other] {
+        let on = object([("layer", layer.clone()), ("on", Value::Bool(true))]);
+        for (row, args) in [
+            (SAVE, with(&new, "layer", Some(layer.clone()))),
+            (SWITCH, on),
+            (REMOVE, object([("layer", layer), ("confirm", Value::Bool(true))])),
+        ] {
+            assert_eq!(refusal(&f.press(row, args)).code, code::REVISION_GONE, "{row}");
+        }
+    }
+    let null = object([("layer", f.at(&record)), ("on", Value::Null)]);
+    assert_eq!(refusal(&f.press(SWITCH, null)).code, code::ARGUMENT_FORM);
+    assert_eq!(f.stands(), before);
+
+    for n in 2..=64 {
+        f.keep(&format!("layer {n}"), nothing(), false);
+    }
+    let full = f.press(SAVE, new.clone());
+    assert!(refusal(&full).detail.contains("64"), "{:?}", full.status);
+    f.remove(&record);
+    f.done(SAVE, new);
+}
+
+/// No script and no recording has a hand in the locks.
+#[test]
+fn no_script_opens_or_closes_a_layer() {
+    let mut f = Solve::new();
+    let record = f.keep("Cross", holds(&[812], &[], &[], &[]), true);
+    let before = f.stands();
+    let args = [
+        (SAVE, object([("name", text("B")), ("holds", nothing()), ("on", Value::Bool(true))])),
+        (SWITCH, object([("layer", f.at(&record)), ("on", Value::Bool(false)), ("confirm", Value::Bool(true))])),
+        (REMOVE, object([("layer", f.at(&record)), ("confirm", Value::Bool(true))])),
+    ];
+    for (row, args) in args {
+        let mut invocation = f.shell.prepare(&f.layer, row, args).unwrap();
+        invocation.token = None;
+        let receipt = f.layer.invoke(&Caller::Runtime { run: "job-1".into() }, invocation);
+        assert!(!landed(&receipt), "{row}: {:?}", receipt.status);
+    }
+    assert_eq!(f.stands(), before);
+}
+
+// ----- every way that changes the puzzle -----
+
+type Way = fn(&mut Solve) -> Receipt;
+
+fn restore(f: &mut Solve) -> Receipt {
+    let mark = object([("record", text("checkpoint/start")), ("version", number(1))]);
+    f.press(RESTORE, object([("checkpoint", mark), ("confirm", Value::Bool(true))]))
+}
+
+fn mark(f: &mut Solve) {
+    let args = object([("name", text("start")), ("revision", f.layer.revision().to_json())]);
+    f.done("session.checkpoint.save", args);
+}
+
+fn reset(f: &mut Solve) -> Receipt {
+    f.press("session.reset", object([("session", text("solve")), ("confirm", Value::Bool(true))]))
+}
+
+fn part(f: &mut Solve) -> Receipt {
+    let (entry, applied) = f.layer.head_entry().expect("a commit");
+    let keep = Value::Int(applied as i64 - 1);
+    f.press(PARTIAL_UNDO_ROW, object([("entry", number(entry)), ("move", keep)]))
+}
+
+fn roll_back(f: &mut Solve) -> Receipt {
+    let first = f.layer.store().log.iter().find(|t| t.row == "operation.execute").unwrap().order;
+    let hint = f.layer.rollback_hint(first).expect("a target");
+    f.press(ROLLBACK_ROW, object([("hint", hint.to_json())]))
+}
+
+/// Shows the word of one retained and one menu item at cap 0 and commits it.
+fn jumble_word(f: &mut Solve) -> Receipt {
+    let letters = Value::Array(vec![letter(&item(0, 1)), letter(&item(0, 12))]);
+    f.preview(object([("draft", object([("letters", letters)]))]));
+    let args = f.layer.word_preview().expect("a preview").commit_args();
+    f.press(JUMBLE_WORD_ROW, args)
+}
+
+/// Requires that `way` is refused by every kind of closed layer, by its name, its first step and one of the pieces that
+/// `places` hold now, that nothing changes, and that it goes through when the layers are open again.
+fn refused_by_every_layer(f: &mut Solve, name: &str, places: &[u64], on: &dyn Fn(&Solve, u64) -> u64, way: Way) {
+    let place = places[places.len() / 2];
+    let piece = on(f, place);
+    let (ring, pair) = (format!("ring {name}"), format!("pair {name}"));
+    f.set(&ring, "position", &[place]);
+    f.set(&pair, "identity", &[piece]);
+    // With Jumble on a piece that turns in its place is moved as well, so this one is outside of the turned part.
+    let cap: Vec<u64> = (1..=11).flat_map(moved_places).collect();
+    let free = (0..177_120).find(|place| !cap.contains(place) && orbit_of(*place) < 35).unwrap();
+    for policy in ["net", "strict"] {
+        if (policy == "strict") != (f.layer.policy() == c600_kernel::ProtectionMode::Strict) {
+            f.policy(policy);
+        }
+        for (kind, held) in [
+            ("place", holds(&[place], &[], &[], &[])),
+            ("piece", holds(&[], &[piece], &[], &[])),
+            ("set of places", holds(&[], &[], &[&format!("set/{ring}")], &[])),
+            ("set of pieces", holds(&[], &[], &[&format!("set/{pair}")], &[])),
+            ("orbit", holds(&[], &[], &[], &[orbit_of(piece)])),
+        ] {
+            let said = format!("{name}, {policy}, {kind}");
+            let first = f.keep("Elsewhere", holds(&[free], &[], &[], &[]), true);
+            let record = f.keep("Cross", held, true);
+            let layer = f.at(&record);
+            let before = f.stands();
+            let receipt = way(f);
+            assert!(!landed(&receipt), "{said}: it went through");
+            let rows = touched(&receipt);
+            let [row] = &rows[..] else { panic!("{said}: {rows:?}") };
+            assert_eq!((row.get("layer"), row.get("name")), (Some(&layer), Some(&text("Cross"))), "{said}");
+            // A return over a locked orbit is refused by its two ends, before a turn of the way is made.
+            let turned = policy == "strict" && (name, kind) != ("return", "orbit");
+            assert_eq!(row.get("step").and_then(Value::as_i64).is_some(), turned, "{said}: {row:?}");
+            if kind != "orbit" {
+                assert_eq!(row.get("pieces"), Some(&numbers(&[piece])), "{said}");
+            }
+            assert!(refusal(&receipt).detail.contains("Cross"), "{said}: {:?}", receipt.status);
+            assert_eq!(f.stands(), before, "{said}");
+            f.remove(&record);
+            f.remove(&first);
+        }
+    }
+    let receipt = way(f);
+    assert!(landed(&receipt), "{name}: {:?}", receipt.status);
+}
+
+/// With Jumble off: the commit of a word, a turn, a step back and forward, back to an earlier action, a part of a word, the
+/// return to a mark, a macro by its key and the reset.
+#[test]
+fn no_way_with_jumble_off_moves_what_a_closed_layer_holds() {
+    let on = |f: &Solve, place: u64| f.on(place);
+    let places = moved_places(1);
+    let mut f = Solve::new();
+    mark(&mut f);
+    refused_by_every_layer(&mut f, "commit", &places, &on, |f| f.try_turn(&[1]));
+    refused_by_every_layer(&mut f, "twist", &places, &on, |f| {
+        let args = letter(&item(0, 1));
+        let args =
+            object([("cap", args.get("cap").unwrap().clone()), ("rotation", args.get("letter").unwrap().clone())]);
+        f.press(TWIST_ROW, args)
+    });
+    refused_by_every_layer(&mut f, "undo", &places, &on, |f| f.try_step(Direction::Undo));
+    refused_by_every_layer(&mut f, "redo", &places, &on, |f| f.try_step(Direction::Redo));
+    let own =
+        object([("payload", Value::Array(vec![Value::Int(1)])), ("provenance", text("{}\n")), ("record", text("w"))]);
+    f.done(RECORD_ROW, own);
+    refused_by_every_layer(&mut f, "one key", &places, &on, |f| {
+        f.press(ONE_KEY_ROW, object([("draft", object([("record", text("w"))]))]))
+    });
+    f.turn(&[1, 1, 1]);
+    refused_by_every_layer(&mut f, "part", &places, &on, part);
+    refused_by_every_layer(&mut f, "rollback", &places, &on, roll_back);
+    refused_by_every_layer(&mut f, "return", &places, &on, restore);
+    f.turn(&[1]);
+    refused_by_every_layer(&mut f, "reset", &places, &on, reset);
+}
+
+/// With Jumble on: a turn of the menu, a word, a step back and forward, the return to a mark and the reset.
+#[test]
+fn no_way_with_jumble_on_moves_what_a_closed_layer_holds() {
+    // Where no letter of the menu has turned a piece off the grid, a place has the piece of the poses.
+    let on = |f: &Solve, place: u64| {
+        let tables = c600_jumble::levels::tables(&ctx()).unwrap();
+        let state = f.layer.jumbled().expect("Jumble is on").state();
+        let here =
+            |piece: &usize| state.pose_of(*piece).kidx().map(|k| tables.image(&ctx(), *piece, k)) == Some(place as u32);
+        (0..c600_kernel::PIECES).find(here).expect("a whole piece") as u64
+    };
+    let places = moved_places(1);
+    let mut f = Solve::new();
+    f.jumble_on();
+    mark(&mut f);
+    refused_by_every_layer(&mut f, "twist", &places, &on, |f| f.try_twist(0, 1));
+    refused_by_every_layer(&mut f, "undo", &places, &on, |f| f.try_step(Direction::Undo));
+    refused_by_every_layer(&mut f, "redo", &places, &on, |f| f.try_step(Direction::Redo));
+    refused_by_every_layer(&mut f, "return", &places, &on, restore);
+    refused_by_every_layer(&mut f, "word", &places, &on, jumble_word);
+}
+
+/// What was shown or pressed before a layer closed is not made after it: the preview of a word, the press of a turn and of a
+/// step back, with Jumble off and on.
+#[test]
+fn what_was_shown_before_a_layer_closed_is_not_made() {
+    let place = moved_places(1)[0];
+    let late = |f: &mut Solve, name: &str, row: &str, args: Value| {
+        let pressed = f.shell.prepare(&f.layer, row, args).unwrap();
+        let record = f.keep(name, holds(&[place], &[], &[], &[]), true);
+        let before = f.stands();
+        let receipt = f.layer.invoke(&Caller::Shell, pressed);
+        assert!(matches!(receipt.status, Status::Refused(_)), "{name}: {:?}", receipt.status);
+        assert_eq!(f.stands(), before, "{name}");
+        f.remove(&record);
+    };
+    let undo = |f: &Solve| object([("hint", f.layer.undo_hint(Direction::Undo).expect("a target").to_json())]);
+    let mut f = Solve::new();
+    f.turn(&[1]);
+    let args = f.preview(draft_args(&word(&[1])));
+    late(&mut f, "word", "operation.execute", args);
+    let args = undo(&f);
+    late(&mut f, "undo", "session.undo", args);
+    f.jumble_on();
+    assert!(landed(&f.try_twist(0, 1)));
+    let args = with(&letter(&item(0, 1)), "revision", Some(f.layer.revision().to_json()));
+    late(&mut f, "menu turn", JUMBLE_TWIST_ROW, args);
+    let args = undo(&f);
+    late(&mut f, "undo of a menu turn", "session.undo", args);
+    f.preview(object([("draft", object([("letters", Value::Array(vec![letter(&item(0, 12))]))]))]));
+    let args = f.layer.word_preview().expect("a preview").commit_args();
+    late(&mut f, "menu word", JUMBLE_WORD_ROW, args);
+}
+
+/// A closed layer whose set is missing, as only a journal from elsewhere can bring it, stops every change by its name and
+/// the reason, also one that seems not to touch it. Opening it always works, and closing it again does not.
+#[test]
+fn a_layer_whose_set_is_missing_stops_every_change_until_it_is_open() {
+    let places = moved_places(1);
+    let free = (0..177_120).find(|place| !places.contains(place)).unwrap();
+    let mut f = Solve::new();
+    mark(&mut f);
+    // Letter 1 is a half turn, so three of them end away from the mark.
+    f.turn(&[1, 1, 1]);
+    f.step(Direction::Undo);
+    f.turn(&[1, 1, 1]);
+    f.set("ring", "position", &[free]);
+    f.keep("Cross", holds(&[], &[], &["set/ring"], &[]), true);
+    let mut store = f.layer.store().clone();
+    let kept = store.log.last_mut().unwrap();
+    assert_eq!(kept.row, SAVE);
+    let value = kept.records[0].value.as_mut().unwrap();
+    value.payload = with(&value.payload, "holds", Some(holds(&[], &[], &["set/gone"], &[])));
+
+    let mut f = Solve::opened(store);
+    let unjudged = f.layers()[0].get("unjudged").and_then(Value::as_str).unwrap().to_owned();
+    assert!(unjudged.contains("gone"), "{unjudged}");
+    let ways: [(&str, Way); 6] = [
+        ("commit", |f| f.try_turn(&[1])),
+        ("a word that moves nothing in the end", |f| f.try_turn(&[1, -1])),
+        ("undo", |f| f.try_step(Direction::Undo)),
+        ("part", part),
+        ("return", restore),
+        ("reset", reset),
+    ];
+    for (name, way) in ways {
+        let before = f.stands();
+        let receipt = way(&mut f);
+        let rows = touched(&receipt);
+        assert_eq!(rows[0].get("unjudged"), Some(&text(&unjudged)), "{name}");
+        assert_eq!((rows.len(), rows[0].get("layer")), (1, Some(&f.at("lock/1"))), "{name}");
+        let error = refusal(&receipt);
+        assert!(error.detail.contains("Cross") && error.detail.contains("gone"), "{name}: {error:?}");
+        assert_eq!(f.stands(), before, "{name}");
+    }
+    f.switch("lock/1", false);
+    f.turn(&[1]);
+    let close = object([("layer", f.at("lock/1")), ("on", Value::Bool(true))]);
+    assert_eq!(refusal(&f.press(SWITCH, close)).code, code::NAMED_OBJECT_INVALID);
+}
+
+/// With Jumble on a place that no whole piece stands on cannot be closed, and the refusal names it.
+#[test]
+fn a_place_without_a_whole_piece_cannot_be_closed() {
+    let mut f = Solve::new();
+    f.jumble_on();
+    let receipt = f.try_twist(0, 12);
+    assert!(landed(&receipt), "{:?}", receipt.status);
+    let tables = c600_jumble::levels::tables(&ctx()).unwrap();
+    let state = f.layer.jumbled().unwrap().state().clone();
+    let mut whole = vec![false; c600_kernel::PIECES];
+    for piece in 0..c600_kernel::PIECES {
+        state.pose_of(piece).kidx().into_iter().for_each(|k| whole[tables.image(&ctx(), piece, k) as usize] = true);
+    }
+    let movable = |piece: &u64| orbit_of(*piece) < 35;
+    let empty = (0..177_120).find(|place| movable(place) && !whole[*place as usize]).expect("a piece off the grid");
+    let gone = |piece: &u64| state.pose_of(*piece as usize).kidx().is_none();
+    let off = (0..177_120).find(|piece| movable(piece) && gone(piece)).unwrap();
+    // The centre of the turned cell is off the grid as well, and no turn takes it from its place.
+    let centre = (0..177_120).find(|piece| !movable(piece) && gone(piece)).expect("the centre of cap 0");
+    let record = f.keep("Cross", holds(&[empty], &[], &[], &[]), false);
+    let before = f.stands();
+    let close = object([("layer", f.at(&record)), ("on", Value::Bool(true))]);
+    let receipt = f.press(SWITCH, close);
+    assert!(refusal(&receipt).detail.contains(&empty.to_string()), "{:?}", receipt.status);
+    let new = object([("name", text("B")), ("holds", holds(&[empty], &[], &[], &[])), ("on", Value::Bool(true))]);
+    assert_eq!(refusal(&f.press(SAVE, new)).code, refusal(&receipt).code);
+    assert_eq!(f.stands(), before);
+    let fixed = f.keep("Centre", holds(&[centre], &[centre], &[], &[]), true);
+    assert_eq!(
+        f.layers().iter().map(|row| row.get("unjudged").unwrap().clone()).collect::<Vec<_>>(),
+        [text(&format!("no piece stands whole on the place {empty}")), Value::Null,]
+    );
+    assert!(landed(&f.try_twist(0, 12)), "nothing of the centre can be moved");
+    assert!(landed(&f.try_step(Direction::Undo)));
+    f.remove(&fixed);
+    // The piece itself is one that can be held, wherever it stands.
+    f.keep("Piece", holds(&[], &[off], &[], &[]), true);
+    let receipt = f.try_step(Direction::Undo);
+    assert_eq!(touched(&receipt)[0].get("pieces"), Some(&numbers(&[off])));
+}
+
+/// A lock on a place holds the piece that stands there when it closes, and a lock on a piece goes along with the piece.
+#[test]
+fn a_place_stays_and_a_piece_goes_along() {
+    let mut f = Solve::new();
+    let place = moved_places(1)[10];
+    let piece = f.on(place);
+    let there = f.keep("There", holds(&[place], &[], &[], &[]), true);
+    let this = f.keep("This", holds(&[], &[piece], &[], &[]), true);
+    let named = |receipt: &Receipt| -> Vec<(Value, Value)> {
+        let row = |row: &Value| (row.get("name").unwrap().clone(), row.get("pieces").unwrap().clone());
+        touched(receipt).iter().map(row).collect()
+    };
+    let both = |one: u64, two: u64| vec![(text("There"), numbers(&[one])), (text("This"), numbers(&[two]))];
+    assert_eq!(named(&f.try_turn(&[1])), both(piece, piece));
+    f.switch(&there, false);
+    f.switch(&this, false);
+    f.turn(&[1]);
+    let other = f.on(place);
+    assert_ne!(other, piece);
+    f.switch(&there, true);
+    f.switch(&this, true);
+    assert_eq!(named(&f.try_turn(&[1])), both(other, piece));
+    let slots = |f: &Solve, record: &str| {
+        let asked = object([("layer", f.at(record)), ("slots", Value::Bool(true))]);
+        f.locks(asked).get("slots").and_then(Value::as_array).unwrap().to_vec()
+    };
+    let at = |place: u64| -> Vec<Value> {
+        let k = kernel();
+        let of = k.slot_positions().iter().enumerate().filter(|(_, &at)| at as u64 == place);
+        of.map(|(slot, _)| Value::Int(slot as i64)).collect()
+    };
+    let now = (0..177_120).find(|&place| f.on(place) == piece).unwrap();
+    assert_eq!((slots(&f, &there), slots(&f, &this)), (at(place), at(now)));
+}
+
+/// No step back or forward, in the moves or in the desk, opens or closes a layer, and none changes a set that a closed
+/// layer holds.
+#[test]
+fn no_step_of_a_history_touches_a_layer_or_what_it_holds() {
+    let mut f = Solve::new();
+    let (held, free) = (moved_places(1)[0], (0..177_120).find(|at| !moved_places(1).contains(at)).unwrap());
+    f.turn(&[1]);
+    f.set("ring", "position", &[free]);
+    f.set("other", "position", &[free + 1]);
+    let ring = f.keep("Cross", holds(&[], &[], &["set/ring"], &[]), true);
+    let open = f.keep("Open", holds(&[held], &[], &[], &[]), false);
+    let layers = f.layers();
+    f.step(Direction::Undo);
+    f.step(Direction::Redo);
+    assert!(landed(&f.desk(Direction::Undo)), "the other set is free");
+    assert!(landed(&f.desk(Direction::Redo)));
+    assert!(landed(&f.desk(Direction::Undo)));
+    assert_eq!(f.layers(), layers);
+    // The step before it made the set that the layer holds.
+    let before = f.stands();
+    let refused = f.desk(Direction::Undo);
+    assert!(refusal(&refused).detail.contains("Cross"), "{:?}", refused.status);
+    assert_eq!(f.stands(), before);
+    let refused = f.try_set("ring", "position", &[free, free + 2], true);
+    assert!(refusal(&refused).detail.contains("Cross"), "{:?}", refused.status);
+    assert_eq!(f.stands(), before);
+    f.switch(&ring, false);
+    assert!(landed(&f.desk(Direction::Undo)));
+    assert!(landed(&f.desk(Direction::Redo)));
+    assert!(landed(&f.try_set("ring", "position", &[free, held], true)));
+    f.switch(&ring, true);
+    assert_eq!(f.layers()[0].get("groups").and_then(Value::as_array).unwrap()[0].get("members"), Some(&number(2)));
+    assert_eq!(touched(&f.try_turn(&[1]))[0].get("name"), Some(&text("Cross")));
+    assert_eq!(f.layer.record(&open).unwrap().payload.get("on"), Some(&Value::Bool(false)));
+}
+
+/// A set that is saved while its layer closes finds the layer closed when its job ends.
+#[test]
+fn a_set_whose_layer_closes_under_its_job_is_not_changed() {
+    let mut f = Solve::new();
+    f.set("ring", "position", &[40]);
+    let record = f.keep("Cross", holds(&[], &[], &["set/ring"], &[]), false);
+    let args = object([
+        ("kind", text("position")),
+        ("members", numbers(&[41])),
+        ("name", text("ring")),
+        ("replace", Value::Bool(true)),
+    ]);
+    let Status::Running(job) = f.press("set.save", args).status else { panic!("no job") };
+    f.layer.take_program_job().unwrap();
+    f.switch(&record, true);
+    let members = Value::Array(vec![object([("int", text("41"))])]);
+    let payload = object([("kind", text("position")), ("members", members), ("name", text("ring"))]);
+    let records = BTreeMap::from([(SET_SAVE_RECORD.to_owned(), RecordValue { payload, provenance: "b".into() })]);
+    let done = f.layer.finish_program_job_with(job, Ok(JobOutput { value: Value::Null, views: Vec::new(), records }));
+    assert!(!landed(&done.unwrap()));
+    assert_eq!(f.layer.records()["set/ring"].version, 1);
+}
+
+// ----- what the window reads -----
+
+/// The list has the layers by their numbers, then the orbits that are locked by themselves; a preview tells every closed
+/// lock that it touches.
+#[test]
+fn the_window_reads_the_layers_and_what_a_preview_touches() {
+    let mut f = Solve::new();
+    let places = moved_places(1);
+    let (place, piece) = (places[0], places[1]);
+    f.set("ring", "position", &[places[2], places[3]]);
+    f.lock_orbits(&[orbit_of(place)]);
+    let own = (0..35).find(|orbit| ![place, piece].map(orbit_of).contains(orbit)).unwrap();
+    let cross = f.keep("Cross", holds(&[place], &[piece], &["set/ring"], &[own]), true);
+    f.keep("Open", holds(&[place], &[], &[], &[]), false);
+    f.policy("strict");
+    let all = f.locks(object([]));
+    assert_eq!((all.get("policy"), all.get("omitted")), (Some(&text("strict")), Some(&number(0))));
+    let layers = f.layers();
+    let names: Vec<_> = layers.iter().map(|layer| layer.get("name").unwrap().clone()).collect();
+    let single = format!("O{:02}", orbit_of(place));
+    assert_eq!(names, [text("Cross"), text("Open"), text(&single)]);
+    let group = object([
+        ("name", text("ring")),
+        ("kind", text("position")),
+        ("members", number(2)),
+        ("missing", Value::Bool(false)),
+    ]);
+    let slots = |f: &Solve, asked: Vec<(&str, Value)>| f.locks(object(asked)).get("slots").unwrap().clone();
+    let held = slots(&f, vec![("layer", f.at(&cross)), ("slots", Value::Bool(true))]);
+    let count = number(held.as_array().unwrap().len() as u64);
+    let row = object([
+        ("layer", f.at(&cross)),
+        ("orbit", Value::Null),
+        ("name", text("Cross")),
+        ("on", Value::Bool(true)),
+        ("places", number(1)),
+        ("pieces", number(1)),
+        ("orbits", numbers(&[own])),
+        ("groups", Value::Array(vec![group])),
+        ("slots", count),
+        ("unjudged", Value::Null),
+    ]);
+    assert_eq!(layers[0], row);
+    assert_eq!((layers[1].get("on"), layers[2].get("on")), (Some(&Value::Bool(false)), Some(&Value::Bool(true))));
+    assert_eq!((layers[2].get("layer"), layers[2].get("orbit")), (Some(&Value::Null), Some(&number(orbit_of(place)))));
+    let one = f.locks(object([("layer", f.at(&cross))]));
+    assert_eq!(one.get("holds"), Some(&holds(&[place], &[piece], &["set/ring"], &[own])));
+    assert_eq!((one.get("slots"), one.get("layer")), (Some(&Value::Null), Some(&f.at(&cross))));
+
+    f.preview(draft_args(&word(&[1])));
+    let effect = f.layer.preview().unwrap().effect_json();
+    let told = effect.get("touched").and_then(Value::as_array).unwrap();
+    let names: Vec<_> = told.iter().map(|row| (row.get("name").unwrap().clone(), row.get("step").cloned())).collect();
+    assert_eq!(names, [(text("Cross"), Some(number(1))), (text(&single), Some(number(1)))]);
+    assert_eq!(f.layer.preview().unwrap().summary().get("verdict"), Some(&text("moves")));
+    let far = f.layer.solve_locks(&object([("layer", text("lock/1"))]));
+    assert_eq!(far.unwrap_err().code, code::ARGUMENT_FORM);
+}
+
+/// What the map asks of an orbit: nothing, some or all of it is held.
+#[test]
+fn an_orbit_is_held_not_at_all_in_part_or_whole() {
+    use c600_command::layer::locks::Share;
+    let mut f = Solve::new();
+    let place = moved_places(1)[0];
+    let orbit = orbit_of(place) as usize;
+    let other = (orbit + 1) % 35;
+    let state = |f: &Solve| [orbit, other].map(|orbit| f.layer.of_orbit(orbit).unwrap());
+    assert_eq!(state(&f), [Share::None, Share::None]);
+    let record = f.keep("Cross", holds(&[place], &[], &[], &[other as u64]), true);
+    assert_eq!(state(&f), [Share::Partial, Share::Whole]);
+    // An orbit is free only when neither its own lock nor a layer holds it.
+    f.lock_orbits(&[orbit as u64, other as u64]);
+    f.remove(&record);
+    assert_eq!(state(&f), [Share::Whole, Share::Whole]);
+    f.lock_orbits(&[]);
+    assert_eq!(state(&f), [Share::None, Share::None]);
+    let all: Vec<u64> =
+        (0..177_120).filter(|&place| kernel().position_orbits()[place as usize] == orbit as i32).collect();
+    f.set("all", "position", &all);
+    f.keep("All", holds(&[], &[], &["set/all"], &[]), true);
+    assert_eq!(state(&f), [Share::Whole, Share::None]);
+}

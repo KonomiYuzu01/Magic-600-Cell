@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use c600_command::{
-    CommandLayer, Direction, Error, HistoryPosition, Kind, Overlay, Provenance, Receipt, Secret, Shell, Status, Table,
+    CommandLayer, Direction, Error, HeadlessFrames, HistoryPosition, Kind, Overlay, Provenance, Receipt, Secret, Shell,
+    Status, Table,
 };
 use c600_kernel::json::{self, object, Value};
 use c600_session::disk::MemDisk;
@@ -247,6 +248,51 @@ fn differs(at: &str, now: &Value, then: &Value) -> Option<String> {
             a.iter().zip(b).enumerate().find_map(|(i, (a, b))| differs(&format!("{at}[{i}]"), a, b))
         }
         _ => (now != then).then(|| format!("{at}: {} now, {} then", now.canonical(), then.canonical())),
+    }
+}
+
+/// An orbit that was locked before there were layers is judged and refused as it was, word for word, and stands among the
+/// layers by its number. The solve had no layer, and closing one beside it changes nothing of that.
+#[test]
+fn an_older_solves_locked_orbit_refuses_as_it_did() {
+    let (journal, _) = fixture(SOLVES[0]);
+    let number_of = |frame: &Value| frame.get("transaction").and_then(|t| t.get("order")).and_then(Value::as_i64);
+    let frames = |order: i64| journal.frames.iter().position(|frame| number_of(frame) == Some(order)).unwrap() + 1;
+    let k = common::kernel();
+    let moves = |rotation: i32, orbit: i32| {
+        let (from, to) = k.letter_pairs(rotation).unwrap();
+        let of = |slot: i32| k.position_orbits()[k.slot_positions()[slot as usize] as usize];
+        from.iter().zip(to).any(|(from, to)| from != to && of(*from) == orbit)
+    };
+    assert!(moves(1, 3), "the turn moves the locked orbit");
+    // After action 12 orbit 3 is locked under Net, and after action 18 under Strict.
+    for (order, policy) in [(12, "net"), (18, "strict")] {
+        for layer in [false, true] {
+            let (mut solve, mut shown) = (open(&journal.disk(frames(order))), HeadlessFrames::new());
+            assert_eq!(c600_command::policy_name(solve.layer.policy()), policy);
+            if layer {
+                let holds = parse(r#"{"groups": [], "orbits": [], "pieces": [], "places": [177119]}"#);
+                let kept = object([("name", text("Far")), ("holds", holds), ("on", Value::Bool(true))]);
+                solve.ok("protection.layer.save", kept);
+            }
+            let word = object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(1)]))]);
+            let preview = solve.press("operation.preview", c600_command::draft_args(&Value::Array(vec![word]))).status;
+            let Status::Running(id) = preview else { panic!("{policy}: {preview:?}") };
+            assert_eq!(solve.layer.run_jobs(), 1);
+            shown.present(&mut solve.shell, &mut solve.layer, id).unwrap();
+            let refused = solve.press("operation.execute", object([("preview", number(id))])).status;
+            let Status::Refused(error) = refused else { panic!("{policy}: {refused:?}") };
+            let said = object([
+                ("code", text("KN2:protection.orbit_would_move")),
+                ("detail", text(c600_kernel::PROTECTED_MESSAGE)),
+            ]);
+            assert_eq!(error.to_json(), said, "{policy}");
+            let locks = solve.layer.solve_locks(&object([])).unwrap();
+            let locks = locks.get("layers").and_then(Value::as_array).unwrap();
+            let single = locks.last().unwrap();
+            assert_eq!((locks.len(), single.get("name")), (1 + usize::from(layer), Some(&text("O03"))));
+            assert_eq!((single.get("layer"), single.get("orbit")), (Some(&Value::Null), Some(&number(3))));
+        }
     }
 }
 

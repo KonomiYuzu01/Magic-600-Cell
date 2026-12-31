@@ -455,6 +455,71 @@ fn an_import_keeps_every_protected_orbit_and_refuses_another_model_start_or_stat
     assert_eq!((f.live(), f2.live()), (before, before2));
 }
 
+/// An import is judged by the closed layers as any commit is (ADR-D01.65): what one of them holds is not moved, and a
+/// layer that nobody can judge stops the import. The refusal writes no checkpoint and names the layer and the turn.
+#[test]
+fn an_import_moves_nothing_that_a_closed_layer_holds() {
+    let piece = {
+        let k = kernel();
+        let (from, to) = k.letter_pairs(1).unwrap();
+        let at = |slot: i32| k.slot_positions()[slot as usize];
+        let moved = from.iter().zip(to).find(|(from, to)| at(**from) != at(**to)).expect("a turn moves pieces");
+        i64::from(at(*moved.0))
+    };
+    let orbit = i64::from(kernel().position_orbits()[piece as usize]);
+    let one = |n: i64| Value::Array(vec![Value::Int(n)]);
+    let holds = |of: &str, members: Value| {
+        let mut holds: std::collections::BTreeMap<String, Value> =
+            ["places", "pieces", "groups", "orbits"].map(|name| (name.to_owned(), Value::Array(Vec::new()))).into();
+        holds.insert(of.to_owned(), members);
+        Value::Object(holds)
+    };
+    let layer = |held: Value| {
+        let mut f = fixture(&[], true);
+        let strict = json::object([("policy", text("strict")), ("confirm", Value::Bool(true))]);
+        assert!(matches!(f.press("protection.policy.set", strict).status, Status::Completed(_)));
+        let args = json::object([("name", text("Cross")), ("holds", held), ("on", Value::Bool(true))]);
+        let kept = f.press("protection.layer.save", args);
+        assert!(matches!(kept.status, Status::Completed(_)), "{:?}", kept.status);
+        f
+    };
+    let refused = |f: &mut Fixture| {
+        let before = f.live();
+        f.fake.calls().plan = Some(plan(&[4, 1]));
+        let Status::Refused(error) = f.press(LOG_IMPORT_ROW, import_args(true)).status else {
+            panic!("the import moves what a closed layer holds")
+        };
+        assert_eq!((f.live(), f.fake.asked().contains(&"checkpoint".to_owned())), (before, false));
+        assert!(error.detail.contains("Cross"), "{error:?}");
+        let rows = error.to_json().get("touched").and_then(Value::as_array).map(<[Value]>::to_vec).expect("the layer");
+        assert_eq!((error.code, rows.len()), ("KN2:protection.piece_would_move", 1));
+        rows[0].clone()
+    };
+    for (of, members) in [("places", one(piece)), ("pieces", one(piece)), ("orbits", one(orbit))] {
+        let mut f = layer(holds(of, members));
+        let row = refused(&mut f);
+        assert!(row.get("step").and_then(Value::as_i64).is_some(), "{of}: {row:?}");
+        let layer =
+            f.layer.record("lock/1").map(|_| json::object([("record", text("lock/1")), ("version", Value::Int(1))]));
+        assert_eq!(row.get("layer"), layer.as_ref());
+        let open =
+            json::object([("layer", layer.unwrap()), ("on", Value::Bool(false)), ("confirm", Value::Bool(true))]);
+        assert!(matches!(f.press("protection.layer.switch", open).status, Status::Completed(_)));
+        let receipt = f.press(LOG_IMPORT_ROW, import_args(true));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{of}: {:?}", receipt.status);
+    }
+
+    // A journal from elsewhere, whose closed layer holds a set that is not there.
+    let mut store = layer(holds("pieces", one(piece))).layer.store().clone();
+    let payload = &mut store.log.last_mut().unwrap().records[0].value.as_mut().unwrap().payload;
+    let Value::Object(fields) = payload else { unreachable!("an object") };
+    fields.insert("holds".to_owned(), holds("groups", Value::Array(vec![text("set/gone")])));
+    let mut f = fixture(&[], true);
+    f.layer = CommandLayer::open(kernel(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
+    f.layer.set_documents(Box::new(f.fake.clone()));
+    assert!(refused(&mut f).get("unjudged").is_some());
+}
+
 /// LP4-14's reading for playback states (EV4.18, EV4.22): an import replaces the action numbers a playback's map names,
 /// so every playback state is stopped with `KN7:cancelled.revision_replaced` and its map emptied, durably, before the
 /// import commits (a finished one keeps its status and only its map is emptied); a later play starts from its recorded step against the imported session. A checkpoint that fails

@@ -6,7 +6,7 @@
 //! | `goal/<n>` | `{"name", "done", "from", "to"}` |
 //! | `branch/<line>` | `{"name", "dropped"}` |
 //! | `stretch/<n>` | `{"name", "line", "first", "last"}` |
-//! | `lock/<n>` | `{"name", "on", "holds": {"places", "pieces", "groups", "orbits"}}` |
+//! | `lock/<n>` | `{"name", "on", "holds": {"places", "pieces", "groups", "orbits"}}`, null once it is taken away |
 //! | `block/current`, `block/home` | `{"members": [{"place", "piece", "mode"}]}` |
 //! | `plan/<solve>` | `{"order", "orbits": {"<orbit>": {"note", "tool", "buffers", "aside"}}, "tomorrow", "told"}` |
 //! | `box/<file>` | `{"shelf", "pinned"}` |
