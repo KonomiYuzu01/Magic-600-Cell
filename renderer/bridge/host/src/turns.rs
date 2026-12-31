@@ -2071,11 +2071,12 @@ impl Turns {
         }))
     }
 
-    /// The last look at the pending preview `id` before its commit: `{"preview", "homes", "goes", "locked", "against"}`, or
+    /// The last look at the pending preview `id` before its commit: `{"preview", "homes", "goes", "named", "locked", "against"}`, or
     /// null when another one is pending, or none. `locked` are the locked orbits and `against` those that refuse the word. `homes` has `{"orbit", "pieces", "before", "after"}` for each orbit that the word moves, with
     /// how many of its pieces are home, or is null while that is not known. `goes` has `{"role", "piece", "from", "to"}`
     /// for the wanted piece of the Target, the pieces that stand in the buffers and the piece `chosen`: the positions where
-    /// it stands, null off the lattice. What a buffer holds is not known with Jumble on, and it has no entry then.
+    /// it stands, null off the lattice. What a buffer holds is not known with Jumble on, and it has no entry then; `named` is
+    /// how many of the four are chosen, with those of no entry.
     pub(crate) fn preview_look(&self, id: u64, chosen: Option<i64>) -> Result<Value, String> {
         let layer = self.layer.as_deref().ok_or("the session is closed")?;
         let effect = layer.preview().filter(|preview| preview.id == id).map(|preview| preview.effect_json());
@@ -2084,6 +2085,8 @@ impl Turns {
         let orbits = |name: &str| effect.get(name).cloned().unwrap_or(Value::Null);
         let told = |error: c600_command::Error| error.detail;
         let roles = layer.roles().map_err(told)?;
+        let chosen_roles = [roles.target.is_some(), roles.buffers[0].is_some(), roles.buffers[1].is_some(), chosen.is_some()];
+        let count = chosen_roles.into_iter().filter(|&is| is).count();
         let [a, b] = roles.buffers.map(|buffer| buffer.and_then(|buffer| buffer.occupant));
         let named = [("target", roles.target.map(|t| t.wanted)), ("buffer_a", a), ("buffer_b", b), ("piece", chosen)];
         let known = |number: Option<i64>| number.map_or(Value::Null, Value::Int);
@@ -2107,6 +2110,7 @@ impl Turns {
             ("preview", Value::Int(id as i64)),
             ("homes", homes.unwrap_or(Value::Null)),
             ("goes", Value::Array(goes)),
+            ("named", Value::Int(count as i64)),
             ("locked", orbits("protected")),
             ("against", orbits("conflicts")),
         ]))

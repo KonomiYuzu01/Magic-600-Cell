@@ -35,7 +35,7 @@ public static class SettingsList
     public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";
     public const string AppearanceArea = "Appearance", MotionArea = "Motion", KeysArea = "Keys", TuningArea = "Tuning";
     public const string AppearancePanel = "appearance", KeysPanel = "keymap";
-    public const string KeySetControl = "KeyMapSet", DisclosureControl = "KeyMapDisclosure", OwnControl = "KeyMapOwn", RewardsControl = "Rewards", ButtonsControl = "PieceButtonsSwitch", CheckListLabel = "Check list";
+    public const string KeySetControl = "KeyMapSet", DisclosureControl = "KeyMapDisclosure", OwnControl = "KeyMapOwn", RewardsControl = "Rewards", ButtonsControl = "PieceButtonsSwitch", SignsControl = "EdgeSignsSwitch", CheckListLabel = "Check list";
     public const string NeedsSetting = "it needs a setting, such as appearance.density";
 
     // An id in words: blackLevel reads "Black level".
@@ -68,6 +68,7 @@ public static class SettingsList
         Add("appearance.rewards", AppearanceArea, "Rewards", AppearancePanel, RewardsControl, OnOff(look.Rewards), OnOff(true));
         foreach (var (occasion, label) in Occasions.Each) Add("appearance.rewards." + occasion, AppearanceArea, "Rewards: " + label.ToLowerInvariant(), AppearancePanel, MarkControl(occasion), OnOff(look.MarkOn(occasion)), OnOff(true));
         Add("appearance.buttons", AppearanceArea, "Buttons beside a piece", AppearancePanel, ButtonsControl, OnOff(look.PieceButtons), OnOff(true));
+        Add("appearance.signs", AppearanceArea, Chrome.EdgeSigns.Setting, AppearancePanel, SignsControl, OnOff(look.EdgeSigns), OnOff(true));
         Add("appearance.checklist", AppearanceArea, CheckListLabel, AppearancePanel, ChoiceControl(CheckListLabel), Chrome.CheckList.Words(look.CheckList), Chrome.CheckList.Words(CheckListOpens.Long));
         Add("motion.reduced", MotionArea, "Reduced motion", AppearancePanel, "ReducedMotion", OnOff(look.ReducedMotion), OnOff(false));
         if (keys != null) all.AddRange(OfKeys(keys));

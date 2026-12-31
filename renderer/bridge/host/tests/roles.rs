@@ -309,6 +309,8 @@ fn the_last_look_names_what_the_solver_named() {
     let preview = run.preview(word);
     let id = preview.as_i64().unwrap() as u64;
     assert_eq!((look(id + 1, 364), look(id, -1).get("goes").and_then(Value::as_array).unwrap().len()), (Value::Null, 3));
+    // How many the solver chose is told on its own, so that a window can say that some of them are not known.
+    assert_eq!([at(&look(id, -1), "named"), at(&look(id, 512), "named")], [&Value::Int(3), &Value::Int(4)]);
     let (told, before) = (look(id, 512), run.read(r#"{"read":"solve.completion","limit":1,"after":null,"at":null}"#));
     run.execute(preview);
     let (roles, after) = (run.roles(), run.read(r#"{"read":"solve.completion","limit":1,"after":null,"at":null}"#));

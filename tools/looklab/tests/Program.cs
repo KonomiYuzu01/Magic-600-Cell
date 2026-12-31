@@ -524,6 +524,7 @@ internal static partial class Program
         tests.AddRange(K2PieceTests());
         // K2: the owner's answers of 31 December on the solving window.
         tests.AddRange(K2SolvingTests());
+        tests.AddRange(K2SignsTests());
         // K2: the places for the live solve's missing parts, which leave the window as it is while nothing is in them.
         tests.AddRange(K2PlacesTests());
         tests.AddRange(K2ResearchTests());

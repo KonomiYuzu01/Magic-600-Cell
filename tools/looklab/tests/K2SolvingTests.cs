@@ -18,6 +18,7 @@ internal static partial class Program
         (nameof(K2SolvingARoleIsNamedWhereItStands), K2SolvingARoleIsNamedWhereItStands),
         (nameof(K2SolvingATypedNameGoesOnPartByPart), K2SolvingATypedNameGoesOnPartByPart),
         (nameof(K2SolvingTheCheckListSaysWhatTheHostSays), K2SolvingTheCheckListSaysWhatTheHostSays),
+        (nameof(K2SolvingTheOpenCheckListFollowsTheRoles), K2SolvingTheOpenCheckListFollowsTheRoles),
         (nameof(K2SolvingTheCheckListOpensAsTheSettingSays), K2SolvingTheCheckListOpensAsTheSettingSays),
     };
 
@@ -145,7 +146,7 @@ internal static partial class Program
     // that change with the locked ones first. The answer is the host's (renderer/bridge/host/tests/roles.rs, the_last_look_...).
     private const string K2SolvingLook = """
         {"against":[6],"goes":[{"from":364,"piece":364,"role":"target","to":16128},{"from":115,"piece":115,"role":"buffer_a","to":115},{"from":512,"piece":512,"role":"piece","to":null}],
-         "homes":[{"after":1192,"before":1200,"orbit":0,"pieces":1200},{"after":709,"before":720,"orbit":6,"pieces":720},{"after":3555,"before":3600,"orbit":3,"pieces":3600}],"locked":[2,6],"preview":7}
+         "homes":[{"after":1192,"before":1200,"orbit":0,"pieces":1200},{"after":709,"before":720,"orbit":6,"pieces":720},{"after":3555,"before":3600,"orbit":3,"pieces":3600}],"locked":[2,6],"named":3,"preview":7}
         """;
     private static void K2SolvingTheCheckListSaysWhatTheHostSays()
     {
@@ -158,10 +159,32 @@ internal static partial class Program
         Equal(CommitLook.Read(K2SolvingLook.Replace("[2,6]", "[2]").Replace("\"against\":[6]", "\"against\":[]"), 7)!.Locks, "It moves no locked orbit"); Equal(CommitLook.Read(K2SolvingLook.Replace("[2,6]", "[]").Replace("\"against\":[6]", "\"against\":[]"), 7)!.Locks, "No orbit is locked");
         foreach (string none in new[] { "null", "{}", "nothing", K2SolvingLook.Replace("\"preview\":7", "\"preview\":8") }) Equal(CommitLook.Read(none, 7), null, none);
         Equal(CommitLook.Read(System.Text.RegularExpressions.Regex.Replace(K2SolvingLook, "\"homes\":\\[.*?\\]", "\"homes\":null"), 7)!.Orbits.Count, 0, "counts that the host does not know");
+        // What it cannot tell is said, and never as something else: a hidden word has no places and no counts though a Target is chosen.
+        (string?, string?) Notes(string pieces, string homes, int named)
+        {
+            string answer = System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(K2SolvingLook, "\"goes\":\\[.*?\\]", "\"goes\":" + pieces), "\"homes\":\\[.*?\\]", "\"homes\":" + homes);
+            CommitLook told = CommitLook.Read(answer.Replace("\"named\":3", "\"named\":" + named), 7)!; return (told.PieceNote, told.OrbitNote);
+        }
+        Equal((look.PieceNote, look.OrbitNote), ((string?)null, (string?)null)); string one = "[{\"from\":364,\"piece\":364,\"role\":\"target\",\"to\":16128}]";
+        Equal(Notes("[]", "null", 2), ("Where the chosen pieces go is not known", "The counts are not known"), "a hidden word"); Equal(Notes(one, "[]", 3), ("Where the other chosen pieces go is not known", "No orbit changes"), "a buffer that nobody can follow");
+        Equal(Notes("[]", "[]", 0).Item1, "No Target, buffer or piece is chosen"); Equal(Notes(one, "[]", 1).Item1, null);
         // The window asks the host and works nothing out; the list holds no control that commits.
         string shell = Repo(K2P4PreviewSource), list = Read("app/Chrome/Ui/CheckListUi.cs");
         Check(shell.Contains("library.PreviewLook(host, facts.Id,", StringComparison.Ordinal) && shell.Contains("CommitLook.Read(library.Answer(host), facts.Id)", StringComparison.Ordinal), "the counts are not the host's");
         Check(!list.Contains("operation.execute", StringComparison.Ordinal) && !list.Contains("_Process", StringComparison.Ordinal), "the list commits or works while nothing happens");
+    }
+
+    // Q5.1, the reader's finding of 31 December: never the old Target, buffer or piece in a list that stands open while its preview waits. A
+    // role that is set, an undo, a redo and another chosen piece have it read again, once each, and nothing else does.
+    private static void K2SolvingTheOpenCheckListFollowsTheRoles()
+    {
+        var host = new K2RailHost(); var list = new CheckList { Setting = () => CheckListOpens.Always }; int? piece = 512; int read = 0; Check(list.Follow(7, 3), "it does not open");
+        object? Now() => (piece, (SolveMoment?)host.Moment); void Frame() { if (list.Old(Now())) { read++; list.Took(Now()); } }
+        list.Took(Now()); Frame(); Frame(); Equal(read, 0, "it is read while nothing changes");
+        foreach ((string what, Action change) in new (string, Action)[] { ("a Target", () => { host.Target = 364; host.Workspace++; }), ("a buffer", () => { host.A = 512; host.Workspace++; }), ("an orbit", () => { host.Orbit = 30; host.Workspace++; }), ("an undo", () => host.Workspace--), ("a lock", () => host.Protection++), ("another piece", () => piece = 9), ("no piece", () => piece = null) })
+        { int before = read; change(); Frame(); Frame(); Equal(read, before + 1, what + " leaves the old list"); Check(list.Follow(7, 3), what + " closes the list"); }
+        list.Toggle(); host.Workspace++; Check(!list.Old(Now()), "a closed list is read");
+        K2P4InOrder(Read("app/Chrome/Ui/CheckListUi.cs"), "the control", "State.Old(Of?.Invoke())) Follow(true);", "State.Took(Of?.Invoke()); Fill(Read!());"); K2P4InOrder(Repo(K2P4PreviewSource), "the window", "bar.Look.Of = () => (ShellAdapters.Piece.Picked?.Piece, stands());", "bar.Look.Step();", "_chrome?.Feed.Last?.Moment");
     }
 
     // Q5.1: by itself for long macros alone, or never, or always, once for each preview; the solver's own press stands until the next.

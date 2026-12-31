@@ -27,6 +27,9 @@ internal interface IStripAdapter : IPartAdapter
 
     /// <summary>The model's own tables, or null while they are read.</summary>
     StripPlaces? Places();
+
+    /// <summary>The positions that have a mark of the strip or of the orbit page in the views now.</summary>
+    IReadOnlyList<(string Slot, int Position)> Marked { get; }
 }
 
 internal static partial class ShellAdapters
@@ -96,7 +99,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
             seat.Frame.Recoloured -= marks.QueueRedraw;
         }
         _model?.Close();
-        (_seat, _model, _strip, _marks, _drawn, _sought) = (null, null, null, null, 0, null);
+        (_seat, _model, _strip, _marks, _drawn, _sought, Marked) = (null, null, null, null, 0, null, []);
     }
 
     private void Again() => _strip?.Refresh(false);
@@ -126,7 +129,8 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         // The position that is chosen on the opened orbit's page has its mark beside the strip's.
         var chosen = ShellAdapters.Rail.Chosen;
         var named = seen ? model.Marks() : [];
-        Mark(seat, model, marks, chosen is null ? named : [.. named, (SolveOrbit.Mark, chosen.Position)], strip.Linked, chosen);
+        Marked = chosen is null ? named : [.. named, (SolveOrbit.Mark, chosen.Position)];
+        Mark(seat, model, marks, Marked, strip.Linked, chosen);
     }
 
     public void Name(string row, string args, Func<bool> stands) => _model?.Name(row, args, stands);
@@ -138,6 +142,8 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     public bool Reads => _model?.Reads == true;
 
     public StripPlaces? Places() => Tables();
+
+    public IReadOnlyList<(string Slot, int Position)> Marked { get; private set; } = [];
 
     private StripPlaces? Tables()
     {

@@ -119,8 +119,8 @@ internal sealed class WindowInput
     /// <summary>Whether the button that is down went down in a view.</summary>
     internal bool Dragging => _routes.Dragging;
 
-    /// <summary>K2: whether a button beside the selected piece lies there.</summary>
-    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at) || OnRecord(at) || OnCheckList(at);
+    /// <summary>K2: whether a button beside the selected piece or a sign at a view's edge lies there.</summary>
+    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at) || ShellAdapters.Signs.Has(_frame.GetCanvasTransform().AffineInverse() * at) || OnRecord(at) || OnCheckList(at);
 
     /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
     internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);

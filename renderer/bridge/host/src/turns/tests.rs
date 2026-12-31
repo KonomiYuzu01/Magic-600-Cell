@@ -310,6 +310,25 @@ fn menu_turn_invoke_commits_c58_item_17_refuses_stale_and_jumble_off() {
     let _ = std::fs::remove_dir_all(&folder_off);
 }
 
+/// The first sticker whose cell is another after the turn than where the picture's motion takes it (render/1 section 4: u
+/// turns toward v by the angle), or none.
+fn ends(turns: &Turns, before: &[i32], after: &[i32], plane: &[f32], angle: f64) -> Option<usize> {
+    let model = &turns.exact.model;
+    let pole = |cell: usize| -> [f64; 4] {
+        let (a, b) = (model.n1[cell], model.n2[cell]);
+        std::array::from_fn(|i| (a[i] as f64 + b[i] as f64 * 5f64.sqrt()) / 2.0)
+    };
+    let mut now = vec![0; before.len()];
+    after.iter().enumerate().for_each(|(slot, &label)| now[label as usize] = slot);
+    (0..now.len()).filter(|&slot| now[before[slot] as usize] != slot).find(|&slot| {
+        let (from, to) = (pole(slot / 433), pole(now[before[slot] as usize] / 433));
+        let along = |row: usize| (0..4).map(|i| f64::from(plane[row * 4 + i]) * from[i]).sum::<f64>();
+        let (u, v) = (along(0), along(1));
+        let (by_u, by_v) = ((angle.cos() - 1.0) * u - angle.sin() * v, (angle.cos() - 1.0) * v + angle.sin() * u);
+        (0..4).any(|i| (from[i] + by_u * f64::from(plane[i]) + by_v * f64::from(plane[4 + i]) - to[i]).abs() > 1e-3)
+    })
+}
+
 /// K2 Q4.1: without Jumble a turn that is pointed at shows what it would move, and a press makes that turn by the menu's
 /// number: the pieces that the picture turned are those whose place changed. A locked orbit's turn shows none and is refused.
 #[test]
@@ -332,6 +351,11 @@ fn a_turn_is_shown_and_made_by_its_number_without_jumble() {
         changed.sort_unstable();
         changed.dedup();
         assert!(changed.iter().all(|piece| moving.contains(piece)), "a piece moved that the picture leaves");
+        // The picture turns them the way that the press does, and not the way back.
+        let (plane, angle) = (row.plane.as_ref().expect("a plane").as_f32(), f64::from(row.angle));
+        assert_eq!(ends(&turns, before.labels(), after.labels(), &plane, angle), None, "the picture turns another way");
+        let back = ends(&turns, before.labels(), after.labels(), &plane, -angle);
+        assert_eq!(back.is_none(), item == 1, "only letter 1, the half-turn, is its own way back");
         // Only the few on the turn's axis keep their labels: they turn in their place.
         assert!(changed.len() < moving.len() && changed.len() + 8 > moving.len(), "{} of {}", changed.len(), moving.len());
     }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Globalization;
 using System.Text.Json;
 using Godot;
@@ -63,6 +64,8 @@ public static class ShellPick
     {
         var wanted = new List<int>(ShellCards.Followed);
         if (Selection is { } picked) wanted.Insert(0, (int)picked.Piece);
+        // The pieces that a preview moves are marked, and have a sign where they are out of sight, while one question holds them all.
+        if (ShellPreview.FewMovingAt(adopted) is { Length: > 0 } moving && wanted.Union(moving).Count() <= Magic600.Chrome.PiecePlaces.Most) wanted.AddRange(moving);
         if (Places.Follow(adopted, wanted, busy, ask)) PlacesChanged?.Invoke();
     }
 

@@ -153,7 +153,7 @@ internal static partial class Program
         foreach (string why in new[] { "there is no working orbit", SolveRail.JumbleOff })
             foreach (bool session in new[] { true, false })
                 Check(SessionRows.ChromeTakes(Found.NextRow, why, session, false, "Ctrl+KeyI"), "Ctrl+I is silent: " + why);
-        Check(SessionRows.ChromeTakes(OwnView.AgainRow, "no script ran", true, false, "F5"), "F5 is silent");
+        Check(SessionRows.ChromeTakes(OwnView.AgainRow, "no script ran", true, false, "F5"), "F5 is silent"); Check(SessionRows.ChromeTakes(EdgeSigns.Row, EdgeSigns.NoMark, true, false, "Ctrl+KeyM"), "Ctrl+M is silent");
         Check(!SessionRows.ChromeTakes("operation.preview", RowWords.NotBuilt, true, false, "KeyP") && !SessionRows.ChromeTakes(Found.NextRow, "x", true, true, "Ctrl+KeyI"), "another key changed hands");
         Check(Regex.IsMatch(Repo("tools/looklab/data/design/keymap-d03.json"), "\"Ctrl\\+I\"[^}]*\"orbit\\.unfinished\\.next\""), "the row has another key");
         K2P4InOrder(Repo("renderer/shell/project/ShellAdapters.Find.cs"), "the row's reasons", "NextRow = Found.NextRow", "_find.Jumble ? SolveRail.JumbleOff : Orbit(argument, out _)", "\"there is no working orbit\"");

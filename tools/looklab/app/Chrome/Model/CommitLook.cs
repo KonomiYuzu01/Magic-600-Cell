@@ -8,9 +8,10 @@ namespace Magic600.Chrome;
 
 // K2 (the owner, 31 December 2026, Q5.1; B-11): the last look before a commit. Every line is the host's answer about the preview
 // that it holds (m6h_preview_look); the window counts nothing. It judges no word and holds no commit back.
-public sealed record CommitLook(IReadOnlyList<(string Role, string Piece, string Goes)> Pieces, string Locks, bool Touched, IReadOnlyList<(string Orbit, bool Locked, string Home)> Orbits)
+public sealed record CommitLook(IReadOnlyList<(string Role, string Piece, string Goes)> Pieces, string? PieceNote, string Locks, bool Touched, IReadOnlyList<(string Orbit, bool Locked, string Home)> Orbits, string? OrbitNote)
 {
-    public const string NotTold = "The counts are not known", NoneNamed = "No Target, buffer or piece is chosen";
+    public const string NotTold = "The counts are not known", NoneNamed = "No Target, buffer or piece is chosen", NoneChanges = "No orbit changes",
+        NoneTold = "Where the chosen pieces go is not known", SomeTold = "Where the other chosen pieces go is not known";
 
     // The look at preview `id`, or null for an answer that is of another one or does not read.
     public static CommitLook? Read(string answer, ulong id) => CommandReceipt.Tried(() =>
@@ -25,8 +26,11 @@ public sealed record CommitLook(IReadOnlyList<(string Role, string Piece, string
         int[] touched = locked.Where(orbit => against.Contains(orbit) || moved?.Any(row => row.Orbit == orbit) == true).ToArray();
         string locks = locked.Length == 0 ? "No orbit is locked" : touched.Length == 0 ? "It moves no locked orbit" : "Locked orbits that it moves: "
             + string.Join(", ", touched.Select(orbit => OrbitAtlas.Name(orbit) + (moved != null && moved.All(row => row.Orbit != orbit) ? " (on the way only)" : "")));
-        return new CommitLook(root.GetProperty("goes").EnumerateArray().Select(Goes).ToArray(), locks, touched.Length > 0,
-            (moved ?? []).OrderBy(row => !locked.Contains(row.Orbit)).ThenBy(row => row.Orbit).Select(row => (OrbitAtlas.Name(row.Orbit), locked.Contains(row.Orbit), string.Format(CultureInfo.InvariantCulture, "{0:N0} \u2192 {1:N0} of {2:N0} home", row.Before, row.After, row.Of))).ToArray());
+        // The host counts what the solver chose, also what it cannot follow: a hidden scramble's pieces, and what a buffer holds with Jumble on.
+        var goes = root.GetProperty("goes").EnumerateArray().Select(Goes).ToArray(); int chosen = root.GetProperty("named").GetInt32();
+        return new CommitLook(goes, chosen == 0 ? NoneNamed : goes.Length == 0 ? NoneTold : goes.Length < chosen ? SomeTold : null, locks, touched.Length > 0,
+            (moved ?? []).OrderBy(row => !locked.Contains(row.Orbit)).ThenBy(row => row.Orbit).Select(row => (OrbitAtlas.Name(row.Orbit), locked.Contains(row.Orbit), string.Format(CultureInfo.InvariantCulture, "{0:N0} \u2192 {1:N0} of {2:N0} home", row.Before, row.After, row.Of))).ToArray(),
+            moved == null ? NotTold : moved.Length == 0 ? NoneChanges : null);
     });
 
     private static (string, string, string) Goes(JsonElement one)
@@ -48,7 +52,13 @@ public sealed class CheckList
     public static string Words(CheckListOpens when) => when switch { CheckListOpens.Never => "Never by itself", CheckListOpens.Long => "For long macros", _ => "Always" };
     public Func<CheckListOpens>? Setting { get; set; }
     private int? seen;
+    private object? of;
     public bool Open { get; private set; }
+
+    // What the open list was read for besides its preview: the chosen piece, and where the solve stands. A role that is set, an undo
+    // and a redo change that and leave the preview, so the list is read again.
+    public void Took(object? now) => of = now;
+    public bool Old(object? now) => Open && !Equals(of, now);
 
     // The preview that waits for its commit now, by its number and its turns, or null.
     public bool Follow(int? preview, int turns)

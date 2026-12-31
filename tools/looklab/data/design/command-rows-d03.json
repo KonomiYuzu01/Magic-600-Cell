@@ -325,6 +325,16 @@
    ],
    "note": "Shows the Bruhat-Tits pose tree of a piece in Script panel 1. Argument: a written piece name and left or right; none uses the selected piece and left.",
    "request": "K2"
+  },
+  {
+   "id": "view.mark.next",
+   "label": "Next mark out of sight",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Turns the chosen view to the next marked piece that it does not show, in the order of the marks. Argument: global or local; none takes the view chosen last.",
+   "request": "K2"
   }
  ]
 }

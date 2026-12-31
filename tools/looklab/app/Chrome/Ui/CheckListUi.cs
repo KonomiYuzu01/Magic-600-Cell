@@ -10,6 +10,8 @@ public sealed partial class CheckListUi : PanelContainer
     public CheckList State { get; } = new();
     // The host's look at the pending preview, or null where it tells none. Without it there is no list.
     public Func<CommitLook?>? Read { get; set; }
+    // What that look is of besides the preview (CheckList.Took).
+    public Func<object?>? Of { get; set; }
     private readonly PreviewModel model; private readonly Func<TokenSet> tokens; private readonly Control bar;
     private readonly StepsScroll scroll = new() { Name = "CheckListLines", FocusMode = FocusModeEnum.All, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private Preview? shown;
@@ -30,12 +32,15 @@ public sealed partial class CheckListUi : PanelContainer
         return button;
     }
 
-    // Shows what the state says. The host is asked once for each preview and at `again`, when another piece or role is chosen.
+    // Once a frame: an open list is read again when it is of something else.
+    public void Step() { if (Visible && State.Old(Of?.Invoke())) Follow(true); }
+
+    // Shows what the state says. The host is asked once for each preview, and at `again`.
     public void Follow(bool again = false)
     {
         Preview? p = Read != null && !model.Done && model.Working == null && model.Pending is { Status: PreviewStatus.Ready } ready ? ready : null;
         if (!State.Follow(p?.Id, p?.Moves.Count ?? 0)) { Visible = false; shown = null; return; }
-        if (again || !ReferenceEquals(shown, p)) Fill(Read!());
+        if (again || !ReferenceEquals(shown, p)) { State.Took(Of?.Invoke()); Fill(Read!()); }
         shown = p; Visible = true; Place();
     }
 
@@ -53,12 +58,13 @@ public sealed partial class CheckListUi : PanelContainer
         }
         GridContainer pieces = Table("PIECES");
         foreach (var (role, piece, goes) in look.Pieces) foreach (string text in new[] { role, piece, goes }) pieces.AddChild(ChromeWidgets.Text(text, ""));
-        if (look.Pieces.Count == 0) lines.AddChild(ChromeWidgets.Text(CommitLook.NoneNamed, "DimLabel"));
+        if (look.PieceNote is { } unsaid) lines.AddChild(ChromeWidgets.Text(unsaid, "DimLabel"));
         lines.AddChild(ChromeWidgets.Text("LOCKS", "MicroLabel"));
         Label locks = ChromeWidgets.Text(look.Locks, ""); locks.Name = "CheckListLocks"; locks.AutowrapMode = TextServer.AutowrapMode.WordSmart; lines.AddChild(locks);
         if (look.Touched) locks.AddThemeColorOverride("font_color", t.C("severity.warning"));
         GridContainer orbits = Table("ORBITS THAT CHANGE");
         foreach (var (orbit, locked, home) in look.Orbits) foreach (string text in new[] { orbit, locked ? "locked" : "", home }) orbits.AddChild(ChromeWidgets.Text(text, ""));
+        if (look.OrbitNote is { } none) lines.AddChild(ChromeWidgets.Text(none, "DimLabel"));
         scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, at);
     }
 

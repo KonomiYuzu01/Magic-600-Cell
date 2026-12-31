@@ -59,7 +59,7 @@ public static class StripGlyphs
 }
 
 // One item of the strip: glyph, the owner's word, the value in the code face and a fact beside it.
-internal sealed partial class StripCellView : PanelContainer, IOwnKeys
+internal sealed partial class StripCellView : PanelContainer
 {
     public StripCell Cell { get; private set; }
     private readonly Func<TokenSet> tokens; private readonly Control glyph; private readonly Label word, value, detail;

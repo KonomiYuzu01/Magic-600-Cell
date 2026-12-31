@@ -126,12 +126,19 @@ public sealed class SolveFind
     public const double Room = .15;
     public static (double X, double Y) Into(SeenPoint point) => (Math.Clamp(point.X, Room, 1 - Room) - point.X, Math.Clamp(point.Y, Room, 1 - Room) - point.Y);
 
-    // The camera q turned the shortest way that brings the direction pole to the front of Global.
-    public static double[] Toward(IReadOnlyList<double> q, IReadOnlyList<double> pole)
+    // The camera q turned the shortest way that brings the direction pole to the front of Global, or the given share of that way.
+    public static double[] Toward(IReadOnlyList<double> q, IReadOnlyList<double> pole, double share = 1)
     {
         double Dot(IReadOnlyList<double> a, int row, Func<int, double> b) => Enumerable.Range(0, 4).Sum(k => a[row * 4 + k] * b(k));
         double[] none = Enumerable.Range(0, 16).Select(i => i % 5 == 0 ? 1.0 : 0).ToArray();
-        double[] turn = CorePlaces.FocusedCamera(none, Enumerable.Range(0, 4).Select(row => Dot(q, row, k => pole[k])).ToArray());
+        double[] to = Enumerable.Range(0, 4).Select(row => Dot(q, row, k => pole[k])).ToArray();
+        if (share < 1)
+        {
+            // The direction at this share of the angle between the front and the pole. A pole straight behind comes through z.
+            double off = Math.Sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]), angle = Math.Atan2(off, to[3]) * share;
+            to = off < 1e-6 ? [0, 0, Math.Sin(angle), Math.Cos(angle)] : [.. to.Take(3).Select(x => x / off * Math.Sin(angle)), Math.Cos(angle)];
+        }
+        double[] turn = CorePlaces.FocusedCamera(none, to);
         return Enumerable.Range(0, 16).Select(i => Dot(turn, i / 4, k => q[k * 4 + i % 4])).ToArray();
     }
 }

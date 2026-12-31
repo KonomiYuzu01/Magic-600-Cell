@@ -136,6 +136,9 @@ public sealed partial class AppearancePanel : ScrollContainer
             var buttons = new CheckButton { Name = SettingsList.ButtonsControl, Text = "Buttons beside a piece", ButtonPressed = Look.PieceButtons, TooltipText = "Turn, target, follow, pin and protect stand beside the selected piece" };
             buttons.Toggled += on => Edit(a => a.PieceButtons = on, true, false);
             Place(buttons);
+            var signs = new CheckButton { Name = SettingsList.SignsControl, Text = EdgeSigns.Setting, ButtonPressed = Look.EdgeSigns, TooltipText = "A marked piece that a view does not show has an arrow at its edge, with its cell and how many cells away that is" };
+            signs.Toggled += on => Edit(a => a.EdgeSigns = on, true, false);
+            Place(signs);
             Choice(SettingsList.CheckListLabel, CheckList.Each.Select(when => when.ToString()).ToArray(), CheckList.Each.Select(CheckList.Words).ToArray(), Look.CheckList.ToString(), id => Edit(a => a.CheckList = Enum.Parse<CheckListOpens>(id), true, false));
         }
         string[] looks = ThemeFamily.SceneLooks.ToArray();
