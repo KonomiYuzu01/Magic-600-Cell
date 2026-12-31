@@ -337,25 +337,26 @@ impl<'a> Record<'a> {
         self.host.values().map(|host| host.all("previews").len() as u64).sum()
     }
 
-    /// The next preview that came after an action, on the solve or on a practice copy of the program. One on another solve is none of these:
-    /// the window makes one by itself there when it mixes a new solve or goes on with its mix.
-    pub fn next_preview(&self, act: &Act) -> Option<Preview<'a>> {
+    /// The previews that came after an action on the solve itself, in their order. A practice copy has its own ones, and one on another solve
+    /// is none of these: the window makes one by itself there when it mixes a new solve or goes on with its mix.
+    pub fn next_previews(&self, act: &Act) -> Option<Vec<Preview<'a>>> {
         let done = n(act.action, "at").ok()?;
         let solve = |host: &Launch<'a>, opening: &Value| {
             host.all("opening").iter().find(|r| r.get("opening") == Some(opening)).map(|r| r.get("genesis"))
         };
         let own = solve(self.host(act.launch).ok()?, act.opening)?;
         let rows = self.host.iter().flat_map(|(&launch, host)| host.all("previews").iter()
-            .filter(move |r| launch != parent(launch) || r.get("opening").and_then(|opening| solve(host, opening)) == Some(own))
-            .map(move |r| (parent(launch), r)));
+            .filter(move |r| launch == parent(launch) && r.get("opening").and_then(|opening| solve(host, opening)) == Some(own))
+            .map(move |r| (launch, r)));
         let places = rows.filter_map(|(launch, row)| Some((launch, n(row, "at").ok()?, *row)));
-        let (launch, at, row) = places.filter(|&(launch, at, _)| (launch, at) > (act.launch, done)).min_by_key(|&(launch, at, _)| (launch, at))?;
-        let input = self.driver.get(&launch).and_then(|driver| n(driver.last("press", "at", at)?, "row").ok());
-        Some(Preview { launch, at, row, input })
+        let mut later: Vec<_> = places.filter(|&(launch, at, _)| (launch, at) > (act.launch, done)).collect();
+        later.sort_by_key(|&(launch, at, _)| (launch, at));
+        let input = |launch, at| self.driver.get(&launch).and_then(|driver| n(driver.last("press", "at", at)?, "row").ok());
+        Some(later.into_iter().map(|(launch, at, row)| Preview { launch, at, row, input: input(launch, at) }).collect())
     }
 }
 
-/// A preview with the program's launch in which it came, also from a practice copy, and the driver's row of the last input before it.
+/// A preview with the program's launch in which it came, and the driver's row of the last input before it.
 pub(crate) struct Preview<'a> {
     pub launch: u64,
     pub at: u64,

@@ -68,7 +68,7 @@ fn cell(letter: usize) -> usize {
     (letter - 1) / 2
 }
 
-fn letters(steps: &Value) -> Check<Vec<i32>> {
+pub(super) fn letters(steps: &Value) -> Check<Vec<i32>> {
     let steps = steps.as_array().ok_or(Unprovable)?;
     steps.iter().map(|v| v.as_i64().and_then(|m| i32::try_from(m).ok())
         .filter(|m| (1..=c600_kernel::GENERATORS).contains(&(m.unsigned_abs() as usize))).ok_or(Unprovable)).collect()
@@ -183,6 +183,25 @@ impl Model {
         Ok(work)
     }
 
+    /// The pieces of these orbits.
+    fn pieces<'b>(&self, bar: impl Iterator<Item = &'b usize>) -> Pieces {
+        let mut slots: BTreeMap<(usize, i32), Vec<usize>> = BTreeMap::new();
+        for slot in 0..SLOTS {
+            slots.entry(self.full.owner(slot)).or_default().push(slot);
+        }
+        let mut orbits: Pieces = bar.map(|&orbit| (orbit, Vec::new())).collect();
+        for ((orbit, _), slots) in slots {
+            if let Some(pieces) = orbits.get_mut(&orbit) { pieces.push(slots); }
+        }
+        orbits
+    }
+
+    /// What a word does that nobody played, as one step.
+    pub(super) fn effect<'b>(&self, letters: &Value, bar: impl Iterator<Item = &'b usize>) -> Check<Work> {
+        let mut labels = (0..SLOTS as i32).collect();
+        self.play(&object([("steps", letters.clone())]), None, &self.pieces(bar), &mut labels, |_, _| {})
+    }
+
     /// Plays what was taken back above the entry `from`, which left the state `labels`.
     fn undone(&self, history: &History, made: &BTreeMap<u64, Made>, orbits: &Pieces, from: u64, labels: &[i32], works: &mut BTreeMap<u64, Work>) -> Check<()> {
         let above = |number: u64| history.undone.get(&number).into_iter().flatten().copied();
@@ -205,14 +224,7 @@ impl Model {
 
     /// Follows the history from the solved puzzle to the state `last`. `made` has the recipes by number.
     pub(super) fn walk(&self, history: &History, made: &BTreeMap<u64, Made>, bar: &[usize], last: &str) -> Check<Walk> {
-        let mut slots: BTreeMap<(usize, i32), Vec<usize>> = BTreeMap::new();
-        for slot in 0..SLOTS {
-            slots.entry(self.full.owner(slot)).or_default().push(slot);
-        }
-        let mut orbits: Pieces = bar.iter().map(|&orbit| (orbit, Vec::new())).collect();
-        for ((orbit, _), slots) in slots {
-            if let Some(pieces) = orbits.get_mut(&orbit) { pieces.push(slots); }
-        }
+        let orbits = self.pieces(bar.iter());
         // The commit and the step that brought each piece home for good so far.
         let mut homes: Vec<Option<(u64, usize)>> = vec![Some((0, 0)); orbits.values().map(Vec::len).sum()];
         let mut labels: Vec<i32> = (0..SLOTS as i32).collect();

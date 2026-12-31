@@ -8,10 +8,12 @@ use unit::{rested, ended_launch};
 
 mod ledger;
 mod mechanics;
+mod next;
 mod reader;
 pub(crate) mod record;
 pub use mechanics::Model;
 use mechanics::{word, Walk, Work};
+use next::{Place, Words};
 
 /// So many pieces of an orbit do not come home by chance while a word is meant for another one.
 const CHANCE: u64 = 10;
@@ -443,17 +445,27 @@ fn finish(unit: &Unit, walk: &Walk, last: Option<&(u64, u64)>, saves: Option<&[S
     }
 }
 
-/// From a commit that finished an orbit for good to the next preview: that preview, and the replies and the inputs between. After the
-/// last orbit there is no next one, so there is nothing to count.
+/// A preview at which the count can end, and the replies and the inputs from the commit to it.
+struct Stop<'a> {
+    preview: Preview<'a>,
+    effort: Option<[u64; 2]>,
+}
+
+/// From a commit that finished an orbit for good to the first preview in the next one. After the last orbit there is no next one, so there
+/// is nothing to count.
 struct Passage<'a> {
     commit: &'a Commit<'a>,
-    preview: Option<Preview<'a>>,
-    effort: Option<[u64; 2]>,
+    /// The first preview that is known to be in the next orbit, and the open orbits that it moves. It ends the count.
+    end: Option<(Stop<'a>, Vec<usize>)>,
+    /// The first one before that of which nobody knows it, and why. The count may have ended there.
+    doubt: Option<(Stop<'a>, String)>,
+    /// How many before the end were none in the next orbit.
+    elsewhere: u64,
     /// Whether an orbit was still open, so that somebody has to know the effort.
     left: bool,
     /// Whether an orbit that is still open had been worked on before, so that this preview need not be the first in it.
     begun: bool,
-    /// Whether an earlier preview can be among the rows that a launch lost in between.
+    /// Whether a still earlier preview can be among the rows that a launch lost in between.
     hidden: bool,
 }
 
@@ -467,7 +479,8 @@ fn ends(walk: &Walk) -> BTreeMap<usize, u64> {
 }
 
 /// The passages, and the orbits that another action than a commit finished, such as the return to a checkpoint.
-fn passages<'a>(unit: &Unit, record: &Record<'a>, commits: &'a [Commit<'a>], walk: &Walk, ends: &BTreeMap<usize, u64>) -> (Vec<Passage<'a>>, Vec<usize>) {
+fn passages<'a>(unit: &Unit, model: &Model, record: &Record<'a>, commits: &'a [Commit<'a>], walk: &Walk, ends: &BTreeMap<usize, u64>) -> (Vec<Passage<'a>>, Vec<usize>) {
+    let words = Words::new(unit, model, walk);
     let finished = |number: u64| ends.iter().filter(move |(_, &end)| end == number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
     let left = |number: u64| ends.iter().filter(move |(_, &end)| end > number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
     let passed = commits.iter().filter_map(|commit| {
@@ -479,12 +492,22 @@ fn passages<'a>(unit: &Unit, record: &Record<'a>, commits: &'a [Commit<'a>], wal
         let until = unit.prepared + 1..=commit.number;
         let begun = walk.works.range(until.clone()).chain(walk.undone.range(until)).any(|(_, work)| on(work));
         let act = commit.act.as_ref().ok().filter(|_| !open.is_empty());
-        let preview = act.and_then(|act| record.next_preview(act));
-        let hidden = act.zip(preview.as_ref()).is_some_and(|(act, preview)| unit.hides(act.launch..preview.launch));
-        let to = preview.as_ref().and_then(|preview| preview.input);
         let from = commit.press.as_ref().ok().and_then(|press| n(press.row, "row").ok());
-        let effort = from.zip(to).filter(|(from, to)| from <= to).map(|(from, to)| effort(unit.log, from, to));
-        Some(Passage { commit, preview, effort, left: !open.is_empty(), begun, hidden })
+        let stop = |preview: Preview<'a>| {
+            let effort = from.zip(preview.input).filter(|(from, to)| from <= to).map(|(from, to)| effort(unit.log, from, to));
+            Stop { preview, effort }
+        };
+        let (mut end, mut doubt, mut elsewhere) = (None, None, 0);
+        for preview in act.and_then(|act| record.next_previews(act)).into_iter().flatten() {
+            match words.place(&preview, &open) {
+                Place::Next(moves) => { end = Some((stop(preview), moves)); break }
+                Place::Elsewhere => elsewhere += 1,
+                Place::Unknown(why) => if doubt.is_none() { doubt = Some((stop(preview), why)) },
+            }
+        }
+        let first = doubt.as_ref().map(|(stop, _)| stop).or(end.as_ref().map(|(stop, _)| stop));
+        let hidden = act.zip(first).is_some_and(|(act, first)| unit.hides(act.launch..first.preview.launch));
+        Some(Passage { commit, end, doubt, elsewhere, left: !open.is_empty(), begun, hidden })
     }).collect();
     let mine = |number: u64| commits.iter().any(|commit| commit.number == number);
     let others = ends.iter().filter(|(_, &end)| end > unit.prepared && end != u64::MAX && !mine(end) && !left(end).is_empty());
@@ -493,17 +516,27 @@ fn passages<'a>(unit: &Unit, record: &Record<'a>, commits: &'a [Commit<'a>], wal
 
 /// The one threshold of automation that the record alone can miss. That it is kept says nothing of the others.
 fn automation(passages: &[Passage], others: &[usize], told: &mut Findings) {
-    for passage in passages.iter().filter(|p| p.left && p.effort.is_none()) {
-        let from = passage.commit.number;
-        told.add(4, Unprovable, format!("automation: nobody knows the inputs from commit {from}, which finished an orbit, to the next preview"));
+    for passage in passages.iter().filter(|p| p.left) {
+        let from = format!("from commit {}, which finished an orbit", passage.commit.number);
+        let most = passage.end.as_ref().and_then(|(stop, _)| stop.effort);
+        // Wherever a preview belongs that came before, the count is not higher than up to the one that is known to be in the next orbit, and
+        // not lower than up to the first one that can be in it.
+        if most.is_some_and(|[_, inputs]| inputs <= NEXT_ORBIT) { continue }
+        let least = passage.doubt.as_ref().map_or(most, |(stop, _)| stop.effort);
+        match (least, &passage.doubt) {
+            (Some([_, inputs]), _) if inputs > NEXT_ORBIT => {
+                let why = format!("automation: {inputs} inputs {from}, to the first preview that can be in the next one, and {NEXT_ORBIT} are allowed");
+                told.add(4, if passage.begun || passage.hidden { Unprovable } else { Failed }, why);
+            }
+            (_, Some((stop, why))) => {
+                let id = n(stop.preview.row, "id").map_or("without a number".to_owned(), |id| id.to_string());
+                told.add(4, Unprovable, format!("automation: nobody knows whether preview {id} ended the count {from}: {why}"));
+            }
+            _ => told.add(4, Unprovable, format!("automation: nobody knows the inputs {from}, to the first preview in the next one")),
+        }
     }
     for orbit in others {
         told.add(4, Unprovable, format!("automation: no commit finished orbit {orbit}, so nobody counted the inputs behind it"));
-    }
-    for (passage, [_, inputs]) in passages.iter().filter_map(|p| Some((p, p.effort?))).filter(|(_, [_, inputs])| *inputs > NEXT_ORBIT) {
-        let why = format!("automation: {inputs} inputs from commit {}, which finished an orbit, to the next preview, and {NEXT_ORBIT} are allowed",
-            passage.commit.number);
-        told.add(4, if passage.begun || passage.hidden { Unprovable } else { Failed }, why);
     }
 }
 
@@ -534,7 +567,7 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
     let action = unit.played().find(|e| s(e, "history") == Ok("moves"));
     if action.is_none() || commits.is_empty() {
         let ends = bar.orbits.iter().map(|&orbit| (orbit, u64::MAX)).collect();
-        facts.push(("transitions", ledger::lines(unit, model, &record, &commits, None, &ends, &[])));
+        facts.push(("transitions", ledger::lines(unit, model, &record, &commits, &ends, &[])));
         return Err(Failed);
     }
     let (first, last) = (place(&record, action), place(&record, commits.last().map(|c| c.entry)));
@@ -548,9 +581,9 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
         Ok(walk) => {
             finish(unit, walk, last.as_ref(), saves.as_deref(), told);
             let ends = ends(walk);
-            let (passed, others) = passages(unit, &record, &commits, walk, &ends);
+            let (passed, others) = passages(unit, model, &record, &commits, walk, &ends);
             automation(&passed, &others, told);
-            facts.push(("transitions", ledger::lines(unit, model, &record, &commits, Some(walk), &ends, &passed)));
+            facts.push(("transitions", ledger::lines(unit, model, &record, &commits, &ends, &passed)));
             Some(factors(unit, &record, &bar, &commits, walk, told))
         }
         Err(outcome) => {

@@ -6,7 +6,8 @@ use super::*;
 /// it is. A position has the number of the piece that is at home there.
 const PLACES: [(&str, &str); 3] = [("solving/target", "piece"), ("solving/buffer/a", "position"), ("solving/buffer/b", "position")];
 
-const FIELDS: [&str; 11] = ["begun_before", "decisions", "finished_by", "inputs", "locks", "missing", "named_by", "next", "orbit", "preview", "rows_lost"];
+const FIELDS: [&str; 13] = ["begun_before", "decisions", "doubt", "elsewhere", "finished_by", "inputs", "locks", "missing", "named_by", "next", "orbit",
+    "preview", "rows_lost"];
 
 fn by(entry: &Value) -> Value {
     object(["number", "row"].map(|key| (key, entry.get(key).cloned().unwrap_or(Value::Null))))
@@ -18,6 +19,15 @@ fn of(orbit: usize) -> Value {
 
 fn known(number: Option<u64>) -> Value {
     number.map_or(Value::Null, int)
+}
+
+/// A preview at which the count ended or can have ended, with what is `told` of it.
+fn stopped<const N: usize>(stop: &Stop, told: [(&str, Value); N]) -> Value {
+    let mut row = object(["id", "launch"].map(|key| (key, stop.preview.row.get(key).cloned().unwrap_or(Value::Null))));
+    let Value::Object(fields) = &mut row else { unreachable!() };
+    fields.insert("input".to_owned(), known(stop.preview.input));
+    fields.extend(told.map(|(key, value)| (key.to_owned(), value)));
+    row
 }
 
 /// The last action that the stream has before a preview that came after the action `from`.
@@ -51,7 +61,7 @@ fn named<'a>(unit: &Unit<'a>, model: &Model, until: &Value, open: &[usize]) -> O
 
 /// The orbits of the bar in the order in which they were finished, and one line for each change from one of them to the next. A change
 /// that did not happen has its reason under `missing`.
-pub(super) fn lines(unit: &Unit, model: &Model, record: &Record, commits: &[Commit], walk: Option<&Walk>, ends: &BTreeMap<usize, u64>, passed: &[Passage]) -> Value {
+pub(super) fn lines(unit: &Unit, model: &Model, record: &Record, commits: &[Commit], ends: &BTreeMap<usize, u64>, passed: &[Passage]) -> Value {
     let mut order: Vec<(u64, usize)> = ends.iter().map(|(&orbit, &end)| (end, orbit)).collect();
     order.sort_unstable();
     let finished = order.iter().filter(|(end, _)| *end != u64::MAX).count();
@@ -75,34 +85,28 @@ pub(super) fn lines(unit: &Unit, model: &Model, record: &Record, commits: &[Comm
                 return Some(format!("action {end} is no commit, so nobody counted the inputs behind it"));
             };
             set("begun_before", Value::Bool(passage.begun));
-            let Some(preview) = &passage.preview else { return Some(format!("no preview is known after commit {end}")) };
-            let last = before(unit, record, entry, preview);
+            set("rows_lost", Value::Bool(passage.hidden));
+            set("elsewhere", int(passage.elsewhere));
+            if let Some((stop, why)) = &passage.doubt {
+                set("doubt", stopped(stop, [("inputs", known(stop.effort.map(|effort| effort[1]))), ("why", text(why))]));
+            }
+            let Some((stop, moves)) = &passage.end else { return Some(format!("no preview after commit {end} is known to be in the next orbit")) };
+            let last = before(unit, record, entry, &stop.preview);
             // The commit that took this preview. A practice copy has its own ones.
             let took = commits.iter().find(|commit| {
-                commit.act.as_ref().is_ok_and(|act| record.preview(act).is_ok_and(|row| std::ptr::eq(row, preview.row)))
+                commit.act.as_ref().is_ok_and(|act| record.preview(act).is_ok_and(|row| std::ptr::eq(row, stop.preview.row)))
             });
-            set("preview", object([
+            set("preview", stopped(stop, [
                 ("commit", known(took.map(|commit| commit.number))),
-                ("id", preview.row.get("id").cloned().unwrap_or(Value::Null)),
-                ("input", known(preview.input)),
-                ("launch", preview.row.get("launch").cloned().unwrap_or(Value::Null)),
                 ("locks", last.get("orbits").cloned().unwrap_or(Value::Null)),
+                ("moves", Value::Array(moves.iter().copied().map(of).collect())),
             ]));
-            set("rows_lost", Value::Bool(passage.hidden));
-            set("decisions", known(passage.effort.map(|effort| effort[0])));
-            set("inputs", known(passage.effort.map(|effort| effort[1])));
+            set("decisions", known(stop.effort.map(|effort| effort[0])));
+            set("inputs", known(stop.effort.map(|effort| effort[1])));
             let open: Vec<usize> = order.iter().filter(|(other, _)| *other > end).map(|&(_, orbit)| orbit).collect();
-            let work = || {
-                let (commit, work) = took.and_then(|commit| Some((commit, walk?.work(commit.number)?)))?;
-                let factor = open.iter().find(|orbit| work.factors.iter().any(|step| step.contains(orbit)));
-                let home = || open.iter().find(|orbit| work.home.get(orbit).is_some_and(|&home| home > CHANCE));
-                Some((*factor.or_else(home)?, commit.entry))
-            };
-            let Some((next, entry)) = named(unit, model, last, &open).or_else(work) else {
-                return Some("nothing names the orbit of the next preview".to_owned());
-            };
+            let (next, name) = named(unit, model, last, &open).map_or((moves[0], took.map(|commit| commit.entry)), |(next, entry)| (next, Some(entry)));
             set("next", of(next));
-            set("named_by", by(entry));
+            set("named_by", name.map_or(Value::Null, by));
             None
         })();
         if let Some(why) = missing { set("missing", text(&why)) }

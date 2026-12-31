@@ -35,8 +35,12 @@ enum Step {
     /// A document saved under a name, in the window of the solve or in a practice copy.
     Note,
     Copied,
-    /// A preview that is not committed.
+    /// A preview that is not committed, of one star, of more in one word, or of one in a practice copy.
     Preview(usize, usize),
+    Tried(&'static [(usize, usize)]),
+    Practised(usize, usize),
+    /// Stars saved as a macro.
+    Saved(&'static [(usize, usize)]),
     /// The return to the checkpoint that was saved before the last action.
     Return,
     /// A checkpoint is saved.
@@ -51,6 +55,10 @@ fn text(s: &str) -> Value {
 }
 fn hash(s: &str) -> Value {
     text(&sha256_hex(s.as_bytes()))
+}
+/// The digest of a word's letters, as the program makes it.
+fn literal(word: &[i64]) -> Value {
+    text(&sha256_hex(&word.iter().flat_map(|&letter| (letter as i32).to_le_bytes()).collect::<Vec<_>>()))
 }
 fn ints(list: &[i64]) -> Value {
     Value::Array(list.iter().copied().map(Value::Int).collect())
@@ -82,6 +90,10 @@ fn letters(recipe: &Value) -> Vec<i64> {
     let recipe = kernel().recipe(recipe).unwrap();
     kernel().letters(&recipe).unwrap().into_iter().map(i64::from).collect()
 }
+/// The stars as one word.
+fn joined(stars: &[(usize, usize)]) -> Vec<i64> {
+    letters(&Value::Array(stars.iter().map(|&(orbit, node)| star(orbit, node)).collect()))
+}
 fn play(state: &Snapshot, word: &[i64]) -> Snapshot {
     let recipe = kernel().word(word).unwrap();
     match kernel().derive(state, &recipe, &kernel().protected_set(&[]).unwrap()).unwrap() {
@@ -93,7 +105,7 @@ fn play(state: &Snapshot, word: &[i64]) -> Snapshot {
 fn solve(stars: &[Step]) -> Vec<i64> {
     let word = stars.iter().flat_map(|step| match *step {
         Step::Star(orbit, node) => letters(&Value::Array(vec![star(orbit, node)])),
-        Step::Stars(stars) => letters(&Value::Array(stars.iter().map(|&(orbit, node)| star(orbit, node)).collect())),
+        Step::Stars(stars) => joined(stars),
         _ => panic!(),
     });
     word.collect()
@@ -173,10 +185,16 @@ impl Played {
                     played.save("copied.6cs");
                     played.launch = 1;
                 }
-                Step::Preview(orbit, node) => {
-                    let key = played.key("F9");
-                    played.preview(key, &letters(&Value::Array(vec![star(orbit, node)])));
-                    played.frame(0);
+                Step::Preview(orbit, node) => played.tried(&[(orbit, node)]),
+                Step::Tried(stars) => played.tried(stars),
+                Step::Practised(orbit, node) => {
+                    played.launch = 1 << 32 | 1;
+                    played.tried(&[(orbit, node)]);
+                    played.launch = 1;
+                }
+                Step::Saved(stars) => {
+                    let saved = object([("value", ints(&joined(stars)))]);
+                    played.name("macro.save", "records", object([("macro/one", saved)]));
                 }
             }
         }
@@ -304,7 +322,7 @@ impl Played {
             ("after", text(self.state.digest())), ("before", before), ("caller", text("shell")), ("domain", text("full")),
             ("effect_size", int(word.len())), ("epoch", int(epoch)),
             ("history", text(if matches!(kind, "protection" | "record") { "none" } else { "moves" })),
-            ("import", Value::Null), ("kind", text(kind)), ("literal", hash(&ints(word).canonical())), ("number", int(number)),
+            ("import", Value::Null), ("kind", text(kind)), ("literal", literal(word)), ("number", int(number)),
             ("orbits", locks), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
             ("steps", ints(word)), ("target", Value::Null),
         ]));
@@ -339,13 +357,19 @@ impl Played {
         let given = object([("letters", ints(word)), ("provenance", text(&block()))]).canonical();
         let state = text(self.state.digest());
         self.host("previews", [
-            ("actions", int(word.len())), ("command", hash(&given)), ("id", int(preview)), ("last", hash(&ints(word).canonical())),
+            ("actions", int(word.len())), ("command", hash(&given)), ("id", int(preview)), ("last", literal(word)),
             ("opening", int(1)), ("order", int(self.entries.len())), ("state", state),
         ]);
         self.end("job", job, "completed");
         self.host("look", [("previews", int(preview))]);
         self.frame(preview);
         preview
+    }
+
+    fn tried(&mut self, stars: &[(usize, usize)]) {
+        let key = self.key("F9");
+        self.preview(key, &joined(stars));
+        self.frame(0);
     }
 
     /// The word that takes the last move back.
@@ -946,6 +970,73 @@ fn line_4_allows_ten_inputs_from_a_finished_orbit_to_the_next_preview() {
     play(&both, &[MIDDLE, large, Step::Keys(20), Step::Preview(21, 0)]).lines([Passed; 4]);
 }
 
+/// Only the first preview in the next orbit ends the count: not a trial of the tool on the orbit that is finished, not a correction there,
+/// and none on a practice copy, even with the word that comes next.
+#[test]
+fn line_4_counts_on_over_a_preview_that_is_not_in_the_next_orbit() {
+    let large = Step::Star(21, 0);
+    let play = |between: &[Step], keys: usize| Played::new(&[MIDDLE, large], &[&[MIDDLE], between, &[Step::Keys(keys), large]].concat(), false);
+    let nothing = |keys: usize| {
+        let mut played = play(&[Step::Preview(22, 7)], keys);
+        set(played.rows.iter_mut().filter(|r| is(r, "previews")).nth(1).unwrap(), "actions", int(0));
+        played
+    };
+    // Each with the inputs that it takes itself. The key that starts the tool for the next orbit is one more.
+    for (name, between, own) in [
+        ("a trial", &[Step::Preview(22, 1)][..], 1), ("a correction that is taken back", &[Step::Star(22, 5), Step::Undo], 3),
+        ("a saved macro", &[Step::Saved(&[(22, 7)]), Step::Preview(22, 7)], 2), ("a practice copy", &[Step::Practised(21, 0)], 1),
+    ] {
+        let last = |keys: usize| play(between, keys).judge().lines[3];
+        assert_eq!([9 - own, 10 - own].map(last), [Passed, Failed], "{name}");
+    }
+    assert_eq!([8, 9].map(|keys| nothing(keys).judge().lines[3]), [Passed, Failed], "a word that moves nothing");
+    // The first preview in the next orbit ends it, whether it is committed or not.
+    play(&[Step::Preview(21, 0)], 20).lines([Passed; 4]);
+    play(&[Step::Keys(9), Step::Preview(21, 0)], 20).lines([Passed; 4]);
+    play(&[Step::Keys(10), Step::Preview(21, 0)], 20).only(4, Failed);
+}
+
+/// The record has the digest of a preview's word. Where no other row has that word, nobody knows which orbit it moves, and the count can
+/// have ended there or not.
+#[test]
+fn line_4_tells_where_nobody_knows_the_orbit_of_a_preview() {
+    let large = Step::Star(21, 0);
+    let play = |steps: &[Step]| Played::new(&[MIDDLE, large], &[&[MIDDLE], steps, &[large]].concat(), false);
+    let unsure = |steps: &[Step], why: &str| {
+        let judged = play(steps).only(4, Unprovable);
+        assert!(judged.open.iter().any(|open| open.contains("nobody knows whether preview") && open.contains(why)), "{:?}", judged.open);
+        judged
+    };
+    let strange = Step::Preview(22, 7);
+    let judged = unsure(&[Step::Keys(2), strange, Step::Keys(7)], "the journal has its word nowhere");
+    let line = &v(&judged.facts, "transitions").as_array().unwrap()[1];
+    assert_eq!((v(line, "inputs"), v(v(line, "doubt"), "inputs"), v(line, "elsewhere")), (&int(11), &int(3), &int(0)));
+    // Up to the one that is known there are ten, so it does not matter. Or there were more than ten up to the unknown one.
+    play(&[Step::Keys(2), strange, Step::Keys(6)]).lines([Passed; 4]);
+    play(&[Step::Keys(10), strange]).only(4, Failed);
+    // It works on both orbits, the one that is finished and the one that is open.
+    let both = Step::Tried(&[(22, 7), (21, 3)]);
+    unsure(&[Step::Saved(&[(22, 7), (21, 3)]), both, Step::Keys(8)], "it moves the finished orbit 22 as well as the open orbit 21");
+}
+
+/// A star on orbit 29 moves six pieces of orbit 26 as well, which is no factor there. So it is work on orbit 29.
+#[test]
+fn a_correction_that_moves_the_next_orbit_in_passing_does_not_end_the_count() {
+    let steps = |keys: usize| [Step::Star(29, 0), Step::Preview(29, 0), Step::Keys(keys), Step::Star(26, 0)];
+    let judge = |keys: usize| {
+        let mut played = Played::new(&[Step::Star(29, 0), Step::Star(26, 0)], &steps(keys), false);
+        played.run = "run2";
+        played.judge()
+    };
+    let told = |judged: &Judged| judged.failed.iter().chain(&judged.open).filter(|why| why.contains("automation")).cloned().collect::<Vec<_>>();
+    assert_eq!(told(&judge(8)), [""; 0]);
+    let judged = judge(9);
+    assert_eq!(told(&judged), ["line 4: automation: 11 inputs from commit 2, which finished an orbit, to the first preview that can be in the next one, and 10 are allowed"]);
+    assert!(judged.failed.contains(&told(&judged)[0]));
+    let line = v(&judged.facts, "transitions").as_array().unwrap().iter().find(|line| v(line, "preview") != &Value::Null).unwrap();
+    assert_eq!((v(line, "elsewhere"), v(v(line, "preview"), "moves"), v(v(line, "preview"), "commit")), (&int(1), &ints(&[26, 30]), &int(3)));
+}
+
 /// The window makes a preview by itself when it mixes a new solve, also when it goes on with that after a restart. It is no preview of the
 /// next orbit, so it does not end the count.
 #[test]
@@ -965,7 +1056,9 @@ fn line_4_counts_on_over_a_preview_on_another_solve() {
             }
             row
         };
-        let rows = [own("opening", [("epoch", int(2)), ("genesis", hash(genesis))]), own("previews", [("id", int(9001)), ("order", int(3))])];
+        // Its word is that of the next orbit, so only the solve tells the two apart.
+        let next = v(played.entries.iter().rfind(|e| is(e, "word")).unwrap(), "literal").clone();
+        let rows = [own("opening", [("epoch", int(2)), ("genesis", hash(genesis))]), own("previews", [("id", int(9001)), ("last", next)])];
         played.rows.splice(done..done, rows);
         assert_eq!(played.judge().lines[3], outcome, "{genesis}");
     }
@@ -1027,11 +1120,14 @@ fn the_ledger_names_the_next_orbit_by_what_stood_at_its_first_preview() {
     let mut whole = Played::new(&steps, &steps, false);
     whole.run = "run2";
     assert_eq!(ledger(&whole.judge())[32][..4], [1, 2, 34, 3].map(int));
+    // The name is the solver's own, and what the preview moves is told beside it.
+    let other = Played::new(&[SMALL, MIDDLE, large], &[SMALL, Step::Switch(21), MIDDLE, large], false).judge();
+    let line = &v(&other.facts, "transitions").as_array().unwrap()[0];
+    assert_eq!((v(line, "next"), v(v(line, "preview"), "moves")), (&int(21), &ints(&[22])));
     // A name from behind the preview names nothing, and none outlives the solve in which it was given.
-    let steps = [Step::Star(6, 0), Step::Preview(22, 0), Step::Switch(21), MIDDLE, large];
+    let steps = [Step::Star(6, 0), Step::Preview(22, 1), Step::Switch(21), MIDDLE, large];
     let late = Played::new(&[SMALL, MIDDLE, large], &steps, false).judge();
-    assert_eq!(ledger(&late)[0][2..5], [Value::Null, Value::Null, Value::Null]);
-    assert_eq!(ledger(&late)[0][6], text("nothing names the orbit of the next preview"));
+    assert_eq!(ledger(&late)[0][2..5], [int(22), Value::Null, Value::Null], "by its own word, which no commit took from it");
     let mut mixed = Played::new(&[SMALL, MIDDLE, large], &[Step::Switch(21), SMALL, MIDDLE, large], false);
     assert_eq!(ledger(&mixed.judge())[0][2], int(21));
     set(mixed.entry(3), "origin", object([("kind", text("scramble"))]));
@@ -1047,8 +1143,10 @@ fn the_ledger_names_a_change_that_did_not_happen_as_missing() {
         lines.iter().map(|line| line[6].as_str().unwrap_or("").to_owned()).collect()
     };
     let few = "only 1 of 3 orbits were finished";
-    assert_eq!(missing(&all, &[SMALL]), ["no preview is known after commit 2", few]);
-    assert_eq!(missing(&all, &[SMALL, MIDDLE]), ["", "no preview is known after commit 3"]);
+    let after = |commit: usize| format!("no preview after commit {commit} is known to be in the next orbit");
+    assert_eq!(missing(&all, &[SMALL]), [&after(2), few]);
+    assert_eq!(missing(&all, &[SMALL, MIDDLE]), ["", &after(3)]);
+    assert_eq!(missing(&all, &[SMALL, MIDDLE, Step::Preview(22, 1), Step::Preview(21, 5)]), ["", &after(3)]);
     assert_eq!(missing(&all, &[]), ["only 0 of 3 orbits were finished"; 2], "nothing was done");
     assert_eq!(missing(&[MIDDLE, large], &[MIDDLE, large]), ["the orbit was right before the solver's first action", ""]);
     let both = Step::Stars(&[(6, 0), (22, 1)]);
