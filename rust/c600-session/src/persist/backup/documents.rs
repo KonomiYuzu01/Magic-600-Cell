@@ -10,6 +10,10 @@ pub(super) const ROLE: &str = "documents";
 pub(crate) const FILE: &str = "saves/documents";
 const HEADER: usize = 12;
 
+/// The newest form of a catalogue. One with a notebook has it, so that a build that knows none says that the texts are of a
+/// later version, and does not take them for damaged. Every other catalogue stays at 1.
+pub(crate) const NEWEST: i64 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tab {
     pub id: String,
@@ -89,6 +93,10 @@ impl Snapshot {
         (Self { tabs, active: None, preferences: log.preferences }, unknown)
     }
 
+    pub(super) fn has_notebook(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.kind == DocumentKind::Notebook)
+    }
+
     pub(super) fn filter_settings(&mut self) -> bool {
         if let Some(raw) = &self.preferences {
             // Old logs can hold opaque preference strings. They are optional
@@ -131,7 +139,7 @@ impl Snapshot {
             ]));
         }
         let raw = json::object([
-            ("version", Value::Int(1)),
+            ("version", Value::Int(if self.has_notebook() { NEWEST } else { 1 })),
             ("active", optional(&self.active)),
             ("preferences", optional(&self.preferences)),
             ("tabs", Value::Array(rows)),
@@ -214,7 +222,7 @@ impl Decoder {
         check(
             v.canonical().as_bytes() == data
                 && v.as_object().is_some_and(|o| o.len() == 4)
-                && v.get("version") == Some(&Value::Int(1)),
+                && matches!(v.get("version"), Some(Value::Int(1..=NEWEST))),
             "document catalogue version or form",
         )?;
         let active = string(&v, "active")?;

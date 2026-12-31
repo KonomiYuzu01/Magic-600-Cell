@@ -5,7 +5,8 @@
 //! backup. The manifest says [`LEFT_OUT`] then, as it does for the pictures that lie beside a notebook's own file. No
 //! backup lacks a picture that one of its texts names and is silent about it.
 //!
-//! A manifest that has or lacks pictures is of version 3, which an earlier build names as such. Every other one stays at 2.
+//! The manifest of a backup with a notebook is of version 3, which an earlier build names as such. Every other one stays at
+//! 2.
 use super::*;
 use c600_command::DocumentKind;
 use c600_editor::notebook::{self, Body, MAX_PICTURE_BYTES};
@@ -28,6 +29,10 @@ pub(super) fn named<'t>(texts: impl Iterator<Item = (&'t str, &'t [u8])>) -> BTr
 }
 pub(super) fn named_in(tabs: &[Tab]) -> BTreeSet<String> {
     named(tabs.iter().map(|tab| (tab.kind.name(), &tab.contents[..])))
+}
+
+pub(super) fn has_notebook(log: &c600_log::Log) -> bool {
+    log.documents.iter().any(|doc| doc.kind == DocumentKind::Notebook.name())
 }
 
 /// What the members of a backup take before its pictures.

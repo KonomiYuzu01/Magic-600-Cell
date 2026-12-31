@@ -3353,7 +3353,7 @@ fn k2_2_8_a_generation_that_does_not_read_hides_no_other() {
     let (solve, saves) = (tmp.file("solve"), tmp.file("solve/saves"));
     let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
     let whole = head.get("file").unwrap().as_str().unwrap().to_owned();
-    let catalogue = br#"{"version":2}"#;
+    let catalogue = br#"{"version":3}"#;
     let later = [&[0; 8][..], &(catalogue.len() as u32).to_le_bytes(), catalogue].concat();
     fs::write(saves.join("texts-0000000000000000"), later).unwrap();
     fs::create_dir(saves.join("texts-0000000000000001")).unwrap();

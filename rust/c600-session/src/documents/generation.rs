@@ -6,7 +6,7 @@ use super::backup::{check_stop, stale};
 use super::*;
 use crate::command_store::{io as storage, object_name};
 use crate::persist::{
-    backup::{is_cutoff_texts, Backup, Fs, Snapshot as Tabs, Tab},
+    backup::{is_cutoff_texts, Backup, Fs, Snapshot as Tabs, Tab, NEWEST_TEXTS},
     codes::{DIGEST, FORMAT, IDENTITY, SIZE, VERSION},
 };
 use c600_kernel::IdentityBlock;
@@ -230,7 +230,11 @@ fn read_art((r, b, root): ReadCtx<'_, '_>, name: &str, exp: Exp<'_>, stop: &Stop
         if bytes.len() < 12 || bytes[..8] != [0; 8] || 12usize.saturating_add(n) > bytes.len() {
             return Ok(ReadOutcome::Damaged(bytes));
         }
-        if json::parse(&bytes[12..12 + n]).ok().and_then(|v| v.get("version")?.as_i64()).is_some_and(|v| v > 1) {
+        if json::parse(&bytes[12..12 + n])
+            .ok()
+            .and_then(|v| v.get("version")?.as_i64())
+            .is_some_and(|v| v > NEWEST_TEXTS)
+        {
             return Err(Error::new(VERSION, "document catalogue version"));
         }
         Tabs::read_stoppable(&mut io::Cursor::new(&bytes), stop)

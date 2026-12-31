@@ -896,7 +896,8 @@ fn a_drive_without_hard_links_takes_a_notebook() {
     }
 
     // Another program's file takes the name before the save has it, or takes it from the save while that writes.
-    for (what, tag) in [("before", "temp_sync"), ("while", "name")] {
+    // One that is there before the save is looked at stays as well.
+    for (what, tag) in [("there", ""), ("before", "temp_sync"), ("while", "name")] {
         let desk = laid_out();
         let mut docs = desk.start();
         let (new, id) = at_work(&mut docs, "save");
@@ -904,6 +905,9 @@ fn a_drive_without_hard_links_takes_a_notebook() {
         let folder = desk.root.join("home/ring.files");
         let (late, other) = (folder.join("c.png"), desk.root.join("other"));
         let there = late.clone();
+        if tag.is_empty() {
+            fs::write(&late, b"late").unwrap();
+        }
         on_durable_step(Some(Box::new(move |step, at| {
             let its = match step {
                 "temp_sync" => at.parent() == Some(&folder) && folder.join("b.png").exists(),
@@ -1034,6 +1038,62 @@ fn a_sweep_takes_nothing_that_came_in_before_it() {
     left.sort();
     assert_eq!(desk.kept(), left);
     shows(&docs, "home/ring.6nb", "c.png", &c);
+}
+
+/// Texts with a notebook are of a later form, and those without one stay as they were: so a build that knows no notebook
+/// says that they are of a later version, and does not take them for damaged. A build refuses a form later than its own
+/// one, and a recovery there sets nothing aside: the texts are all back in the build that knows them.
+#[test]
+fn an_older_build_is_told_that_the_texts_are_of_a_later_form() {
+    let desk = Desk::new();
+    let saves = desk.root.join("solve/saves");
+    let selected = || {
+        let (selection, all) = (fs::read_to_string(saves.join("recovery.json")).unwrap(), files(&saves));
+        let current =
+            |(_, bytes): &(String, Vec<u8>)| selection.contains(&format!("\"sha256\":\"{}\"", sha256_hex(bytes)));
+        let mut texts = all.into_iter().filter(|(name, _)| name.starts_with("texts-")).filter(current);
+        let previous =
+            json::parse(selection.as_bytes()).unwrap().get("file").and_then(Value::as_str).unwrap().to_owned();
+        (texts.find(|(name, _)| *name == previous).unwrap(), selection)
+    };
+    let form = |bytes: &[u8]| {
+        let at = bytes.windows(10).position(|w| w == b"\"version\":").unwrap() + 10;
+        (at, bytes[at])
+    };
+    let mut docs = desk.start();
+    let script = id(&docs.create(DocumentKind::Script).unwrap());
+    docs.with(|s| s.edit(&script, b"// typed")).unwrap();
+    docs.exit().unwrap();
+    drop(docs);
+    assert_eq!(form(&selected().0 .1).1, b'1');
+
+    let (a, mut docs) = (picture(1), desk.start());
+    let book = notebook("typed too", &[("a.png", &a)]);
+    let made = create(&mut docs, &book);
+    docs.add_picture(&made, "a.png", &a).unwrap();
+    docs.exit().unwrap();
+    drop(docs);
+    let ((name, bytes), selection) = selected();
+    let (at, now) = form(&bytes);
+    assert_eq!(now, b'2');
+
+    // What is for this build a form of a later one is for an older one the form with a notebook.
+    let mut later = bytes.clone();
+    later[at] = b'3';
+    fs::write(saves.join(&name), &later).unwrap();
+    fs::write(saves.join("recovery.json"), selection.replace(&sha256_hex(&bytes), &sha256_hex(&later))).unwrap();
+    let there = files(&saves);
+    let (mut docs, _) = unread(&desk.root.join("solve"), desk.layer.store());
+    let refused = [docs.restore().unwrap_err(), docs.recover().unwrap_err(), docs.exit().unwrap_err()];
+    assert_eq!(refused.map(|e| e.code), ["PS2:input.persistence_version"; 3]);
+    drop(docs);
+    assert_eq!(files(&saves), there);
+
+    fs::write(saves.join(&name), &bytes).unwrap();
+    fs::write(saves.join("recovery.json"), &selection).unwrap();
+    let docs = desk.start();
+    assert_eq!((contents(&docs, &script), contents(&docs, &made)), (b"// typed".to_vec(), book));
+    shows(&docs, &made, "a.png", &a);
 }
 
 /// A notebook whose text does not read now may name any picture: none goes until it reads again.
@@ -1515,6 +1575,25 @@ fn a_backup_has_the_pictures_that_the_session_keeps() {
     shows(&back, &id, "large.png", &large);
     shows(&back, &id, "again.png", &red);
     assert_eq!(files(&desk.root.join("back/saves/pictures")).len(), 2, "one that no text names is not in it");
+}
+
+/// A build that knows no notebook says that a backup with one is of a later version, also where it has no picture. One
+/// without a notebook is what it was.
+#[test]
+fn a_backup_with_a_notebook_is_of_a_later_form() {
+    for (kind, text_, form) in [
+        (DocumentKind::Notebook, notebook("no picture", &[]), 3),
+        (DocumentKind::Notebook, b"no notebook that reads".to_vec(), 3),
+        (DocumentKind::Script, b"// a script".to_vec(), 2),
+    ] {
+        let desk = Desk::new();
+        let mut docs = desk.start();
+        let id = id(&docs.create(kind).unwrap());
+        docs.with(|s| s.edit(&id, &text_)).unwrap();
+        let (manifest, back) = there_and_back(&desk, &docs, "back");
+        assert_eq!(manifest.get("version"), Some(&Json::Int(form)));
+        assert_eq!((contents(&back, &id), in_backup(&manifest)), (text_, (Vec::new(), false)));
+    }
 }
 
 /// Never: a backup without a picture that one of its texts names, and no word of it. A copy that is gone, that has other

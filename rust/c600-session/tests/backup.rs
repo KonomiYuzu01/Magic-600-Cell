@@ -2245,11 +2245,11 @@ fn pictures_give_way_to_the_solve() {
     let Json::List(members) = m.get("payload").unwrap().get("members").unwrap() else { panic!() };
     assert!(members.iter().any(|m| m.get("role") == Some(&Json::text("drafts"))));
     assert_eq!(picture_rows(&m).len(), 3);
-    // Without a picture the backup is one that an earlier build reads.
+    // A notebook without a picture is one that an earlier build does not know either.
     let docs = illustrated(&s, &[]);
     let m = Backup::new(&k, None, &disk).documents(&docs, &pin);
     let m = m.write(&reader, &s.path, &tmp.file("none"), &mut |_| {}, &run()).unwrap();
-    assert_eq!((picture_rows(&m).len(), m.get("version")), (0, Some(&Json::Int(2))));
+    assert_eq!((picture_rows(&m).len(), m.get("version")), (0, Some(&Json::Int(3))));
 }
 
 /// Never: a backup that lacks a picture which one of its texts names and passes for whole, one with a picture that no text

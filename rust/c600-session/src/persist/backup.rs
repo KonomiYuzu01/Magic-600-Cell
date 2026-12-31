@@ -19,9 +19,9 @@ use super::inventory;
 use crate::disk::BackupFiles;
 use crate::place::{self, Input};
 use crate::{command_store::Basis, HANDED};
-pub(crate) use documents::FILE as DOCUMENT_FILE;
 use documents::ROLE as DOCUMENTS;
 pub use documents::{Snapshot, Tab};
+pub(crate) use documents::{FILE as DOCUMENT_FILE, NEWEST as NEWEST_TEXTS};
 use pictures::ROLE as PICTURES;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -494,6 +494,8 @@ struct Scan {
     needs_inventory: bool,
     opening: bool,
     drafts: Option<u64>,
+    /// Whether a notebook is among the drafts.
+    notebooks: bool,
     objects: BTreeMap<String, Use>,
     measuring: bool,
     earliest_note: u64,
@@ -522,6 +524,7 @@ impl Scan {
             needs_inventory: false,
             opening: false,
             drafts: None,
+            notebooks: false,
             objects: BTreeMap::new(),
             measuring: false,
             earliest_note: u64::MAX,
@@ -913,9 +916,6 @@ struct Plan {
     framing: u64,
 }
 impl Plan {
-    fn has_pictures(&self) -> bool {
-        self.parts.values().any(|p| p.role == PICTURES)
-    }
     fn add(&mut self, b: &Backup<'_>, name: String, p: Part) -> Result<()> {
         b.charge("bundle_members", self.parts.len() as u64 + 1)?;
         let stored = count(p.blob(), "stored_bytes")?;
@@ -1007,7 +1007,7 @@ impl Plan {
         ]);
         let version = match self.disclosure.legacy {
             true => 1,
-            false if self.has_pictures() || self.disclosure.omitted.contains(pictures::LEFT_OUT) => 3,
+            false if s.notebooks => 3,
             false => 2,
         };
         Json::object([
@@ -1325,6 +1325,7 @@ impl<'a> Source<'a> {
             } else {
                 let log = log.ok_or_else(|| bad("unreadable session drafts"))?;
                 self.named = pictures::named(log.documents.iter().map(|d| (d.kind.as_str(), &d.contents[..])));
+                s.notebooks = pictures::has_notebook(&log);
                 if !s.drafts(&log)? || n > b.limit("record_decoded") {
                     self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
                     self.drafts = None;
@@ -1340,6 +1341,7 @@ impl<'a> Source<'a> {
             self.disclosure.documents = true;
             self.disclosure.given = true;
             self.named = pictures::named_in(&docs.tabs);
+            s.notebooks = docs.has_notebook();
             if docs.tabs.iter().any(|d| d.name.is_some()) {
                 self.disclosure.omitted.insert(DETACHED.into());
             }
@@ -1755,6 +1757,7 @@ impl Plan {
                     check(p.index == 0 && !self.disclosure.documents, "duplicate drafts")?;
                     let log = c600_log::read(&bytes).map_err(|_| bad("invalid drafts"))?;
                     named = Some(pictures::named(log.documents.iter().map(|d| (d.kind.as_str(), &d.contents[..]))));
+                    s.notebooks = pictures::has_notebook(&log);
                     if !s.drafts(&log)? {
                         check(self.disclosure.legacy, "nonportable draft metadata")?;
                         let mut snapshot = Snapshot::from_log(log)?;
@@ -1810,6 +1813,7 @@ impl Plan {
                 "missing document detachment",
             )?;
             s.drafts = Some(docs.snapshot.tabs.len() as u64);
+            s.notebooks = docs.snapshot.has_notebook();
         }
         check(!self.disclosure.given || s.drafts.is_some(), "missing supplied drafts")?;
         let named = named.unwrap_or_else(|| pictures::named_in(&docs.snapshot.tabs));
