@@ -142,6 +142,9 @@ class Rows(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         (self.folder / "world").mkdir()
+        still = mock.patch.object(record.time, "time", return_value=1798691400.125)  # each row of a kind is as long as the other
+        still.start()
+        self.addCleanup(still.stop)
 
     def evidence(self) -> record.Evidence:
         return record.Evidence(self.folder / "evidence", self.folder / "world", self.folder / "marks" / "one.json")
@@ -173,6 +176,9 @@ class Rows(unittest.TestCase):
         """One that tells of something that had happened is there afterwards, letter by letter. One that only said what comes next is gone."""
         for kind, stays in (("became", True), ("reply", True), ("input", False), ("result", False)):
             size = len(self.broken(kind, None))
+            for zeros in (1, 90):  # the row is whole, whatever kind it is, and only the zeros go
+                line = self.broken(kind, size, zeros)
+                self.assertEqual(([row["kind"] for row in self.evidence().rows], b"".join(self.logs()).endswith(line)), (["began", kind], True))
             for left, zeros in ((None, 0), *((left, 0) for left in range(size)), (0, 7), (5, 40), (size - 1, 1)):
                 with self.subTest(kind, left=left, zeros=zeros):
                     line = self.broken(kind, left, zeros)

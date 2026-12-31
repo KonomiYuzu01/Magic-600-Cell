@@ -109,9 +109,12 @@ def heal(folder: Path, mark: Path) -> None:
     there = [spend.data(path) for path in logs[-2:]]
     whole_ = there[-1][:there[-1].rfind(b"\n") + 1] if there else b""
     rest, last = there[-1][len(whole_):] if there else b"", whole_ or (there[0] if len(there) > 1 else b"")
-    if (sha(last[last.rfind(b"\n", 0, -1) + 1:]) if last else "") != before or not line.startswith(rest.rstrip(b"\0")) or len(rest) > len(line):
-        return  # the row is there already, or this is not what was left of it. A power cut may leave the place of a row with nothing but zeros in it
-    given = b"" if kind in ANNOUNCES else line
+    end = last[last.rfind(b"\n", 0, -1) + 1:]
+    done = end == line  # the row is whole, and at most the zeros behind it are too many
+    if done and rest.strip(b"\0") or not done and (
+            (sha(end) if end else "") != before or not line.startswith(rest.rstrip(b"\0")) or len(rest) > len(line)):
+        return  # this is not what was left of the row. A power cut may leave the place of a row with nothing but zeros in it
+    given = b"" if done or kind in ANNOUNCES else line
     if not (rest or given or there and not whole_):
         return
     path = logs[-1] if logs else folder / "log-1.jsonl"
