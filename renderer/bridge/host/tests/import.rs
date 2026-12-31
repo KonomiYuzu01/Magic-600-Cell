@@ -982,6 +982,49 @@ fn a_solve_that_begins_scrambled_has_no_way_back_to_solved() {
     }
 }
 
+/// N3: a practice copy of an imported solve is the solve as it is now, right after the import and after turns, with its
+/// locks, and opens again. The solve does not change by a byte.
+#[test]
+fn a_practice_copy_of_an_imported_solve_is_the_solve_as_it_is() {
+    let home = Home::new();
+    let desk = Desk::new();
+    for (name, database) in [("linear", &legacy!("linear")[..]), ("preferences", &legacy!("preferences")[..])] {
+        let (source, target) = (home.legacy(name, database), home.work.join(format!("{name}-new")));
+        made(&desk.ends(desk.starts(&source, &target)), &target);
+        for turns in 0..3 {
+            let mut open = desk.resume(&target);
+            // Every orbit of the second solve that a turn moves is locked.
+            if name == "linear" && turns > 0 {
+                desk.key();
+                open = desk.status();
+            }
+            desk.close();
+            for beside in [true, false] {
+                assert_eq!(at(&desk.resume(&target), "revision/digest"), at(&open, "revision/digest"));
+                let kept = everything(&target);
+                let copy = home.work.join(format!("{name}-copy-{turns}-{beside}"));
+                let args = [("session", path(&copy)), ("confirm", Value::Bool(true)), ("open", Value::Bool(!beside))];
+                let after = desk.row("session.practice", json::object(args)).unwrap();
+                let entered = matches!(after.get("practice"), Some(Value::Object(_)));
+                assert_eq!((at(&after, "revision/digest"), entered), (at(&open, "revision/digest"), !beside));
+                assert_eq!(everything(&target), kept, "{name} after {turns} turns");
+                desk.close();
+                let copied = desk.resume(&copy);
+                for same in ["revision/digest", "protection"] {
+                    assert_eq!(at(&copied, same), at(&open, same), "{name} after {turns} turns: {same}");
+                }
+                // Practice ends where it began, and goes on.
+                assert_eq!(at(&copied, "mechanical/undo"), &Value::Null);
+                if name == "linear" {
+                    desk.key();
+                    assert_ne!(at(&desk.status(), "revision/digest"), at(&open, "revision/digest"));
+                }
+                desk.close();
+            }
+        }
+    }
+}
+
 /// N2: a window that goes away stops its import and waits until nothing is left of it.
 #[test]
 fn the_end_of_the_window_ends_its_import() {

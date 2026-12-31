@@ -13,7 +13,7 @@ use c600_command::layer::roles::Roles;
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
     CommandLayer, Error, Fate, FrameChain, FrameStamp, History, PresentedFrame, Profile, Receipt, Revision, Secret,
-    Shell, ShownPreview, Status, Table,
+    Shell, ShownPreview, Status, Table, WayHere,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
@@ -741,8 +741,8 @@ fn practice(
 
 /// The open solve as a practice copy takes it over, read on the window's thread at the request.
 struct Present {
-    /// The solver's own turns from the last solved head to this one ([`CommandLayer::way_here`]).
-    way: Vec<i64>,
+    /// The solver's own turns from the last solved head, or from the solve's start, to this one, and the state there.
+    way: WayHere,
     digest: String,
     orbits: Vec<usize>,
     policy: ProtectionMode,
@@ -769,7 +769,7 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     let (digest, orbits) = (head_digest(layer), layer.protected().orbits().to_vec());
     let mut roles = layer.roles().map_err(store_error)?;
     // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
-    roles.target = roles.target.filter(|target| target.current || !way.is_empty());
+    roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
     Ok(Some(Present { way, digest, orbits, policy: layer.policy(), roles, draft: layer.carried_draft() }))
 }
 
@@ -849,7 +849,7 @@ fn repeat(
     let early = old && present.draft.scramble.is_none();
     let mut presses = if old { naming(&present.roles) } else { Vec::new() };
     presses.extend(draft(early));
-    presses.extend((!present.way.is_empty()).then_some(Making::Way));
+    presses.extend((!present.way.letters.is_empty()).then_some(Making::Way));
     if present.policy != ProtectionMode::Net {
         let args = [("policy", text(c600_command::store::policy_name(present.policy))), ("confirm", Value::Bool(true))];
         presses.push(Making::Row("protection.policy.set", json::object(args)));
@@ -872,7 +872,7 @@ fn repeat(
         let held = &ground.held;
         match step {
             Making::Way => {
-                let preview = rebuild_word(held, shell, layer, c600_command::draft_args(&steps_of(&present.way)))?;
+                let preview = rebuild_word(held, shell, layer, c600_command::draft_args(&steps_of(&present.way.letters)))?;
                 let args = json::object([("preview", Value::Int(preview as i64))]);
                 press(held, shell, layer, "operation.execute", args)?;
             }
@@ -1140,7 +1140,8 @@ fn fill(
         launch.clone(),
         store,
         session,
-        ground.kernel.solved(),
+        // An imported solve did not begin solved, and its copy has no way there either.
+        present.as_ref().map_or_else(|| ground.kernel.solved(), |present| present.way.start.clone()),
         ProtectedSet::none(),
     ));
     if let Some(e) = layer.recovery() {

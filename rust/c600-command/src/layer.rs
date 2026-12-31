@@ -204,6 +204,7 @@ use timer::{REPORT, START, STOP};
 
 use check::{Check, CHECK_ROW};
 use computing::Held;
+pub use lifecycle::WayHere;
 use listing::Listing;
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, NamesBuild,
@@ -1147,6 +1148,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     policy: ProtectionMode,
     pub(crate) revision: Revision,
     pub(crate) current: Snapshot,
+    /// The state at which the session began: solved, or an imported solve's head.
+    start: Snapshot,
     /// The digest of the identity block's canonical JSON, which a token binds (L9).
     identity: String,
     /// The current durable action-order number (LI.9).
@@ -1318,6 +1321,7 @@ impl<S: Store> CommandLayer<S> {
             policy: ProtectionMode::Net,
             epochs: BTreeSet::from([revision.epoch]),
             revision,
+            start: initial.clone(),
             current: initial,
             identity,
             order: 0,
