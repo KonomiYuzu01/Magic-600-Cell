@@ -1895,7 +1895,16 @@ impl Model {
             Problem::new(code::PERSISTENCE_FORMAT, c600_log::Gate::Format, file, "not a log, 0.4 or MPUlt file name")
         })?;
         let log = match format {
-            LogFormat::Log => return Ok((format, compile(&self.kernel, bytes))),
+            LogFormat::Log => {
+                let compiled = compile(&self.kernel, bytes);
+                // An import takes no layer of locks over yet, so a solve with a closed one would open unlocked.
+                if compiled.log().is_some_and(|log| log.solve.layers.values().any(|layer| layer.on)) {
+                    let why = "the solve has a closed lock, which this version cannot take over";
+                    let version = c600_log::code::PERSISTENCE_VERSION;
+                    return Err(Problem::new(version, c600_log::Gate::Format, "extensions", why));
+                }
+                return Ok((format, compiled));
+            }
             LogFormat::C600 => c600::import(&self.kernel, bytes)?,
             LogFormat::Mpult => match &self.profile {
                 Some(profile) => mpult::import(&self.kernel, profile, bytes)?,

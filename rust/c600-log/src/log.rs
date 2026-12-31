@@ -18,6 +18,7 @@ use c600_kernel::json::Value;
 use c600_kernel::{IdentityBlock, Puzzle};
 
 use crate::problem::{code, Gate, Problem};
+use crate::solve;
 use crate::wire::{self, digest_ref, labels_value, nat, object, text_or_null, Fields};
 
 /// The record's `format`.
@@ -51,6 +52,8 @@ pub struct Log {
     /// The preferences at save as canonical JSON text, recorded for reference and never applied (ADR-D01.80).
     pub preferences: Option<String>,
     pub origin: Origin,
+    /// What the solver made of the solve beside its moves, each kind an extension of the record ([`solve`]).
+    pub solve: solve::Parts,
     /// Optional extensions this reader does not know, kept as read (FP.10).
     pub extensions: Vec<Extension>,
 }
@@ -73,6 +76,7 @@ impl Log {
             scripts: Vec::new(),
             preferences: None,
             origin: Origin::Live,
+            solve: solve::Parts::default(),
             extensions: Vec::new(),
         }
     }
@@ -629,19 +633,13 @@ fn unsealed(log: &Log) -> Value {
         ("payload", object(vec![("log", log_value(log))])),
         ("provenance", Value::Null),
     ];
-    if !log.extensions.is_empty() {
-        let extensions = log
-            .extensions
-            .iter()
-            .map(|e| {
-                object(vec![
-                    ("name", Value::String(e.name.clone())),
-                    ("required", Value::Bool(e.required)),
-                    ("value", e.value.clone()),
-                ])
-            })
-            .collect();
-        fields.push(("extensions", Value::Array(extensions)));
+    let mut extensions: Vec<Extension> = solve::write(&log.solve).chain(log.extensions.iter().cloned()).collect();
+    if !extensions.is_empty() {
+        extensions.sort_by(|a, b| a.name.cmp(&b.name));
+        let extension = |e: Extension| {
+            object(vec![("name", Value::String(e.name)), ("required", Value::Bool(e.required)), ("value", e.value)])
+        };
+        fields.push(("extensions", Value::Array(extensions.into_iter().map(extension).collect())));
     }
     object(fields)
 }
@@ -722,8 +720,9 @@ pub fn read(bytes: &[u8]) -> Result<Log, Problem> {
             "the record's content differs from its seal",
         ));
     }
-    let log = read_log(log_value, identity, extensions)?;
+    let mut log = read_log(log_value, identity)?;
     check_structure(&log)?;
+    (log.solve, log.extensions) = solve::read(extensions, &log.moves)?;
     Ok(log)
 }
 
@@ -765,7 +764,7 @@ fn read_extensions(value: &Value) -> Result<Vec<Extension>, Problem> {
         if out.last().is_some_and(|last| last.name >= extension.name) {
             return Err(Problem::new(code::NONCANONICAL, Gate::Format, at, "extension names are unique and sorted"));
         }
-        if extension.required {
+        if extension.required && !solve::known(&extension.name) {
             return Err(Problem::new(code::PERSISTENCE_VERSION, Gate::Format, at, "an unknown required extension"));
         }
         out.push(extension);
@@ -956,7 +955,7 @@ fn read_origin(value: &Value) -> Result<Origin, Problem> {
     Ok(origin)
 }
 
-fn read_log(value: &Value, identity: IdentityBlock, extensions: Vec<Extension>) -> Result<Log, Problem> {
+fn read_log(value: &Value, identity: IdentityBlock) -> Result<Log, Problem> {
     let mut f = Fields::of(value, "payload.log")?;
     let start_at = f.path("start");
     let mut s = Fields::of(f.value("start")?, &start_at)?;
@@ -1065,7 +1064,8 @@ fn read_log(value: &Value, identity: IdentityBlock, extensions: Vec<Extension>) 
         scripts,
         preferences,
         origin,
-        extensions,
+        solve: solve::Parts::default(),
+        extensions: Vec::new(),
     })
 }
 
