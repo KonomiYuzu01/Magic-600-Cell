@@ -332,12 +332,8 @@ internal sealed class ScriptsBack
         : !Alike(kept.Identity, known.Identity) ? "it was active for the other puzzle"
         : kept.Author != known.Author ? "whose script it is has changed" : null;
 
-    private static bool Alike(string one, string other)
-    {
-        using var first = JsonDocument.Parse(one);
-        using var second = JsonDocument.Parse(other);
-        return JsonElement.DeepEquals(first.RootElement, second.RootElement);
-    }
+    private static bool Alike(string one, string other) =>
+        JsonNode.DeepEquals(JsonNode.Parse(one), JsonNode.Parse(other));
 
     private static string? Through(IScriptsBackHost host, ActiveScript kept, TextFound found)
     {

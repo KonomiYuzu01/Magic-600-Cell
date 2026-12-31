@@ -402,9 +402,9 @@ internal static partial class Program
         Equal((host.Sent.Count, panel.Problem), (1, SolveFilter.Late), "a count of the state before was applied"); for (int i = 0; i < 5; i++) panel.Follow(host, 3); Equal(host.Sent.Count, 1);
         // A press on something else ends it.
         (host, panel) = K2P5Applied(); host.Answers = _ => K2P5Answered("preview, sent"); panel.Everything(host); panel.Choose(4); host.State = counted; host.Number++; panel.Received(K2P5Receipt("preview, ended")); panel.Follow(host, 2); Equal(host.Sent.Count, 1);
-        // Everything shows already.
-        (host, panel) = K2P5Applied(); host.State["applied"]!["shown"]!["left_out"]!["pieces"] = 0; host.Bytes = _ => Enumerable.Repeat((byte)1, SolveFilter.PieceCount).ToArray(); host.Number++; panel.Follow(host, 2);
-        Check(panel.NoEverything != null && panel.Sign == null, "the views say that a filter is on, and it leaves nothing out");
+        // Everything shows already: nothing is applied, or every piece without a condition. A filter that leaves nothing out now is on (K2SayAFilterIsOnByItsCondition).
+        (host, panel) = K2P5Applied(); host.State["applied"]!["filter"]!["rules"]![0]!["text"] = "all"; host.Number++; panel.Follow(host, 2);
+        Check(panel.NoEverything != null && panel.Sign == null, "the views say that a filter is on, and it has no condition"); panel.Everything(host); Equal(host.Sent.Count, 0);
     }
 
     private static void K2P5APresetAndASavedFilterAreCounted()
