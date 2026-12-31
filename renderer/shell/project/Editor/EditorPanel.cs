@@ -127,6 +127,8 @@ public sealed class EditorPanel : IShellModule
     private readonly SolveRows _registered = new();
     /// <summary>The row that has <see cref="Key"/>, or null while none has it.</summary>
     private string? _keyed;
+    /// <summary>The key was pressed in a script's box: its row runs once the host has the number.</summary>
+    private bool _keyDue;
     /// <summary>What the solve's folder has of its scripts, and the opening that it was read for.</summary>
     private readonly SolveScripts _saved = new();
     private (SolveOpening Opening, string? Folder)? _place;
@@ -231,7 +233,7 @@ public sealed class EditorPanel : IShellModule
         upper.AddChild(_offers);
         upper.AddChild(_controls = new ScriptControlsPanel(ShellAdapters.Views.Inputs, _saved)
         {
-            Held = Held, Says = Say, Picks = ShellAdapters.Views.Picks, Leaves = () => ShellAdapters.Views.Escape(), Changed = () => _controlled = null,
+            Held = Held, Says = Say, Picks = ShellAdapters.Views.Picks, Leaves = () => ShellAdapters.Views.Escape(), Changed = () => _controlled = null, KeyRuns = KeyInBox,
         });
         _code = new CodeEdit
         {
@@ -1017,6 +1019,17 @@ public sealed class EditorPanel : IShellModule
         Invoke($"tool.{module}.{command}");
     }
 
+    // The script's key, pressed where a number is typed. A script that only reads runs by the number itself, and then not a second time.
+    private void KeyInBox()
+    {
+        if (_keyed is not { } row)
+        {
+            Say("the key runs the script that was activated first, and none is active");
+            return;
+        }
+        _keyDue = !ShellAdapters.Views.Inputs.Comes(row);
+    }
+
     private void Invoke(string row)
     {
         if (Held() is { } held)
@@ -1542,6 +1555,7 @@ public sealed class EditorPanel : IShellModule
             _shown = string.Empty;
             _newest = ProgramLeft.None;
             _goes = null;
+            _keyDue = false;
             // Before a press here can keep something in the folder of the solve that was left, or a turn that waited there runs in this one.
             ShellAdapters.Views.Inputs.Forget();
             Placed();
@@ -1594,6 +1608,14 @@ public sealed class EditorPanel : IShellModule
         Whole();
         Controls();
         Beside();
+        if (_keyDue && ShellAdapters.Views.Inputs.Given)
+        {
+            _keyDue = false;
+            if (_keyed is { } due)
+            {
+                Invoke(due);
+            }
+        }
         // The question for a run's end first answers every key on its way, in this thread: it waits until there is none, so
         // that a turn holds no frame.
         if (Away)

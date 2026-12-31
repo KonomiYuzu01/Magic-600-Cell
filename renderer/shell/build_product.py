@@ -1,6 +1,6 @@
 """Build C9's product on route B offline into work/build/c9-product/<stamp>/; never launch Godot, a window or a GPU.
 
-A product build holds ten parts, each built from this checkout:
+A product build holds eleven parts, each built from this checkout:
 
 - `native/`: the S-A2 core (`renderer/core/build.cmd`), `sa2_interop.dll` with the shaders it loads beside it, and the
   pinned shader compiler for the solver's own stages with its licences (`copy_compiler`; a build without it runs, and
@@ -15,6 +15,8 @@ A product build holds ten parts, each built from this checkout:
 - `shell/`: the Godot .NET shell (`build_shell.py`), whose samples leave out Track J's harness-only files: `record()`
   and `verify()` refuse a build that holds one (Astra D02-05);
 - `assets/`: a copy of the shipped model's tracked files, which the host loads;
+- `tools/node/`: the faces and the icon font that the design data names, with their licences (`copy_fonts`); the shell finds
+  them there from its design folder;
 - `menu/`: a copy of the twist menu that the turns' session pins (charter E2, a draft);
 - `session-fixture/`: charter E3's existing session (a draft): the host's `c600-shell-session-fixture` writes a
   session of a few committed presses through the same turns, with `fixture.json`, and starts the build's runtime once to
@@ -72,6 +74,11 @@ COMPILER_ENV = "M600_DXC"
 COMPILER = {"dxcompiler.dll": "0689e2fee0a1c9df8662a59680469f24e2a3ad7ce6bbbcc9284f7a83172bfc59",
             "dxil.dll": "64be2368211d257a038a7d4ea6bb3e24c878eb8d588c7b8414fccf759b69c2ac"}
 COMPILER_LICENCES = ("LICENCE-MIT.txt", "LICENSE-LLVM.txt", "LICENSE-MS.txt")
+# The faces and the icon font that the design data names, from the packages that tools/toolchain.lock.json pins. The shell looks
+# for `tools/node` in the folders above its design data, and so finds the build's own.
+FONTS = "tools/node"
+FONT_DATA = ("tools/looklab/data/design/system.json", "tools/looklab/data/design/icons.json")
+FONT_LICENCES = ("LICENSE", "LICENSE.txt")
 REQUIRED_KERNEL_FILES = (
     ("engine", CORE_DLL),
     ("host libraries", HOST_DLL),
@@ -182,6 +189,8 @@ def part_paths(build: Path) -> dict[str, Path]:
         paths.update({"shell:" + p.relative_to(project).as_posix(): p for p in project.rglob("*")
                       if p.is_file() and not any(part in prepare_host.EXCLUDED
                                                  for part in p.relative_to(project).parts[:-1])})
+    if (build / FONTS).is_dir():
+        paths.update({"fonts:" + p.relative_to(build / FONTS).as_posix(): p for p in (build / FONTS).rglob("*") if p.is_file()})
     if assets.is_dir():
         paths.update({"assets:" + p.relative_to(assets).as_posix(): p for p in assets.rglob("*") if p.is_file()})
     for puzzle, prefix in FIXTURE_PARTS.items():
@@ -225,6 +234,44 @@ def copy_compiler(native: Path) -> bool:
     for name in COMPILER_LICENCES:
         shutil.copy2(folder / name, native / ("dxc-" + name))
     return True
+
+
+def font_files() -> list[str]:
+    """What the design data names of the font packages: paths below tools/node."""
+    def named(value) -> list[str]:
+        if isinstance(value, str):
+            return [value] if "/node_modules/" in value else []
+        return [name for item in (value.values() if isinstance(value, dict) else value if isinstance(value, list) else ())
+                for name in named(item)]
+    return sorted({name for data in FONT_DATA for name in named(json.loads((ROOT / data).read_text(encoding="utf-8")))})
+
+
+def copy_fonts(target: Path, roots: list[Path] | None = None) -> int:
+    """Puts the faces and the icon font that the design names, with their licences, where the shell finds them; the count of files.
+    A build without them would show letters in place of its icons, so a missing one ends the build."""
+    if roots is None:
+        # A linked worktree has no packages of its own: those of the main checkout are meant, as the shell takes them too.
+        common = (ROOT / prepare_host.git("rev-parse", "--git-common-dir").strip()).resolve()
+        roots = [ROOT / FONTS, common.parent / FONTS]
+    files = font_files()
+    if not files:
+        raise ProductError("the design data names no font files")
+    copied = set()
+    for name in files:
+        package, inner = name.split("/node_modules/", 1)
+        parts = inner.split("/")
+        folder = f"{package}/node_modules/" + "/".join(parts[:2 if parts[0].startswith("@") else 1])
+        root = next((root for root in roots if (root / name).is_file()), None)
+        if root is None:
+            raise ProductError(f"the font file {name} is not installed: python tools/toolchain/bootstrap.py install {package}")
+        licences = [f"{folder}/{licence}" for licence in FONT_LICENCES if (root / folder / licence).is_file()]
+        if not licences:
+            raise ProductError(f"the font package {package} has no licence beside it")
+        for wanted in [name, *licences]:
+            (target / wanted).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / wanted, target / wanted)
+            copied.add(wanted)
+    return len(copied)
 
 
 def kernel_part(name: str) -> str | None:
@@ -381,6 +428,8 @@ def build(godot: str | None) -> Path:
     env = os.environ.copy()
     for name in ("M600_SA2_CPU_CHECK", prepare_host.INJECT, PRODUCT_BUILD_ENV):
         env.pop(name, None)
+    # First, since a missing package ends the build.
+    print(f"fonts: {copy_fonts(out / FONTS)} files", flush=True)
     print(f"core: {native}", flush=True)
     prepare_host.run_logged(core_command(native), ROOT, env, 1200, logs / "core")
     print("compiler: " + ("the pinned dxc" if copy_compiler(native) else

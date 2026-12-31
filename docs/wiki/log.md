@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The four new window styles are passed
+
+Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): all four drawings are passed; still pictures of the whole program come next, and the styles go into the product directly after the round of the ADR changes.
+
 ## [2026-12-31] decision | The round of the ADR changes
 
 Recorded in [owner-decisions-2026-12-31-adr-round](decisions/owner-decisions-2026-12-31-adr-round.md): one round with one check, and the five points that the second picks left open.
