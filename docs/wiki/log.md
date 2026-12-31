@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The round of the ADR changes
+
+Recorded in [owner-decisions-2026-12-31-adr-round](decisions/owner-decisions-2026-12-31-adr-round.md): one round with one check, and the five points that the second picks left open.
+
 ## [2026-12-31] decision | The last drawings of the four new styles
 
 Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): the expanded Graphite style is final, the bold one is drawn once more without the machine, and both Paper styles gain exact geometry, detail and shaders.
