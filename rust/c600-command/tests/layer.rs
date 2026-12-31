@@ -229,8 +229,8 @@ fn no_row_takes_a_state_or_a_digest_to_adopt() {
         "UserActionToken",
         // `session.new`'s puzzle (`command-rows-language.json`), which the host reads and the layer refuses.
         "jumble-off|jumble-on?",
-        // `file.document.new`'s kind (`command-rows-lp4.json`, ADR-D01.84).
-        "log | script",
+        // `file.document.new`'s kind (`command-rows-lp4.json`, ADR-D01.84), with the notebook of ADR-D01.79.
+        "log | script | notebook",
         "typed|canonical",
     ];
     let (mut state_rows, mut digest_rows, mut changing) = (Vec::new(), Vec::new(), 0);

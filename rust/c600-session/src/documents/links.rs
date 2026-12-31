@@ -16,7 +16,7 @@ use super::*;
 use crate::command_store::io as storage;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const PLACES: &str = "places.json";
+pub(super) const PLACES: &str = "places.json";
 /// More than any session has documents for.
 const MOST: u64 = 1 << 20;
 

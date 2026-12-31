@@ -47,6 +47,7 @@
 pub mod backup;
 pub(crate) mod generation;
 mod links;
+mod pictures;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
@@ -68,6 +69,7 @@ use c600_command::{
     PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
+use c600_editor::notebook;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, Step};
 use c600_log::c600::{self, Compression};
@@ -84,6 +86,7 @@ use crate::types::code;
 #[doc(hidden)]
 pub use crate::place::{on_durable_step, on_sync_directory};
 pub use links::Version;
+pub use pictures::PictureState;
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
 const LOG_SUFFIX: &str = ".c600log";
@@ -134,6 +137,8 @@ pub enum Point {
     Placed,
     /// It has what it writes, or what it read.
     Taken,
+    /// One more picture of the notebook that it saves has its name.
+    Pictured,
     /// It is about to give its file the name, as the only one that names a file in that folder.
     Names,
     /// Its file has the name, and it is about to sync the folder. The answer `false` makes that fail.
@@ -268,6 +273,13 @@ pub trait Files: Send + Sync {
     /// Whether something has the name `file`, by the same rule.
     fn exists(&self, file: &str) -> Result<bool, Error>;
 
+    /// Takes the file at `place` away that [`Files::create`] made for an operation that failed since, while it has the bytes
+    /// with the digest `sha256`, and so is no other one.
+    fn discard(&self, place: &Place, sha256: &str) -> Result<(), Error> {
+        self.reached(&place.name)?;
+        place.folder()?.discard(place, sha256).map_err(|e| unwritten(&place.name, e))
+    }
+
     /// The place `file` names, the same for every name that leads there. Its folder is held until the place is dropped, and
     /// `make`, for a write, makes the folders on the way there.
     fn place(&self, file: &str, _make: bool) -> Result<FilePlace, Error> {
@@ -381,6 +393,14 @@ impl Files for MemFiles {
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
         Ok(self.get(file).is_some())
+    }
+
+    fn discard(&self, place: &Place, sha256: &str) -> Result<(), Error> {
+        let mut files = self.files();
+        if files.get(&place.name).is_some_and(|bytes| sha256_hex(bytes) == sha256) {
+            files.remove(&place.name);
+        }
+        Ok(())
     }
 }
 
@@ -538,6 +558,19 @@ impl Root {
             })
         })?;
         Ok(true)
+    }
+
+    /// Removes the file at `place` while it has the bytes with the digest `sha256` ([`Files::discard`]).
+    fn discard(&self, place: &Place, sha256: &str) -> io::Result<()> {
+        place.naming(|| {
+            let path = self.file(&place.at.name)?;
+            if sha256_hex(&self.read(&place.at.name)?) == sha256 {
+                place::remove_file(&path)?;
+                place::durable_step("discard", &path);
+            }
+            Ok(())
+        })?;
+        self.sync()
     }
 }
 
@@ -702,7 +735,7 @@ impl FsFiles {
         let held = || match path.parent() {
             Some(folder) if folder != root.path => {
                 if make {
-                    std::fs::create_dir_all(folder)?;
+                    make_folders(&root.path, folder)?;
                 }
                 let folder = Root::at(folder.to_owned())?;
                 // It is in the root if the root was there when it was held.
@@ -715,6 +748,23 @@ impl FsFiles {
         let folder = held().map_err(|e| if make { unwritten(file, e) } else { unread(file, e) })?;
         Ok((folder, path.file_name().and_then(|name| name.to_str()).unwrap_or(file).to_owned()))
     }
+}
+
+/// Makes the folders from `root` down to `folder` that are not there, each to last before anything is written in it.
+fn make_folders(root: &Path, folder: &Path) -> io::Result<()> {
+    let missing = |at: &&Path| *at != root && std::fs::symlink_metadata(at).is_err();
+    let missing: Vec<&Path> = folder.ancestors().take_while(missing).collect();
+    for at in missing.into_iter().rev() {
+        match std::fs::create_dir(at) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        if let Some(parent) = at.parent() {
+            place::sync_dir(parent, true)?;
+        }
+        place::durable_step("folder", at);
+    }
+    Ok(())
 }
 
 impl Files for FsFiles {
@@ -1355,6 +1405,8 @@ pub struct DocumentStore {
     admitted: Option<(String, Result<Source, Error>)>,
     checks: BTreeMap<(String, String), Check>,
     macro_checks: VecDeque<(String, CheckedFile, Result<MacroImportPlan, Error>)>,
+    /// The digests of the pictures that were kept since the session opened ([`pictures`]).
+    pictures: BTreeSet<String>,
     inventory: u64,
 }
 
@@ -1391,6 +1443,7 @@ impl DocumentStore {
             admitted: None,
             checks: BTreeMap::new(),
             macro_checks: VecDeque::new(),
+            pictures: BTreeSet::new(),
             inventory: 0,
         }
     }
@@ -1753,9 +1806,24 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
 /// A script's answer: the editor services diagnose it and never run it; it binds no state.
 fn script_json(document: &str, contents: Vec<u8>) -> Value {
     let sha256 = sha256_hex(&contents);
+    let (passed, problems) = diagnosed(contents);
+    let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
+    json::object([
+        ("document", text(document)),
+        ("kind", text(DocumentKind::Script.name())),
+        ("sha256", text(&sha256)),
+        ("passed", Value::Bool(passed)),
+        ("bound", Value::Bool(false)),
+        ("state", Value::Null),
+        ("problems", Value::Array(problems)),
+    ])
+}
+
+/// Whether the script `contents` passes the editor services' check, and its problems. It does not run.
+fn diagnosed(contents: Vec<u8>) -> (bool, Vec<(&'static str, String)>) {
     let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
     let context = c600_editor::ModuleContext::new();
-    let (passed, problems) = match c600_editor::diagnose(&source, source.digest(), &context) {
+    match c600_editor::diagnose(&source, source.digest(), &context) {
         Ok(diagnosis) => {
             let passed =
                 diagnosis.diagnostics.is_empty() && matches!(diagnosis.verdict, c600_editor::Verdict::Checked(_));
@@ -1763,13 +1831,38 @@ fn script_json(document: &str, contents: Vec<u8>) -> Value {
             (passed, problems)
         }
         Err(envelope) => (false, vec![(envelope.code, envelope.summary)]),
+    }
+}
+
+/// A notebook's answer: its text is read as one, and each script cell is diagnosed as a script is ([`script_json`]). Nothing
+/// runs, and no state is bound. A problem names its `cell` and the `line` of the file, each null where there is none.
+fn notebook_json(document: &str, contents: Vec<u8>) -> Value {
+    let sha256 = sha256_hex(&contents);
+    let problems = match notebook::read(&contents) {
+        Err(problem) => vec![pictures::problem_json(&problem)],
+        Ok(notebook) => {
+            let mut problems = Vec::new();
+            for (at, cell) in notebook.cells().iter().enumerate() {
+                let notebook::Body::Script { text: source, .. } = &cell.body else { continue };
+                let (_, found) = diagnosed(source.clone().into_bytes());
+                let at = Value::Int(at as i64 + 1);
+                problems.extend(found.iter().map(|(code, message)| {
+                    json::object([
+                        ("cell", at.clone()),
+                        ("code", text(code)),
+                        ("line", Value::Null),
+                        ("message", text(message)),
+                    ])
+                }));
+            }
+            problems
+        }
     };
-    let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
     json::object([
         ("document", text(document)),
-        ("kind", text(DocumentKind::Script.name())),
+        ("kind", text(DocumentKind::Notebook.name())),
         ("sha256", text(&sha256)),
-        ("passed", Value::Bool(passed)),
+        ("passed", Value::Bool(problems.is_empty())),
         ("bound", Value::Bool(false)),
         ("state", Value::Null),
         ("problems", Value::Array(problems)),
@@ -1948,7 +2041,9 @@ fn kind_of(file: &str) -> Option<DocumentKind> {
     } else if file.ends_with(SCRIPT_SUFFIX) {
         Some(DocumentKind::Script)
     } else {
-        None
+        let name = file.rsplit('/').next().unwrap_or(file);
+        let notebook = name.ends_with(notebook::SUFFIX) && notebook::pictures_folder(name).is_some();
+        notebook.then_some(DocumentKind::Notebook)
     }
 }
 
@@ -2063,6 +2158,10 @@ fn create(held: &mut impl Held, kind: DocumentKind) -> Result<Value, Error> {
                 c600_log::write(&empty).map_err(from_problem)?
             }
             DocumentKind::Script => Vec::new(),
+            DocumentKind::Notebook => {
+                let empty = notebook::Notebook::new("");
+                notebook::write(&empty.map_err(|e| Error::new(code::PERSISTENCE_FORMAT, e.to_string()))?)
+            }
         };
         let name = loop {
             store.untitled += 1;
@@ -2080,7 +2179,7 @@ fn create(held: &mut impl Held, kind: DocumentKind) -> Result<Value, Error> {
 /// Opens `file`, or gives the open document whose file it is. The live session is one, once it was saved as a document.
 fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     let Some(kind) = kind_of(file) else {
-        return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a log or a script")));
+        return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a log, a script or a notebook")));
     };
     let files = held.with(|store| Ok(store.files.clone()))?;
     let at = files.place(file, false)?;
@@ -2184,7 +2283,8 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
 
 /// Keep a save dirty until its bytes are known. A later opening with the same id is independent. The document's own file
 /// (`looks`) is written over only while it has what the document read or saved there, or the same text, whatever the caller
-/// says: another text in it goes only after the solver was shown it ([`SharedDocuments::choose`]).
+/// says: another text in it goes only after the solver was shown it ([`SharedDocuments::choose`]). A notebook's pictures are
+/// in their folder before its text is written ([`pictures`]).
 fn write_document(
     held: &mut impl Held,
     files: &dyn Files,
@@ -2195,9 +2295,10 @@ fn write_document(
 ) -> Result<Value, Error> {
     let notice = Notice::default();
     let place = Place { notice: notice.clone(), ..place };
-    let (bytes, edit, saved, sure) = held.with(|store| {
+    let (bytes, edit, saved, sure, from, kind) = held.with(|store| {
         let doc = store.current(document, number)?;
-        let snapshot = (doc.contents.clone(), doc.edit, doc.saved.clone(), doc.sure);
+        let from = doc.file.as_ref().map(|file| file.name.clone());
+        let snapshot = (doc.contents.clone(), doc.edit, doc.saved.clone(), doc.sure, from, doc.kind);
         doc.sure = false;
         store.inventory += 1;
         Ok(snapshot)
@@ -2216,8 +2317,24 @@ fn write_document(
             Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
         });
     }
+    let put = match kind {
+        DocumentKind::Notebook => pictures::put(held, files, &bytes, from.as_deref(), &place, looks).map(Some),
+        _ => Ok(None),
+    };
+    let put = put.or_else(|error| {
+        held.with(|store| {
+            store.inventory += 1;
+            store.current(document, number)?.sure = sure;
+            Err(error)
+        })
+    })?;
     let before = saved.filter(|_| sure);
     if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
+        // Its text may be there all the same, and names the pictures then.
+        let there = files.read_at(&place.name, &place.at).map(|found| sha256_hex(&found) == sha256);
+        if let Some(put) = put.filter(|_| there == Ok(false) || files.exists(&place.name) == Ok(false)) {
+            put.take_back(files);
+        }
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
         let file = held.with(|store| Ok(store.current(document, number)?.file.clone())).ok().flatten();
@@ -2243,7 +2360,8 @@ fn write_document(
             (doc.detached, doc.link, doc.note) = (None, None, None);
             (doc.file, doc.saved, doc.sure) = (Some(place), Some(sha256), true);
         });
-        Ok(filled(filled(store.told(current.ok().map(|()| document), Some(&file)), written), notice.told()))
+        let told = filled(store.told(current.ok().map(|()| document), Some(&file)), written);
+        Ok(filled(filled(told, put.iter().flat_map(pictures::Put::told)), notice.told()))
     })
 }
 
@@ -2439,6 +2557,7 @@ fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error
     let answer = match input.kind {
         DocumentKind::Log => compiled_json(document, &compile(&model.kernel, &input.bytes)),
         DocumentKind::Script => script_json(document, input.bytes),
+        DocumentKind::Notebook => notebook_json(document, input.bytes),
     };
     Ok(filled(answer, [("edit", input.edit)]))
 }
@@ -2784,6 +2903,21 @@ impl SharedDocuments {
     /// or its file is not the one that was shown, nothing is chosen: `KN5:stale.revision_changed`.
     pub fn choose(&self, mark: &Value, sha256: &str, version: Version) -> Result<(), Error> {
         links::choose(&mut self.clone(), mark, sha256, version)
+    }
+
+    /// Keeps `bytes` as a picture of the notebook `document` in the session's own files, synced, until a save puts it beside
+    /// the notebook. The answer is what the picture's cell has, `{"name", "sha256", "bytes"}`: `name`, or one made from it
+    /// (`ring-2.png`) while a cell or a file beside the notebook has that. The text stays as it is; the window puts the cell in
+    /// it. Refused, with nothing kept: a document that is no notebook or whose text does not read, a name that is no picture's
+    /// ([`c600_editor::notebook::picture_name`]), and a picture of no byte or of more than 16 MiB.
+    pub fn add_picture(&self, document: &str, name: &str, bytes: &[u8]) -> Result<Value, Error> {
+        pictures::add(&mut self.clone(), document, name, bytes)
+    }
+
+    /// The picture that a cell of the notebook `document` has under `name`: its state, and its bytes where it reads. It is read
+    /// from the folder beside the notebook or from the session's own files, and a name that no cell has is refused.
+    pub fn picture(&self, document: &str, name: &str) -> Result<(PictureState, Vec<u8>), Error> {
+        pictures::picture(&mut self.clone(), document, name)
     }
 
     /// Runs `work`, in which a Save As and an export do not write over a file that is there and that their document does not

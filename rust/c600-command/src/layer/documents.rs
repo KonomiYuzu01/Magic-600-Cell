@@ -539,7 +539,7 @@ impl<S: Store> CommandLayer<S> {
         let (kind, answer) = match row.id.as_str() {
             DOCUMENT_NEW_ROW => {
                 let Some(kind) = DocumentKind::named(text(args, "kind")) else {
-                    return refused(code::ARGUMENT_FORM, "`kind` is `log` or `script`");
+                    return refused(code::ARGUMENT_FORM, "`kind` is `log`, `script` or `notebook`");
                 };
                 (CompletionKind::App, service.create(kind)?)
             }

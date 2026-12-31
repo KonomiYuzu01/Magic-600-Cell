@@ -1,0 +1,1010 @@
+//! The notebook as a document (ADR-D01.59, .79; package P7-H1). What must never happen:
+//!
+//! 1. A notebook's file without its pictures beside it, or an old notebook one of whose pictures is gone or changed, after a
+//!    stop at any step of a save, of a Save As or of the first save, after a full disk and after a folder that does not sync.
+//! 2. A text or a picture of the solver lost by a stop, a full disk, a change on the disk, an exit or a folder that is gone,
+//!    where a script keeps its text.
+//! 3. A file in the solver's folder written over or deleted because a picture of a notebook has its name.
+//! 4. A picture read from outside the notebook's own folder, through a name or a link, or one that no cell names.
+//! 5. The session's copy of a picture taken away while a text of the session names it.
+//! 6. A `.6cs` changed by opening, checking or closing it, and a script that runs because its notebook is opened or checked.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use c600_command::{
+    code, CommandLayer, DocumentKind, Documents, Error, Secret, Shell, Status, Table, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, SESSION_DOCUMENT,
+};
+use c600_digest::sha256_hex;
+use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
+use c600_kernel::json::{self, Value};
+use c600_kernel::ProtectedSet;
+use c600_session::code::DISK_FULL;
+use c600_session::disk::FsDisk;
+use c600_session::documents::{
+    on_durable_step, on_points, DocumentStore, Files, Folders, FsFiles, MemFiles, PictureState, Place, Places, Point,
+    SharedDocuments, Version,
+};
+use c600_session::JournalStore;
+
+const SESSION_FILE: &str = "session.c600log";
+
+fn text(value: &str) -> Value {
+    Value::String(value.to_owned())
+}
+
+fn id(answer: &Value) -> String {
+    answer.get("document").and_then(Value::as_str).expect("a document").to_owned()
+}
+
+fn refusal<T: std::fmt::Debug>(answer: Result<T, Error>) -> &'static str {
+    answer.expect_err("a refusal").code
+}
+
+/// A picture's bytes: nothing here looks into them.
+fn picture(n: u8) -> Vec<u8> {
+    [b"\x89PNG\r\n\x1a\n".as_slice(), &[n; 40]].concat()
+}
+
+fn picture_cell(id: &str, name: &str, bytes: &[u8]) -> Cell {
+    let (name, sha256) = (name.to_owned(), sha256_hex(bytes));
+    let body = Body::Picture { name, sha256, bytes: bytes.len() as u64, caption: String::new() };
+    Cell { id: id.to_owned(), body, extra: Vec::new() }
+}
+
+/// A notebook's file with a text cell that says `says` and a cell for each of `pictures`.
+fn notebook(says: &str, pictures: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut book = Notebook::new("Rings").unwrap();
+    let first = Cell { id: "t".into(), body: Body::Text { text: says.into() }, extra: Vec::new() };
+    let pictures = pictures.iter().enumerate().map(|(n, (name, bytes))| picture_cell(&format!("p{n}"), name, bytes));
+    for (at, cell) in std::iter::once(first).chain(pictures).enumerate() {
+        notebook::apply(&mut book, Edit::Insert { at, cell }).unwrap();
+    }
+    notebook::write(&book)
+}
+
+/// A folder of the test's own with a session's folder `solve` and the solver's folder `home`, which the session opens.
+struct Desk {
+    root: PathBuf,
+    layer: CommandLayer<JournalStore>,
+}
+
+fn opened(solve: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
+    let folders = Folders::new(solve).unwrap();
+    let history = store.history_reader();
+    let mut docs = DocumentStore::new(common::kernel(), Table::h08(), history, Box::new(folders.clone()), SESSION_FILE);
+    docs.set_session_files(Box::new(FsFiles::inside(solve, "saves").unwrap()));
+    docs.set_places(Places::default());
+    let docs = SharedDocuments::new(docs);
+    docs.restore().unwrap();
+    (docs, folders)
+}
+
+impl Desk {
+    fn new() -> Desk {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("notebooks-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("home")).expect("a test folder");
+        let journal = JournalStore::create(Box::new(FsDisk::new(&root.join("solve")).unwrap())).unwrap();
+        let (k, none) = (common::kernel(), ProtectedSet::none());
+        let layer = CommandLayer::new(k.clone(), Table::h08(), Secret::fixed([7; 32]), journal, "s1", k.solved(), none);
+        Desk { root, layer }
+    }
+
+    /// The session's documents as a start of the program finds them, with the solver's folder open.
+    fn start(&self) -> SharedDocuments {
+        let (docs, folders) = opened(&self.root.join("solve"), self.layer.store());
+        assert_eq!(folders.grant(&self.root.join("home")).unwrap(), "home");
+        docs
+    }
+
+    fn put(&self, file: &str, bytes: &[u8]) {
+        let at = self.root.join(file);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, bytes).unwrap();
+    }
+
+    fn get(&self, file: &str) -> Vec<u8> {
+        fs::read(self.root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
+    }
+
+    /// Closes the session and leaves its folder to the caller.
+    fn leave(mut self) -> PathBuf {
+        let root = std::mem::take(&mut self.root);
+        drop(self);
+        root
+    }
+
+    fn kept(&self) -> Vec<String> {
+        files(&self.root.join("solve/saves/pictures")).into_keys().collect()
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if self.root.as_os_str().is_empty() {
+            return;
+        }
+        let gone = fs::remove_dir_all(&self.root);
+        assert!(gone.is_ok() || std::thread::panicking(), "{gone:?}");
+    }
+}
+
+/// The files under `folder` by their names in it.
+fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let Ok(entries) = fs::read_dir(folder) else { return found };
+    for entry in entries.map(Result::unwrap) {
+        let name = entry.file_name().into_string().unwrap();
+        match entry.path().is_dir() {
+            true => found.extend(files(&entry.path()).into_iter().map(|(at, bytes)| (format!("{name}/{at}"), bytes))),
+            false => _ = found.insert(name, fs::read(entry.path()).unwrap()),
+        }
+    }
+    found
+}
+
+/// The names that a file system shows, without what a stopped write left beside its target.
+fn names(folder: &Path) -> Vec<String> {
+    files(folder).into_keys().filter(|name| !name.contains("c600-")).collect()
+}
+
+/// The text of the notebook at `file`, once each of its pictures is seen to lie whole beside it.
+fn whole(file: &Path) -> Vec<u8> {
+    let bytes = fs::read(file).unwrap();
+    let book = notebook::read(&bytes).unwrap();
+    let folder = file.with_file_name(notebook::pictures_folder(file.file_name().unwrap().to_str().unwrap()).unwrap());
+    for cell in book.cells() {
+        if let Body::Picture { name, sha256, .. } = &cell.body {
+            let there = fs::read(folder.join(name)).unwrap_or_else(|e| panic!("{name} of {}: {e}", file.display()));
+            assert_eq!(sha256_hex(&there), *sha256, "{name} of {}", file.display());
+        }
+    }
+    bytes
+}
+
+fn create(docs: &mut SharedDocuments, contents: &[u8]) -> String {
+    let id = id(&docs.create(DocumentKind::Notebook).unwrap());
+    docs.with(|s| s.edit(&id, contents)).unwrap();
+    id
+}
+
+fn field(docs: &SharedDocuments, id: &str, name: &str) -> Value {
+    docs.with(|s| s.document(id)).unwrap().get(name).cloned().unwrap_or(Value::Null)
+}
+
+fn contents(docs: &SharedDocuments, id: &str) -> Vec<u8> {
+    field(docs, id, "contents").as_str().unwrap().as_bytes().to_vec()
+}
+
+fn dirty(docs: &SharedDocuments, id: &str) -> bool {
+    field(docs, id, "dirty") == Value::Bool(true)
+}
+
+/// The picture is whole and has the bytes that its cell names.
+fn shows(docs: &SharedDocuments, id: &str, name: &str, bytes: &[u8]) {
+    assert_eq!(docs.picture(id, name).unwrap(), (PictureState::Whole, bytes.to_vec()), "{name}");
+}
+
+fn told(answer: &Value) -> String {
+    answer.get("pictures").expect("a notebook's save says so").canonical()
+}
+
+// ----- the kind -----
+
+/// `file.document.new` makes a notebook without cells, its file is a `.6nb`, and no document changes its kind by a save.
+#[test]
+fn a_notebook_is_a_third_kind_of_document() {
+    let mut desk = Desk::new();
+    let mut docs = desk.start();
+    desk.layer.set_documents(Box::new(docs.clone()));
+    let mut shell = Shell::new(Secret::fixed([7; 32]), "shell");
+    let new = |kind: &str| json::object([("kind", text(kind))]);
+    let made = shell.invoke(&mut desk.layer, DOCUMENT_NEW_ROW, new("notebook")).unwrap();
+    let Status::Completed(done) = &made.status else { panic!("{:?}", made.status) };
+    let answer = desk.layer.document_result(&done.result.as_ref().unwrap().digest).unwrap().clone();
+    assert_eq!(answer.get("kind"), Some(&text("notebook")));
+    let book = id(&answer);
+    assert_eq!(contents(&docs, &book), notebook::write(&Notebook::new("").unwrap()));
+    let other = shell.invoke(&mut desk.layer, DOCUMENT_NEW_ROW, new("sheet")).unwrap();
+    assert_eq!(other.status.code(), Some(code::ARGUMENT_FORM));
+
+    for wrong in ["home/a.6cs", "home/a.c600log", "home/a", "home/.6nb", "home/a.6nb "] {
+        assert_eq!(refusal(docs.save_as(&book, wrong)), code::ARGUMENT_FORM, "{wrong}");
+    }
+    docs.save_as(&book, "home/a.6nb").unwrap();
+    assert_eq!(names(&desk.root.join("home")), ["a.6nb"], "no folder for no pictures");
+    let script = id(&docs.create(DocumentKind::Script).unwrap());
+    assert_eq!(refusal(docs.save_as(&script, "home/b.6nb")), code::ARGUMENT_FORM);
+    docs.close(&book, false).unwrap();
+    let opened = docs.open("home/a.6nb").unwrap();
+    assert_eq!((opened.get("kind"), opened.get("dirty")), (Some(&text("notebook")), Some(&Value::Bool(false))));
+    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+}
+
+/// A check of a notebook reads its text and diagnoses its scripts, each problem with its cell. It runs none: the script that
+/// would never end gives an answer.
+#[test]
+fn a_check_of_a_notebook_names_the_cell_and_runs_nothing() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let script = |id: &str, text: &str| {
+        let body = Body::Script { module: format!("m-{id}"), text: text.into(), result: None };
+        Cell { id: id.into(), body, extra: Vec::new() }
+    };
+    let mut book = Notebook::new("t").unwrap();
+    for (at, cell) in [script("a", ""), script("b", "query {"), script("c", "%")].into_iter().enumerate() {
+        notebook::apply(&mut book, Edit::Insert { at, cell }).unwrap();
+    }
+    let made = create(&mut docs, &notebook::write(&book));
+    let before = files(&desk.root);
+    let answer = docs.compile(&made).unwrap();
+    assert_eq!(answer.get("kind"), Some(&text("notebook")));
+    assert_eq!((answer.get("passed"), answer.get("state")), (Some(&Value::Bool(false)), Some(&Value::Null)));
+    let problems = answer.get("problems").and_then(Value::as_array).unwrap();
+    // Each script says what the same text says as a document of its own.
+    let mut expected = Vec::new();
+    for (cell, source) in [(1, ""), (2, "query {"), (3, "%")] {
+        let alone = id(&docs.create(DocumentKind::Script).unwrap());
+        docs.with(|s| s.edit(&alone, source.as_bytes())).unwrap();
+        for problem in docs.compile(&alone).unwrap().get("problems").and_then(Value::as_array).unwrap() {
+            expected.push((Value::Int(cell), problem.get("code").unwrap().clone(), problem.get("message").cloned()));
+        }
+    }
+    let found = problems
+        .iter()
+        .map(|p| (p.get("cell").unwrap().clone(), p.get("code").unwrap().clone(), p.get("message").cloned()));
+    assert_eq!(found.collect::<Vec<_>>(), expected);
+    assert!(expected.iter().any(|(cell, ..)| *cell == Value::Int(3)));
+    assert_eq!(files(&desk.root), before);
+
+    // A text that is no notebook has its line and its cell.
+    let broken = String::from_utf8(notebook("one", &[]))
+        .unwrap()
+        .replace("\"kind\":\"text\",\"text\"", "\"kind\":\"text\",\"txt\"");
+    docs.with(|s| s.edit(&made, broken.as_bytes())).unwrap();
+    let answer = docs.compile(&made).unwrap();
+    let problems = answer.get("problems").and_then(Value::as_array).unwrap();
+    assert_eq!(problems.len(), 1, "{answer:?}");
+    assert_eq!((problems[0].get("cell"), problems[0].get("line")), (Some(&Value::Int(1)), Some(&Value::Int(2))));
+
+    // The row gives the same answer, as a job of the exclusive lane.
+    let mut desk = desk;
+    desk.layer.set_documents(Box::new(docs.clone()));
+    let mut shell = Shell::new(Secret::fixed([7; 32]), "shell");
+    let args = json::object([("document", text(&made))]);
+    let started = shell.invoke(&mut desk.layer, DOCUMENT_COMPILE_ROW, args).unwrap();
+    assert!(matches!(started.status, Status::Running(_)), "{:?}", started.status);
+    assert_eq!(desk.layer.run_jobs(), 1);
+    let done = desk.layer.kernel_outcome(&c600_command::Caller::Shell, &started.command, &started.request);
+    let Status::Completed(done) = done.status else { panic!("{:?}", done.status) };
+    assert_eq!(desk.layer.document_result(&done.result.unwrap().digest), Some(&answer));
+    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+}
+
+/// Opening, checking, showing and closing a script, and saving it without a change, leave each of its bytes.
+#[test]
+fn a_script_keeps_its_bytes_whatever_they_are() {
+    let desk = Desk::new();
+    for (n, bytes) in [b"a\r\nb \r\n\t".as_slice(), b"\xef\xbb\xbfx", b"\xff\xfe\x00", b""].into_iter().enumerate() {
+        let file = format!("home/{n}.6cs");
+        desk.put(&file, bytes);
+        let before = fs::metadata(desk.root.join(&file)).unwrap().modified().unwrap();
+        let mut docs = desk.start();
+        assert_eq!(docs.open(&file).unwrap().get("kind"), Some(&text("script")));
+        let _ = docs.compile(&file);
+        docs.with(|s| s.document(&file)).unwrap();
+        assert_eq!(refusal(docs.picture(&file, "a.png")), code::ARGUMENT_FORM);
+        assert_eq!(refusal(docs.add_picture(&file, "a.png", &picture(1))), code::ARGUMENT_FORM);
+        docs.exit().unwrap();
+        docs.close(&file, false).unwrap();
+        assert_eq!(fs::metadata(desk.root.join(&file)).unwrap().modified().unwrap(), before, "nothing wrote it");
+        docs.open(&file).unwrap();
+        docs.save(&file).unwrap();
+        assert_eq!(desk.get(&file), bytes);
+        docs.close(&file, false).unwrap();
+        docs.exit().unwrap();
+    }
+}
+
+// ----- what a script's text has, a notebook's has too -----
+
+/// The two kinds with a file's name and three texts of each.
+fn kinds() -> [(DocumentKind, &'static str, [Vec<u8>; 3]); 2] {
+    [
+        (DocumentKind::Script, "a.6cs", ["one", "two", "three"].map(|text| text.as_bytes().to_vec())),
+        (DocumentKind::Notebook, "a.6nb", ["one", "two", "three"].map(|text| notebook(text, &[]))),
+    ]
+}
+
+#[test]
+fn a_document_of_either_kind_is_saved_and_comes_back() {
+    for (kind, name, [one, two, three]) in kinds() {
+        let desk = Desk::new();
+        let (mut docs, file) = (desk.start(), format!("home/{name}"));
+        // An untitled one comes back untitled and unsaved.
+        let made = id(&docs.create(kind).unwrap());
+        docs.with(|s| s.edit(&made, &one)).unwrap();
+        assert_eq!(refusal(docs.save(&made)), code::ARGUMENT_FORM, "an untitled one has no file");
+        docs.exit().unwrap();
+        drop(docs);
+        let mut docs = desk.start();
+        assert_eq!((contents(&docs, &made), dirty(&docs, &made)), (one.clone(), true));
+        assert_eq!(field(&docs, &made, "kind"), text(kind.name()));
+        // It is saved, and saved again.
+        docs.save_as(&made, &file).unwrap();
+        assert_eq!((desk.get(&file), dirty(&docs, &made)), (one.clone(), false));
+        docs.with(|s| s.edit(&made, &two)).unwrap();
+        docs.save(&made).unwrap();
+        assert_eq!((desk.get(&file), dirty(&docs, &made)), (two.clone(), false));
+        // The file has one document.
+        assert_eq!(id(&docs.open(&file).unwrap()), made);
+        let other = id(&docs.create(kind).unwrap());
+        assert_eq!(refusal(docs.save_as(&other, &file)), code::ARGUMENT_FORM);
+        assert_eq!(desk.get(&file), two);
+        docs.close(&other, true).unwrap();
+        // What is unsaved at an exit comes back with its file.
+        docs.with(|s| s.edit(&made, &three)).unwrap();
+        assert_eq!(refusal(docs.close(&made, false)), code::CONFIRMATION_REQUIRED);
+        docs.exit().unwrap();
+        drop(docs);
+        let mut docs = desk.start();
+        let back = docs.with(|s| s.open_documents().into_iter().map(str::to_owned).collect::<Vec<_>>());
+        assert_eq!(back.len(), 1);
+        assert_eq!((contents(&docs, &back[0]), field(&docs, &back[0], "file")), (three.clone(), text(&file)));
+        assert!(dirty(&docs, &back[0]));
+        assert_eq!(desk.get(&file), two);
+        docs.save(&back[0]).unwrap();
+        assert_eq!(desk.get(&file), three);
+    }
+}
+
+#[test]
+fn a_file_of_either_kind_that_changed_is_never_written_over() {
+    for (_, name, [one, two, three]) in kinds() {
+        for version in [Version::Text, Version::File] {
+            let desk = Desk::new();
+            let file = format!("home/{name}");
+            desk.put(&file, &one);
+            let mut docs = desk.start();
+            docs.open(&file).unwrap();
+            docs.with(|s| s.edit(&file, &two)).unwrap();
+            desk.put(&file, &three);
+            assert_eq!(refusal(docs.save(&file)), code::CONFIRMATION_REQUIRED);
+            assert_eq!((desk.get(&file), contents(&docs, &file)), (three.clone(), two.clone()));
+            let shown = docs.on_disk(&file).unwrap();
+            let there = shown.get("disk").unwrap();
+            assert_eq!(there.get("contents").and_then(Value::as_str).map(str::as_bytes), Some(&three[..]));
+            let (mark, sha256) = (docs.with(|s| s.mark(&file)).unwrap(), sha256_hex(&three));
+            docs.choose(&mark, &sha256, version).unwrap();
+            docs.save(&file).unwrap();
+            let expected = if version == Version::Text { &two } else { &three };
+            assert_eq!((&desk.get(&file), &contents(&docs, &file)), (expected, expected));
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_is_gone_keeps_the_text_of_either_kind() {
+    for (_, name, [one, two, _]) in kinds() {
+        let desk = Desk::new();
+        let file = format!("home/{name}");
+        desk.put(&file, &one);
+        let mut docs = desk.start();
+        docs.open(&file).unwrap();
+        docs.with(|s| s.edit(&file, &two)).unwrap();
+        docs.exit().unwrap();
+        drop(docs);
+        fs::rename(desk.root.join("home"), desk.root.join("away")).unwrap();
+        fs::create_dir(desk.root.join("other")).unwrap();
+        let (mut docs, folders) = opened(&desk.root.join("solve"), desk.layer.store());
+        assert_eq!((contents(&docs, name), dirty(&docs, name)), (two.clone(), true));
+        assert!(docs.save(name).is_err());
+        assert_eq!(refusal(docs.close(name, false)), code::CONFIRMATION_REQUIRED);
+        assert_eq!(folders.grant(&desk.root.join("other")).unwrap(), "other");
+        docs.save_as(name, &format!("other/{name}")).unwrap();
+        assert_eq!(desk.get(&format!("other/{name}")), two);
+        assert_eq!(desk.get(&format!("away/{name}")), one);
+    }
+}
+
+// ----- pictures -----
+
+/// A new picture lies in the session's own files until a save puts it beside the notebook; a Save As takes the pictures
+/// along, and the old file keeps its own.
+#[test]
+fn pictures_go_with_their_notebook() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let made = create(&mut docs, &notebook("one", &[]));
+    let (a, b) = (picture(1), picture(2));
+    let cell = docs.add_picture(&made, "ring.png", &a).unwrap();
+    let expected = format!(r#"{{"bytes":{},"name":"ring.png","sha256":"{}"}}"#, a.len(), sha256_hex(&a));
+    assert_eq!(cell.canonical(), expected);
+    assert!(names(&desk.root.join("home")).is_empty() && desk.kept() == [sha256_hex(&a)]);
+    assert_eq!(refusal(docs.picture(&made, "ring.png")), code::ARGUMENT_FORM, "no cell has it yet");
+    let one = notebook("one", &[("ring.png", &a)]);
+    docs.with(|s| s.edit(&made, &one)).unwrap();
+    shows(&docs, &made, "ring.png", &a);
+
+    // It is there after an exit, and the first save puts it beside the notebook.
+    docs.exit().unwrap();
+    drop(docs);
+    let mut docs = desk.start();
+    shows(&docs, &made, "ring.png", &a);
+    let saved = docs.save_as(&made, "home/deep/ring.6nb").unwrap();
+    assert_eq!((told(&saved).as_str(), saved.get("problem")), ("[]", Some(&Value::Null)));
+    assert_eq!(names(&desk.root.join("home")), ["deep/ring.6nb", "deep/ring.files/ring.png"]);
+    assert_eq!(whole(&desk.root.join("home/deep/ring.6nb")), one);
+
+    // Another picture of that name gets another one, whatever its case, and the next save adds it.
+    let cell = docs.add_picture(&made, "RING.png", &b).unwrap();
+    assert_eq!(cell.get("name"), Some(&text("RING-2.png")));
+    assert_eq!(docs.add_picture(&made, "ring.png", &a).unwrap().get("name"), Some(&text("ring.png")), "the same one");
+    let two = notebook("two", &[("ring.png", &a), ("RING-2.png", &b)]);
+    docs.with(|s| s.edit(&made, &two)).unwrap();
+    docs.save(&made).unwrap();
+    assert_eq!(whole(&desk.root.join("home/deep/ring.6nb")), two);
+
+    // A Save As of a changed text: the old file and its pictures stay as they were saved.
+    let c = picture(3);
+    let third = docs.add_picture(&made, "c.webp", &c).unwrap();
+    assert_eq!(third.get("name"), Some(&text("c.webp")));
+    let three = notebook("three", &[("ring.png", &a), ("c.webp", &c)]);
+    docs.with(|s| s.edit(&made, &three)).unwrap();
+    let before = files(&desk.root.join("home/deep"));
+    docs.save_as(&made, "home/new.6nb").unwrap();
+    assert_eq!(files(&desk.root.join("home/deep")), before);
+    assert_eq!(whole(&desk.root.join("home/new.6nb")), three);
+    assert_eq!(names(&desk.root.join("home")).len(), 3 + 3);
+    shows(&docs, &made, "c.webp", &c);
+    // Over an older one of its own, whose pictures it has: they stay, and the text is the new one.
+    let four = notebook("four", &[("ring.png", &a)]);
+    docs.with(|s| s.edit(&made, &four)).unwrap();
+    docs.save_as(&made, "home/deep/ring.6nb").unwrap();
+    assert_eq!(whole(&desk.root.join("home/deep/ring.6nb")), four);
+    assert!(desk.get("home/deep/ring.files/RING-2.png") == b, "a picture without a cell is never deleted");
+}
+
+/// What is no picture for a notebook is refused and kept nowhere.
+#[test]
+fn only_a_picture_is_kept_as_one() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let made = create(&mut docs, &notebook("one", &[]));
+    let bad = [
+        "",
+        "ring",
+        "ring.exe",
+        "ring.png.exe",
+        "a/ring.png",
+        "a\\ring.png",
+        "../ring.png",
+        "..",
+        "C:ring.png",
+        "NUL.png",
+        "com1.png",
+        "ring.png.",
+        "ring.png ",
+        "ring.png:x",
+        "a\nb.png",
+    ];
+    for name in bad {
+        assert_eq!(refusal(docs.add_picture(&made, name, &picture(1))), code::ARGUMENT_FORM, "{name:?}");
+    }
+    assert_eq!(refusal(docs.add_picture(&made, "a.png", b"")), code::ARGUMENT_FORM);
+    let most = vec![7; notebook::MAX_PICTURE_BYTES as usize + 1];
+    assert_eq!(refusal(docs.add_picture(&made, "a.png", &most)), code::ARGUMENT_FORM);
+    docs.with(|s| s.edit(&made, b"no notebook")).unwrap();
+    assert_eq!(refusal(docs.add_picture(&made, "a.png", &picture(1))), code::ARGUMENT_FORM);
+    assert_eq!(refusal(docs.add_picture(SESSION_DOCUMENT, "a.png", &picture(1))), code::ARGUMENT_FORM);
+    assert_eq!(refusal(docs.add_picture("nobody", "a.png", &picture(1))), code::ARGUMENT_FORM);
+    assert_eq!(desk.kept(), Vec::<String>::new());
+    docs.with(|s| s.edit(&made, &notebook("one", &[]))).unwrap();
+    docs.add_picture(&made, "a.png", &most[1..]).unwrap();
+    assert_eq!(desk.kept().len(), 1);
+}
+
+/// Only what a cell names is read, and only in the folder beside the notebook: no link leads out of it.
+#[test]
+fn no_picture_is_read_from_outside_the_notebooks_folder() {
+    let desk = Desk::new();
+    let secret = picture(9);
+    desk.put("home/secret.png", &secret);
+    desk.put("elsewhere/secret.png", &secret);
+    desk.put("home/ring.files/other.png", &secret);
+    desk.put("home/ring.6nb", &notebook("one", &[("secret.png", &secret)]));
+    let mut docs = desk.start();
+    docs.open("home/ring.6nb").unwrap();
+    let look = |docs: &SharedDocuments, name: &str| {
+        docs.picture("home/ring.6nb", name).map(|(state, bytes)| (state, bytes.len()))
+    };
+    assert_eq!(look(&docs, "secret.png"), Ok((PictureState::Missing, 0)));
+    for name in ["other.png", "../secret.png", "", "ring.files/other.png"] {
+        assert_eq!(refusal(look(&docs, name)), code::ARGUMENT_FORM, "{name}");
+    }
+    // A cell whose name would lead out is no notebook's.
+    let out = String::from_utf8(notebook("one", &[("secret.png", &secret)])).unwrap();
+    for name in ["../secret.png", "..\\\\secret.png", "a/secret.png", "C:secret.png"] {
+        let out = out.replace("\"name\":\"secret.png\"", &format!("\"name\":\"{name}\""));
+        docs.with(|s| s.edit("home/ring.6nb", out.as_bytes())).unwrap();
+        assert_eq!(refusal(look(&docs, name)), code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal(look(&docs, "secret.png")), code::ARGUMENT_FORM, "{name}");
+    }
+    docs.with(|s| s.edit("home/ring.6nb", out.as_bytes())).unwrap();
+    // One with the name of a program is not read, though its bytes are the cell's.
+    desk.put("home/ring.files/run.exe", &secret);
+    docs.with(|s| s.edit("home/ring.6nb", &notebook("one", &[("run.exe", &secret)]))).unwrap();
+    assert_eq!(look(&docs, "run.exe"), Ok((PictureState::Unread, 0)));
+    let saved = docs.save_as("home/ring.6nb", "home/copy.6nb").unwrap();
+    assert_eq!(told(&saved), r#"[{"name":"run.exe","state":"unread"}]"#);
+    assert!(!desk.root.join("home/copy.files").exists());
+    docs.close("home/ring.6nb", false).unwrap();
+
+    // Links: the file itself, and the whole folder.
+    #[cfg(unix)]
+    {
+        docs.open("home/ring.6nb").unwrap();
+        std::os::unix::fs::symlink(
+            desk.root.join("elsewhere/secret.png"),
+            desk.root.join("home/ring.files/secret.png"),
+        )
+        .unwrap();
+        assert_eq!(look(&docs, "secret.png"), Ok((PictureState::Unread, 0)));
+        docs.close("home/ring.6nb", false).unwrap();
+    }
+    fs::remove_dir_all(desk.root.join("home/ring.files")).unwrap();
+    common::link_folder(&desk.root.join("home/ring.files"), &desk.root.join("elsewhere"));
+    docs.open("home/ring.6nb").unwrap();
+    assert_eq!(look(&docs, "secret.png"), Ok((PictureState::Unread, 0)));
+    // Nothing is written through it either, and the text is saved where no new picture goes.
+    let cell = docs.add_picture("home/ring.6nb", "new.png", &picture(1));
+    assert_eq!(refusal(cell), code::ARGUMENT_FORM);
+    docs.with(|s| s.edit("home/ring.6nb", &notebook("two", &[("secret.png", &secret)]))).unwrap();
+    assert_eq!(told(&docs.save("home/ring.6nb").unwrap()), r#"[{"name":"secret.png","state":"unread"}]"#);
+    assert_eq!(names(&desk.root.join("elsewhere")), ["secret.png"]);
+    let link = desk.root.join("home/ring.files");
+    fs::remove_dir(&link).or_else(|_| fs::remove_file(&link)).unwrap();
+}
+
+/// A picture that is gone or changed holds no text back; the answer names it, and the cell stays.
+#[test]
+fn a_picture_that_is_gone_or_changed_holds_no_text_back() {
+    let desk = Desk::new();
+    let (a, b, c) = (picture(1), picture(2), picture(3));
+    let named = [("a.png", &a[..]), ("b.png", &b[..]), ("c.png", &c[..])];
+    desk.put("home/ring.6nb", &notebook("one", &named));
+    desk.put("home/ring.files/a.png", &a);
+    desk.put("home/ring.files/c.png", b"another program's");
+    let mut docs = desk.start();
+    docs.open("home/ring.6nb").unwrap();
+    let state = |docs: &SharedDocuments, name: &str| docs.picture("home/ring.6nb", name).unwrap();
+    assert_eq!(state(&docs, "b.png"), (PictureState::Missing, Vec::new()));
+    assert_eq!(state(&docs, "c.png"), (PictureState::Changed, b"another program's".to_vec()));
+    let two = notebook("two", &named);
+    docs.with(|s| s.edit("home/ring.6nb", &two)).unwrap();
+    assert_eq!(told(&docs.save("home/ring.6nb").unwrap()), r#"[{"name":"b.png","state":"missing"}]"#);
+    assert_eq!(desk.get("home/ring.6nb"), two);
+    assert_eq!(desk.get("home/ring.files/c.png"), b"another program's", "it is left as it is");
+    // A Save As takes along what is there.
+    let saved = docs.save_as("home/ring.6nb", "home/copy.6nb").unwrap();
+    assert_eq!(told(&saved), r#"[{"name":"b.png","state":"missing"},{"name":"c.png","state":"changed"}]"#);
+    assert_eq!(names(&desk.root.join("home/copy.files")), ["a.png", "c.png"]);
+    assert_eq!(desk.get("home/copy.files/c.png"), b"another program's");
+    assert_eq!(desk.get("home/copy.6nb"), two);
+    // The session has a copy of a picture since it was put in: a save brings it back.
+    let id = "home/ring.6nb";
+    docs.add_picture(id, "b.png", &b).unwrap();
+    docs.with(|s| s.edit(id, &notebook("three", &named))).unwrap();
+    assert_eq!(told(&docs.save(id).unwrap()), "[]");
+    assert_eq!(desk.get("home/copy.files/b.png"), b);
+    // A text that is no notebook is saved as it is.
+    docs.with(|s| s.edit(id, b"{\"format\"")).unwrap();
+    let saved = docs.save(id).unwrap();
+    assert_eq!(saved.get("problem").and_then(|p| p.get("line")), Some(&Value::Int(1)), "{saved:?}");
+    assert_eq!((desk.get("home/copy.6nb"), dirty(&docs, id)), (b"{\"format\"".to_vec(), false));
+}
+
+/// A file of the solver that has the name of a new picture refuses the save, before anything is written.
+#[test]
+fn a_save_writes_over_no_file_of_the_solvers() {
+    let desk = Desk::new();
+    let (a, b) = (picture(1), picture(2));
+    desk.put("home/ring.6nb", &notebook("one", &[]));
+    let mut docs = desk.start();
+    let id = "home/ring.6nb";
+    docs.open(id).unwrap();
+    for (name, bytes) in [("a.png", &a), ("b.png", &b)] {
+        assert_eq!(docs.add_picture(id, name, bytes).unwrap().get("name"), Some(&text(name)));
+    }
+    let two = notebook("two", &[("a.png", &a), ("b.png", &b)]);
+    docs.with(|s| s.edit(id, &two)).unwrap();
+    desk.put("home/ring.files/b.png", b"the solver's");
+    let before = files(&desk.root.join("home"));
+    let refused = docs.save(id).unwrap_err();
+    assert_eq!(refused.code, code::ARGUMENT_FORM);
+    assert!(refused.detail.contains("home/ring.files/b.png"), "{}", refused.detail);
+    assert_eq!(files(&desk.root.join("home")), before);
+    assert_eq!((contents(&docs, id), dirty(&docs, id)), (two.clone(), true));
+    assert_eq!(refusal(docs.close(id, false)), code::CONFIRMATION_REQUIRED);
+    // The same picture put in again has another name, and that one is saved.
+    assert_eq!(docs.add_picture(id, "b.png", &b).unwrap().get("name"), Some(&text("b-2.png")));
+    docs.with(|s| s.edit(id, &notebook("two", &[("a.png", &a), ("b-2.png", &b)]))).unwrap();
+    docs.save(id).unwrap();
+    whole(&desk.root.join(id));
+    assert_eq!(desk.get("home/ring.files/b.png"), b"the solver's");
+
+    // A Save As onto another notebook that has another picture of that name leaves both as they are.
+    desk.put("home/old.6nb", &notebook("old", &[("a.png", &b)]));
+    desk.put("home/old.files/a.png", &b);
+    let before = files(&desk.root.join("home"));
+    assert_eq!(refusal(docs.save_as(id, "home/old.6nb")), code::ARGUMENT_FORM);
+    assert_eq!(files(&desk.root.join("home")), before);
+    assert_eq!((field(&docs, id, "file"), dirty(&docs, id)), (text(id), false), "it has its own file still");
+
+    // A file that comes to be there while the save is at work: what the save put there goes again.
+    let c = picture(3);
+    docs.add_picture(id, "c.png", &a).unwrap();
+    docs.add_picture(id, "d.png", &c).unwrap();
+    let three = notebook("three", &[("c.png", &a), ("d.png", &c)]);
+    docs.with(|s| s.edit(id, &three)).unwrap();
+    let late = desk.root.join("home/ring.files/d.png");
+    let there = late.clone();
+    on_points(Some(Box::new(move |point| {
+        if point == Point::Pictured {
+            fs::write(&there, b"late").unwrap();
+        }
+        true
+    })));
+    let refused = docs.save(id);
+    on_points(None);
+    assert_eq!(refusal(refused), code::ARGUMENT_FORM);
+    assert_eq!(fs::read(&late).unwrap(), b"late");
+    fs::remove_file(&late).unwrap();
+    assert_eq!(files(&desk.root.join("home")), before);
+    docs.save(id).unwrap();
+    assert_eq!(whole(&desk.root.join(id)), three);
+}
+
+/// The session's copies stay while any text of the session names them, the texts of the last selection but one included, and
+/// go at an opening after that. With a file in `saves` that does not say what it names, none goes.
+#[test]
+fn a_kept_picture_goes_only_when_no_text_names_it() {
+    let desk = Desk::new();
+    let (a, b) = (picture(1), picture(2));
+    let mut docs = desk.start();
+    let first = create(&mut docs, &notebook("one", &[("a.png", &a)]));
+    docs.add_picture(&first, "a.png", &a).unwrap();
+    let second = create(&mut docs, &notebook("two", &[("b.png", &b)]));
+    docs.add_picture(&second, "b.png", &b).unwrap();
+    docs.exit().unwrap();
+    drop(docs);
+    let both = || {
+        let mut both = [sha256_hex(&a), sha256_hex(&b)];
+        both.sort();
+        both.to_vec()
+    };
+    let mut docs = desk.start();
+    assert_eq!(desk.kept(), both());
+    docs.save_as(&first, "home/a.6nb").unwrap();
+    docs.close(&first, false).unwrap();
+    assert_eq!(desk.kept(), both(), "a save takes no copy away");
+    docs.exit().unwrap();
+    drop(docs);
+    // The selection before the last one has the text still.
+    let docs = desk.start();
+    assert_eq!(desk.kept(), both());
+    drop(docs);
+    let mut docs = desk.start();
+    docs.with(|s| s.edit(&second, &notebook("three", &[("b.png", &b)]))).unwrap();
+    docs.exit().unwrap();
+    drop(docs);
+    // A log that does not read may name it.
+    let odd = desk.root.join("solve/saves/session.unread-1.c600log");
+    fs::write(&odd, b"what is this").unwrap();
+    let docs = desk.start();
+    assert_eq!(desk.kept(), both());
+    drop(docs);
+    fs::remove_file(&odd).unwrap();
+    let docs = desk.start();
+    assert_eq!(desk.kept(), [sha256_hex(&b)]);
+    shows(&docs, &second, "b.png", &b);
+    assert_eq!(whole(&desk.root.join("home/a.6nb")), notebook("one", &[("a.png", &a)]));
+}
+
+// ----- stops and full disks -----
+
+/// What the stopped saves of [`a_stop_at_any_step_leaves_a_whole_notebook`] write: a notebook that has a file and a picture
+/// gets two new ones, goes to another file, new or there already, or gets its first file.
+const SAVES: [&str; 4] = ["save", "save_as_new", "save_as_over", "first"];
+
+/// The notebook that the save `what` has: the text that it writes, and its id.
+fn at_work(docs: &mut SharedDocuments, what: &str) -> (Vec<u8>, String) {
+    let (a, b, c) = (picture(1), picture(2), picture(3));
+    let id = match what {
+        "first" => create(docs, &notebook("", &[])),
+        _ => id(&docs.open("home/ring.6nb").unwrap()),
+    };
+    for (name, bytes) in [("b.png", &b), ("c.png", &c)] {
+        assert_eq!(docs.add_picture(&id, name, bytes).unwrap().get("name"), Some(&text(name)));
+    }
+    let mut pictures = vec![("b.png", &b[..]), ("c.png", &c[..])];
+    if what != "first" {
+        pictures.push(("a.png", &a));
+    }
+    let new = notebook("new", &pictures);
+    docs.with(|s| s.edit(&id, &new)).unwrap();
+    (new, id)
+}
+
+fn save(docs: &mut SharedDocuments, what: &str, id: &str) -> Result<Value, Error> {
+    match what {
+        "save" => docs.save(id),
+        "save_as_over" => docs.save_as(id, "home/old.6nb"),
+        _ => docs.save_as(id, "home/new.6nb"),
+    }
+}
+
+fn target(what: &str) -> &'static str {
+    match what {
+        "save" => "home/ring.6nb",
+        "save_as_over" => "home/old.6nb",
+        _ => "home/new.6nb",
+    }
+}
+
+/// What lies in the solver's folder before each of these saves.
+fn laid_out() -> Desk {
+    let desk = Desk::new();
+    let (a, e) = (picture(1), picture(5));
+    desk.put("home/ring.6nb", &notebook("ring", &[("a.png", &a)]));
+    desk.put("home/ring.files/a.png", &a);
+    desk.put("home/old.6nb", &notebook("old", &[("e.png", &e)]));
+    desk.put("home/old.files/e.png", &e);
+    desk
+}
+
+/// The program that is stopped: the test below starts it.
+#[test]
+fn a_save_in_a_child() {
+    let Some(root) = std::env::var_os("C600_NOTEBOOK_CHILD") else { return };
+    let (root, what) = (PathBuf::from(root), std::env::var("C600_NOTEBOOK_SAVE").unwrap());
+    let stop: usize = std::env::var("C600_NOTEBOOK_STOP").unwrap().parse().unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&root.join("solve")).unwrap())).unwrap();
+    let (mut docs, folders) = opened(&root.join("solve"), &store);
+    folders.grant(&root.join("home")).unwrap();
+    let (_, id) = at_work(&mut docs, &what);
+    // The session keeps the text, as it does at an exit and at a save of the session.
+    docs.save(SESSION_DOCUMENT).unwrap();
+    let steps = AtomicUsize::new(0);
+    on_durable_step(Some(Box::new(move |_, _| {
+        if steps.fetch_add(1, Ordering::Relaxed) == stop {
+            std::process::exit(77);
+        }
+    })));
+    save(&mut docs, &what, &id).unwrap();
+    std::process::exit(78);
+}
+
+/// The program stops at each step of a save with two new pictures, of a Save As and of the first save. The file has the old
+/// notebook or the new one, each with its pictures, the others in the folder are untouched, and the next start has the text
+/// with all of its pictures and saves it.
+#[test]
+fn a_stop_at_any_step_leaves_a_whole_notebook() {
+    let saves: Vec<_> = SAVES
+        .into_iter()
+        .map(|what| {
+            std::thread::spawn(move || {
+                let (mut steps, mut old, mut new) = (0, 0, 0);
+                loop {
+                    let desk = laid_out();
+                    let before = files(&desk.root.join("home"));
+                    // The child is the one program that has the session open.
+                    let root = desk.leave();
+                    let status = std::process::Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "a_save_in_a_child"])
+                        .env("C600_NOTEBOOK_CHILD", &root)
+                        .env("C600_NOTEBOOK_SAVE", what)
+                        .env("C600_NOTEBOOK_STOP", steps.to_string())
+                        .output()
+                        .unwrap()
+                        .status
+                        .code();
+                    assert!(matches!(status, Some(77 | 78)), "{what} {steps}: {status:?}");
+                    let store = JournalStore::open(Box::new(FsDisk::new(&root.join("solve")).unwrap())).unwrap();
+                    let (mut docs, folders) = opened(&root.join("solve"), &store);
+                    let _ = folders.grant(&root.join("home"));
+                    let back = docs.with(|s| s.open_documents().first().map(|id| id.to_string())).expect("the text");
+                    let text = contents(&docs, &back);
+                    for (name, n) in [("b.png", 2), ("c.png", 3)] {
+                        shows(&docs, &back, name, &picture(n));
+                    }
+                    // What was there is there still, with the same bytes, but for the one file that is saved.
+                    let after = files(&root.join("home"));
+                    let kept = before.iter().filter(|(name, _)| format!("home/{name}") != target(what));
+                    kept.for_each(|(name, bytes)| assert_eq!(after.get(name), Some(bytes), "{what} {steps}: {name}"));
+                    let file = root.join(target(what));
+                    match file.exists().then(|| whole(&file)) {
+                        Some(found) if found == text => new += 1,
+                        found => {
+                            assert_eq!(found.as_ref(), before.get(&target(what)["home/".len()..]), "{what} {steps}");
+                            old += 1;
+                        }
+                    }
+                    // The next save ends it, whatever the stopped one left.
+                    match what {
+                        "save" => docs.save(&back),
+                        _ => docs.save_as(&back, target(what)),
+                    }
+                    .unwrap_or_else(|e| panic!("{what} {steps}: {e:?}"));
+                    assert_eq!(whole(&file), text, "{what} {steps}");
+                    drop((docs, folders, store));
+                    fs::remove_dir_all(&root).unwrap();
+                    if status == Some(78) {
+                        return (what, steps, old, new);
+                    }
+                    steps += 1;
+                }
+            })
+        })
+        .collect();
+    for save in saves {
+        let (what, steps, old, new) = save.join().unwrap();
+        // Two pictures take at least three steps each, and the text two.
+        assert!(steps >= 8 && old >= 6 && new >= 2, "{what}: {steps} steps, {old} old, {new} new");
+    }
+}
+
+/// Every picture and its folder's entry are synced before the text gets its name: a power cut in between leaves no text
+/// without its pictures.
+#[test]
+fn the_pictures_are_there_to_last_before_the_text_is() {
+    let desk = laid_out();
+    let mut docs = desk.start();
+    let (_, id) = at_work(&mut docs, "first");
+    let steps: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (seen, home) = (steps.clone(), fs::canonicalize(desk.root.join("home")).unwrap());
+    on_durable_step(Some(Box::new(move |tag, at| {
+        let name = at.strip_prefix(&home).map(|at| at.to_str().unwrap().replace('\\', "/"));
+        seen.lock().unwrap().push(format!("{tag} {}", name.unwrap_or_default()));
+    })));
+    save(&mut docs, "first", &id).unwrap();
+    on_durable_step(None);
+    let steps = steps.lock().unwrap().clone();
+    let steps: Vec<&str> = steps.iter().map(String::as_str).filter(|step| !step.starts_with("temp_sync")).collect();
+    let expected = [
+        "sync_dir ",
+        "folder new.files",
+        "create new.files/b.png",
+        "sync_dir new.files",
+        "create new.files/c.png",
+        "sync_dir new.files",
+        "rename new.6nb",
+        "sync_dir ",
+    ];
+    assert_eq!(steps, expected);
+}
+
+/// Files whose writes fail from the `left`-th on.
+#[derive(Clone)]
+struct Full {
+    files: MemFiles,
+    left: Arc<AtomicUsize>,
+}
+
+impl Full {
+    fn takes(&self) -> Result<(), Error> {
+        let left = self.left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1));
+        left.map(drop).map_err(|_| Error::new(DISK_FULL, "the disk is full"))
+    }
+}
+
+impl Files for Full {
+    fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
+        self.files.read(file)
+    }
+
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        self.takes()?;
+        self.files.write_at(place, bytes, published)
+    }
+
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.takes()?;
+        self.files.create(place, bytes)
+    }
+
+    fn exists(&self, file: &str) -> Result<bool, Error> {
+        self.files.exists(file)
+    }
+
+    fn discard(&self, place: &Place, sha256: &str) -> Result<(), Error> {
+        self.files.discard(place, sha256)
+    }
+}
+
+/// A full disk at any write of a save: nothing in the solver's folder has changed, the text and the pictures are there, and
+/// the save goes on once there is room.
+#[test]
+fn a_full_disk_changes_nothing_and_loses_nothing() {
+    let desk = Desk::new();
+    let (a, e) = (picture(1), picture(5));
+    let start = [
+        ("home/ring.6nb", notebook("ring", &[("a.png", &a)])),
+        ("home/ring.files/a.png", a.clone()),
+        ("home/old.6nb", notebook("old", &[("e.png", &e)])),
+        ("home/old.files/e.png", e.clone()),
+    ];
+    for what in SAVES {
+        let writes = if what.starts_with("save_as") { 4 } else { 3 };
+        for room in 0..=writes {
+            let (files, left) = (MemFiles::new(), Arc::new(AtomicUsize::new(room)));
+            start.iter().for_each(|(name, bytes)| files.put(name, bytes));
+            let full = Box::new(Full { files: files.clone(), left: left.clone() });
+            let history = desk.layer.store().history_reader();
+            let mut store = DocumentStore::new(common::kernel(), Table::h08(), history, full, SESSION_FILE);
+            store.set_session_files(Box::new(MemFiles::new()));
+            let mut docs = SharedDocuments::new(store);
+            let (new, id) = at_work(&mut docs, what);
+            let there = |name: &str| files.get(name);
+            let all = ["ring", "old", "new"]
+                .map(|stem| ["a", "b", "c", "e"].map(|n| format!("home/{stem}.files/{n}.png")).to_vec())
+                .concat();
+            let state = || {
+                let texts = ["home/ring.6nb", "home/old.6nb", "home/new.6nb"].map(there);
+                (texts, all.iter().map(|name| there(name)).collect::<Vec<_>>())
+            };
+            let before = state();
+            let answer = save(&mut docs, what, &id);
+            assert_eq!(answer.is_ok(), room == writes, "{what} {room}: {answer:?}");
+            if room < writes {
+                assert_eq!(refusal(answer), DISK_FULL);
+                assert!(state() == before, "{what} {room}");
+                assert_eq!((contents(&docs, &id), dirty(&docs, &id)), (new.clone(), true));
+                shows(&docs, &id, "b.png", &picture(2));
+                left.store(100, Ordering::SeqCst);
+                save(&mut docs, what, &id).unwrap();
+            }
+            assert_eq!((there(target(what)), dirty(&docs, &id)), (Some(new), false));
+            for (name, n) in [("b.png", 2), ("c.png", 3)] {
+                let at = format!("{}.files/{name}", target(what).strip_suffix(".6nb").unwrap());
+                assert_eq!(there(&at), Some(picture(n)), "{what} {room}");
+            }
+        }
+    }
+}
+
+/// A folder that does not sync: what the save put there goes again, or stays with the text that names it.
+#[test]
+fn a_folder_that_does_not_sync_leaves_a_whole_notebook() {
+    for fails in 0..4 {
+        let desk = laid_out();
+        let mut docs = desk.start();
+        let (new, id) = at_work(&mut docs, "save");
+        let before = files(&desk.root.join("home"));
+        let synced = AtomicUsize::new(0);
+        on_points(Some(Box::new(move |point| {
+            point != Point::Syncs || synced.fetch_add(1, Ordering::Relaxed) != fails
+        })));
+        let saved = docs.save(&id);
+        on_points(None);
+        assert_eq!(saved.is_ok(), fails == 3, "{fails}: {saved:?}");
+        let found = whole(&desk.root.join("home/ring.6nb"));
+        if fails < 2 {
+            assert_eq!(files(&desk.root.join("home")), before, "{fails}");
+        } else {
+            assert_eq!(found, new, "its text got the name, and its pictures stay with it");
+        }
+        assert_eq!((contents(&docs, &id), dirty(&docs, &id)), (new.clone(), fails < 3), "{fails}");
+        docs.save(&id).unwrap();
+        assert_eq!(whole(&desk.root.join("home/ring.6nb")), new);
+    }
+}

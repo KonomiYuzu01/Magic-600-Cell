@@ -37,7 +37,7 @@ use crate::layer::HistoryPosition;
 use crate::macros::{Alphabet, Macro};
 use crate::receipt::{code, Error, Revision};
 
-/// `file.document.new {kind}`: a new untitled document, a log or a script.
+/// `file.document.new {kind}`: a new untitled document, a log, a script or a notebook.
 pub const DOCUMENT_NEW_ROW: &str = "file.document.new";
 /// `file.document.open {file}`: a file read into a tab.
 pub const DOCUMENT_OPEN_ROW: &str = "file.document.open";
@@ -102,12 +102,14 @@ pub fn document_row(row: &str) -> bool {
     DOCUMENT_ROWS.contains(&row)
 }
 
-/// The two kinds of document (ADR-D01.79).
+/// The three kinds of document (ADR-D01.79).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DocumentKind {
     Log,
     /// A `.6cs` script.
     Script,
+    /// A `.6nb` notebook (ADR-D01.59).
+    Notebook,
 }
 
 impl DocumentKind {
@@ -115,11 +117,22 @@ impl DocumentKind {
         match self {
             DocumentKind::Log => "log",
             DocumentKind::Script => "script",
+            DocumentKind::Notebook => "notebook",
         }
     }
 
     pub fn named(name: &str) -> Option<DocumentKind> {
-        [DocumentKind::Log, DocumentKind::Script].into_iter().find(|kind| kind.name() == name)
+        use DocumentKind::{Log, Notebook, Script};
+        [Log, Script, Notebook].into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The shelf of the box on which a document of this kind stands until the solver moves it (ADR-D01.79).
+    pub fn shelf(self) -> &'static str {
+        match self {
+            DocumentKind::Log => "results",
+            DocumentKind::Script => "tools",
+            DocumentKind::Notebook => "notes",
+        }
     }
 }
 

@@ -776,6 +776,27 @@ fn sweep_if_locked(held: &mut impl Held) {
     if removed {
         let _ = root.sync_confirmed();
     }
+    pictures::sweep(held, &root, |name| texts_in(&root, name));
+}
+/// The texts that the file `name` in `saves` holds, for the pictures that they name. `None` when it does not say, as one that
+/// does not read, is a later version's or is none that this build knows.
+fn texts_in(root: &Root, name: &str) -> Option<Vec<(DocumentKind, Arc<Vec<u8>>)>> {
+    // The selection names texts by their file. What a stopped write left was never a text of the session.
+    if matches!(name, SELECTED | NUMBERED | links::PLACES | pictures::STORE) || place::temporary_name(name) {
+        return Some(Vec::new());
+    }
+    let (_, bytes) = read_raw(&root.file(name).ok()?, &Stop::new(false)).ok()??;
+    if name.ends_with(LOG_SUFFIX) {
+        let documents = read_log(&bytes).ok()??.documents.into_iter();
+        return documents.map(|doc| Some((DocumentKind::named(&doc.kind)?, Arc::new(doc.contents)))).collect();
+    }
+    match name.strip_prefix("texts-").is_some_and(hex16) || name == STAGED {
+        true if is_cutoff_texts(&bytes) => Some(Vec::new()),
+        true => Some(
+            Tabs::read(&mut io::Cursor::new(&bytes)).ok()?.tabs.into_iter().map(|t| (t.kind, t.contents)).collect(),
+        ),
+        false => None,
+    }
 }
 pub(super) struct Pending {
     path: PathBuf,
