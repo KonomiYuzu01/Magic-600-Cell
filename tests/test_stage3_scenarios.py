@@ -250,6 +250,30 @@ class CatalogueTests(unittest.TestCase):
         self.assertLessEqual({line.split()[0] for line in lines[1:]}, ids)
         self.assertNotIn("D03-P-14", {line.split()[0] for line in lines[1:]})  # d03-b-preview is its script
 
+    def test_an_item_leaves_the_gap_list_only_with_a_named_reason(self):
+        open_ones = [line.split()[0] for line in bs.gaps(self.catalogue)[1:]]
+        whole = [{"item": name, "reason": "a rule for the authors", "by": "integrator"} for name in open_ones]
+
+        def gaps_with(rows):
+            text = json.dumps({"without_check": rows})
+            real_read, real_is_file = bs.read, Path.is_file
+            with mock.patch.object(bs, "read", lambda path: text if path == bs.LEDGER else real_read(path)), \
+                    mock.patch.object(bs, "build", return_value=self.catalogue), \
+                    mock.patch.object(Path, "is_file", lambda path: path == ROOT / bs.LEDGER or real_is_file(path)), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as errors:
+                return bs.main(["--gaps"]), out.getvalue() + errors.getvalue()
+
+        self.assertGreater(len(open_ones), 1)
+        self.assertEqual(gaps_with(whole)[0], 0)
+        code, text = gaps_with(whole[1:])
+        self.assertEqual((code, [line.split()[0] for line in text.splitlines()[1:]]), (1, open_ones[:1]))
+        for rows, part in (([{**whole[0], "reason": " "}], "needs a reason"), ([{**whole[0], "by": ""}], "who decided it"),
+                           ([{**whole[0], "item": "ADR-D01.999"}], "is no item"), ([whole[0], whole[0]], "there twice")):
+            with self.subTest(part=part):
+                code, text = gaps_with(rows)
+                self.assertEqual(code, 1)
+                self.assertIn(part, text)
+
 
 if __name__ == "__main__":
     unittest.main()

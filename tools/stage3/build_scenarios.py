@@ -2,7 +2,8 @@
 
     python -B tools/stage3/build_scenarios.py            write the catalogue and its reader's page
     python -B tools/stage3/build_scenarios.py --check    write nothing; exit 1 if either is missing or out of date
-    python -B tools/stage3/build_scenarios.py --gaps     list what no window script, test or journey names
+    python -B tools/stage3/build_scenarios.py --gaps     list what no window script, test or journey names and the ledger
+                                                         gives no reason for; exit 1 while anything is left
 
 What a command does in a context is taken from tools/stage3/scenario_rules.json and nowhere else. A command that no rule
 covers, a rule that covers nothing, and a source or an error code that no document holds each stop the build. The
@@ -27,6 +28,7 @@ CATALOGUE = PROGRESS + "stage3-scenarios.json"
 PAGE = PROGRESS + "stage3-scenarios.md"
 SCHEMA = PROGRESS + "stage3-scenarios.schema.json"
 JOURNEYS = PROGRESS + "stage3-journeys.json"  # written in stage 3 by the scenario writer; --gaps reads it when it exists
+LEDGER = PROGRESS + "stage3-ledger.json"  # the integrator's; its list `without_check` holds {item, reason, by}
 ERRORS = "docs/architecture/1.0/language/architecture/13-errors.md"
 FORMAT = "magic600-stage3-scenarios/1"
 # The eight contexts of docs/progress/1.0/stage3-packages.md. The rules file has to hold exactly these, in this order.
@@ -427,15 +429,31 @@ Build it after every change to the command table. The build stops when a command
 covers no command, and when a source or a code stands in no document. A new command can fall under a general rule: read
 its eight new lines in the diff, above all the one for `jumble_on`, where a new retained tool needs a rule of its own.
 
-`--gaps` lists the items that no window script, no
-test and no journey names: that list is where the scenario writer starts.
+`--gaps` lists the items that no window script, sitting row, test or journey names and that have no reason in the ledger's
+list `without_check`. The scenario writer starts from that list, and the command exits 1 until it is empty.
 """
 
 
 # --- Gaps -------------------------------------------------------------------------------------------------------------
 
+def reasons(catalogue: dict) -> set[str]:
+    """The items that have no check for a reason, which the ledger names with who decided it."""
+    if not (ROOT / LEDGER).is_file():
+        return set()
+    ids, given = {item["id"] for item in catalogue["items"]}, set()
+    for row in json.loads(read(LEDGER)).get("without_check", []):
+        name = row.get("item")
+        if name not in ids or name in given:
+            raise BuildError(f"{LEDGER}: without_check names {name!r}, which is " + ("there twice" if name in given else "no item"))
+        if not all(str(row.get(field) or "").strip() for field in ("reason", "by")):
+            raise BuildError(f"{LEDGER}: {name} needs a reason and who decided it")
+        given.add(name)
+    return given
+
+
 def gaps(catalogue: dict) -> list[str]:
-    """The items that no window script, sitting row, test or journey names. A mention is a lead, not proof of a check."""
+    """A headline, and the items that no window script, sitting row, test or journey names and that have no reason in the
+    ledger. A mention is a lead, not proof of a check."""
     texts = {"window script": [p.read_text(encoding="utf-8") for p in sorted((ROOT / "renderer/shell/d02_scripts").glob("*.json"))]
              + [p.read_text(encoding="utf-8") for p in sorted((ROOT / "renderer/shell").glob("d0[23]_*.py"))],
              "sitting row": [read("tools/perf/d03/rows.json")],
@@ -444,14 +462,16 @@ def gaps(catalogue: dict) -> list[str]:
     if (ROOT / JOURNEYS).is_file():
         texts["journey"] = [read(JOURNEYS)]
     named = {kind: mentions("\n".join(found)) for kind, found in texts.items()}
-    lines, bare = [], 0
+    lines, bare, excused = [], 0, reasons(catalogue)
     for item in catalogue["items"]:
+        if item["id"] in excused:
+            continue
         key = item["id"].replace("D02-ITEM-", "ADR-D02.")
         kinds = [kind for kind, ids in named.items() if key in ids]
         if not kinds:
             bare += 1
             lines.append(f"{item['id']}  {item['source']}" + (f"  step {item['step']}" if "step" in item else ""))
-    return [f"{bare} of {len(catalogue['items'])} items are named by no {', '.join(texts)}:", *lines]
+    return [f"{bare} of {len(catalogue['items'])} items are named by no {', '.join(texts)}; {len(excused)} have a reason in the ledger:", *lines]
 
 
 def mentions(text: str) -> set[str]:
@@ -467,16 +487,17 @@ def mentions(text: str) -> set[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 if the catalogue or its page is out of date")
-    parser.add_argument("--gaps", action="store_true", help="list the items that nothing names yet")
+    parser.add_argument("--gaps", action="store_true", help="list the items that nothing names and that have no reason in the ledger; exit 1 while one is left")
     args = parser.parse_args(argv)
     try:
         catalogue = build()
+        left = gaps(catalogue) if args.gaps else []
     except BuildError as error:
         print(f"build_scenarios: the catalogue cannot be built\n{error}", file=sys.stderr)
         return 1
     if args.gaps:
-        print("\n".join(gaps(catalogue)))
-        return 0
+        print("\n".join(left))
+        return 1 if len(left) > 1 else 0
     files = {CATALOGUE: dump(catalogue), PAGE: page(catalogue)}
     if args.check:
         stale = [path for path, text in files.items()

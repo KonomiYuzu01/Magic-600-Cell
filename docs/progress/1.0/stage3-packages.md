@@ -68,8 +68,7 @@ written on Linux.
 | | [S3-21](#s3-21-repair-one-fault) Repair one fault | as the fault needs | small each | its row in the ledger | One agent for each module |
 | Round 2 | [S3-22](#s3-22-round-2) Again, and the blind spots | as round 1 | medium | the first batch of repairs | Night command, S3-03's writer |
 | Round 3 | [S3-23](#s3-23-round-3) Confirm the release candidate | as round 1 | medium | the second batch of repairs | Night command, integrator |
-| Beside rounds 2 and 3 | [S3-24](#s3-24-the-package-on-a-clean-windows) The package on a clean Windows | clean Windows | large | S3-02's list, S3-10 | Astra builds; a Claude subagent checks |
-| End | [S3-25](#s3-25-the-exit-record) The exit record | headless | small | S3-23, S3-24 | Integrator; the owner signs off |
+| End | [S3-25](#s3-25-the-exit-record) The exit record | headless | small | S3-23 | Integrator; the owner signs off |
 
 What may not run side by side:
 
@@ -77,7 +76,15 @@ What may not run side by side:
 - Two repairs (S3-21) in the same module. The integrator gives each module to one agent.
 - S3-11's slow suites with anything that is timed on the same machine.
 
-What can: S3-01 to S3-09 beside each other and beside K2; S3-11 beside every night; S3-18, S3-20 and S3-21 beside each other.
+What can: S3-01 to S3-09 beside each other, as far as the next paragraph allows; S3-11 beside every night; S3-18, S3-20 and S3-21 beside each other.
+
+**What may start before the ADR round and the art round have landed.** Both rounds change the window, so only what does not depend on how the window looks
+or what its texts say may start now: the workflow (S3-06), the night command (S3-07) and the screening script without its planted pictures (S3-08); the
+script of the batch read, not the read itself (S3-09); lane A of the catalogue player, which has no window (S3-05); the journeys as titles, sources and
+command ids (S3-03); the slow suites of S3-11 as a rehearsal; the ledger's form and its test (S3-20); and those questions of S3-01 that the ADR round does
+not touch. Everything else waits for both: lane B's window scripts, the journeys' clicks, drags and expected texts, the gap reader (S3-04), the list of
+put-off faults for the window (S3-02), the planted pictures, and S3-10 to S3-19 whole. When the ADR round has landed, build the catalogue again first: it
+stops at every new command without a rule, and `--gaps` shows the new ADR items.
 
 ## 3. Before round 1
 
@@ -141,7 +148,8 @@ What can: S3-01 to S3-09 beside each other and beside K2; S3-11 beside every nig
   python -B tools/stage3/build_scenarios.py --gaps
   ```
 
-  It names the ADR items and framework rows that no window script, sitting row or test mentions: 108 of 411 when this page was written.
+  It names the ADR items and framework rows that no window script, sitting row, test or journey names and that have no reason in the ledger: 108 of 411
+  when this page was written.
 - **Write** `docs/progress/1.0/stage3-journeys.json`, format `magic600-stage3-journeys/1`, an object with `format` and `journeys`. Each entry:
 
   | Field | Holds |
@@ -160,11 +168,17 @@ What can: S3-01 to S3-09 beside each other and beside K2; S3-11 beside every nig
   import and export, six with a customisation overlay or in safe mode, six by the keyboard alone, six with a script of the solver's own.
 - **Rules.** A solver never gets a solving step from the program: no journey expects one. A journey that needs an answer the catalogue calls
   `unstated` names the question instead of an expectation.
+- **Every item gets a check.** The plan's section 3.1 asks for at least one check for each of the 411 items. So each item that `--gaps` prints ends in
+  one of three ways: a journey names it in `source` and really checks it; it becomes a hand part of S3-17, a row of the sitting that names it; or the
+  integrator enters it in the ledger's list `without_check` with `item`, `reason` and `by`. A reason is that the item says nothing that the program does (a
+  rule for the authors, a record of a choice) or that a later decision replaced it (name it). "Hard to script" and "no time" are no reasons. The writer
+  proposes, the integrator enters.
 - **Needs.** Headless. **Size.** Medium: ten journeys in a commit.
 - **Accepted when** the file parses, ids are unique, every command id is in `command-table.json`, every source exists in the catalogue or the K2
-  tasks, `--gaps` prints fewer items than before, and the gap reader (S3-04) has signed the file. Add these checks to
-  `tests/test_stage3_scenarios.py`; that a journey with an unknown command turns it red is the test of the test.
-- **Stop** at 100 journeys, or when three in a row bring no new source row.
+  tasks, `python -B tools/stage3/build_scenarios.py --gaps` exits 0, which it does only when no item is left without a check or a named reason, and the
+  gap reader (S3-04) has signed the file. Add these checks to `tests/test_stage3_scenarios.py`; that a journey with an unknown command turns it red is the
+  test of the test.
+- **Stop** at 100 journeys, and report the items that are left; they are the integrator's to place, not the writer's to drop.
 - **Fits** one Claude subagent. It writes no code.
 
 ### S3-04 Look for gaps
@@ -176,15 +190,18 @@ What can: S3-01 to S3-09 beside each other and beside K2; S3-11 beside every nig
 - **It returns** at most 30 lines, each with a source row, the missing situation, and why a user would get there. "Nothing missing in area X" is an
   answer too, for each of: start and resume, commit and undo, protection, macros, filters, views and layouts, Jumble, research, documents, import,
   overlay and safe mode, shaders of the solver's own.
+- **And it tests the mentions.** `--gaps` counts an item as covered when something names it, and a name is not yet a check. The reader draws 30 of the named
+  items, opens what names each, and says whether it checks what the item states. If more than three do not, all named items are read before round 1.
 - **Needs.** Headless. **Size.** Small.
-- **Accepted when** each line has become a journey or a reason in the commit message why not, and `--gaps` was run again.
+- **Accepted when** each line has become a journey or a reason in the commit message why not, the 30 answers stand in that message, and `--gaps` exits 0.
 - **Stop** after one round. Round 2 opens the question again with what round 1 found (S3-22).
 - **Fits** a Claude subagent that did not write the journeys, or `gemini-4-neon` in the review pool (`tools/agents/gemini_call.py --task deep-read`).
 
 ### S3-05 The catalogue player
 
 - **Goal.** A program plays the catalogue (command scenarios, row checks, read checks) and the journeys, and compares what happened with what is stated.
-- **Why.** 1,034 command scenarios have a stated outcome. By hand nobody plays them; as a table they check nothing.
+- **Why.** 1,044 of the 1,776 command scenarios have a stated outcome, ten of them with one part still open. By hand nobody plays them; as a table they
+  check nothing.
 - **Two lanes.** Most outcomes are receipts, and a receipt needs no window.
 
   | Lane | Plays | How |
@@ -203,7 +220,8 @@ What can: S3-01 to S3-09 beside each other and beside K2; S3-11 beside every nig
 
 - **What it leaves.** `work/stage3/<round>/results.jsonl`, one line for each entry played: `id`, `lane`, `build`, `result` and `reason`. `result` is
   `as stated`, `not as stated`, `not played`, or, for an entry whose outcome is `unstated`, `seen` with what happened. Read, never write:
-  `stage3-scenarios.json` and `stage3-journeys.json`.
+  `stage3-scenarios.json` and `stage3-journeys.json`. After the last line the player prints the left-over items: those of the 411 whose every check was
+  `not played` (S3-16 says what becomes of them).
 - **Steps.** (1) Prove lane A with five commands in `standard`: `session.undo`, `macro.save`, `view.global`, `operation.preview.cancel` and one that is refused.
   Show the integrator the output. (2) Add the contexts one at a time, in the catalogue's order. (3) The 1,247 row checks and the 83 read checks. (4) Move
   to lane B only what lane A cannot see, and list it. (5) The journeys, once S3-03 has written them.
@@ -240,8 +258,8 @@ Design only. No workflow has been added.
   | `tests/test_stage3_runner.py` | The plan and the report on made inputs |
   | `tools/cloud/windows/capture.ps1` and `capture_play.py` (changed) | Today `capture.ps1` plays every scene with `wj-ia-300` and writes only that fixture. Take each scene's state, or none, from the lane file, write the fixtures that the shard needs, and play a made script through S3-05's `play_window.py` |
 
-- **Inputs of the dispatch.** `set` (`scripts`, `catalogue`, `journeys`, `all`, or `night` for S3-07's rehearsal; the middle three need S3-05), `names` (optional, the same pattern as the capture workflow's
-  `scenes`), `shards` (1 to 8, default 5).
+- **Inputs of the dispatch.** `set` (`scripts`, `catalogue`, `journeys`, `all`, or `night` for S3-07's rehearsal; the middle three need S3-05), `names`
+  (optional, the same pattern as the capture workflow's `scenes`), `shards` (1 to 8, default 5).
 - **A shard.** Checks out the commit, runs `tools/cloud/windows/rehearse.ps1 -Phase prepare` and `-Phase setup` exactly as `windows-capture.yml` does,
   then `tools/cloud/windows/capture.ps1 -Scenes <its names>`. Each shard builds the program itself at first. Sharing one build between shards saves
   the setup but uploads a build folder; decide that after the first measured run, not before.
@@ -285,11 +303,24 @@ Design only. Nothing has been built.
 
 - **Where things are.** It reads `work/stage3/<round>/paths.json` (S3-10): the build, the fixtures, the engine, the .NET folder, the output folder.
 - **Before it starts, it checks and says at once** what is missing: a clean checkout, a product build of this commit, the fixtures, at least 100 GB
-  free, an administrator PowerShell (PresentMon needs it), no running copy of the program, mains power. It prints the parts with their limits, waits
-  for one Enter, and asks nothing after that.
-- **The parts, in this order.** (1) The quick look at the frame rate, after the quiet-machine wait. (2) The window scripts (S3-12). (3) The other window
-  programs (S3-13). (4) The reference scripts (S3-14). (5) The catalogue's lane B and the journeys (S3-16). A part that fails does not stop the
-  next one. A part whose program does not exist yet is reported as `not run`, so that the command can be built before S3-05 is done.
+  free, an administrator PowerShell (PresentMon needs it), no running copy of the program, mains power. It prints the parts with their limits.
+- **Then it asks two questions,** as `sitting.py` does: is the graphics card's overclock off, and is frame generation off? Only the person at the machine
+  can know. The answers become `--declare overclock=...` and `--declare frame_generation=...`; the command never fills them in itself. A "no" leaves out
+  every part that PresentMon measures, and the summary says so on its first line. After the two answers it asks nothing more. `-DryRun` and `-Rehearse`
+  measure nothing and do not ask.
+- **The parts, in this order:**
+
+  | Part | Plays | From |
+  | --- | --- | --- |
+  | 1 | The quick look at the frame rate, after the quiet-machine wait | S3-15 |
+  | 2 | The gate rows: the 14 rows of `gate_d02.py`, the rows `G5S`, `G7T`, `G10S` and `G11S` through PresentMon, and `--occlusion`. With part 1, which plays `RPI79`, these are all 19 `gate-` scripts | S3-15 |
+  | 3 | The 105 other window scripts, and the second `sweep` | S3-12 |
+  | 4 | The other window programs | S3-13 |
+  | 5 | The reference scripts: every play of the table there, the damaged overlays too | S3-14 |
+  | 6 | The catalogue's lane B and the journeys marked `gpu` | S3-16 |
+
+  A part that fails does not stop the next one. A part whose program does not exist yet is reported as `not run`, so that the command can be built before
+  S3-05 is done.
 - **The quick look's exit code is 3 when all is well,** since the tool calls a short run `insufficient`. Judge it by its line, as S3-15 says.
 - **It stops early,** and says so on the first line of the summary, after three starts in a row in which the window did not open, at a graphics driver
   event, or below 20 GB of free disk.
@@ -298,8 +329,9 @@ Design only. Nothing has been built.
 - **Exit codes.** 0 all passed; 1 something failed; 2 refused before the start; 3 stopped early or parts were left out.
 - **Needs.** Headless to build and test on fakes; a runner for the rehearsal; the owner's machine only for the real night.
 - **Size.** Medium. **Accepted when** the tests show each early stop, a resume that plays nothing twice, a red script that turns the night red and
-  lets the next one run, and a full disk that is refused; when `-DryRun` prints every script of S3-12 to S3-14; and when `-Rehearse` has ended once on
-  a free runner (`set=night` of S3-06's workflow).
+  lets the next one run, a full disk that is refused, and a "no" that leaves out the measured parts; when a test compares `-DryRun` with the folder
+  `renderer/shell/d02_scripts/` and finds each of its scripts, the `gate-` ones too, and finds `--occlusion`, the programs of S3-13 and the plays of
+  S3-14; and when `-Rehearse` has ended once on a free runner (`set=night` of S3-06's workflow).
 - **Stop** when `sitting.py` cannot be reused without changing what the sitting does: report the two functions that are in the way.
 - **Fits** a Claude subagent or Astra.
 
@@ -325,16 +357,32 @@ Design only. Nothing has been built, and no picture has been sent.
   tell`. The last two go to a Claude subagent in the subscription, together with the scene's name.
 - **Can it see?** Each run mixes in four pictures with a planted fault (clipped text, empty panel, two overlapping labels, wrong theme) and four clean
   ones. If it misses more than one of the planted four, its verdicts are not used for that night.
-- **Caps.** At most GBP 2.50 for all of stage 3, kept in the script beside the wrapper's own ledger. The pool `stage4` in
-  `tools/agents/gemini_models.json` holds GBP 3.44 and pays for stage 4's text too. Before each call the wrapper books the worst case: 16,384 tokens of
-  answer and 32,768 of thinking at USD 15 a million are GBP 0.56, and the pictures come on top. So a call capped below that is refused, and the script
-  stops when less than GBP 0.65 is left, whatever the calls really cost.
-- **The estimate.** The wrapper's dry run counts one token for each byte and is far too high for pictures. Send one batch, read its real cost from the
-  ledger, multiply by the number of batches, and let the integrator report that once before the rest goes out.
+- **One call, reckoned.** Before a call the wrapper books its worst case, and it refuses the call when that is above `--hard-cap-gbp` or above what the
+  pool has left. The worst case holds the answer's limit and 32,768 tokens for thinking, whatever the call really uses. Prices of `gemini-4-neon` in
+  `tools/agents/gemini_models.json`, GBP = USD x 71 / 94:
+
+  | Part | Tokens | USD per million | USD | GBP |
+  | --- | --- | --- | --- | --- |
+  | Thinking 32,768 + answer 16,384 | 49,152 | 15 | 0.7373 | 0.5569 |
+  | Input: text and 20 pictures, at most | 40,000 | 3 | 0.1200 | 0.0906 |
+  | Together | | | 0.8573 | 0.6475 |
+
+  0.6475 is below the cap of 0.65, so this call passes. With the wrapper's default of 65,536 a call books GBP 1.19 before any picture, and even
+  `--max-output-tokens 1` books GBP 0.37: a lower cap would refuse every call. The limit of 16,384 counts the thinking too, so an answer can be cut off; the
+  pictures that it then leaves out are `cannot tell`. The wrapper asks the service for the real count of the input before it books.
+  If that is above 40,000, about 2,000 for a picture, the call is refused and the script halves the batch.
+- **Caps.** The pool `stage4` holds GBP 3.44 and pays for stage 4's text too, where one call with the default limit books GBP 1.19. So stage 3 may use GBP
+  2.00: 1.30 in round 1's night, and 0.70, which is one batch, in round 3. The script keeps this beside the wrapper's ledger, by what the calls really
+  cost. A call starts only while the night's cost so far plus 0.65 is within the night's limit, so in round 1 calls go on until GBP 0.65 is spent.
+- **What a call really costs is not known yet.** The wrapper's dry run cannot say: it counts one token for each byte of a picture. Send one batch, read its
+  cost from the ledger, multiply by the number of batches, and let the integrator report that once before the second goes out.
+- **What does not fit** is listed by name as `not screened`, never dropped silently. Order the pictures so that the panels changed since the last screened
+  night come first.
 - **Needs.** Headless; paid within the caps above, and nothing paid for the tests.
-- **Size.** Small. **Accepted when** the tests show each refusal, the cap that stops the next batch, the missing answer that becomes `cannot tell`, and
-  the planted pictures that decide whether the night counts.
-- **Stop** when the estimate for one night is above GBP 1: send the pictures of the changed panels only, not a second pool.
+- **Size.** Small. **Accepted when** the tests show each refusal, the table's call passing `gemini_call.reserve` with an empty ledger and the same call
+  refused at a cap of 0.55, the night's limit that stops the next batch, the missing answer that becomes `cannot tell`, and the planted pictures that decide
+  whether the night counts.
+- **Stop** at the night's limit. A second pool or a higher limit is the integrator's to give.
 - **Fits** `gpt-6.2-sol` or a Claude subagent.
 
 ### S3-09 The batch read
@@ -343,9 +391,12 @@ Design only. Nothing has been built, and no picture has been sent.
 - **Why.** The owner set USD 50 of Claude API credit aside for it on 31 December 2026 (`docs/wiki/decisions/owner-decisions-2026-12-31-72-hours.md`, on
   `main`). The plan does not name it yet.
 - **Files to make.** `tools/stage3/batch_read.py`, `tools/stage3/batch_prompt.md`, `tests/test_stage3_batch.py` (with a fake in place of the network).
-- **The route.** The Message Batches API of the Claude Platform. The key comes from the environment and stands in no file. Take the model and the way of
-  booking (worst case first, then what the reply cost) from `renderer/shell/k2_reference/spend.py`; its ledger and its caps belong to K2's runs, so this
-  script keeps its own. The batch prices are read from the provider's price page on the day and written into the script with that date.
+- **The route.** The Message Batches API of the Claude Platform; that is where the half price comes from, and a single message costs the full one.
+- **The model.** Claude Opus, the exact name as `MODEL` in `renderer/shell/k2_reference/spend.py`. No other model without the integrator's word.
+- **The key** comes only from the environment (`ANTHROPIC_API_KEY`). It stands in no file, argument, log or error text, and without it the script says so and
+  sends nothing.
+- **The booking** as in `spend.py`: the worst case first, then what the reply cost. That file's ledger and caps belong to K2's runs, so this script keeps
+  its own. The batch prices are read from the provider's price page on the day and written into the script with that date.
 - **What is read.** Three sets, in this order, each item one request with its contract beside it: (1) commit, journal, recovery and lock
   (`rust/c600-session`, `rust/c600-command`) against KN5 and the persistence clauses; (2) the host's boundary (`renderer/bridge/host/src`); (3) the
   catalogue's rules (`tools/stage3/scenario_rules.json`) against the clauses that they cite.
@@ -380,6 +431,8 @@ Design only. Nothing has been built, and no picture has been sent.
   size. And, for the machine only and never committed, `work/stage3/<round>/paths.json` with the keys `build` (the folder under
   `work/build/c9-product/`), `fixtures` (K2's start states, from the last command), `godot` (the folder of the pinned Godot), `dotnet` (a folder with
   .NET 10) and `out` (a folder outside the checkout). The night command and S3-14 read it.
+- **Owns** the round's entry in the ledger and `work/stage3/<round>/paths.json`. **Model:** Claude Opus, as the integrator. **Never** a second build under the
+  same round, or a build from a checkout with changes.
 - **Needs.** Windows with the build tools; the machine that will play the nights. **Size.** Small.
 - **Accepted when** `build_product.py` ends with `PASS: product build`, both fixture tools exit 0, and the entry is committed.
 - **Stop** when the build needs a change to the source: that is a repair (S3-21), and the round waits for it.
@@ -426,20 +479,28 @@ Design only. Nothing has been built, and no picture has been sent.
      | `cargo test --release --locked --offline -p c600-session --test orders -- --ignored` | Every order of three file operations | 155 s, measured |
      | `cargo test --release --locked --offline -p c600-library --test research_ct_lb5_06_preflight -- --ignored` | Every claim group's preflight | 6 s, measured |
      | `cargo test --release --locked --offline -p c600-jumble --test live_reads -- --ignored` | Every menu item at all 600 caps | 16 s, measured |
-     | In `renderer/bridge/`: `cargo test --release --locked --offline -p c600-shell-host --test overlay -- --ignored agc10_prefixes` | The overlay reopened after each prefix of three changes | not given |
-     | In `renderer/bridge/`: `cargo test --release --locked --offline -p c600-shell-host --test scramble -- --ignored the_longest_jumbled_scramble_is_committed_and_opens_again` | The longest jumbled scramble | "takes minutes" |
+     | In `renderer/bridge/`: `cargo test --release --locked --offline -p c600-shell-host --test overlay -- --ignored agc10_prefixes` | The overlay reopened after each prefix of three changes | 44 s, measured |
+     | In `renderer/bridge/`: `cargo test --release --locked --offline -p c600-shell-host --test scramble -- --ignored the_longest_jumbled_scramble_is_committed_and_opens_again` | The longest jumbled scramble | 893 s, measured |
+     | In `renderer/bridge/`, with `C600_K2_JUDGE` set to the path of the built `c600-k2-judge`: `cargo test --release --locked --offline -p c600-shell-host --test evidence -- --ignored the_judge_confirms_the_record` | The run's judge reads the record of six scenes and agrees. **Windows only:** on Linux the command ends green with 0 tests | not measured |
+     | In `renderer/bridge/`: `cargo test --release --locked --offline -p c600-shell-host --test k2_factors -- --ignored --nocapture test_a_factors_in_one_preview` | Test A of [k2-small-tests.md](k2-small-tests.md): how many factors fit into one preview | 29 s, measured |
+     | In `renderer/bridge/`, with the judge built in release first: `cargo test --release --locked --offline -p c600-shell-host --test k2_factors -- --ignored --nocapture test_b_whole_solve_kept` | Test B there: a whole solve is kept, opens again and is judged | 411 s, measured |
+     | In `renderer/bridge/`: `cargo test --release --locked --offline -p c600-shell-host --test solves -- --ignored five_hundred_long_solves_come_as_fast` | 500 solves with journals of 50 MB hold up no frame. Needs 25 GB of free disk where the file system writes empty space out | 1 s, measured |
 
   4. **The language package:** `python tools/release/language_package.py check`.
 
-- **Needs.** Headless. Step 3 without the two lattice runs fits one night; the lattice runs are for a cloud machine only with the owner's word (Spot, with
-  `--max-run-duration`), or for the background of a machine that times nothing else. They may be left out if no file of `rust/c600-checkers`,
-  `rust/c600-research` or `rust/c600-jumble` changed since they last passed; the exit record then says so.
+- **None of it is left out.** `AGENTS.md` "Verification" and the plan's section 1 want the slow and full-replay suites in stage 3, and no decision drops
+  them. Round 1 runs steps 1 to 4 and starts the two lattice runs. Round 3 runs everything on the release candidate, also when no file of those crates has
+  changed: start the lattice runs first, as soon as the candidate is named, since the exit record waits for them.
+- **Owns** `work/stage3/<round>/headless/`, one log for each command, and no file of the repository. **Model:** `gpt-6.2-sol`, or a Claude subagent on a smaller
+  model. **Never** skip, shorten or disable a test so that a suite turns green.
+- **Needs.** Headless; one row of step 3 needs Windows, without a window. Step 3 without the two lattice runs fits one night. The lattice runs go into the
+  background of a machine that times nothing else, or onto a cloud machine with the owner's word (Spot, with `--max-run-duration`).
 - **Size.** Medium. **Accepted when** every command's exit code and summary line stand in the round's entry and all are 0. "Filtered out" is not
-  "passed": the count of tests that ran stands beside each.
+  "passed", and neither is "0 passed": the count of tests that ran stands beside each.
 - **Stop** at a red one after one rerun on the same commit: enter it (S3-20) and go on with the rest.
 - **Not part of it.** The native regression of the 0.4 host (`tests/native/NativeHostRegression.cs`): the 0.4 line has ended, and 1.0 does not use
   that host. The workbench's window test is a tool's test and stays with changes to the workbench.
-- **Fits** any agent; `gpt-6.2-sol` for collecting the lines.
+- **Fits** any agent that can wait.
 
 ### S3-12 The window scripts
 
@@ -497,6 +558,8 @@ Design only. Nothing has been built, and no picture has been sent.
 - **Good to know.** `motion` refuses a state. `sweep` without a state commits its twists; play it a second time with `--state wj-ia-300`, where cap C1 is
   blocked and all four presses must be refused. `d03-a-menus` and `d03-c-views` only take pictures; look at them. The glance scripts are made by
   `python -B renderer/shell/glance.py --write`, and `--check` says whether they are current.
+- **Owns** `work/stage3/<round>/window/`. **Model:** none, the night command plays; by hand a Claude subagent. **Never** change a script or its expectation to
+  make it pass.
 - **Needs.** GPU, the fixtures of S3-10, and a display of at least 2000 x 1200, since 36 of these scripts open a window of that size. A click or another
   window in front fails a run: the scripts check that the program neither takes nor loses the foreground.
 - **Size.** Medium. About 1 to 1.5 hours of machine time for all: about 15 minutes of written waits, the starts and the closes (an estimate, not
@@ -522,6 +585,8 @@ Design only. Nothing has been built, and no picture has been sent.
   | The cold start, three times | `python -B renderer/shell/launch.py --cold-start --out work/stage3/r1/cold-1`, then `cold-2` and `cold-3`; it waits 20 seconds after the last exit and quits at its first correct frame. Then `python -B tools/perf/c9/cold_start.py work/stage3/r1/cold-1 work/stage3/r1/cold-2 work/stage3/r1/cold-3` | `met`: each of the three at most 3.0 seconds (charter E3) |
 
 - **Why.** A close that hangs or a row without a key is met every day, and no script of S3-12 looks at either.
+- **Owns** the folders `close`, `j1` and `cold-1` to `cold-3` of `work/stage3/<round>/`. **Model:** as S3-12. **Never** end a program that this package did not
+  start.
 - **Needs.** GPU, S3-10. **Size.** Small; the close can take up to half an hour because the program checks the whole journal.
 - **Accepted when** each has its line in `results.txt`, and each red one its row in the ledger.
 - **Stop** when the close probe reports a window that no longer answers: keep the folder, enter a blocker, and do not start the next program over it.
@@ -573,6 +638,8 @@ Design only. Nothing has been built, and no picture has been sent.
 - **The damaged overlay.** Four copies of `program-overlay`: its `overlay/overlay.json` cut off in the middle, empty, with an unknown version, and with
   one changed value. Play M1 with each. The program must start, the script must pass, and the report's line `customisations` must say `set aside` or
   `unreadable`, except for the changed value, where it says what is in force.
+- **Owns** `<out>`, and for the switch `renderer/shell/k2_reference/rehearse.py` and `tests/test_k2_rehearse.py`. **Model:** Astra or a Claude subagent for the
+  switch, none for the plays. **Never** change a reference script, an overlay of `overlays/` or the judge.
 - **Needs.** GPU, S3-10. **Size.** Medium. The machine time is not measured for all eleven; the driver holds back each press until the picture stands.
 - **Accepted when** every play ends with the last line of the table, the judge exits 0, and the four damaged overlays are reported as stated.
 - **Stop** when a script and the program disagree on what is right. A reference script is changed only by the integrator: run 2 was judged by it.
@@ -582,7 +649,8 @@ Design only. Nothing has been built, and no picture has been sent.
 
 - **Goal.** The heaviest row meets the bars on the owner's machine with everything on the screen; the gate rows play without a fault.
 - **Why.** It is the plan's fourth exit criterion. Since 31 December 2026 the look of two minutes decides, and the long runs are dropped.
-- **The quick look,** from an administrator PowerShell in front on the desktop, on mains power, with nothing else running:
+- **The quick look,** from an administrator PowerShell in front on the desktop, on mains power, with nothing else running. The two `--declare` are statements
+  of the person at the machine: ask first, and write `off` and `false` only when they said so.
 
   ```powershell
   python -B tools/perf/d02/presentmon_run.py check
@@ -625,12 +693,14 @@ Design only. Nothing has been built, and no picture has been sent.
 - **Three looks more,** each the quick look's command: once with a heavy customisation overlay in force (the overlay's own condition in
   [k2-plan.md](k2-plan.md)), once with a solver's own shader at its ceiling, and once on the RTX 4070 Laptop GPU if the round runs on another card. For the
   first two the tool has no switch when this page is written; K2's art step adds it with the row that it measures.
+- **Owns** `work/stage3/<round>/gate/` and the tool's own `work/gate-d02-pm/`. **Model:** none, the night command plays; a Claude subagent reads the lines.
+  **Never** declare what nobody has said, change a setting of the graphics card, or give a number without the card's name.
 - **Needs.** GPU, S3-10, an administrator PowerShell, PresentMon 2.6. **Size.** Small. The quick look takes about two minutes; a `gate_d02.py` row measures for
   60 seconds after 10 of warm-up, and a row at `deep-2` opens slowly, since 3,321 twists are replayed.
 - **Accepted when** the quick look's line, the graphics card, the driver and the display stand in the round's entry with the bars met, and every row has
   exited 0 or has its row in the ledger.
 - **Stop** at a graphics driver event (`presentmon_run.py` exits 6, or a reset in the Windows log): nothing more is measured until its cause is known.
-- **Fits** the night command, as its first part.
+- **Fits** the night command, as its first two parts.
 
 ### S3-16 Play the catalogue and the journeys
 
@@ -648,10 +718,14 @@ Design only. Nothing has been built, and no picture has been sent.
   ```
 
   The last three exist only after S3-05 and S3-06.
+- **Owns** `work/stage3/<round>/results.jsonl` and the logs beside it. **Model:** a Claude subagent for the lanes A and runner, none at night. **Never** change an
+  outcome of the catalogue to what the program does: that is a decision with a source (S3-01).
 - **Needs.** S3-03, S3-05 and S3-10; the runner and the GPU for their lanes. **Size.** Medium.
 - **Accepted when** `results.jsonl` has one line for each of the 1,776 command scenarios, 1,247 row checks, 83 read checks and every journey; the counts of
-  each `result` stand in the round's entry; each `not as stated` has its row in the ledger; and `not played` is grouped by reason. One of the 411 items
-  counts as checked when a played script, journey or scenario names it.
+  each `result` stand in the round's entry; each `not as stated` has its row in the ledger; `not played` is grouped by reason; and no item is left over.
+- **What is left over.** An item of the 411 is checked when a script, journey, test or hand part that checks it was played in this round. If all its checks
+  were `not played`, it is left over, and the integrator places it the same day: into `next_night`, if the reason has gone; as a hand part into S3-17, if no
+  script can reach it; or into the ledger's `without_check`, by S3-03's rule. Round 3 does not begin while one is left over.
 - **Stop** when more than one scenario in five is not as stated in a context: the set-up of that context is wrong. Look at five by hand first.
 - **Fits** any agent for the lanes A and runner; the night command for the rest.
 
@@ -670,24 +744,28 @@ Design only. Nothing has been built, and no picture has been sent.
   the scripts that set filters, the styles of the art round. The rows are generated: `python -B tools/perf/d03/make_rows.py`, and `--check`.
 - **What else the owner looks at,** ten minutes, with any solve: is something slow, does something jump, is something unreadable? Each answer is one row in
   the ledger, in the owner's words.
+- **Owns** `tools/perf/d03/make_rows.py` with the `rows.json` that it writes, and `work/d03-sitting/<stamp>/`. **Model:** Claude Opus prepares and writes up; the
+  answers are the owner's. **Never** answer in the owner's place, and no picture or log of the sitting leaves the machine.
 - **Needs.** GPU, and a person for about 2 h 45 min (the README's estimate); it can be cut into sittings with `-Resume`. **Size.** Medium.
 - **Accepted when** every part has `p`, `f` or a note, and each `f` has its row with the steps as its reproduction.
 - **Stop** when the owner has had enough: the rest stays open and is named in the round's entry.
-- **Fits** the owner. An agent prepares and writes up, and never answers in the owner's place.
+- **Fits** the owner, with an agent that prepares and writes up.
 
 ### S3-18 Screen the pictures
 
 - **Goal.** The runner nights' pictures are looked at once, cheaply, and the odd ones by a stronger reader.
-- **Steps.** (1) Fetch the pictures within a day, since they are deleted then: `gh run download <run id> --dir work/stage3/r1/pictures`. (2) Dry run of the
-  screening script (S3-08); report the estimate once. (3) The run. (4) Give each picture marked `look at this` or `cannot tell`, with its scene's name and
-  what it should show, to a Claude subagent, at most 20 at a time. (5) What that reader confirms becomes a finding with the scene's script as its
-  reproduction.
+- **Steps.** (1) Fetch the pictures within a day, since they are deleted then: `gh run download <run id> --dir work/stage3/r1/pictures`. (2) One batch of the
+  screening script (S3-08); the integrator reports the estimate that follows from its cost. (3) The rest, within the night's limit. (4) Give each picture
+  marked `look at this` or `cannot tell`, with its scene's name and what it should show, to a Claude subagent, at most 20 at a time. (5) What that reader
+  confirms becomes a finding with the scene's script as its reproduction.
 - **Why.** Clipped, overlapping or empty things are seen by nobody else on a runner.
+- **Owns** `work/stage3/<round>/pictures/` and the verdicts beside them. **Model:** `gemini-4-neon` for the first look, a Claude subagent for the second.
+  **Never** a picture from the owner's machine, whatever it shows.
 - **Needs.** Headless; paid within the cap of S3-08. **Size.** Small.
-- **Accepted when** the planted pictures were found, every picture has a verdict, and every flag has a finding or one line why not.
-- **Stop** at the cap, and when the planted pictures were missed twice.
-- **Never** a picture from the owner's machine, whatever it shows.
-- **Fits** `gemini-4-neon` for the first look, a Claude subagent for the second.
+- **Accepted when** the planted pictures were found, every picture has a verdict or stands in the list `not screened`, and every flag has a finding or one line
+  why not.
+- **Stop** at the night's limit, and when the planted pictures were missed twice.
+- **Fits** the two models above; the integrator starts the paid part.
 
 ### S3-19 Explore under a cap
 
@@ -704,10 +782,12 @@ Design only. Nothing has been built, and no picture has been sent.
 - **Caps, in `explore.py`.** Two charters at a time; 60 steps and 45 minutes for each; no second try. In the subscription, no API.
 - **It returns** at most ten observations for each charter, each with the script that led there. An observation is not a finding until that script has shown
   it a second time.
+- **Owns** `tools/stage3/explore.py`, `tests/test_stage3_explore.py` and `work/stage3/<round>/explore/`. **Model:** Claude subagents, two at a time.
+  **Never** beyond the caps, and never on a solve of the owner's.
 - **Needs.** S3-05, and S3-16 first, so that no one explores what a script has already shown broken. **Size.** Medium.
 - **Accepted when** each charter has been played once and each observation has been replayed or struck out.
 - **Stop** when two charters in a row bring only what the ledger already has: the program is explored as far as this method reaches.
-- **Fits** Claude subagents; Astra or `gemini-4-neon` for a charter that Claude has played without result.
+- **Fits** the subagents above; Astra or `gemini-4-neon` for a charter that Claude has played without result.
 
 ## 5. Every day of stage 3
 
@@ -724,6 +804,10 @@ Design only. Nothing has been built, and no picture has been sent.
   | `parts` | For each package: `passed`, `failed` or `not run` with the reason, the counts, and the command |
   | `put_off` | Questions and checks that the integrator left out of the round, by name |
   | `next_night` | What the next night plays: names of scripts, journeys, catalogue entries and K2 tasks. The night command reads it |
+
+  | In `without_check` | Holds |
+  | --- | --- |
+  | `item`, `reason`, `by` | An ADR item or framework row that has no check, why, and who decided it (S3-03). `build_scenarios.py --gaps` reads this list and refuses an unknown item or an empty reason |
 
   | In `findings` | Holds |
   | --- | --- |
@@ -792,7 +876,7 @@ One package for each row, or for the rows of one module. Fill in the first line 
   | What a repair touched | For each changed file its module's window group (S3-12), its reference script (S3-14), its catalogue context and its journeys |
   | A random fifth of the rest | Drawn with the round's commit as the seed, so that it can be drawn again |
   | New journeys | The writer (S3-03) gets the findings of round 1 and writes at most 20 for what they have in common |
-  | The headless regression | S3-11, steps 1 and 2; step 3 only for changed crates |
+  | The headless regression | S3-11, steps 1 and 2; step 3 for the changed crates, since round 3 runs it whole |
   | The quick look | S3-15's first command, if `renderer/` or `rust/c600-display` changed |
 
 - **The draw:**
@@ -810,19 +894,47 @@ One package for each row, or for the rows of one module. Fill in the first line 
 
 - **Goal.** The full regression passes on the release candidate.
 - **Why.** Rounds 1 and 2 ran on builds that have changed since; only a run on the candidate says anything about what is released.
-- **Before it.** No open blocker or major; the owner has decided on the minors; the candidate's commit is named and nothing more goes in.
-- **What is played.** S3-10 to S3-16, whole, on one build. S3-17 only for what changed since the owner tried it. From S3-24 the checks on the packed program.
+- **Before it.** No open blocker or major; no item left over (S3-16); the owner has decided on the minors; the candidate's commit is named and nothing more
+  goes in.
+- **What is played.** S3-10 to S3-16, whole, on one build: the 19 gate scripts and every slow suite of S3-11 too, with the lattice runs started first. S3-17
+  only for what changed since the owner tried it.
 - **If something is red.** A blocker or major starts round 4: only its area is repaired and played again, on a new candidate, together with the quick look
   and S3-11's first step. After round 4 the owner decides. There is no round 5.
-- **Needs.** As round 1. **Size.** Medium: one night, one day.
+- **Needs.** As round 1. **Size.** Medium: one night, one day, and the lattice runs in the background, up to 30 hours by their own notes.
 - **Accepted when** all four lines of the plan's section 2 that do not need the owner are true on this one build.
 - **Stop** at the second blocker: end the night's list, but do not begin a repair before the triage has seen both.
 - **Fits** the night command and the integrator.
 
-### S3-24 The package on a clean Windows
+### S3-25 The exit record
+
+- **Goal.** One page from which the owner can sign, or say what is missing.
+- **Why.** The release is the owner's decision, and it needs what holds and what was not looked at in one place.
+- **File.** `docs/progress/1.0/stage3-exit.md`: the plan's five exit criteria, each with `holds`, the build, the command and the count; what was not run and
+  why; the slow suites, each with its result on the candidate; the items without a check, with their reasons; the graphics card of the quick look and its
+  three numbers; the open minors with the owner's decision; what stage 3 does not show (long sessions, other graphics cards, macOS and Linux).
+- **Commands.** The numbers come from the ledger. Before it is handed over:
+
+  ```bash
+  python -B tools/stage3/build_scenarios.py --check
+  python tests/test_agent_rules_sync.py
+  python tools/wiki/lint.py
+  ```
+
+- **For the owner** one page in Chinese, in chat and not in the repository (`CLAUDE.md`), and one question: is this the release?
+- **Needs.** Headless. **Size.** Small. **Accepted when** each `holds` names a result that a second person can find, and the owner has answered.
+- **Stop** when a criterion holds only with an explanation: it does not hold.
+- **Fits** the integrator. The wiki records the milestone afterwards.
+
+## 7. For stage 4
+
+Not a package of stage 3. By the owner's decision of 26 November 2026 stage 3 is acceptance and bug fixes, and stage 4 packages and releases
+([decision](../../wiki/decisions/owner-decisions-2026-11-26-release-order.md)). So nothing here is built in stage 3, and stage 3's exit does not wait for it.
+The text is kept for stage 4; the number S3-24 is not used again.
+
+### The package on a clean Windows
 
 - **Goal.** The program that stage 4 will release starts and works on a Windows that has never seen a developer's tool.
-- **Why.** Stage 4 packages and releases first. A missing library is found by the first stranger if nobody looks before. The repository has no packager
+- **Why.** A missing library is found by the first stranger if nobody looks before. The repository has no packager
   for 1.0: `packaging/` belongs to 0.3, and `tools/release/language_package.py` covers the language product only.
 - **Part 1, headless: what belongs into it.** Write `docs/progress/1.0/package-inventory.md`: each file or folder, where it comes from, its licence, why it
   is needed. Start from the ten parts that `renderer/shell/build_product.py` lists and from the layout that
@@ -832,8 +944,9 @@ One package for each row, or for the rows of one module. Fill in the first line 
   machine that built it.
 - **Part 2, a start without tools.** Today `launch.py` starts the program: it runs the Godot engine on the shell's project and names the core, the host, the
   runtime and the assets in `M600_*` variables. A stranger has no Python. Either a small `Magic600Cell.exe` sets the same names to the folders beside it
-  (`FIXED_ENV` and `command` in `renderer/shell/k2_reference/unit.py` are the list), or the shell finds its parts by itself. The integrator chooses; it
-  is a change on a critical path. It also needs the place of the user's data and the sentence for each missing part.
+  (`FIXED_ENV` and `command` in `renderer/shell/k2_reference/unit.py` are the list), or the shell finds its parts by itself. The integrator chooses; it is a
+  change on a critical path, made after stage 3 has accepted the program, so the reference scripts (S3-14) are played once more on it. It also needs the
+  place of the user's data and the sentence for each missing part.
 - **Part 3, the packer.** `tools/release/package_product.py`: a build in, one folder and its ZIP out, with a list of SHA-256; the same input gives the same
   list. `--check <folder>` compares a folder with the inventory and fails for a file too many or too few, for a private path in any file, and for a DLL that
   may not be given away. Tests in `tests/test_package_product.py` with a small made build. No signing: a key is the owner's matter.
@@ -858,23 +971,3 @@ One package for each row, or for the rows of one module. Fill in the first line 
   line of part 4 has its result, with its build.
 - **Stop** when a component's licence does not clearly allow passing it on: leave it out and ask. Nothing is uploaded or published here.
 - **Fits** Astra for the start and the packer; a Claude subagent for the inventory and the checks.
-
-### S3-25 The exit record
-
-- **Goal.** One page from which the owner can sign, or say what is missing.
-- **Why.** The release is the owner's decision, and it needs what holds and what was not looked at in one place.
-- **File.** `docs/progress/1.0/stage3-exit.md`: the plan's five exit criteria, each with `holds`, the build, the command and the count; what was not run and
-  why; the slow suites with the date they last passed; the graphics card of the quick look and its three numbers; the open minors with the owner's
-  decision; what stage 3 does not show (long sessions, other graphics cards, macOS and Linux).
-- **Commands.** The numbers come from the ledger. Before it is handed over:
-
-  ```bash
-  python -B tools/stage3/build_scenarios.py --check
-  python tests/test_agent_rules_sync.py
-  python tools/wiki/lint.py
-  ```
-
-- **For the owner** one page in Chinese, in chat and not in the repository (`CLAUDE.md`), and one question: is this the release?
-- **Needs.** Headless. **Size.** Small. **Accepted when** each `holds` names a result that a second person can find, and the owner has answered.
-- **Stop** when a criterion holds only with an explanation: it does not hold.
-- **Fits** the integrator. The wiki records the milestone afterwards.

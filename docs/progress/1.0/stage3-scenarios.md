@@ -141,5 +141,5 @@ Build it after every change to the command table. The build stops when a command
 covers no command, and when a source or a code stands in no document. A new command can fall under a general rule: read
 its eight new lines in the diff, above all the one for `jumble_on`, where a new retained tool needs a rule of its own.
 
-`--gaps` lists the items that no window script, no
-test and no journey names: that list is where the scenario writer starts.
+`--gaps` lists the items that no window script, sitting row, test or journey names and that have no reason in the ledger's
+list `without_check`. The scenario writer starts from that list, and the command exits 1 until it is empty.
