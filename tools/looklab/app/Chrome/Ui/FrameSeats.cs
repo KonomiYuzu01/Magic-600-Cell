@@ -136,8 +136,7 @@ public sealed partial class ChromeFrame
         }
         // The ground of a window that shows no picture of the core has a margin for what is arranged in it; a plan has the whole window.
         if (!OpenGround) { var whole = (StyleBox)Theme.GetStylebox("panel", "FrameGround").Duplicate(); whole.ContentMarginLeft = whole.ContentMarginRight = whole.ContentMarginTop = whole.ContentMarginBottom = 0; window.AddThemeStyleboxOverride("panel", whole); }
-        ClearNotice(); Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice"; Notice.AddThemeColorOverride("font_color", NoticeInk); Notice.HorizontalAlignment = HorizontalAlignment.Right;
-        ViewFrame wasGlobal = Global, wasLocal = Local; Control? wasBar = topBar; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
+        ViewFrame wasGlobal = Global, wasLocal = Local; Control? wasBar = boxes.Values.FirstOrDefault(box => box.Part == Parts.Bar)?.Held; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
         // What lies in Local's slot under a picture of the core is a part of its own here (LocalPart); else the content is the picture itself.
         TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart); ListTools();
         if (window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
@@ -175,6 +174,9 @@ public sealed partial class ChromeFrame
         ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0;
         foreach (string part in Seating.Now.SelectMany(seat => seat.Parts).ToArray()) Seating.Remove(part);
     }
+
+    // What the frame made for a style and stands nowhere goes with it.
+    private void FreeAside() { foreach (Control one in new Control[] { below, above, tools }) if (IsInstanceValid(one) && one.GetParent() == null) one.Free(); }
 
     // A part hears when it comes on the screen and when it leaves it: what stands nowhere is out of the frame's tree.
     private void TellShown()

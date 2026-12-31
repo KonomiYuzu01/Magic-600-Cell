@@ -51,6 +51,6 @@ internal sealed partial class LayerPlace : Control
 
     private void Follow() => ClipChildren = crosses && Layer?.Plays == true ? ClipChildrenMode.Disabled : ClipChildrenMode.Only;
 
-    // What is drawn here is no picture: it is where the layer shows.
-    public override void _Draw() { foreach (PaneRect piece in ground) DrawRect(new Rect2(piece.X, piece.Y, piece.Width, piece.Height), Colors.White); }
+    // What is drawn here is no picture and is never seen: where it is, the layer shows.
+    public override void _Draw() { foreach (PaneRect piece in ground) DrawRect(new Rect2(piece.X, piece.Y, piece.Width, piece.Height), SelfModulate); }
 }

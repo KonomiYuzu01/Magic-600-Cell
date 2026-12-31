@@ -1191,13 +1191,16 @@ public sealed partial class ChromeFrame : Control
     public override void _Notification(int what)
     {
         if (what == NotificationWMMouseExit) pointer = null;
+        else if (what == NotificationPredelete) FreeAside();
     }
 
     public override void _Process(double delta)
     {
         // A new window size lays the frame out again, so the docks follow it.
-        if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; if (Places != null) settles = .25; }
+        bool sized = GetViewportRect().Size != builtFor;
+        if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
         // K0: while an edge of the window is dragged a floor plan keeps its arrangement, and takes the one that fits when it rests.
+        if (sized && Places != null) settles = .25;
         else if (settles > 0 && (settles -= delta) <= 0) dirty = true;
         // K0: a text in the middle of an input method is not taken out of the window for a layout; that one waits for its end.
         if (dirty && !PartKeep.Composing(GetViewport())) Flush();
@@ -1232,6 +1235,11 @@ public sealed partial class ChromeFrame : Control
         rings.Clear(); drawer = null;
         if (root != null && !stays) { RemoveChild(root); root.QueueFree(); }
         Theme = ChromeTheme.Build(Tokens);
+        // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
+        ClearNotice();
+        Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";
+        Notice.AddThemeColorOverride("font_color", NoticeInk);
+        Notice.HorizontalAlignment = HorizontalAlignment.Right;
         if (plans is { } set) Planned(set); else Arranged();
         TellShown();
         if (PanelStates.TwoAxes) ShowActivity();
@@ -1259,11 +1267,6 @@ public sealed partial class ChromeFrame : Control
         AddChild(window); MoveChild(window, 0); window.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         if (OpenGround) window.AddChild(new GroundMask(this));
         var column = (VBoxContainer)Tight(new VBoxContainer()); window.AddChild(column);
-        // Feedback in place: the notice has the quiet slot of the top bar, or stands on a card below it, so it never moves the layout.
-        ClearNotice();
-        Notice = ChromeWidgets.Text(noticeLeft > 0 ? message ?? Model.Refusal ?? "" : "", "DimLabel", true); Notice.Name = "FrameNotice";
-        Notice.AddThemeColorOverride("font_color", NoticeInk);
-        Notice.HorizontalAlignment = HorizontalAlignment.Right;
         if (focus) noticeCard.AddChild(Notice); else column.AddChild(TopBar());
         var middle = (HBoxContainer)Tight(new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill }); column.AddChild(middle);
         // K2: what the side panels have is known before the panes beside them are made, which give way to a drawing. The rails stand

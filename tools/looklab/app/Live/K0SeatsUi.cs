@@ -122,6 +122,7 @@ internal static class K0SeatsUi
             if (keys) Check(port.GuiGetFocusOwner() == part.Text, $"{where}: {part.Id} lost the keyboard to {port.GuiGetFocusOwner()?.Name.ToString() ?? "nothing"}");
         }
         async Task Again() { frame.Invalidate(); frame.Flush(); rebuilds++; if (fault == "k0-seats-lost") port.GuiReleaseFocus(); await Frames(2); }
+        async Task<double> Strays() { await Frames(3); double was = Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount); for (int i = 0; i < 10; i++) await Again(); return Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount) - was; }
         // A key that is typed is the text's: nothing turns the puzzle.
         async Task Keys(Dummy part, string where)
         {
@@ -201,6 +202,7 @@ internal static class K0SeatsUi
         await Frames(10); help.Drawn = steps.Drawn = below.Drawn = above.Drawn = 0; int made = frame.Forms.Count; await host.ToSignal(tree.CreateTimer(2), SceneTreeTimer.SignalName.Timeout);
         Check(help.Drawn + steps.Drawn + below.Drawn + above.Drawn == 0 && frame.Forms.Count == made, $"at rest: parts drawn {help.Drawn + steps.Drawn}, layers {below.Drawn + above.Drawn}, forms made {frame.Forms.Count - made}");
         for (int i = 0; i < 20; i++) await Again(); Check(frame.Forms.Count == made, "a rebuild makes the forms again");
+        double planned = await Strays();
 
         // The switch that shows everything adds nothing: off again the window is as it was.
         string Seats() => string.Join(";", frame.Seating.Now.Select(seat => seat.Key + ":" + string.Join(",", seat.Parts) + ":" + seat.Place.At));
@@ -214,6 +216,8 @@ internal static class K0SeatsUi
         frame.Model.Bring("reference"); frame.Reveal(DockSide.Right, Parts.Steps); await Frames(4); Whole(help, "safe mode", false); Whole(steps, "safe mode", false); Once("safe mode"); Mark(help); for (int i = 0; i < 5; i++) await Again(); Whole(help, "safe mode", true); await Keys(help, "safe mode");
         frame.SafeLook = false; await Frames(4); Check(frame.Places != null, "the style does not come back"); Once("after safe mode");
         PartStyles.Put(new PlainStyle(frame.Tokens, null)); await Frames(4); Check(frame.Places == null && frame.Model.Arranged() == arranged, "plain is not what it was");
+        // The commit strip leaves some controls behind whenever the window is made anew; the seats add none to them.
+        double arrangedStrays = await Strays(); Check(planned <= arrangedStrays, $"ten rebuilds of a plan leave {planned} controls that stand nowhere, and of the arranged window {arrangedStrays}");
         // The name that is typed for a layout is not lost with the bar, which is made anew.
         frame.Keeps = new LayoutKeeps(); frame.SelectWorkspace(first); frame.MarkBaseline(); frame.Model.ToggleDock(DockSide.Bottom, "console"); await Frames(4);
         if (frame.FindChild(ChromeFrame.SaveAsButton, true, false) is Button save) save.EmitSignal(BaseButton.SignalName.Pressed); else Check(false, "no layout can be named");
