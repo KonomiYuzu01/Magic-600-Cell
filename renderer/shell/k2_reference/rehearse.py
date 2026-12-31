@@ -38,6 +38,9 @@ DRIVE_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>]*|/(?:Users|home)/[^\s\"'<>]*")
 MODS = {"Ctrl", "Alt", "Shift"}
 WORK = 120  # seconds that work beside the window may take
 DRAWN = 10  # seconds after its end in which the preview that it made comes onto the screen
+ANSWER = 20  # seconds in which the program says what it made of a step
+HEARD = 2  # seconds after the press in which it may still send the host a command, where it heard one and only the window may have refused it
+STORED = "work.layout.set"  # what the window writes down by itself, some frames after it changed: no command of the step
 MOVES = ("commit", "crossing", "jumble_move", "jumble_word", "exit")  # the journal's kinds that are moves
 VIEW_KEY = {"do": "press", "key": "F2", "with": []}  # chooses the Global view
 START_ACT = "start the program on the given session folder"
@@ -270,6 +273,30 @@ def is_move(entry: dict) -> bool:
     return entry.get("kind") in MOVES or (entry.get("kind") in ("undo", "redo") and str(entry.get("row")).startswith("session."))
 
 
+def wanted(cmd: str, own: str | None, table: dict) -> set[str]:
+    """The digests of the rows by which the host names a step's command."""
+    return {sha(own)} if own else {sha(cmd), *([sha(table["told_as"][cmd])] if cmd in table["told_as"] else [])}
+
+
+def owed(sid: str, step: dict, rows: list[dict], table: dict, place: str = "", turn: str = "", launch: int | None = None, own: str | None = None) -> float:
+    """For how many seconds the program may still be asked for its answer to a step, or 0 once it is there: the row that a step in another place
+    begins or ends with, or the end of the step's own command. `rows` are those since the step began. A row that is not waited for would be missing here
+    and stand among those of the next step."""
+    cmd, kind = step.get("command"), {(beside.COPY, beside.OPENS): "copy", (beside.RESEARCH, beside.OPENS): "ropen", (beside.COPY, beside.BACK): "stop",
+                                      (beside.RESEARCH, beside.BACK): "rclose"}.get((place, turn))
+    if kind:
+        return 0 if any(b["kind"] == kind for b in beside.hosts(rows)) else ANSWER
+    if not cmd or cmd in ("app.exit", "session.resume") or not own and {sid, cmd} & {*table["uncompared"]}:
+        return 0
+    if place == beside.RESEARCH:
+        return 0 if any(b["kind"] == "rbegin" and b["row"] == sha(cmd) for b in beside.hosts(rows)) else ANSWER
+    bodies, names = beside.of(beside.hosts(rows), launch), wanted(cmd, own, table)
+    if begun := {b["id"] for b in bodies if b["kind"] == "dispatch" and b["row"] in names or b["kind"] == "begin" and b.get("command") in names}:
+        return 0 if any(b["kind"] == "end" and b.get("work", "dispatch") == "dispatch" and b["id"] in begun for b in bodies) else ANSWER
+    heard = (step.get("expect") or {}).get("outcome", "done") in ("refused", "cancelled") and any(b["kind"] == "press" for b in bodies)
+    return HEARD if heard else ANSWER
+
+
 def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict, after_j: dict,
                 before_o: int, after_o: int, state_map: dict[str, str], prev_exp: dict,
                 table: dict, ev_new: list[dict], launch: int | None = None, own: str | None = None) -> tuple[str, str]:
@@ -293,17 +320,17 @@ def verify_step(script_id: str, step: dict, new_rows: list[dict], before_j: dict
         return ("ok", "program exited cleanly with code 0") if any(r["kind"] == "exit" and r.get("code") == 0 for r in ev_new) else ("failed", "no clean exit was recorded")
     if not cmd:
         return "not compared", table["uncompared"].get(sid, "step has no host command to compare")
-    wanted = {sha(own)} if own else {sha(cmd), *([sha(table["told_as"][cmd])] if cmd in table["told_as"] else [])}
+    names = wanted(cmd, own, table)
     bodies = beside.of(beside.hosts(new_rows), launch)
-    wids = {b["id"] for b in bodies if (b.get("kind") == "dispatch" and b.get("row") in wanted)
-            or (b.get("kind") == "begin" and b.get("command") in wanted)}
+    wids = {b["id"] for b in bodies if (b.get("kind") == "dispatch" and b.get("row") in names)
+            or (b.get("kind") == "begin" and b.get("command") in names)}
     if not wids:
         if reason := table["uncompared"].get(cmd) or table["uncompared"].get(sid):
             return "not compared", reason
         if want_out in ("refused", "cancelled") and after_j.get("last") == before_j.get("last") and after_j.get("length") == before_j.get("length"):
             if not any(b.get("kind") == "press" for b in bodies):
                 return "failed", "the program heard no key or click of the step"
-            if any(b.get("kind") == "dispatch" for b in bodies):
+            if any(b.get("kind") == "dispatch" and b.get("row") != sha(STORED) for b in bodies):
                 return "failed", f"the host was sent another command than {own or cmd}"
             return "not compared", table["uncompared"][want_out]
         return "failed", f"host record {'of the practice copy ' if launch else ''}showed no dispatch for {own or cmd}"
@@ -439,7 +466,10 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
     operands = {name: spec | ({"name": state["names"][name]} if name in state.get("names", {}) else {}) for name, spec in operands.items()}
     parts = play.Parts(unit_path, config, task, state, api, clock)
     surroundings.prepare(parts.world, parts.start / task_id, state, None if config["safe"] else parts.program / facts.OVERLAY)
-    u = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world))
+    # Beside the script's own actions the rehearsal takes one more look at a step whose answer came after the picture. That is none of the solver's.
+    view, looks_more = check.solver_view(task), len(script["steps"])
+    view |= {"limits": view["limits"] | {name: view["limits"][name] + looks_more for name in ("decisions", "actions")}}
+    u = parts.unit(view, parts.world, parts.evidence("evidence", parts.world))
     if window_factory is not None:
         seat = window_factory(parts.world, clock)
         u.window = seat
@@ -509,7 +539,11 @@ def play_alone(unit_path: Path, *, api=None, clock=time, window_factory=None, ta
                 seen.append(pic(u.frame))
                 if refused_call:
                     break
-            own, waited, shown = own_tool(st, operands), False, 0
+            own, waited, shown, began = own_tool(st, operands), False, 0, clock.monotonic()
+            while not (refused_call or away) and clock.monotonic() - began < owed(
+                    f"{script['id']}.{st['id']}", st, read_stream_rows(u.record)[bs:], tbl, place, turn, side.launch if place == beside.COPY else None, own):
+                clock.sleep(0.2)
+                waited = True
             for most, going in ((WORK, lambda rows: beside.at_work(rows[bs:])), (DRAWN if own else 0, lambda rows: not side.drawn(rows, bs))):
                 until = clock.monotonic() + most
                 while not (refused_call or away) and clock.monotonic() < until and going(read_stream_rows(u.record)):

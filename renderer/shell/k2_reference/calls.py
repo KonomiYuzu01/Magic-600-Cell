@@ -105,6 +105,8 @@ def after(run: str, credits: float) -> None:
         path, lines = read(run)
         if not lines:
             raise Stop("budget refused", f"nobody has said how many calls {run} may make")
+        if lines[1:] and "credits" in json.loads(lines[-1]):
+            raise Stop("budget refused", f"the balance after {run} is written down already, and no call was made since")
         add(run, path, lines, {"credits": credits})
 
 
