@@ -2174,3 +2174,172 @@ fn a_bad_text_never_becomes_a_complete_backup() {
     assert_eq!(b.write(&reader, &s.path, &path, &mut |_| {}, &run()).unwrap_err().code, codes::FORMAT);
     assert_eq!(fs::read(&path).unwrap(), b"before");
 }
+
+/// A notebook that names a picture of each of these bytes, and the pictures in the session's own files.
+fn illustrated(s: &Solve, pictures: &[Vec<u8>]) -> Snapshot {
+    use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
+    let mut book = Notebook::new("Rings").unwrap();
+    let store = s.path.join("saves/pictures");
+    fs::create_dir_all(&store).unwrap();
+    for (at, bytes) in pictures.iter().enumerate() {
+        let sha256 = c600_digest::sha256_hex(bytes);
+        fs::write(store.join(&sha256), bytes).unwrap();
+        let (name, bytes) = (format!("p{at}.png"), bytes.len() as u64);
+        let body = Body::Picture { name, sha256, bytes, caption: String::new() };
+        notebook::apply(&mut book, Edit::Insert { at, cell: Cell { id: format!("c{at}"), body, extra: vec![] } })
+            .unwrap();
+    }
+    let mut docs = tabs(notebook::write(&book));
+    docs.tabs[0].kind = DocumentKind::Notebook;
+    docs
+}
+/// The manifest's rows of pictures.
+fn picture_rows(m: &Json) -> Vec<Json> {
+    let Json::List(members) = m.get("payload").unwrap().get("members").unwrap() else { panic!() };
+    members.iter().filter(|m| m.get("role") == Some(&Json::text("pictures"))).cloned().collect()
+}
+const PICTURES_OUT: &str = "pictures that a notebook names";
+
+/// Never: a solve that is not backed up for the size of its pictures. The solve goes first, then each picture for which
+/// there is room, and the measure says the same as the writer.
+#[test]
+fn pictures_give_way_to_the_solve() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+    let pin = reader.basis().unwrap();
+    let mut log = documents(&s).session().unwrap();
+    let docs = illustrated(&s, &[vec![1; 200_000], vec![2; 1_500_000], vec![3; 200_000]]);
+    let row = ("bundle_stored", 1_560_000);
+    for (what, limits, expected) in [
+        ("room for all", vec![], 3),
+        ("room for two", vec![row], 2),
+        ("a member too large", vec![("record_decoded", 1_200_000)], 2),
+        ("no member more", vec![("bundle_members", 5)], 1),
+    ] {
+        let fresh = || Backup::new(&k, None, &disk).documents(&docs, &pin);
+        let b = limits.iter().fold(fresh(), |b, (row, max)| b.limited(row, *max));
+        let file = tmp.file(&format!("{expected}-{}", limits.len()));
+        let m = b.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let Json::List(left_out) = m.get("payload").unwrap().get("excluded").unwrap() else { panic!() };
+        assert_eq!(picture_rows(&m).len(), expected, "{what}");
+        assert_eq!(left_out.contains(&Json::text(PICTURES_OUT)), expected < 3, "{what}");
+        assert_eq!(m.get("version"), Some(&Json::Int(3)), "{what}");
+        let room = b.meter(&reader, &s.path).room().unwrap();
+        assert_eq!(room["bundle_stored"].used, file.metadata().unwrap().len(), "{what}");
+        assert!(room.iter().all(|(_, row)| row.used <= row.allowed), "{what}: {room:?}");
+        fs::remove_file(file).unwrap();
+    }
+    // The drafts of a log bring theirs along as well.
+    log.documents.push(c600_log::OpenDocument {
+        identity: c600_log::DocumentIdentity::Untitled("untitled-1".into()),
+        kind: "notebook".into(),
+        dirty: true,
+        saved: None,
+        contents: docs.tabs[0].contents.to_vec(),
+    });
+    let log = c600_log::write(&log).unwrap();
+    let m = Backup::new(&k, None, &disk).drafts(Drafts::Given(&log), true);
+    let m = m.write(&reader, &s.path, &tmp.file("log"), &mut |_| {}, &run()).unwrap();
+    let Json::List(members) = m.get("payload").unwrap().get("members").unwrap() else { panic!() };
+    assert!(members.iter().any(|m| m.get("role") == Some(&Json::text("drafts"))));
+    assert_eq!(picture_rows(&m).len(), 3);
+    // A notebook without a picture is one that an earlier build does not know either.
+    let docs = illustrated(&s, &[]);
+    let m = Backup::new(&k, None, &disk).documents(&docs, &pin);
+    let m = m.write(&reader, &s.path, &tmp.file("none"), &mut |_| {}, &run()).unwrap();
+    assert_eq!((picture_rows(&m).len(), m.get("version")), (0, Some(&Json::Int(3))));
+}
+
+/// Never: a backup that lacks a picture which one of its texts names and passes for whole, one with a picture that no text
+/// names, or one that says it lacks what it has.
+#[test]
+fn a_backup_that_is_silent_about_a_picture_is_refused() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+    let pin = reader.basis().unwrap();
+    let docs = illustrated(&s, &[vec![1; 300], vec![2; 300]]);
+    let file = tmp.file("whole");
+    let b = Backup::new(&k, None, &disk).documents(&docs, &pin);
+    let m = b.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap();
+    let wire = fs::read(&file).unwrap();
+    let rows = picture_rows(&m);
+    let name = |row: &Json| row.get("name").and_then(Json::as_text).unwrap().to_owned();
+    let size = |payload: &mut Json, name: &str, by: i128| {
+        let size = codec::nat(field(payload, name)).unwrap() as i128 + by;
+        *field(payload, name) = codec::nat_text(size as u128);
+    };
+    // Takes the last picture out, and changes the rest of the manifest as it must be then.
+    let without = |version: i64, says: bool| {
+        let mut m = m.clone();
+        *field(&mut m, "version") = Json::Int(version);
+        let payload = field(&mut m, "payload");
+        let last = rows.iter().find(|row| row.get("index") == Some(&Json::text("1"))).unwrap();
+        let Json::List(members) = field(payload, "members") else { panic!() };
+        members.retain(|row| row != last);
+        size(payload, "member_stored_bytes", -300);
+        size(payload, "member_decoded_bytes", -300);
+        if says {
+            let Json::List(left_out) = field(payload, "excluded") else { panic!() };
+            left_out.push(Json::text(PICTURES_OUT));
+        }
+        (m, Some(name(last)))
+    };
+    let says_so = |mut m: Json| {
+        let Json::List(left_out) = field(field(&mut m, "payload"), "excluded") else { panic!() };
+        left_out.push(Json::text(PICTURES_OUT));
+        m
+    };
+    let version = |mut m: Json, version| {
+        *field(&mut m, "version") = Json::Int(version);
+        m
+    };
+    for (what, (m, gone), reads) in [
+        ("as it was", (m.clone(), None), true),
+        ("one is left out, and it says so", without(3, true), true),
+        ("one is left out without a word", without(3, false), false),
+        ("one is left out without a word in the older form", without(2, false), false),
+        ("it has them all and says that it lacks one", (says_so(m.clone()), None), false),
+        ("it has them in the older form", (version(m.clone(), 2), None), false),
+        ("a form of a later build", (version(m.clone(), 4), None), false),
+    ] {
+        let raw = codec::canonical(&m);
+        let mut entries = zip::read(&wire).unwrap();
+        entries.retain(|(name, _)| Some(name.to_string()) != gone);
+        entries[0].1 = &raw;
+        fs::write(&file, zip::write(&entries).unwrap()).unwrap();
+        let read = b.verify(&file, &mut |_| {}, &run());
+        assert_eq!(read.is_ok(), reads, "{what}: {:?}", read.err());
+    }
+
+    // A picture that the texts do not name.
+    let other = illustrated(&s, &[vec![1; 300]]);
+    let one = Backup::new(&k, None, &disk).documents(&other, &pin);
+    let one = one.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap();
+    assert_eq!(picture_rows(&one).len(), 1);
+    let few = fs::read(&file).unwrap();
+    let mut entries = zip::read(&few).unwrap();
+    let full = zip::read(&wire).unwrap();
+    let more = rows.iter().find(|row| name(row) != name(&picture_rows(&one)[0])).unwrap().clone();
+    let bytes = full.iter().find(|(at, _)| name(&more) == *at).unwrap().1;
+    let mut m = one.clone();
+    let payload = field(&mut m, "payload");
+    let Json::List(members) = field(payload, "members") else { panic!() };
+    let mut row = more.clone();
+    *field(&mut row, "index") = Json::text("1");
+    members.push(row);
+    members.sort_by_key(|row| name(row));
+    size(payload, "member_stored_bytes", 300);
+    size(payload, "member_decoded_bytes", 300);
+    let raw = codec::canonical(&m);
+    let at = name(&more);
+    entries[0].1 = &raw;
+    entries.push((&at, bytes));
+    entries[1..].sort_by_key(|(name, _)| name.to_string());
+    fs::write(&file, zip::write(&entries).unwrap()).unwrap();
+    let refused = b.verify(&file, &mut |_| {}, &run()).unwrap_err();
+    assert_eq!((refused.code, refused.detail.as_str()), (codes::FORMAT, "a picture that no document names"));
+}

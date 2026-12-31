@@ -721,10 +721,10 @@ pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
     document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, Made,
-    Reserved, SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
-    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    Opened, Reserved, SolveMoment, TextsMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW,
+    RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 pub use filter::{
     decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
@@ -868,6 +868,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
     ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
     ("c600-command/src/layer/setups.rs", include_bytes!("layer/setups.rs")),
+    ("c600-command/src/layer/shelves.rs", include_bytes!("layer/shelves.rs")),
     ("c600-command/src/layer/sockets.rs", include_bytes!("layer/sockets.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),

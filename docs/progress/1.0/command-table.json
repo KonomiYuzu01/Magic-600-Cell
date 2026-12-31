@@ -8717,10 +8717,10 @@
    "job": false,
    "key_0_4": null,
    "disposition": [],
-   "note": "Opens a new untitled document of the kind named, a log or a script (.6cs), as a tab beside the live session's (ADR-D01.79). It writes no file and changes no live state; the untitled buffer is kept in the open-document inventory until it is saved or closed (revision 6, R-3). Its default key comes with the keymap, not from 0.4.",
+   "note": "Opens a new untitled document of the kind named, a log, a script (.6cs) or a notebook (.6nb), as a tab beside the live session's (ADR-D01.79). It writes no file and changes no live state; the untitled buffer is kept in the open-document inventory until it is saved or closed (revision 6, R-3). Its default key comes with the keymap, not from 0.4.",
    "source": "ADR-D01.84 (ADR-D01-rev5-documents.md; owner, 23 Nov 2026)",
    "arguments": {
-    "kind": "log | script"
+    "kind": "log | script | notebook"
    },
    "slot_map": "preserve",
    "decisions": []

@@ -10,13 +10,15 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use c600_command::documents::LOG_SUMMARY_ROW;
 use c600_command::{
     code, draft_args, ActionEntry, Caller, CancelReason, CheckedFile, CommandLayer, CompletionKind, Direction,
     DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan, JobEnd, LogFormat, MemoryRecorder, MemoryStore,
     PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Reserved, Secret, Shell, Status, Stop, Table,
-    TransactionKind, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
-    MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    TransactionKind, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
+    LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
+    WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ORBITS};
@@ -146,6 +148,10 @@ impl Documents for Fake {
         self.answer("check", vec![("file", text(file)), ("sha256", text(SHA)), ("passed", Value::Bool(true))])
     }
 
+    fn summary(&mut self, file: &str) -> Result<Value, Error> {
+        self.answer("summary", vec![("file", text(file)), ("steps", Value::Null)])
+    }
+
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         self.answer("export", vec![("format", text(format.name())), ("file", text(destination))])
     }
@@ -249,9 +255,10 @@ fn args_of(row: &str) -> Value {
             ("format", text(LogFormat::Log.name())),
             ("history", text(WHOLE_SESSION)),
         ]),
-        LOG_CHECK_ROW => json::object([("file", text("logs/a.c600log"))]),
+        LOG_CHECK_ROW | LOG_SUMMARY_ROW => json::object([("file", text("logs/a.c600log"))]),
         LOG_IMPORT_ROW => import_args(true),
         EXIT_ROW => json::object([]),
+        BOX_ROW => json::object([document(), ("shelf", text("trials"))]),
         BACKUP_ROW => json::object([("session", text("cmd-documents")), ("destination", text("logs/a.zip"))]),
         RECORD_FILE_ROW => json::object([
             ("destination", text("logs/solve.json")),
@@ -302,8 +309,8 @@ impl Fixture {
     }
 }
 
-/// Without the host's document service, each of the eleven rows (the six document rows, the three log rows, `app.exit`
-/// and `file.session.backup`) is `KN5:input.row_not_built` and writes nothing, as before LP4-14.
+/// Without the host's document service, each row that it answers is `KN5:input.row_not_built` and writes nothing, as before
+/// LP4-14.
 #[test]
 fn without_a_document_service_every_document_row_is_not_built() {
     let mut f = fixture(&[], false);
@@ -318,7 +325,8 @@ fn without_a_document_service_every_document_row_is_not_built() {
 
 /// ADR-D01.79 to .81: a new document, an open, a save, a save as, a close and the exit's save are answered at once from
 /// the service; a compile, a check and an export run as jobs on the exclusive lane. None takes an action number or
-/// changes the labels, the revision or the journal: opening or compiling a log binds no live state.
+/// changes the labels, the revision or the journal: opening or compiling a log binds no live state. (This service names
+/// no kind and file of what it opened. Where one does, the file's place in the box is an action: `tests/shelves.rs`.)
 #[test]
 fn opening_saving_and_compiling_documents_change_no_live_state() {
     let mut f = fixture(&[], true);
@@ -342,6 +350,7 @@ fn opening_saving_and_compiling_documents_change_no_live_state() {
     for (row, kind, asked) in [
         (DOCUMENT_COMPILE_ROW, CompletionKind::Query, "compile"),
         (LOG_CHECK_ROW, CompletionKind::Query, "check"),
+        (LOG_SUMMARY_ROW, CompletionKind::Query, "summary"),
         (LOG_EXPORT_ROW, CompletionKind::File, "export"),
     ] {
         let started = f.press(row, args_of(row));

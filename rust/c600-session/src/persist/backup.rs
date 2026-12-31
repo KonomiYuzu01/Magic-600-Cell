@@ -14,13 +14,15 @@
 
 mod documents;
 mod evidence;
+mod pictures;
 use super::inventory;
 use crate::disk::BackupFiles;
 use crate::place::{self, Input};
 use crate::{command_store::Basis, HANDED};
-pub(crate) use documents::FILE as DOCUMENT_FILE;
 use documents::ROLE as DOCUMENTS;
 pub use documents::{Snapshot, Tab};
+pub(crate) use documents::{FILE as DOCUMENT_FILE, NEWEST as NEWEST_TEXTS};
+use pictures::ROLE as PICTURES;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -404,9 +406,12 @@ impl<'a> Backup<'a> {
         used
     }
     fn manifest_limit(&self) -> u64 {
+        Self::manifest_room(self.limit("bundle_members"), self.limit("archive_events"))
+    }
+    fn manifest_room(members: u64, actions: u64) -> u64 {
         // One descriptor (including its comma) fits in 512 bytes. One missing
         // order fits in ten. Leave 64 KiB for identities, cursor and exclusions.
-        65_536 + 512 * self.limit("bundle_members") + 10 * self.limit("archive_events")
+        65_536 + 512 * members + 10 * actions
     }
     fn manifest_charge(&self, n: u64) -> Result<()> {
         let max = self.manifest_limit();
@@ -489,6 +494,8 @@ struct Scan {
     needs_inventory: bool,
     opening: bool,
     drafts: Option<u64>,
+    /// Whether a notebook is among the drafts.
+    notebooks: bool,
     objects: BTreeMap<String, Use>,
     measuring: bool,
     earliest_note: u64,
@@ -517,6 +524,7 @@ impl Scan {
             needs_inventory: false,
             opening: false,
             drafts: None,
+            notebooks: false,
             objects: BTreeMap::new(),
             measuring: false,
             earliest_note: u64::MAX,
@@ -891,7 +899,7 @@ impl Disclosure {
                 "private or invalid exclusion",
             )?;
             check(
-                legacy || matches!(name, DETACHED | LOCAL | UNKNOWN_HANDED | CRASH | OTHER),
+                legacy || matches!(name, DETACHED | LOCAL | UNKNOWN_HANDED | CRASH | OTHER | pictures::LEFT_OUT),
                 "unknown exclusion category",
             )?;
             data.omitted.insert(name.to_owned());
@@ -997,9 +1005,14 @@ impl Plan {
             ),
             ("excluded", self.disclosure.excluded()),
         ]);
+        let version = match self.disclosure.legacy {
+            true => 1,
+            false if s.notebooks => 3,
+            false => 2,
+        };
         Json::object([
             ("format", Json::text(KIND)),
-            ("version", Json::Int(if self.disclosure.legacy { 1 } else { 2 })),
+            ("version", Json::Int(version)),
             ("identity", as_json(&identity_json(&b.kernel.identity()))),
             ("payload", payload),
             ("provenance", Json::Null),
@@ -1020,6 +1033,10 @@ struct Source<'a> {
     root: Option<Box<dyn Folder>>,
     _held: Vec<Box<dyn Folder>>,
     disclosure: Disclosure,
+    /// The pictures that the texts of this backup name.
+    named: BTreeSet<String>,
+    /// A recovery point lies beside the session's pictures and has none of its own.
+    with_pictures: bool,
 }
 pub(crate) fn is_cutoff_texts(b: &[u8]) -> bool {
     if b.len() < 12 {
@@ -1232,7 +1249,8 @@ impl<'a> Source<'a> {
                 let in_sel = carried_sel
                     .as_deref()
                     .is_some_and(|s| item == "recovery.json" || item == s || (item == "numbered" && num_ok));
-                if !((item == "session.c600log" && log_ok) || in_sel) {
+                // [`Source::pictures`] looks into the folder of the pictures.
+                if !((item == "session.c600log" && log_ok) || in_sel || item == "pictures") {
                     disclosure.omit(format!("saves/{item}"));
                 }
             }
@@ -1256,6 +1274,8 @@ impl<'a> Source<'a> {
                     prefix,
                     drafts,
                     disclosure,
+                    named: BTreeSet::new(),
+                    with_pictures: true,
                 });
             }
         }
@@ -1304,6 +1324,8 @@ impl<'a> Source<'a> {
                 (self.documents, self.drafts) = (log.map(|log| Cow::Owned(Snapshot::known(log).0)), None);
             } else {
                 let log = log.ok_or_else(|| bad("unreadable session drafts"))?;
+                self.named = pictures::named(log.documents.iter().map(|d| (d.kind.as_str(), &d.contents[..])));
+                s.notebooks = pictures::has_notebook(&log);
                 if !s.drafts(&log)? || n > b.limit("record_decoded") {
                     self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
                     self.drafts = None;
@@ -1318,6 +1340,8 @@ impl<'a> Source<'a> {
             s.drafts = Some(docs.tabs.len() as u64);
             self.disclosure.documents = true;
             self.disclosure.given = true;
+            self.named = pictures::named_in(&docs.tabs);
+            s.notebooks = docs.has_notebook();
             if docs.tabs.iter().any(|d| d.name.is_some()) {
                 self.disclosure.omitted.insert(DETACHED.into());
             }
@@ -1389,6 +1413,16 @@ impl<'a> Source<'a> {
         if let Some(file) = &mut self.notes {
             Self::notes(file.as_mut(), self.notes_end, &mut s, &mut plan, b, job)?;
         }
+        let used = pictures::Used {
+            members: plan.parts.len() as u64,
+            stored: plan.stored + plan.framing,
+            decoded: plan.decoded,
+        };
+        let mut disclosure = std::mem::take(&mut plan.disclosure);
+        self.pictures(b, (used, s.events.len() as u64, true), &mut disclosure, job, &mut |i, _, bytes, job| {
+            plan.capture(b, Part::new(PICTURES, i, 0), bytes, job)
+        })?;
+        plan.disclosure = disclosure;
         let manifest = plan.manifest(b, &s);
         b.digits(&manifest)?;
         let wire = canonical(&manifest);
@@ -1495,6 +1529,7 @@ impl<'a> Source<'a> {
                 DRAFTS => slice(self.drafts.as_mut().unwrap().as_mut(), 0, size)?,
                 INVENTORY => slice(self.inventory.as_mut().unwrap().as_mut(), 0, size)?,
                 NOTES => lines(self.notes.as_mut().unwrap().as_mut(), &p.lines)?,
+                PICTURES => self.planned_picture(b, p.decoded())?,
                 _ => unreachable!(),
             };
             let (reference, stored) = codec::store_blob(&bytes);
@@ -1559,7 +1594,7 @@ impl Plan {
         b.digits(&manifest)?;
         check(manifest.get("format").and_then(Json::as_text) == Some(KIND), "foreign manifest")?;
         let legacy = manifest.get("version") == Some(&Json::Int(1));
-        if !legacy && manifest.get("version") != Some(&Json::Int(2)) {
+        if !legacy && !matches!(manifest.get("version"), Some(Json::Int(2 | 3))) {
             return Err(Error::new(VERSION, "backup version"));
         }
         identity(manifest.get("identity") == Some(&as_json(&identity_json(&b.kernel.identity()))), "manifest model")?;
@@ -1575,7 +1610,7 @@ impl Plan {
             let name = field("name")?;
             let role = field("role")?;
             if !(matches!(role, JOURNAL | OBJECT | INVENTORY | NOTES | DRAFTS)
-                || !legacy && matches!(role, HANDED | DOCUMENTS))
+                || !legacy && matches!(role, HANDED | DOCUMENTS | PICTURES))
             {
                 return Err(bad(format!("foreign member {} ({})", member_name(name), member_name(role))));
             }
@@ -1654,6 +1689,7 @@ impl Plan {
                     JOURNAL => 0,
                     OBJECT => 1,
                     NOTES => 2,
+                    PICTURES => 4,
                     _ => 3,
                 },
                 p.index,
@@ -1663,6 +1699,7 @@ impl Plan {
         let mut objects = BTreeSet::new();
         let mut note_bytes = 0;
         let mut docs = documents::Decoder::default();
+        let mut named: Option<BTreeSet<String>> = None;
         for (i, p) in parts.into_iter().enumerate() {
             job.check()?;
             let index = next.entry(&p.role).or_default();
@@ -1719,6 +1756,8 @@ impl Plan {
                 DRAFTS => {
                     check(p.index == 0 && !self.disclosure.documents, "duplicate drafts")?;
                     let log = c600_log::read(&bytes).map_err(|_| bad("invalid drafts"))?;
+                    named = Some(pictures::named(log.documents.iter().map(|d| (d.kind.as_str(), &d.contents[..]))));
+                    s.notebooks = pictures::has_notebook(&log);
                     if !s.drafts(&log)? {
                         check(self.disclosure.legacy, "nonportable draft metadata")?;
                         let mut snapshot = Snapshot::from_log(log)?;
@@ -1749,6 +1788,14 @@ impl Plan {
                     bytes = data;
                     INVENTORY.to_owned()
                 }
+                PICTURES => {
+                    let named = named.get_or_insert_with(|| pictures::named_in(&docs.snapshot.tabs));
+                    check(named.remove(p.decoded()), "a picture that no document names")?;
+                    if let Some(dest) = stage.as_mut().filter(|_| p.index == 0) {
+                        dest.directory(pictures::FOLDER)?;
+                    }
+                    format!("{}/{}", pictures::FOLDER, p.decoded())
+                }
                 _ => unreachable!(),
             };
             if let Some(dest) = &mut stage {
@@ -1766,8 +1813,14 @@ impl Plan {
                 "missing document detachment",
             )?;
             s.drafts = Some(docs.snapshot.tabs.len() as u64);
+            s.notebooks = docs.snapshot.has_notebook();
         }
         check(!self.disclosure.given || s.drafts.is_some(), "missing supplied drafts")?;
+        let named = named.unwrap_or_else(|| pictures::named_in(&docs.snapshot.tabs));
+        check(
+            named.is_empty() != self.disclosure.omitted.contains(pictures::LEFT_OUT),
+            "a picture is missing without a word, or is said to be",
+        )?;
         let actual = self.manifest(b, &s);
         let payload = manifest.get("payload").unwrap();
         if let Some(Json::Object(fields)) = actual.get("payload") {
@@ -2076,6 +2129,7 @@ impl Backup<'_> {
         let mut job = Job { progress, stop };
         job.report(Phase::Capture, 0)?;
         let mut source = Source::open(self, reader, folder, &job)?;
+        source.with_pictures = false;
         let (plan, manifest) = source.plan(self, &mut job)?;
         source.emit(self, &plan, &manifest, out, &mut job)?;
         digest(self.read(out, None, &mut job)? == manifest, "checkpoint readback")?;
@@ -2549,7 +2603,16 @@ impl Index {
                 Ok(())
             })?;
         }
-        let disclosure = std::mem::take(&mut src.disclosure);
+        let mut disclosure = std::mem::take(&mut src.disclosure);
+        let used = pictures::Used {
+            members: sizes.count,
+            stored: sizes.stored + sizes.count * zip::overhead(&"x".repeat(72)),
+            decoded: sizes.decoded,
+        };
+        src.pictures(b, (used, s.events.len() as u64, false), &mut disclosure, job, &mut |i, size, _, _| {
+            sizes.add(PICTURES, i, size);
+            Ok(())
+        })?;
         let plan = Plan { disclosure, stored: sizes.stored, decoded: sizes.decoded, ..Default::default() };
         let envelope = plan.envelope(b, s, self.noted, Json::List(vec![]));
         let header = canonical(&envelope);

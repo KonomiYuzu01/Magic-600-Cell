@@ -37,7 +37,7 @@ use crate::layer::HistoryPosition;
 use crate::macros::{Alphabet, Macro};
 use crate::receipt::{code, Error, Revision};
 
-/// `file.document.new {kind}`: a new untitled document, a log or a script.
+/// `file.document.new {kind}`: a new untitled document, a log, a script or a notebook.
 pub const DOCUMENT_NEW_ROW: &str = "file.document.new";
 /// `file.document.open {file}`: a file read into a tab.
 pub const DOCUMENT_OPEN_ROW: &str = "file.document.open";
@@ -82,7 +82,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 15] = [
+pub const DOCUMENT_ROWS: [&str; 17] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -91,6 +91,7 @@ pub const DOCUMENT_ROWS: [&str; 15] = [
     DOCUMENT_CLOSE_ROW,
     LOG_EXPORT_ROW,
     LOG_CHECK_ROW,
+    LOG_SUMMARY_ROW,
     LOG_IMPORT_ROW,
     EXIT_ROW,
     BACKUP_ROW,
@@ -98,6 +99,7 @@ pub const DOCUMENT_ROWS: [&str; 15] = [
     MACRO_EXPORT_ROW,
     MACRO_CHECK_ROW,
     MACRO_IMPORT_ROW,
+    BOX_ROW,
 ];
 
 /// Whether `row` is one of [`DOCUMENT_ROWS`]: no run invokes one (the documents are the solver's).
@@ -105,12 +107,14 @@ pub fn document_row(row: &str) -> bool {
     DOCUMENT_ROWS.contains(&row)
 }
 
-/// The two kinds of document (ADR-D01.79).
+/// The three kinds of document (ADR-D01.79).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DocumentKind {
     Log,
     /// A `.6cs` script.
     Script,
+    /// A `.6nb` notebook (ADR-D01.59).
+    Notebook,
 }
 
 impl DocumentKind {
@@ -118,11 +122,22 @@ impl DocumentKind {
         match self {
             DocumentKind::Log => "log",
             DocumentKind::Script => "script",
+            DocumentKind::Notebook => "notebook",
         }
     }
 
     pub fn named(name: &str) -> Option<DocumentKind> {
-        [DocumentKind::Log, DocumentKind::Script].into_iter().find(|kind| kind.name() == name)
+        use DocumentKind::{Log, Notebook, Script};
+        [Log, Script, Notebook].into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The shelf of the box on which a document of this kind stands until the solver moves it (ADR-D01.79).
+    pub fn shelf(self) -> &'static str {
+        match self {
+            DocumentKind::Log => "results",
+            DocumentKind::Script => "tools",
+            DocumentKind::Notebook => "notes",
+        }
     }
 }
 
@@ -373,6 +388,15 @@ fn no_backup<T>() -> Result<T, Error> {
     Err(Error::new(code::ROW_NOT_BUILT, "this document service makes no backup"))
 }
 
+/// An open document by its id ([`Documents::opened`]). Its file is the name that every answer gives it, and that of the file
+/// that it had for one which came back without it; it is none where the solver chose none yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub document: String,
+    pub kind: DocumentKind,
+    pub file: Option<String>,
+}
+
 /// The host's document service (ADR-D01.79 to .84; draft). Every method answers the value the layer digests into its
 /// receipt's result ([`crate::CommandLayer::document_result`]), or an error that the layer answers as a refusal
 /// (`Refused`) for a row that runs no job and as a failure (`Failed`) for a job. A refusal changes nothing; a write is
@@ -382,6 +406,10 @@ pub trait Documents: Send {
     fn create(&mut self, kind: DocumentKind) -> Result<Value, Error>;
     /// `file.document.open`: reads `file` into a tab. It runs no script and binds a log to no state.
     fn open(&mut self, file: &str) -> Result<Value, Error>;
+    /// The open documents, the live session among them, for their places in the box ([`BOX_ROW`]). It reads no file.
+    fn opened(&self) -> Vec<Opened> {
+        Vec::new()
+    }
     /// `file.document.save`: writes the document's bytes to its file; the live session writes the session's log.
     fn save(&mut self, document: &str) -> Result<Value, Error>;
     /// `file.document.save_as`: writes the document's bytes to `destination`, which becomes its file.
@@ -393,6 +421,11 @@ pub trait Documents: Send {
     /// `file.log.check`'s job: checks `file`'s current bytes, records the result for the import's gate, and answers
     /// it with the file and the SHA-256 it checked ([`CheckedFile`]) and whether it passed.
     fn check(&mut self, file: &str) -> Result<Value, Error>;
+    /// `file.log.summary`'s job: what `file` says of its solve, without a replay, and whether a check of its current bytes
+    /// passed. What is not known is null. It opens no document, runs no script and records nothing.
+    fn summary(&mut self, _file: &str) -> Result<Value, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service sums up no log"))
+    }
     /// A direct export uses exactly the admission and execution of a queued one.
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         let reserved = self.reserve(format, destination)?;
