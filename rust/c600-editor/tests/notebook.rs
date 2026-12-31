@@ -8,7 +8,7 @@
 //! 5. A picture's name leads out of its folder, or to the file of another picture.
 
 use c600_editor::notebook::{
-    apply, picture_name, pictures_folder, plain_name, read, same_name, write, Body, Cell, CellResult, Edit, Kind,
+    apply, name_key, picture_name, pictures_folder, plain_name, read, write, Body, Cell, CellResult, Edit, Kind,
     Member, Notebook, Problem, MAX_BYTES, MAX_CELLS, MAX_CELL_BYTES, MAX_DEPTH, MAX_NUMBER, MAX_PICTURES,
     MAX_PICTURE_BYTES,
 };
@@ -790,7 +790,7 @@ fn n5_a_pictures_name_stays_in_its_folder() {
 
     // Twins on a system that does not look at the case.
     for (one, other) in [("ring.png", "Ring.PNG"), ("é.png", "É.png"), ("ǆ.png", "ǅ.png"), ("σ.png", "ς.png")] {
-        assert!(same_name(one, other), "{one} {other}");
+        assert_eq!(name_key(one), name_key(other), "{one} {other}");
         let of = |id: &str, name: &str, text: &[u8]| picture_cell(id, name, &sha256_hex(text), 5);
         let problem = wrong(file("", &[of("a", one, b""), of("b", other, b"")], "{}"));
         assert_eq!((problem.cell, problem.line), (Some(2), 3), "{problem}");
@@ -798,7 +798,7 @@ fn n5_a_pictures_name_stays_in_its_folder() {
         assert!(read(file("", &[of("a", one, b""), of("b", one, b"")], "{}").as_bytes()).is_ok());
         assert!(read(file("", &[of("a", one, b""), of("b", one, b"x")], "{}").as_bytes()).is_err());
     }
-    assert!(!same_name("ring.png", "ring2.png"));
+    assert_ne!(name_key("ring.png"), name_key("ring2.png"));
 
     // A notebook of another build may name other files, which this one neither writes nor shows.
     for (name, is) in [("a.png", true), ("a.JPG", true), ("a.jpeg", true), ("a.webp", true), ("a.bmp", true)]

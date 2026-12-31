@@ -344,11 +344,11 @@ impl Notebook {
         }
         let size = cell_size(cell)?;
         let Body::Picture { name, sha256, bytes, .. } = &cell.body else { return Ok(size) };
-        let mut pictures = 1;
+        let (mut pictures, key) = (1, name_key(name));
         for (n, other) in others() {
             let Body::Picture { name: had, sha256: is, bytes: of, .. } = &other.body else { continue };
             pictures += 1;
-            if same_name(name, had) && (name, sha256, bytes) != (had, is, of) {
+            if (name, sha256, bytes) != (had, is, of) && key == name_key(had) {
                 return Err(format!("cell {} has another picture whose file has the same name", n + 1));
             }
         }
@@ -606,13 +606,11 @@ pub fn plain_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Whether two names may lead to one file: Windows keeps the case of a name and does not look at it. This takes some names
-/// for the same that Windows keeps apart, and none the other way.
-pub fn same_name(one: &str, other: &str) -> bool {
-    let folded = |name: &str| -> String {
-        name.chars().flat_map(char::to_uppercase).collect::<String>().chars().flat_map(char::to_lowercase).collect()
-    };
-    one == other || folded(one) == folded(other)
+/// What the names of one file have in common: Windows keeps the case of a name and does not look at it. Two names with one
+/// key are taken for the same file, which some of them are not on Windows either; none that are have two keys.
+pub fn name_key(name: &str) -> String {
+    let upper: String = name.chars().flat_map(char::to_uppercase).collect();
+    upper.chars().flat_map(char::to_lowercase).collect()
 }
 
 /// Whether `name` is one that this program gives a picture's file: a plain name with the end of a picture. A notebook of
