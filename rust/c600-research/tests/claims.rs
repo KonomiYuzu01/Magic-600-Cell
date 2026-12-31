@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+use c600_archive::bindings::Bindings;
 use c600_checkers::engines::Loaded;
 use c600_checkers::{CheckerKind, Verdict};
 use c600_command::{
@@ -205,6 +206,32 @@ impl Held for Runs {
     }
 }
 
+/// Every name is a claim group: for the limits of a link, which no shipped group reaches.
+struct AnyGroup;
+
+impl Held for AnyGroup {
+    fn run(&self, _: &str) -> Option<HeldRun<'_>> {
+        None
+    }
+
+    fn obligation(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// The claim groups the program ships.
+struct Shipped(Bindings);
+
+impl Held for Shipped {
+    fn run(&self, _: &str) -> Option<HeldRun<'_>> {
+        None
+    }
+
+    fn obligation(&self, group: &str) -> bool {
+        self.0.find(group).is_some()
+    }
+}
+
 /// A payload as the command layer keeps it.
 fn value_of(payload: &Json) -> RecordValue {
     let payload = c600_checkers::claims::document(&canonical(payload)).expect("the value reads");
@@ -224,14 +251,19 @@ fn stored(records: &Records, id: &str) -> Json {
 }
 
 fn made(records: &mut Records, claim: &Json, origin: &Json) -> String {
-    let write = make(records, claim, origin).unwrap_or_else(|error| panic!("refused: {error:?}"));
+    let write = make(records, &Runs::default(), claim, origin).unwrap_or_else(|error| panic!("refused: {error:?}"));
     let id = write.0.strip_prefix("claim/").expect("a claim's name").to_owned();
     put(records, write);
     id
 }
 
 fn edited(records: &mut Records, id: &str, change: &Json) {
-    let write = edit(records, id, revision(records, id), change).unwrap_or_else(|error| panic!("refused: {error:?}"));
+    edited_with(records, &Runs::default(), id, change);
+}
+
+fn edited_with(records: &mut Records, held: &dyn Held, id: &str, change: &Json) {
+    let write =
+        edit(records, held, id, revision(records, id), change).unwrap_or_else(|error| panic!("refused: {error:?}"));
     assert_eq!(write.0, format!("claim/{id}"));
     put(records, write);
 }
@@ -243,7 +275,7 @@ fn revision(records: &Records, id: &str) -> u64 {
     }
 }
 
-fn shown(records: &Records, held: &Runs, id: &str) -> Json {
+fn shown(records: &Records, held: &dyn Held, id: &str) -> Json {
     page(records, held, id).unwrap_or_else(|error| panic!("no page: {error:?}"))
 }
 
@@ -362,9 +394,9 @@ fn write<S: Store>(layer: &mut CommandLayer<S>, shell: &mut Shell, (name, payloa
 fn a_claim_is_made_edited_and_reopened_with_the_same_bytes() {
     let folder = scratch("reopen");
     let (mut layer, mut shell) = on_disk(&folder, false);
-    let first = make(layer.records(), &sentence("the first of three"), &Json::Null).expect("made");
+    let first = make(layer.records(), &Runs::default(), &sentence("the first of three"), &Json::Null).expect("made");
     write(&mut layer, &mut shell, first);
-    let made = make(layer.records(), &sentence(SENTENCE), &solve_origin()).expect("made");
+    let made = make(layer.records(), &Runs::default(), &sentence(SENTENCE), &solve_origin()).expect("made");
     assert_eq!(made.0, "claim/c2");
     write(&mut layer, &mut shell, made);
     let change = obj(&[
@@ -376,7 +408,7 @@ fn a_claim_is_made_edited_and_reopened_with_the_same_bytes() {
         ("pictures", Json::List(vec![picture("before the repair")])),
         ("links", texts(&[&format!("research.obligation/{GROUP}"), "c1"])),
     ]);
-    let edited = edit(layer.records(), "c2", 1, &change).expect("edited");
+    let edited = edit(layer.records(), &Runs::default(), "c2", 1, &change).expect("edited");
     write(&mut layer, &mut shell, edited);
 
     let expected = format!(
@@ -405,7 +437,8 @@ fn a_claim_is_made_edited_and_reopened_with_the_same_bytes() {
     assert_eq!(shown(layer.records(), &held, "c2"), before);
     assert_eq!(list(layer.records(), &held), listed);
     assert_eq!(items(&listed).len(), 2);
-    let third = make(layer.records(), &sentence("the third"), &Json::Null).expect("made after the reopen");
+    let third =
+        make(layer.records(), &Runs::default(), &sentence("the third"), &Json::Null).expect("made after the reopen");
     assert_eq!(third.0, "claim/c3", "the count goes on");
 }
 
@@ -415,14 +448,18 @@ fn the_second_of_two_edits_at_one_revision_is_refused_and_names_the_present_one(
     let mut records = Records::new();
     let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
     let (one, two) = (sentence("the first edit"), sentence("the second edit"));
-    let first = edit(&records, &id, 1, &one).expect("the first edit");
+    let first = edit(&records, &Runs::default(), &id, 1, &one).expect("the first edit");
     put(&mut records, first);
-    let late = refused(edit(&records, &id, 1, &two));
+    let late = refused(edit(&records, &Runs::default(), &id, 1, &two));
     assert_eq!(late.code, code::REVISION_CHANGED);
     assert_eq!(late.detail, "c1 is at revision 2; this edit was made at revision 1");
     assert_eq!(text_at(&stored(&records, &id), &["sentence"]), "the first edit");
-    assert_eq!(refused(edit(&records, &id, 3, &two)).code, code::REVISION_CHANGED, "a revision that is not there yet");
-    let again = edit(&records, &id, 2, &two).expect("at the present revision");
+    assert_eq!(
+        refused(edit(&records, &Runs::default(), &id, 3, &two)).code,
+        code::REVISION_CHANGED,
+        "a revision that is not there yet"
+    );
+    let again = edit(&records, &Runs::default(), &id, 2, &two).expect("at the present revision");
     put(&mut records, again);
     assert_eq!(revision(&records, &id), 3);
 }
@@ -462,7 +499,10 @@ fn a_number_is_never_used_again() {
     }
     assert_eq!(made(&mut records, &sentence("thirteen"), &Json::Null), "c13");
     put(&mut records, (format!("claim/c{LARGEST}"), t("the last number")));
-    assert_eq!(refused(make(&records, &sentence("one too many"), &Json::Null)).code, code::HOST_EXHAUSTED);
+    assert_eq!(
+        refused(make(&records, &Runs::default(), &sentence("one too many"), &Json::Null)).code,
+        code::HOST_EXHAUSTED
+    );
 }
 
 // --------------------------------------------------------------------------------------------- 2. the verdict
@@ -677,9 +717,9 @@ fn a_run_cannot_be_older_than_the_sentence_it_is_for() {
     let records = checked_by(&run);
     let check = check_for(&records, "c1", &run);
     let claim = obj(&[("sentence", t(SENTENCE)), ("assumes", texts(&["the cap is 3"])), ("check", check.clone())]);
-    assert_eq!(refused(make(&records, &claim, &Json::Null)).code, code::ARGUMENT_FORM);
+    assert_eq!(refused(make(&records, &Runs::default(), &claim, &Json::Null)).code, code::ARGUMENT_FORM);
     let none = with(&claim, "check", obj(&[("kind", t("none"))]));
-    make(&records, &none, &Json::Null).expect("no check yet");
+    make(&records, &Runs::default(), &none, &Json::Null).expect("no check yet");
 
     let mut records = Records::new();
     made(&mut records, &with(&sentence(SENTENCE), "assumes", texts(&["the cap is 3"])), &Json::Null);
@@ -691,7 +731,7 @@ fn a_run_cannot_be_older_than_the_sentence_it_is_for() {
         };
         for check in [&check, &of_the_new] {
             let both = with(&change, "check", check.clone());
-            assert_eq!(refused(edit(&records, "c1", 1, &both)).code, code::ARGUMENT_FORM);
+            assert_eq!(refused(edit(&records, &Runs::default(), "c1", 1, &both)).code, code::ARGUMENT_FORM);
         }
     }
     let same = with(&sentence(SENTENCE), "check", check);
@@ -731,7 +771,7 @@ fn a_check_cannot_be_attached_ahead_for_a_text_written_afterwards() {
             obj(&[("check", check_for(&after, &id, &run))])
         };
         let ahead = |records: &Records, check: &Json| {
-            let refusal = refused(edit(records, &id, revision(records, &id), check));
+            let refusal = refused(edit(records, &Runs::default(), &id, revision(records, &id), check));
             assert_eq!(refusal.code, code::ARGUMENT_FORM);
             assert_eq!(refusal.detail, "check: its claims are not the digest of the claim's sentence and assumptions");
         };
@@ -780,10 +820,14 @@ fn a_check_with_the_digest_of_no_text_is_refused() {
         with(&check, "claims", t(&hex_of("no text"))),
         with(&with(&check, "claims", t(&hex_of("no text"))), "run", t(&run_name(&hex_of("another run")))),
     ] {
-        assert_eq!(refused(edit(&records, "c1", 2, &obj(&[("check", wrong)]))).code, code::ARGUMENT_FORM);
+        assert_eq!(
+            refused(edit(&records, &Runs::default(), "c1", 2, &obj(&[("check", wrong)]))).code,
+            code::ARGUMENT_FORM
+        );
     }
     let other = with(&check, "run", t(&run_name(&hex_of("another run"))));
-    edit(&records, "c1", 2, &obj(&[("check", other)])).expect("another run for the text that is there");
+    edit(&records, &Runs::default(), "c1", 2, &obj(&[("check", other)]))
+        .expect("another run for the text that is there");
 }
 
 // ----------------------------------------------------------------------------- 3. what an edit cannot reach
@@ -807,17 +851,25 @@ fn an_edit_with_an_origin_a_verdict_or_an_unknown_member_is_refused() {
     let Json::Object(members) = own else { unreachable!() };
     for (name, value) in members.into_iter().chain([("origin".to_owned(), Json::Null)]) {
         let alone = Json::Object(BTreeMap::from([(name.clone(), value.clone())]));
-        assert_eq!(refused(edit(&records, &id, 1, &alone)).code, code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refused(edit(&records, &Runs::default(), &id, 1, &alone)).code, code::ARGUMENT_FORM, "{name}");
         let beside = with(&sentence("a new sentence"), &name, value.clone());
-        assert_eq!(refused(edit(&records, &id, 1, &beside)).code, code::ARGUMENT_FORM, "{name} beside a sentence");
+        assert_eq!(
+            refused(edit(&records, &Runs::default(), &id, 1, &beside)).code,
+            code::ARGUMENT_FORM,
+            "{name} beside a sentence"
+        );
         let new = with(&sentence("a new claim"), &name, value);
-        assert_eq!(refused(make(&records, &new, &Json::Null)).code, code::ARGUMENT_FORM, "{name} in a new claim");
+        assert_eq!(
+            refused(make(&records, &Runs::default(), &new, &Json::Null)).code,
+            code::ARGUMENT_FORM,
+            "{name} in a new claim"
+        );
     }
     for form in [obj(&[]), Json::Null, t("x"), texts(&["sentence"])] {
-        assert_eq!(refused(edit(&records, &id, 1, &form)).code, code::ARGUMENT_FORM, "{form:?}");
+        assert_eq!(refused(edit(&records, &Runs::default(), &id, 1, &form)).code, code::ARGUMENT_FORM, "{form:?}");
     }
     assert_eq!(stored(&records, &id), before);
-    assert_eq!(refused(edit(&records, "c2", 1, &sentence("x"))).code, code::NAMED_OBJECT_INVALID);
+    assert_eq!(refused(edit(&records, &Runs::default(), "c2", 1, &sentence("x"))).code, code::NAMED_OBJECT_INVALID);
     assert_eq!(refused(page(&records, &Runs::default(), "c2")).code, code::NAMED_OBJECT_INVALID);
 }
 
@@ -873,15 +925,15 @@ fn every_limit_holds_at_its_value_and_refuses_one_above() {
     ];
     for (name, whole, over) in cases {
         let before = stored(&records, &id);
-        let refusal = refused(edit(&records, &id, revision(&records, &id), &obj(&[(name, over.clone())])));
+        let refusal = refused(edit(&records, &AnyGroup, &id, revision(&records, &id), &obj(&[(name, over.clone())])));
         assert_eq!(refusal.code, code::ARGUMENT_FORM);
         assert!(refusal.detail.starts_with(&format!("{name}: ")), "{}", refusal.detail);
         assert_eq!(stored(&records, &id), before);
         if name != "links" {
             let new = with(&sentence(SENTENCE), name, over);
-            assert_eq!(refused(make(&records, &new, &Json::Null)).code, code::ARGUMENT_FORM);
+            assert_eq!(refused(make(&records, &Runs::default(), &new, &Json::Null)).code, code::ARGUMENT_FORM);
         }
-        edited(&mut records, &id, &obj(&[(name, whole.clone())]));
+        edited_with(&mut records, &AnyGroup, &id, &obj(&[(name, whole.clone())]));
         assert_eq!(at(&stored(&records, &id), &[name]), &whole, "nothing was cut");
     }
 }
@@ -898,7 +950,7 @@ fn a_claim_of_256_kib_is_taken_and_one_byte_more_is_refused() {
         ("tried", Json::List(vec![tried(&wide(500), t(&run_name(&hex_of("run")))); 32])),
         ("pictures", Json::List(vec![picture(&wide(500)); 16])),
     ]);
-    edited(&mut records, &id, &full);
+    edited_with(&mut records, &AnyGroup, &id, &full);
     let room = 256 * 1024 - text_of(&stored(&records, &id)).len();
     // Links of 500 wide characters, then one of single bytes that fills what is left to the last byte.
     let one = text_of(&link(&wide(500))).len() + 1;
@@ -910,11 +962,11 @@ fn a_claim_of_256_kib_is_taken_and_one_byte_more_is_refused() {
         links.push(link(&format!("{}{}", "a".repeat(bytes % 4), wide(bytes / 4))));
     }
     let whole = Json::List(links.clone());
-    let write = edit(&records, &id, 2, &obj(&[("links", whole.clone())])).expect("at the limit");
+    let write = edit(&records, &AnyGroup, &id, 2, &obj(&[("links", whole.clone())])).expect("at the limit");
     assert_eq!(text_of(&write.1).len(), 256 * 1024);
     let last = links.pop().and_then(|link| link.as_text().map(|text| format!("{text}b"))).expect("a link");
     links.push(t(&last));
-    let refusal = refused(edit(&records, &id, 2, &obj(&[("links", Json::List(links))])));
+    let refusal = refused(edit(&records, &AnyGroup, &id, 2, &obj(&[("links", Json::List(links))])));
     assert_eq!(
         (refusal.code, refusal.detail.as_str()),
         (code::ARGUMENT_FORM, "the claim has 262145 bytes, more than 262144")
@@ -955,18 +1007,27 @@ fn control_characters_and_blank_texts_are_refused_everywhere() {
     ];
     for (name, place) in places {
         for text in bad {
-            let error = refused(edit(&records, &id, 1, &obj(&[(name, place(text))])));
+            let error = refused(edit(&records, &Runs::default(), &id, 1, &obj(&[(name, place(text))])));
             assert_eq!(error.code, code::ARGUMENT_FORM, "{name} {text:?}");
             assert!(!error.detail.chars().any(char::is_control), "the refusal repeats nothing: {:?}", error.detail);
         }
         let spaced = "  two  blanks, kept as typed  ";
-        let write = edit(&records, &id, 1, &obj(&[(name, place(spaced))])).expect("blanks beside words");
+        let write =
+            edit(&records, &Runs::default(), &id, 1, &obj(&[(name, place(spaced))])).expect("blanks beside words");
         assert_eq!(at(&write.1, &[name]), &place(spaced), "no text is trimmed");
     }
     for text in bad {
         let origin = with(&solve_origin(), "value", t(text));
-        assert_eq!(refused(make(&records, &sentence("x"), &origin)).code, code::ARGUMENT_FORM, "{text:?}");
-        assert_eq!(refused(make(&records, &sentence("x"), &file_origin(text))).code, code::ARGUMENT_FORM, "{text:?}");
+        assert_eq!(
+            refused(make(&records, &Runs::default(), &sentence("x"), &origin)).code,
+            code::ARGUMENT_FORM,
+            "{text:?}"
+        );
+        assert_eq!(
+            refused(make(&records, &Runs::default(), &sentence("x"), &file_origin(text))).code,
+            code::ARGUMENT_FORM,
+            "{text:?}"
+        );
     }
 }
 
@@ -1016,7 +1077,7 @@ fn a_member_of_another_form_is_refused() {
         ("away", Json::Null),
     ];
     for (name, value) in cases {
-        let refusal = refused(edit(&records, &id, 1, &obj(&[(name, value.clone())])));
+        let refusal = refused(edit(&records, &Runs::default(), &id, 1, &obj(&[(name, value.clone())])));
         assert_eq!(refusal.code, code::ARGUMENT_FORM, "{name} {value:?}");
         assert!(refusal.detail.starts_with(&format!("{name}: ")), "{}", refusal.detail);
     }
@@ -1041,15 +1102,19 @@ fn a_member_of_another_form_is_refused() {
         without(&file_origin("a.txt"), "digest"),
     ];
     for origin in origins {
-        let refusal = refused(make(&records, &sentence("x"), &origin));
+        let refusal = refused(make(&records, &Runs::default(), &sentence("x"), &origin));
         assert_eq!(refusal.code, code::ARGUMENT_FORM, "{origin:?}");
         assert!(refusal.detail.starts_with("origin: "), "{}", refusal.detail);
     }
     for (name, value) in [("turns", Json::Int(LARGEST)), ("turns", Json::Int(0)), ("value", t(&wide(500)))] {
-        make(&records, &sentence("x"), &with(&solve, name, value)).expect("at the limit");
+        make(&records, &Runs::default(), &sentence("x"), &with(&solve, name, value)).expect("at the limit");
     }
     for claim in [obj(&[]), Json::Null, t(SENTENCE), obj(&[("assumes", texts(&["a"]))])] {
-        assert_eq!(refused(make(&records, &claim, &Json::Null)).code, code::ARGUMENT_FORM, "{claim:?}");
+        assert_eq!(
+            refused(make(&records, &Runs::default(), &claim, &Json::Null)).code,
+            code::ARGUMENT_FORM,
+            "{claim:?}"
+        );
     }
 }
 
@@ -1073,12 +1138,12 @@ fn no_record_has_a_path_of_the_disk() {
         "",
         &"a".repeat(256),
     ] {
-        let refusal = refused(make(&records, &sentence("x"), &file_origin(name)));
+        let refusal = refused(make(&records, &Runs::default(), &sentence("x"), &file_origin(name)));
         assert_eq!(refusal.code, code::ARGUMENT_FORM, "{name}");
         assert!(!refusal.detail.contains("someone"), "the refusal does not repeat the path: {}", refusal.detail);
     }
     for name in ["notes.txt", "N at step 1204.png", "…", &"a".repeat(255)] {
-        make(&records, &sentence("x"), &file_origin(name)).expect("a bare name");
+        make(&records, &Runs::default(), &sentence("x"), &file_origin(name)).expect("a bare name");
     }
     for path in [
         "C:\\Users\\someone\\a.txt",
@@ -1100,12 +1165,16 @@ fn no_record_has_a_path_of_the_disk() {
             obj(&[("pictures", Json::List(vec![picture(path)]))]),
             obj(&[("links", texts(&[&format!("research.obligation/{path}")]))]),
         ] {
-            let refusal = refused(edit(&records, &id, 1, &change));
+            let refusal = refused(edit(&records, &Runs::default(), &id, 1, &change));
             assert_eq!(refusal.code, code::ARGUMENT_FORM, "{path}");
             assert!(!refusal.detail.contains("someone"), "{}", refusal.detail);
         }
         let origin = with(&solve_origin(), "value", t(path));
-        assert_eq!(refused(make(&records, &sentence("x"), &origin)).code, code::ARGUMENT_FORM, "{path}");
+        assert_eq!(
+            refused(make(&records, &Runs::default(), &sentence("x"), &origin)).code,
+            code::ARGUMENT_FORM,
+            "{path}"
+        );
     }
     for text in [
         "N/2 and/or 3/4 of the turns",
@@ -1115,7 +1184,7 @@ fn no_record_has_a_path_of_the_disk() {
         "see research/jumbling/README.md, section 3",
         "the ratio 1:2",
     ] {
-        edit(&records, &id, 1, &sentence(text)).unwrap_or_else(|error| panic!("{text}: {error:?}"));
+        edit(&records, &Runs::default(), &id, 1, &sentence(text)).unwrap_or_else(|error| panic!("{text}: {error:?}"));
     }
 }
 
@@ -1129,7 +1198,10 @@ fn a_claim_put_away_stays_listed_and_every_link_says_what_it_leads_to() {
     let torn = made(&mut records, &sentence("to be torn"), &Json::Null);
     let gone = made(&mut records, &sentence("to be lost"), &Json::Null);
     let links = ["c1", "c2", "c3", &format!("research.obligation/{GROUP}"), "research.obligation/19/not:there.json#"];
-    let id = made(&mut records, &with(&sentence("the theorem"), "links", texts(&links)), &Json::Null);
+    let theorem = with(&sentence("the theorem"), "links", texts(&links));
+    let write = make(&records, &AnyGroup, &theorem, &Json::Null).expect("every link leads somewhere yet");
+    put(&mut records, write);
+    let id = "c4".to_owned();
     edited(&mut records, &first, &obj(&[("away", Json::Bool(true))]));
     put(&mut records, (format!("claim/{torn}"), t("torn")));
     records.remove(&format!("claim/{gone}"));
@@ -1159,18 +1231,76 @@ fn a_claim_put_away_stays_listed_and_every_link_says_what_it_leads_to() {
 fn a_link_to_a_claim_that_is_not_there_yet_is_refused() {
     let mut records = Records::new();
     let new = with(&sentence("x"), "links", texts(&["c1"]));
-    assert_eq!(refused(make(&records, &new, &Json::Null)).detail, "links: c1 is not there");
+    assert_eq!(refused(make(&records, &Runs::default(), &new, &Json::Null)).detail, "links: c1 is not there");
     let id = made(&mut records, &sentence("x"), &Json::Null);
-    assert_eq!(refused(edit(&records, &id, 1, &obj(&[("links", texts(&["c2"]))]))).code, code::ARGUMENT_FORM);
+    assert_eq!(
+        refused(edit(&records, &Runs::default(), &id, 1, &obj(&[("links", texts(&["c2"]))]))).code,
+        code::ARGUMENT_FORM
+    );
     made(&mut records, &sentence("y"), &Json::Null);
     edited(&mut records, &id, &obj(&[("links", texts(&["c2"]))]));
     records.remove("claim/c2");
     edited(&mut records, &id, &sentence("an edit of another member stays possible"));
     edited(&mut records, &id, &with(&sentence("and so does one with the links it has"), "links", texts(&["c2"])));
     assert_eq!(
-        refused(edit(&records, &id, 4, &obj(&[("links", texts(&["c2", "c3"]))]))).detail,
+        refused(edit(&records, &Runs::default(), &id, 4, &obj(&[("links", texts(&["c2", "c3"]))]))).detail,
         "links: c3 is not there"
     );
+}
+
+/// Each of the 510 claim groups the program ships can be linked to, whatever its name looks like, and the page finds it.
+#[test]
+fn every_shipped_claim_group_can_be_linked_to() {
+    let held = Shipped(Bindings::edition_1());
+    let names: Vec<String> = held.0.rows().iter().map(|row| format!("research.obligation/{}", row.group)).collect();
+    assert_eq!(names.len(), 510);
+    let mut records = Records::new();
+    let mut found = 0;
+    for names in names.chunks(64) {
+        let links = texts(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
+        edited_with(&mut records, &held, &id, &obj(&[("links", links.clone())]));
+        assert_eq!(at(&stored(&records, &id), &["links"]), &links);
+        let new = with(&sentence(SENTENCE), "links", links);
+        assert!(make(&records, &held, &new, &Json::Null).is_ok(), "a new claim takes the same links");
+        let page = shown(&records, &held, &id);
+        found += items(at(&page, &["links"])).iter().filter(|link| text_at(link, &["state"]) == "there").count();
+    }
+    assert_eq!(found, 510);
+}
+
+/// A new link to an obligation of no claim group is refused, however near its name is; one the claim has stays when the
+/// group is gone, and the page says that it leads nowhere.
+#[test]
+fn a_link_to_no_claim_group_is_refused_and_one_that_is_there_stays() {
+    let held = Shipped(Bindings::edition_1());
+    let group = held.0.rows()[0].group.clone();
+    let mut records = Records::new();
+    let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
+    let link = |group: &str| format!("research.obligation/{group}");
+    let near = [format!("{group} "), format!("{group}x"), group.to_uppercase(), group[..group.len() - 1].to_owned()];
+    for name in near.iter().map(String::as_str).chain(["C:\\Users\\someone\\a.txt", "19/not:there.json#"]) {
+        let links = obj(&[("links", texts(&[&link(&group), &link(name)]))]);
+        let refusal = refused(edit(&records, &held, &id, 1, &links));
+        assert_eq!(refusal.code, code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal.detail, "links: entry 2 leads to no claim group that is there");
+        let new = with(&sentence("x"), "links", texts(&[&link(name)]));
+        let refusal = refused(make(&records, &held, &new, &Json::Null));
+        assert_eq!(refusal.detail, "links: entry 1 leads to no claim group that is there", "{name}");
+    }
+    for name in ["", " ", "a\nb", &wide(501)] {
+        let links = obj(&[("links", texts(&[&link(name)]))]);
+        assert_eq!(refused(edit(&records, &AnyGroup, &id, 1, &links)).code, code::ARGUMENT_FORM, "{name:?}");
+    }
+
+    edited_with(&mut records, &held, &id, &obj(&[("links", texts(&[&link(&group)]))]));
+    let gone = Runs::default();
+    let page = shown(&records, &gone, &id);
+    assert_eq!(text_at(&items(at(&page, &["links"]))[0], &["state"]), "missing");
+    edited_with(&mut records, &gone, &id, &with(&sentence("another"), "links", texts(&[&link(&group), &link(GROUP)])));
+    let states =
+        |page: &Json| items(at(page, &["links"])).iter().map(|l| text_at(l, &["state"]).to_owned()).collect::<Vec<_>>();
+    assert_eq!(states(&shown(&records, &gone, &id)), ["missing", "there"]);
 }
 
 /// What was tried names its runs, and the page says of each whether it is there.
@@ -1224,7 +1354,7 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
         assert!(!reason.is_empty() && !reason.contains("someone") && reason.len() < 200, "{what}: {reason}");
         assert_eq!(at(&page, &["record"]), &Json::Null, "{what}");
         assert_eq!(text_at(&page, &["verdict", "kind"]), "not_checked", "{what}");
-        let refusal = refused(edit(&records, &id, 2, &sentence("x")));
+        let refusal = refused(edit(&records, &Runs::default(), &id, 2, &sentence("x")));
         assert_eq!(refusal.code, code::PERSISTENCE_FORMAT, "{what}");
         assert!(refusal.detail.contains(reason), "{what}: {}", refusal.detail);
     }

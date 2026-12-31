@@ -90,7 +90,7 @@ pub enum HeldRun<'a> {
     Recorded,
 }
 
-/// What a claim's page asks the research host.
+/// What a claim's links and its page ask the research host.
 pub trait Held {
     /// The run whose record has this SHA-256.
     fn run(&self, sha: &str) -> Option<HeldRun<'_>>;
@@ -102,10 +102,11 @@ pub trait Held {
 
 /// The record of a new claim: its name and its payload, at revision 1. `claim` has the sentence and any other member
 /// the solver writes; a member that is left out is empty. A new claim has no check: no run was made for it yet. `origin`
-/// is null for a claim written by hand; it is written here and never again.
+/// is null for a claim written by hand; it is written here and never again. A link leads to a claim of the store or to a
+/// claim group that `held` has.
 ///
 /// The number is counted from `records`, so they must be the ones the record is then written into.
-pub fn make(records: &Records, claim: &Json, origin: &Json) -> Result<(String, Json), Error> {
+pub fn make(records: &Records, held: &dyn Held, claim: &Json, origin: &Json) -> Result<(String, Json), Error> {
     let given = members(claim, &TEXT)?;
     let mut record = BTreeMap::from([
         ("format".to_owned(), Json::text(FORMAT)),
@@ -122,7 +123,7 @@ pub fn make(records: &Records, claim: &Json, origin: &Json) -> Result<(String, J
     if record.get("check") != Some(&unchecked()) {
         return Err(form("check: a new claim has none; a run is made for the sentence once it is written".into()));
     }
-    linked(records, &record, &[])?;
+    linked(records, held, &record, &[])?;
     let last = records.keys().filter_map(|name| number(name.strip_prefix(RECORD)?)).max().unwrap_or(0);
     if last >= LARGEST {
         return Err(Error::new(code::HOST_EXHAUSTED, "no number is left for a new claim"));
@@ -139,7 +140,7 @@ pub fn make(records: &Records, claim: &Json, origin: &Json) -> Result<(String, J
 /// assumption, and the check's `claims` is the digest of the two as they stand. So no check waits for a text that is
 /// written afterwards. The check that the claim has stays with it when the text changes, and speaks again only when
 /// the text is the old one again.
-pub fn edit(records: &Records, id: &str, revision: u64, edit: &Json) -> Result<(String, Json), Error> {
+pub fn edit(records: &Records, held: &dyn Held, id: &str, revision: u64, edit: &Json) -> Result<(String, Json), Error> {
     let name = format!("{RECORD}{id}");
     let present = stored(records, id)
         .ok_or_else(|| unknown(id))?
@@ -177,7 +178,7 @@ pub fn edit(records: &Records, id: &str, revision: u64, edit: &Json) -> Result<(
             return Err(form(reason.into()));
         }
     }
-    linked(records, &record, &texts(&present, "links").unwrap_or_default())?;
+    linked(records, held, &record, &texts(&present, "links").unwrap_or_default())?;
     Ok((name, record))
 }
 
@@ -190,15 +191,25 @@ fn members<'a>(value: &'a Json, known: &[&str]) -> Result<&'a BTreeMap<String, J
     }
 }
 
-/// Refuses a new link to a claim the store does not have: the number would come to name another claim. A link the claim
-/// already has (`present`) stays, whatever became of the other claim; the page says so.
-fn linked(records: &Records, record: &Json, present: &[&str]) -> Result<(), Error> {
-    let links = texts(record, "links").map_err(form)?;
-    let gone = |link: &str| number(link).is_some() && !records.contains_key(&format!("{RECORD}{link}"));
-    match links.into_iter().find(|link| !present.contains(link) && gone(link)) {
-        Some(link) => Err(form(format!("links: {link} is not there"))),
-        None => Ok(()),
+/// Refuses a new link that leads nowhere: to a claim the store does not have, whose number would come to name another
+/// claim, or to an obligation of no claim group. A link the claim already has (`present`) stays, whatever became of what
+/// it led to; the page says so.
+fn linked(records: &Records, held: &dyn Held, record: &Json, present: &[&str]) -> Result<(), Error> {
+    for (index, link) in texts(record, "links").map_err(form)?.into_iter().enumerate() {
+        if present.contains(&link) {
+            continue;
+        }
+        match link.strip_prefix(OBLIGATION) {
+            Some(group) if !held.obligation(group) => {
+                return Err(form(format!("links: entry {} leads to no claim group that is there", index + 1)));
+            }
+            None if !records.contains_key(&format!("{RECORD}{link}")) => {
+                return Err(form(format!("links: {link} is not there")));
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 fn unchecked() -> Json {
@@ -618,12 +629,13 @@ fn check(value: &Json) -> Result<(), String> {
     part(value, "claims", digest)
 }
 
-/// A link: another claim by its number, or a claim group's obligation.
+/// A link: another claim by its number, or a claim group's obligation. The group's name is a plain text here (some have
+/// a file and pointers in them); whether there is such a group is [`linked`]'s question to the host.
 fn link(value: &Json) -> Result<(), String> {
     match value.as_text() {
         Some(text) if number(text).is_some() => Ok(()),
         Some(text) => match text.strip_prefix(OBLIGATION) {
-            Some(group) => line(&Json::text(group)),
+            Some(group) => plain(&Json::text(group), LINE),
             None => Err(format!("it is neither a claim's number nor {OBLIGATION} and a claim group")),
         },
         None => Err("it is no text".into()),
