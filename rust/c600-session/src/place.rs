@@ -5,7 +5,16 @@ use std::{
     hash::{BuildHasher, RandomState},
     io,
     path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{Duration, SystemTime},
 };
+
+static STARTED: OnceLock<SystemTime> = OnceLock::new();
+const START_MARGIN: Duration = Duration::from_secs(1);
+
+pub(crate) fn started() -> SystemTime {
+    *STARTED.get_or_init(SystemTime::now)
+}
 pub(crate) trait Input: io::Read + io::Seek {}
 impl Input for fs::File {}
 impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
@@ -90,6 +99,12 @@ pub(crate) fn outside(path: &Path, session: Option<&Path>) -> io::Result<()> {
     crate::fresh::refuse_unfinished(path).map_err(|e| io::Error::other(e.to_string()))
 }
 
+pub(crate) fn own_temporary_name(name: &str) -> bool {
+    name.strip_prefix("c600-")
+        .and_then(|s| s.strip_suffix(".tmp"))
+        .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 pub(crate) fn temporary_name(name: &str) -> bool {
     name.strip_prefix("c600-")
         .and_then(|s| s.strip_suffix(".tmp"))
@@ -127,6 +142,7 @@ fn checked_file(path: &Path, single: Single) -> io::Result<File> {
 
 /// Exclusive creation is the only evidence of ownership. Never clear a stale sibling.
 pub(crate) fn temporary<T>(parent: &Path, mut create: impl FnMut(&Path) -> io::Result<T>) -> io::Result<(PathBuf, T)> {
+    let _ = started();
     loop {
         let path = parent.join(format!("c600-{:016x}.tmp", RandomState::new().hash_one(())));
         match create(&path) {
@@ -148,12 +164,75 @@ pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> 
         }
     }
     let (new, mut out) = temporary(folder, |path| fs::OpenOptions::new().write(true).create_new(true).open(path))?;
+    let _ = out.try_lock();
     let _guard = Guard(new.clone(), entry_metadata(&new)?);
     let written = io::Write::write_all(&mut out, bytes).and_then(|()| out.sync_all());
+    let _ = out.unlock();
     drop(out);
     written?;
     durable_step("temp_sync", &new);
-    publish(&new)
+    let published = publish(&new);
+    if published.is_ok() {
+        sweep_temps(folder);
+    }
+    published
+}
+
+fn can_sweep_entry(name: &str, meta: &EntryMetadata, modified: Option<SystemTime>, start: SystemTime) -> bool {
+    own_temporary_name(name)
+        && plain(meta).is_ok()
+        && modified.is_some_and(|m| start.duration_since(m).is_ok_and(|age| age >= START_MARGIN))
+}
+
+/// Removes leftover `c600-<16 lowercase hex>.tmp` files in `folder` that are plain files older than this
+/// program's start and not held open. Never removes another file and never acts through a link.
+pub(crate) fn sweep_temps(folder: &Path) {
+    let start = started();
+    let Ok(dir_before) = entry_metadata(folder) else { return };
+    if dir_before.link || !dir_before.directory {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    let mut removed = false;
+    for item in entries.flatten() {
+        let Ok(name) = item.file_name().into_string() else { continue };
+        if !own_temporary_name(&name) {
+            continue;
+        }
+        let path = folder.join(&name);
+        let Ok(raw_meta) = fs::symlink_metadata(&path) else { continue };
+        let Ok(meta) = entry_metadata(&path) else { continue };
+        if !can_sweep_entry(&name, &meta, raw_meta.modified().ok(), start) {
+            continue;
+        }
+        let Ok(file) = c600_platform::legacy::open_guarded(&path) else { continue };
+        let ok = c600_platform::legacy::handle_metadata(&file).is_ok_and(|h| {
+            plain(&h).is_ok()
+                && (h.id, h.created, h.size, h.written) == (meta.id, meta.created, meta.size, meta.written)
+        }) && crate::fresh::one_name(&file).is_ok()
+            && file.try_lock().is_ok();
+        if ok {
+            let _ = file.unlock();
+        }
+        drop(file);
+        if !ok {
+            continue;
+        }
+        let same_dir = entry_metadata(folder).is_ok_and(|now| now == dir_before);
+        let same_file = entry_metadata(&path).is_ok_and(|now| now == meta);
+        if same_dir && same_file && fs::remove_file(&path).is_ok() {
+            removed = true;
+        }
+    }
+    if removed {
+        let _ = c600_platform::sync_directory(folder);
+    }
+}
+
+pub(crate) fn sweep_solve_temps(root: &Path) {
+    sweep_temps(root);
+    sweep_temps(&root.join("objects"));
+    sweep_temps(&root.join("saves"));
 }
 
 pub(crate) fn same_temp(c: &EntryMetadata, v: Option<&EntryMetadata>, n: &EntryMetadata) -> bool {
@@ -185,5 +264,27 @@ mod tests {
         ] {
             assert!(plain(&other).is_err(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn sweep_rule_refuses_links_hardlinks_other_names_and_fresh_files() {
+        let now = SystemTime::now();
+        let old = Some(now - Duration::from_secs(10));
+        let fresh = Some(now);
+        let file = EntryMetadata { regular: true, links: Some(1), ..Default::default() };
+        assert!(can_sweep_entry("c600-0123456789abcdef.tmp", &file, old, now));
+        assert!(!can_sweep_entry("c600-0123456789ABCDEF.tmp", &file, old, now));
+        assert!(!can_sweep_entry("c600-mine.tmp", &file, old, now));
+        assert!(!can_sweep_entry(".workspace-1-1", &file, old, now));
+        assert!(!can_sweep_entry("c600-0123456789abcdef.tmp", &file, fresh, now));
+        assert!(!can_sweep_entry("c600-0123456789abcdef.tmp", &file, None, now));
+        assert!(!can_sweep_entry("c600-0123456789abcdef.tmp", &EntryMetadata { link: true, ..file }, old, now));
+        assert!(!can_sweep_entry("c600-0123456789abcdef.tmp", &EntryMetadata { links: Some(2), ..file }, old, now));
+        assert!(!can_sweep_entry(
+            "c600-0123456789abcdef.tmp",
+            &EntryMetadata { regular: false, directory: true, ..file },
+            old,
+            now
+        ));
     }
 }

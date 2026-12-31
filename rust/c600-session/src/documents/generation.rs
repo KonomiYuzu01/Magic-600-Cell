@@ -179,7 +179,7 @@ impl Head {
             ReadOutcome::Damaged(_) => Err(bad()),
         }
     }
-    fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>) -> Res<()> {
+    fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>, stop: &Stop) -> Res<()> {
         let (r, pl, notice, num, menu) = c;
         let Some(place) = pl.acquire(&FsFiles::of(r.clone()), SELECTED)? else { return Err(stale()) };
         let mut rej = None;
@@ -202,7 +202,7 @@ impl Head {
             return Err(storage(e));
         }
         let (err, good) =
-            (Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"), find_good(h, menu));
+            (Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"), find_good(h, menu, stop));
         h.with(|s| {
             menu.inspect(|m| s.drafts.menu = Some((*m).clone()));
             (s.drafts.opening, s.drafts.good) = (Opening::Refused(err.clone()), good);
@@ -363,9 +363,14 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         Ok(())
     })();
     if let Err(e) = &attempt {
-        let op = if stop.load(Ordering::Acquire) { Opening::Refused(e.clone()) } else { Opening::Unread(e.clone()) };
-        let good = find_good(held, eff_menu.as_ref());
-        return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(attempt);
+        let good = find_good(held, eff_menu.as_ref(), stop);
+        let (op, out) = if stop.load(Ordering::Acquire) {
+            let err = cancelled();
+            (Opening::Refused(err.clone()), Err(err))
+        } else {
+            (Opening::Unread(e.clone()), attempt)
+        };
+        return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(out);
     }
     (sweep_if_locked(held), look(held, stop, make)).1
 }
@@ -406,14 +411,23 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
     }
     Ok((whole, unpinned))
 }
-fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>) -> Vec<String> {
+fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop) -> Vec<String> {
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
     let Ok((Some(dir), r, k, p, log, m)) = held.with(|s| Ok(store_ctx(s))) else { return vec![] };
     let Some(root) = saves_root(&dir, false).ok().flatten() else { return vec![] };
     let disk = Fs::new(p, crate::fresh::one_name);
     let b = Backup::new(&k, menu.or(m.as_ref()), &disk);
-    let res = scan_saves((&r, &b, &root), None, &Stop::new(false));
-    let mut g: Vec<_> = res.map(|(w, _)| w.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
-    let b_log = root.file(&log).and_then(std::fs::read).ok();
+    let Ok((whole, _)) = scan_saves((&r, &b, &root), None, stop) else { return vec![] };
+    let mut g: Vec<_> = whole.into_iter().map(|(n, _)| n).collect();
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
+    let b_log = root.file(&log).ok().and_then(|p| read_raw(&p, stop).ok().flatten()).map(|(_, b)| b);
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
     if b_log.and_then(|x| c600_log::read(&x).ok()).is_some_and(|l| Tabs::known(l).1.is_none()) {
         g.push(log);
     }
@@ -581,9 +595,13 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     }
     let next = Head::default().next(prepared.artifact)?;
     let next_digest = next.current.as_ref().unwrap().digest.clone();
-    next.commit(held, (&root, &places, notice, true, eff_menu.as_ref()), &mut prepared.pending, &mut |p| {
-        (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale)
-    })?;
+    next.commit(
+        held,
+        (&root, &places, notice, true, eff_menu.as_ref()),
+        &mut prepared.pending,
+        &mut |p| (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale),
+        stop,
+    )?;
     held.with(|s| {
         s.drafts.menu = eff_menu.or_else(|| s.drafts.menu.take());
         // What was typed, made or closed since the snapshot stays, and is still to be saved.
@@ -737,6 +755,7 @@ fn sweep_if_locked(held: &mut impl Held) {
     }) else {
         return;
     };
+    place::sweep_solve_temps(&folder);
     let Some(root) = saves_root(&folder, false).ok().flatten() else { return };
     if Head::read(&root).ok().as_ref() != Some(&head) {
         return;
@@ -808,21 +827,25 @@ impl Drop for Pending {
 }
 type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
 type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
-pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending) -> Res<()> {
+pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending, stop: &Stop) -> Res<()> {
     let ((artifact, tabs), (inventory, notice), menu) = a;
     if let Some(m) = menu {
         h.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
     }
     let (places, old) = h.with(|s| Ok((s.places.clone(), s.drafts.opening.ready()?.clone())))?;
     if old.current.is_none() {
-        look(h, &Stop::new(false), false)?;
+        look(h, stop, false)?;
     }
     let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
     h.with(|s| Ok(s.drafts.written_heads.push(next.clone())))?;
-    next.commit(h, (r, &places, notice, old.serial <= 1, menu), p, &mut |_| {
-        (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f())
-    })?;
+    next.commit(
+        h,
+        (r, &places, notice, old.serial <= 1, menu),
+        p,
+        &mut |_| (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f()),
+        stop,
+    )?;
     h.with(|s| {
         if let Some(tabs) = tabs {
             s.drafts.selected_tabs = Some((next_digest, tabs));
@@ -848,7 +871,8 @@ pub(super) struct Prepared {
 impl Prepared {
     pub(super) fn commit(self, held: &mut impl Held, notice: Option<&Notice>) -> Res<()> {
         let Self { inventory, root, artifact, tabs, mut pending } = self;
-        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending)
+        let go = Stop::new(false);
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending, &go)
     }
 }
 impl Input {

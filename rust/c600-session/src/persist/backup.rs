@@ -281,6 +281,7 @@ pub struct Backup<'a> {
 }
 impl<'a> Backup<'a> {
     pub fn new(kernel: &'a Kernel, menu: Option<&'a IdentityBlock>, disk: &'a dyn BackupDisk) -> Self {
+        let _ = place::started();
         Self {
             kernel,
             menu,
@@ -809,6 +810,7 @@ const DETACHED: &str = "external document links detached";
 const LOCAL: &str = "local metadata omitted";
 const UNKNOWN_HANDED: &str = "unknown handed evidence";
 const CRASH: &str = "possible interrupted temporary file";
+const DAMAGED_LOG: &str = "saves/session.c600log (damaged, left out)";
 const OTHER: &str = "unrelated session entries";
 #[derive(Default)]
 struct Disclosure {
@@ -853,7 +855,7 @@ impl Disclosure {
                 "private or invalid exclusion",
             )?;
             check(
-                legacy || matches!(name, DETACHED | LOCAL | UNKNOWN_HANDED | CRASH | OTHER),
+                legacy || matches!(name, DETACHED | LOCAL | UNKNOWN_HANDED | CRASH | DAMAGED_LOG | OTHER),
                 "unknown exclusion category",
             )?;
             data.omitted.insert(name.to_owned());
@@ -1259,7 +1261,7 @@ impl<'a> Source<'a> {
             let whole = log.as_ref().is_some_and(|log| log.documents.iter().all(known));
             if !whole && matches!(b.drafts, Drafts::Folder) {
                 // The solve is backed up without what does not read, which stays in its folder and is told as left out.
-                self.disclosure.omit(LOG.into());
+                self.disclosure.omitted.insert(DAMAGED_LOG.into());
                 (self.documents, self.drafts) = (log.map(|log| Cow::Owned(Snapshot::known(log).0)), None);
             } else {
                 let log = log.ok_or_else(|| bad("unreadable session drafts"))?;
@@ -2171,6 +2173,7 @@ impl Backup<'_> {
             }
             return Err(e);
         }
+        place::sweep_temps(parent);
         Ok(Publication::Published(manifest))
     }
     /// Consume a private builder, never an archive-supplied path or an externally

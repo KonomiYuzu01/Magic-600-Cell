@@ -2575,7 +2575,7 @@ fn r3_5_a_damaged_log_does_not_stop_a_backup_that_says_so() {
         let b = Backup::new(&k, None, &disk);
         let made = b.write(&reader, &s.path, &zip, &mut |_| {}, &run()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         let Some(Json::List(left_out)) = made.get("payload").unwrap().get("excluded") else { panic!() };
-        assert!(left_out.contains(&Json::text("unrelated session entries")), "{what}: {left_out:?}");
+        assert!(left_out.contains(&Json::text("saves/session.c600log (damaged, left out)")), "{what}: {left_out:?}");
         assert_eq!(b.verify(&zip, &mut |_| {}, &run()).unwrap(), made, "{what}");
         assert_eq!(fs::read(&log).unwrap(), bytes, "{what}: the log stays as it is");
 
@@ -2774,4 +2774,436 @@ fn r3_9_a_replaced_file_of_a_solve_is_the_old_or_the_new_one_at_every_moment() {
     left.retain(|entry| entry.as_ref().unwrap().path().is_file());
     assert_eq!(left.len(), 3 + others.len(), "{left:?}");
     assert!(others.iter().all(|at| fs::read(at).unwrap() == b"not this one's"));
+}
+
+// ----- k2-store2: Points 1..5 -----
+
+fn pin_and_jumble_on(s: &mut Solve) -> c600_kernel::IdentityBlock {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ctx = Arc::new(Context::load(&root.join("assets")).unwrap());
+    let rec = json::parse(&fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
+    let m = Menu::from_record(&ctx, rec.get("menu").unwrap()).unwrap();
+    let pin = ctx.identity(Some(&m));
+    s.layer.pin_menu(ctx, m).unwrap();
+    let args = object([("revision", s.layer.revision().to_json())]);
+    let status = s.shell.invoke(&mut s.layer, c600_command::JUMBLE_ON_ROW, args).unwrap().status;
+    assert!(matches!(status, Status::Committed(_)), "{status:?}");
+    pin
+}
+
+fn backdate(path: &Path, secs: u64) {
+    let old = std::time::SystemTime::now() - Duration::from_secs(secs);
+    fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(old).unwrap();
+}
+
+#[test]
+fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup() {
+    let tmp = Temp::new("k2_2_1");
+    let mut s = Solve::new(&tmp);
+    let pin = pin_and_jumble_on(&mut s);
+    let scripts = tmp.empty("scripts");
+    fs::write(scripts.join("linked.6cs"), b"linked-v1").unwrap();
+
+    let files = Folders::new(&s.path).unwrap();
+    let grant = files.grant(&scripts).unwrap();
+    let mut store = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        s.layer.store().history_reader(),
+        Box::new(files.clone()),
+        "session.c600log",
+    );
+    store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    store.set_preferences(Some("{}".into()));
+    store.exit_by_journal();
+    let mut d = SharedDocuments::new(store);
+    d.restore().unwrap();
+
+    let linked = d.open(&format!("{grant}/linked.6cs")).unwrap().get("document").unwrap().as_str().unwrap().to_owned();
+    d.with(|st| st.edit(&linked, b"linked-v2")).unwrap();
+    let untitled = add_doc(&mut d, "unsaved-jumble-script");
+
+    // Explicit save_as to a .c600log still refuses because Jumble converts to no log.
+    let err_as = d.save_as(SESSION_DOCUMENT, &format!("{grant}/out.c600log")).unwrap_err();
+    assert_eq!(err_as.code, code::ROW_NOT_BUILT);
+
+    // Exit keeps unsaved scripts in saves/ via the existing texts generation format.
+    let exited = d.exit().expect("point 1: journal-only solve exit must keep unsaved scripts");
+    assert_eq!(exited.get("file"), Some(&Value::Null));
+    assert_eq!(exited.get("documents"), Some(&Value::Int(2)));
+    assert_eq!(exited.get("unwritten"), Some(&Value::Null));
+    assert!(s.path.join("saves/recovery.json").is_file());
+    assert!(!s.path.join("saves/session.c600log").exists());
+
+    // Mid-solve save(SESSION_DOCUMENT) also keeps newer edits on disk.
+    d.with(|st| st.edit(&untitled, b"unsaved-jumble-script-v2")).unwrap();
+    let saved = d.save(SESSION_DOCUMENT).expect("point 1: journal-only solve save must keep unsaved scripts");
+    assert_eq!(saved.get("file"), Some(&Value::Null));
+
+    // Backup of the solve carries the unsaved scripts from saves/texts-*.
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, Some(&pin), &disk);
+    let zip = tmp.file("jumble-drafts.zip");
+    b.write(&s.layer.store().history_reader(), &s.path, &zip, &mut |_| {}, &run()).unwrap();
+    let unpacked = tmp.empty("unpacked");
+    b.unpack(&zip, &unpacked, &mut |_| {}, &run()).unwrap();
+    drop((d, s));
+
+    // Reopening the solve brings both scripts back with exact bytes and file link.
+    let (st1, d1) = reopen(&tmp.file("solve"));
+    d1.restore().unwrap();
+    assert_eq!(d1.with(|st| st.unsaved()), 2);
+    assert_eq!(d1.with(|st| st.document(&untitled)).unwrap().get("contents"), Some(&text("unsaved-jumble-script-v2")));
+    let linked_doc = d1.with(|st| st.document("linked.6cs")).unwrap();
+    assert_eq!(linked_doc.get("contents"), Some(&text("linked-v2")));
+    assert_eq!(linked_doc.get("dirty"), Some(&Value::Bool(true)));
+    assert_eq!(linked_doc.get("file"), Some(&text("scripts/linked.6cs")));
+
+    // Discarding both and exiting clears them so they never come back.
+    d1.with(|st| {
+        st.close(&untitled, true).unwrap();
+        st.close("linked.6cs", true).unwrap();
+    });
+    let mut d1_store = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        st1.history_reader(),
+        Box::new(Folders::new(&tmp.file("solve")).unwrap()),
+        "session.c600log",
+    );
+    d1_store.set_session_files(Box::new(FsFiles::inside(&tmp.file("solve"), "saves").unwrap()));
+    d1_store.exit_by_journal();
+    drop(d1);
+    let mut d1_exit = SharedDocuments::new(d1_store);
+    d1_exit.restore().unwrap();
+    d1_exit.close(&untitled, true).unwrap();
+    d1_exit.close("linked.6cs", true).unwrap();
+    d1_exit.exit().unwrap();
+    drop((d1_exit, st1));
+
+    let (_st2, d2) = reopen(&tmp.file("solve"));
+    d2.restore().unwrap();
+    assert!(d2.with(|st| st.open_documents().is_empty()), "discarded scripts must not come back");
+
+    // Unpacked backup also restores both scripts.
+    let (_st_b, d_b) = reopen(&unpacked);
+    d_b.restore().unwrap();
+    assert_eq!(contents(&d_b), ["linked-v2", "unsaved-jumble-script-v2"]);
+}
+
+#[test]
+fn k2_2_2_old_unheld_temp_leftovers_removed_and_others_or_links_kept() {
+    let tmp = Temp::new("k2_2_2");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    add_doc(&mut d, "tab");
+    d.exit().unwrap();
+    drop((d, s));
+
+    let solve = tmp.file("solve");
+    let objects = solve.join("objects");
+    let saves = solve.join("saves");
+    let outside = tmp.empty("outside");
+    let out_dir = tmp.empty("ext_out");
+
+    // Old unheld leftovers matching `c600-<16 lowercase hex>.tmp`: MUST be removed.
+    let old_root = solve.join("c600-0123456789abcdef.tmp");
+    let old_obj = objects.join("c600-fedcba9876543210.tmp");
+    let old_saves = saves.join("c600-aabbccddeeff0011.tmp");
+    let old_ext = out_dir.join("c600-1122334455667788.tmp");
+    for p in [&old_root, &old_obj, &old_saves, &old_ext] {
+        fs::write(p, b"crash leftover").unwrap();
+        backdate(p, 120);
+    }
+
+    // Files that MUST NEVER be removed:
+    // 1. Fresh temp file (created after program start).
+    let fresh_saves = saves.join("c600-0000111122223333.tmp");
+    fs::write(&fresh_saves, b"fresh temp").unwrap();
+    // 2. Old temp files held open (one open for writing, one locked).
+    let held_saves = saves.join("c600-4444555566667777.tmp");
+    fs::write(&held_saves, b"held open").unwrap();
+    backdate(&held_saves, 120);
+    let held_handle = fs::OpenOptions::new().read(true).write(true).open(&held_saves).unwrap();
+    held_handle.try_lock().unwrap();
+    let held_write = saves.join("c600-5555666677778888.tmp");
+    fs::write(&held_write, b"held write").unwrap();
+    backdate(&held_write, 120);
+    let write_handle = fs::OpenOptions::new().write(true).open(&held_write).unwrap();
+    // 3. Other filenames: non-hex, uppercase hex, unrelated .tmp, .workspace-*.
+    let non_hex = solve.join("c600-mine.tmp");
+    let upper_hex = saves.join("c600-0123456789ABCDEF.tmp");
+    let other_tmp = saves.join("person.tmp");
+    let ws_tmp = saves.join(".workspace-123-1");
+    for p in [&non_hex, &upper_hex, &other_tmp, &ws_tmp] {
+        fs::write(p, b"not ours").unwrap();
+        backdate(p, 120);
+    }
+    // 4. Directory with temp name.
+    let dir_tmp = saves.join("c600-dddddddddddddddd.tmp");
+    fs::create_dir(&dir_tmp).unwrap();
+    // 5. Link/junction with temp name leading outside, and old temp file in outside folder
+    // (created when the environment allows reparse points / symlinks).
+    let outside_tmp = outside.join("c600-ffffffffffffffff.tmp");
+    fs::write(&outside_tmp, b"outside target").unwrap();
+    backdate(&outside_tmp, 120);
+    let link_tmp = saves.join("c600-9999888877776666.tmp");
+    let has_link = {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &link_tmp).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            let [l, t] = [&link_tmp, &outside].map(|p| p.components().collect::<PathBuf>());
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(l)
+                .arg(t)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }
+    };
+
+    // Unaccepted PendingOpen must NOT remove any file.
+    let pending = SessionDisk::existing(&solve).unwrap().prepare();
+    let pending_store = JournalStore::open_pending(pending.clone()).unwrap();
+    let (pending_docs, _) = docs(&solve, &pending_store);
+    pending_docs.restore().unwrap();
+    assert!(old_root.exists() && old_obj.exists() && old_saves.exists(), "pending open must not touch disk");
+    drop((pending_docs, pending_store, pending));
+
+    // Accepted locked opening removes ONLY old unheld leftovers in solve/, objects/, saves/.
+    let locked = JournalStore::open(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
+    let (mut locked_docs, folders) = docs(&solve, &locked);
+    locked_docs.restore().unwrap();
+    assert!(!old_root.exists(), "point 2: old leftover in solve root must be removed");
+    assert!(!old_obj.exists(), "point 2: old leftover in objects/ must be removed");
+    assert!(!old_saves.exists(), "point 2: old leftover in saves/ must be removed");
+
+    // External folder save cleans old unheld leftover in that folder.
+    let grant = folders.grant(&out_dir).unwrap();
+    let script_id = add_doc(&mut locked_docs, "hello");
+    locked_docs.save_as(&script_id, &format!("{grant}/a.6cs")).unwrap();
+    assert!(!old_ext.exists(), "point 2: old leftover in destination folder must be removed");
+
+    // Every protected file/dir/link remains untouched.
+    assert_eq!(fs::read(&fresh_saves).unwrap(), b"fresh temp");
+    assert!(held_saves.is_file() && held_write.is_file());
+    drop((held_handle, write_handle));
+    assert_eq!(fs::read(&held_saves).unwrap(), b"held open");
+    assert_eq!(fs::read(&held_write).unwrap(), b"held write");
+    assert_eq!(fs::read(&non_hex).unwrap(), b"not ours");
+    assert_eq!(fs::read(&upper_hex).unwrap(), b"not ours");
+    assert_eq!(fs::read(&other_tmp).unwrap(), b"not ours");
+    assert_eq!(fs::read(&ws_tmp).unwrap(), b"not ours");
+    assert!(dir_tmp.is_dir());
+    if has_link {
+        assert!(fs::symlink_metadata(&link_tmp).is_ok());
+    }
+    assert_eq!(fs::read(&outside_tmp).unwrap(), b"outside target");
+
+    if has_link {
+        let _ = fs::remove_dir(&link_tmp).or_else(|_| fs::remove_file(&link_tmp));
+    }
+}
+
+#[test]
+fn k2_2_3_find_good_hears_stop_without_scanning_all_generations() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = Temp::new("k2_2_3");
+    let s = Solve::new(&tmp);
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    add_doc(&mut d, "generation payload");
+    d.exit().unwrap();
+
+    let saves = s.path.join("saves");
+    let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let orig_texts = fs::read(saves.join(head.get("file").unwrap().as_str().unwrap())).unwrap();
+    for i in 0..12u64 {
+        fs::write(saves.join(format!("texts-{i:016x}")), &orig_texts).unwrap();
+    }
+
+    // Part A: Stop raised during Checkpoint::select barrier failure -> COMMIT_FATE is kept and find_good hears Stop.
+    let cp = d.capture(|| None).unwrap().checkpoint(None, &mut |_| {}, &run()).unwrap();
+    let stop_sel = Arc::new(AtomicBool::new(false));
+    let stop_hook = stop_sel.clone();
+    on_points(Some(Box::new(move |p| {
+        if p == Point::Syncs {
+            stop_hook.store(true, Ordering::Release);
+            return false;
+        }
+        true
+    })));
+    let sel_err = cp.select(&stop_sel).unwrap_err();
+    on_points(None);
+    assert_eq!(sel_err.code, code::COMMIT_FATE, "COMMIT_FATE must never be hidden by Stop");
+    assert!(
+        names_in(&d, "good").is_empty(),
+        "point 3: find_good must stop immediately when Stop is raised during select"
+    );
+    drop((d, s));
+
+    // Part B: Stop already raised on restore_stoppable with damaged recovery.json and many generations.
+    fs::write(saves.join("recovery.json"), b"damaged").unwrap();
+    let (_st, reopened) = reopen(&tmp.file("solve"));
+    let err = reopened.restore_stoppable(None, &AtomicBool::new(true)).unwrap_err();
+    assert_eq!(err.code, code::BY_USER);
+    assert!(
+        names_in(&reopened, "good").is_empty(),
+        "point 3: find_good must not scan generations after Stop was raised: {:?}",
+        names_in(&reopened, "good")
+    );
+}
+
+#[test]
+fn k2_2_4_damaged_log_in_backup_is_named_as_damaged_and_left_out() {
+    let tmp = Temp::new("k2_2_4");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (d, _) = docs(&s.path, s.layer.store());
+    let partly = log_of(&d, &[("untitled-1", "script", "reads"), ("untitled-2", "sketch", "unknown kind")]);
+    let clean = log_of(&d, &[("untitled-1", "script", "reads")]);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+    let log = s.path.join("saves/session.c600log");
+    fs::create_dir_all(s.path.join("saves")).unwrap();
+
+    const DAMAGED_LOG: &str = "saves/session.c600log (damaged, left out)";
+    for (what, bytes, texts) in [("cut", &b"cut"[..], vec![]), ("partly", &partly[..], vec!["reads"])] {
+        fs::write(&log, bytes).unwrap();
+        let b = Backup::new(&k, None, &disk);
+        let room = b.meter(&reader, &s.path).room().unwrap();
+        let zip = tmp.file(&format!("{what}.zip"));
+        let made = b.write(&reader, &s.path, &zip, &mut |_| {}, &run()).unwrap();
+        assert_eq!(room["bundle_stored"].used, zip.metadata().unwrap().len(), "{what}: meter must match archive");
+        let Some(Json::List(left_out)) = made.get("payload").unwrap().get("excluded") else { panic!() };
+        assert!(left_out.contains(&Json::text(DAMAGED_LOG)), "{what}: expected {DAMAGED_LOG} in {left_out:?}");
+        assert!(
+            !left_out.contains(&Json::text("unrelated session entries")),
+            "{what}: damaged log alone must not be told as unrelated session entries: {left_out:?}"
+        );
+        assert_eq!(b.verify(&zip, &mut |_| {}, &run()).unwrap(), made, "{what}");
+        let back = tmp.empty(&format!("{what}-back"));
+        b.unpack(&zip, &back, &mut |_| {}, &run()).unwrap();
+        let (_st, d_back) = reopen(&back);
+        d_back.restore().unwrap();
+        assert_eq!(contents(&d_back), texts, "{what}");
+    }
+
+    // Both a damaged log AND a foreign file are each disclosed separately.
+    fs::write(&log, b"cut").unwrap();
+    fs::write(s.path.join("person.txt"), b"mine").unwrap();
+    let b = Backup::new(&k, None, &disk);
+    let both_zip = tmp.file("both.zip");
+    let both = b.write(&reader, &s.path, &both_zip, &mut |_| {}, &run()).unwrap();
+    let Some(Json::List(excl)) = both.get("payload").unwrap().get("excluded") else { panic!() };
+    assert!(excl.contains(&Json::text(DAMAGED_LOG)), "{excl:?}");
+    assert!(excl.contains(&Json::text("unrelated session entries")), "{excl:?}");
+    fs::remove_file(s.path.join("person.txt")).unwrap();
+
+    // Clean log is never marked damaged.
+    fs::write(&log, &clean).unwrap();
+    let clean_m = b.write(&reader, &s.path, &tmp.file("clean.zip"), &mut |_| {}, &run()).unwrap();
+    let Some(Json::List(clean_excl)) = clean_m.get("payload").unwrap().get("excluded") else { panic!() };
+    assert!(!clean_excl.contains(&Json::text(DAMAGED_LOG)), "{clean_excl:?}");
+}
+
+#[test]
+fn k2_2_5_uncertain_save_of_previously_saved_script_stays_unsaved_and_recovers() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = Temp::new("k2_2_5");
+    let s = Solve::new(&tmp);
+    let scripts = tmp.empty("scripts");
+    let (mut d, files) = docs(&s.path, s.layer.store());
+    let grant = files.grant(&scripts).unwrap();
+    d.restore().unwrap();
+
+    // Create and save script to file first ("v1").
+    let id = add_doc(&mut d, "v1");
+    let target = format!("{grant}/a.6cs");
+    d.save_as(&id, &target).unwrap();
+    assert_eq!(d.with(|st| st.document(&id)).unwrap().get("dirty"), Some(&Value::Bool(false)));
+
+    // Edit to "v2", then fail folder sync after rename (uncertain end).
+    d.with(|st| st.edit(&id, b"v2")).unwrap();
+    on_points(Some(Box::new(|p| p != Point::Syncs)));
+    let err = d.save(&id).unwrap_err();
+    on_points(None);
+    assert_eq!(err.code, c600_session::code::DISK_FULL);
+    assert!(err.detail.contains("not synced"), "{}", err.detail);
+    assert_eq!(fs::read(scripts.join("a.6cs")).unwrap(), b"v2");
+    assert_eq!(d.with(|st| st.document(&id)).unwrap().get("dirty"), Some(&Value::Bool(true)));
+    assert_eq!(d.with(|st| st.document(&id)).unwrap().get("file"), Some(&text(&target)));
+    assert_eq!(d.close(&id, false).unwrap_err().code, code::CONFIRMATION_REQUIRED);
+
+    // Inspecting on_disk must NOT falsely clear `dirty` when folder durability was never confirmed.
+    let looked = d.on_disk(&id).unwrap();
+    assert_eq!(
+        looked.get("dirty"),
+        Some(&Value::Bool(true)),
+        "point 5: on_disk readback must not mark an unconfirmed save clean"
+    );
+
+    // Reverting editor text to "v1" still stays dirty because "v1" is no longer on disk.
+    d.with(|st| st.edit(&id, b"v1")).unwrap();
+    assert_eq!(d.with(|st| st.document(&id)).unwrap().get("dirty"), Some(&Value::Bool(true)));
+
+    // Restore "v2", exit, simulate power cut rolling a.6cs back to "v1", and reopen: both versions survive.
+    d.with(|st| st.edit(&id, b"v2")).unwrap();
+    d.exit().unwrap();
+    drop((d, s));
+    fs::write(scripts.join("a.6cs"), b"v1").unwrap();
+    let (st1, d1) = reopen(&tmp.file("solve"));
+    d1.restore().unwrap();
+    let listed = d1.with(|st| st.listed(&id)).unwrap();
+    assert_eq!(d1.with(|st| st.document(&id)).unwrap().get("contents"), Some(&text("v2")));
+    assert_eq!(listed.get("dirty"), Some(&Value::Bool(true)));
+    assert_eq!(listed.get("place").and_then(|p| p.get("state")), Some(&text("changed")));
+    assert_eq!(fs::read(scripts.join("a.6cs")).unwrap(), b"v1");
+    drop((d1, st1));
+
+    // Retry after disk heals (both same text and further edit) succeeds without false conflict;
+    // external edit after uncertain save is still caught as changed.
+    let tmp2 = Temp::new("k2_2_5_retry");
+    let s2 = Solve::new(&tmp2);
+    let scripts2 = tmp2.empty("scripts");
+    let (mut d2, files2) = docs(&s2.path, s2.layer.store());
+    let g2 = files2.grant(&scripts2).unwrap();
+    d2.restore().unwrap();
+    let id2 = add_doc(&mut d2, "v1");
+    d2.save_as(&id2, &format!("{g2}/a.6cs")).unwrap();
+    d2.with(|st| st.edit(&id2, b"v2")).unwrap();
+    on_points(Some(Box::new(|p| p != Point::Syncs)));
+    assert_eq!(d2.save(&id2).unwrap_err().code, c600_session::code::DISK_FULL);
+    on_points(None);
+    d2.with(|st| st.edit(&id2, b"v3")).unwrap();
+    d2.save(&id2).unwrap();
+    assert_eq!(d2.with(|st| st.document(&id2)).unwrap().get("dirty"), Some(&Value::Bool(false)));
+    assert_eq!(fs::read(scripts2.join("a.6cs")).unwrap(), b"v3");
+
+    // Uncertain save followed by external edit -> refused, external bytes preserved.
+    d2.with(|st| st.edit(&id2, b"v4")).unwrap();
+    on_points(Some(Box::new(|p| p != Point::Syncs)));
+    assert_eq!(d2.save(&id2).unwrap_err().code, c600_session::code::DISK_FULL);
+    on_points(None);
+    fs::write(scripts2.join("a.6cs"), b"theirs").unwrap();
+    assert_eq!(d2.save(&id2).unwrap_err().code, code::CONFIRMATION_REQUIRED);
+    assert_eq!(fs::read(scripts2.join("a.6cs")).unwrap(), b"theirs");
+
+    // Uncertain save_as to a second file leaves the original saved file as source of truth.
+    let id3 = add_doc(&mut d2, "orig");
+    d2.save_as(&id3, &format!("{g2}/orig.6cs")).unwrap();
+    d2.with(|st| st.edit(&id3, b"moved")).unwrap();
+    on_points(Some(Box::new(|p| p != Point::Syncs)));
+    assert_eq!(d2.save_as(&id3, &format!("{g2}/other.6cs")).unwrap_err().code, c600_session::code::DISK_FULL);
+    on_points(None);
+    assert_eq!(d2.with(|st| st.document(&id3)).unwrap().get("file"), Some(&text(&format!("{g2}/orig.6cs"))));
+    assert_eq!(d2.with(|st| st.document(&id3)).unwrap().get("dirty"), Some(&Value::Bool(true)));
+    d2.with(|st| st.edit(&id3, b"orig")).unwrap();
+    assert_eq!(d2.with(|st| st.document(&id3)).unwrap().get("dirty"), Some(&Value::Bool(false)));
 }

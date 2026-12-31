@@ -453,10 +453,19 @@ impl JournalStore {
     /// its history is refused with `KN4:input.unknown_session`. A session whose lock another opener holds is refused
     /// with `KN4:busy.session_locked` (draft) before its journal is read (KN4.1).
     pub fn open(disk: Box<dyn Disk>) -> Result<JournalStore, Error> {
+        Self::open_inner(disk, true)
+    }
+
+    fn open_inner(disk: Box<dyn Disk>, sweep: bool) -> Result<JournalStore, Error> {
         let source = disk.backup_files();
         let opened = journal::Store::open(disk).map_err(open_io)?;
         let mut store = opened.store;
         let held = load(&mut store, opened.records, opened.damaged)?;
+        if sweep && held.damaged.is_none() {
+            if let Some(root) = source.as_ref().and_then(|s| s.root()) {
+                crate::place::sweep_solve_temps(root);
+            }
+        }
         let (synced, notes) = (BTreeSet::new(), notes::End::Open);
         let inner = Inner { opening: None, journal: store, source, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
@@ -466,7 +475,7 @@ impl JournalStore {
     /// supply another session's disk when requesting the opening undo.
     pub fn open_pending(opening: PendingOpen) -> Result<Self, Error> {
         let disk = opening.disk.clone();
-        let mut store = Self::open(Box::new(opening.clone()))?;
+        let mut store = Self::open_inner(Box::new(opening.clone()), false)?;
         store.inner().opening = Some(opening);
         store.1 = Some(disk);
         Ok(store)
@@ -1147,6 +1156,9 @@ impl PendingOpen {
             Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
         })?;
         *pending = None;
+        if let Some(root) = self.disk.backup_files().and_then(|s| s.root().map(Path::to_owned)) {
+            crate::place::sweep_solve_temps(&root);
+        }
         Ok(())
     }
 }
