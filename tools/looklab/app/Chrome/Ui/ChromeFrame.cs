@@ -105,6 +105,18 @@ public sealed partial class ViewFrame : PanelContainer
     public bool ShowLabels { get; set; } = true;
     // An open view frame draws its border only: the host's picture lies beneath the window.
     public bool Open { get; set; }
+    // K0: in a style with floor plans the view is its opening and nothing else, exactly as large as its seat; what the footer says is a part.
+    private bool bare;
+    public bool Bare
+    {
+        get => bare;
+        set
+        {
+            if (bare == value) return;
+            bare = value; footerBox.Visible = !value; CustomMinimumSize = new Vector2(value ? 0 : FrameFit.MinViewWidth, 0); Slot.CustomMinimumSize = new Vector2(0, value ? 0 : FrameFit.MinSlotHeight);
+            if (value) AddThemeStyleboxOverride("panel", new StyleBoxEmpty()); else RemoveThemeStyleboxOverride("panel");
+        }
+    }
     private readonly TokenSet tokens;
 
     public ViewFrame(string name, TokenSet tokens)
@@ -375,7 +387,8 @@ public sealed partial class ChromeFrame : Control
     public Control Overlays { get; } = new() { Name = "Overlays", MouseFilter = MouseFilterEnum.Ignore };
     // The state of each dock panel: empty, loading, error, stale or busy (ADR-D01.33).
     public PanelStates PanelStates { get; } = new();
-    public MotionTable? Motions { get; set; }
+    private MotionTable? motions;
+    public MotionTable? Motions { get => motions; set { motions = value; if (IsInsideTree()) Dress(); } }
     private readonly Dictionary<DockSide, string?> openDocks = new();
     private bool lastKey;
     public (double Seconds, double[] Curve) PanelMotion(bool opening, bool byKeyboard = false) =>
@@ -481,6 +494,8 @@ public sealed partial class ChromeFrame : Control
     {
         content.SizeFlagsVertical = SizeFlags.ExpandFill; content.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         int at = dockPanels.FindIndex(p => p.Id == id); Control old;
+        // K0: what a package brought is not put away for anything that is no part.
+        if (brought.TryGetValue(id, out IPartControl? stands) && content != stands.Body) throw new ArgumentException(stands.Id + " is a part of the window already");
         if (at >= 0) { old = dockPanels[at].Content; dockPanels[at] = dockPanels[at] with { Content = new PanelStateBox(id, content, PanelStates, () => Tokens) }; }
         else if (panes.TryGetValue(id, out Pane? pane)) { old = pane.Content; panes[id] = pane with { Content = content }; }
         else throw new ArgumentException("no panel or pane is named " + id);
@@ -607,7 +622,7 @@ public sealed partial class ChromeFrame : Control
     {
         if (!ReferenceEquals(tokens.ButtonNames, Tokens.ButtonNames)) { Tokens.ButtonNames.Changed -= FollowNames; tokens.ButtonNames.Changed += FollowNames; }
         if (tokens.Density != Tokens.Density) NoteLayoutChange();
-        Tokens = tokens;
+        Tokens = tokens; if (IsInsideTree()) Dress();
         FollowNames();
         if (rebuild) { Build(); return; }
         Theme = ChromeTheme.Build(tokens); Notice.AddThemeColorOverride("font_color", NoticeInk); SeatNotice();
@@ -634,6 +649,7 @@ public sealed partial class ChromeFrame : Control
     }
     // Whether the frame stands in a layout yet (it is made with the first preset's name and no arrangement), and
     // whether the bar shows the name field of "Save as".
+    private string typedName = ""; private int typedAt;
     private bool entered, naming;
     // The row the bar's Reset runs through the host's registry.
     public string ResetRow { get; set; } = "workspace.reset";
@@ -777,9 +793,18 @@ public sealed partial class ChromeFrame : Control
             if (!Model.Apply(stored)) return false;
             baseline = Model.Arranged();
         }
-        Workspace = id; entered = true; naming = false; furnished = null; dirty = true; previews?.Look();
+        Workspace = id; entered = true; naming = false; furnished = null; dirty = true; previews?.Look(); SayMissing(id);
         Safe.Raise(WorkspaceSelected, id);
         return true;
+    }
+
+    // K0: an arrangement of the solver's names a panel or a pane that this window has no place for. It opens without it, says so, and keeps it.
+    // The program's own arrangements are not spoken of.
+    private void SayMissing(string id)
+    {
+        if (shipped.Stored.TryGetValue(id, out string? own) && FrameModel.Same(own, Model.Arranged())) return;
+        IReadOnlyList<string> gone = Model.Missing.Concat(Model.Centre.Panes().Where(pane => Parts.Gone.ContainsKey(pane) && !panes.ContainsKey(pane))).ToArray();
+        if (Parts.GoneLine(WorkspaceName(id), gone) is { } line) Say(line, true);
     }
 
     // "Reset": a layout shows its own arrangement again, the preset or what "Save as" wrote. With no layout named it
@@ -1044,7 +1069,7 @@ public sealed partial class ChromeFrame : Control
     private LocalOpeningLayout? localLayout;
     // D02-CU-05: the height the pair's views would like in the centre column (FrameFit.PairShare of it).
     private Func<int> pairWant = () => 0;
-    public Rect2 LocalOpening => OpenGround && LocalDrawn && LocalOpen && localLayout != null && IsInstanceValid(localLayout) && localLayout.IsVisibleInTree()
+    public Rect2 LocalOpening => plans != null ? OpenGround && LocalDrawn && LocalOpen && Local.Slot.IsVisibleInTree() ? Local.Slot.GetGlobalRect() : default : OpenGround && LocalDrawn && LocalOpen && localLayout != null && IsInstanceValid(localLayout) && localLayout.IsVisibleInTree()
         ? localLayout.Opening.GetGlobalRect() : default;
     // D02-CU-03: the drawn opening inside a view's slot, in window pixels: Local's while Local is drawn above its
     // controls (empty while that opening is closed); null when the slot is itself the view's picture (Global, and Look
@@ -1111,6 +1136,7 @@ public sealed partial class ChromeFrame : Control
     // two views alone, ends for it.
     public bool Reveal(DockSide side, string id)
     {
+        if (plans != null) return ShowStored(id);
         bool folded = Folds(side) && !Sizes.Pinned(Workspace, id), opened = false; DockState dock = Model.Docks[side];
         if (!Model.FocusMode && dock.Open == id && (!folded || dock.Revealed == id) && !away.Contains(side)) return false;
         Stand(side, id);
@@ -1120,6 +1146,7 @@ public sealed partial class ChromeFrame : Control
 
     public void RevealAndFocus(DockSide side, string id, Control target)
     {
+        if (plans != null) { ShowStored(id); Flush(); if (IsInstanceValid(target) && target.IsVisibleInTree()) target.GrabFocus(); return; }
         // The window opens it for the row, as Reveal does.
         bool opened = false;
         Stand(side, id);
@@ -1169,8 +1196,11 @@ public sealed partial class ChromeFrame : Control
     public override void _Process(double delta)
     {
         // A new window size lays the frame out again, so the docks follow it.
-        if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
-        Flush();
+        if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; if (Places != null) settles = .25; }
+        // K0: while an edge of the window is dragged a floor plan keeps its arrangement, and takes the one that fits when it rests.
+        else if (settles > 0 && (settles -= delta) <= 0) dirty = true;
+        // K0: a text in the middle of an input method is not taken out of the window for a layout; that one waits for its end.
+        if (dirty && !PartKeep.Composing(GetViewport())) Flush();
         ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
         PointAtNotice(delta);
         if (pointer is { } at) TipWatch.Follow(GetViewport().GuiGetHoveredControl(), at);
@@ -1192,18 +1222,38 @@ public sealed partial class ChromeFrame : Control
 
     private void Build()
     {
-        var focusOwner = IsInsideTree() ? GetViewport().GuiGetFocusOwner() : null;
-        if (focusOwner != null && !dockPanels.Any(panel => panel.Content.IsAncestorOf(focusOwner))) focusOwner = null;
+        // K0: what the parts would lose on their way out of the tree and back: the keyboard, a selection, their place in a scroll.
+        var keep = new PartKeep(IsInsideTree() ? GetViewport() : null, Bodies(), this); bool stays = plans != null && seats != null; if (plans == null) LeaveSeats();
         dirty = false; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear(); paneGroups.Clear(); layoutCells.Clear(); this.rails.Clear();
         // C21: what changed since the frame was last laid out, before the bar that says it is made.
         changes?.See(LayoutFacts());
+        ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health);
+        if (!stays) DetachParts();
+        rings.Clear(); drawer = null;
+        if (root != null && !stays) { RemoveChild(root); root.QueueFree(); }
+        Theme = ChromeTheme.Build(Tokens);
+        if (plans is { } set) Planned(set); else Arranged();
+        TellShown();
+        if (PanelStates.TwoAxes) ShowActivity();
+        Safe.Raise(Rebuilt);
+        ShowLayoutMarks();
+        SeatNotice();
+        keep.Back(this);
+        LookAtKeys();
+    }
+
+    private void DetachParts()
+    {
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);
-        ChromeWidgets.Detach(globalContent); ChromeWidgets.Detach(localContent); ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); ChromeWidgets.Detach(strip); ChromeWidgets.Detach(topStrip); ChromeWidgets.Detach(seam); ChromeWidgets.Detach(pairHead);
+        ChromeWidgets.Detach(globalContent); ChromeWidgets.Detach(localContent); ChromeWidgets.Detach(strip); ChromeWidgets.Detach(topStrip); ChromeWidgets.Detach(seam); ChromeWidgets.Detach(pairHead);
         ChromeWidgets.Detach(documentRow); ChromeWidgets.Detach(KeyCaps); ChromeWidgets.Detach(band);
-        rings.Clear(); drawer = null;
-        if (root != null) { RemoveChild(root); root.QueueFree(); }
-        Theme = ChromeTheme.Build(Tokens);
+    }
+
+    // The window as the solver arranged it: today's docks, with the views and the panes between them. In the terms of the floor plans the left
+    // dock is the seat `lookup`, the right one `aside`, the bottom one `under`, the pair is `views`, and a pane is a `page` or the `third` view.
+    private void Arranged()
+    {
         bool focus = Model.FocusMode;
         var window = new PanelContainer { ThemeTypeVariation = OpenGround ? "FrameOpen" : "FrameGround" }; root = window;
         AddChild(window); MoveChild(window, 0); window.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
@@ -1245,18 +1295,7 @@ public sealed partial class ChromeFrame : Control
         if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line); centre.Add(part, part.NaturalHeight); }
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
-        Global.MarksChanged += QueuePaneMarks;
-        // C24: the main views are made again at every rebuild, so the frame keeps which marks take a click.
-        foreach (ViewFrame view in new[] { Global, Local })
-        {
-            string name = view.ViewName;
-            view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);
-        }
-        layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;
-        Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
-        if (OpenGround) { Global.Open = true; Global.SetFocused(false); }
-        if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
-        ShowChoice();
+        WireViews(OpenGround, localDrawn);
         // The views would like PairShare of the centre's height: the strips, the rail and the bottom dock give way first.
         pairWant = () => (int)Math.Floor(centre.Size.Y * FrameFit.PairShare);
         Control pair = Model.OnlyPairShown ? PairControl() : Node(Model.Centre);
@@ -1283,13 +1322,23 @@ public sealed partial class ChromeFrame : Control
         AddBand(window, centre, line);
         if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
         if (KeyCaps is { } caps) { column.AddChild(caps); caps.Dress(); }
-        if (PanelStates.TwoAxes) ShowActivity();
-        Safe.Raise(Rebuilt);
-        ShowLayoutMarks();
-        SeatNotice();
-        LookAtKeys();
-        if (focusOwner != null && IsInstanceValid(focusOwner) && focusOwner.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null)
-            focusOwner.GrabFocus();
+    }
+
+    // What the frame hears of the two main views, which it has just made, and what it says of them.
+    private void WireViews(bool globalOpen, bool localDrawn)
+    {
+        Global.MarksChanged += QueuePaneMarks;
+        // C24: the main views are made again at every rebuild, so the frame keeps which marks take a click.
+        foreach (ViewFrame view in new[] { Global, Local })
+        {
+            string name = view.ViewName;
+            view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);
+        }
+        layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;
+        Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
+        if (globalOpen) { Global.Open = true; Global.SetFocused(false); }
+        if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
+        ShowChoice();
     }
 
     // ADR-D03.10: each dock panel's tab as the frame last made it (a rail button or a bottom tab), with its title. A
@@ -1359,6 +1408,8 @@ public sealed partial class ChromeFrame : Control
             {
                 var field = new LineEdit { Name = SaveNameField, PlaceholderText = "Layout name", MaxLength = LayoutKeeps.NameLength, CustomMinimumSize = new Vector2(Tokens.Px("control.height") * 5, 0),
                     TooltipText = "Save this arrangement as a named layout: Enter saves it, Escape lets go" };
+                // K0: the bar is made anew by a rebuild; what was typed is not.
+                field.Text = typedName; field.CaretColumn = typedAt; field.TextChanged += text => typedName = text; field.TreeExiting += () => typedAt = field.CaretColumn;
                 field.TextSubmitted += text => SaveAs(text);
                 field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { naming = false; dirty = true; field.AcceptEvent(); } };
                 row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
@@ -1366,7 +1417,7 @@ public sealed partial class ChromeFrame : Control
             else if (WorkspaceModified)
             {
                 Button save = ChromeWidgets.Tool("Save as", "Save this arrangement as a named layout; no edit is saved by itself"); save.Name = SaveAsButton;
-                save.Pressed += () => { naming = true; dirty = true; };
+                save.Pressed += () => { naming = true; (typedName, typedAt) = ("", 0); dirty = true; };
                 row.AddChild(save);
             }
             if (kept.HasSession)
@@ -1829,12 +1880,12 @@ public sealed partial class ChromeFrame : Control
         }
     }
 
-    public override void _EnterTree() => GetViewport().GuiFocusChanged += FocusMoved;
+    public override void _EnterTree() { GetViewport().GuiFocusChanged += FocusMoved; PartStyles.Changed += StyleChanged; Dress(); StyleChanged(); }
     private void FocusMoved(Control _) => LookAtKeys();
 
     public override void _ExitTree()
     {
-        GetViewport().GuiFocusChanged -= FocusMoved;
+        GetViewport().GuiFocusChanged -= FocusMoved; PartStyles.Changed -= StyleChanged; LeaveSeats(); below.Take(null); above.Take(null);
         // Contents belong to their host; release them before the frame is freed.
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);
@@ -1847,15 +1898,15 @@ public sealed partial class ChromeFrame : Control
 internal sealed partial class GroundMask : Control
 {
     private readonly ChromeFrame frame; private Rect2 last, lastLocal;
-    private Rect2[] free = Array.Empty<Rect2>();
+    private Rect2[] free = Array.Empty<Rect2>(); private IReadOnlyList<PaneRect> beside = Array.Empty<PaneRect>();
     public GroundMask(ChromeFrame frame) { this.frame = frame; Name = "GroundMask"; MouseFilter = MouseFilterEnum.Ignore; }
 
     public override void _Process(double delta)
     {
         Rect2 now = frame.Opening, local = frame.LocalOpening;
         Rect2[] openings = frame.FreeOpenings.ToArray();
-        if (now != last || local != lastLocal || !free.SequenceEqual(openings))
-        { last = now; lastLocal = local; free = openings; QueueRedraw(); }
+        if (now != last || local != lastLocal || !free.SequenceEqual(openings) || !ReferenceEquals(beside, frame.BesideViews))
+        { last = now; lastLocal = local; free = openings; beside = frame.BesideViews; QueueRedraw(); }
     }
 
     // B18c: the ground with both openings cut out, Global's and Local's (ViewPanes.Ground).
@@ -1873,6 +1924,8 @@ internal sealed partial class GroundMask : Control
         foreach (Rect2 open in new[] { last, lastLocal }) Cut(open);
         foreach (Rect2 open in free) Cut(open);
         foreach (PaneRect piece in ViewPanes.Ground(all, holes)) DrawRect(new Rect2(piece.X, piece.Y, piece.Width, piece.Height), ground);
+        // K0: what of an opening lies outside the outline that the style gives its view.
+        foreach (PaneRect piece in beside) DrawRect(new Rect2(piece.X, piece.Y, piece.Width, piece.Height), ground);
     }
 }
 

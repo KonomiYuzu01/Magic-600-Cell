@@ -152,6 +152,15 @@ public static class Parts
     // What a stored arrangement names and this window has no place for: a name that is no part's and that the window does not hold either.
     public static IReadOnlyList<string> Homeless(IEnumerable<string> names, Func<string, bool> holds) =>
         names.Where(name => name != FrameModel.Pair && OfStored(name) == null && !holds(name)).Distinct(StringComparer.Ordinal).ToArray();
+    // The line that the window says when an arrangement of the solver's names places that it has no more, or null for none. What is named here
+    // stays in what is stored.
+    public static string? GoneLine(string layout, IReadOnlyList<string> homeless)
+    {
+        if (homeless.Count == 0) return null;
+        string[] names = homeless.Select(NameOf).Distinct(StringComparer.Ordinal).ToArray();
+        return $"{layout} also had {(names.Length == 1 ? names[0] : string.Join(", ", names[..^1]) + " and " + names[^1])}, for which this window has no place. The layout keeps {(names.Length == 1 ? "it" : "them")}";
+    }
+
     // How the window says it: the name that the place had, never an id.
     public static string NameOf(string stored) => Gone.TryGetValue(stored, out string? gone) ? gone : OfStored(stored) is { } part ? Of(part)!.Name : stored;
 }

@@ -89,7 +89,7 @@ internal static partial class Program
         Equal(string.Join(" ", Instead.Rows.Where(SampleRows.Has).Concat(Instead.OfSamples).Order(StringComparer.Ordinal)), string.Join(" ", K2StartSampleRows.Concat(ResearchRows.Cr17).Order(StringComparer.Ordinal)), "the rows of a sample");
         // Every panel and pane that stands empty at first has a sentence, but for those that a part of the window fills.
         string[] filled = { "library", "slot.1", "problems", "console", "tasks", "editor", "preview", "orbits", "record" };
-        string[] places = Regex.Matches(chrome.Split("Panels =\n")[1].Split("public const string NotHere")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
+        string[] places = Regex.Matches(Repo(K2P4Shell + "ShellParts.cs").Split("Panels =\n")[1].Split("// End of today")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
         Sequence(places.Except(filled).Order(StringComparer.Ordinal), Instead.Places.Order(StringComparer.Ordinal), "the empty places");
     }
 }

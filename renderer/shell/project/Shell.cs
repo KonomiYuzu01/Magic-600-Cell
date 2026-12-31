@@ -1086,7 +1086,8 @@ public partial class Shell : Control
     /// </summary>
     private ulong? ViewAt(Vector2 point)
     {
-        if (_menuPointer)
+        // K0: the ground beside a view's outline is no view.
+        if (_menuPointer || _chrome?.Frame.OnGround(point) == true)
         {
             return null;
         }

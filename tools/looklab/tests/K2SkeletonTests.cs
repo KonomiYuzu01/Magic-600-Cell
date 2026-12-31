@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Magic600.Chrome;
 using K0Seats = Magic600.Chrome.Seats;
@@ -16,7 +17,8 @@ internal static partial class Program
         K0T1EveryOldArrangementOpens, K0T1EveryPanelOfTodayHasAPartOrIsNamed, K0T2TheTableOfPartsIsTheFilesTable, K0T2ThePlansGiveWayAsTheFileSays,
         K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
         K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
-        K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside,
+        K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace,
+        K0T3EveryPartStandsOnce, K0T3ASeatKeepsItsTabAndOneDrawerIsOpen, K0T5AFormIsMadeOnce, K0T5TheGroundLiesBesideAnOutline, K0T5TheShellAsksTheFrame,
     }.Select(run => (run.Method.Name, run));
 
     private const string K0Parts = "docs/progress/1.0/k2-style-parts.json", K0Plain = "data/design/styles/plain/plans.json";
@@ -90,10 +92,42 @@ internal static partial class Program
         }
     }
 
+    // Never: a stored arrangement of an older build that opens as something else without a word.
+    private static void K0T1WhatHasNoPlaceIsSaidAndKept()
+    {
+        // A window without the places that step 8 takes away, and without the panels of a window with Jumble.
+        FrameModel Later() { var frame = new FrameModel(); foreach (var (side, id) in K0Docks) if (!Parts.Gone.ContainsKey(id) && !id.StartsWith("jumble.", StringComparison.Ordinal)) frame.AddDockPanel(side, id); return frame; }
+        int said = 0;
+        foreach (string stored in K0Stored())
+        {
+            FrameModel before = K0Frame(), frame = Later(); before.Apply(stored); Check(frame.Apply(stored), "an old arrangement no longer opens: " + frame.Refusal);
+            string[] lost = before.Docks.Values.Select(dock => dock.Open).OfType<string>().Except(frame.Docks.Values.Select(dock => dock.Open).OfType<string>()).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            Sequence(frame.Missing.OrderBy(id => id, StringComparer.Ordinal), lost, "a panel is gone from " + stored); Equal(frame.Store(), before.Store(), "what the window has no place for is not stored on");
+            string? line = Parts.GoneLine("Solve", frame.Missing); Check((line == null) == (lost.Length == 0) && lost.All(id => line!.Contains(Parts.NameOf(id), StringComparison.Ordinal)), "no word of " + string.Join(", ", lost)); if (line != null) said++;
+            // Back in a window that has it, all is as it was; and what the solver opens in its place stays.
+            FrameModel again = K0Frame(); again.Apply(frame.Store()); Equal(again.Store(), before.Store());
+            if (frame.Docks[DockSide.Right].Missing != null) { frame.ShowDock(DockSide.Right, "history"); Check(frame.Docks[DockSide.Right].Missing == null && frame.Store().Contains("\"right\":\"history\"", StringComparison.Ordinal), "the solver's own panel is not kept"); }
+        }
+        Check(said > 20, "no arrangement had a panel that is gone: " + said);
+        Equal(Parts.GoneLine("Mine", new[] { "inspector" }), "Mine also had Inspector, for which this window has no place. The layout keeps it"); Equal(Parts.GoneLine("Mine", new[] { "inspector", "canvas", "slot.2" }), "Mine also had Inspector, Canvas and Script panel 2, for which this window has no place. The layout keeps them");
+        // The window says it where a layout is opened.
+        string frameSource = Read("app/Chrome/Ui/ChromeFrame.cs"); Check(frameSource[frameSource.IndexOf("public bool SelectWorkspace(", StringComparison.Ordinal)..].Split("return true;")[1].Contains("SayMissing(id)", StringComparison.Ordinal), "a layout opens without a word of what it lost");
+    }
+
+    private static void K0T1ThePairKeepsItsPlace()
+    {
+        FrameModel frame = K0Frame(); string main = frame.Store(); Check(!main.Contains("place", StringComparison.Ordinal), "an arrangement from before is written in another way");
+        Check(frame.SetPairPlace("corner") && frame.Store().Contains("\"place\":\"corner\"", StringComparison.Ordinal), "the corner is not stored"); FrameModel other = K0Frame(); Check(other.Apply(frame.Store()) && other.PairPlace == "corner" && other.Store() == frame.Store(), "the corner is lost");
+        Check(other.Apply(main) && other.PairPlace == "main" && other.Store() == main, "an arrangement without the key keeps the corner of the one before"); Check(!other.SetPairPlace("nowhere") && other.PairPlace == "main" && other.Refusal != null, "a pair in no place");
+        Check(!other.Apply(main.Replace("\"ratio\":0.5", "\"ratio\":0.5,\"place\":\"nowhere\"", StringComparison.Ordinal)) && other.Store() == main, "a stored pair in no place"); Check(!other.Apply(main.Replace("\"ratio\":0.5", "\"ratio\":0.5,\"place\":null", StringComparison.Ordinal)), "a stored pair in the place null");
+        // The hand's arrangement has its own.
+        frame.Itself(() => frame.Close("none")); frame.Itself(() => frame.SetPairPlace("main")); FrameModel hand = K0Frame(); hand.Apply(frame.Arranged()); Equal(hand.PairPlace, "corner", "what the window did by itself is the solver's");
+    }
+
     private static void K0T1EveryPanelOfTodayHasAPartOrIsNamed()
     {
         // The two lists of the shell, and the places that others fill.
-        string shell = Repo("renderer/shell/project/ShellChrome.cs"); string lists = shell.Substring(shell.IndexOf("Panels =", StringComparison.Ordinal), 2000).Split("NotHere")[0];
+        string lists = Repo("renderer/shell/project/ShellParts.cs").Split("Panels =")[1].Split("// End of today")[0];
         string[] ids = Regex.Matches(lists, "\\((?:DockSide\\.\\w+, )?\"([a-z0-9.]+)\", \"").Select(match => match.Groups[1].Value).ToArray();
         foreach (string id in ids) Check(Parts.OfStored(id) != null ^ Parts.Gone.ContainsKey(id), id + " has no part and is not named as gone, or it is both");
         foreach (string id in new[] { "history", "appearance", "tuning", "tokens", "cards", "steps", "research", "reference", "history.view", "OwnView", "jumble.cap_map" }) Check(Parts.OfStored(id) is { } part && Parts.Of(part) != null, id + " has no part");
@@ -303,6 +337,49 @@ internal static partial class Program
         box.Stuck = false; surfaces.Show(Surfaces.Editor); box.Stuck = true; surfaces.Home(SurfaceEnd.Asked); Check(notebook.Place != null && box.Place == "second", "a part is nowhere"); box.Stuck = false; surfaces.Home(SurfaceEnd.Asked); Both("main", "the unit is lost after a fault"); Safe.Reset();
     }
 
+    // Never: a part in two places or in none. Every room, window, style and set of parts.
+    private static void K0T3EveryPartStandsOnce()
+    {
+        PlainStyle style = K0PlainStyle(); var random = new Random(3); int tabs = 0, drawers = 0;
+        foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, K0PlainPlans())))
+        {
+            var seating = new Seating(); var has = new HashSet<string>(StringComparer.Ordinal); string[] all = Parts.All.Select(part => part.Id).Append("jumble.word").Append("focus_layer.editor").ToArray();
+            for (int step = 0; step < 300; step++)
+            {
+                string one = all[random.Next(all.Length)];
+                if (random.Next(3) == 0) { if (has.Remove(one)) Check(seating.Remove(one), one); } else if (has.Add(one)) seating.Put(one, Parts.Of(one)?.Seat ?? K0Seats.Lookup);
+                if (random.Next(3) == 0) seating.Show(all[random.Next(all.Length)]);
+                Room room = Rooms.All[random.Next(Rooms.All.Count)]; bool jumble = random.Next(2) == 0; PlanWindow window = K0Window(K0Windows[random.Next(K0Windows.Length)]);
+                seating.Take(plans.Lay(plans.Fit(plans.Of(room, jumble), window, stands: has.Contains), window, style, has.Contains)); string where = $"{name}, {room}, {window}: ";
+                string[] stand = seating.Now.SelectMany(seat => seat.Parts).ToArray(); Equal(stand.Length, stand.Distinct().Count(), where + "a part stands twice: " + string.Join(", ", stand.GroupBy(part => part).Where(part => part.Count() > 1).Select(part => part.Key)));
+                Check(has.SetEquals(stand), where + "a part stands nowhere: " + string.Join(", ", has.Except(stand)) + "; or one that is not there: " + string.Join(", ", stand.Except(has)));
+                Equal(seating.Now.Select(seat => seat.Key).Distinct().Count(), seating.Now.Count, where + "two seats of one name"); Check(seating.Now.Count(seat => seat.Drawer && seat.Open) <= 1, where + "two drawers are open");
+                foreach (SeatNow seat in seating.Now)
+                {
+                    Check((seat.Front == null) == (seat.Parts.Count == 0) && (seat.Front == null || seat.Parts.Contains(seat.Front)), where + seat.Key + " shows " + seat.Front);
+                    if (K0Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer) Check(seat.Parts.Count <= 1, where + "tabs over an opening: " + string.Join(", ", seat.Parts)); if (seat.Parts.Count > 1) tabs++;
+                    if (!seat.Drawer || !seat.Open) continue;
+                    drawers++; PaneRect at = seat.Place.At; Check(!at.IsEmpty && at.X >= 0 && at.Y >= 0 && at.Right <= window.Width && at.Bottom <= window.Height, where + "a drawer outside the window: " + at);
+                }
+                // Whatever the window has can be brought to the front with one act.
+                foreach (string part in has) { seating.Show(part); Check(seating.Shows(part), where + part + " cannot be shown"); }
+            }
+        }
+        Check(tabs > 500 && drawers > 200, $"the walk saw too little: {tabs} seats with tabs, {drawers} open drawers"); var twice = new Seating(); twice.Put(Parts.Steps, K0Seats.Aside); bool refused = false; try { twice.Put(Parts.Steps, K0Seats.Page); } catch (ArgumentException) { refused = true; }
+        Check(refused, "the window takes a part a second time");
+    }
+
+    private static void K0T3ASeatKeepsItsTabAndOneDrawerIsOpen()
+    {
+        PlanSet plans = K0PlainPlans(); PlainStyle style = K0PlainStyle(); var seating = new Seating(); foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Steps, Parts.Piece, Parts.Locks, Parts.Shelf, Parts.History, Parts.Notebook, Parts.Help }) seating.Put(part, Parts.Of(part)!.Seat);
+        void Room(Room room, int width = 1920, int height = 1080) { var window = new PlanWindow(width, height, 1); seating.Take(plans.Lay(plans.Fit(plans.Of(room, false), window, stands: seating.Has), window, style, seating.Has)); }
+        Room(Magic600.Chrome.Room.Solve); Check(seating.Show(Parts.Locks) && seating.Shows(Parts.Locks) && !seating.Shows(Parts.Steps), "a tab does not come to the front"); Check(!seating.Show(Parts.Locks) && !seating.Show("nothing"), "a second press changes something");
+        Room(Magic600.Chrome.Room.Write); Room(Magic600.Chrome.Room.Solve); Check(seating.Shows(Parts.Locks), "a seat forgets its tab when the room changes"); Room(Magic600.Chrome.Room.Solve, 960, 600); Room(Magic600.Chrome.Room.Solve); Check(seating.Shows(Parts.Locks), "a seat forgets its tab in a small window");
+        // Help stands in no plan of Solve: it opens as a drawer over what is there, and another drawer closes it.
+        Check(!seating.Shows(Parts.Help) && seating.Show(Parts.Help) && seating.Shows(Parts.Help), "Help does not open"); string drawer = seating.Drawer!; Check(seating.Of(Parts.Help)!.Place.At is { IsEmpty: false }, "Help has no place"); Check(seating.CloseDrawer() && !seating.Shows(Parts.Help) && seating.Drawer == null && !seating.CloseDrawer(), "the drawer does not close");
+        seating.Show(Parts.Help); seating.Remove(Parts.Help); Check(seating.Drawer != drawer || seating.Of(Parts.Notebook)!.Key == drawer, "an empty drawer stays open");
+    }
+
     // ----- 4: another style -----
 
     // A ring with a hole for the pair, its steps on points of the ring, and a mount of its own. No part is changed for it.
@@ -350,6 +427,54 @@ internal static partial class Program
         var two = new Places(covered.Window, covered.All.Select(place => place.Seat.Id == K0Seats.Views ? place with { At = one } : place).ToArray(), covered.Drawers, ring); Check(two.Faults().Any(fault => fault.Contains("overlap", StringComparison.Ordinal)), "two views in one place pass");
     }
 
+    // A form, and the picture that it bakes, is made for a size and a style and never for a rebuild.
+    private sealed class K0Counting : IPartStyle
+    {
+        private readonly PlainStyle plain = K0PlainStyle(); public int Asked;
+        public string Name => "counting";
+        public IPartForm Form(string part) { Asked++; return plain.Form(part); }
+        public Metrics Of(string part) => plain.Of(part);
+        public Rgb Ink(string part, string role) => plain.Ink(part, role);
+        public Move Move(string name) => plain.Move(name);
+        public Play Play(in SolveEvent of) => plain.Play(of);
+    }
+
+    private static void K0T5AFormIsMadeOnce()
+    {
+        IPartStyle? was = PartStyles.Stands ? PartStyles.Now : null; var one = new K0Counting(); PartStyles.Put(one); var forms = new PartForms(); var size = new PartSize(300, 200);
+        try
+        {
+            PartForms.Made first = forms.Of(Parts.Steps, size); for (int i = 0; i < 50; i++) Check(ReferenceEquals(forms.Of(Parts.Steps, size), first), "a rebuild makes a form anew"); Equal((one.Asked, forms.Count), (1, 1), "forms asked for");
+            PartForms.Made wide = forms.Of(Parts.Steps, new(400, 200)); Check(!ReferenceEquals(wide, first) && ReferenceEquals(wide.Form, first.Form) && wide.Outline.Contains(350, 100) && !first.Outline.Contains(350, 100), "another size"); Equal(one.Asked, 1, "another size asks for another form");
+            forms.Of(Parts.Piece, size); PartStyles.Put(new K0Counting()); Check(!ReferenceEquals(forms.Of(Parts.Steps, new(400, 200)).Form, first.Form), "another style keeps the old form"); Equal(forms.Count, 4);
+        }
+        finally { PartStyles.Put(was ?? K0PlainStyle()); }
+    }
+
+    // The ground covers all of an opening that lies outside the outline of its view, and nothing of the view.
+    private static void K0T5TheGroundLiesBesideAnOutline()
+    {
+        var size = new PartSize(240, 170); PartOutline Round(int corners) => new(Enumerable.Range(0, corners).Select(i => new PartPoint(120 + 118 * MathF.Cos(i * MathF.Tau / corners), 85 + 83 * MathF.Sin(i * MathF.Tau / corners))).ToArray());
+        var star = new PartOutline(Enumerable.Range(0, 10).Select(i => new PartPoint(120 + (i % 2 == 0 ? 118 : 50) * MathF.Cos(i * MathF.Tau / 10 + .3f), 85 + (i % 2 == 0 ? 83 : 30) * MathF.Sin(i * MathF.Tau / 10 + .3f))).ToArray());
+        foreach (PartOutline outline in new[] { Round(64), Round(3), star, new PartOutline(new PartPoint[] { new(20, 10), new(200, 10), new(200, 150), new(20, 150) }) })
+        {
+            var ground = new bool[size.Width, size.Height]; foreach (PaneRect piece in outline.Outside(size)) for (int x = piece.X; x < piece.Right; x++) for (int y = piece.Y; y < piece.Bottom; y++) { Check(!ground[x, y], $"{x},{y} is covered twice"); ground[x, y] = true; }
+            for (int x = 0; x < size.Width; x++) for (int y = 0; y < size.Height; y++) Check(ground[x, y] != outline.Contains(x + .5f, y + .5f), $"{x},{y}: the ground and the view disagree");
+        }
+        Check(PartOutline.Box(size).IsBox(size) && PartOutline.Box(size).Outside(size).Count == 0 && !PartOutline.Box(size).IsBox(new(240, 171)), "a box has ground beside it"); Check(new PartOutline(Array.Empty<PartPoint>()).Outside(size).Sum(piece => piece.Width * piece.Height) == 240 * 170, "a view without an outline shows");
+    }
+
+    // What the shell does with the frame's answers; how the frame moves a part is the headless lane's (app/Live/K0SeatsUi.cs).
+    private static void K0T5TheShellAsksTheFrame()
+    {
+        const string shell = "renderer/shell/project/"; string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), chrome = Repo(shell + "ShellChrome.cs"), window = Repo(shell + "Shell.cs");
+        string at = window.Substring(window.IndexOf("ulong? ViewAt(Vector2", StringComparison.Ordinal), 900); Check(at.IndexOf("_chrome?.Frame.OnGround(point) == true", StringComparison.Ordinal) is > 0 and var ground && ground < at.IndexOf("InOpening(point)", StringComparison.Ordinal), "a press beside a view's outline is a press on the view");
+        Check(Repo(shell + "ShellAdapters.Overlay.cs").Contains("seat.Frame.SafeLook = Session.SafeMode;", StringComparison.Ordinal), "safe mode keeps the style"); Check(frame.Contains("if (dirty && !PartKeep.Composing(GetViewport())) Flush();", StringComparison.Ordinal), "a layout cuts off an input method");
+        Check(chrome.IndexOf("ShellParts.Bring(this);", StringComparison.Ordinal) is > 0 and var bring && bring < chrome.IndexOf("frame.SelectWorkspace(frame.Workspaces.Order[0]);", StringComparison.Ordinal), "the parts come after the first layout");
+        // One place hands a part to the frame: a package adds a line to the shell's table and changes nothing else.
+        foreach (string file in Directory.GetFiles(FileAt("../../" + shell), "*.cs", SearchOption.TopDirectoryOnly)) if (Path.GetFileName(file) != "ShellParts.cs") Check(!File.ReadAllText(file).Contains("rame.Put(", StringComparison.Ordinal), Path.GetFileName(file) + " puts a part into the window");
+    }
+
     // ----- the small models -----
 
     private static void K0RoomsKeepTheirOldIds()
@@ -370,6 +495,7 @@ internal static partial class Program
         var needs = new Needs(); var told = new List<string>(); needs.Came += (part, why) => told.Add(part + ": " + why); int changed = 0; needs.Changed += () => changed++;
         needs.Put(new K0Part(Parts.Steps)); needs.Put(new K0Part(Parts.Locks) { Need = new(SolveKind.LockSet, "Locks: you locked an orbit") }); needs.Put(Parts.Repairs, new(SolveKind.PreviewShown, "Repairs: a twist is prepared"));
         Check(needs.Has(Parts.Steps) && !needs.Has(Parts.Locks) && !needs.Has("no such part"), "what is there from the start");
+        Check(needs.Waits(Parts.Locks) && !needs.Waits(Parts.Steps) && !needs.Waits(Parts.Shelf), "a part that said nothing of when it comes is gone without a word");
         needs.Happened(K0Event(SolveKind.LockSet)); needs.Happened(K0Event(SolveKind.LockSet)); Sequence(told, new[] { "locks: Locks: you locked an orbit" }, "a part comes once, with its line"); Check(needs.Has(Parts.Locks) && changed == 1, "the part did not come");
         // A key that reaches a part shows it; nothing says "not yet".
         needs.Reach(Parts.Repairs); needs.Reach(Parts.Steps); Check(needs.Has(Parts.Repairs) && told.Count == 2, "a key did not bring the part"); string kept = needs.Store();

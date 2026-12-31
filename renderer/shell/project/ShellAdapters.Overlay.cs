@@ -67,6 +67,8 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         RenderingServer.FramePostDraw += Session.Drawn;
         seat.Frame.Dragged += Session.Dragged;
         Session.Attach(this);
+        // K0: safe mode is the style `plain`, without a layer.
+        seat.Frame.SafeLook = Session.SafeMode;
         // Q1.4: the band above the views says it. What is not in use now can only come with another start.
         seat.Frame.States.Say(Special.SafeMode, StateBand.SafeMode(Session.SafeMode, OverlaySession.SafeModeLine), () => seat.Frame.RunRow(SessionLifecycle.Exit));
         if (Session.Off is not null)

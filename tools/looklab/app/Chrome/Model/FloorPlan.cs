@@ -423,6 +423,22 @@ public sealed class Places
         return new PartPoint(place.At.X + at.X, place.At.Y + at.Y);
     }
 
+    // Where the drawer of a seat lies while it is open: at the edge that the seat belongs to, over what stands there, with the size that its part
+    // would like as far as the window has it. It never covers the bar, the keys or the band.
+    public PaneRect DrawerAt(string seat, PartSize wants)
+    {
+        int top = All.Where(place => place.Seat.Id == Seats.Bar && place.At.Y <= Window.Y).Select(place => place.At.Bottom).DefaultIfEmpty(Window.Y).Max(), low = All.Where(place => place.Seat.Id == Seats.Keys && place.At.Bottom >= Window.Bottom).Select(place => place.At.Y).DefaultIfEmpty(Window.Bottom).Min();
+        int high = Math.Max(0, low - top), wide = Window.Width, width = Math.Min(wants.Width, wide * 2 / 3), height = Math.Min(wants.Height, high * 2 / 3);
+        return seat switch
+        {
+            Seats.Lookup => new PaneRect(Window.X, top, width, high),
+            Seats.Under or Seats.Third or Seats.Corner => new PaneRect(Window.X, low - height, wide, height),
+            Seats.Page or Seats.Views => new PaneRect(Window.X + (wide - width) / 2, top, width, high),
+            Seats.Over => new PaneRect(Window.X, top, wide, height),
+            _ => new PaneRect(Window.Right - width, top, width, high),
+        };
+    }
+
     // The rules that only a layout shows. The core refuses a whole frame when two openings overlap, so this is asked before it is.
     public IReadOnlyList<string> Faults()
     {

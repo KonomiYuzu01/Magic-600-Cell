@@ -23,6 +23,9 @@ public sealed class Needs
 
     public bool Has(string part) => All || came.Contains(part) || needs.TryGetValue(part, out PartNeed? need) && need.First == null;
 
+    // Whether the window leaves the part out for now. One that said nothing of when it comes waits for nothing: it must not be gone without a word.
+    public bool Waits(string part) => needs.ContainsKey(part) && !Has(part);
+
     // Something happened in the solve. Told twice, it brings a part once.
     public void Happened(in SolveEvent of)
     {

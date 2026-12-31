@@ -24,6 +24,41 @@ public sealed record PartOutline(IReadOnlyList<PartPoint> Corners)
         }
         return inside;
     }
+
+    public bool IsBox(PartSize size) => Corners.Count == 4 && Corners.All(at => (at.X == 0 || at.X == size.Width) && (at.Y == 0 || at.Y == size.Height)) && Corners.Distinct().Count() == 4;
+
+    // The ground beside the outline within its box: every pixel whose middle lies outside, each once, in as few boxes as rows that differ.
+    public IReadOnlyList<PaneRect> Outside(PartSize size)
+    {
+        if (IsBox(size)) return Array.Empty<PaneRect>();
+        var ground = new List<PaneRect>(); var above = new List<(int From, int To)>(); int since = 0;
+        for (int y = 0; y <= size.Height; y++)
+        {
+            var row = new List<(int From, int To)>();
+            if (y < size.Height)
+            {
+                float at = y + .5f; var cuts = new List<float>();
+                for (int i = 0, j = Corners.Count - 1; i < Corners.Count; j = i++)
+                {
+                    PartPoint a = Corners[i], b = Corners[j];
+                    if (a.Y > at != b.Y > at) cuts.Add((b.X - a.X) * (at - a.Y) / (b.Y - a.Y) + a.X);
+                }
+                cuts.Sort(); int x = 0;
+                for (int i = 0; i + 1 < cuts.Count; i += 2)
+                {
+                    int from = Math.Clamp((int)Math.Ceiling(cuts[i] - .5f), 0, size.Width), to = Math.Clamp((int)Math.Ceiling(cuts[i + 1] - .5f), 0, size.Width);
+                    if (to <= from) continue;
+                    if (from > x) row.Add((x, from));
+                    x = to;
+                }
+                if (x < size.Width) row.Add((x, size.Width));
+            }
+            if (y > 0 && y < size.Height && row.SequenceEqual(above)) continue;
+            foreach (var (from, to) in above) ground.Add(new PaneRect(from, since, to - from, y - since));
+            (above, since) = (row, y);
+        }
+        return ground;
+    }
 }
 
 // Several hold at once. The part says which, the form says how they look, and none shows by colour alone.
