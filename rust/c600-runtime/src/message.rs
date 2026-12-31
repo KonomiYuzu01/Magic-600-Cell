@@ -1,10 +1,11 @@
 //! The messages of the runtime protocol (draft `c600-rt1-wire-1`, KI.15's RT1 message hole) and [`SCHEMA`], their
 //! complete field list.
 //!
-//! Parent to child: `run` (one job), `answer` (the reply to one forwarded call) and `cancel` (an interruption of the
-//! current run). Child to parent: `hello` (once, at start), `call` (one forwarded host call) and `done` (the end of
-//! the current run). No message has a field for a user-action token or any other authority: a token never reaches the
-//! runtime (KN5.15), and `tests/protocol.rs` holds every message against [`SCHEMA`].
+//! Parent to child: `run` (one job), `answer` (the reply to one forwarded call), `cancel` (an interruption of the
+//! current run) and `hold` (the current run stands still, or goes on). Child to parent: `hello` (once, at start), `call`
+//! (one forwarded host call) and `done` (the end of the current run). No message has a field for a user-action token or
+//! any other authority: a token never reaches the runtime (KN5.15), and `tests/protocol.rs` holds every message against
+//! [`SCHEMA`].
 
 use std::collections::BTreeSet;
 
@@ -25,6 +26,7 @@ pub mod kind {
     pub const RUN: u8 = 0x01;
     pub const ANSWER: u8 = 0x02;
     pub const CANCEL: u8 = 0x03;
+    pub const HOLD: u8 = 0x04;
     pub const HELLO: u8 = 0x81;
     pub const CALL: u8 = 0x82;
     pub const DONE: u8 = 0x83;
@@ -71,7 +73,7 @@ const REQUEST_FIELDS: [&str; 27] = [
 
 /// Every message and field of the protocol. Values and IR types inside a field are data, not fields: a value has no
 /// variant that holds an authority, and a type is a signature.
-pub const SCHEMA: [MessageSchema; 6] = [
+pub const SCHEMA: [MessageSchema; 7] = [
     MessageSchema {
         name: "run",
         kind: kind::RUN,
@@ -82,6 +84,7 @@ pub const SCHEMA: [MessageSchema; 6] = [
             "sources",
             "args",
             "limits",
+            "shares",
             "tariffs",
             "draft",
             "seed",
@@ -107,9 +110,11 @@ pub const SCHEMA: [MessageSchema; 6] = [
             "answer.delivered",
             "answer.refused.code",
             "answer.refused_with_fact",
+            "answer.more",
         ],
     },
     MessageSchema { name: "cancel", kind: kind::CANCEL, fields: &["run", "why"] },
+    MessageSchema { name: "hold", kind: kind::HOLD, fields: &["run", "still"] },
     MessageSchema { name: "hello", kind: kind::HELLO, fields: &["protocol", "ir", "contract"] },
     MessageSchema {
         name: "call",
@@ -121,6 +126,7 @@ pub const SCHEMA: [MessageSchema; 6] = [
             "call.tariff",
             "call.perform",
             "call.sink",
+            "call.more",
             REQUEST_FIELDS[0],
             REQUEST_FIELDS[1],
             REQUEST_FIELDS[2],
@@ -241,14 +247,31 @@ pub enum Answer {
         code: String,
         fact: FailedFact,
     },
+    /// Whether the run gets another share of steps (`c600_run::interp::Host::more`).
+    More(bool),
 }
 
 /// A message the child reads.
 #[derive(Debug)]
 pub enum ToChild {
-    Run { run: u64, job: Job },
-    Answer { run: u64, call: u64, answer: Answer },
-    Cancel { run: u64, why: Interruption },
+    Run {
+        run: u64,
+        job: Job,
+    },
+    Answer {
+        run: u64,
+        call: u64,
+        answer: Answer,
+    },
+    Cancel {
+        run: u64,
+        why: Interruption,
+    },
+    /// The run stands still before its next operation, or goes on from there (KN7.10, OV-11).
+    Hold {
+        run: u64,
+        still: bool,
+    },
 }
 
 pub fn encode_run(run: u64, job: &Job, e: &mut Enc) -> Result<(), Unencodable> {
@@ -272,6 +295,8 @@ pub fn encode_run(run: u64, job: &Job, e: &mut Enc) -> Result<(), Unencodable> {
     let o = &job.options;
     e.field("limits");
     codec::encode_amounts(&o.limits, e);
+    e.field("shares");
+    e.u64(o.shares);
     e.field("tariffs");
     codec::encode_tariffs(&o.tariffs, e);
     e.field("draft");
@@ -420,6 +445,11 @@ pub fn encode_answer(run: u64, call: u64, answer: &Answer, e: &mut Enc) -> Resul
             e.text(code);
             codec::encode_failed_fact(fact, e);
         }
+        Answer::More(more) => {
+            e.field("answer.more");
+            e.u8(5);
+            e.bool(*more);
+        }
     }
     Ok(())
 }
@@ -430,6 +460,14 @@ pub fn encode_cancel(run: u64, why: Interruption, e: &mut Enc) {
     e.u64(run);
     e.field("why");
     e.u8(codec::interruption_code(why));
+}
+
+pub fn encode_hold(run: u64, still: bool, e: &mut Enc) {
+    start(e, kind::HOLD);
+    e.field("run");
+    e.u64(run);
+    e.field("still");
+    e.bool(still);
 }
 
 fn header(d: &mut Dec) -> Result<u8, Malformed> {
@@ -451,6 +489,7 @@ pub fn decode_to_child(bytes: &[u8]) -> Result<ToChild, Malformed> {
             let n = d.count(1)?;
             let args = (0..n).map(|_| codec::decode_value(&mut d)).collect::<Result<Vec<_>, _>>()?;
             let limits = codec::decode_amounts(&mut d)?;
+            let shares = d.u64()?;
             let tariffs = codec::decode_tariffs(&mut d)?;
             let draft = codec::decode_draft(&mut d)?;
             let seed = match d.u8()? {
@@ -515,6 +554,7 @@ pub fn decode_to_child(bytes: &[u8]) -> Result<ToChild, Malformed> {
                 built_in,
                 menu,
                 relation,
+                shares,
             };
             ToChild::Run { run, job: Job { sources, module, entry, args, options } }
         }
@@ -527,11 +567,13 @@ pub fn decode_to_child(bytes: &[u8]) -> Result<ToChild, Malformed> {
                 2 => Answer::Delivered,
                 3 => Answer::Refused(d.text()?.to_string()),
                 4 => Answer::RefusedWithFact { code: d.text()?.to_string(), fact: codec::decode_failed_fact(&mut d)? },
+                5 => Answer::More(d.bool()?),
                 _ => return Err(Malformed::new("an unknown answer")),
             };
             ToChild::Answer { run, call, answer }
         }
         kind::CANCEL => ToChild::Cancel { run: d.u64()?, why: codec::interruption_from(d.u8()?)? },
+        kind::HOLD => ToChild::Hold { run: d.u64()?, still: d.bool()? },
         _ => return Err(Malformed::new("a message kind the child does not read")),
     };
     d.end()?;
@@ -546,6 +588,8 @@ pub enum Call<'a> {
     Tariff(&'a Request<'a>),
     Perform(&'a Request<'a>),
     Sink(&'a Sink<'a>, &'a Value, &'a [u8]),
+    /// The run stands at its step limit and has had this many shares (`c600_run::interp::Host::more`).
+    More(u64),
 }
 
 /// A host call as the parent receives it.
@@ -554,6 +598,7 @@ pub enum Forwarded {
     Tariff(OwnedRequest),
     Perform(OwnedRequest),
     Sink(OwnedSink, Value, Vec<u8>),
+    More(u64),
 }
 
 /// A message the parent reads. `digest` is the SHA-256 of a call's request bytes (everything after `ack`), which
@@ -602,6 +647,11 @@ pub fn encode_call(run: u64, call: u64, ack: u64, c: &Call, e: &mut Enc) -> Resu
             codec::encode_value(v, e)?;
             e.field("sink.bytes");
             e.bytes(bytes);
+        }
+        Call::More(given) => {
+            e.field("call.more");
+            e.u8(3);
+            e.u64(*given);
         }
     }
     Ok(())
@@ -688,6 +738,7 @@ pub fn decode_to_parent(bytes: &[u8], codes: &Codes) -> Result<ToParent, Malform
                     let value = codec::decode_value(&mut d)?;
                     Forwarded::Sink(sink, value, d.bytes()?.to_vec())
                 }
+                3 => Forwarded::More(d.u64()?),
                 _ => return Err(Malformed::new("an unknown call")),
             };
             ToParent::Call { run, call, ack, digest, forwarded }

@@ -135,10 +135,13 @@ fn samples() -> Vec<Enc> {
             code: "KN2:input.rotation_request_malformed".into(),
             fact: FailedFact::MalformedField { field: "request.token.0".into() },
         },
+        Answer::More(true),
     ] {
         out.push(recorded(|e| message::encode_answer(1, 1, &a, e).unwrap()));
     }
     out.push(recorded(|e| message::encode_cancel(1, Interruption::ByUser, e)));
+    out.push(recorded(|e| message::encode_hold(1, true, e)));
+    out.push(recorded(|e| message::encode_call(1, 1, 0, &Call::More(2), e).unwrap()));
     out.push(recorded(message::encode_hello));
     for r in &requests {
         out.push(recorded(|e| message::encode_call(1, 1, 0, &Call::Tariff(r), e).unwrap()));

@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use c600_run::boundary::{Answer, Boundary, Capture, Context, Pins, Shown, Store};
-use c600_run::interp::{self, Host, Loaded, Options, Request, RowTariff, Run, Sink};
+use c600_run::interp::{self, Host, Limit, Loaded, Options, Request, RowTariff, Run, Sink};
 use c600_run::menu::{MenuAlphabet, MenuIdentity};
 use c600_run::provenance::{self, field, hex, Json, Producer, Profile};
 use c600_run::value::{MenuWord, Value};
@@ -221,6 +221,10 @@ impl Host for Outer<'_> {
         self.boundary.tariff(request)
     }
 
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        self.boundary.more(limit, given)
+    }
+
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
         if !request.is_proposal() {
             return self.boundary.perform(request);
@@ -253,6 +257,10 @@ struct Split<'a> {
 impl Host for Split<'_> {
     fn tariff(&mut self, request: &Request) -> Result<RowTariff, &'static str> {
         self.engine.tariff(request)
+    }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        self.engine.more(limit, given)
     }
 
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {

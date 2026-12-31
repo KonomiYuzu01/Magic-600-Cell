@@ -582,6 +582,7 @@ impl Replayer {
             sources: Some(&executed),
             menu: self.menu.as_deref(),
             relation,
+            shares: 0,
         };
         let mut host = Replaying::new(&record.events);
         let run = loaded

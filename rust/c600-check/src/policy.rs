@@ -636,7 +636,7 @@ pub fn admit_on(
     // A state that is read in portions is read for observation only (owner, 31 December 2026, Q11.3).
     let in_portions = reached.record_reads.iter().any(|row| table.in_portions.contains(*row));
     let observes_only = "a program that reads the state in portions prepares no preview and returns or writes no word: \
-                         name the pieces or slots that it needs instead (LG3.13, BND.39, OV-7)";
+                         name the pieces or slots that it needs instead (LG3.13, BND.39, OV-10)";
     if separation.prepares_previews {
         // Version 3's exception opens reads of the state, and nothing else that separation keeps from a preview: what a
         // run learns from its own preview (BND.42), a declassifier's result, an observation row of the jumbled solve, and

@@ -68,7 +68,7 @@ use std::sync::Arc;
 
 use c600_digest::sha256;
 
-use crate::interp::{Host, Refusal, Request, RowTariff, Sink};
+use crate::interp::{Host, Limit, Refusal, Request, RowTariff, Sink};
 use crate::menu::{MenuIdentity, INCOMPATIBLE_ALPHABET};
 use crate::meter::code::NOT_GRANTED;
 use crate::provenance::{self, field, Author, Pin, Producer, Profile, INCOMPATIBLE};
@@ -504,6 +504,10 @@ impl Host for Boundary<'_> {
             _ => {}
         }
         self.engine.tariff(request)
+    }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        self.engine.more(limit, given)
     }
 
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {

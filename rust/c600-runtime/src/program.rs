@@ -71,11 +71,13 @@ pub struct JobOptions {
     /// The independence relation the run pins for its trace keys (LB1.10; LP2 draft):
     /// `c600_run::interp::Options::relation`.
     pub relation: Option<Relation>,
+    /// The shares of steps that the run takes without asking: `c600_run::interp::Options::shares` (OV-11).
+    pub shares: u64,
 }
 
 impl JobOptions {
     /// Test tariffs, rows kept, no seed, the tool-authoring profile, no capability, the interim policy, source ranges
-    /// on, no built-in column, no menu alphabet and no trace relation.
+    /// on, no built-in column, no menu alphabet, no trace relation and no share.
     pub fn new(limits: Amounts) -> JobOptions {
         JobOptions {
             limits,
@@ -91,6 +93,7 @@ impl JobOptions {
             built_in: None,
             menu: None,
             relation: None,
+            shares: 0,
         }
     }
 }
@@ -307,6 +310,7 @@ fn compile_and_run(job: &Job, host: &mut dyn Host, cancel: Option<&dyn Cancel>) 
         sources: if o.source_ranges { Some(&ranges) } else { None },
         menu: o.menu.as_ref(),
         relation: o.relation.as_ref(),
+        shares: o.shares,
     };
     match loaded.run(&job.module, &job.entry, job.args.clone(), host, &options) {
         Ok(run) => Ended::Ran(run),

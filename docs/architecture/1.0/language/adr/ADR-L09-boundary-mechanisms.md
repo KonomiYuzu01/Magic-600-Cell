@@ -192,4 +192,4 @@ Under ADR-L09.6 and the owner's pick Q9.5 (owner, 31 December 2026:
 [version 3](../../../../language/policy.md) (`table-v3.json`). Each class row states `reads_and_prepares`: `full` for
 `own`, `never` for every other class. The base tier stays `base-tier-v2.json`, byte for byte. The loader takes version 3
 and version 2, and version 2 keeps its identity and its verdicts. Its key `in_portions` names the rows whose portions are for observation
-only (Q11.3). Overlays OV-6 and OV-7 have the reading.
+only (Q11.3). Overlays OV-9 and OV-10 have the reading.

@@ -43,7 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -77,7 +77,7 @@ use c600_module::{
 };
 use c600_overlay::Came;
 use c600_run::boundary::{Answer, Store as RunStore};
-use c600_run::interp::{Host, Request, RowTariff, Sink};
+use c600_run::interp::{Host, Limit, Request, RowTariff, Sink};
 use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
 use c600_run::meter::Interruption;
 use c600_run::provenance::{self, field, Author, Profile};
@@ -441,9 +441,12 @@ impl Basis {
 
     /// What of `now` is not what the run started on, in words; a change of its own script counts when `document` says so.
     pub(crate) fn changed(&self, now: &Basis, document: bool) -> Option<LayerError> {
-        let what = if let Some(stale) = run_is_stale(&self.revision, &now.revision) {
-            return Some(stale);
-        } else if self.profile != now.profile {
+        run_is_stale(&self.revision, &now.revision).or_else(|| self.beside(now, document))
+    }
+
+    /// As [`Basis::changed`], of what is not the state's own revision.
+    fn beside(&self, now: &Basis, document: bool) -> Option<LayerError> {
+        let what = if self.profile != now.profile {
             "profile"
         } else if document && self.text(self.script.as_deref()) != now.text(self.script.as_deref()) {
             "document"
@@ -494,11 +497,27 @@ struct Flight {
     /// What the ended run left, while a worker computes the preview of its word. The run goes on until the preview is there or
     /// is none, so its end says which.
     waiting: Option<Box<Waiting>>,
+    /// Where the run stands, or stood.
+    stands: Box<Standing>,
     messages: Receiver<Message>,
     /// Whether the run has published a drawing, whatever became of it.
     published: Arc<AtomicBool>,
     stop: Arc<Stop>,
     bench: Bench,
+}
+
+impl Flight {
+    /// Where the run stands, for the panel, with the number of the share that a press gives.
+    fn stands(&self) -> Json {
+        self.stands.question.as_ref().map_or(Json::Null, |question| {
+            let [steps, time] = self.stop.shares();
+            json::object([
+                ("limit", text(if question.limit == Limit::Steps { "steps" } else { "time" })),
+                ("share", Json::Int((steps + time + 1) as i64)),
+                ("detail", text(question.words.clone())),
+            ])
+        })
+    }
 }
 
 impl Drop for Flight {
@@ -520,6 +539,27 @@ struct Waiting {
     word: RunWord,
 }
 
+/// A run at a limit of its own (KN7.7, KN7.10; OV-11; owner, 31 December 2026). It keeps what it has and does nothing, and
+/// each press of the solver gives it one more share ([`m6h_run_share`]). Its thread waits for the answer and holds nothing of
+/// the session, so the solver turns, saves and closes as ever.
+#[derive(Default)]
+struct Standing {
+    /// The question that the run waits for.
+    question: Option<Question>,
+    /// Whether the run has stood: from then on a turn does not end it (`CommandLayer::let_stand`).
+    stood: bool,
+    /// Whether the run was ended while it stood: its end is the one of its limit.
+    refused: bool,
+}
+
+struct Question {
+    /// What one run may take, in words.
+    words: String,
+    limit: Limit,
+    /// Dropped without an answer, it is a no.
+    answer: Sender<()>,
+}
+
 /// What a run's thread tells the frame thread.
 enum Message {
     /// A read of the session's journal, which the reading copy does not hold: the frame thread answers it.
@@ -528,6 +568,8 @@ enum Message {
         ty: QTy,
         answer: Sender<Result<Value, &'static str>>,
     },
+    /// The run stands at a limit and asks for another share.
+    Stands(Question),
     End(End),
 }
 
@@ -546,7 +588,7 @@ struct Ran {
     word: Option<Vec<i32>>,
     /// The word for the solver's preview and the digest of its block, when the boundary admitted it.
     offer: Option<(Vec<i32>, [u8; 32])>,
-    /// Why a returned word is no preview: the boundary's refusal.
+    /// Why a returned word is no preview: the boundary's refusal. Of a run that stood, also what has changed since it read.
     withheld: Option<LayerError>,
     /// The changes of the shell that the run staged ([`Collector::finish`]).
     staged: Option<Json>,
@@ -555,6 +597,13 @@ struct Ran {
     /// The view that the run drew.
     drawn: Option<Drawn>,
     store: RunStore,
+}
+
+impl Ran {
+    /// Whether the run only read or drew: it gives no word, asks nothing of the shell and keeps nothing.
+    fn only_shows(&self) -> bool {
+        self.word.is_none() && self.offer.is_none() && self.staged.is_none() && self.store.records.is_empty()
+    }
 }
 
 /// The newest run's status, for the panel.
@@ -903,10 +952,14 @@ impl Programs {
     pub(crate) fn run_answer(&self) -> Json {
         self.run.as_ref().map_or(Json::Null, |run| {
             let (code, detail) = words(run.error.as_ref());
+            let flight = self.flight.as_ref().filter(|flight| flight.job == run.job);
+            let ended = || self.ends.of(run.job).unwrap_or_default();
             json::object([
                 ("job", Json::Int(run.job as i64)),
                 ("row", text(run.row.clone())),
                 ("status", text(run.status)),
+                ("shares", shares_json(flight.map_or_else(ended, |flight| flight.stop.shares()))),
+                ("stands", flight.map_or(Json::Null, Flight::stands)),
                 ("view", run.part.answer()),
                 ("code", code),
                 ("detail", detail),
@@ -978,7 +1031,8 @@ impl Programs {
     ) {
         self.learn(flight);
         let (program, script, filled) = (flight.program.clone(), flight.script.clone(), flight.filled.clone());
-        self.ends.push(RunEnd { job: flight.job, program, script, filled, status, left, why: error.clone() });
+        let shares = flight.stop.shares();
+        self.ends.push(RunEnd { job: flight.job, program, script, filled, shares, status, left, why: error.clone() });
         let error = error.filter(|_| status != "completed");
         let Installed { module, entry, closure, takes, .. } = &flight.program;
         let row = row_id(module, entry);
@@ -1160,6 +1214,30 @@ fn cancelled() -> LayerError {
     LayerError::new(CANCELLED_BY_USER, "the run was cancelled")
 }
 
+/// The shares of steps and of time that a run had.
+fn shares_json([steps, time]: [u64; 2]) -> Json {
+    json::object([("steps", Json::Int(steps as i64)), ("time", Json::Int(time as i64))])
+}
+
+/// Gives the run that stands the share with the number `share`, for one press of the solver. A press for another run, or for
+/// a question that has its answer, gives nothing.
+fn give_share(turns: &mut Turns, job: u64, share: u64) -> Result<(), LayerError> {
+    let refuse = |why: &str| Err(LayerError::new(code::REVISION_CHANGED, why));
+    let live = turns.live_jobs().iter().any(|live| live.job == job);
+    let Some(flight) = turns.programs.flight.as_mut().filter(|flight| live && flight.job == job && !flight.over) else {
+        return refuse("this run does not go on any more");
+    };
+    let [steps, time] = flight.stop.shares();
+    let Some(question) = flight.stands.question.take_if(|_| share == steps + time + 1) else {
+        return refuse("the run does not stand at this question any more");
+    };
+    // Counted before the run goes on, so the record never has fewer than the run.
+    let given = if question.limit == Limit::Steps { &flight.stop.steps } else { &flight.stop.time };
+    given.fetch_add(1, Ordering::SeqCst);
+    let _ = question.answer.send(());
+    Ok(())
+}
+
 /// Looks at the run `flight`, and gives it back while it goes on. Its end is reported to the layer exactly once, also when
 /// the layer ended the job meanwhile: a newer job of the same row waits for that report (LI.23).
 fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, String> {
@@ -1167,16 +1245,23 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
     if !flight.over && !turns.live_jobs().iter().any(|job| job.job == flight.job) {
         // The layer ended the job (`job.stop`, a commit, an undo, a newer job of its row).
         flight.over = true;
-        flight.stop.ask();
+        let stood = flight.stands.question.take().is_some();
         let status = turns.layer()?.outcome(&flight.command, &flight.request).map(|receipt| receipt.status);
-        let (status, error) = match status {
+        match status {
             Some(Status::Cancelled(CancelReason::ReplacedRevision)) => {
+                flight.stop.ask();
                 let now = Basis::of(turns)?;
-                ("void", flight.basis.changed(&now, true))
+                let another = || LayerError::new(code::REVISION_CHANGED, "another solve began, so the result is void");
+                let error = flight.basis.changed(&now, true).unwrap_or_else(another);
+                turns.programs.ended(&flight, "void", Some(error), None, Left::default());
             }
-            _ => ("cancelled", None),
-        };
-        turns.programs.ended(&flight, status, error, None, Left::default());
+            // The solver ended a run that stood. It has its no, and with it the end of its limit, which its thread sends.
+            _ if stood => flight.stands.refused = true,
+            _ => {
+                flight.stop.ask();
+                turns.programs.ended(&flight, "cancelled", None, None, Left::default());
+            }
+        }
     }
     if let Some(waiting) = flight.waiting.take() {
         if flight.over {
@@ -1188,7 +1273,20 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
     loop {
         let ran = match flight.messages.try_recv() {
             Ok(Message::Journal { arg, ty, answer }) => {
-                let _ = answer.send(kernel_rows::journal(turns.layer()?, &arg, &ty));
+                // The journal is the session's own. After a turn it is not the one of the revision that the run reads.
+                let layer = turns.layer()?;
+                let older = flight.stands.stood && run_is_stale(&flight.basis.revision, layer.revision()).is_some();
+                let read = if older { Err(code::REVISION_CHANGED) } else { kernel_rows::journal(layer, &arg, &ty) };
+                let _ = answer.send(read);
+                continue;
+            }
+            Ok(Message::Stands(question)) => {
+                // Without its job in the layer the run is over, and gets no answer but no.
+                if !flight.over {
+                    flight.stands.stood = turns.layer()?.let_stand(flight.job);
+                    flight.stands.question = Some(question);
+                    turns.programs.views.changed();
+                }
                 continue;
             }
             Ok(Message::End(end)) => {
@@ -1208,6 +1306,10 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
             }
         };
         if flight.over {
+            if flight.stands.refused {
+                let error = ran.err().unwrap_or_else(cancelled);
+                turns.programs.ended(&flight, "failed", Some(error), None, Left::default());
+            }
             turns.finish_job(flight.job, Err(cancelled()));
             return Ok(None);
         }
@@ -1225,9 +1327,13 @@ fn look(turns: &mut Turns, program: &Installed) {
 
 /// Why the run `flight` is void now: what it stood on changed, or another text of an import is in use.
 fn void(turns: &mut Turns, flight: &Flight) -> Result<Option<LayerError>, String> {
+    let outdated = outdated(turns, flight);
+    Ok(flight.basis.changed(&Basis::of(turns)?, true).or(outdated))
+}
+
+fn outdated(turns: &mut Turns, flight: &Flight) -> Option<LayerError> {
     look(turns, &flight.program);
-    let stale = flight.basis.changed(&Basis::of(turns)?, true);
-    Ok(stale.or_else(|| flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED)))
+    flight.program.outdated(&turns.programs.bench.stands(), code::REVISION_CHANGED)
 }
 
 /// Ends the run `flight`, which left nothing that counts, with the reason `error`.
@@ -1271,13 +1377,23 @@ fn finish(
     flight: Flight,
     ran: Result<Box<Ran>, LayerError>,
 ) -> Result<Option<Flight>, String> {
-    let ran = match void(turns, &flight)?.map_or(ran, Err) {
+    // A run that stood may have outlived the state that it read. What it shows is told as a value from before the change
+    // ([`track`]), what it would do is refused, and its own limit or error stays its end.
+    let shows = flight.stands.stood && ran.as_ref().map_or(true, |ran| ran.only_shows());
+    let why = match shows {
+        true => outdated(turns, &flight).or(flight.basis.beside(&Basis::of(turns)?, true)),
+        false => void(turns, &flight)?,
+    };
+    let mut ran = match why.map_or(ran, Err) {
         Ok(ran) => ran,
         Err(error) => {
             fail(turns, &flight, error);
             return Ok(None);
         }
     };
+    if shows && ran.withheld.is_none() {
+        ran.withheld = flight.basis.changed(&Basis::of(turns)?, true);
+    }
     if let Some(reader) = &turns.programs.reader {
         reader.keep_run(&ran.store);
     }
@@ -1481,8 +1597,16 @@ fn start(turns: &mut Turns) -> Result<(), String> {
             turns.finish_job(job.job, Err(error.clone()));
             turns.programs.views.failed(&row, &error);
             let (left, why) = (Left::default(), Some(error.clone()));
-            let end =
-                program.map(|program| RunEnd { job: job.job, program, script, filled, status: "failed", left, why });
+            let end = program.map(|program| RunEnd {
+                job: job.job,
+                program,
+                script,
+                filled,
+                shares: [0; 2],
+                status: "failed",
+                left,
+                why,
+            });
             end.into_iter().for_each(|end| turns.programs.ends.push(end));
             ("failed", Some(error))
         }
@@ -1656,6 +1780,7 @@ fn launch(
         launch,
         over,
         waiting: None,
+        stands: Box::default(),
         messages,
         published,
         stop,
@@ -1668,6 +1793,9 @@ fn launch(
 struct Stop {
     /// Whether a stop was asked for. Shared with slow jumble observations so cancellation interrupts them off-thread.
     asked: Arc<AtomicBool>,
+    /// The shares of steps and of time that the solver gave the run: its record of them.
+    steps: AtomicU64,
+    time: AtomicU64,
     held: Mutex<Stopping>,
 }
 
@@ -1689,6 +1817,10 @@ impl Stop {
 
     fn asked(&self) -> bool {
         self.asked.load(Ordering::SeqCst)
+    }
+
+    fn shares(&self) -> [u64; 2] {
+        [&self.steps, &self.time].map(|given| given.load(Ordering::SeqCst))
     }
 
     fn flag(&self) -> Arc<AtomicBool> {
@@ -1816,6 +1948,8 @@ struct Desk<'a> {
     copied: &'a Copied,
     frame: &'a Sender<Message>,
     stop: &'a Stop,
+    /// The run's step budget.
+    steps: u128,
     proposed: bool,
 }
 
@@ -1870,6 +2004,10 @@ impl Host for Desk<'_> {
     fn declared(&mut self, request: &Request) -> Option<QTy> {
         self.bridge.declared(request)
     }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        ask_share(self.frame, self.stop, limit, self.steps, given)
+    }
 }
 
 fn ask_journal(frame: &Sender<Message>, stop: &Stop, arg: &[u8], ty: &QTy) -> Result<Value, &'static str> {
@@ -1885,6 +2023,22 @@ fn ask_journal(frame: &Sender<Message>, stop: &Stop, arg: &[u8], ty: &QTy) -> Re
     }
 }
 
+/// Has the run stand at `limit` until the solver gives it another share, or the run is stopped: whether it gets one. The
+/// answer comes from a press alone ([`give_share`]); no time passes for the run, and nothing answers for the solver.
+fn ask_share(frame: &Sender<Message>, stop: &Stop, limit: Limit, steps: u128, given: u64) -> bool {
+    let (answer, answered) = mpsc::channel();
+    let question = Question { words: why::may_take(limit, steps, given), limit, answer };
+    let mut stands = frame.send(Message::Stands(question)).is_ok();
+    while stands {
+        match answered.recv_timeout(CANCEL_STEP) {
+            Ok(()) => return true,
+            Err(RecvTimeoutError::Timeout) => stands = !stop.asked(),
+            Err(RecvTimeoutError::Disconnected) => stands = false,
+        }
+    }
+    false
+}
+
 /// The engine side for a Jumble-on run: serves the rows of `c600_jumble_tool::rows::Rows` on one immutable copy and
 /// `journal` via the frame thread; refuses Full-only rows, proposals, workspace writes and non-drawing view records.
 struct JumbleDesk<'a> {
@@ -1892,6 +2046,8 @@ struct JumbleDesk<'a> {
     pad: Pad,
     frame: &'a Sender<Message>,
     stop: &'a Stop,
+    /// The run's step budget.
+    steps: u128,
     refused_action: bool,
 }
 
@@ -1949,6 +2105,10 @@ impl Host for JumbleDesk<'_> {
     fn declared(&mut self, request: &Request) -> Option<QTy> {
         self.rows.declared(request)
     }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        ask_share(self.frame, self.stop, limit, self.steps, given)
+    }
 }
 
 fn has_word(value: &Value) -> bool {
@@ -1965,7 +2125,7 @@ fn has_word(value: &Value) -> bool {
     false
 }
 
-/// Why a word that comes from a read of the state is no preview (LG3.13, BND.39; OV-6).
+/// Why a word that comes from a read of the state is no preview (LG3.13, BND.39; OV-9).
 const KEPT_APART: &str = "this word comes from a read of the state by a tool that is not your own, so it is no preview: \
     a tool that you write yourself may do both";
 
@@ -1994,7 +2154,16 @@ fn execute(
         None => (None, None),
     };
     let bridge = copied.bridge(&mut layer, &run.run).with_setups(setups).with_budget(budget);
-    let desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
+    let desk = Desk {
+        bridge,
+        changes: Collector::default(),
+        pad,
+        copied,
+        frame,
+        stop,
+        steps: run.limits.steps,
+        proposed: false,
+    };
     let mut desk = Watched::new(desk);
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
@@ -2003,9 +2172,10 @@ fn execute(
     }
     // A stop from here on finds it at its next step.
     stop.lock().canceller = runtime.canceller();
-    started.map_err(|fault| stopped(Cause::Lost(fault)))?;
+    started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
     let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
-    let job = BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused)))?;
+    let job =
+        BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {
         session: &run.session,
         menu: run.menu.as_ref(),
@@ -2028,7 +2198,7 @@ fn execute(
     });
     let bound = ended.map_err(|halt| match halt {
         Halt::Refused(refusal) => LayerError::new(refusal.code, refusal.detail),
-        Halt::Executor(halted) => stopped(halted.cause),
+        Halt::Executor(halted) => stopped(halted.cause, stop),
     })?;
     let (ran, shown, end, apart) =
         (bound.outcome.run, bound.outcome.shell, bound.outcome.block, bound.outcome.separated);
@@ -2114,16 +2284,17 @@ fn execute_jumbled(
     let rows =
         JumbleRows::on_copy(&jumbled.exact, &jumbled.derived, &copied.revision, copied.policy, jumbled.protect.clone())
             .with_cancel(stop.flag());
-    let mut desk = Watched::new(JumbleDesk { rows, pad, frame, stop, refused_action: false });
+    let mut desk = Watched::new(JumbleDesk { rows, pad, frame, stop, steps: run.limits.steps, refused_action: false });
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
     if stop.asked() {
         return Err(cancelled());
     }
     stop.lock().canceller = runtime.canceller();
-    started.map_err(|fault| stopped(Cause::Lost(fault)))?;
+    started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
     let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
-    let job = BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused)))?;
+    let job =
+        BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {
         session: &run.session,
         menu: run.menu.as_ref(),
@@ -2141,7 +2312,7 @@ fn execute_jumbled(
     });
     let bound = ended.map_err(|halt| match halt {
         Halt::Refused(refusal) => LayerError::new(refusal.code, refusal.detail),
-        Halt::Executor(halted) => stopped(halted.cause),
+        Halt::Executor(halted) => stopped(halted.cause, stop),
     })?;
     let (ran, shown) = (bound.outcome.run, bound.outcome.shell);
     let (mut desk, met) = desk.ended(&ran.summary);
@@ -2236,13 +2407,13 @@ fn words_in(value: &Value) -> Vec<String> {
 }
 
 /// The error of a run that left no interpreter run.
-fn stopped(cause: Cause) -> LayerError {
+fn stopped(cause: Cause, stop: &Stop) -> LayerError {
     match cause {
         Cause::Refused(refused) => {
             let code = refused.codes.first().and_then(|code| intern(code).ok()).unwrap_or(RUNTIME_LOST);
             LayerError::new(code, format!("refused at the {} stage: {}", stage_name(refused.stage), refused.detail))
         }
-        Cause::Lost(fault) => why::lost(fault),
+        Cause::Lost(fault) => why::lost(fault, stop.shares()[1]),
         Cause::OtherSource => LayerError::new(RUNTIME_LOST, "the runtime was handed another source"),
     }
 }
@@ -2383,7 +2554,10 @@ pub unsafe extern "C" fn m6h_program_text(
 /// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
 /// that another session's answer never has, and `run` and `result` are null before the first.
 ///
-/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running` (also while the preview of its word is
+/// - `run` is `{"job", "row", "status", "shares", "stands", "view", "code", "detail"}`. `shares` is `{"steps", "time"}`, how many
+///   shares of its limits the solver gave the run; a repeat needs as many of steps. `stands` is null, or
+///   `{"limit", "share", "detail"}` while the run stands at the limit `steps` or `time`: the number that [`m6h_run_share`] takes
+///   for one more share, and what one run may take, in words. `status` is `running` (also while the run stands, and while the preview of its word is
 ///   computed), `completed`, `failed`, `cancelled`, `void` (the run's script, session, mode, state, protection or profile
 ///   changed while it ran) or `asks` (nothing ran, since the script
 ///   waits for its inputs first: [`inputs`]), with the code and reason of a failed or void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
@@ -2420,7 +2594,7 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
 
 /// The ends of the open session's last runs after the one with the number `after`, `{"version", "session", "ends"}`, the
 /// oldest first. `after` is a number of the session `session` (as [`m6h_program_result`] names it); of another open session
-/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "status", "output", "type", "cut",
+/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "shares", "status", "output", "type", "cut",
 /// "code", "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
 /// the program and `script` its file's name at the run's start, or null; `inputs` are those that the solver gave the run, as
 /// `[name, number]`; `output` is what a completed run left, without the
@@ -2441,6 +2615,25 @@ pub unsafe extern "C" fn m6h_program_ends(handle: *mut ShellHost, session: u64, 
             let (version, session) = (Json::Int(PROGRAMS_VERSION), Json::Int(programs.session as i64));
             shell.answer = json::object([("version", version), ("session", session), ("ends", ends)]).canonical();
             Ok(())
+        })
+    }
+}
+
+/// Gives the run `job` that stands at a limit one more share of it, for one press of the solver (OV-11). `share` is the number
+/// that [`m6h_program_result`] names in the run's `stands`, so a press that was meant for an earlier question gives nothing.
+/// Any other number, another run and a run that does not stand answer [`M6H_E_HOST`] with the reason. Nothing else gives a
+/// share. `job.stop` ends a run that stands, with the end of its limit.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_run_share(handle: *mut ShellHost, job: u64, share: u64) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let given = give_share(shell.turns()?, job, share);
+            given.map_err(|error| (M6H_E_HOST, format!("{}: {}", error.code, error.detail)))
         })
     }
 }
