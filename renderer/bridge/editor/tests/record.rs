@@ -15,6 +15,7 @@ use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_shell_editor::{M6E_E_REFUSED, M6E_OK};
+use c600_shell_host::own_views::m6h_own_view_hold;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::{fixture, M6H_OK};
 use driver::*;
@@ -66,6 +67,17 @@ impl Place {
         let digest = text(&sha256_hex(source.as_bytes()));
         let entry = entries.iter().find(|entry| entry.as_array().unwrap()[0] == digest)?;
         Some(Value::Array(entry.as_array().unwrap()[1..].to_vec()).canonical())
+    }
+
+    /// Every file of the solve `solve` with its bytes.
+    fn files(&self, solve: &str) -> Vec<(String, Vec<u8>)> {
+        let entries = fs::read_dir(self.0.join(solve)).expect("the solve").filter_map(Result::ok);
+        let files = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()));
+        let mut files: Vec<_> = files
+            .map(|file| (file.file_name().to_string_lossy().into_owned(), fs::read(file.path()).unwrap_or_default()))
+            .collect();
+        files.sort();
+        files
     }
 
     fn lock_at(path: &Path) -> File {
@@ -398,6 +410,141 @@ fn a_save_in_the_frame_of_the_last_letter_is_written_down() {
     let program = place.start();
     assert_eq!(program.class("mine.6cs"), "own");
     assert_eq!(program.class("theirs.6cs"), "imported");
+}
+
+/// What the window keeps of the active version of `program`, whose text came from the script `script`.
+fn kept(program: &Value, author: &str, script: &str) -> String {
+    let digest = sha256_hex(field(program, "text").as_bytes());
+    let fields = [("text", digest.as_str()), ("closure", field(program, "closure")), ("author", author), ("script", script)];
+    object(fields.map(|(key, value)| (key, text(value))).to_vec()).canonical()
+}
+
+/// The check of the kept text `source` in an editor of its own, with the class that the host knows it by; its program.
+fn checked(program: &Program, source: &str) -> Value {
+    let whose = program.host.known(&sha256_hex(source.as_bytes()));
+    let editor = Editor::new();
+    let lineage = whose.get("lineage").expect("the lineage").canonical();
+    editor.set_text(source);
+    assert_eq!(editor.set_fork(field(&whose, "author"), &lineage), M6E_OK);
+    editor.program(source).1
+}
+
+/// A script that was activated yesterday is active again today, and nothing else happened: no run, no preview, nothing in the
+/// solve's files and no other text in the field. Its key then does what it did. The changed draft stays beside it, and a preview
+/// of the old text says that the script has another one.
+#[test]
+fn a_version_that_was_active_is_active_again_and_nothing_runs() {
+    let place = Place::new("active-again");
+    let (id, was) = {
+        let program = place.start();
+        let id = program.new_script();
+        program.types(&id, TRY);
+        let (_, was) = program.editor.program(TRY);
+        // It never ran: the activation alone says whose it is after the restart.
+        assert_eq!(program.host.set_program(&was), M6H_OK, "{}", program.host.error());
+        program.types(&id, &variant(1));
+        program.on("app.exit", Vec::new());
+        (id, was)
+    };
+    let program = place.start();
+    assert_eq!(program.show(&id), "own", "the draft came back");
+    let before = (place.files("solve"), program.host.digest(), program.host.document(&id));
+    let again = checked(&program, TRY);
+    assert_eq!(again.get("closure"), was.get("closure"));
+    let answer = program.host.restore(&again, &kept(&was, "own", &id)).expect("it is active again");
+    assert_eq!(answer.get("rows").expect("its rows").canonical(), "[\"tool.mine.tryword\"]");
+    let after = (place.files("solve"), program.host.digest(), program.host.document(&id));
+    assert_eq!(after, before, "the solve, its state and the draft are as they were");
+    assert_eq!((program.host.programs().0, program.host.ends(program.host.session(), 0).1.len()), (Value::Null, 0));
+    assert_eq!(program.host.preview().get("preview"), Some(&Value::Null));
+    assert_eq!(program.told(&sha256_hex(variant(1).as_bytes()), "typed"), "own", "the field has its own text");
+    program.host.register("mine", "tryword", "tryword", "");
+    let (receipt, _) = program.host.invoke("tool.mine.tryword");
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (run, result) = program.host.ran();
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "preview"), "{run:?}");
+    assert_eq!(field(&result, "closure"), field(&was, "closure"));
+    assert_eq!(program.host.preview().get("older"), Some(&Value::Bool(true)), "{}", program.host.preview().canonical());
+}
+
+/// What is not the kept version does not become active, and each refusal leaves everything as it was: another text, another
+/// closure, a class that nobody can vouch for, and a module that has an active version, which the solver chose since.
+#[test]
+fn only_the_kept_version_becomes_active_again() {
+    let place = Place::new("only-kept");
+    let was = {
+        let program = place.start();
+        let id = program.new_script();
+        program.types(&id, TRY);
+        let (_, was) = program.editor.program(TRY);
+        assert_eq!(program.host.set_program(&was), M6H_OK, "{}", program.host.error());
+        was
+    };
+    let program = place.start();
+    let refused = |program_: &Value, kept: &str| {
+        let why = program.host.restore(program_, kept).unwrap_err();
+        let row = "tool.mine.tryword";
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { m6h_own_view_hold(program.host.host, row.as_ptr(), row.len(), "[]".as_ptr(), 2, 0) };
+        assert_ne!(code, M6H_OK);
+        assert!(program.host.error().contains("is not active"), "{why}: {}", program.host.error());
+        why
+    };
+    let known = checked(&program, TRY);
+    let other = program.editor.program(&variant(1)).1;
+    assert!(refused(&other, &kept(&was, "own", "x")).contains("its text is not the one that was active"));
+    let closure = kept(&was, "own", "x").replace(field(&was, "closure"), &"0".repeat(64));
+    assert!(refused(&known, &closure).contains("what it imports is not what it was active with"));
+    let nobody = kept(&other, "own", "x");
+    assert!(refused(&other, &nobody).contains("nothing says any more whose script it is"), "no record has that text");
+    for malformed in ["", "{}", "[]", r#"{"text":"a","closure":"b"}"#] {
+        assert_eq!(refused(&known, malformed), "the kept version is malformed");
+    }
+    // The solver was faster.
+    let id = program.new_script();
+    program.types(&id, &variant(2));
+    let (_, newer) = program.editor.program(&variant(2));
+    assert_eq!(program.host.set_program(&newer), M6H_OK, "{}", program.host.error());
+    let why = program.host.restore(&known, &kept(&was, "own", "x")).unwrap_err();
+    assert!(why.contains("a version of mine is active already"), "{why}");
+    // And a restored one gives way to the one that the solver activates.
+    drop(program);
+    let program = place.start();
+    program.host.restore(&checked(&program, TRY), &kept(&was, "own", "x")).expect("active again");
+    assert!(program.prepares(&variant(3)));
+}
+
+/// Another person's script that was active is active again as an import, and stays one: it draws nothing and prepares nothing, and the
+/// kept word cannot make it the solver's own.
+#[test]
+fn an_import_comes_back_as_an_import() {
+    let place = Place::new("import-again");
+    let theirs = "edition \"6cs-1\";\nmodule theirs requires [];\n\nexport command two() -> Nat effects [] {\n    return 2;\n}\n";
+    fs::write(place.script("theirs.6cs"), theirs).unwrap();
+    let was = {
+        let program = place.start();
+        assert_eq!(program.class("theirs.6cs"), "imported");
+        assert_eq!(program.editor.set_fork("imported", "[]"), M6E_OK);
+        let (_, was) = program.editor.program(theirs);
+        assert_eq!(program.host.set_program(&was), M6H_OK, "{}", program.host.error());
+        was
+    };
+    let program = place.start();
+    assert_eq!(field(&program.host.known(&sha256_hex(theirs.as_bytes())), "author"), "imported");
+    assert_eq!(program.editor.set_fork("own", "[]"), M6E_OK);
+    let own = program.editor.program(theirs).1;
+    for (bundle, author) in [(&own, "own"), (&own, "imported")] {
+        assert!(program.host.restore(bundle, &kept(&was, author, "x")).is_err(), "{author}");
+    }
+    program.host.restore(&checked(&program, theirs), &kept(&was, "imported", "x")).expect("active again");
+    program.host.register("theirs", "two", "two", "");
+    assert_eq!(status(&program.host.invoke("tool.theirs.two").0), "running");
+    let (run, result) = program.host.ran();
+    assert_eq!((field(&run, "status"), field(&result, "author")), ("completed", "imported"), "{run:?}");
+    let refusal = program.editor.set_fork("imported", "[]");
+    assert_eq!(refusal, M6E_OK);
+    assert!(!program.prepares(TRY) || program.class("theirs.6cs") == "imported");
+    assert_eq!(program.class("theirs.6cs"), "imported", "the copy by hand is still the one way");
 }
 
 /// Nothing is the solver's own from a damaged record. They are told once, the file is kept beside a new one, and the rest

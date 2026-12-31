@@ -67,10 +67,10 @@ fn solved(copy: &Copy) -> (Value, i64, i64) {
     let core = [back, numbers(v(&seed, "word")), to].concat();
     let mut s = Solve::new(&copy.folder);
     buffers(&mut s);
-    phase(&mut s, "Core", &core);
     let mut used = 0;
     for _ in 0..2 {
-        // The draft stands after a commit, and a way that stands there is not written again.
+        // A commit empties the draft.
+        phase(&mut s, "Core", &core);
         phase(&mut s, "Prepare", &[3]);
         around(&mut s);
         used = s.layer.position().order as i64;

@@ -142,6 +142,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         "m6h_set_piece_style",
         "m6h_set_transform",
         "m6h_twist_transform",
+        "m6h_turn_transform",
         "m6h_slice_check",
         "m6h_set_view_style",
         "m6h_open_local",
@@ -200,6 +201,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         "m6h_preview_prefix_moved",
         "m6h_preview_report",
         "m6h_preview_state",
+        "m6h_preview_look",
         "m6h_preview_result",
         // K2 P1: the receipts, the jobs and the checker's record (results.rs).
         "m6h_receipts",
@@ -695,7 +697,12 @@ public sealed unsafe partial class HostLibrary : IDisposable
     /// ADR-D02 B18: the certified transform of the session's twist at <paramref name="cap"/> with menu item
     /// <paramref name="item"/>, not committed; null when the twist is not admissible or has no plane (the identity).
     /// </summary>
-    public int TwistTransform(IntPtr host, uint cap, ulong item, out TwistRow? row, out ulong revision)
+    public int TwistTransform(IntPtr host, uint cap, ulong item, out TwistRow? row, out ulong revision) => Transform("m6h_twist_transform", host, cap, item, out row, out revision);
+
+    /// <summary>K2: <see cref="TwistTransform"/> without Jumble too, for a turn that the solver only points at.</summary>
+    public int TurnTransform(IntPtr host, uint cap, ulong item, out TwistRow? row, out ulong revision) => Transform("m6h_turn_transform", host, cap, item, out row, out revision);
+
+    private int Transform(string export, IntPtr host, uint cap, ulong item, out TwistRow? row, out ulong revision)
     {
         var plane = new float[8];
         var moving = new byte[177_120];
@@ -706,7 +713,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         fixed (float* p = plane)
         fixed (byte* m = moving)
         {
-            code = ((delegate* unmanaged[Cdecl]<IntPtr, uint, ulong, float*, float*, byte*, uint*, ulong*, int>)_exports["m6h_twist_transform"])(
+            code = ((delegate* unmanaged[Cdecl]<IntPtr, uint, ulong, float*, float*, byte*, uint*, ulong*, int>)_exports[export])(
                 host, cap, item, p, &angle, m, &status, &at);
         }
         revision = at;
@@ -1195,6 +1202,11 @@ public sealed unsafe partial class HostLibrary : IDisposable
     /// is pending or none; the JSON is read through <see cref="Answer"/>.</summary>
     public int PreviewResult(IntPtr host, ulong id) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)_exports["m6h_preview_result"])(host, id);
+
+    /// <summary>K2: the last look at the pending preview <paramref name="id"/> (<see cref="CommitLook"/>), with the piece <paramref name="chosen"/>
+    /// or -1 for none; <c>null</c> where another preview is pending or none. The JSON is read through <see cref="Answer"/>.</summary>
+    public int PreviewLook(IntPtr host, ulong id, long chosen) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, ulong, long, int>)_exports["m6h_preview_look"])(host, id, chosen);
 
     /// <summary>K2 P7: the release check of the turn that was let go, which a worker computes; the JSON is read through
     /// <see cref="Answer"/>, at once: <c>{"status":"pending"}</c> until the check is known.</summary>

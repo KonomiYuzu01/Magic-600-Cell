@@ -304,8 +304,8 @@ def expect_explore_menu(dumps: list[dict], source: dict, state: str | None) -> l
         problems.append("step 4: Escape left an overlay open")
 
     for i, on in ((0, False), (5, True), (6, True), (10, True), (11, False), (12, False)):
-        if dumps[i].get("explore") != {"on": on, "global": int(on), "local": int(on)}:
-            problems.append(f"step {i}: both view frames should carry {int(on)} explore marks")
+        if dumps[i].get("explore") != {"on": on, "band": on}:
+            problems.append(f"step {i}: the band above the views should {'' if on else 'not '}say that commits are paused")
     refusal = labels["operation.preview.commit"] + ": explore state: commits are paused"
     if refusal not in texts(dumps[7], "frame"):
         problems.append("step 7: the commit was not refused by the explore state")
@@ -353,8 +353,12 @@ def local_problems(dump: dict, step: int, cap: int, named: bool, framed: bool = 
     return problems
 
 
+# What the band above the views says of Jumble (StateBand.Jumble), by whether a piece is off the lattice.
+JUMBLE_BAND = {True: "Jumble, off the lattice: N is undefined", False: "Jumble: every piece fits the lattice"}
+
+
 def expect_host(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B6's host script, in sample mode on the state's session fixture: the Jumble cell, the mark on both view borders,
+    """B6's host script, in sample mode on the state's session fixture: the band above the views names Jumble,
     Local on the default cap C1 with its readout saying so (no cap is named: the cap map's panel says so) and four closed
     sections, the cap map drawn (B8) with its class counts and its legend armed,
     and the strip and the rail undefined exactly when the sample is off the lattice (its totals' exact off-lattice
@@ -366,14 +370,8 @@ def expect_host(dumps: list[dict], source: dict, state: str | None) -> list[str]
     off = load(SAMPLES / state / "totals.json")["off_lattice"] > 0
     shown, problems = dumps[1], []
     every = texts(shown)
-    cell = "Jumble · " + ("off the lattice" if off else "on the lattice")
-    if cell not in texts(shown, "frame"):
-        problems.append(f"step 1: the top bar does not show {cell!r}")
-    marks = shown.get("marks", {})
-    for view in ("Global", "Local"):
-        # With labels on the mark's word is on screen; with labels off it is in the mark's tooltip.
-        if "jumble" not in texts(shown, "view:" + view) and not any(tip.startswith("jumble") for tip in marks.get(view, [])):
-            problems.append(f"step 1: view:{view} carries no Jumble mark")
+    if JUMBLE_BAND[off] not in texts(shown, "frame"):
+        problems.append(f"step 1: the band above the views does not say {JUMBLE_BAND[off]!r}")
     # Local is never empty: the bound state's Local draws the default cap, which counts as no named cap. The shell's
     # framing is asked by the runs on a fixture outside sample mode (name-cap, two-views).
     problems += local_problems(shown, 1, 0, named=False, framed=False)
@@ -2177,7 +2175,7 @@ def expect_timer(dumps: list[dict], source: dict, state: str | None) -> list[str
     if timer != {"cell": True, "running": False, "text": "0:00", "row": "session.timer.start"}:
         problems.append(f"opening timer is {timer!r}")
     cell = opening.get("cell", {})
-    if cell.get("present") is not True or cell.get("expanded") is not False or len(cell.get("lamps", [])) != 3:
+    if cell.get("present") is not True or cell.get("expanded") is not False or len(cell.get("lamps", [])) != 1:
         problems.append(f"opening session cell is {cell!r}")
     completed = opening.get("completions", [])
     if (len(completed) != 11 or completed[0].get("name") != "O06"
@@ -2187,7 +2185,7 @@ def expect_timer(dumps: list[dict], source: dict, state: str | None) -> list[str
     if opening.get("historyRows") != 11 or opening.get("momentSlot") is not True:
         problems.append(f"opening history has {opening.get('historyRows')!r} completion rows "
                         f"and moment slot {opening.get('momentSlot')!r}")
-    if opening.get("practice") != {"on": False, "global": 0, "local": 0}:
+    if opening.get("practice") != {"on": False, "band": False}:
         problems.append(f"opening practice is {opening.get('practice')!r}")
 
     for i in (2, 3):
@@ -2200,7 +2198,7 @@ def expect_timer(dumps: list[dict], source: dict, state: str | None) -> list[str
             or not isinstance(elapsed, str) or not re.fullmatch(r"(?:\d+:)?\d+:[0-5]\d", elapsed)
             or elapsed in ("0:00", "0:01")):
         problems.append(f"the paused timer should show at least 0:02, got {paused!r}")
-    if sessions[5].get("practice") != {"on": True, "global": 1, "local": 1}:
+    if sessions[5].get("practice") != {"on": True, "band": True}:
         problems.append(f"after session.practice, practice is {sessions[5].get('practice')!r}")
     cell = sessions[6].get("cell", {})
     facts = cell.get("facts", [])
@@ -3191,10 +3189,10 @@ def key_set_changes(preset: str) -> int:
 
 def expect_key_map(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """ADR-D01.74 outside sample mode: F1 keeps ADR-D02.12's route (the palette) and leaves the key map hidden; Shift+/
-    over Local pins the key map, whose header names the key set and the place; the Key set row says how many keys it
+    with Local chosen pins the key map, whose header names the key set and the place; the Key set row says how many keys it
     gave another meaning, as many as the keymap files say, and the map marks them until it has been closed; an unknown
     set is refused with every set's name; no name takes the next set; Escape lets the map go."""
-    steps = ["start", "wait 2500 ms", "chord F1", "chord Escape", "hover LocalFrame", "chord Shift+Slash",
+    steps = ["start", "wait 2500 ms", "chord F1", "chord Escape", "chord F3", "chord Shift+Slash",
              "command keymap.preset.set left-hand", "chord Escape", "chord Shift+Slash", "command keymap.preset.set default",
              "command keymap.preset.set right-hand", "command keymap.preset.set", "chord Escape", "wait 6000 ms"]
     if [dump["do"] for dump in dumps] != steps:
@@ -3218,7 +3216,7 @@ def expect_key_map(dumps: list[dict], source: dict, state: str | None) -> list[s
         problems.append("step 2: F1 did not open the palette")
     if overlay(dumps[3]):
         problems.append("step 3: Escape left an overlay open")
-    if not header(5).startswith("Key set: default · ") or "pointer over Local" not in header(5):
+    if not header(5).startswith("Key set: default · ") or "Local is chosen" not in header(5):
         problems.append(f"step 5: the pinned key map's header reads {header(5)!r}")
     for i, key_set in ((6, "left-hand"), (9, "default"), (11, "left-hand")):
         said = f"Key set: {key_set} · {changed} {'key changed' if changed == 1 else 'keys changed'} meaning: "
@@ -3247,7 +3245,7 @@ def expect_radial_hold(dumps: list[dict], source: dict, state: str | None) -> li
     Local opens the view menu, and release on its first entry runs that row as the palette would, refusal included."""
     steps = ["start", "wait 2500 ms", "hold W", "wait 500 ms", "hover RadialEntry3", "release W", "wait 800 ms",
              "hold W", "wait 500 ms", "hover RadialHub", "release W", "chord W", "chord 2", "wait 800 ms",
-             "hover LocalFrame", "hold V", "wait 500 ms", "hover RadialEntry1", "release V", "wait 6000 ms"]
+             "chord F3", "hold V", "wait 500 ms", "hover RadialEntry1", "release V", "wait 6000 ms"]
     if [dump["do"] for dump in dumps] != steps:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
     problems = []

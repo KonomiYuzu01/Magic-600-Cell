@@ -282,7 +282,7 @@ impl Run {
     }
 
     fn await_open(&self) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + HANG;
         loop {
             let status = self.research_status();
             if field(&status, "state") != string("loading") {
@@ -310,7 +310,7 @@ impl Run {
     }
 
     fn await_grant(&self, name: &str, accepted: &Value) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + HANG;
         loop {
             let status = self.research_status();
             let result = status.get("grants").unwrap().get(name).unwrap();
@@ -1012,7 +1012,7 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
 
 impl Run {
     fn settled_row(&self, receipt: &Value) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + HANG;
         loop {
             let read = self.research_read(receipt);
             if field(&read, "state") != string("loading") {

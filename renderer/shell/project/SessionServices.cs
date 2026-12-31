@@ -49,6 +49,24 @@ internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = f
     /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
     public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>
         new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
+
+    /// <summary>The lines of a question's losses: each heading once above its items.</summary>
+    public static IEnumerable<string> Lines(IReadOnlyList<Loss> things) =>
+        Under(things).SelectMany(part => part.Things.Select(one => one.Words).Prepend(part.Heading));
+
+    /// <summary>Whether <paramref name="line"/> is one of the loss headings (<see cref="Lost"/> or <see cref="Kept"/>).</summary>
+    public static bool IsHeading(string line) => line == Lost || line == Kept;
+
+    /// <summary>Drops heading items in <paramref name="rows"/> whose heading already appears in <paramref name="above"/>, so a heading never appears twice.</summary>
+    public static IEnumerable<T> WithoutRepeatHeadings<T>(IEnumerable<string> above, IEnumerable<T> rows, Func<T, string?> headingOf)
+    {
+        var seen = new HashSet<string>(above.Where(IsHeading), StringComparer.Ordinal);
+        foreach (var one in rows)
+        {
+            if (headingOf(one) is { } heading && IsHeading(heading) && !seen.Add(heading)) continue;
+            yield return one;
+        }
+    }
 }
 
 /// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
@@ -295,7 +313,7 @@ internal sealed class SessionServices
 
     /// <summary>What the file dialog asks where the solver ran a row of files and named none, and what its answer does: the row, for
     /// the solve and the document that they ran it on. Null where the row runs as it is.</summary>
-    public (FileQuestion Question, Action<string> Chosen)? Choose(string command, string? argument, string title)
+    public (FileQuestion Question, Action<string> Chosen)? Choose(string command, string? argument, string title, Func<bool>? dialogAsked = null)
     {
         if (!Unnamed(command, argument) || Reason(command, argument) != null)
         {
@@ -323,7 +341,7 @@ internal sealed class SessionServices
                 return;
             }
             var asked = UserEvent.Click("file dialog");
-            Report(command, command is Import or MacroImport ? Imports(command, path, asked) : Act(command, of == null ? path : of.Id + ":" + path, asked));
+            Report(command, command is Import or MacroImport ? Imports(command, path, asked) : Act(command, of == null ? path : of.Id + ":" + path, asked, dialogAsked?.Invoke() == true));
         });
     }
 
@@ -667,6 +685,9 @@ internal sealed class SessionServices
     /// then on. Whether a recording plays depends on it.</summary>
     public void Activated() => _unread |= _opening != null;
 
+    /// <summary>Whether the window has the documents of the open session as they are now.</summary>
+    public bool Read => _opening != null && !_begin && !_unread;
+
     /// <summary>The main views that the window draws changed: the session's views, and whether they still follow it, are read
     /// again.</summary>
     public void ViewsChanged()
@@ -944,7 +965,7 @@ internal sealed class SessionServices
     // The rows.
 
     // Does what the solver asked for, in the session and with the document and the text that the window shows them.
-    private Did Act(string command, string? argument, UserEvent? asked)
+    private Did Act(string command, string? argument, UserEvent? asked, bool replace = false)
     {
         if (Reason(command, argument) is { } no)
         {
@@ -977,7 +998,7 @@ internal sealed class SessionServices
                 return Choice(target!, shown, rest!);
             case SaveAs:
                 var (destination, unnamed) = FileOf(rest!);
-                return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, false);
+                return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, replace);
             case Compile:
                 return Await(command, new { document = shown.Id }, asked, shown, shown.File, null, false);
             case Close:
@@ -997,12 +1018,12 @@ internal sealed class SessionServices
             case Export:
                 var (format, named) = Destination(rest);
                 var (written, unplaced) = FileOf(named);
-                return written == null ? new Did(unplaced) : Write(new Replacing(command, _session, written, format), asked, false);
+                return written == null ? new Did(unplaced) : Write(new Replacing(command, _session, written, format), asked, replace);
             case MacroExport:
                 var (targets, exportWhy) = ExportTargets?.Invoke() ?? (Array.Empty<SolveMacro>(), SolveMacros.NeedsMacro);
                 if (exportWhy != null || targets.Count == 0) return new Did(exportWhy ?? SolveMacros.NeedsMacro);
                 var (mDest, mWhy) = FileOf(rest!);
-                return mDest == null ? new Did(mWhy) : Write(new Replacing(command, _session, mDest, null, Payload: JsonSerializer.Serialize(targets.Select(m => new { record = m.Record, version = m.Version }))), asked, false);
+                return mDest == null ? new Did(mWhy) : Write(new Replacing(command, _session, mDest, null, Payload: JsonSerializer.Serialize(targets.Select(m => new { record = m.Record, version = m.Version }))), asked, replace);
             case MacroCheck:
                 var (mFile, chkWhy) = FileOf(rest!);
                 if (mFile == null) return new Did(chkWhy);

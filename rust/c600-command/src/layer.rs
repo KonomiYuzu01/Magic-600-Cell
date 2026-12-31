@@ -171,6 +171,7 @@ use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
 use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
+mod ahead;
 pub mod branches;
 pub mod check;
 pub mod completion;
@@ -189,6 +190,7 @@ pub mod library;
 mod lifecycle;
 pub mod listing;
 pub mod locks;
+pub mod look;
 pub mod macro_notes;
 pub mod marks;
 mod names;
@@ -251,6 +253,15 @@ fn hand_data(data: &Value) -> bool {
             && s.len() - s.trim_end_matches('=').len() <= 2
             && s.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
     })
+}
+/// How the data of an arrangement begin that the solver made by hand (owner, 31 December 2026, Q2.3): three zero bytes,
+/// with which no packed step of the window begins. Such an arrangement is kept for the next opening and is no step of a
+/// history. One without them is a step: a run of a script that the window keeps, or what an older window stored.
+const BY_HAND: &str = "AAAA";
+
+fn by_hand(records: &[RecordWrite]) -> bool {
+    matches!(records, [RecordWrite { name, value: Some(value) }]
+        if name == HAND && value.payload.as_str().is_some_and(|data| data.starts_with(BY_HAND)))
 }
 /// ADR-D01.39's explore state (draft): while it is on, the commit rows of the move history are paused.
 pub const EXPLORE_ROW: &str = "explore.set";
@@ -1190,6 +1201,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     ledger: history::Ledger,
     /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
     completion: completion::Completion,
+    /// Which phases of the draft are committed and empty (`layer/solving.rs`). A replay rebuilds it.
+    drafted: solving::Drafted,
     timer: Box<timer::Timer>,
     marks: marks::Marks,
     undo: Vec<u64>,
@@ -1282,6 +1295,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     pub(crate) twists: Option<Twists>,
     /// The jumbling engine's value at the head while Jumble is on (draft; [`crate::jumble`]). `None` with Jumble off.
     pub(crate) jumbled: Option<Jumbled>,
+    /// [`CommandLayer::beginnings`].
+    beginnings: u64,
     history: BTreeMap<u64, PreviewState>,
     used: BTreeSet<u64>,
     receipts: BTreeMap<Key, Record>,
@@ -1303,6 +1318,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     desk: customisation::Desk,
     /// What a host hears of the action that runs now ([`effort`]).
     told: effort::Told,
+    /// While an opening replays an action: its word, when it was played ahead ([`ahead`]).
+    ahead: Option<c600_kernel::Played>,
     /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
     names: names::NamesState,
     /// The macro `macro.select` marked (P4-04; [`library`]). It is view state: a reopen keeps none.
@@ -1383,6 +1400,7 @@ impl<S: Store> CommandLayer<S> {
             kept: BTreeSet::new(),
             rollback: None,
             last_step: None,
+            drafted: solving::Drafted::default(),
             step_ids: BTreeSet::new(),
             gestures: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -1400,6 +1418,7 @@ impl<S: Store> CommandLayer<S> {
             views: None,
             twists: None,
             jumbled: None,
+            beginnings: 0,
             history: BTreeMap::new(),
             used: BTreeSet::new(),
             receipts: BTreeMap::new(),
@@ -1413,6 +1432,7 @@ impl<S: Store> CommandLayer<S> {
             docs: documents::Docs::default(),
             desk: customisation::Desk::default(),
             told: effort::Told::default(),
+            ahead: None,
             names: names::NamesState::default(),
             selected: None,
             values,
@@ -1497,7 +1517,7 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, None, &mut |_, _| true)
+        Self::open_inner(kernel, table, secret, store, None, ahead::helpers(), &mut |_, _| true)
     }
 
     /// [`CommandLayer::open`] with the twist menu `menu`, read in the exact model `context`, pinned before the replay
@@ -1533,15 +1553,17 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        Self::open_inner(kernel, table, secret, store, Some((context, menu)), goes_on)
+        Self::open_inner(kernel, table, secret, store, Some((context, menu)), ahead::helpers(), goes_on)
     }
 
+    /// `helpers` threads play the journal's words ahead of the replay ([`ahead`]); how many there are changes no answer.
     fn open_inner(
         kernel: Arc<Kernel>,
         table: Table,
         secret: Secret,
         mut store: S,
         pin: Option<(Arc<Context>, Menu)>,
+        helpers: usize,
         goes_on: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<CommandLayer<S>, Error>
     where
@@ -1571,22 +1593,28 @@ impl<S: Store> CommandLayer<S> {
             digest: initial.digest().to_owned(),
         };
         let profile = genesis.profile;
-        let mut layer = Self::empty(kernel, table, secret, store, revision, initial, protected);
+        let mut layer = Self::empty(kernel.clone(), table, secret, store, revision, initial, protected);
         layer.profile = profile;
         if let Some((context, menu)) = pin {
             layer.pin_menu(context, menu)?;
         }
         layer.epochs.extend(history.epochs.iter().copied());
         let (total, stopped) = (history.transactions.len(), || Error::new(code::BY_USER, "the opening was stopped"));
-        for (done, transaction) in history.transactions.iter().enumerate() {
-            if !goes_on(done, total) {
-                return Err(stopped());
+        ahead::Ahead::of(&kernel, &history.transactions, helpers, |words| {
+            for (done, transaction) in history.transactions.iter().enumerate() {
+                if !goes_on(done, total) {
+                    return Err(stopped());
+                }
+                layer.ahead = words.take(done);
+                let replayed = layer.replay(transaction);
+                layer.ahead = None;
+                if let Err(error) = replayed {
+                    layer.recovery = Some(error);
+                    break;
+                }
             }
-            if let Err(error) = layer.replay(transaction) {
-                layer.recovery = Some(error);
-                break;
-            }
-        }
+            Ok(())
+        })?;
         if !goes_on(total, total) {
             return Err(stopped());
         }
@@ -1994,6 +2022,12 @@ impl<S: Store> CommandLayer<S> {
         self.jumbled.as_ref().map(|jumbled| &jumbled.derived)
     }
 
+    /// How often another solve began here, or the solver went back to the one before, or Jumble went on or off. The number
+    /// only grows, so what was asked for at an earlier one is of a solve that is over, also where the state is the same.
+    pub fn beginnings(&self) -> u64 {
+        self.beginnings
+    }
+
     /// The epoch's value store (T2 draft; [`crate::values`]): the derived and imported values that the runs' kernel
     /// rows made in this epoch, and their handles. A restart replaces it ([`CommandLayer::restart`]).
     pub fn values(&self) -> &ValueStore {
@@ -2035,23 +2069,13 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// KN2.4's `labels` row at the head, read for whole positions (draft; a work sheet's position roles, U1-057): the
-    /// piece whose stickers fill each named position, or `None` while no one piece fills it. A position's occupant in
-    /// a state is where the position's own piece is in the inverse state, so this is [`Kernel::positions`] on the
-    /// inverse of the head's labels, with its refusal of a position outside 0 to 177,119. Jumble on refuses it, as it
-    /// refuses [`CommandLayer::positions`], even when no position is named. A read changes nothing.
+    /// piece whose stickers fill each named position, or `None` while no one piece fills it ([`Kernel::occupants`]), with
+    /// its refusal of a position outside 0 to 177,119. Jumble on refuses it, as it refuses [`CommandLayer::positions`],
+    /// even when no position is named. A read changes nothing.
     fn occupants(&self, positions: &[i64]) -> Result<Vec<Option<i64>>, Error> {
         self.retained_mode()?;
-        if positions.is_empty() {
-            return Ok(Vec::new());
-        }
-        let labels = self.current.labels();
-        let mut inverse = vec![0i32; labels.len()];
-        for (slot, &label) in labels.iter().enumerate() {
-            inverse[label as usize] = slot as i32;
-        }
-        let inverse = self.kernel.state_from_labels(inverse).expect("the inverse of a permutation of the slots");
-        let found = self.kernel.positions(&inverse, positions)?;
-        Ok(found.into_iter().map(|row| row.position.map(|piece| piece as i64)).collect())
+        let found = self.kernel.occupants(&self.current, positions)?;
+        Ok(found.into_iter().map(|piece| piece.map(|piece| piece as i64)).collect())
     }
 
     /// The structure row that `structure.compare` reads (draft; LP3's C6, step 1 item 3): two cells compared, as
@@ -2191,13 +2215,17 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Derives `recipe` from `base` under `protected` in the policy in force: Net judges the end of the complete
-    /// operation, Strict every executed literal prefix (KN2.7, LB2.3).
+    /// operation, Strict every executed literal prefix (KN2.7, LB2.3). A word that an opening played ahead is not played
+    /// again.
     fn derive(
         &self,
         base: &Snapshot,
         recipe: &Recipe,
         protected: &ProtectedSet,
     ) -> Result<Derivation, c600_kernel::Error> {
+        if let Some(played) = self.ahead.as_ref().filter(|played| played.recipe() == recipe) {
+            return self.kernel.derive_played(self.policy, base, played, protected);
+        }
         let mut done = self.told.done();
         let mut next = || {
             self.told.reach(done);
@@ -2446,6 +2474,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The window's 100 positions around the cursor. Null entries move through
     /// the ordinary prepared overlay route. Never return another row's records.
+    /// `now` is the arrangement that the solver made by hand and that stands in no step.
     pub fn hand_layouts(&self) -> Value {
         let redo = self.layout_redo.len().min(99 - self.layout_undo.len().min(50));
         let at = self.layout_undo.len().min(99 - redo);
@@ -2460,7 +2489,9 @@ impl<S: Store> CommandLayer<S> {
             }
             Value::Null
         });
-        json::object([("at", Value::Int(at as i64)), ("steps", Value::Array(steps.collect()))])
+        let now = self.record(HAND).map(|value| value.payload.clone());
+        let now = now.filter(|data| data.as_str().is_some_and(|data| data.starts_with(BY_HAND))).unwrap_or(Value::Null);
+        json::object([("at", Value::Int(at as i64)), ("now", now), ("steps", Value::Array(steps.collect()))])
     }
 
     /// The multi-step rollback's hint (ADR-D01.15; draft): the current order and `target`, read together, when
@@ -4507,11 +4538,13 @@ impl<S: Store> CommandLayer<S> {
     fn adopt(&mut self, adoption: Adoption) -> (Receipt, Option<OverlayStep>) {
         let Adoption { transaction, state, protected, head, tree, preview, side } = adoption;
         let moved = state.is_some() || !matches!(side, Side::Stay);
+        let jumble = self.jumbled.is_some();
         match side {
             Side::Stay => {}
             Side::On(jumbled) => self.jumbled = Some(jumbled),
             Side::Off => self.jumbled = None,
         }
+        let crossed = jumble != self.jumbled.is_some();
         if let Some(state) = state {
             self.current = state;
         }
@@ -4552,7 +4585,8 @@ impl<S: Store> CommandLayer<S> {
         // one, keep them: the stack inverts them in order.
         //
         // Neither history holds the other's steps (ADR-D01.14), so a new step of one history cuts the other's actions
-        // that wrote one of its records the same way: an undo there would write over the new step's write.
+        // that wrote one of its records the same way: an undo there would write over the new step's write. What the solver
+        // arranged by hand ends nothing: the window puts it over the step that an undo brings.
         let writes = transaction.record.iter().chain(&transaction.records);
         let cut: BTreeSet<String> = writes.map(|write| write.name.clone()).collect();
         let others: &[History] = match &tree {
@@ -4561,7 +4595,7 @@ impl<S: Store> CommandLayer<S> {
             Tree::LayoutPush(_) => &[History::Moves],
             Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo => &[],
         };
-        if !cut.is_empty() {
+        if !cut.is_empty() && !by_hand(&transaction.records) {
             for &history in others {
                 self.cut_history(history, &cut);
             }
@@ -4576,8 +4610,10 @@ impl<S: Store> CommandLayer<S> {
         self.follow_history(&transaction, &tree);
         let solve = self.completion.solve;
         self.follow_completion(&transaction, &tree);
+        let another = self.completion.solve != solve;
+        self.beginnings += u64::from(another || crossed);
         // A picked piece is a choice of the solve in which it was picked.
-        if self.completion.solve != solve && self.selected_piece().is_some() {
+        if another && self.selected_piece().is_some() {
             self.set_selected_piece(None).expect("clearing the selection is always valid");
         }
         self.follow_timer(&transaction);
@@ -4622,6 +4658,7 @@ impl<S: Store> CommandLayer<S> {
             }
             Tree::None => {}
         }
+        self.follow_draft(&transaction);
         // A rollback's step, for the replay's check of the next one and LI.30's lookup (ADR-D01.15; R2-5).
         self.last_step = None;
         if transaction.row == ROLLBACK_ROW {
@@ -5451,7 +5488,7 @@ impl<S: Store> CommandLayer<S> {
         budget: Option<Budget>,
     ) -> Adoption {
         let (result, records) = writes.into_parts();
-        let history = self.workspace_undoable(&meta.row).filter(|_| !records.is_empty());
+        let history = self.workspace_undoable(&meta.row).filter(|_| !records.is_empty() && !by_hand(&records));
         let order = self.order + 1;
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();

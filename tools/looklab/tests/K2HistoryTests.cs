@@ -21,7 +21,7 @@ internal static partial class Program
         (nameof(K2HistOnePageAFrameAndNoneInATurn), K2HistOnePageAFrameAndNoneInATurn),
         (nameof(K2HistAConfirmationIsASecondPress), K2HistAConfirmationIsASecondPress),
         (nameof(K2HistAWordIsCopiedOrPreviewed), K2HistAWordIsCopiedOrPreviewed),
-        (nameof(K2HistTheLayoutIsAListOfItsOwn), K2HistTheLayoutIsAListOfItsOwn),
+        (nameof(K2HistTheLayoutHasNoHistory), K2HistTheLayoutHasNoHistory),
         (nameof(K2HistWhatCannotBeDoneSaysWhy), K2HistWhatCannotBeDoneSaysWhy),
         (nameof(K2HistALineSaysWhatTheEntryWas), K2HistALineSaysWhatTheEntryWas),
         (nameof(K2HistThereIsOneHistory), K2HistThereIsOneHistory),
@@ -222,7 +222,8 @@ internal static partial class Program
         // An answer without a number is no jump: the solver would not know how far it goes.
         JsonNode silent = JsonNode.Parse(K2HistRecord.Value["lived forward"].Answer)!; Check(silent["value"]!.AsObject().Remove("steps"), "the host's answer has no number of steps");
         Equal((SolveRequests.Action(page, 58, "rollback").Read(silent.ToJsonString(), history.Present!) as SolveTold<SolveAction>)?.Value.Steps, null, "a number that nobody gave");
-        Check(!Read("app/Chrome/Model/SolveHistory.cs").Contains(".Cursor", StringComparison.Ordinal), "the window counts the steps itself");
+        // The receipt's place is for the words over a compared state (StepOf) alone.
+        Check(Read("app/Chrome/Model/SolveHistory.cs").Split('\n').Where(line => line.Contains(".Cursor", StringComparison.Ordinal)).All(line => line.Contains("(steps, stands) =", StringComparison.Ordinal)), "the window counts the steps of a jump itself");
         // A jump that stopped: what is left of it, and the words of what was done, from the receipt.
         (history, host) = K2HistOpen(4, "stopped first", "stopped resume"); SolveRollback left = history.Moves.Shown!.Rollback!;
         Equal((SolveHistoryWords.Stopped(left), left.Target, history.Steps(1)), ("The jump stopped after 2 of 3 steps", 1L, 1L)); history.Press("session.rollback", "history:1", host); Equal(history.Asked!.Yes, "Go back 1 step");
@@ -252,7 +253,7 @@ internal static partial class Program
         history.Step(host, false); Equal(drawn, 0, "a page that is not the whole of what the solver looks at is drawn"); history.Step(host, false); history.Step(host, false); Equal((drawn, history.Moves.Stands), (1, true), "the list that was read again");
         history.Press("session.redo", "history:3", host); drawn = 0; history.Take(K2HistReceipt("history first")); Equal((drawn, history.Refused), (1, null), "a refusal that is over");
         string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        Check(adapter.Contains("_history.Step(this, _panel?.IsVisibleInTree() != true || D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);", StringComparison.Ordinal), "a page is read under a turn, a key or a dock that is out of sight");
+        Check(adapter.Contains("bool seen = _panel?.IsVisibleInTree() == true, waits = D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;\n        _history.Step(this, !seen || waits);", StringComparison.Ordinal), "a page is read under a turn, a key or a dock that is out of sight");
         Equal(Regex.Matches(adapter, @"_history\.(Step|Press)\(").Count, 2, "another place reads the host");
     }
 
@@ -280,14 +281,14 @@ internal static partial class Program
         Equal(history.Sent(preview, new SentCall(SentState.Ended)), SessionFeed.OutcomeUnknown, "a call that nobody knows the end of");
     }
 
-    // The layout's steps beside the moves: an undo of one is a row of the layout, whatever its number is among the moves.
-    private static void K2HistTheLayoutIsAListOfItsOwn()
+    // Q2.3 of the owner's picks of 31 December 2026: the history is the puzzle's alone. No row of the layout is its, no reading asks
+    // for the layout's steps, and who asks to see them (a bound key, the palette) hears where a layout is kept.
+    private static void K2HistTheLayoutHasNoHistory()
     {
-        (SolveHistory history, K2HistHost host) = K2HistOpen(SolveHistory.PageSize, K2HistLived); Equal(history.Layout.Shown, null, "a list that nobody looks at is read");
-        history.Show(true); history.Step(host, false); Sequence(K2HistRows(history.Layout), new long[] { 63, 62 }, "the layout's steps"); Check(K2HistRows(history.Moves).All(entry => entry < 62), "a layout step among the moves");
-        SolvePress press = history.Press("layout.undo", "history:62", host); Equal(press.Row, "layout.undo"); Check(JsonNode.DeepEquals(JsonNode.Parse(press.Args!), K2HistValue("lived layout undo")["args"]), press.Args!);
-        Equal(history.Why("session.undo", "history:62"), SolveHistory.NoEntry, "a move row for a layout step"); Equal(history.Why("layout.undo", "history:55"), SolveHistory.NoEntry, "a layout row for a move");
-        foreach (SolveEntry entry in history.Layout.Shown!.Entries) Check(entry.Actions.Values.All(action => action.Row is null or "layout.undo" or "layout.redo"), "a layout step offers a move's row");
+        (SolveHistory history, K2HistHost host) = K2HistOpen(SolveHistory.PageSize, K2HistLived);
+        foreach (string row in new[] { "layout.undo", "layout.redo", "layout.roll" }) Check(!SolveHistory.Handles(row, "history:62"), row + " is the history's");
+        Equal(history.Why("history.show", "layout"), SolveHistory.NoLayout); Equal(history.Why("history.show", "moves"), null); Equal(history.Why("history.show", null), null);
+        Check(K2HistRows(history.Moves).All(entry => entry < 62), "a layout step among the moves"); Check(!Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs").Contains("layout.", StringComparison.Ordinal), "the panel has a control of the layout");
     }
 
     // Never 7: every control has its row's reason or its press, and no reason is a code.
@@ -308,8 +309,8 @@ internal static partial class Program
         foreach (string row in new[] { "session.undo", "session.redo", "operation.preview", "layout.undo", "layout.redo" }) Check(!SolveHistory.Handles(row, null), row + " without an entry is the history's");
         string panel = Repo("tools/looklab/app/Chrome/Ui/SolveHistoryPanel.cs");
         Check(!Regex.IsMatch(panel, @"macro\.save|""save""|""branch""|session\.branch"), "what is not built has a control");
-        // A button is made by Press, which has the row's reason, or it is one of the six that are named here.
-        Equal(Regex.Matches(panel, @"ChromeWidgets\.Tool\(").Count, 5, "a button that no one gives a reason"); Equal(Regex.Matches(panel, @"SessionWidgets\.Tool\(").Count, 3, "a button beside Press, the row that is measured and the fold of the marks");
+        // A button is made by Press, which has the row's reason, or it is one of those that are named here.
+        Equal(Regex.Matches(panel, @"ChromeWidgets\.Tool\(").Count, 4, "a button that no one gives a reason"); Equal(Regex.Matches(panel, @"SessionWidgets\.Tool\(").Count, 5, "a button beside Press, Compare, the two of the row that is measured and the fold of the marks");
         (SolveHistory start, _) = K2HistOpen(4, "history empty"); Equal(start.Why("session.undo.partial", SolveHistory.Of(start.Moves.Shown!.At)), SessionRows.NothingToUndo, "a step back in a new solve");
     }
 
@@ -342,7 +343,7 @@ internal static partial class Program
     {
         var feed = new SessionFeed(LabRegistry()); var session = new K2P1Session(); feed.Take(session.Open()); feed.Take(session.Twist(3, 5)); feed.Take(session.Undo()); feed.End(); Check(feed.Moves == null, "the program has a list of its own");
         string chrome = Repo("renderer/shell/project/ShellChrome.cs"), adapters = Repo("renderer/shell/project/ShellAdapters.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        Check(Regex.IsMatch(chrome, @"new SessionFeed\(registry, SampleOn \? [^;]* : null\);") && chrome.Contains("history ?? ShellAdapters.History.Dock(frame, registry, layouts)", StringComparison.Ordinal), "the program's dock is not the host's history");
+        Check(Regex.IsMatch(chrome, @"new SessionFeed\(registry, SampleOn \? [^;]* : null\);") && chrome.Contains("history ?? ShellAdapters.History.Dock(frame, registry)", StringComparison.Ordinal), "the program's dock is not the host's history");
         Check(adapters.Contains("All => _all ??= new IShellAdapter[] { History, ", StringComparison.Ordinal), "a row for an entry goes to another package first");
         Check(Regex.IsMatch(adapter, @"library\.SolveRead\(seat\.Host, request, present\);\s*return seat\.Follow\(\) \? request\.Failed\(SessionRows\.OtherSession\) : answer;"), "the window uses an answer before it follows the host");
         Check(Repo("renderer/shell/project/Shell.Results.cs").Contains("Follow = FollowSolve };", StringComparison.Ordinal), "the packages follow by another way");

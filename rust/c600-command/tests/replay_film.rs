@@ -303,8 +303,9 @@ impl LiveSolve {
     fn scramble(&mut self, length: i64) -> i64 {
         let args = [("seed", Value::Int(7)), ("length", Value::Int(length)), ("phase", text("Core"))];
         self.ok(SCRAMBLE_ROW, object(args));
+        let last = *self.layer.current_draft().expect("the scramble").concat().last().expect("a turn");
         self.commit_draft(object([("draft", c600_command::solving::draft_ref())]));
-        *self.layer.current_draft().expect("the scramble").concat().last().expect("a turn")
+        last
     }
 
     fn commit_draft(&mut self, args: Value) {

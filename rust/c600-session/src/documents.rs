@@ -1750,9 +1750,14 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
     ])
 }
 
-/// A script's answer: the editor services diagnose it and never run it; it binds no state.
+/// A script's answer: the editor services diagnose it and never run it; it binds no state. `sha256` is of the file's
+/// bytes; the services read the text with plain line ends, as the editor's field gives it to them (LG1.3).
 fn script_json(document: &str, contents: Vec<u8>) -> Value {
     let sha256 = sha256_hex(&contents);
+    let contents = match String::from_utf8(contents) {
+        Ok(text) => text.replace("\r\n", "\n").into_bytes(),
+        Err(bytes) => bytes.into_bytes(),
+    };
     let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
     let context = c600_editor::ModuleContext::new();
     let (passed, problems) = match c600_editor::diagnose(&source, source.digest(), &context) {

@@ -221,7 +221,7 @@ fn the_key_route_refuses_a_name_only_the_router_resolves() {
 const HELD: [&str; 9] = [
     "global W: radial.workspace / grip.select",
     "global-view R: view.reset / grip.select",
-    "local-view R: view.local.configure / grip.select",
+    "local-view R: view.reset / grip.select",
     "global-view L: view.local / operation.phase.append_twist, twist.apply",
     "preview Escape: operation.preview.cancel / transient.close",
     "preview Left: view.preview.scrub / camera.rotate",
@@ -231,9 +231,10 @@ const HELD: [&str; 9] = [
 ];
 
 /// The design's rows whose key is free here.
-const ABSENT: [&str; 26] = [
+const ABSENT: [&str; 27] = [
     "global F1: help.open",
     "global Space: command.find",
+    "global Ctrl+K: command.find",
     "global Shift+Slash: help.open",
     "global 1: workspace.set",
     "global 2: workspace.set",

@@ -161,7 +161,7 @@ public sealed partial class DraftLine : PanelContainer
             else if (!field.IsEditing()) field.Edit();
         };
         entry.AddChild(Icon(SolveDraft.EditRow, "Write", $"Write this word into {name}", SolveDraft.Enters + name, "write"));
-        Button drop = Icon(SolveDraft.EditRow, "Drop", "Throw the typed word away", SolveDraft.Drops + name); entry.AddChild(drop);
+        Button drop = Icon(SolveDraft.EditRow, "Drop", "Throw the typed word away", SolveDraft.Drops + name, "drop"); entry.AddChild(drop);
         Label refused = Words("AccentLabel"); column.AddChild(refused);
         return new(name, head, tiles, holds, tools, entry, field, drop, refused);
     }

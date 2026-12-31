@@ -111,11 +111,13 @@ internal static partial class Program
             if (row == "setup.search") { string named = (string)given["for"]!; refused = No(named, out int position); outcome = CommandOutcome.NoEffect; if (refused == null) search = (named, position, A!.Value, B!.Value); }
             else if (row == "setup.row.use") { if (Core.Length == 0) refused = "put your macro into Core first"; else Workspace++; }
             else if (row == "target.current.set") { (Wanted, Target, NamedAt) = ((int)given["piece"]!, (int)given["destination"]!, State); Workspace++; }
+            else if (row == "orbit.switch") { (Target, A, B, Orbit) = (null, null, null, (int)given["orbit"]!); Workspace++; }
             // roles.rs, assigned: the orbit and the other roles are the layer's to judge.
             else if (row == "buffer.assign")
             {
                 int at = (int)given["position"]!; bool a = (string)given["role"]! == "A";
-                if (K2StripOrbit(at) != Orbit) refused = $"position {at} is outside the working orbit O{Orbit:00}"; else if (at == (a ? B : A) || at == Target) refused = "the Target and the buffers are three different positions";
+                if ((string)given["role"]! == "swap") { if (at != B) refused = "buffer B is not there any more"; else { (A, B) = (B, A); Workspace++; } }
+                else if (K2StripOrbit(at) != Orbit) refused = $"position {at} is outside the working orbit O{Orbit:00}"; else if (at == (a ? B : A) || at == Target) refused = "the Target and the buffers are three different positions";
                 else { if (a) A = at; else B = at; Workspace++; }
             }
             else { Equal(row, "operation.preview"); outcome = CommandOutcome.NoEffect; }
@@ -250,11 +252,11 @@ internal static partial class Program
         K2StripHost host = K2StripOpen(); int reads = host.Reads, told = 0; host.Strip.Changed += () => told++;
         foreach (string slot in new[] { "target", "wanted", "buffer_a", "buffer_b" }) { host.Strip.Press(slot); Equal(host.Strip.Pressed, slot); Check(host.Strip.Tip(slot).Split('\n').Length == 2, host.Strip.Tip(slot)); }
         host.Strip.Press("buffer_b"); Equal(host.Strip.Pressed, null); Equal((host.Reads, host.Sent.Count, host.Said.Count, told), (reads, 0, 0, 5), "a press on an item does something else");
-        host.Change(() => host.A = null); host.Frames(); host.Strip.Press("buffer_a"); Equal(host.Strip.Pressed, null, "an item that nobody named is stressed"); host.Strip.Press("target"); host.Opening = "o2"; host.Strip.Take(host.Receipt()); Equal(host.Strip.Pressed, null, "the stress goes into another solve");
+        host.Change(() => host.A = null); host.Frames(); host.Strip.Press("buffer_a"); Equal(host.Strip.Pressed, "buffer_a", "a role that nobody named cannot be named"); Check(host.Strip.Marks().All(mark => mark.Slot != "buffer_a"), "an item that nobody named is marked"); host.Strip.Press("target"); host.Opening = "o2"; host.Strip.Take(host.Receipt()); Equal(host.Strip.Pressed, null, "the stress goes into another solve");
         // The window's side: nothing there turns a view, picks, or takes the keyboard; the marks let every press through.
         string own = Repo(K2P4Shell + "ShellAdapters.Strip.cs"), surface = Read("app/Chrome/Ui/SolvingSurface.cs"), view = Read("app/Chrome/Ui/SetupSlotView.cs"); view = view[view.IndexOf("class SetupWaysView", StringComparison.Ordinal)..];
         Check(!Regex.IsMatch(own, @"Camera|ShellPick|ShellLocal|\.Aim\(|\.Spin|\.Frame\(|GrabFocus|SetInputAsHandled|_Input\b|_UnhandledInput"), "the strip's adapter reaches for a view"); Check(own.Contains("\"StripMarks\", MouseFilterEnum.Ignore", StringComparison.Ordinal), "the marks take a press");
-        Check(!Regex.IsMatch(view + surface, "GrabFocus|FocusModeEnum\\.All|OwnedButton|_Input\\(|_UnhandledInput"), "the strip takes the keyboard"); Check(Read("app/Chrome/Ui/ChromeFrame.cs").Contains("ThemeTypeVariation = variation, FocusMode = Control.FocusModeEnum.None };", StringComparison.Ordinal), "a tool button takes the focus");
+        Check(!Regex.IsMatch(view + surface.Replace("FocusMode = FocusModeEnum.All; MouseEntered += () => { if (!HasFocus()) FocusMode = FocusModeEnum.None; }; MouseExited += () => FocusMode = FocusModeEnum.All;", "", StringComparison.Ordinal), "GrabFocus|FocusModeEnum\\.All|OwnedButton|_Input\\(|_UnhandledInput"), "the strip takes the keyboard at a click"); Check(Read("app/Chrome/Ui/ChromeFrame.cs").Contains("ThemeTypeVariation = variation, FocusMode = Control.FocusModeEnum.None };", StringComparison.Ordinal), "a tool button takes the focus");
         Equal(Regex.Matches(view, "new (OwnedB|B)utton").Count, 0, "a button that keeps the focus"); Equal(Regex.Matches(view, @"ButtonIndex: MouseButton\.Left \}\) \{ AcceptEvent\(\); pressed\(\); \}").Count, 1, "a line lets its press through");
     }
 
@@ -358,7 +360,9 @@ internal static partial class Program
         // The two rows have the strip as their owner, and each is written once.
         Check(own.Contains("command is SetupSearch.Search or SetupSearch.Use", StringComparison.Ordinal) && !own.Contains("\"setup.", StringComparison.Ordinal) && !model.Contains("\"setup.search", StringComparison.Ordinal) && !SampleRows.Has("setup.search") && !SampleRows.Has("setup.row.use"), "a row of the ways has no owner");
         // The strip never switches the orbit and never shows where a way came from.
-        Check(!Regex.IsMatch(own + model, "orbit\\.switch|SwitchRow|Rail\\.Switch|[Oo]rigin"), "the strip switches the orbit or reads an origin"); Check(surface.Contains("again.Pressed += source.NameAgain;", StringComparison.Ordinal), "the Target is named again without a press");
+        // Clear alone sends the switch's row, to the orbit that is worked on: the roles go and the orbit stays (K2SolvingTests).
+        string clear = Regex.Match(model, @"public void Clear\(\)\r?\n    \{.*?\r?\n    \}", RegexOptions.Singleline).Value; Check(clear.Contains("Send(SolveRail.SwitchRow, $\"{{\\\"orbit\\\":{Number(orbit)}}}\");", StringComparison.Ordinal) && clear.Contains("now.Orbit is { } orbit", StringComparison.Ordinal), "Clear names an orbit of its own");
+        Check(!Regex.IsMatch(own + model.Replace(clear, "", StringComparison.Ordinal), "orbit\\.switch|SwitchRow|Rail\\.Switch|[Oo]rigin"), "the strip switches the orbit or reads an origin"); Check(surface.Contains("again.Pressed += source.NameAgain;", StringComparison.Ordinal), "the Target is named again without a press");
     }
 
     // What the real host answered in O33, step by step. A call or a question that the window sends otherwise fails.

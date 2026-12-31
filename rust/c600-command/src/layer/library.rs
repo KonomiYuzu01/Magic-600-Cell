@@ -433,7 +433,7 @@ impl<S: Store> CommandLayer<S> {
     /// is, and an empty phase holds no word.
     pub(super) fn phase_macro(&self, name: &str) -> Result<SavedWord, Error> {
         let empty = || Error::new(code::NAMED_OBJECT_INVALID, "the phase holds no turns to save");
-        let value = self.record(name).ok_or_else(empty)?;
+        let value = self.record(name).filter(|_| !matches!(self.read_draft(name), Ok([]))).ok_or_else(empty)?;
         let (letters, blocks, single) = self.phase_word(value, true)?;
         if letters.is_empty() {
             return Err(empty());

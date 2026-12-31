@@ -1,7 +1,7 @@
 {
   "format": "magic600-design-screen-checks",
   "version": 1,
-  "note": "Limits of the two automatic screen checks. The word limits are today's counts with a small margin, kept so a screen does not grow unnoticed; they are not the owner's text budgets for trial content. Script, analyse and gallery were raised on 1 December 2026, on the owner's word, for the ADR-D02 build's growth (README, A5 stage 10). pointer_only lists the actions that have no command, so no path from the keyboard: the list may shrink and never grows unnoticed.",
+  "note": "Limits of the two automatic screen checks. The word limits are today's counts with a small margin, kept so a screen does not grow unnoticed; they are not the owner's text budgets for trial content. Script, analyse and gallery were raised on 1 December 2026, on the owner's word, for the ADR-D02 build's growth (README, A5 stage 10). The row of key caps at the bottom, on the owner's answer Q2.2 of 31 December 2026, is counted apart: it is not in a screen's count and has the limit key_row_words. pointer_only lists the actions that have no command, so no path from the keyboard: the list may shrink and never grows unnoticed.",
   "words": {
     "solve": 120,
     "script": 185,
@@ -10,6 +10,7 @@
     "finish-": 235,
     "gallery": 270
   },
+  "key_row_words": 14,
   "pointer_only": [],
   "filter_fields": ["domain", "height", "lattice", "inside-a-cap", "straddler", "moved", "class", "rim", "seam", "set"]
 }

@@ -36,7 +36,11 @@ public sealed class LocalPlan
 
     // K2 P2 (the owner's pick H2.4): the selected piece was dropped on Local, which frames its cell now: over a cap that was
     // named after the pick, and with auto-framing off. The next pick or naming goes by the rule again.
-    public void Aim(int cell, object? pick = null) { (picked, selected) = (pick, cell); selectionNewer = aimed = true; }
+    public void Aim(int cell, object? pick = null) { (picked, selected, Went) = (pick, cell, null); selectionNewer = aimed = true; }
+
+    // K2 (Q12.1): the solver went to a marked piece, whose cell Local frames until the next pick or naming, or until null lets it go.
+    public void Go(int? cell) => Went = cell;
+    public int? Went { get; private set; }
 
     // namedCap: the Jumble naming; hostCap: the Jumble host's LocalCap.Shown; selectedCell: the cell the selected
     // sticker occupies (none with nothing selected or off the lattice). The base puzzle reads neither cap.
@@ -48,21 +52,24 @@ public sealed class LocalPlan
         {
             named = namedCap;
             selectionNewer = aimed = false;
+            Went = null;
         }
         Cap = Jumble ? namedCap ?? hostCap : Default;
         if (!awaited)
         {
-            if (pick != null ? !pick.Equals(picked) : selectedCell != selected) (selectionNewer, aimed) = (pick != null || selectedCell != null, false);
+            if (pick != null ? !pick.Equals(picked) : selectedCell != selected) (selectionNewer, aimed, Went) = (pick != null || selectedCell != null, false, null);
             (picked, selected) = (pick, selectedCell);
         }
         BySelection = AutoFrame && selectionNewer && selected != null;
         BySelection |= aimed && selected != null;
         Framed = BySelection ? selected : Cap;
+        if (Went != null) (Framed, BySelection) = (Went, false);
         return Framed;
     }
 
     // Local's readout on the base puzzle while it draws; none with Jumble on, where the Jumble host's LocalCap says it.
     public string? Words => Jumble || Framed is not int cell ? null
+        : Went != null ? "Local frames cell " + CapNaming.Cell(cell) + ", where a marked piece is. Pick a sticker or reset Local to leave it."
         : BySelection ? "Local frames cell " + CapNaming.Cell(cell) + ", the selected sticker's cell. Clear the selection to return to cell " + CapNaming.Cell(Default) + "."
         : "Local shows cell " + CapNaming.Cell(cell) + "'s turning region by default. " + (AutoFrame ? Hint : "Auto-framing is off.");
 }

@@ -259,9 +259,9 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         line.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         line.AddThemeColorOverride("font_color", t.C(colour));
         box.AddChild(line);
-        if (canStop) box.AddChild(IconTool("task.cancel", "Stop repair list", t, () => onStop(UserEvent.Click("repair stop")), "RepairStop"));
+        if (canStop) box.AddChild(RowTool("job.stop", "Stop repair list", t, () => onStop(UserEvent.Click("repair stop")), "RepairStop"));
         else if (live.Phase is RepairPhase.Idle or RepairPhase.Cancelled or RepairPhase.Failed)
-            box.AddChild(IconTool("script.rerun", "List repairs at this cap", t, () => onAsk(UserEvent.Click("repair ask")), "RepairAsk"));
+            box.AddChild(RowTool("jumble.repair.list", "List repairs at this cap", t, () => onAsk(UserEvent.Click("repair ask")), "RepairAsk"));
         return box;
     }
 
@@ -272,15 +272,15 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         Label note = Line(JumbleRepairs.StaleWords, "state.stale", "RepairStaleText");
         note.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         bar.AddChild(note);
-        if (reload != null) bar.AddChild(IconTool("script.rerun", "Ask for a fresh repair list", t, () => reload(UserEvent.Click("repair list")), "RepairReload"));
+        if (reload != null) bar.AddChild(RowTool("jumble.repair.list", "Ask for a fresh repair list", t, () => reload(UserEvent.Click("repair list")), "RepairReload"));
         return bar;
     }
 
-    private static Button IconTool(string icon, string tip, TokenSet t, Action onClick, string name)
+    private static Button RowTool(string row, string tip, TokenSet t, Action onClick, string name)
     {
         Button button = ChromeWidgets.Tool("", tip);
         button.Name = name;
-        ChromeIcons.Apply(button, icon, t.Px("icon.small"));
+        ChromeIcons.Apply(button, row, t, t.Px("icon.small"));
         button.Pressed += onClick;
         return button;
     }
@@ -337,7 +337,7 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
                 }
             };
             bool canStage = !stale && list.End == JobEnd.Completed && list.Error == null;
-            Button preview = IconTool("preview.moves", canStage ? "Preview this repair" : JumbleRepairs.StaleWords, t,
+            Button preview = RowTool("operation.preview", canStage ? "Preview this repair" : JumbleRepairs.StaleWords, t,
                 () => { if (canStage) Picked?.Invoke(row, UserEvent.Click("repair list")); }, "RepairStage" + row.Number);
             preview.Disabled = !canStage;
             line.AddChild(preview);

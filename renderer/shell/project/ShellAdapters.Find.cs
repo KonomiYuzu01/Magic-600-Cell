@@ -37,6 +37,9 @@ internal sealed class FindAdapter : IShellAdapter
     /// <summary>The cell of the found place, which Local frames as the cell of a picked sticker, or null.</summary>
     public int? Cell => _find.Place?.Cell;
 
+    /// <summary>The stickers of the found place, whose ring is in the views, or null.</summary>
+    public IReadOnlyList<int>? Slots => _find.Place?.Slots;
+
     public void Attach(AdapterSeat seat)
     {
         if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;

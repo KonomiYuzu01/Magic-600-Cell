@@ -26,6 +26,9 @@ public sealed partial class SolveMacrosPanel : VBoxContainer, INarrow
     private float tall;
     private TokenSet? measured;
     private (int First, int Count) built;
+    private (string Key, string Word)? askedFor;
+    // The opening of the solve that the name in the field was typed in.
+    private string? namedIn;
     private bool stale = true;
 
     public LineEdit Filter { get; } = new() { Name = "MacrosFilter", PlaceholderText = "Search by name", ClearButtonEnabled = true, SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -255,14 +258,19 @@ public sealed partial class SolveMacrosPanel : VBoxContainer, INarrow
         if (at < macros.Rows.Count) scroll.ScrollVertical = (int)VirtualRows.Into(scroll.ScrollVertical, at, tall, scroll.Size.Y);
     }
 
-    // The question for a name. The field keeps what is typed; a new question begins with an empty one.
+    // The question for a name. The field keeps what is typed, also when another question takes the place of this one or this one went
+    // by itself (macros.Refused says why); it is empty again once the name was saved or let go, and in another solve.
     private void Naming()
     {
-        bool stood = naming.Visible; MacroNaming? asked = macros.Asked;
+        MacroNaming? asked = macros.Asked;
+        (string Key, string Word)? next = asked == null ? null : (asked.Key, asked.Word);
+        bool fresh = next != askedFor;
+        askedFor = next;
         naming.Visible = asked != null;
         SessionWidgets.Clear(answers);
-        if (asked == null) { NameField.Text = ""; return; }
-        if (!stood) { NameField.Text = asked.Name; NameField.CallDeferred(Control.MethodName.GrabFocus); }
+        if (namedIn != macros.Present?.Opening) (namedIn, NameField.Text) = (macros.Present?.Opening, "");
+        if (asked == null) { if (macros.Refused == null) NameField.Text = ""; return; }
+        if (fresh) { if (NameField.Text.Trim().Length == 0) NameField.Text = asked.Name; NameField.CallDeferred(Control.MethodName.GrabFocus); }
         yes = ChromeWidgets.Tool("", ""); yes.Name = "MacroSave"; yes.Pressed += Save; answers.AddChild(yes); Ask();
         Button no = ChromeWidgets.Tool(SolveMacroWords.Stay, "Save nothing"); no.Name = "MacroStay"; no.Pressed += macros.Stay; answers.AddChild(no);
     }

@@ -286,13 +286,14 @@ internal static partial class Program
         Check(Regex.IsMatch(adapter, @"public void Attach\(AdapterSeat seat\)\s*\{\s*_seat = seat;\s*if \(_lifecycle\?\.StartedWith\(seat\.Library, seat\.Host\) != true\)\s*\{\s*LetGo\(\);"), "the adapter attaches to a host that it did not start with");
     }
 
-    // Item 2: new, reset and practice ask first. No key, palette click, script or second press sends one, and nothing but the
+    // Item 2: new and reset ask first (and practice when something would be lost, B-42). No key, palette click, script or second press sends one, and nothing but the
     // question's own press puts the confirmation into a request.
     private static void K2P2OnlyTheQuestionsOwnPressConfirms()
     {
         foreach (var (row, argument) in new[] { (SessionLifecycle.New, (string?)null), (SessionLifecycle.Reset, null), (SessionLifecycle.Practice, @"C:\f\fixture.json") })
         {
             (K2P2Host host, SessionLifecycle life) = K2P2Open();
+            if (row == SessionLifecycle.Practice) life.Drops = () => new[] { new Loss("draft word") };
             Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed), row + " is confirmed before it asked");
             Equal(life.Run(row, argument, UserEvent.Key("Enter")), new SolveCall(SolveEnd.Asked)); Equal((life.Question!.Row, life.Question.Title), (row, "[" + row + "]"));
             Sequence(life.Question.Answers, new[] { "Confirm", "Cancel" });
@@ -324,16 +325,14 @@ internal static partial class Program
         (K2P2Host host, SessionLifecycle life) = K2P2Open(solve);
         void Sent(string row, string? argument) { Equal(life.Run(row, argument, UserEvent.Key("Enter")).End, SolveEnd.Asked); Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched); }
         Sent(SessionLifecycle.Reset, null); Equal((host.Arg("session"), host.Arg("menu")), ("s0", null));
-        // A practice copy is a new folder beside the solve's; the same row leaves it.
+        // A practice copy is a new folder beside the solve's; the same row leaves it without a question when nothing would be lost (B-42).
         Directory.CreateDirectory(Path.Combine(temp.Path, "practice-1"));
-        Equal(life.Run(SessionLifecycle.Practice, @"C:\f\fixture.json", UserEvent.Key("Enter")).End, SolveEnd.Asked); Sequence(life.Question!.Lines, new[] { @"C:\f\fixture.json" });
-        Sent(SessionLifecycle.Practice, @"C:\f\fixture.json");
+        Equal(life.Run(SessionLifecycle.Practice, @"C:\f\fixture.json", UserEvent.Key("Enter")).End, SolveEnd.Switched);
         Equal((host.Arg("session"), host.Arg("fixture"), host.Arg("menu")), (Path.Combine(temp.Path, "practice-2"), @"C:\f\fixture.json", @"C:\menu.json"));
         Check(life.Open.Practice && life.Open.PracticeOf == solve, "the practice copy is not known as one");
         foreach (string row in new[] { SessionLifecycle.New, SessionLifecycle.Resume }) Equal(life.Reason(row, @"C:\solves\two"), SessionLifecycle.InPractice);
         Equal(life.Reason(SessionLifecycle.Reset, null), null, "the host resets a practice copy");
-        Equal(life.Run(SessionLifecycle.Practice, null, UserEvent.Key("Enter")).End, SolveEnd.Asked); Sequence(life.Question!.Lines, new[] { "Leave the practice copy and return to the solve." });
-        Sent(SessionLifecycle.Practice, null); Equal((life.Open.Folder, life.Open.Practice), (solve, false));
+        Equal(life.Run(SessionLifecycle.Practice, null, UserEvent.Key("Enter")).End, SolveEnd.Switched); Equal((life.Open.Folder, life.Open.Practice), (solve, false));
         // The puzzle of a new solve: Standard unless the solver names Jumbling, and the question says which.
         foreach (var (argument, puzzle, line) in new[] { (null, "jumble-off", "Puzzle: Standard"), ("jumble-off", "jumble-off", "Puzzle: Standard"), ("Jumble-On", "jumble-on", "Puzzle: Jumbling") })
         {
@@ -458,9 +457,9 @@ internal static partial class Program
             Begin(); order = Asked(); docs.After("invoke file.document.close", () => docs.Fail("invoke file.document.close", "KN5:busy.document: a job of it runs")); Equal(window.Yes(row), new SolveCall(SolveEnd.Asked, "a job of it runs"), row); Stays("a text that did not go", order[0]); Sequence(life.Question!.Texts.Select(text => text.Id), order.Skip(1));
             Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row); Sequence(Closed(), order); Equal(host.Rows.Count, 1);
 
-            // No unsaved text: nothing is asked about texts, and no document is closed.
+            // No unsaved text: nothing is asked about texts, and no document is closed (Resume and Practice open directly, B-42).
             Begin(); foreach (string id in order.Where(id => id.StartsWith("solves/", StringComparison.Ordinal))) Equal(docs.Run("file.document.save", id), null); Equal(docs.Run("file.document.close", order.Single(id => !id.StartsWith("solves/", StringComparison.Ordinal)) + ":discard"), null); docs.Sent.Clear();
-            Equal(window.Asks(row, argument).End, row == SessionLifecycle.Resume ? SolveEnd.Switched : SolveEnd.Asked); if (row != SessionLifecycle.Resume) { Equal(life.Question!.Texts.Count, 0, row + " asks about no text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched)); } Equal((host.Rows.Count, window.Closes), (1, 0));
+            Equal(window.Asks(row, argument).End, row is SessionLifecycle.Resume or SessionLifecycle.Practice ? SolveEnd.Switched : SolveEnd.Asked); if (row == SessionLifecycle.New) { Equal(life.Question!.Texts.Count, 0, row + " asks about no text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched)); } Equal((host.Rows.Count, window.Closes), (1, 0));
             // What still stands in the editor's field is counted, and a text that the session did not take stops the row until the
             // solver chose.
             window = new K2P2Window(); (host, life, docs) = (window.Host, window.Life, window.Docs); docs.Opened("a.6cs", "old a"); var box = new K2P3Box(docs); box.Type("typed", false); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Named, new[] { ("solves/a.6cs", (string?)"typed") }); life.Decline();
@@ -562,13 +561,14 @@ internal static partial class Program
         // A key on its way undoes the opening while the question of a row stands: the row is not sent to the other solve.
         foreach (string row in new[] { SessionLifecycle.Reset, SessionLifecycle.New, SessionLifecycle.Practice })
         {
-            (host, life) = K2P2Open(); Equal(life.Run(row, row == SessionLifecycle.Practice ? @"C:\f\fixture.json" : null, UserEvent.Key("Enter")).End, SolveEnd.Asked);
+            (host, life) = K2P2Open(); if (row == SessionLifecycle.Practice) life.Drops = () => new[] { new Loss("draft word") };
+            Equal(life.Run(row, row == SessionLifecycle.Practice ? @"C:\f\fixture.json" : null, UserEvent.Key("Enter")).End, SolveEnd.Asked);
             K2P2Host moved = host; bool gone = false; host.Before = () => { if (!gone) { gone = true; moved.Opens(before, "sb"); } };
             Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession), row + " runs in a solve that it was not asked for"); Equal((host.Rows.Count, life.Open.Folder), (0, before));
         }
         // Each row that the host took changes the window once, when all is known of the solve that is open then.
         (host, life) = K2P2Open(); int count = 0; (string? Folder, string? Fixture, string? Recovery) seen = default; life.Changed = () => { count++; seen = (life.Open.Folder, life.Fixture, life.Recovery); };
-        void Sent(string row, string? argument) { life.Run(row, argument, UserEvent.Key("Enter")); if (row != SessionLifecycle.Resume) Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched, row); }
+        void Sent(string row, string? argument) { life.Run(row, argument, UserEvent.Key("Enter")); if (row is not (SessionLifecycle.Resume or SessionLifecycle.Practice)) Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched, row); }
         host.Notice = @"C:\solves\two\recovery-1"; Sent(SessionLifecycle.Resume, @"C:\solves\two"); Equal((count, seen.Folder, seen.Recovery), (1, @"C:\solves\two", @"C:\solves\two\recovery-1")); Sent(SessionLifecycle.New, null); Equal(count, 2);
         Sent(SessionLifecycle.Practice, @"C:\f\fixture.json"); Equal((count, seen.Fixture), (3, @"C:\f\fixture.json")); Sent(SessionLifecycle.Practice, null); Equal((count, seen.Fixture), (4, null));
         // A reset stays in its opening, and its marks, picks and staged words end all the same.
@@ -1019,21 +1019,20 @@ internal static partial class Program
         string file = Path.Combine(Directory.CreateDirectory(Path.Combine(temp.Path, "practice", level.Fixture!)).FullName, "fixture.json"); File.WriteAllText(file, "{}");
         Equal(SessionLifecycle.LevelFixture(temp.Path, level), (file, (string?)null));
         Equal(SessionLifecycle.LevelFixture(temp.Path, level with { Fixture = null }), ((string?)null, level.Id + ": " + SessionLifecycle.NeedsFixture));
-        // The file the open copy was made from, which the host does not say; none before it, after it, or in another solve.
+        // The file the open copy was made from, which the host does not say; none before it, after it, or in another solve (opens directly without a question when nothing would be lost, B-42).
         (K2P2Host host, SessionLifecycle life) = K2P2Open(); Equal(life.Fixture, null);
-        Equal(life.Run(SessionLifecycle.Practice, file, UserEvent.Click("command palette")).End, SolveEnd.Asked); Equal(life.Fixture, null, "a copy that is asked about is open");
-        Equal(life.Run(SessionLifecycle.Practice, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched); Equal((life.Fixture, host.Arg("fixture")), (file, file));
+        Equal(life.Run(SessionLifecycle.Practice, file, UserEvent.Click("command palette")).End, SolveEnd.Switched); Equal((life.Fixture, host.Arg("fixture")), (file, file));
         (string copy, string solve) = (host.Folder!, host.Practice!);
         (host.Folder, host.Practice) = (solve, null); Equal(life.Follow(), null); Equal(life.Fixture, null, "a copy that an undo left is open"); (host.Folder, host.Practice) = (copy, solve); Equal(life.Follow(), null);
-        Equal(life.Run(SessionLifecycle.Practice, null, UserEvent.Key("Enter")).End, SolveEnd.Asked); Equal(life.Run(SessionLifecycle.Practice, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched); Equal(life.Fixture, null, "a copy that was left is open");
+        Equal(life.Run(SessionLifecycle.Practice, null, UserEvent.Key("Enter")).End, SolveEnd.Switched); Equal(life.Fixture, null, "a copy that was left is open");
         host.Practice = @"C:\solves\other"; Equal(life.Follow(), null); Equal(life.Fixture, null, "a copy that the window did not make has a level's fixture");
         string rows = Repo(K2P2Source + "D03/RowsE.cs"), adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
         string reason = rows.Split("public string? Unavailable(")[1].Split("public void Execute(")[0], run = rows.Split("case LearnPane.TryRow:")[1].Split("break;")[0];
         Check(reason.Contains("return ShellChrome.WhyNot?.Invoke(Practice, fixture);", StringComparison.Ordinal) && reason.Contains("return open == fixture ? null : SessionLifecycle.InPractice;", StringComparison.Ordinal), "Try does not ask whether a practice copy can open");
-        Check(Regex.IsMatch(run, @"ShellAdapters\.Lifecycle\.Practise\(Fixture\(ladder, id\)\.Path!, Open\);"), "Try opens a level without its practice copy");
+        Check(Regex.IsMatch(run, @"ShellAdapters\.Lifecycle\.Practise\(Fixture\(ladder, id\)\.Path!, Open, asked\);"), "Try opens a level without its practice copy");
         Check(Regex.IsMatch(adapter, @"case SolveAsks\.Row when word == SessionLifecycle\.ConfirmWord:\s*seat\.Run\(question\.Row, SessionLifecycle\.ConfirmArgument, pressed\);\s*Practised\(lifecycle, opened\);") && Regex.IsMatch(adapter, @"if \(lifecycle\.Fixture != null\)\s*\{\s*opened\(\);\s*\}"), "the level opens without the copy");
         // Where the copy's question asks again, about unsaved texts for one, the level waits for that answer.
-        Check(Regex.IsMatch(adapter, @"_practises = lifecycle\.Question is \{ Row: SessionLifecycle\.Practice \} asked && !ReferenceEquals\(asked, before\)") && Regex.IsMatch(adapter, @"else if \(lifecycle\.Question is \{ Row: SessionLifecycle\.Practice \} asked\)\s*\{\s*_practises = \(asked, opened\);"), "a level is forgotten where unsaved texts are asked about first");
+        Check(Regex.IsMatch(adapter, @"_practises = lifecycle\.Question is \{ Row: SessionLifecycle\.Practice \} asks && !ReferenceEquals\(asks, before\)") && Regex.IsMatch(adapter, @"else if \(lifecycle\.Question is \{ Row: SessionLifecycle\.Practice \} asked\)\s*\{\s*_practises = \(asked, opened\);"), "a level is forgotten where unsaved texts are asked about first");
     }
 
     // Item 3: the shell's close asks before it hides the window or ends anything, and tells a bad end before it quits.

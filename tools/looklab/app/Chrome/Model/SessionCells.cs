@@ -80,8 +80,6 @@ public sealed record SessionLamp(string Slot, string Word, bool Lit, string Tip)
 public sealed class SessionCellModel
 {
     private SessionFacts facts = new(0, 0, 0, null, null, null, null, null, null);
-    private bool recording;
-    private bool practice;
     private int? seenRevision;
 
     public bool Expanded { get; private set; }
@@ -94,12 +92,10 @@ public sealed class SessionCellModel
         Safe.Raise(Changed);
     }
 
-    public void Update(SessionFacts facts, bool recording, bool practice)
+    public void Update(SessionFacts facts)
     {
-        if (this.facts == facts && this.recording == recording && this.practice == practice) return;
+        if (this.facts == facts) return;
         this.facts = facts;
-        this.recording = recording;
-        this.practice = practice;
         // The first known revision establishes the baseline, and an expanded cell shows each update.
         if (Expanded || seenRevision == null) seenRevision = facts.Revision;
         Safe.Raise(Changed);
@@ -112,9 +108,7 @@ public sealed class SessionCellModel
             bool changed = facts.Revision is { } revision && revision != seenRevision;
             return new SessionLamp[]
             {
-                new("lamp.recording", "recording", recording, recording ? "Recording is on" : "Recording is off"),
                 new("lamp.revision", "revision", changed, changed ? "Revision changed since this cell was opened" : "Revision lamp is idle"),
-                new("lamp.practice", "practice", practice, practice ? "Practice copy" : "Practice is off"),
             };
         }
     }
@@ -140,15 +134,6 @@ public sealed class SessionCellModel
     // shown revision; anywhere else, or before a digest is read, the fact waits for its row (K2's).
     public static string? SampleStateHash(bool sample, bool basePuzzle, string? digest) =>
         sample && basePuzzle && !string.IsNullOrWhiteSpace(digest) ? digest : null;
-}
-
-public static class PracticeMark
-{
-    public const string Slot = "mark.practice";
-
-    public static IReadOnlyList<ViewMark> BorderMarks(bool practice, string view) => practice
-        ? new[] { new ViewMark(Slot, "practice copy", Slot, "This is a practice copy.") }
-        : Array.Empty<ViewMark>();
 }
 
 public sealed record CompletionEntry(int Orbit, string Name, int Revision, string? AfterEntry, bool Moment, bool Sample);

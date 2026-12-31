@@ -20,6 +20,7 @@ public sealed class RunLeft
     public RunLeft(string output, string? type, long cut = 0) => (this.output, this.type, this.cut) = (output.Trim(), type, cut);
 
     public int Length => output?.Length ?? 0;
+    public bool IsWord => type == "Word" || (output != null && SolveMacros.ParseWord(Text).Why == null);
     // The window keeps the newest values only (FeedbackModel.LeftKept).
     public void Drop() => output = null;
 

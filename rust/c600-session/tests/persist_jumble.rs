@@ -28,6 +28,7 @@ use c600_kernel::codes::IDENTITY_MISMATCH;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{self as wire, Binding, MenuPin, Operation};
 use c600_kernel::{ProtectedSet, ProtectionMode};
+use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::disk::{Disk, Fault, MemDisk};
 use c600_session::journal::{self, Tail};
 use c600_session::persist::codec::Json;
@@ -707,4 +708,240 @@ fn an_interrupted_menu_word_commits_every_letter_or_none() {
         scope.spawn(|| rolled_back(WORD));
         scope.spawn(|| unknown_fate(WORD));
     });
+}
+
+// ------------------------------------------------------------------- a long solve opens (K2, `k2-fast-resume.md`)
+
+/// The letters of one commit of a long solve: a seed in `count` setups, each its setup, the seed and the setup back.
+/// The kernel plays such a stretch once (`c600-kernel/src/compose.rs`), and an opening shares a word out to threads.
+fn conjugates(seed: &[i64], count: usize) -> Vec<i64> {
+    let setup = |n: usize| [(n * 7 % 1200 + 1) as i64, -((n * 31 % 1200 + 1) as i64), (n * 101 % 1200 + 1) as i64];
+    let one = |n| {
+        let there = setup(n);
+        there.into_iter().chain(seed.iter().copied()).chain(there.into_iter().rev().map(|g| -g)).collect::<Vec<_>>()
+    };
+    (0..count).flat_map(one).collect()
+}
+
+/// The seeds of the two long commits of [`long_solve`], and in how many setups each stands.
+fn seeds() -> [Vec<i64>; 2] {
+    [3, 11].map(|step| (0..60).map(|n| (n * step * 17 % 1200 + 1) as i64 * if n % 3 == 0 { -1 } else { 1 }).collect())
+}
+const COPIES: usize = 24;
+
+/// A solve with two long commits, a lock between them, an undo with its redo and an undo at its end. In the jumbled
+/// puzzle Jumble goes on after them, with a pose move, a menu word and an undo there.
+fn long_solve(disk: &MemDisk, jumbled: bool) -> Fixture {
+    let mut f = create(disk, true);
+    let [first, second] = seeds();
+    assert!(committed(&f.commit(&recipe(&conjugates(&first, COPIES)))));
+    assert!(committed(&f.step(Direction::Undo)));
+    assert!(committed(&f.step(Direction::Redo)));
+    assert!(committed(&f.commit(&recipe(&conjugates(&second, COPIES)))));
+    assert!(committed(&f.commit(&recipe(&[5, -9]))));
+    if jumbled {
+        assert!(committed(&f.enter()));
+        assert!(committed(&f.menu_twist(&item(12))));
+        let letter = item(12);
+        assert!(committed(&f.word(&[letter.clone(), letter])));
+    }
+    assert!(committed(&f.step(Direction::Undo)));
+    f
+}
+
+/// Every state on the way back to the start, by undo, and on the way forth again.
+fn walked(f: &mut Fixture) -> Vec<(String, Option<String>)> {
+    let mut states = Vec::new();
+    for direction in [Direction::Undo, Direction::Redo] {
+        while f.layer.undo_hint(direction).is_some() {
+            let receipt = f.step(direction);
+            assert!(committed(&receipt), "{:?}", receipt.status);
+            let poses = f.layer.jumbled().map(|derived| derived.digest(&ctx()));
+            states.push((f.layer.snapshot().digest().to_owned(), poses));
+        }
+    }
+    states
+}
+
+/// N4 (`k2-fast-resume.md`): a long solve opens at the head at which it was left, the last commit in it, and its undo and
+/// redo go as far and through the same states as in the solve that was never closed. In both puzzles.
+#[test]
+fn a_long_solve_opens_with_its_whole_history() {
+    for jumbled in [false, true] {
+        let (disk, left) = (MemDisk::new(), MemDisk::new());
+        let mut live = long_solve(&disk, jumbled);
+        drop(long_solve(&left, jumbled));
+        assert_eq!(left.durable("journal"), disk.durable("journal"));
+        let mut opened = reopen_pinned(&left);
+        assert!(opened.layer.recovery().is_none(), "jumbled {jumbled}: {:?}", opened.layer.recovery());
+        assert_eq!(kept(&opened.layer), kept(&live.layer), "jumbled {jumbled}");
+        let states = walked(&mut opened);
+        assert_eq!(states.len(), if jumbled { 5 + 6 } else { 2 + 3 }, "jumbled {jumbled}");
+        assert_eq!(states, walked(&mut live), "jumbled {jumbled}");
+    }
+}
+
+/// How long a fully scrambled jumbled solve takes to open: 727 twists from solved, drawn once and for all and committed
+/// one by one, as many as the longest start state of `docs/progress/1.0/k2-expert-units.md` has.
+#[test]
+#[ignore = "times an opening, in a release build"]
+fn a_scrambled_jumbled_solve_opens() {
+    let disk = MemDisk::new();
+    let mut f = create(&disk, true);
+    assert!(committed(&f.enter()));
+    let (mut drawn, mut made, mut refused) = (7_303_u64, 0, 0);
+    let start = std::time::Instant::now();
+    while made < 727 {
+        drawn = drawn.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let letter = ((drawn >> 40) as u16 % 120, (drawn >> 20) as u16 % 60);
+        match committed(&f.menu_twist(&press(menu(), letter))) {
+            true => made += 1,
+            false => refused += 1,
+        }
+    }
+    println!("made in {:?}, {refused} twists refused", start.elapsed());
+    let live = (kept(&f.layer), f.layer.jumbled().unwrap().digest(&ctx()));
+    drop(f);
+    for _ in 0..2 {
+        let start = std::time::Instant::now();
+        let f = reopen_pinned(&disk);
+        println!("opened in {:?}", start.elapsed());
+        assert_eq!((kept(&f.layer), f.layer.jumbled().unwrap().digest(&ctx())), live);
+    }
+}
+
+/// N2 and N6: whatever is wrong in a long commit, also in one letter of one copy of its seed and with every digest of the
+/// record made to fit that letter, the opening stops before that action, read-only, and names it, though a later action
+/// is wrong too. In both puzzles.
+#[test]
+fn a_wrong_letter_in_a_repeated_stretch_ends_the_opening_at_its_action() {
+    let letters = conjugates(&seeds()[1], COPIES);
+    let inside = 13 * (letters.len() / COPIES) + 40;
+    let mut turned = letters.clone();
+    turned[inside] = -turned[inside];
+    let mut dropped = letters.clone();
+    dropped.remove(inside);
+    let literal = |word: &[i64]| {
+        let kernel = common::kernel();
+        let c600_kernel::Derivation::Derived(made) =
+            kernel.derive(&kernel.solved(), &kernel.word(word).unwrap(), &ProtectedSet::none()).unwrap()
+        else {
+            panic!("refused without a protection")
+        };
+        made.word
+    };
+    for jumbled in [false, true] {
+        let disk = MemDisk::new();
+        drop(long_solve(&disk, jumbled));
+        let held = records(&disk.durable("journal").unwrap());
+        let at = held.iter().rposition(|r| r.canonical().contains(&format!("{letters:?}").replace(' ', ""))).unwrap();
+        assert_eq!(held[at].get("transaction").and_then(|t| t.get("order")), Some(&Value::Int(4)));
+        let other_end = text(&"5".repeat(64));
+        for (what, edits) in [
+            ("a letter turned", vec![("recipe", recipe(&turned))]),
+            (
+                "a letter turned, and the word's digest",
+                vec![("recipe", recipe(&turned)), ("literal", text(&literal(&turned)))],
+            ),
+            ("a letter gone", vec![("recipe", recipe(&dropped))]),
+            (
+                "a letter gone, and the word's digest",
+                vec![("recipe", recipe(&dropped)), ("literal", text(&literal(&dropped)))],
+            ),
+            ("another end", vec![("post", other_end)]),
+        ] {
+            let mut edited = held.clone();
+            for (key, value) in edits {
+                *field(&mut edited[at], &["transaction", key]) = value;
+            }
+            // The action after it carries a wrong letter too.
+            *field(&mut edited[at + 1], &["transaction", "recipe"]) = recipe(&[6]);
+            disk.overwrite("journal", &framed(&edited));
+            let opened = reopen_pinned(&disk);
+            let error = opened.layer.recovery().unwrap_or_else(|| panic!("{what} opens as intact, jumbled {jumbled}"));
+            assert!(error.detail.starts_with("e4: "), "{what}, jumbled {jumbled}: {}", error.detail);
+            // The head after the undo and the redo of the first commit is that commit again.
+            assert_eq!(
+                (opened.layer.position().order, &*opened.layer.revision().head),
+                (3, "e1"),
+                "{what}, jumbled {jumbled}"
+            );
+        }
+    }
+}
+
+/// The solve on `disk` opened over `pending`, as the host opens one: nothing is written before the opening is accepted.
+fn replayed(pending: &PendingOpen) -> CommandLayer<JournalStore> {
+    let store = JournalStore::open_pending(pending.clone()).expect("the store opens");
+    let (k, table, secret) = (common::kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET));
+    CommandLayer::open_with_menu(k, table, secret, store, ctx(), pinned()).expect("the session reopens")
+}
+
+/// N5: the journal is read once, and an opening goes on from what that reading found or not at all. Whatever happens to
+/// the journal between the reading and the acceptance, the opening is refused and the journal stays as it then is. In
+/// both puzzles.
+#[test]
+fn an_opening_goes_on_from_the_journal_that_it_read_or_not_at_all() {
+    for jumbled in [false, true] {
+        let disk = MemDisk::new();
+        let mut live = long_solve(&disk, jumbled);
+        let read_then = disk.durable("journal").unwrap();
+        assert!(committed(&live.step(Direction::Redo)));
+        let longer = disk.durable("journal").unwrap();
+        assert!(longer.starts_with(&read_then) && longer.len() > read_then.len());
+        drop(live);
+        disk.end_holder();
+        let held = records(&read_then);
+        let mut another = held.clone();
+        *field(another.last_mut().unwrap(), &["transaction", "command"]) = text("shell/other");
+        let mut flipped = read_then.clone();
+        flipped[read_then.len() / 2] ^= 1;
+        let torn = [&read_then[..], &longer[read_then.len()..read_then.len() + 40]].concat();
+        let shorter = framed(&held[..held.len() - 1]);
+        for (what, before, after) in [
+            ("one more action", &read_then, &longer),
+            ("another last action", &read_then, &framed(&another)),
+            ("the last action gone", &read_then, &shorter),
+            ("a byte changed", &read_then, &flipped),
+            ("a torn end that was not there", &read_then, &torn),
+            ("a torn end that became whole", &torn, &longer),
+            ("a torn end that is longer", &torn, &longer[..longer.len() - 1].to_vec()),
+        ] {
+            disk.overwrite("journal", before);
+            let locked = SessionDisk::lock_disk(Box::new(disk.clone())).unwrap();
+            let pending = locked.read_once(true).unwrap().prepare();
+            let layer = replayed(&pending);
+            assert!(layer.recovery().is_none(), "{what}: {:?}", layer.recovery());
+            assert_eq!(disk.durable("journal").as_ref(), Some(before), "{what}: a replay writes nothing");
+            disk.overwrite("journal", after);
+            let mut cut = false;
+            let refused = pending.accept_with_cut(layer.revision().epoch, &mut cut);
+            assert!(refused.is_err() && !cut, "{what}, jumbled {jumbled}: {refused:?}");
+            assert_eq!(disk.durable("journal").as_ref(), Some(after), "{what}: a refused opening writes nothing");
+            disk.end_holder();
+        }
+        // The journal that was read is accepted, with one reading for the replay and one for the acceptance.
+        for (before, torn) in [(&read_then, false), (&torn, true)] {
+            disk.overwrite("journal", before);
+            let locked = SessionDisk::lock_disk(Box::new(disk.clone())).unwrap();
+            assert_eq!(
+                locked.read_once(false).unwrap().damaged().is_some(),
+                torn,
+                "a torn end is damage unless allowed"
+            );
+            let read = locked.read_once(true).unwrap();
+            assert_eq!(read.torn(), torn.then_some(&before[..]), "the bytes before the cut");
+            assert_eq!(read.transactions().len(), held.len() - 1);
+            let pending = read.prepare();
+            let layer = replayed(&pending);
+            let mut cut = false;
+            pending.accept_with_cut(layer.revision().epoch, &mut cut).unwrap();
+            assert_eq!(cut, torn);
+            let after = disk.durable("journal").unwrap();
+            let scan = journal::scan(&after);
+            assert_eq!((scan.tail, scan.payloads.len()), (Tail::Clean, held.len() + 1), "one epoch more");
+            assert!(after.starts_with(&read_then));
+            disk.end_holder();
+        }
+    }
 }

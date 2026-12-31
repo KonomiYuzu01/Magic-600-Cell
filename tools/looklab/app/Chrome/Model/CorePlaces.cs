@@ -241,6 +241,42 @@ public sealed class CorePlaces
     // The centre of a cell's cap as a view sees it.
     public SeenPoint SeenCell(int cell, CoreView view) => CellCentre(cell) is var centre ? Look(cell, centre, centre, view).Point : default;
 
+    // K2 (Q12.1): towards which side a slot lies that a view does not show, on the screen with y down. Null where it has none: straight
+    // through the middle, or on a chart that has no place for it.
+    public (double X, double Y)? Side(int slot, CoreView view)
+    {
+        (double X, double Y) to;
+        if (Seen(slot, view) is { Kind: not PlaceKind.None } at) to = ((at.X - .5) * view.Aspect, at.Y - .5);
+        else if (view.Chart != null) return null;
+        else { double[] w = Times(view.FocusPole is { } pole ? FocusedCamera(view.Q, pole) : view.Q, Home(slot, view.CellShrink)); to = (w[0], -w[1]); }
+        double length = Math.Sqrt(to.X * to.X + to.Y * to.Y);
+        return length < .02 ? null : (to.X / length, to.Y / length);
+    }
+
+    // The cell in the middle of a view: the one that Local frames, the one nearest to the 4D eye in Global, on a chart the one drawn
+    // nearest to the pane's middle.
+    public int Front(CoreView view)
+    {
+        double Off(SeenPoint at) => at.Kind == PlaceKind.None ? double.MaxValue : Math.Pow((at.X - .5) * view.Aspect, 2) + Math.Pow(at.Y - .5, 2);
+        return view.Chart != null ? Enumerable.Range(0, Cells).MinBy(cell => Off(SeenCell(cell, view))) : Near((view.FocusPole ?? view.Q.Skip(12)).ToArray()).First();
+    }
+
+    // How many cells each cell is away from one, from face to face, as the kernel's cell_distances counts it.
+    public int[] Apart(int from)
+    {
+        // The four that share a face with a cell have the four centres nearest to its own.
+        faces ??= Centres.Select(own => Near(own).Skip(1).Take(4).ToArray()).ToArray();
+        int[] steps = Enumerable.Repeat(-1, Cells).ToArray(); steps[from] = 0;
+        var next = new Queue<int>(new[] { from });
+        while (next.TryDequeue(out int cell)) foreach (int other in faces[cell]) if (steps[other] < 0) { steps[other] = steps[cell] + 1; next.Enqueue(other); }
+        return steps;
+    }
+
+    private double[][]? centres;
+    private int[][]? faces;
+    private double[][] Centres => centres ??= Enumerable.Range(0, Cells).Select(CellCentre).ToArray();
+    private IEnumerable<int> Near(double[] to) => Enumerable.Range(0, Cells).OrderByDescending(cell => { double[] c = Centres[cell]; return c[0] * to[0] + c[1] * to[1] + c[2] * to[2] + c[3] * to[3]; });
+
     private (SeenPoint Point, bool PastEye) Look(int slot, CoreView view)
     {
         int cell = slot / StickersPerCell, local = slot % StickersPerCell;
