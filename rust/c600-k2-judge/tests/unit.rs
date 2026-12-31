@@ -1572,17 +1572,125 @@ fn drill_result_must_precede_the_next_commit() {
     fs::write(&p.start_file, facts.canonical()).unwrap();
     let before = p.run_unit("before.json").1;
     assert_eq!(v(&before,"general"), &text("Passed"), "{}",before.canonical());
-    p.edit(|stream,_,_| {
-        let i = stream.iter().position(|r| is(r,"delivery") && r.get("frame")==Some(&int(2))).unwrap();
-        let mut late = stream.remove(i);
-        let second = stream.iter().rposition(|r| is(r,"action")).unwrap();
-        set(&mut late,"at",v(&stream[second],"at").clone());
-        stream.insert(second+1,late);
-    });
+    unseen(&p);
     let after = p.run_unit("late.json").1;
     // The display can pass a frame over: nobody knows whether that result was seen.
     assert_eq!(v(&after,"general"), &text("Unprovable"), "{}",after.canonical());
     assert!(v(&after,"missing").canonical().contains("the next commit came before the previous result stood on screen"));
+}
+
+/// The first result was confirmed only behind the second commit, so nobody knows whether the solver saw it.
+fn unseen(p: &Played) {
+    p.edit(|stream, _, _| {
+        let i = stream.iter().position(|r| is(r, "delivery") && r.get("frame") == Some(&int(2))).unwrap();
+        let mut late = stream.remove(i);
+        let second = stream.iter().rposition(|r| is(r, "action")).unwrap();
+        set(&mut late, "at", v(&stream[second], "at").clone());
+        stream.insert(second + 1, late);
+    });
+}
+
+/// What is missing at one place ends no reading. A fault that the journals or the rows prove without it is told as one, and with the gap
+/// alone the unit stays open.
+#[test]
+fn a_gap_hides_no_fault_that_is_proven_without_it() {
+    type Edit = fn(&Played);
+    // Behind the last action, with the clock of its neighbour.
+    fn insert(rows: &mut Vec<Value>, mut row: Value) {
+        let at = rows.iter().rposition(|r| is(r, "closing")).unwrap();
+        set(&mut row, "at", v(&rows[at], "at").clone());
+        rows.insert(at, row);
+    }
+    let gaps: [(&str, Edit, &str); 5] = [
+        ("row", |p| p.edit(|stream, _, _| insert(stream, host(1, "unfamiliar", []))), "rows that this judge does not know"),
+        ("choice", |p| p.edit(|_, choices, _| {
+            let at = v(choices.last().unwrap(), "at").as_i64().unwrap() as usize;
+            choices.push(drv(1, "unfamiliar", at, []));
+        }), "unknown driver choice"),
+        ("pixels", |p| {
+            let frames = p.unit_dir.join("evidence/frames");
+            fs::remove_file(fs::read_dir(frames).unwrap().next().unwrap().unwrap().path()).unwrap();
+        }, "recorded picture"),
+        ("unseen", unseen, "the next commit came before the previous result stood on screen"),
+        ("crash", |p| p.edit(|stream, _, _| set(stream.last_mut().unwrap(), "code", int(3))), "a launch without a known end"),
+    ];
+    let faults: [(&str, &str, Edit, &str); 5] = [
+        ("start", "quick", |p| {
+            let mut facts = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+            set(&mut facts, "state_digest", hash("another state"));
+            fs::write(&p.start_file, facts.canonical()).unwrap();
+        }, "start state digest disagrees with replay"),
+        ("refused", "quick", |p| p.edit(|stream, _, _| {
+            let press = v(stream.iter().rfind(|r| is(r, "press")).unwrap(), "id").clone();
+            insert(stream, host(1, "refused", [("actions", int(1)), ("command", hash("no")), ("id", int(0)), ("press", press), ("work", text("dispatch"))]));
+        }), "a refused action changed something"),
+        ("twice", "quick", |p| p.edit(|stream, _, _| {
+            let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
+            set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+        }), "a press that another commit has"),
+        ("nobody", "quick", |p| p.edit(|stream, _, _| {
+            set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", int(0));
+        }), "no press of the solver"),
+        ("import", "m5_imported", |_| (), "unit used an imported macro"),
+    ];
+    let judged = |name: &str, mode: &str, edits: &[Edit]| {
+        let p = Played::new(name, "run2/EJ/1", "EJ", mode);
+        edits.iter().for_each(|edit| edit(&p));
+        let (code, val, _) = p.run_unit("verdict.json");
+        (code, v(&val, "general").as_str().unwrap().to_owned(), v(&val, if code == 2 { "reasons" } else { "missing" }).canonical())
+    };
+    let alone = |(gap, open, says): (&str, Edit, &str)| {
+        let (code, general, why) = judged(&format!("gap-{gap}"), "quick", &[open]);
+        assert!(code == 4 && general == "Unprovable" && why.contains(says), "{gap}: {code} {why}");
+    };
+    let both = |(gap, open, _): (&str, Edit, &str), (fault, mode, wrong, says): (&str, &str, Edit, &str)| {
+        let (code, general, why) = judged(&format!("gap-{gap}-{fault}"), mode, &[open, wrong]);
+        assert!(code == 2 && general == "Failed" && why.contains(says), "{gap} {fault}: {code} {why}");
+    };
+    // Every fault behind the first gap, and one fault behind every gap.
+    std::thread::scope(|s| {
+        s.spawn(|| gaps.into_iter().for_each(alone));
+        s.spawn(|| faults.into_iter().for_each(|fault| both(gaps[0], fault)));
+        s.spawn(|| gaps.into_iter().skip(1).for_each(|gap| both(gap, faults[2])));
+    });
+}
+
+/// The record of such a unit is whole. So the task's own judge goes on, and only its `Passed` is barred.
+#[test]
+fn a_result_that_nobody_saw_bars_only_passed() {
+    let p = Played::new("unseen-m5", "run2/M5/1", "M5", "quick");
+    let mut facts = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+    set(&mut facts, "operands", object([("Q", int(9426))]));
+    fs::write(&p.start_file, facts.canonical()).unwrap();
+    let before = p.run_unit("before.json").1;
+    assert_eq!((v(&before, "general"), v(&before, "verdict")), (&text("Passed"), &text("Failed")));
+    unseen(&p);
+    let (code, after, _) = p.run_unit("after.json");
+    assert_eq!((code, v(&after, "general"), v(&after, "verdict")), (2, &text("Unprovable"), &text("Failed")), "{}", after.canonical());
+    assert_eq!((v(&after, "lines"), v(&after, "reasons")), (v(&before, "lines"), v(&before, "reasons")));
+    assert!(v(&after, "missing").canonical().contains("previous result stood on screen"), "{}", after.canonical());
+    // A whole unit with another customisation file than the driver saw meets every line and does not pass.
+    let p = Played::new("other-file", "run2/M1/1", "M1", "m1");
+    assert_eq!(p.verdict("whole.json").0, 0);
+    let ends = p.unit_dir.join("evidence/ends-1.json");
+    p.edit(|stream, _, _| {
+        let mut row = host(1, "overlay", [("last", hash("file")), ("look", int(1)), ("rows", int(1)), ("state", hash("settings"))]);
+        set(&mut row, "at", v(&stream[0], "at").clone());
+        stream.insert(1, row);
+    });
+    // `ends` holds what the driver found before the start: no file.
+    let mut kept = json::parse(&fs::read(&ends).unwrap()).unwrap();
+    let Value::Array(launches) = change(&mut kept, "launches") else { panic!() };
+    set(&mut launches[0], "overlay", Value::Null);
+    let bytes = kept.canonical() + "\n";
+    fs::write(&ends, &bytes).unwrap();
+    let mut log = p.log();
+    for r in log.iter_mut().filter(|r| r.get("state") == Some(&text("kept")) && r.get("files").is_some()) {
+        *change(change(r, "files"), "ends") = Value::Array(vec![int(bytes.len()), hash(&bytes)]);
+    }
+    write_log(&p.unit_dir.join("evidence"), &log);
+    let (code, said) = p.verdict("other.json");
+    assert!(code == 4 && said.contains("another customisation file than the driver saw"), "{said}");
 }
 
 #[test]

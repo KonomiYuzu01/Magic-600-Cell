@@ -585,6 +585,10 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                 let start = n(done,"seq")?;
                 if confirmed.values().any(|(f,_)| live(f) && n(f,"order") == Ok(rev)
                     && n(f,"seq").is_ok_and(|seq| seq > start)) { continue }
+                // The display can pass a frame over. Nobody knows then whether that result was seen.
+                if frames.values().any(|f| live(f) && n(f,"order") == Ok(rev) && n(f,"seq").is_ok_and(|seq| seq > start)) {
+                    return Err(Unprovable)
+                }
             }
             let later = confirmed.values().any(|(f,_)| live(f) && n(f,"order").is_ok_and(|id| id > rev)
                 && host("done").any(|d| d.get("id") == f.get("order") && n(d,"seq").ok() < n(f,"seq").ok()));

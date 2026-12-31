@@ -263,6 +263,8 @@ pub(crate) struct Lost {
 
 struct Sums {
     judge: bool,
+    /// The first thing that nobody confirms and that takes nothing from the other rows.
+    open: Option<Failure>,
     /// The losses of that one kind, for a reader that takes them. For every other reader a lost row is a lost record.
     lost: Option<Vec<Lost>>,
     /// By kind of work: how many began, none when a launch had no count of its own, and how they ended.
@@ -271,6 +273,15 @@ struct Sums {
     /// What was in force of the solver's customisations, row by row, and the launches of which that is not confirmed.
     customisations: Vec<Value>,
     unsaid: BTreeSet<u64>,
+}
+
+impl Sums {
+    /// Leaves it open and reads on. What a later row contradicts must not hide behind it.
+    fn leave(&mut self, ok: bool, what: impl std::fmt::Display) {
+        if !ok {
+            self.open.get_or_insert_with(|| unprovable(what));
+        }
+    }
 }
 
 /// The digest of the ID of the command that a durable action came from. A step of a rollback has that of its gesture.
@@ -576,7 +587,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                         if sums.judge && matches!(string(tx,"kind")?, "commit"|"jumble_move"|"jumble_word"|"crossing"|"exit")
                             && !string(tx,"command")?.starts_with("start/") && string(tx,"row")? != "session.checkpoint.restore" {
                             // The display can pass a frame over, so that nobody knows whether that result was seen: no proof, and no fault either.
-                            confirm(host.pending.is_none(), "the next commit came before the previous result stood on screen")?;
+                            sums.leave(host.pending.is_none(), "the next commit came before the previous result stood on screen");
                             host.pending = Some(Pending { opening: work.opening, order: nat(tx,"order")?,
                                 state: string(tx,"post")?.to_owned(), revision: None, adopted: false, frames: BTreeSet::new() });
                         }
@@ -690,7 +701,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     };
                     // A file that was there to be used is not one that could not be used when it was laid.
                     let fits = fits && (look < 2 || found > 1);
-                    confirm(fits, format!("launch {number} had another customisation file than the driver saw"))?;
+                    sums.leave(fits, format!("launch {number} had another customisation file than the driver saw"));
                 }
                 // Before anything is laid the settings are zero. Safe mode lays nothing.
                 host.customised |= look == 4 || state.bytes().any(|digit| digit != b'0');
@@ -703,7 +714,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                 ]));
             }
             "stop" => {
-                confirm(host.pending.is_none(), "the last commit has no confirmed result on screen")?;
+                sums.leave(host.pending.is_none(), "the last commit has no confirmed result on screen");
                 confirm(nat(&row, "lost")? == missed, format!("the program lost rows of launch {row_launch}"))?;
                 confirm(host.works.is_empty() && host.open.is_empty(), format!("work without an end in launch {row_launch}"))?;
                 confirm(
@@ -835,16 +846,24 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
 /// order. Writes nothing. A source beside the stream confirms every number of the answer but those under `said`, the
 /// program's own word. A number that no source has is null. `unprovable` names what is not confirmed.
 pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value> {
-    Ok(read(stream, ends, folders, None, false)?.0)
+    let read = read(stream, ends, folders, None, false)?;
+    read.open.map_or(Ok(read.said), Err)
 }
 
 /// [`evidence`], and what launches lost behind their completed `app.exit`, where the journal proves that only the pause of
-/// the running time came there. Every other loss refuses the stream, as it always does.
-pub(crate) fn for_unit(stream: &Path, ends: &Path, folders: &[PathBuf], expert: bool) -> Result<(Value, Vec<Lost>)> {
+/// the running time came there. Every other loss refuses the stream, as it always does. What is only open comes beside the rest.
+pub(crate) fn for_unit(stream: &Path, ends: &Path, folders: &[PathBuf], expert: bool) -> Result<Told> {
     read(stream, ends, folders, expert.then(Vec::new), true)
 }
 
-fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>, judge: bool) -> Result<(Value, Vec<Lost>)> {
+/// What the reader found. `open` is the first thing that nobody confirms and that takes nothing from the other rows.
+pub(crate) struct Told {
+    pub said: Value,
+    pub lost: Vec<Lost>,
+    pub open: Option<Failure>,
+}
+
+fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>, judge: bool) -> Result<Told> {
     let mut rows = Rows::open(stream)?;
     let mut wanted = BTreeSet::new();
     while let Some(r) = rows.next()? {
@@ -867,6 +886,7 @@ fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>
     }
     let mut sums = Sums {
         judge,
+        open: None,
         lost,
         begun: [Some(0); WORKS.len()],
         fates: Default::default(),
@@ -895,12 +915,12 @@ fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>
     let lost = sums.lost.unwrap_or_default();
     let gone = lost.iter().map(|lost| format!("rows.{}", lost.launch));
     let unprovable = NEVER.iter().map(|name| name.to_string()).chain(unknown).chain(unsaid).chain(gone);
-    let read = object([
+    let said = object([
         ("launches", int(launches.len() as u64)),
         ("solves", Value::Array(read)),
         ("works", works),
         ("unprovable", Value::Array(unprovable.map(|name| text(&name)).collect())),
         ("customisations", Value::Array(sums.customisations)),
     ]);
-    Ok((read, lost))
+    Ok(Told { said, lost, open: sums.open })
 }

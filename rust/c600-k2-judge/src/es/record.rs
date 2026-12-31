@@ -215,12 +215,16 @@ impl<'a> Record<'a> {
             if done.get("state") != entry.get("after") { return Err(Contradiction) }
             let from = n(done, "seq")?;
             let until = next.filter(|a|a.launch==act.launch).map(|a|n(a.action,"seq")).transpose()?.unwrap_or(u64::MAX);
+            let live = |frame: &Value| -> Check<bool> {
+                Ok(n(frame,"order")? == revision && n(frame,"actions")? & 1 != 0 && from < n(frame,"seq")? && n(frame,"seq")? < until)
+            };
             for delivery in host.all("delivery") {
                 if n(delivery,"seq")? >= until {break}
                 let Some(frame)=host.frames.get(&frame_key(delivery)?) else {continue};
-                if n(frame,"order")? == revision && n(frame,"actions")? & 1 != 0
-                    && from < n(frame,"seq")? && n(frame,"seq")? < n(delivery,"seq")? {return Ok(())}
+                if live(frame)? && n(frame,"seq")? < n(delivery,"seq")? {return Ok(())}
             }
+            // The display can pass a frame over, or tell of it behind the next commit. Nobody knows then whether that result was seen.
+            for frame in host.frames.values() { if live(frame)? { return Err(Unprovable) } }
             if until!=u64::MAX {return Err(Failed)}
         }
         Err(if host.live.keys().any(|&other| other > revision) { Failed } else { Unprovable })

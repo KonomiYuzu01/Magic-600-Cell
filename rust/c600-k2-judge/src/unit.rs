@@ -306,26 +306,24 @@ fn check_file(path: &Path, seal: &Value, name: &str) -> Result<()> {
     ensure(size == len && hex(&hasher.finish()) == sha, &format!("the {name} is damaged or altered"))
 }
 
+/// No action used a macro of another solve. An import that a note names is told before what the notes leave open.
 pub(crate) fn check_imported(report: &Value) -> Result<()> {
-    if report.get("ignored_notes").is_some() {
-        known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")?;
-    }
     let rows: Vec<&Value> = list(report, "entries")?.iter().filter(|e| e.get("row").is_some()).collect();
-    if rows.len() as u64 != nat(report, "actions")? { return Err(missing("replay report does not cover all actions")); }
+    let named = |r: &Value| matches!(r.get("import").and_then(Value::as_str), Some("whole" | "parts"));
     let mut logs = BTreeSet::new();
     for r in &rows {
-        match r.get("import") {
-            Some(Value::Null) => {}
-            Some(Value::String(s)) if s == "whole" || s == "parts" => {}
-            _ => return Err(missing("replay report lacks import attribution")),
-        }
         if string(r, "row")? == "file.log.import" { logs.insert(nat(r, "number")?); }
     }
-    for r in &rows {
+    for r in rows.iter().filter(|r| named(r)) {
         let num = nat(r, "number")?;
         let back = matches!(string(r, "row")?, "session.undo" | "session.redo")
             && r.get("target").and_then(Value::as_i64).and_then(|t| u64::try_from(t).ok()).is_some_and(|t| logs.contains(&t));
-        ensure(r.get("import") == Some(&Value::Null) || logs.contains(&num) || back, "unit used an imported macro")?;
+        ensure(logs.contains(&num) || back, "unit used an imported macro")?;
+    }
+    known(rows.iter().all(|r| r.get("import") == Some(&Value::Null) || named(r)), "replay report lacks import attribution")?;
+    known(rows.len() as u64 == nat(report, "actions")?, "replay report does not cover all actions")?;
+    if report.get("ignored_notes").is_some() {
+        known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")?;
     }
     Ok(())
 }
@@ -400,9 +398,9 @@ fn known_exits(log: &[Value], rows: &mut [Value], choices: &[Value]) {
 
 /// G4: everything ended in a known way, and a refusal changed nothing.
 fn general_ends(rows: &[Value], choices: &[Value]) -> Result<()> {
+    ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")?;
     known(!rows.iter().any(|r| m1::unended(r) || is(r, "exit") && nat(r,"code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
-    known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")?;
-    ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")
+    known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")
 }
 
 /// The one gate before `Passed`, whatever a task's own judge asked: everything ended in a known way (`general_ends`). ES alone bears a
@@ -494,6 +492,25 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
     open.map_or(Ok(()), Err)
 }
 
+/// What keeps a unit from being proven although nothing contradicts it. The reading goes on over both, or a fault that the record
+/// proves elsewhere would be told as missing evidence. Neither ever lets a unit pass.
+#[derive(Default)]
+struct Gaps {
+    /// Something is missing or cannot be read, and a task's judge could take that for a fault of the solver. So only a contradiction in
+    /// what is there counts behind it.
+    cut: Option<Failure>,
+    /// The record is whole and leaves one thing open. The task's judge still says what failed.
+    open: Option<Failure>,
+}
+
+/// The first thing that is not known stays in its gap. A contradiction ends the reading.
+fn hold(gap: &mut Option<Failure>, found: Result<()>) -> Result<()> {
+    match found {
+        Err(f) if f.exit != 2 => { gap.get_or_insert(f); Ok(()) }
+        found => found,
+    }
+}
+
 /// What the record itself shows to be missing for a judged task, beside what its judge found.
 fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
     let of = |rows: &[Value], kind: &str| rows.iter().filter(|r| r.get("kind") == Some(&text(kind))).count();
@@ -513,6 +530,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null, facts: Value::Null,
     };
     let mut short = false;
+    let mut gap = Gaps::default();
     let mut run = |v: &mut Verdict| -> Result<()> {
         let start = read_json(start_path, 1 << 20, "start facts")?;
         known(string(&start, "format")? == "m600-k2-fixture/1", "unknown start facts format")?;
@@ -593,7 +611,8 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         ensure(string(&shdr, "unit")? == unit_name && string(&shdr, "attempt")? == want_att, "private record belongs to another unit or attempt")?;
         ensure(string(&shdr, "build")? == prog, "private record belongs to another run")?;
         known(string(&shdr, "fixture")? == start_files, "the start facts are those of another start")?;
-        if let Some(kind) = evidence::foreign(&sbodies) { return Err(missing(format!("the program wrote rows that this judge does not know: {kind}"))); }
+        let foreign = evidence::foreign(&sbodies);
+        if let Some(kind) = &foreign { gap.cut = Some(missing(format!("the program wrote rows that this judge does not know: {kind}"))); }
         let mut numbered = BTreeSet::new();
         let mut inputs = BTreeSet::new();
         for choice in &cbodies {
@@ -604,16 +623,19 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                     ensure(id > 0 && numbered.insert((kind, id)), "a repeated choice number")?;
                 }
                 "dropped" => (),
-                _ => return Err(missing("unknown driver choice")),
+                _ => hold(&mut gap.cut, Err(missing("unknown driver choice")))?,
             }
             if kind == "press" { ensure(inputs.insert(nat(choice,"row")?), "an input row was used twice")?; }
         }
-        known(log.iter().filter(|r| is(r,"input")).all(|r| nat(r,"n").is_ok_and(|n| inputs.contains(&n))),
-            "a driver input without its press")?;
+        hold(&mut gap.cut, known(log.iter().filter(|r| is(r,"input")).all(|r| nat(r,"n").is_ok_and(|n| inputs.contains(&n))),
+            "a driver input without its press"))?;
         let held = held(&log);
         for press in cbodies.iter_mut().filter(|r| string(r, "kind").ok() == Some("press")) {
             let row = nat(press, "row").ok().and_then(|n| log.get((n as usize).wrapping_sub(1)));
-            let input = row.filter(|r| is(r,"input")).and_then(|r| r.get("action")).ok_or_else(|| missing("no input for a driver press"))?;
+            let Some(input) = row.filter(|r| is(r,"input")).and_then(|r| r.get("action")) else {
+                hold(&mut gap.cut, Err(missing("no input for a driver press")))?;
+                continue
+            };
             let down = Some(Value::Bool(held.contains(&nat(press, "row")?)));
             let own = [("keys", keys(input)), ("input", Some(field(input,"do")?.clone())), ("key", input.get("key").cloned()), ("held", down)];
             if let Value::Object(press) = press {
@@ -626,7 +648,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         for l in list(&ends, "launches")? {
             let w = field(l, "works")?;
             if l.get("exit").is_none_or(|x| *x == Value::Null) || w.get("dispatch") == Some(&Value::Null) || w.get("job") == Some(&Value::Null) || w.get("research") == Some(&Value::Null) {
-                return Err(missing("launch exit or work count is null"));
+                hold(&mut gap.cut, Err(missing("launch exit or work count is null")))?;
             }
         }
 
@@ -640,15 +662,16 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 matches!(leaf, "journal" | "notes") && solve_names.iter().any(|solve| solve.as_str() == Some(folder))
             }) { continue }
             let path = world.join(safe_rel(name)?);
-            check_file(&path, seal, "file of the world")?;
+            hold(&mut gap.cut, check_file(&path, seal, "file of the world"))?;
         }
         let mut seen = BTreeSet::new();
         for picture in log.iter().filter(|r| is(r,"seen")) {
             let sha = string(picture,"frame")?;
             known(digest(sha), "missing picture digest")?;
             if seen.insert(sha) {
-                let pixels = read_capped(&ev_dir.join(format!("frames/{sha}.png")),64 << 20,"recorded picture")?;
-                ensure(!pixels.is_empty() && sha256_hex(&pixels)==sha,"the recorded picture was replaced")?;
+                let pixels = read_capped(&ev_dir.join(format!("frames/{sha}.png")),64 << 20,"recorded picture");
+                hold(&mut gap.cut, pixels.and_then(|pixels|
+                    ensure(!pixels.is_empty() && sha256_hex(&pixels)==sha,"the recorded picture was replaced")))?;
             }
         }
         let (mut folders, mut rels) = (Vec::new(), Vec::new());
@@ -669,11 +692,16 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             folders.push(folder);
             rels.push(rel);
         }
-        let (ev_out, lost) = evidence::for_unit(&stream_p, &ends_p, &folders, task == "ES")?;
-        known_exits(&log, &mut sbodies, &cbodies);
-        if field(&ev_out, "works")?.get("dispatch") == Some(&Value::Null) || field(&ev_out, "works")?.get("job") == Some(&Value::Null) {
-            return Err(missing("unconfirmed work counts in evidence"));
+        let mut lost = Vec::new();
+        if foreign.is_none() {
+            let read = evidence::for_unit(&stream_p, &ends_p, &folders, task == "ES");
+            hold(&mut gap.cut, read.and_then(|read| {
+                (lost, gap.open) = (read.lost, read.open);
+                let works = field(&read.said, "works")?;
+                known(["dispatch", "job"].iter().all(|kind| works.get(kind) != Some(&Value::Null)), "unconfirmed work counts in evidence")
+            }))?;
         }
+        known_exits(&log, &mut sbodies, &cbodies);
 
         let main_idx = rels.iter().position(|&r| r == "session").or_else(|| rels.iter().position(|r| r.ends_with("/session"))).unwrap_or(0);
         let (mut main_rep, pid, mut research) = (Value::Null, std::process::id(), Vec::new());
@@ -699,9 +727,12 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             let _ = fs::remove_file(&te);
             let rb = fs::read(&tr).ok();
             let _ = fs::remove_file(&tr);
+            if let (Err(f), false) = (&res, i == main_idx) {
+                if f.exit != 2 { hold(&mut gap.cut, res.map(drop))?; continue }
+            }
             res?;
             let rep = json::parse(&rb.ok_or_else(|| missing("missing temporary replay output"))?).map_err(|_| bad("unreadable replay output"))?;
-            check_imported(&rep)?;
+            hold(&mut gap.cut, check_imported(&rep))?;
             if i == main_idx { main_rep = rep; }
             else if task == "EJ" { others.push(rep); }
         }
@@ -716,7 +747,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
 
         let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES" | "EJ");
         let (mut pictures, mut unm, mut extra) = (Vec::new(), Vec::new(), Value::Null);
-        if let Some(hp) = opts.handoff {
+        let mut handed = |hp: &Path| -> Result<()> {
             let ho = read_json(hp, 32 << 20, "handoff file")?;
             known(string(&ho, "format")? == "c600-k2-handoff-1" && string(&ho, "unit")? == unit_name, "the handoff is that of another unit")?;
             v.statement = ho.get("statement").cloned().unwrap_or(Value::Null);
@@ -739,14 +770,32 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                     pictures.push((look, img.clone(), [nat(f, "device")?, nat(f, "surface")?, nat(f, "generation")?, nat(f, "sequence")?], pref));
                 }
             }
-        } else if judged && task != "EJ" { return Err(missing("no handoff of matched pictures was given")); }
+            Ok(())
+        };
+        match opts.handoff {
+            Some(hp) => hold(&mut gap.cut, handed(hp))?,
+            None if judged && task != "EJ" => hold(&mut gap.cut, Err(missing("no handoff of matched pictures was given")))?,
+            None => (),
+        }
 
         // G4 and G5 go together. A task whose judge does not ask for them itself calls this.
         let ends = || general_ends(&sbodies, &cbodies);
-        let general = || ends().and_then(|()| general_commits(&main_rep, &sbodies, &cbodies, prepared, &task));
+        let general = |into: &mut Option<Failure>| -> Result<()> {
+            let ended = ends();
+            if ended.as_ref().is_err_and(|f| f.exit == 2) { return ended; }
+            let commits = general_commits(&main_rep, &sbodies, &cbodies, prepared, &task);
+            hold(into, ended)?;
+            hold(into, commits)
+        };
+        let asks = !judged || matches!(task.as_str(), "M5" | "M9" | "M11" | "EJ");
+        if gap.cut.is_some() {
+            if asks { general(&mut gap.cut)? } else { hold(&mut gap.cut, ends())? }
+            return gap.cut.take().map_or(Ok(()), Err);
+        }
         if !judged {
             v.missing.push(format!("task {task} has no task-specific judge yet"));
-            general()?;
+            general(&mut gap.open)?;
+            if let Some(open) = gap.open.take() { return Err(open); }
             v.general = "Passed";
             return Ok(());
         }
@@ -772,7 +821,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 if let Some((place, inside)) = found.end {
                     v.facts = object([("in_layer", Value::Bool(inside)), ("name", m5::name(place).as_deref().map_or(Value::Null, text)), ("place", int(place))]);
                 }
-                general()?;
+                general(&mut gap.open)?;
                 (found.outcome, found.lines)
             }
             "M7" => { v.task_judge = "M7"; let (o, l) = m1::m7(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
@@ -786,7 +835,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 (o, l.to_vec())
             }
             "EJ" => {
-                general()?;
+                general(&mut gap.open)?;
                 let said = ej::judge(ej::Played { world: &world, sealed: sealed_f,
                     closed: &sha256_hex(sealed_row.canonical().as_bytes()), extra: &extra, start: &start, prepared,
                     main: entries, others: &others, rows: &sbodies, choices: &cbodies, log: &log, pictures: &pictures });
@@ -804,7 +853,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             }
             "M9" => {
                 v.task_judge = "M9";
-                general()?;
+                general(&mut gap.open)?;
                 let played = m9::Played { report: &main_rep, rows: &sbodies, choices: &cbodies, start: &start, prepared, genesis: string(&end_solves[main_idx], "genesis")?, statement: &v.statement, research: &research };
                 let lines = m9::judge(&played)?;
                 for (i, f) in lines.iter().enumerate().filter_map(|(i, line)| Some((i + 1, line.as_ref().err()?))) {
@@ -815,7 +864,15 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             _ => unreachable!(),
         };
         v.lines = lines.iter().map(|&o| text(label(o))).collect();
-        passes(&task, overall, ends)?;
+        hold(&mut gap.open, passes(&task, overall, ends))?;
+        let overall = match gap.open.take() {
+            None => overall,
+            Some(open) => {
+                v.general = "Unprovable";
+                v.missing.insert(0, open.detail);
+                if overall == m1::Outcome::Passed { m1::Outcome::Unprovable } else { overall }
+            }
+        };
         match overall {
             m1::Outcome::Passed => {
                 v.verdict = "Passed";
@@ -848,7 +905,12 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
     };
     if let Err(f) = run(&mut v) {
         if f.exit == 2 { v.verdict = "Failed"; v.general = "Failed"; v.reasons.push(f.detail); }
-        else { v.verdict = "Unprovable"; v.general = "Unprovable"; v.missing.insert(0, f.detail); }
+        else {
+            v.verdict = "Unprovable";
+            v.general = "Unprovable";
+            let told = [gap.cut.take(), gap.open.take(), Some(f)];
+            v.missing.splice(0..0, told.into_iter().flatten().map(|f| f.detail));
+        }
     }
     // No task names another end than `finish`, and the packet counts a stopped unit as failed until its class is proven.
     if short {
