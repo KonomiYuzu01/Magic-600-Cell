@@ -265,6 +265,10 @@ pub fn closing(state: &mut Lifecycle) -> Result<(), Refusal> {
 fn fail(reason: impl ToString) -> Failure {
     (M6H_E_SESSION, reason.to_string())
 }
+/// An error of a file or a folder. A full disk is told by the code that the store gives it.
+fn storage(error: io::Error) -> Failure {
+    fail(fresh::said(&error))
+}
 fn invalid(reason: impl ToString) -> Failure {
     (M6H_E_INVALID_ARGUMENT, reason.to_string())
 }
@@ -287,7 +291,7 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Failure> {
     if !path.is_absolute() {
         return Err(fail("use an absolute session folder"));
     }
-    let folder = path.canonicalize().map_err(fail)?;
+    let folder = path.canonicalize().map_err(storage)?;
     // Keep ordinary drive paths in the same spelling at the C boundary.
     #[cfg(windows)]
     if let Some(drive) = path_text(&folder)?.strip_prefix(r"\\?\") {
@@ -301,7 +305,7 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Failure> {
 fn writable_solve(folder: &Path) -> Result<(), Failure> {
     for dir in folder.ancestors() {
         let copy = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(PREVIOUS));
-        if copy && fresh::there(&dir.with_file_name("journal")).map_err(fail)? {
+        if copy && fresh::there(&dir.with_file_name("journal")).map_err(storage)? {
             return Err(fail("the previous recovery copy is for inspection only"));
         }
     }
@@ -322,7 +326,7 @@ fn keep_copy(
     recovery: &Path,
     fill: impl FnOnce(&mut ShellHost, &Fresh) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
-    let fresh = Fresh::start(recovery, research::SOLVE).map_err(fail)?;
+    let fresh = Fresh::start(recovery, research::SOLVE).map_err(storage)?;
     if let Err((code, why)) = fill(shell, &fresh) {
         return Err((code, fresh.fail(why)));
     }
@@ -339,35 +343,35 @@ fn keep_copy(
 fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
     let inner = |file: &str| if name.is_empty() { file.to_owned() } else { format!("{name}/{file}") };
     if !name.is_empty() {
-        fresh.folder(name).map_err(fail)?;
+        fresh.folder(name).map_err(storage)?;
     }
-    fresh.folder(&inner("objects")).map_err(fail)?;
-    for entry in fs::read_dir(source.join("objects")).map_err(fail)? {
-        let entry = entry.map_err(fail)?;
+    fresh.folder(&inner("objects")).map_err(storage)?;
+    for entry in fs::read_dir(source.join("objects")).map_err(storage)? {
+        let entry = entry.map_err(storage)?;
         let object = entry.file_name();
         let object = object.to_str().ok_or_else(|| fail("invalid object name"))?;
         if !hex(object) {
             continue;
         }
-        if !entry.file_type().map_err(fail)?.is_file() {
+        if !entry.file_type().map_err(storage)?.is_file() {
             return Err(fail("invalid session object"));
         }
-        let bytes = fs::read(entry.path()).map_err(fail)?;
+        let bytes = fs::read(entry.path()).map_err(storage)?;
         if sha256_hex(&bytes) != object {
             continue;
         } // An unreferenced interrupted object.
-        fresh.file(&inner(&format!("objects/{object}")), &bytes).map_err(fail)?;
+        fresh.file(&inner(&format!("objects/{object}")), &bytes).map_err(storage)?;
     }
     for file in [INVENTORY, "journal"] {
-        if file == "journal" || source.join(file).try_exists().map_err(fail)? {
-            fresh.file(&inner(file), &fs::read(source.join(file)).map_err(fail)?).map_err(fail)?;
+        if file == "journal" || source.join(file).try_exists().map_err(storage)? {
+            fresh.file(&inner(file), &fs::read(source.join(file)).map_err(storage)?).map_err(storage)?;
         }
     }
     // The notes and the words that runs handed out decide nothing: a copy without them is still the whole solve, with
     // times and origins not recorded. So they come last, and one that is missing or does not read fails no copy.
     for file in [NOTES, HANDED] {
         if let Ok(bytes) = fs::read(source.join(file)) {
-            fresh.file(&inner(file), &bytes).map_err(fail)?;
+            fresh.file(&inner(file), &bytes).map_err(storage)?;
         }
     }
     intact(&fresh.view(name), false).map(drop)
@@ -503,25 +507,25 @@ fn save(place: &mut Place, workspace: Value) -> Result<(), Failure> {
         .file(&tmp, bytes.as_bytes())
         .and_then(|()| step(fresh::Step::Replace, &tmp))
         .and_then(|()| fs::rename(&tmp, place.folder.join(INVENTORY)));
-    renamed.map_err(|e| fail(own.fail(e)))?;
+    renamed.map_err(|e| fail(own.fail(fresh::said(&e))))?;
     own.keep();
     place.workspace = workspace;
-    barrier(&place.folder).map_err(fail)
+    barrier(&place.folder).map_err(storage)
 }
 
 fn load_workspace(folder: &Path, turns: &mut Turns) -> Result<Value, Failure> {
     let path = folder.join(INVENTORY);
-    if !path.try_exists().map_err(fail)? {
+    if !path.try_exists().map_err(storage)? {
         return workspace(turns, empty_inventory());
     }
-    let meta = path.symlink_metadata().map_err(fail)?;
+    let meta = path.symlink_metadata().map_err(storage)?;
     if !meta.is_file() {
         return Err(fail("invalid inventory file"));
     }
     if meta.len() > MAX_INVENTORY_BYTES as u64 {
         return Err(fail("session inventory exceeds size limit"));
     }
-    let stored = json::parse(&fs::read(path).map_err(fail)?).map_err(|_| fail("damaged session inventory"))?;
+    let stored = json::parse(&fs::read(path).map_err(storage)?).map_err(|_| fail("damaged session inventory"))?;
     let value = stored.get("inventory").ok_or_else(|| fail("unknown inventory format"))?;
     if workspace(turns, value.clone())? != stored {
         return Err(fail("foreign or newer inventory, model or twist menu"));
@@ -585,13 +589,15 @@ fn prepare(
     }
     let workspace = load_workspace(folder, &mut turns)?;
     let first = recorded.first.as_deref();
-    if matches!(first, Some("session.new" | "session.practice")) && !folder.join(INVENTORY).try_exists().map_err(fail)? {
+    if matches!(first, Some("session.new" | "session.practice"))
+        && !folder.join(INVENTORY).try_exists().map_err(storage)?
+    {
         return Err(fail("missing session inventory"));
     }
     let new = first == Some("session.new");
     let has_previous = new
         && (ground.origins.iter().any(|solve| solve == folder)
-            || folder.join(PREVIOUS).try_exists().map_err(fail)?
+            || folder.join(PREVIOUS).try_exists().map_err(storage)?
             || !folder.join("start").join("journal").is_file());
     let new_undo_target = new.then_some(if recorded.crosses { 2 } else { 1 });
     let practice = (first == Some("session.practice")).then_some(recorded.start);
@@ -642,22 +648,22 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
 
 /// The copies of the solve's torn journal of which nobody was told yet, the newest last.
 fn untold(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
-    let live = fs::read(folder.join("journal")).map_err(fail)?;
+    let live = fs::read(folder.join("journal")).map_err(storage)?;
     let mut found = Vec::new();
-    for entry in fs::read_dir(folder).map_err(fail)? {
-        let entry = entry.map_err(fail)?;
+    for entry in fs::read_dir(folder).map_err(storage)? {
+        let entry = entry.map_err(storage)?;
         let copy = entry.path();
         if !entry.file_name().to_str().and_then(|s| s.strip_prefix("recovery-")).is_some_and(hex)
-            || !entry.file_type().map_err(fail)?.is_dir()
-            || !fresh::there(&copy.join(UNREPORTED)).map_err(fail)?
-            || fresh::is_unfinished(&copy).map_err(fail)?
+            || !entry.file_type().map_err(storage)?.is_dir()
+            || !fresh::there(&copy.join(UNREPORTED)).map_err(storage)?
+            || fresh::is_unfinished(&copy).map_err(storage)?
         {
             continue;
         }
         let bytes = read_optional(&copy.join("journal"))?.unwrap_or_default();
         let scan = c600_session::journal::scan(&bytes);
         if scan.tail == c600_session::journal::Tail::Torn && live.starts_with(&bytes[..scan.end as usize]) {
-            let made = fs::metadata(copy.join(UNREPORTED)).and_then(|marker| marker.modified()).map_err(fail)?;
+            let made = fs::metadata(copy.join(UNREPORTED)).and_then(|marker| marker.modified()).map_err(storage)?;
             found.push((made, copy));
         }
     }
@@ -673,7 +679,7 @@ fn resumed(shell: &mut ShellHost, ready: Box<Ready>) -> Result<RouteOutcome, Fai
         Some(raw_bytes) => {
             let recovery = folder.join(format!("recovery-{}", id()?));
             keep_copy(shell, &recovery, |_, fresh| {
-                fresh.file("journal", raw_bytes).and_then(|()| fresh.file(UNREPORTED, &[])).map_err(fail)
+                fresh.file("journal", raw_bytes).and_then(|()| fresh.file(UNREPORTED, &[])).map_err(storage)
             })?;
             Some(recovery)
         }
@@ -958,8 +964,8 @@ fn plan(shell: &ShellHost, row: &str, args: &Value, menu: PathBuf, present: Opti
     let folder = match field(args, "session") {
         Some(path) => PathBuf::from(path),
         None if args.get("session").is_none() && row == "session.new" => {
-            let root = sessions_root().map_err(fail)?;
-            fs::create_dir_all(&root).map_err(fail)?;
+            let root = sessions_root().map_err(storage)?;
+            fs::create_dir_all(&root).map_err(storage)?;
             root.join(&session)
         }
         _ => return Err(fail("a new session folder is required")),
@@ -991,7 +997,7 @@ fn stage(
     begin: &mut dyn FnMut(Value) -> Result<(), Failure>,
 ) -> Result<Replayed, Failure> {
     // The place is looked at and the folder beside it made before anything slow.
-    let fresh = Fresh::start(&plan.folder, research::SOLVE).map_err(fail)?;
+    let fresh = Fresh::start(&plan.folder, research::SOLVE).map_err(storage)?;
     let opened = fill(ground, plan, &fresh, begin).and_then(|filled| {
         let mut ready = prepare(ground, &fresh.path(), &plan.menu, fresh.view(""), false)?;
         if ready.turns.puzzle() != filled.puzzle || ready.head.digest() != filled.digest {
@@ -1151,7 +1157,7 @@ fn fill(
             Some(from) => checkpoint(&from.folder, fresh, PREVIOUS)?,
             None => {
                 checkpoint(&fresh.path(), fresh, "start")?;
-                fresh.file("start/lock", &[]).map_err(fail)?;
+                fresh.file("start/lock", &[]).map_err(storage)?;
             }
         }
     }
@@ -1179,14 +1185,14 @@ fn fill(
         }
     }
     let workspace = workspace_of(layer.revision(), (&pins.0, &pins.1), initial)?;
-    fresh.file(INVENTORY, workspace.canonical().as_bytes()).map_err(fail)?;
+    fresh.file(INVENTORY, workspace.canonical().as_bytes()).map_err(storage)?;
     // What makes a practice copy is no action of the solver in it, so it begins without notes.
     if row == "session.new" {
-        fresh.file(NOTES, &layer.store().held_notes()).map_err(fail)?;
+        fresh.file(NOTES, &layer.store().held_notes()).map_err(storage)?;
     }
     // But whose the words of its draft are goes with them, or a commit there would call them the solver's.
     if let Some(present) = present.as_ref().filter(|present| !present.draft.handed.is_empty()) {
-        fresh.file(HANDED, &present.draft.handed).map_err(fail)?;
+        fresh.file(HANDED, &present.draft.handed).map_err(storage)?;
     }
     let digest = head_digest(&layer);
     drop(layer);
@@ -1381,7 +1387,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
 /// epoch writes nothing until the router actually admits an opening undo.
 fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Result<Box<Ready>, Failure> {
     let backup = place.folder.join(PREVIOUS);
-    if !fresh::there(&backup.join("journal")).map_err(fail)? || fresh::is_unfinished(&backup).map_err(fail)? {
+    if !fresh::there(&backup.join("journal")).map_err(storage)? || fresh::is_unfinished(&backup).map_err(storage)? {
         return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
     }
     let origin =
@@ -1395,9 +1401,9 @@ fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Resu
         return Err(fail("the earlier session folder changed"));
     }
     let disk = research::existing(&folder).map_err(store_error)?;
-    let mut expected = fs::read(backup.join("journal")).map_err(fail)?;
+    let mut expected = fs::read(backup.join("journal")).map_err(storage)?;
     expected.extend_from_slice(&origin.epochs);
-    if fs::read(folder.join("journal")).map_err(fail)? != expected
+    if fs::read(folder.join("journal")).map_err(storage)? != expected
         || read_optional(&folder.join(INVENTORY))? != read_optional(&backup.join(INVENTORY))?
     {
         return Err(fail("the earlier session changed since the new session was created"));
@@ -1500,7 +1506,7 @@ pub(super) fn after_key(shell: &mut ShellHost, switch: Option<Switch>) -> Result
             if let Some(origin) = shell.lifecycle.origins.get_mut(&active.folder) {
                 // A failed sync may still have put this exact epoch on disk.
                 // Compare the whole prefix again under lock on every retry.
-                written = accepted || fs::read(origin.folder.join("journal")).map_err(fail)?.ends_with(&epoch);
+                written = accepted || fs::read(origin.folder.join("journal")).map_err(storage)?.ends_with(&epoch);
                 if written {
                     origin.epochs.extend(epoch);
                 }
@@ -1624,7 +1630,7 @@ fn menu(shell: &ShellHost, args: &Value) -> Result<PathBuf, Failure> {
         .map(PathBuf::from)
         .or_else(|| shell.lifecycle.active.as_ref().map(|p| p.menu.clone()))
         .ok_or_else(|| fail("a twist menu is required"))?;
-    menu.canonicalize().map_err(fail)
+    menu.canonicalize().map_err(storage)
 }
 
 fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<RouteOutcome, Failure> {
@@ -1726,7 +1732,7 @@ fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure
     let Some(place) = &shell.lifecycle.active else {
         return Ok(json::object([
             ("session", Value::Null),
-            ("root", text(path_text(&sessions_root().map_err(fail)?)?)),
+            ("root", text(path_text(&sessions_root().map_err(storage)?)?)),
         ]));
     };
     let turns = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?;

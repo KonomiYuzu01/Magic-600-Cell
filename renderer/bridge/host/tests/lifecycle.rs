@@ -2243,6 +2243,151 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
     run.close();
 }
 
+/// Runs `act` on a disk that is full from its `from`-th write on, counted from 1, and answers how many writes it tried.
+/// What takes something back still works on a full disk.
+fn on_a_full_disk(from: usize, act: impl FnOnce()) -> usize {
+    use c600_session::fresh::{watch, Step};
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let tried = count.clone();
+    watch(Some(Box::new(move |step, _| {
+        if matches!(step, Step::Undo | Step::Retry | Step::Check | Step::Open) {
+            return Ok(());
+        }
+        tried.set(tried.get() + 1);
+        if tried.get() >= from {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    })));
+    act();
+    watch(None);
+    count.get()
+}
+
+const FULL: &str = "KN4:resource_limit.disk_full: ";
+
+/// The error of a write that found no room has the store's code once: in front when nothing was made, and otherwise in the
+/// sentence that says what stands.
+fn told_as_full(run: &Run, what: &str, stands: bool) {
+    let why = run.error();
+    assert_eq!(why.starts_with(FULL), !stands, "{what}: {why}");
+    assert_eq!(why.matches(FULL).count(), 1, "{what}: {why}");
+}
+
+/// Makes a solve or a practice copy by `ask` beside an open solve, on a disk that is full from each of its writes on, until
+/// one has the room.
+fn made_on_a_full_disk(name: &str, ask: impl Fn(&Path) -> Value) {
+    let tmp = Temp::new(&format!("full-{name}"));
+    let run = Run::new();
+    on_a_full_disk(1, || assert_eq!(run.send(ask(&tmp.0.join("first"))), M6H_E_SESSION));
+    if name != "practice" {
+        told_as_full(&run, "the first solve", false);
+    }
+    run.create(&tmp.0.join("live"));
+    run.key();
+    let before = run.status();
+    for from in 1.. {
+        let place = tmp.0.join(format!("{name}-{from}"));
+        let mut code = M6H_OK;
+        let tried = on_a_full_disk(from, || code = run.send(ask(&place)));
+        if code == M6H_OK {
+            assert!(from > 5 && tried == from - 1, "{name}: {tried} writes");
+            break;
+        }
+        assert_eq!(code, M6H_E_SESSION);
+        // Where only the sync of its name finds no room, it is whole and stands.
+        told_as_full(&run, &format!("{name} {from}"), place.exists());
+        same(&before, &run.status());
+    }
+    run.close();
+}
+
+/// W14: a full disk stays one in what the solver reads, whichever write of a new solve finds no room. The open solve stays
+/// as it was.
+#[test]
+fn a_full_disk_is_named_by_a_new_solve() {
+    made_on_a_full_disk("new", |folder| request("session.new", new_args(folder)));
+}
+
+#[test]
+fn a_full_disk_is_named_by_a_new_solve_with_jumble_on() {
+    made_on_a_full_disk("jumbled", |folder| {
+        let Value::Object(mut args) = new_args(folder) else { panic!() };
+        args.insert("puzzle".into(), text("jumble-on"));
+        request("session.new", Value::Object(args))
+    });
+}
+
+#[test]
+fn a_full_disk_is_named_by_a_practice_copy() {
+    let tmp = Temp::new("full-fixture");
+    let fixture = tmp.0.join("fixture");
+    let assets = repo().join("assets");
+    let kernel = Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    fixture::write(kernel, &assets, Path::new(menu().as_str().unwrap()), &fixture, &["KeyK"]).unwrap();
+    let record = path(&fixture.join("fixture.json"));
+    made_on_a_full_disk("practice", |folder| {
+        let args = [("session", path(folder)), ("fixture", record.clone()), ("confirm", Value::Bool(true))];
+        request("session.practice", json::object(args))
+    });
+}
+
+/// The same for the copy before a reset, the inventory and the copy of a torn journal: the journal stays byte for byte.
+#[test]
+fn a_full_disk_is_named_by_a_reset_an_inventory_and_a_resume() {
+    let tmp = Temp::new("full");
+    let run = Run::new();
+    let live = tmp.0.join("live");
+    let status = run.create(&live);
+    run.key();
+    let journal = live.join("journal");
+    let bytes = fs::read(&journal).unwrap();
+    for from in 1.. {
+        let mut code = M6H_OK;
+        on_a_full_disk(from, || code = run.send(request("session.reset", reset_args(&status))));
+        if code == M6H_OK {
+            assert!(from > 5, "{from}");
+            break;
+        }
+        told_as_full(&run, &format!("reset {from}"), !copies(&live).is_empty());
+        assert_eq!(fs::read(&journal).unwrap(), bytes, "reset {from}");
+        without_copies(&live);
+    }
+
+    for from in 1.. {
+        let nothing =
+            [("active", Value::Null), ("tabs", Value::Array(vec![])), ("start_actions", Value::Array(vec![]))];
+        let revision = at(&run.status(), "revision").clone();
+        let snap = json::object([("revision", revision), ("inventory", json::object(nothing))]).canonical();
+        let mut code = M6H_OK;
+        on_a_full_disk(from, || code = unsafe { m6h_session_inventory(run.0, snap.as_ptr(), snap.len()) });
+        if code == M6H_OK {
+            assert!(from > 3, "{from}");
+            break;
+        }
+        told_as_full(&run, &format!("inventory {from}"), false);
+    }
+    run.close();
+
+    let mut torn = fs::read(&journal).unwrap();
+    torn.extend_from_slice(&torn[..5].to_vec());
+    fs::write(&journal, &torn).unwrap();
+    without_copies(&live);
+    let resume = request("session.resume", json::object([("session", path(&live)), ("menu", menu())]));
+    for from in 1.. {
+        let mut code = M6H_OK;
+        on_a_full_disk(from, || code = run.send(resume.clone()));
+        if code == M6H_OK {
+            assert!(from > 3, "{from}");
+            break;
+        }
+        told_as_full(&run, &format!("torn {from}"), !copies(&live).is_empty());
+        assert_eq!(fs::read(&journal).unwrap(), torn, "torn {from}");
+        without_copies(&live);
+    }
+    run.close();
+}
+
 /// Takes away what earlier runs left of copies in the solve `folder`, those that were not finished included.
 fn without_copies(folder: &Path) {
     for left in walk::unfinished(folder).into_iter().chain(copies(folder)) {

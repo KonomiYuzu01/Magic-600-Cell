@@ -136,7 +136,7 @@ impl Held {
 }
 
 fn failed(e: io::Error) -> Failure {
-    (M6H_E_SESSION, e.to_string())
+    (M6H_E_SESSION, c600_session::fresh::said(&e))
 }
 
 fn refused(e: c600_command::Error) -> Failure {

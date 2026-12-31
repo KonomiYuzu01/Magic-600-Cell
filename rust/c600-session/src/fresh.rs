@@ -34,6 +34,7 @@ use c600_platform::legacy::{entry_metadata, handle_metadata, is_sharing_violatio
 use crate::command_store::SessionDisk;
 use crate::disk::{Disk, LOCK};
 use crate::store::JOURNAL;
+use crate::types::code::DISK_FULL;
 
 /// The files with which earlier versions marked a folder in which a creation had begun and not ended.
 const OLD_MARKS: [&str; 2] = ["unfinished", "creating"];
@@ -111,6 +112,18 @@ pub fn step(step: Step, at: &Path) -> io::Result<()> {
     let answer = watch(step, at);
     WATCH.set(Some(watch));
     answer
+}
+
+/// What `e` says; under the store's own code when the disk is full, which has to stay one in every sentence made of it. An
+/// error that says it already is not given the code again.
+pub fn said(e: &io::Error) -> String {
+    let words = e.to_string();
+    match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded if !words.contains(DISK_FULL) => {
+            format!("{DISK_FULL}: {words}")
+        }
+        _ => words,
+    }
 }
 
 /// Makes the names in `folder` durable.
@@ -367,7 +380,7 @@ struct State {
     /// The file whose write failed and all the bytes that it was to have: it may hold any beginning of them.
     part: Option<(String, Vec<u8>)>,
     /// The write that failed: the store reports only that a record was not written.
-    cause: Option<String>,
+    cause: Option<(ErrorKind, String)>,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -429,8 +442,8 @@ impl State {
     /// all of it and nothing else; otherwise nothing is removed, and the text names it.
     fn fail(&mut self, why: impl fmt::Display) -> String {
         let mut why = why.to_string();
-        if let Some(cause) = self.cause.take().filter(|cause| !why.contains(cause)) {
-            why = format!("{why}: {cause}");
+        if let Some((kind, cause)) = self.cause.take().filter(|(_, cause)| !why.contains(cause)) {
+            why = said(&io::Error::new(kind, format!("{why}: {cause}")));
         }
         drop(self.close());
         if self.own.is_none() {
@@ -462,8 +475,8 @@ impl State {
 
     /// The last sync of everything, from the files outward.
     fn sync(&mut self) -> io::Result<()> {
-        if let Some(cause) = self.cause.take() {
-            return Err(io::Error::other(cause));
+        if let Some((kind, cause)) = self.cause.take() {
+            return Err(io::Error::new(kind, cause));
         }
         if let Some((name, _)) = &self.part {
             return Err(io::Error::other(format!("`{name}` was not written")));
@@ -575,7 +588,7 @@ impl State {
             .and_then(|()| self.rename());
         if let Err(e) = renamed {
             if there(&self.folder).unwrap_or(false) {
-                return Err(NotOpen::Refused(self.fail(e)));
+                return Err(NotOpen::Refused(self.fail(said(&e))));
             }
             self.keep();
             if self.restoring {
@@ -584,8 +597,9 @@ impl State {
                 ));
             }
             return Err(NotOpen::Uncertain(format!(
-                "it is not certain that the session in `{}` was made: {e}; look there and in `{}`, nothing was removed",
+                "it is not certain that the session in `{}` was made: {}; look there and in `{}`, nothing was removed",
                 place.display(),
+                said(&e),
                 self.folder.display()
             )));
         }
@@ -595,7 +609,7 @@ impl State {
             if self.restoring {
                 NotOpen::Published("The restore was published but folder durability is uncertain.".into())
             } else {
-                made_but(&place, format!("its durability is not certain: {e}"))
+                made_but(&place, format!("its durability is not certain: {}", said(&e)))
             }
         })
     }
@@ -871,12 +885,12 @@ impl FreshDisk {
     fn write(&self, write: impl FnOnce(&mut State) -> io::Result<()>) -> io::Result<()> {
         let mut state = lock(&self.0);
         // After a write that failed the attempt only goes back.
-        if let Some(cause) = &state.cause {
-            return Err(io::Error::other(cause.clone()));
+        if let Some((kind, cause)) = &state.cause {
+            return Err(io::Error::new(*kind, cause.clone()));
         }
         let written = write(&mut state);
         if let Err(e) = &written {
-            state.cause = Some(e.to_string());
+            state.cause = Some((e.kind(), e.to_string()));
         }
         written
     }
