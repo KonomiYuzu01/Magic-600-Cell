@@ -503,8 +503,8 @@ namespace Magic600.Shell.D02
             foreach (var mark in marks)
                 if (GodotObject.IsInstanceValid(mark)) { ChromeWidgets.Detach(mark); mark.QueueFree(); }
             marks.Clear();
-            // Q1.4: the band above the views says that they show a preview; what a view itself lacks stays on the view.
-            frame.States.Say(Special.Preview, StateBand.Preview(Holds, dressed.Text, dressed.Colour), () => frame.RunRow(CancelRow));
+            // Q1.4: the preview's bar says what the preview is; what a view itself lacks stands on the view. One that cannot be shown has no bar.
+            frame.States.Say(Special.Unread, StateBand.Unread(Unshown, NotReadMark.Text, NotRead, NotReadMark.Colour), () => frame.RunRow(CancelRow));
             if (!Holds) return;
             foreach (var view in new[] { frame.Global, frame.Local })
             {

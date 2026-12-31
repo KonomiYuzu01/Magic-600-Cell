@@ -115,9 +115,12 @@ internal static class Sweep
             settings.Add((workspace, null));
             if (workspace == frame.Workspaces.Order[0]) settings.AddRange(frame.Model.Docks[DockSide.Right].Panels.Where(p => p != LabFrame.Tune).Select(p => (workspace, (string?)p)));
         }
-        var counted = new HashSet<string>(StringComparer.Ordinal); var wordLimits = new Dictionary<string, int>(StringComparer.Ordinal);
+        var counted = new HashSet<string>(StringComparer.Ordinal); var wordLimits = new Dictionary<string, int>(StringComparer.Ordinal); int keyLimit;
         using (System.Text.Json.JsonDocument limits = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "tools/looklab/data/design/screen-words.json"))))
+        {
             foreach (System.Text.Json.JsonProperty p in limits.RootElement.GetProperty("words").EnumerateObject()) wordLimits[p.Name] = p.Value.GetInt32();
+            keyLimit = limits.RootElement.GetProperty("key_row_words").GetInt32();
+        }
         foreach ((string workspace, string? right) in settings)
         {
             var pressed = new HashSet<string>(StringComparer.Ordinal);
@@ -130,7 +133,9 @@ internal static class Sweep
                     // The trace lists what was counted, so that two builds' counts can be told apart word by word.
                     Trace("words " + workspace + ": " + string.Join(" | ", ScreenTexts(frame, session.App).Where(text => text.Length > 0)));
                     if (!wordLimits.TryGetValue(workspace, out int limit)) throw new Exception($"{Mode}: the {workspace} screen has no word limit in screen-words.json");
-                    GD.Print($"LOOKLAB_A5_WORDS workspace={workspace} words={words} limit={limit}");
+                    int keyWords = TokenLint.Words(ScreenTexts(frame, session.App, true));
+                    GD.Print($"LOOKLAB_A5_WORDS workspace={workspace} words={words} limit={limit} key_row={keyWords}");
+                    if (keyWords is 0 || keyWords > keyLimit) throw new Exception($"{Mode}: the row of key caps of the {workspace} screen shows {keyWords} words; its limit is {keyLimit}");
                     if (words > limit)
                     {
                         // CI keeps no trace, so a failure lists what it counted, one text a line with its words.
@@ -195,13 +200,14 @@ internal static class Sweep
 
     // The words on screen: the text of every label, button and empty field that is shown inside the window. Text
     // drawn by an instrument itself (rail ids, keycaps) and tooltips are not counted.
+    // The row of key caps at the bottom is the same on every screen and changes with the chosen view and the held keys: it has a limit of its own.
     private static int ScreenWords(ChromeFrame frame, LabApp app) => TokenLint.Words(ScreenTexts(frame, app));
 
-    private static string[] ScreenTexts(ChromeFrame frame, LabApp app)
+    private static string[] ScreenTexts(ChromeFrame frame, LabApp app, bool keyRow = false)
     {
         Rect2 window = frame.GetViewport().GetVisibleRect();
         return frame.FindChildren("*", "Control", true, false).OfType<Control>()
-            .Where(c => c.IsVisibleInTree() && c.Size.X >= 2 && c.Size.Y >= 2 && InSight(frame, window, c) && !app.ParameterPanel.IsAncestorOf(c) && !app.Greybox.Canvas.IsAncestorOf(c))
+            .Where(c => c.IsVisibleInTree() && c.Size.X >= 2 && c.Size.Y >= 2 && InSight(frame, window, c) && !app.ParameterPanel.IsAncestorOf(c) && !app.Greybox.Canvas.IsAncestorOf(c) && (frame.KeyCaps?.IsAncestorOf(c) ?? false) == keyRow)
             .Select(c => c switch { Label l => l.Text, Button b => b.Text, LineEdit e => e.Text.Length == 0 ? e.PlaceholderText : "", _ => "" }).ToArray();
     }
 

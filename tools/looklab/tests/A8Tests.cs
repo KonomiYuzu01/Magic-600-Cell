@@ -87,10 +87,10 @@ internal static partial class Program
         var model = new FrameModel();
         model.AddDockPanel(DockSide.Left, "library"); model.AddDockPanel(DockSide.Right, "slot.1");
         model.PressRail(DockSide.Left, "library", true); model.PressRail(DockSide.Right, "slot.1", true); model.Bring("steps");
-        (bool Left, bool Right) Fit(int width)
+        (bool Left, bool Right) Fit(int width, bool folded = true)
         {
-            var row = K2PanelsRow(model, width, model.Docks[DockSide.Left].Shown(true) == null ? null : A8Panel(width, false),
-                model.Docks[DockSide.Right].Shown(true) == null ? null : A8Panel(width, true));
+            var row = K2PanelsRow(model, width, model.Docks[DockSide.Left].Shown(folded) == null ? null : A8Panel(width, false),
+                model.Docks[DockSide.Right].Shown(folded) == null ? null : A8Panel(width, true));
             return (row.Left > 0, row.Right > 0);
         }
         Equal(Fit(960), (false, true), "the panel that was opened last stays");
@@ -99,9 +99,9 @@ internal static partial class Program
         Equal((model.Arranged(), model.Plain()), (stored, shown), "a press on a panel without room is written as a step of the layout");
         Equal(Fit(960), (true, false), "the press shows nothing");
         Check(model.PressRail(DockSide.Right, "slot.1", true, away: true), model.Refusal ?? ""); Equal(Fit(960), (false, true), "and back");
-        Equal((model.Arranged(), model.Plain()), (stored, shown)); Equal(Fit(1920), (true, true), "a wide window has both");
-        // One that is on the screen closes as before, and the other one has its room.
-        Check(model.PressRail(DockSide.Right, "slot.1", true), model.Refusal ?? ""); Equal(model.Docks[DockSide.Right].Open, null); Equal(Fit(960), (true, false));
+        Equal((model.Arranged(), model.Plain()), (stored, shown)); Equal(Fit(1920, false), (true, true), "a wide window has both");
+        // One that is on the screen closes as before, and the other one, which gave way, does not come back unasked (Q2.1).
+        Check(model.PressRail(DockSide.Right, "slot.1", true), model.Refusal ?? ""); Equal(model.Docks[DockSide.Right].Open, null); Equal(Fit(960), (false, false));
         // A command that opens a panel shows it too.
         model.RevealDock(DockSide.Right, "slot.1", true); Equal(Fit(960), (false, true)); model.RevealDock(DockSide.Left, "library", true); Equal(Fit(960), (true, false));
         // Alone, each panel has its room in every layout from the least window up. Where only the steps beside a layout of panes can

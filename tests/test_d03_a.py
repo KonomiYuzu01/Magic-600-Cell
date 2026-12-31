@@ -512,6 +512,7 @@ class A2SiblingRows(unittest.TestCase):
 FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
+    "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
     "ResearchPane.cs": 1,  # the line of the box that is typed in, kept while it is scrolled out of sight: Tab goes past what nobody sees

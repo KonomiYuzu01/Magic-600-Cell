@@ -397,9 +397,9 @@ public sealed partial class ChromeFrame : Control
     private Vector2 Inside(Vector2 window) => GetCanvasTransform().AffineInverse() * window;
     public ChromeOverlay? OverlayAt(Vector2 window) => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.Covers(Inside(window)));
     public ViewFrame? ViewUnder(Vector2 window) =>
-        OnDrawer(window) ? null : new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));
+        OverViews(window) ? null : new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));
     // Q2.2: a press on a cell of the orbit rail or on the band takes the choice from no view. Neither is a pane that takes keys.
-    public bool KeepsChoice(Vector2 window) => InputRoutes.PressKeepsChoice(GetViewport().GuiGetHoveredControl() is RailCells, bandPart is { Visible: true } part && part.GetGlobalRect().HasPoint(Inside(window)));
+    public bool KeepsChoice(Vector2 window) => InputRoutes.PressKeepsChoice(GetViewport().GuiGetHoveredControl() is RailCells, OnBand(window));
     // The commands that still act while an overlay is open; every other key waits until it is closed.
     public ISet<string> OverlayCommands { get; } = new HashSet<string>(StringComparer.Ordinal);
     private string Hint(string tooltip, string command, string? argument) =>
@@ -492,6 +492,10 @@ public sealed partial class ChromeFrame : Control
             FollowDocks(); dirty = true; NoteLayoutChange();
         };
         States.Changed += () => { ShowStates(); LookAtKeys(); };
+        Model.Pinned = id => Sizes.Pinned(Workspace, id);
+        // What the keys do changes when something opens over the frame and when it closes, by whatever way.
+        Overlays.ChildEnteredTree += node => { if (node is ChromeOverlay lies) lies.VisibilityChanged += LookAtKeys; };
+        Overlays.ChildExitingTree += node => { if (node is ChromeOverlay lies) lies.VisibilityChanged -= LookAtKeys; };
         choice.Changed += ShowChoice;
         // ADR-D03.10: with two axes a change of a panel's activity shows on its tab at once; a frame that waits to be
         // laid out shows it then.
@@ -1096,8 +1100,8 @@ public sealed partial class ChromeFrame : Control
     // two views alone, ends for it.
     public bool Reveal(DockSide side, string id)
     {
-        bool folded = Folds(side), opened = false; DockState dock = Model.Docks[side];
-        if (!Model.FocusMode && dock.Open == id && (!folded || dock.Revealed == id || Sizes.Pinned(Workspace, id)) && !away.Contains(side)) return false;
+        bool folded = Folds(side) && !Sizes.Pinned(Workspace, id), opened = false; DockState dock = Model.Docks[side];
+        if (!Model.FocusMode && dock.Open == id && (!folded || dock.Revealed == id) && !away.Contains(side)) return false;
         Stand(side, id);
         Model.Itself(() => { if (Model.FocusMode) Model.SetFocusMode(false); opened = Model.RevealDock(side, id, folded); });
         return opened;
@@ -1108,7 +1112,7 @@ public sealed partial class ChromeFrame : Control
         // The window opens it for the row, as Reveal does.
         bool opened = false;
         Stand(side, id);
-        Model.Itself(() => { if (Model.FocusMode) Model.SetFocusMode(false); opened = Model.RevealDock(side, id, Folds(side)); });
+        Model.Itself(() => { if (Model.FocusMode) Model.SetFocusMode(false); opened = Model.RevealDock(side, id, Folds(side) && !Sizes.Pinned(Workspace, id)); });
         if (!opened) return;
         Callable.From(() =>
         {
@@ -1130,12 +1134,12 @@ public sealed partial class ChromeFrame : Control
 
     public override void _Input(InputEvent input)
     {
-        if (input is InputEventMouse mouse) { pointer = GetCanvasTransform().AffineInverse() * mouse.Position; if (input is InputEventMouseButton button) { lastKey = false; if (!button.Pressed) LookAtKeys(); else if (button.ButtonIndex is MouseButton.Left or MouseButton.Right) ClickedBack(button); } }
+        if (input is InputEventMouse mouse) { pointer = GetCanvasTransform().AffineInverse() * mouse.Position; if (input is InputEventMouseButton button) { lastKey = false; if (!button.Pressed) LookAtKeys(); else if (button.ButtonIndex is MouseButton.Left or MouseButton.Right) { BandByKey(false); ClickedBack(button); } } }
         else if (input is InputEventKey { Pressed: true } key)
         {
-            lastKey = true;
+            lastKey = true; BandByKey(true);
             // F2 of run 1: the engine spends an Escape on a tooltip that is up. Gone before that, it leaves the key to what is open.
-            if (key.Keycode == Key.Escape) TipWatch.Clear(this);
+            if (key.Keycode == Key.Escape) TipWatch.Clear(this); if (key.Keycode == Key.Escape) LeftField();
         }
         if (input is InputEventKey { Echo: false } held && (held.Keycode is Key.Ctrl or Key.Alt or Key.Shift || KeyHeldBack?.Invoke(OS.GetKeycodeString(held.Keycode)) == true)) LookAtKeys();
         if (input is InputEventMouseButton) noticeRests = 0;
@@ -1215,7 +1219,7 @@ public sealed partial class ChromeFrame : Control
         away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left); if (right != null && rightWidth == 0) away.Add(DockSide.Right);
         // One that was asked for and has no room even alone is a drawer too; and of two drawers the one that was asked for last is there.
         if (Model.Asked is { } asked && away.Remove(asked)) { if (asked == DockSide.Left) overLeft = true; else overRight = true; }
-        if (overLeft && overRight) { if (Model.Asked == DockSide.Left) { overRight = false; away.Add(DockSide.Right); } else { overLeft = false; away.Add(DockSide.Left); } }
+        if (overLeft && overRight) { DockSide gone = Model.Asked == DockSide.Left ? DockSide.Right : DockSide.Left; (overLeft, overRight) = (gone == DockSide.Right, gone == DockSide.Left); away.Add(gone); Model.GiveWay(gone); dirty = true; }
         // A folded panel has no grip. Its space is available to the edge that remains.
         if (size.X > 0) room = FrameFit.SideRoom(size.X, rails, leftWidth == 0 ? null : left, rightWidth == 0 ? null : right);
         // D02-CU-05/06: the centre always fits the window. The strips above and below the pair scroll in their own
@@ -1223,7 +1227,6 @@ public sealed partial class ChromeFrame : Control
         var centre = new FitColumn { Name = "Centre", SizeFlagsHorizontal = SizeFlags.ExpandFill }; middle.AddChild(centre); if (!focus) middle.MoveChild(centre, 1);
         paneScrolls.Clear();
         int line = Tokens.Px("status.height");
-        AddBand(centre, line);
         // T-11: the task's line is the centre's first part, so it is read before the strips and the views.
         if (task != null && Workspace != taskNotIn && !focus) { var part = new FitScroll(TaskLine(task), "TaskLineScroll", line); centre.Add(part, part.NaturalHeight); }
         if (topStrip != null && !focus) { var part = new FitScroll(topStrip, "TopStripScroll", line); centre.Add(part, part.NaturalHeight); }
@@ -1265,6 +1268,8 @@ public sealed partial class ChromeFrame : Control
                 Drawer(over, middle, docks[overLeft ? 0 : 1], overLeft ? DockSide.Left : DockSide.Right, (overLeft ? atLeft : atRight)!, rails);
             }
         }
+        AddBand(window, centre, line);
+        if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
         if (KeyCaps is { } caps) { column.AddChild(caps); caps.Dress(); }
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);

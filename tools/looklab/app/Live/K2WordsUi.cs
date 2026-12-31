@@ -20,7 +20,7 @@ internal static class K2WordsUi
     {
         SceneTree tree = frame.GetTree(); Vector2I was = tree.Root.Size;
         async Task Frames(int count) { for (int i = 0; i < count; i++) await frame.ToSignal(tree, SceneTree.SignalName.ProcessFrame); }
-        var cut = new SortedDictionary<string, string>(StringComparer.Ordinal); int seen = 0;
+        var cut = new SortedDictionary<string, string>(StringComparer.Ordinal); int seen = 0, panels = 0;
         async Task Look(string place)
         {
             await Frames(3);
@@ -39,13 +39,20 @@ internal static class K2WordsUi
                 foreach (ScrollContainer scroll in wide) if (GodotObject.IsInstanceValid(scroll)) scroll.ScrollHorizontal = 0;
             }
         }
+        // A panel that was opened and shows no word was not looked at.
+        void Read(string panel)
+        {
+            PanelStateBox? box = frame.FindChildren("*", nameof(VBoxContainer), true, false).OfType<PanelStateBox>().FirstOrDefault(box => box.Id == panel && box.IsVisibleInTree());
+            if (box?.FindChildren("*", nameof(Control), true, false).OfType<Control>().Any(control => control.IsVisibleInTree() && Text(control).Trim().Length > 1) == true) panels++;
+            else cut.TryAdd($"panel {panel}", box == null ? "it is not on the screen" : "it shows no word");
+        }
         tree.Root.Size = Least; await Frames(3);
         foreach (string workspace in frame.Workspaces.Order)
         {
             frame.SelectWorkspace(workspace); await Look(workspace);
             if (workspace != frame.Workspaces.Order[0]) continue;
             foreach (DockSide side in Enum.GetValues<DockSide>())
-                foreach (string panel in frame.Model.Docks[side].Panels.ToArray()) { frame.Model.RevealDock(side, panel, frame.Folds(side)); await Look(panel); }
+                foreach (string panel in frame.Model.Docks[side].Panels.ToArray()) { frame.Model.RevealDock(side, panel, frame.Folds(side)); await Look(panel); Read(panel); }
             foreach (string pane in frame.PaneIds)
             {
                 if (!frame.Model.IsOpen(pane)) frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right);
@@ -57,8 +64,8 @@ internal static class K2WordsUi
         int caps = await Caps(frame, Frames, Wrong); await Alone(frame, Frames, Wrong); await Again(frame, Frames, Wrong);
         tree.Root.Size = was; await Frames(3);
         foreach ((string where, string what) in cut) GD.Print($"LOOKLAB_K2_WORD_CUT {where} | {what}".Replace('\n', '/'));
-        if (cut.Count > 0) throw new Exception($"{K2NumbersUi.Mode}: {cut.Count} texts are cut; the first: {cut.First().Key}: {cut.First().Value}");
-        GD.Print($"LOOKLAB_K2_WORDS_PASS texts={seen} caps={caps}");
+        if (cut.Count > 0) throw new Exception($"{K2NumbersUi.Mode}: {cut.Count} texts are cut or missing; the first: {cut.First().Key}: {cut.First().Value}");
+        GD.Print($"LOOKLAB_K2_WORDS_PASS panels={panels}/{Enum.GetValues<DockSide>().Sum(side => frame.Model.Docks[side].Panels.Count)} texts={seen} caps={caps}");
     }
 
     // A-23: two caps that do different things do not read alike, in any place where the keys mean something.

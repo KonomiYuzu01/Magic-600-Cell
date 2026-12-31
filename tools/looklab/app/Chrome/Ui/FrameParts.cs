@@ -5,7 +5,7 @@ using Godot;
 
 namespace Magic600.Chrome;
 
-// The owner's answers of 31 December 2026 in the window's frame: the band of special states above the views (Q1.4), the thick frame
+// The owner's answers of 31 December 2026 in the window's frame: the band of special states over the views (Q1.4), the thick frame
 // around the pane that has the keyboard and the row of key caps at the bottom (Q2.2), and the drawer of a side panel (Q2.1). What each
 // one shows is decided in StateBand, KeyRow, ViewChoice, FrameModel and FrameFit.
 public sealed partial class ChromeFrame
@@ -17,15 +17,39 @@ public sealed partial class ChromeFrame
     private readonly HFlowContainer band = new() { Name = BandName };
     private FitScroll? bandPart;
 
-    private void AddBand(FitColumn centre, int line)
+    // It lies over the top edge of the views' pictures, below the heads of their panes, so no view moves or shrinks when it comes or goes.
+    private void AddBand(Container window, FitColumn centre, int line)
     {
         ChromeWidgets.Detach(band);
         var ground = new PanelContainer { ThemeTypeVariation = "BarTop" }; ground.AddChild(band);
         bandPart = new FitScroll(ground, "StateBandScroll", line);
-        centre.Add(bandPart, bandPart.NaturalHeight);
+        var over = new Container { Name = "BandPlace", MouseFilter = MouseFilterEnum.Ignore }; window.AddChild(over); over.AddChild(bandPart);
+        over.SortChildren += PlaceBand; ground.MinimumSizeChanged += PlaceBandAgain;
+        foreach (Control part in new Control[] { centre, Global, Local, Global.Slot, Local.Slot }) part.ItemRectChanged += () => PlaceBandAgain();
         band.AddThemeConstantOverride("h_separation", Tokens.Px("space.3")); band.AddThemeConstantOverride("v_separation", 0);
         ShowStates();
     }
+
+    private void PlaceBandAgain() { if (bandPart is { } part && IsInstanceValid(part) && part.GetParent() is Container over) over.QueueSort(); }
+
+    // As wide as the views that stand at the top, without what a drawer covers of them; of many states it scrolls rather than hide a picture.
+    private void PlaceBand()
+    {
+        if (bandPart is not { Visible: true } part) return;
+        ViewFrame[] views = new[] { Global, Local }.Where(view => view.IsVisibleInTree()).OrderBy(view => view.GetGlobalRect().Position.Y).ToArray();
+        if (views.Length == 0) return;
+        Rect2[] row = views.Where(view => view.GetGlobalRect().Position.Y < views[0].GetGlobalRect().End.Y - 1).Select(view => view.Slot.GetGlobalRect()).ToArray();
+        float left = row.Min(slot => slot.Position.X), right = row.Max(slot => slot.End.X), top = row.Max(slot => slot.Position.Y), low = row.Min(slot => slot.End.Y);
+        if (drawer is { } open && IsInstanceValid(open.Box)) { Rect2 box = open.Box.GetGlobalRect(); if (open.Side == DockSide.Left) left = Math.Max(left, box.End.X); else right = Math.Min(right, box.Position.X); }
+        part.GlobalPosition = new Vector2(left, top);
+        part.Size = new Vector2(Math.Max(0, right - left), Math.Min(part.NaturalHeight(), Math.Max(part.CustomMinimumSize.Y, (low - top) / 3)));
+    }
+
+    /// <summary>Whether a point of the window is on the band. A press there is the band's, whatever view lies beneath it.</summary>
+    public bool OnBand(Vector2 window) => bandPart is { } part && IsInstanceValid(part) && part.IsVisibleInTree() && part.GetGlobalRect().HasPoint(Inside(window));
+
+    // A press of the pointer on one of its buttons leaves the keyboard with the pane that has it; the keys reach the buttons all the same.
+    private void BandByKey(bool key) { foreach (Button leave in band.FindChildren("Leave*", nameof(Button), true, false).OfType<Button>()) leave.FocusMode = key ? FocusModeEnum.All : FocusModeEnum.None; }
 
     // Drawn again only when a state is on, off or says something else. The button that has the keyboard keeps it.
     private void ShowStates()
@@ -39,9 +63,10 @@ public sealed partial class ChromeFrame
             Label words = ChromeWidgets.Text(state.Words, "StatusLabel"); words.AddThemeColorOverride("font_color", Tokens.C(state.Colour)); part.AddChild(words);
             Button leave = ChromeWidgets.Tool(state.Exit, state.ExitTip); leave.Name = "Leave" + state.Id; leave.FocusMode = FocusModeEnum.All;
             leave.Pressed += () => States.Leave(state.Id); part.AddChild(leave);
-            if (held != null && leave.Name == held) leave.GrabFocus();
+            if (held != null && leave.Name == held) { leave.GrabFocus(); held = null; }
         }
         bandPart.Visible = band.GetChildCount() > 0;
+        if (held != null) ChooseBack(); // the state ended by its button, which had the keyboard
     }
 
     // ----- the pane that has the keyboard -----
@@ -51,6 +76,21 @@ public sealed partial class ChromeFrame
 
     // Called when the pane has its content: the frame is drawn over it.
     private T Ringed<T>(T pane) where T : PanelContainer { rings.Add(PaneRing.Over(pane, Tokens)); return pane; }
+
+    // What had the keyboard is done with it: the view that was chosen before has it again, unless another text or panel has it now.
+    // `done`: the part that lets go of it.
+    private void ChooseBack(Control? done = null)
+    {
+        if (!Choice.Ever || GetViewport().GuiGetFocusOwner() is { } owner && done?.IsAncestorOf(owner) != true) return;
+        if (Choice.Back(OpenOverlay != null, LocalHide.Hidden) is { } view) Choose(view);
+    }
+
+    // Escape in a field of the drawer leaves the field: seen after the field had the key.
+    private void LeftField()
+    {
+        if (drawer is not { } open || GetViewport().GuiGetFocusOwner() is not LineEdit field || !open.Box.IsAncestorOf(field)) return;
+        Callable.From(() => { if (IsInstanceValid(this) && IsInsideTree() && IsInstanceValid(open.Box) && (!IsInstanceValid(field) || !field.IsEditing())) ChooseBack(open.Box); }).CallDeferred();
+    }
 
     // One look after anything that can move the keyboard or change what a key does: never at a frame in which nothing happened.
     private bool looks;
@@ -107,6 +147,7 @@ public sealed partial class ChromeFrame
             float wide = box.CustomMinimumSize.X, edge = FrameFit.Divider, x = side == DockSide.Left ? rail.Position.X + rail.Size.X : rail.Position.X - wide;
             box.Position = new Vector2(x, middle.Position.Y); box.Size = new Vector2(wide, middle.Size.Y);
             grip.Position = new Vector2(side == DockSide.Left ? x + wide - edge / 2 : x - edge / 2, middle.Position.Y); grip.Size = new Vector2(edge, middle.Size.Y);
+            PlaceBandAgain();
         }
         ((Container)middle).SortChildren += Place;
         drawer = (side, panel.Id, box);
@@ -126,7 +167,7 @@ public sealed partial class ChromeFrame
         Label title = ChromeWidgets.Text(panel.Title.ToUpperInvariant(), "MicroLabel"); title.SizeFlagsHorizontal = SizeFlags.ExpandFill; title.ClipText = true; row.AddChild(title);
         Button pin = ChromeWidgets.Tool("", pinned ? "Pinned: the views give way to this panel. A press lays it over them again" : "Keep this panel open beside the views", true);
         ChromeIcons.Apply(pin, "view.pin", Tokens.Px("icon.small")); pin.Name = "DrawerPin"; pin.SetPressedNoSignal(pinned); pin.FocusMode = FocusModeEnum.All;
-        pin.Pressed += () => { if (pinned) Model.RevealDock(side, panel.Id, true); Sizes.Pin(Workspace, panel.Id, !pinned); Invalidate(); };
+        pin.Pressed += () => { if (pinned) Model.RevealDock(side, panel.Id, true); Sizes.Pin(Workspace, panel.Id, !pinned); Invalidate(); ChooseBack(row); };
         // In a wide window that is full of panes the pin would change nothing.
         if (Folds(side)) row.AddChild(pin); else pin.QueueFree();
         if (!over) return row;
@@ -138,26 +179,31 @@ public sealed partial class ChromeFrame
     /// <summary>Whether a point of the window is on the open drawer, whatever view lies beneath it.</summary>
     public bool OnDrawer(Vector2 window) => drawer is { } open && IsInstanceValid(open.Box) && open.Box.Visible && open.Box.GetGlobalRect().Grow(FrameFit.Divider / 2f).HasPoint(Inside(window));
     public bool DrawerOpen => drawer != null;
+    /// <summary>Whether what lies over the views, the drawer or the band, has the pointer there: it is not the view's.</summary>
+    public bool OverViews(Vector2 window) => OnDrawer(window) || OnBand(window);
 
-    /// <summary>The drawer goes. It lay over the views, so nothing else is laid out again and nothing moves.</summary>
-    public bool CloseDrawer()
+    /// <summary>The drawer goes. It lay over the views, so nothing else is laid out again and nothing moves, unless a pinned panel comes
+    /// back beside them. toPuzzle: a click in a view closed it, and that view is chosen.</summary>
+    public bool CloseDrawer(bool toPuzzle = false)
     {
         if (drawer is not { } open) return false;
         drawer = null; stands = null;
-        bool was = dirty; Model.PutAway(open.Side); dirty = was;
+        if (!toPuzzle) ChooseBack(open.Box);
+        bool was = dirty; Model.PutAway(open.Side); dirty = was || Model.Docks[open.Side].Open != open.Id;
         if (IsInstanceValid(open.Box)) { if (open.Box.GetParent() is Control over) over.Visible = false; }
         if (DockTab(open.Id) is { } tab) tab.SetPressedNoSignal(false);
-        LookAtKeys();
+        PlaceBandAgain(); LookAtKeys();
         return true;
     }
 
-    // A click in a view is the way back into the puzzle: it closes the drawer, and where no host says which pane is chosen it chooses the
-    // view. The pointer alone does neither.
+    // A click in a view is the way back into the puzzle: it closes the drawer and does nothing else there, and the view is chosen. Without a
+    // drawer the host takes the click and chooses, where there is one. The pointer alone does neither.
     private void ClickedBack(InputEventMouseButton press)
     {
         if (OpenOverlay != null || ViewUnder(press.Position) is not { } view) return;
-        CloseDrawer();
-        if (ownChoice) Choose(view.ViewName);
+        bool closed = CloseDrawer(toPuzzle: true);
+        if (closed || ownChoice) Choose(view.ViewName);
+        if (closed) GetViewport().SetInputAsHandled();
     }
 }
 

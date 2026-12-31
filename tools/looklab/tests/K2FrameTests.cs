@@ -20,6 +20,8 @@ internal static partial class Program
         (nameof(K2FrameADrawerCanBeRead), K2FrameADrawerCanBeRead), (nameof(K2FrameADrawerGoesAndTheLayoutStays), K2FrameADrawerGoesAndTheLayoutStays),
         (nameof(K2FrameWidthsAreOfAWorkspaceAndAPanel), K2FrameWidthsAreOfAWorkspaceAndAPanel), (nameof(K2FrameWidthsAndPinsComeBack), K2FrameWidthsAndPinsComeBack),
         (nameof(K2FrameADamagedWidthIsNoWidth), K2FrameADamagedWidthIsNoWidth),
+        (nameof(K2FrameOneDrawerAtATime), K2FrameOneDrawerAtATime), (nameof(K2FrameAPinnedPanelComesBack), K2FrameAPinnedPanelComesBack),
+        (nameof(K2FrameEscPutsTheDrawerAwayFirst), K2FrameEscPutsTheDrawerAwayFirst), (nameof(K2FrameTheChoiceOutlivesADrawer), K2FrameTheChoiceOutlivesADrawer),
     };
 
     // ----- Q1.4 -----
@@ -30,10 +32,10 @@ internal static partial class Program
         var band = new StateBand(); int told = 0; band.Changed += () => told++;
         band.Say(Special.Recording, StateBand.Recording(false)); band.Say(Special.Filter, StateBand.Filter(null)); band.Say(Special.Drawing, StateBand.Drawing(null));
         Equal((band.Shown.Count, told), (0, 0), "nothing is special, and the band has something");
-        band.Say(Special.Preview, StateBand.Preview(true, "preview: 3 moves", "state.pending")); band.Say(Special.SafeMode, StateBand.SafeMode(true, "Safe mode: your own changes are off")); band.Say(Special.Practice, StateBand.Practice(true, false, true).State);
-        Sequence(band.Shown.Select(state => state.Id), new[] { Special.SafeMode, Special.Practice, Special.Preview }, "the order is not the same each time");
+        band.Say(Special.Past, StateBand.Past(true, "After step 3 of 9")); band.Say(Special.SafeMode, StateBand.SafeMode(true, "Safe mode: your own changes are off")); band.Say(Special.Practice, StateBand.Practice(true, false, true).State);
+        Sequence(band.Shown.Select(state => state.Id), new[] { Special.SafeMode, Special.Practice, Special.Past }, "the order is not the same each time");
         Equal(told, 3); band.Say(Special.Practice, StateBand.Practice(true, false, true).State); Equal(told, 3, "the band is drawn again for nothing");
-        band.Say(Special.Preview, StateBand.Preview(true, "preview: 4 moves", "state.pending")); Equal((told, band.Shown[^1].Words), (4, "preview: 4 moves"));
+        band.Say(Special.Past, StateBand.Past(true, "After step 4 of 9")); Equal((told, band.Shown[^1].Words), (4, "The past: after step 4 of 9"));
         band.Say(Special.Practice, null); band.Say(Special.Practice, null); Check(!band.Has(Special.Practice) && told == 5, "the copy was left and the band still says it");
     }
 
@@ -44,7 +46,7 @@ internal static partial class Program
         var all = new[]
         {
             StateBand.SafeMode(true, "Safe mode: your own changes are off"), StateBand.Practice(true, true, false).State, StateBand.Recording(true), StateBand.Jumble(jumble), StateBand.Explore(true),
-            StateBand.Filter(("Filter: 30 pieces", "severity.warning", "more")), StateBand.Past(true, "After step 3 of 9"), StateBand.Preview(true, "preview", "state.pending"), StateBand.Drawing("the state changed"),
+            StateBand.Filter(("Filter: 30 pieces", "severity.warning", "more")), StateBand.Past(true, "After step 3 of 9"), StateBand.Unread(true, "Preview not readable", "more", "severity.error"), StateBand.Drawing("the state changed"),
         }.Select(state => state!).ToArray();
         Sequence(all.Select(state => state.Id), Enum.GetValues<Special>(), "a state has no words");
         TokenSet tokens = SettingsLook().Resolve();
@@ -167,6 +169,54 @@ internal static partial class Program
         var kept = model.Arranged(); int told = 0; model.Changed += () => told++;
         Check(model.PutAway(DockSide.Right), "the drawer does not close"); Equal((right.Shown(true), right.Shown(false), told), (null, "slot.1", 1), "in a wider window the panel is not beside the views"); Equal(model.Arranged(), kept, "the arrangement is another");
         Check(!model.PutAway(DockSide.Right) && told == 1, "a drawer closes twice"); Check(model.PressRail(DockSide.Right, "slot.1", true) && right.Shown(true) == "slot.1", "it does not open again");
+    }
+
+    private static FrameModel K2FrameDocks()
+    {
+        var model = new FrameModel(); foreach (string panel in new[] { "library", "scripts" }) model.AddDockPanel(DockSide.Left, panel); foreach (string panel in new[] { "history", "slot.1" }) model.AddDockPanel(DockSide.Right, panel);
+        return model;
+    }
+
+    // Never: a drawer that gave way to the other side's and is laid over the views unasked when that one closes.
+    private static void K2FrameOneDrawerAtATime()
+    {
+        foreach (bool rail in new[] { true, false })
+        {
+            FrameModel model = K2FrameDocks(); DockState left = model.Docks[DockSide.Left], right = model.Docks[DockSide.Right];
+            bool Open(DockSide side, string id) => rail ? model.PressRail(side, id, true) : model.RevealDock(side, id, true);
+            Check(Open(DockSide.Left, "library") && Open(DockSide.Right, "history"), "the fixture"); Equal((left.Shown(true), right.Shown(true)), (null, "history"), "two drawers");
+            Check(model.PutAway(DockSide.Right), "the drawer does not close"); Equal((left.Shown(true), right.Shown(true)), (null, null), "a drawer came back unasked");
+            // The arrangement has both, for a window with room.
+            Equal((left.Shown(false), right.Shown(false)), ("library", "history")); Check(Open(DockSide.Left, "library") && left.Shown(true) == "library", "it does not open again");
+        }
+    }
+
+    // Never: a pinned panel that is gone from beside the views because another one of its side was looked at.
+    private static void K2FrameAPinnedPanelComesBack()
+    {
+        FrameModel model = K2FrameDocks(); string? pin = "library"; model.Pinned = id => id == pin; DockState left = model.Docks[DockSide.Left];
+        Check(model.ShowDock(DockSide.Left, "library"), "the fixture"); string kept = model.Arranged();
+        Check(model.PressRail(DockSide.Left, "scripts", true) && left.Shown(true) == "scripts", "the fixture");
+        Check(model.PutAway(DockSide.Left), "the drawer does not close"); Equal((left.Open, left.Revealed), ("library", null), "the pinned panel is gone"); Equal(model.Arranged(), kept, "the arrangement lost it");
+        // So it does when a drawer of the other side takes the place.
+        Check(model.PressRail(DockSide.Left, "scripts", true) && model.PressRail(DockSide.Right, "history", true), model.Refusal ?? ""); Equal((left.Open, model.Docks[DockSide.Right].Shown(true)), ("library", "history"));
+        // What was pinned while it lay over the other one stays; and nothing that has no pin comes back.
+        model.PutAway(DockSide.Right); Check(model.PressRail(DockSide.Left, "scripts", true), model.Refusal ?? ""); pin = "scripts"; model.PutAway(DockSide.Left); Equal(left.Open, "scripts", "the panel that was pinned gave way");
+        pin = null; Check(model.PressRail(DockSide.Left, "library", true) && model.PutAway(DockSide.Left), "the fixture"); Equal(left.Open, "library");
+    }
+
+    // Never: Esc that drops a pending preview while a drawer lies over the views.
+    private static void K2FrameEscPutsTheDrawerAwayFirst()
+    {
+        Equal(EscOrder.Next(false, false, true, false, true, true, true, true), EscAct.Drawer, "a drawer lies over all of it"); Check(EscOrder.BeforePreview(false, false, true, false) && !EscOrder.BeforePreview(false, false, false, false), "the preview's key takes the drawer's Esc");
+        Equal(EscOrder.Next(false, false, false, false, true, true, true, true), EscAct.Preview, "the next Esc"); Equal(EscOrder.Next(true, false, true, false, true, false, false, false), EscAct.PopUp, "what lies over the drawer");
+    }
+
+    // Never: keys that go nowhere after the drawer closed, or a view that nobody chose.
+    private static void K2FrameTheChoiceOutlivesADrawer()
+    {
+        var choice = new ViewChoice(); Check(!choice.Ever, "nobody chose a view yet"); choice.Take(ViewChoice.Local); choice.End(); Check(choice.Ever && choice.Chosen == null, "the fixture");
+        Equal(choice.Back(false, false), ViewChoice.Local, "the view that was chosen before is not chosen again"); Equal(choice.Back(true, false), null, "something else has the keyboard");
     }
 
     private static void K2FrameWidthsAreOfAWorkspaceAndAPanel()

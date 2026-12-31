@@ -295,16 +295,16 @@ internal static partial class Program
     private static void K2EscOneThingFromTheInsideOut()
     {
         // What is there, from the inside out, and what the Esc then does.
-        for (int set = 0; set < 128; set++)
+        for (int set = 0; set < 256; set++)
         {
-            bool popUp = (set & 1) != 0, map = (set & 2) != 0, tuning = (set & 4) != 0, preview = (set & 8) != 0, job = (set & 16) != 0, seen = (set & 32) != 0, frame = (set & 64) != 0;
-            EscAct want = popUp ? EscAct.PopUp : map ? EscAct.KeyMap : tuning ? EscAct.Tuning : preview ? EscAct.Preview : job && seen ? EscAct.Stop : job ? EscAct.Ready : frame ? EscAct.Frame : EscAct.Nothing;
-            Equal(EscOrder.Next(popUp, map, tuning, preview, job, seen, frame), want, $"set {set}");
-            Equal(EscOrder.BeforePreview(popUp, map, tuning), popUp || map || tuning, $"set {set}");
+            bool popUp = (set & 1) != 0, map = (set & 2) != 0, tuning = (set & 4) != 0, preview = (set & 8) != 0, job = (set & 16) != 0, seen = (set & 32) != 0, frame = (set & 64) != 0, drawer = (set & 128) != 0;
+            EscAct want = popUp ? EscAct.PopUp : map ? EscAct.KeyMap : drawer ? EscAct.Drawer : tuning ? EscAct.Tuning : preview ? EscAct.Preview : job && seen ? EscAct.Stop : job ? EscAct.Ready : frame ? EscAct.Frame : EscAct.Nothing;
+            Equal(EscOrder.Next(popUp, map, drawer, tuning, preview, job, seen, frame), want, $"set {set}");
+            Equal(EscOrder.BeforePreview(popUp, map, drawer, tuning), popUp || map || drawer || tuning, $"set {set}");
         }
         // A pop-up over a preview over a job: four presses, and only the fourth stops the job.
-        Sequence(new[] { EscOrder.Next(true, false, false, true, true, false, false), EscOrder.Next(false, false, false, true, true, false, false),
-            EscOrder.Next(false, false, false, false, true, false, false), EscOrder.Next(false, false, false, false, true, true, false) },
+        Sequence(new[] { EscOrder.Next(true, false, false, false, true, true, false, false), EscOrder.Next(false, false, false, false, true, true, false, false),
+            EscOrder.Next(false, false, false, false, false, true, false, false), EscOrder.Next(false, false, false, false, false, true, true, false) },
             new[] { EscAct.PopUp, EscAct.Preview, EscAct.Ready, EscAct.Stop });
     }
 

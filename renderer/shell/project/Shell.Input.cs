@@ -37,7 +37,7 @@ internal sealed class WindowInput
     private bool KeyMapPinned => _keyMap() is { Shown.Pinned: true };
 
     /// <summary>Whether Esc closes something that lies nearer than the preview.</summary>
-    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _tuning() is { InView: true, Model.Pending: true }) || ShellAdapters.Record.InView;
+    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _frame.DrawerOpen, _tuning() is { InView: true, Model.Pending: true }) || ShellAdapters.Record.InView;
 
     /// <summary>Where the keyboard is now.</summary>
     internal InputPlace Place()
@@ -124,8 +124,8 @@ internal sealed class WindowInput
 
     /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
     internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at);
-    // The record's panel, or a side panel's drawer: both lie over the views, and what is done there is not the view's.
-    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OnDrawer(at);
+    // The record's panel, a side panel's drawer or the band of special states: they lie over the views, and what is done there is not the view's.
+    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OverViews(at);
 
     internal void EndDrag() => _routes.EndDrag();
 

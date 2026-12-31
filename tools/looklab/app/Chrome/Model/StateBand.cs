@@ -4,9 +4,10 @@ using System.Linq;
 
 namespace Magic600.Chrome;
 
-// The owner's answer Q1.4 of 31 December 2026 (it changes ADR-D01.36): one band above the views names every special state that is
-// on, each with the button that ends it. Nothing special, no band. The order here is the band's.
-public enum Special { SafeMode, Practice, Recording, Jumble, Explore, Filter, Past, Preview, Drawing }
+// The owner's answer Q1.4 of 31 December 2026 (it changes ADR-D01.36): one band over the top edge of the views names every special state that is
+// on, each with the button that ends it. Nothing special, no band. A preview is no special state: every move by hand has one, and its bar
+// says it. The order here is the band's.
+public enum Special { SafeMode, Practice, Recording, Jumble, Explore, Filter, Past, Unread, Drawing }
 
 /// <summary>One special state: what it is, more of it for the tooltip, the words of its button and what the button does, and its colour.</summary>
 public sealed record BandState(Special Id, string Words, string Tip, string Exit, string ExitTip = "", string Colour = "severity.warning");
@@ -68,8 +69,8 @@ public sealed class StateBand
     public static BandState? Past(bool open, string shown) => !open ? null
         : new(Special.Past, "The past: " + (shown.Length == 0 ? shown : char.ToLowerInvariant(shown[0]) + shown[1..]), "The History view shows an earlier state. Turns go to the present one.", "Close the past view", Colour: "state.stale");
 
-    public static BandState? Preview(bool holds, string words, string colour) => !holds ? null
-        : new(Special.Preview, words, "The views show it. The solve has not changed.", "Cancel the preview", Colour: colour);
+    /// <summary>The session holds a preview that cannot be shown: no bar has it, and it stands in the way of the next one.</summary>
+    public static BandState? Unread(bool on, string words, string more, string colour) => !on ? null : new(Special.Unread, words, more, "Drop the preview", Colour: colour);
 
     public static BandState? Drawing(string? stale) => stale == null ? null
         : new(Special.Drawing, "A script's drawing is out of date", "Out of date: " + stale + ".", "Run it again", Colour: "state.stale");
