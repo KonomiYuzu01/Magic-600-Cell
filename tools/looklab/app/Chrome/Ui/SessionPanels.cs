@@ -191,8 +191,11 @@ public sealed partial class CommitBar : PanelContainer
         label.MouseFilter = MouseFilterEnum.Pass; label.AddThemeColorOverride("font_color", t.C("severity.warning")); ShowRefusal(label, model);
         return label;
     }
-    // A preview that is older, committed or being worked out is called so; any other has the word of its status.
-    private (string Text, string Colour) Said(Preview p) => Model.Working != null || Model.Done ? Mark : SessionWidgets.Status[p.Status];
+    // A preview that is older, committed or being worked out is called so; any other has the word of its status, in the stale colour once something
+    // changed since.
+    private (string Text, string Colour) Said(Preview p) => Said(Model, p);
+    internal static (string Text, string Colour) Said(PreviewModel model, Preview p) => model.Working != null || model.Done ? PreviewWords.Of(model)
+        : p.Since.Length > 0 ? (SessionWidgets.Status[p.Status].Text, "state.stale") : SessionWidgets.Status[p.Status];
 
     private void Follow()
     {
@@ -529,7 +532,7 @@ public sealed partial class PreviewPanel : VBoxContainer
             stageNote.Text = "no preview staged";
             return;
         }
-        (string text, string colour) = Model.Working != null || Model.Done ? PreviewWords.Of(Model) : SessionWidgets.Status[p.Status];
+        (string text, string colour) = CommitBar.Said(Model, p);
         head.AddChild(SessionWidgets.Chip(text, t.C(colour), p.Reason ?? ""));
         head.AddChild(refusal = CommitBar.RefusalLabel(t, Model));
         if (Model.Replaced) head.AddChild(SessionWidgets.Chip("replaced the earlier preview", t.C("state.stale"), "The earlier preview can no longer be committed."));

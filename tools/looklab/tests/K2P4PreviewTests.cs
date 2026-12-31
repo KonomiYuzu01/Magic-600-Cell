@@ -259,7 +259,7 @@ internal static partial class Program
         Equal(PreviewWords.Of(alone).Text, "Working out 500 turns"); Equal(HostPreview.AtWork(1).Contains("1 turn ", StringComparison.Ordinal), true);
         // Once it is there it is a preview like any other, which a frame has to show first.
         Check(run.Follow(K2P4State(9)), "the finished word is not shown"); Equal(run.Model.Working, null);
-        string panels = Read("app/Chrome/Ui/SessionPanels.cs"); Equal(System.Text.RegularExpressions.Regex.Matches(panels, @"PreviewWords\.Of\(Model\)").Count, 2, "the bar and the panel do not both say it");
+        string panels = Read("app/Chrome/Ui/SessionPanels.cs"); K2P4InOrder(panels, "the bar and the panel both say it, in one way", "Said(Preview p) => Said(Model, p);", "Said(PreviewModel model, Preview p) => model.Working != null || model.Done ? PreviewWords.Of(model)", "= Said(p);", "public sealed partial class PreviewPanel", "= CommitBar.Said(Model, p);");
     }
 
     // Line 11: a first Esc that does not visibly end the working out, or that takes something else along.

@@ -219,6 +219,8 @@ public static class PreviewWords
         { Working: { } word, Pending: null } => (HostPreview.WorkingOut(word.Letters), "text.dim"),
         { Working: not null } => ("Older preview", "state.stale"),
         { Done: true } => ("Preview committed", "severity.ok"),
+        // It can be committed, and it is not of what the script or its controls are now.
+        { Pending: { Status: PreviewStatus.Ready, Since.Length: > 0 } } => ("Preview ready", "state.stale"),
         { Pending: { Status: PreviewStatus.Ready } } => ("Preview ready", "state.preview"),
         { Pending: { Status: PreviewStatus.Stale } } => ("Preview out of date", "state.stale"),
         { Pending: not null } => ("Preview refused", "severity.error"),

@@ -166,6 +166,9 @@ internal static partial class Program
         var box = new TypedBox(); Equal(box.Put("33", ""), "33"); Check(!box.Typed("33"), "nothing was typed"); Equal(box.Put("33", "33"), null, "it is written in each frame"); Equal(box.Put("12", "33"), "12");
         Check(box.Typed("1"), "typed"); Equal(box.Put("12", "1"), null, "letters are lost"); Equal(box.Put("13", "1"), null, "letters are lost to another value"); Equal(box.Put("1", "1"), null); Equal(box.Put("2", "1"), "2", "a taken number follows again");
         Check(box.Typed("007"), "typed"); box.Took("007"); Check(!box.Typed("007"), "it is taken again at each look"); Equal(box.Put("7", "007"), "7");
+        // As long as a text is not taken the box says so, whatever took the focus from it or did not: a click on the puzzle, a frame that is built anew, another window.
+        box = new TypedBox(); box.Put("3", ""); Equal((box.Beside("3", "C4"), box.Beside("3", null)), ("C4", "")); Equal((box.Beside("12", "C4"), box.Beside("", null)), (TypedBox.NotSet, TypedBox.NotSet), "the box shows 12, the script gets 3, and nothing says so");
+        box.Put("5", "12"); Equal(box.Beside("12", "C6"), TypedBox.NotSet, "it is forgotten at the next look"); box.Took("12"); Equal(box.Beside("12", "C13"), "C13", "it is taken"); box.Put("12", "12"); Equal(box.Beside("x", "C13"), TypedBox.NotSet, "what is no number");
     }
 
     // Values under a name come back after a restart, in their order, and are gone when they are removed.
@@ -207,7 +210,7 @@ internal static partial class Program
         // A typed number is taken by Enter and once another control has the focus, never by a box that leaves the tree. A press after it counts from it.
         string box = K2P4Body(panel.Replace("\r\n", "\n"), "private sealed partial class Box : Entry"); Check(!box.Contains("_field.FocusExited += Take;", StringComparison.Ordinal), "a frame that is built anew takes half a number");
         K2P4InOrder(box, "a typed number", "_field.TextSubmitted += _ => Take();", "_field.TreeEntered += () => _leaves = false;", "_field.TreeExiting += () => _leaves = true;", "_field.FocusExited +=", "if (!_leaves)", "Callable.From(Left).CallDeferred();"); K2P4InOrder(box, "a step", "Take();", "Lets();", "Gives(_input.Value + by");
-        K2P4InOrder(box, "who has the focus", "GetViewport().GuiGetFocusOwner() is { } now && now != _field", "Take();");
+        K2P4InOrder(box, "who has the focus: nobody after a click on the puzzle", "private void Left()", "_field.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() != _field)", "Take();"); K2P4InOrder(box, "what stands beside it", "_field.TextChanged += _ => Tells();", "_called.Text = _typed.Beside(_field.Text, _input.Called);", "public override bool Take()", "_typed.Took(typed);", "Tells();", "public override void Lets()", "Tells();", "public override void Show(", "_typed.Put(", "Tells();");
         foreach (string sends in new[] { "Sent(", "Invoke(", ".Send(", "OwnViewHold(", "SetProgram(" }) Check(!panel.Contains(sends, StringComparison.Ordinal), "the controls send " + sends);
     }
 
@@ -233,8 +236,8 @@ internal static partial class Program
         ProgramLeft value = ProgramLeft.Of(Real("program", ("result.state", "value"))); Equal((value.Says(true, false), value.Says(true, true), turned.Says(true, true)), ("the last result: " + Of3, null, "the open preview: " + Of3));
         ScriptInputs inputs = K2InputsOf(K2InputsAnswer(K2InputsCommand(K2InputsNumber()))); Check(!inputs.Comes(K2InputsLook), "nothing was turned"); inputs.Turn(K2InputsLook, 0, 9); Check(inputs.Comes(K2InputsLook) && !inputs.Comes("tool.b.at"), "the run of the turn is not seen"); inputs.Drop(); Check(!inputs.Comes(K2InputsLook), "a run that was let go still comes");
         // The commit line.
-        var run = new K2P4Preview(70); ulong id = K2P4Number("program, other input"); Check(run.Follow(K2P4Real("program with an input", "state")), "the preview is not shown"); run.Preview.Take(HostWord.Read(Real("result"), id)!); run.Follow(K2P4Real("program with an input", "state")); Equal((run.Model.Pending!.Source, run.Model.Pending.Since), ("Program", ""));
-        run.Follow(Real("state")); Equal((run.Model.Pending.Source, run.Model.Pending.Since, run.Model.Pending.Status), ("Program", Of3, PreviewStatus.Ready), "the commit says nothing"); run.Follow(Real("state", ("others", null))); Equal(run.Model.Pending.Since, "", "the control shows it again");
+        var run = new K2P4Preview(70); ulong id = K2P4Number("program, other input"); Check(run.Follow(K2P4Real("program with an input", "state")), "the preview is not shown"); run.Preview.Take(HostWord.Read(Real("result"), id)!); run.Follow(K2P4Real("program with an input", "state")); Equal((run.Model.Pending!.Source, run.Model.Pending.Since), ("Program", "")); Equal(PreviewWords.Of(run.Model), ("Preview ready", "state.preview"));
+        run.Follow(Real("state")); Equal((run.Model.Pending.Source, run.Model.Pending.Since, run.Model.Pending.Status), ("Program", Of3, PreviewStatus.Ready), "the commit says nothing"); Equal(PreviewWords.Of(run.Model), ("Preview ready", "state.stale"), "the views show it as one of what the controls show"); run.Follow(Real("state", ("others", null))); Equal(run.Model.Pending.Since, "", "the control shows it again");
         run.Follow(Real("state").Insert(1, "\"older\":true,")); Equal(run.Model.Pending.Since, HostPreview.TextChanged + " \u00b7 " + Of3, "one takes the other away");
         // What needs the engine: where both are shown.
         string editor = Repo("renderer/shell/project/Editor/EditorPanel.cs").Replace("\r\n", "\n"), bar = Read("app/Chrome/Ui/SessionPanels.cs");

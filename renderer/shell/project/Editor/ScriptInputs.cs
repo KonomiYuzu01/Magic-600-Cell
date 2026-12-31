@@ -281,4 +281,9 @@ internal sealed class TypedBox
 
     /// <summary>What stands in it is taken: from here on the box follows the control again.</summary>
     public void Took(string now) => _put = now;
+
+    public const string NotSet = "not set yet: press Enter";
+
+    /// <summary>What stands beside the box: that the script does not get what is typed, however long it stays there, or what the window calls the value.</summary>
+    public string Beside(string now, string? called) => Typed(now) ? NotSet : called ?? string.Empty;
 }

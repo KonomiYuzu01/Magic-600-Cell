@@ -351,6 +351,10 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             (_input, _sets, _says) = (input, sets, says);
             _field = new PlainField { Name = "Value", CustomMinimumSize = new Vector2(88, 0), TooltipText = "Type a number and press Enter" };
             _field.TextSubmitted += _ => Take();
+            _field.TextChanged += _ => Tells();
+            // The words have their room in the row all the time, so that nothing moves under a pointer that leaves the box.
+            _called.ThemeChanged += () => _called.CustomMinimumSize = new Vector2(Mathf.Ceil(_called.GetThemeFont("font")
+                .GetStringSize(TypedBox.NotSet, HorizontalAlignment.Left, -1, _called.GetThemeFontSize("font_size")).X), 0);
             _field.TreeEntered += () => _leaves = false;
             _field.TreeExiting += () => _leaves = true;
             _field.FocusExited += () =>
@@ -398,11 +402,13 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             return gives;
         }
 
-        // The focus went to another control of the window, which has it only after the field has told. Where a frame hides the field or builds its
-        // place anew, nobody left it: half a number stays there, and no script runs on it.
+        private void Tells() => _called.Text = _typed.Beside(_field.Text, _input.Called);
+
+        // The solver went on: to another control, which has the focus only after the field has told, or to the puzzle, whose press takes it from all.
+        // Where a frame hides the field or builds its place anew, nobody left it: half a number stays there, and no script runs on it.
         private void Left()
         {
-            if (IsInstanceValid(this) && IsInsideTree() && GetViewport().GuiGetFocusOwner() is { } now && now != _field)
+            if (IsInstanceValid(this) && _field.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() != _field)
             {
                 Take();
             }
@@ -426,11 +432,16 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             if (gives)
             {
                 _typed.Took(typed);
+                Tells();
             }
             return gives;
         }
 
-        public override void Lets() => _typed.Took(_field.Text);
+        public override void Lets()
+        {
+            _typed.Took(_field.Text);
+            Tells();
+        }
 
         public override void Show(ScriptInput input, bool waits)
         {
@@ -439,7 +450,7 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             {
                 _field.Text = text;
             }
-            _called.Text = input.Called ?? string.Empty;
+            Tells();
             _click?.SetPressedNoSignal(waits);
             if (_less != null)
             {
