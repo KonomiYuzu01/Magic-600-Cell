@@ -18,9 +18,9 @@
 //! - `file.log.check`'s result names the file and the SHA-256 of the bytes it checked ([`CheckedFile`]), which
 //!   `file.log.import` names as its `checked` argument (the `file_check` gate: the same checked file digest).
 //! - A backup holds the one moment of its admission, the solve's half read by the layer ([`SolveMoment`]) and the other by
-//!   the service ([`TextsMoment`]). Its destination is taken once, by the admission ([`Documents::reserve_backup`]), and
-//!   goes to the writer with it ([`Documents::backup_reserved`]), which publishes only when the job's one decision
-//!   ([`JobEnd::decide`]) is its own. It says how it ended ([`BackupEnd`]), also when nobody can know.
+//!   the service ([`TextsMoment`]). Its destination is taken once, by the admission ([`Documents::reserve_backup`]) or, where
+//!   a look at it can take long, by the writer ([`Documents::backup_reserved`]), which publishes only when the job's one
+//!   decision ([`JobEnd::decide`]) is its own. It says how it ended ([`BackupEnd`]), also when nobody can know.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -327,7 +327,7 @@ pub enum BackupEnd {
     NotPublished(Error),
     /// It is there and was read back. The value is what the service says of it.
     Published(Value),
-    /// It is there and was read back, and may not outlast a loss of power, for this reason.
+    /// It was read back and got its name, and may not be whole there or not outlast a loss of power, for this reason.
     Uncertain(Value, Error),
     /// Nobody can say whether it is there.
     Unknown(Error),
@@ -460,11 +460,12 @@ pub trait Documents: Send {
     /// The admission of `file.session.backup` (K2 P9): resolves `destination` among the folders that the solver opened,
     /// takes it once in the table that every save and export uses, and pins the texts, the workspace and the journal as they
     /// stand at `solve`, which is now. The reservation holds all of it for [`Documents::backup_reserved`]. A refusal keeps
-    /// nothing, and no file is read or written.
+    /// nothing, and no file is read or written. A service whose destination may lie on a slow drive leaves it to the writer to
+    /// look at the folder and to take the destination.
     fn reserve_backup(&mut self, _solve: &SolveMoment, _destination: &str) -> Result<(TextsMoment, Reserved), Error> {
         no_backup()
     }
-    /// Writes the backup that `reserved` admits, on the worker's thread, and takes no destination again. It looks at `stop`
+    /// Writes the backup that `reserved` admits, on the worker's thread, and takes no destination twice. It looks at `stop`
     /// as it works. Right before the file gets its name it asks `decide`, once, and goes on only at a yes; from then on a
     /// stop comes too late. The destination is free when it returns, and it does not try again by itself. A panic after the
     /// yes is told as [`BackupEnd::Unknown`].

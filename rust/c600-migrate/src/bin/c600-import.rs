@@ -148,7 +148,9 @@ fn existing_output_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
     let mut existing = None;
     for ancestor in ancestors.into_iter().rev() {
         match entry_metadata(ancestor) {
-            Ok(entry) if entry.link => return Err("Output paths must not traverse a link or reparse point."),
+            Ok(entry) if entry.link || entry.reparse_point() => {
+                return Err("Output paths must not traverse a link or reparse point.");
+            }
             Ok(_) => existing = Some(ancestor),
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => break,
             Err(_) => return Err(UNCHECKED),

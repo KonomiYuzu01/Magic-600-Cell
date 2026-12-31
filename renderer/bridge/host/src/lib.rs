@@ -118,6 +118,7 @@ pub use c600_render_ffi::CoreFunctions;
 use c600_render_ffi::DllCore;
 
 pub mod acts;
+pub mod backup;
 pub mod charts;
 pub mod computing;
 mod deferred;
@@ -516,6 +517,8 @@ pub struct ShellHost {
     places: place::Places,
     /// K2: the look at the user's solves ([`solves`]).
     solves: solves::Solves,
+    /// K2: the look at a backup ([`backup`]).
+    looks: backup::Looks,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -751,6 +754,7 @@ impl ShellHost {
             observation: observation::Observation::default(),
             places: place::Places::default(),
             solves: solves::Solves::default(),
+            looks: backup::Looks::default(),
             jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),

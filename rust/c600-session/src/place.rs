@@ -20,7 +20,9 @@ impl Input for fs::File {}
 impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
-pub(crate) const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
+/// What an uncertain end says of a file that was read back whole under its new name, in a folder that has no way to confirm
+/// that it outlasts a loss of power.
+pub const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
 type SyncHook = Box<dyn Fn(&Path) -> Option<io::Result<()>>>;
 type StepHook = Box<dyn Fn(&str, &Path)>;
 type LinkHook = Box<dyn Fn(&Path) -> io::Result<()>>;
@@ -65,16 +67,9 @@ fn plain(entry: &EntryMetadata) -> io::Result<()> {
     Ok(())
 }
 
-/// What stands at `path` itself. Windows marks the files of a synchronised place as reparse points too; only a link or a
-/// junction leads elsewhere.
-fn entry(path: &Path) -> io::Result<EntryMetadata> {
-    let own = fs::symlink_metadata(path)?;
-    Ok(EntryMetadata { link: own.is_symlink(), regular: own.is_file(), ..entry_metadata(path)? })
-}
-
 /// Refuses a folder that is itself a link or a junction.
 pub(crate) fn no_link(path: &Path) -> io::Result<()> {
-    match entry(path)?.link {
+    match entry_metadata(path)?.link {
         true => Err(io::Error::other("link or junction refused")),
         false => Ok(()),
     }
@@ -123,7 +118,7 @@ pub(crate) fn temporary_name(name: &str) -> bool {
 }
 
 pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
-    match entry(path) {
+    match entry_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(entry) => {
@@ -137,7 +132,7 @@ pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
 }
 
 pub(crate) fn open(path: &Path, single: Single) -> io::Result<File> {
-    plain(&entry(path)?)?;
+    plain(&entry_metadata(path)?)?;
     checked_file(path, single)
 }
 fn checked_file(path: &Path, single: Single) -> io::Result<File> {

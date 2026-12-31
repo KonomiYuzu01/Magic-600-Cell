@@ -426,7 +426,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// What backup `job` published or may have published, `None` for any other: its `file`, the `basis` that it holds, its
-    /// `publication` (`published`, `uncertain` when it may not outlast a loss of power, or `unknown`), the service's
+    /// `publication` (`published`, `uncertain` when it may be lost all the same, or `unknown`), the service's
     /// `manifest`, and the `problem` of the last two. The receipt of an unknown one is `unknown_outcome` and stays so: it is
     /// for the solver to look at the file, and nothing tries again by itself.
     pub fn backup_result(&self, job: u64) -> Option<&Value> {
