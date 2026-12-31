@@ -85,6 +85,15 @@ impl Fixture {
         self.last_order()
     }
 
+    /// Reopens the session as an earlier build wrote it, where a change of the locks stands among the moves (ADR-D01.14).
+    /// Its journal is the same but for the member that says otherwise, as long as no change of them was taken back.
+    fn older(&mut self) {
+        let mut store = self.layer.store().clone();
+        store.log.iter_mut().for_each(|action| action.history = None);
+        self.layer = reopen(store);
+        assert_eq!(self.layer.recovery(), None);
+    }
+
     /// The solver's rollback press to the state just after `target`, with `extra` arguments beside the hint.
     fn roll_with(&mut self, target: u64, extra: &[(&str, Value)]) -> Receipt {
         let hint = self.layer.rollback_hint(target).expect("an eligible target");
@@ -218,6 +227,7 @@ fn the_gesture_stops_at_the_first_refusal_and_reports_j_of_k() {
     let p2 = f.protect(&[], true);
     let a = f.commit(&[1]);
     assert_eq!((p1, p2, a), (1, 2, 3));
+    f.older();
 
     let press = f.roll(0);
     assert!(committed(&press), "{:?}", press.status);
@@ -242,6 +252,32 @@ fn the_gesture_stops_at_the_first_refusal_and_reports_j_of_k() {
     f.unchanged(order, &digest);
 }
 
+/// ADR-D01.14 and LI.26: a lock is no step of the move history, so a rollback goes over none and releases none, whatever
+/// the press confirms. It stops at the first commit that the lock keeps, and the steps before it have landed.
+#[test]
+fn a_rollback_stops_at_a_commit_that_a_later_lock_keeps() {
+    let mut f = fixture();
+    f.commit(&[1]);
+    let moved = f.digest();
+    f.commit(&[2, -2]);
+    let last = f.commit(&[3, -3]);
+    f.protect(&[0], false);
+    for (confirm, of, landed) in [(false, 3, 2), (true, 1, 0)] {
+        let press = f.roll_with(0, &[("confirm", Value::Bool(confirm))]);
+        let report = f.layer.rollback().cloned().unwrap();
+        assert_eq!((report.of, report.landed), (of, landed), "{:?}", press.status);
+        let Some(Status::Refused(error)) = &report.stop else { panic!("{report:?}") };
+        assert_eq!(error.code, code::ORBIT_WOULD_MOVE);
+        assert_eq!((f.digest(), f.layer.protected().orbits()), (moved.clone(), &[0][..]));
+    }
+    assert!(committed(&f.roll(last)), "the way forward is still there");
+    assert_eq!(f.layer.desk_hint(Direction::Undo), None, "a lock is a step of no history");
+    f.protect(&[], true);
+    assert!(committed(&f.roll(0)));
+    assert_eq!(f.layer.rollback().map(|r| (r.of, r.landed)), Some((3, 3)));
+    assert_eq!(reopen(f.layer.store().clone()).recovery(), None);
+}
+
 /// LI.26: the press's `confirm` confirms every release in the span, and each step that releases journals it.
 #[test]
 fn the_press_confirms_every_release_in_its_span() {
@@ -250,6 +286,7 @@ fn the_press_confirms_every_release_in_its_span() {
     f.protect(&[0, 1], false);
     f.protect(&[], true);
     f.commit(&[1]);
+    f.older();
     let press = f.roll_with(0, &[("confirm", Value::Bool(true))]);
     assert!(committed(&press), "{:?}", press.status);
     assert_eq!(f.layer.rollback().map(|r| (r.of, r.landed, r.stop.is_none())), Some((4, 4, true)));
@@ -558,6 +595,7 @@ fn a_partial_rollback_is_redone_step_by_step() {
     let released = f.protect(&[], true);
     let a = f.commit(&[1]);
     let before = f.digest();
+    f.older();
     let press = f.roll(0);
     assert!(committed(&press), "{:?}", press.status);
     assert_eq!(f.layer.rollback().map(|r| (r.of, r.landed)), Some((3, 2)));

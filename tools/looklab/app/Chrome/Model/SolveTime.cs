@@ -10,21 +10,26 @@ public interface ISolveTimeHost : ISolveReader
     SentCall Send(string row, string args, UserEvent? asked, string expect);
     void Say(string words, bool warns);
     void Unsay(Func<string, bool> match);
+    bool StoppedByHand(string session) => false;
+    /// <summary>Why it is not kept for the next opening, or null.</summary>
+    string? KeepStoppedByHand(string session, bool stopped) => null;
 }
 
 public sealed class SolveTime
 {
     public const string StartRow = "session.timer.start", StopRow = "session.timer.stop", ToggleRow = SessionTimer.ToggleRow;
     public const string Dash = "\u2014", UnknownHint = "Time is counted from now on";
+    public const string WaitingHint = "goes on with your first act", StoppedHint = "Stopped by hand";
     public const string InterruptedNotice = "The time stopped at an interruption; up to 30 seconds may be missing.";
     public const double PollSeconds = 30;
+    private static readonly UserEvent FirstActEvent = new("act", "first act");
     private readonly ISolveTimeHost host;
     private readonly TimeZoneInfo zone;
     private SolveMoment? present;
     private long? hostSeconds, shown, lastShown;
     private long drift;
     private double anchorAt, lastReadAt, lastNow;
-    private bool hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending;
+    private bool hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending, stoppedByHand, autoStartPending, autoStartSent, inFlightAuto;
     private string? countedSince, lastRefusal;
     private ulong? inFlightJob;
     private (string Row, UserEvent Asked, string Opening)? pending;
@@ -34,8 +39,14 @@ public sealed class SolveTime
     public static bool Handles(string command) => command is StartRow or StopRow or ToggleRow;
     public bool Open => present != null;
     public bool Running => running;
+    public bool StoppedByHand => stoppedByHand;
+    public bool Waiting => Open && hasReading && !running && !stoppedByHand;
     public string Row => running ? StopRow : StartRow;
-    public string? Hint => !hasReading ? null : hostSeconds == null ? UnknownHint : countedSince is { } day ? "Counted since " + day : null;
+    public string? Hint => !hasReading ? null
+        : hostSeconds == null ? UnknownHint
+        : stoppedByHand ? (countedSince is { } stoppedDay ? $"Counted since {stoppedDay}; {StoppedHint}" : StoppedHint)
+        : !running ? (countedSince is { } waitDay ? $"Counted since {waitDay}; {WaitingHint}" : WaitingHint)
+        : countedSince is { } day ? "Counted since " + day : null;
     public string Tooltip => Hint is { } hint ? $"{hint}. {SessionTimer.Certifies}" : SessionTimer.Certifies;
     public string? Unavailable(string command, string? argument) => present == null ? SessionRows.NoSession : argument != null ? "nothing to do for " + argument : null;
 
@@ -44,20 +55,22 @@ public sealed class SolveTime
         ClearRefusal();
         (present, hostSeconds, shown, lastShown, drift, anchorAt, lastReadAt) = (null, null, null, null, 0, 0, 0);
         (hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending) = (false, false, false, false, false, false, false, false);
+        (stoppedByHand, autoStartPending, autoStartSent, inFlightAuto) = (false, false, false, false);
         (countedSince, lastRefusal, inFlightJob, pending) = (null, null, null, null);
         Safe.Raise(Changed);
     }
 
     public void Close() => Clear();
 
-    public void Take(CommandReceipt r)
+    /// <param name="mix">The program's own mix of a new solve sent the command: it is no act of the solver's.</param>
+    public void Take(CommandReceipt r, bool mix = false)
     {
         if (r.Moment is not { } m) { Clear(); return; }
         bool work = r.Moves.Length > 0 || r.Moves.Undo != null || m.State > 0;
         if (r.Opens || present == null || m.Opening != present.Opening || m.Session != present.Session)
         {
             Clear();
-            (present, hasWork, due) = (m, work, true);
+            (present, hasWork, due, stoppedByHand) = (m, work, true, host.StoppedByHand(m.Session));
             Safe.Raise(Changed);
             return;
         }
@@ -65,21 +78,43 @@ public sealed class SolveTime
         hasWork |= work;
         if (inFlightJob is { } job && r.Job == job)
         {
-            inFlightJob = null;
+            bool wasAuto = inFlightAuto;
+            (inFlightJob, inFlightAuto) = (null, false);
+            if (wasAuto) autoStartSent = false;
             if (r.Outcome == CommandOutcome.Refused && r.Message is { Length: > 0 } why) ShowRefusal(RowWords.Plain(why) ?? why);
+            else if (r.Outcome == CommandOutcome.Committed && r.Row is StartRow or StopRow) SetStopped(!wasAuto && r.Row == StopRow);
             due = true;
         }
-        bool switches = r.Source == "session" || r.Row is "session.reset" or "operation.execute" or "jumble.word.commit" or "file.log.import" or "session.undo" or "session.redo" or "session.rollback" or "session.undo.partial" || r.Way is HistoryWay.Undo or HistoryWay.Redo;
-        if (r.Source != "session" && (r.Outcome != CommandOutcome.Committed || (!switches && r.Row is not (StartRow or StopRow)))) return;
+        bool switches = r.Source == "session" || r.Row is "session.reset" or "operation.execute" or "jumble.word.commit" or "file.log.import" or "session.undo" or "session.redo" or "session.rollback" or "session.undo.partial" || (r.Changed == HistoryChange.Mechanical && r.Way is HistoryWay.Undo or HistoryWay.Redo);
+        bool acted = !mix && IsAct(r);
+        if (acted && !running && !stoppedByHand && !autoStartSent && pending == null) autoStartPending = true;
+        if (r.Source != "session" && (r.Outcome != CommandOutcome.Committed || (!switches && !acted && r.Row is not (StartRow or StopRow)))) return;
         if (switches)
         {
             (hostSeconds, shown, lastShown, drift, hasReading, running) = (null, null, null, 0, false, false);
-            if (r.Row == "session.reset") (older, countedSince, interruptionTold, hasWork) = (false, null, false, false);
+            if (r.Row == "session.reset")
+            {
+                (older, countedSince, interruptionTold, hasWork, autoStartPending, autoStartSent) = (false, null, false, false, false, false);
+                SetStopped(false);
+            }
             mayMixed |= r.Row is "operation.execute" or "jumble.word.commit";
         }
-        due = true;
+        if (switches || r.Source == "session" || r.Row is StartRow or StopRow) due = true;
         Safe.Raise(Changed);
     }
+
+    public void ScriptEdited()
+    {
+        if (present == null || running || stoppedByHand || autoStartSent || pending != null) return;
+        autoStartPending = true;
+        Safe.Raise(Changed);
+    }
+
+    private static bool IsAct(CommandReceipt r) =>
+        r.Outcome == CommandOutcome.Committed && r.Source != "session" && !r.Opens
+        && r.Row is not ("session.reset" or "file.log.import" or StartRow or StopRow)
+        && (r.Changed is HistoryChange.Mechanical or HistoryChange.Desk
+            || r.Row is "twist.apply" or "jumble.twist.menu" or "operation.execute" or "jumble.word.commit" or "session.undo" or "session.redo" or "session.rollback" or "session.undo.partial");
 
     /// <param name="busy">Why the session does nothing now, or null: a press that waits for it would come at a moment that the solver
     /// did not choose, so it is refused.</param>
@@ -89,11 +124,19 @@ public sealed class SolveTime
         if (busy != null && pending != null) { pending = null; ShowRefusal(busy); }
         if (present is not { } at || waits || sending || inFlightJob != null) return;
         if (due || (hasReading && running && now - lastReadAt >= PollSeconds)) { ReadNow(at, now); if (present != at || due) return; }
-        if (pending is not { } queued) return;
-        pending = null;
-        if (queued.Opening != at.Opening) return;
-        SendPress(queued.Row, queued.Asked, at);
-        if (due && !sending && inFlightJob == null && present is { } after) ReadNow(after, now);
+        if (pending is { } queued)
+        {
+            pending = null;
+            if (queued.Opening != at.Opening) return;
+            SendPress(queued.Row, queued.Asked, at);
+            if (due && !sending && inFlightJob == null && present is { } after) ReadNow(after, now);
+            return;
+        }
+        if (!autoStartPending || running || stoppedByHand || autoStartSent || busy != null) return;
+        autoStartPending = false;
+        autoStartSent = true;
+        SendPress(StartRow, FirstActEvent, at, auto: true);
+        if (due && !sending && inFlightJob == null && present is { } started) ReadNow(started, now);
     }
 
     public void Press(string row, UserEvent? asked, double now, bool waits = false)
@@ -101,6 +144,7 @@ public sealed class SolveTime
         Clock(now);
         if (present is not { } at) { ShowRefusal(SessionRows.NoSession); return; }
         if (asked == null) { ShowRefusal(SessionGate.SolverOnly); return; }
+        autoStartPending = false;
         if (sending || inFlightJob != null || due || waits) { pending = (row, asked, at.Opening); return; }
         SendPress(row, asked, at);
     }
@@ -133,6 +177,7 @@ public sealed class SolveTime
             (hostSeconds, running, anchorAt, shown, lastShown, drift) = (s, r.Running, now, clamped, clamped, clamped - s);
         }
         (mayMixed, hasReading) = (false, true);
+        if (running) { (autoStartPending, autoStartSent) = (false, false); if (stoppedByHand) SetStopped(false); }
         if (r.Notice is { Length: > 0 } notice) { if (!interruptionTold) { interruptionTold = true; host.Say(notice, true); } }
         else if (r.Interrupted) { if (!interruptionTold) { interruptionTold = true; host.Say(InterruptedNotice, true); } }
         else interruptionTold = false;
@@ -140,15 +185,18 @@ public sealed class SolveTime
         Safe.Raise(Changed);
     }
 
-    private void SendPress(string row, UserEvent asked, SolveMoment at)
+    private void SendPress(string row, UserEvent asked, SolveMoment at, bool auto = false)
     {
         string target = row == ToggleRow ? Row : row;
+        // The clock stands and waits for the first act, so the host has nothing to stop: the solver says that it goes on standing.
+        if (!auto && target == StopRow && Waiting) { ClearRefusal(); SetStopped(true); Safe.Raise(Changed); return; }
         sending = true;
         SentCall sent;
         try { sent = host.Send(target, "{}", asked, Expect.Opening(at.Opening)); }
         finally { sending = false; }
-        if (sent.State == SentState.NotSent) { ShowRefusal(RowWords.Plain(sent.Why) ?? sent.Why ?? SessionFeed.OutcomeUnknown); return; }
-        if (sent.State == SentState.Running) { inFlightJob = sent.Job; return; }
+        if (sent.State == SentState.NotSent) { if (auto) autoStartSent = false; ShowRefusal(RowWords.Plain(sent.Why) ?? sent.Why ?? SessionFeed.OutcomeUnknown); return; }
+        if (sent.State == SentState.Running) { (inFlightJob, inFlightAuto) = (sent.Job, auto); return; }
+        if (auto) autoStartSent = false;
         if (Answer(sent.Answer, "message") is { Length: > 0 } message)
         {
             ShowRefusal(message);
@@ -156,7 +204,13 @@ public sealed class SolveTime
         }
         else if (sent.Receipt is { Outcome: CommandOutcome.Refused, Message: { Length: > 0 } why }) ShowRefusal(RowWords.Plain(why) ?? why);
         else if (sent.Receipt is { Outcome: CommandOutcome.Unknown }) { ShowRefusal(SessionFeed.OutcomeUnknown); due = true; }
-        else if (sent.Receipt is { Outcome: CommandOutcome.Committed } || Answer(sent.Answer, "changed") == "true") { ClearRefusal(); due = true; }
+        else if (sent.Receipt is { Outcome: CommandOutcome.Committed } || Answer(sent.Answer, "changed") == "true") { if (!auto) SetStopped(target == StopRow); ClearRefusal(); due = true; }
+    }
+
+    private void SetStopped(bool stopped)
+    {
+        stoppedByHand = stopped;
+        if (present is { } at && host.KeepStoppedByHand(at.Session, stopped) is { } why) host.Say(why, true);
     }
 
     private double Clock(double now) => lastNow = Math.Max(lastNow, now);

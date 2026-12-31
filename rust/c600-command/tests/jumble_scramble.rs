@@ -477,7 +477,10 @@ fn inv6_deterministic_across_runs_and_same_seed() {
         let seed = res.get("scramble").unwrap().get("seed").and_then(Value::as_i64).unwrap();
         assert!((0..1 << 32).contains(&seed), "{seed}");
         seeds.insert(seed);
-        assert!(matches!(f.step(Direction::Undo).status, Status::Committed(_)));
+        // The staged scramble is a record, so its undo is the desk's.
+        let hint = f.layer.desk_hint(Direction::Undo).expect("the staged scramble");
+        let undone = f.call("desk.undo", json::object([("hint", hint.to_json())]));
+        assert!(matches!(undone.status, Status::Committed(_)), "{undone:?}");
     }
     assert_eq!(seeds.len(), 2, "random seeds differ");
 }

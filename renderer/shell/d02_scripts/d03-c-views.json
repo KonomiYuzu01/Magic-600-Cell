@@ -13,7 +13,7 @@
     {"command": "view.pin", "argument": "history"},
     {"click_control": "HistoryEntry3"},
     {"wait_ms": 1501},
-    {"hover_control": "GlobalFrame"},
+    {"chord": "F2"},
     {"command": "view.preset.radial"},
     {"wait_ms": 1502},
     {"chord": "Escape"},

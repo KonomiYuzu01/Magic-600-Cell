@@ -19,7 +19,7 @@ use c600_command::replay::{
 };
 use c600_command::{
     code, draft_args, identity_json, Caller, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames,
-    MemoryStore, Note, Provenance, Receipt, Secret, Shell, Status, Store, Table, Transaction, TransactionKind,
+    MemoryStore, Note, Provenance, Receipt, Secret, Shell, Stands, Status, Store, Table, Transaction, TransactionKind,
     CHECKPOINT_RESTORE_ROW, CHECKPOINT_SAVE_ROW, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
     MARK_PREFIX, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SCRAMBLE_ROW,
 };
@@ -303,8 +303,9 @@ impl LiveSolve {
     fn scramble(&mut self, length: i64) -> i64 {
         let args = [("seed", Value::Int(7)), ("length", Value::Int(length)), ("phase", text("Core"))];
         self.ok(SCRAMBLE_ROW, object(args));
+        let last = *self.layer.current_draft().expect("the scramble").concat().last().expect("a turn");
         self.commit_draft(object([("draft", c600_command::solving::draft_ref())]));
-        *self.layer.current_draft().expect("the scramble").concat().last().expect("a turn")
+        last
     }
 
     fn commit_draft(&mut self, args: Value) {
@@ -325,6 +326,11 @@ impl LiveSolve {
     fn redo(&mut self) {
         let hint = self.layer.undo_hint(Direction::Redo).expect("redo hint");
         self.ok("session.redo", object([("hint", hint.to_json())]));
+    }
+
+    fn desk_step(&mut self, row: &str, way: Direction) {
+        let hint = self.layer.desk_hint(way).expect("a step of the desk");
+        self.ok(row, object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]));
     }
 
     fn partial_undo(&mut self, entry: u64, keep: u64) {
@@ -1602,7 +1608,7 @@ fn a_solve_from_another_state_starts_its_film_there() {
 }
 
 /// A walk of the solver's own: both kinds of turn, Jumble on and off, undo, redo, a partial undo, a jump, a reset and a
-/// record.
+/// record, which is no step of the moves.
 struct Wanderer {
     solve: LiveSolve,
     seed: u64,
@@ -1689,8 +1695,8 @@ impl Wanderer {
                 self.made();
             }
             97..=99 => {
+                // A step of the desk, which leaves the moves as they are, with their redo.
                 self.solve.write_record("notes/walk", &format!("{}", self.seed));
-                self.made();
             }
             _ => {}
         }
@@ -2021,9 +2027,12 @@ fn altered(tx: &Transaction, log: &[Transaction]) -> Vec<(&'static str, Transact
         POLICY_ROW,
         "operation.execute",
         "layout.undo",
+        "desk.undo",
+        "desk.redo",
     ] {
         with(row, &|t| t.row = row.into());
     }
+    with("history", &|t| t.history = if t.history.is_none() { Some(Stands::Desk) } else { None });
     with("target", &|t| t.target = t.target.map(|target| target - 1));
     with("command", &|t| t.command = first.command.clone());
     with("gesture", &|t| t.command = "other#2/2".into());
@@ -2072,16 +2081,16 @@ fn altered(tx: &Transaction, log: &[Transaction]) -> Vec<(&'static str, Transact
     all
 }
 
-/// Alters each action of `solve` that moves the puzzle, or steps back or forward, in every way of [`altered`], and
-/// counts the alterations that the program refuses. The film's plan must answer each of them with the same code.
-fn refusals_agree(solve: &LiveSolve) -> usize {
-    let store = solve.layer.store();
+/// Alters each action of the solve in `store` that moves the puzzle, or steps back or forward, in every way of
+/// [`altered`], and counts the alterations that the program refuses. The film's plan must answer each of them with the
+/// same code.
+fn refusals_agree(store: &FolderStore) -> usize {
     let (genesis, log) = (store.genesis.clone().expect("a start"), store.log.clone());
     assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (None, None), "the solve itself");
     let (mut refused, mut wrong) = (0, Vec::new());
     let dir = temp_folder("altered");
     let _guard = TempDir(dir.clone());
-    copy_folder(&solve.root, &dir);
+    copy_folder(&store.root, &dir);
     let whole = fs::read(dir.join("journal")).expect("the journal");
     let offsets = frame_offsets(&whole);
     assert_eq!(offsets.len(), log.len() + 1, "one frame for the start and one for each action");
@@ -2117,11 +2126,27 @@ fn the_plan_refuses_what_the_program_refuses_of_retained_moves() {
     solve.partial_undo(3, 1);
     solve.undo();
     solve.redo();
-    solve.rollback_to(2);
+    solve.rollback_to(0);
     solve.commit(&[5, 6]);
     solve.reset();
-    let refused = refusals_agree(&solve);
+    let refused = refusals_agree(solve.layer.store());
     assert!(refused > 140, "only {refused} alterations were refused");
+    // The same solve as an earlier build kept it, where the record and the policy stand among the moves.
+    let (root, store) = (temp_folder("verdicts-older"), solve.layer.store());
+    let _guard = TempDir(root.clone());
+    let mut older = FolderStore::new(root);
+    older.begin(store.genesis.as_ref().expect("a start"));
+    for action in &store.log {
+        older.transact(&Transaction { history: None, ..action.clone() });
+    }
+    assert_eq!(refusals_agree(&older), refused);
+    // The steps of the desk are looked at as those of the moves are. The policy is none, so a second record is the other.
+    solve.write_record("words/more", "[8]");
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.redo", Direction::Redo);
+    let with_desk = refusals_agree(solve.layer.store());
+    assert!(with_desk > refused + 60, "only {} more alterations were refused", with_desk - refused);
 }
 
 /// A part of a scramble is never undone, so neither the program nor the film takes a journal in which one is.
@@ -2152,7 +2177,7 @@ fn the_plan_refuses_what_the_program_refuses_of_an_episode() {
     solve.jumble_off();
     solve.undo();
     solve.redo();
-    let refused = refusals_agree(&solve);
+    let refused = refusals_agree(solve.layer.store());
     assert!(refused > 140, "only {refused} alterations were refused");
 }
 
@@ -2167,7 +2192,7 @@ fn the_plan_refuses_what_the_program_refuses_after_an_exit() {
     solve.undo();
     solve.redo();
     solve.reset(); // a menu word, with Jumble on
-    let refused = refusals_agree(&solve);
+    let refused = refusals_agree(solve.layer.store());
     assert!(refused > 140, "only {refused} alterations were refused");
 }
 

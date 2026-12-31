@@ -254,11 +254,20 @@ impl Modules {
         self.check_with_origin(self.policy(), manifest, lock, files, entries, None).map_err(|(error, _)| error)
     }
 
-    /// Checks a script with imports as [`Modules::check`] checks a draft, under the policy that knows the copies in it.
+    /// Checks a script with imports as [`Modules::check`] checks a draft, under the set's own policy with the copies that are
+    /// in the script.
     pub fn check_script(&self, script: &Assembled, entries: &[Entry]) -> Result<Candidate, Refusal> {
-        let (package, policy) = (&script.package, Some(&script.policy));
-        self.check_with_origin(policy, &package.manifest, &package.lock, &package.files, entries, script.origin)
-            .map_err(|(error, _)| error)
+        let package = &script.package;
+        let policy = self.policy().map(|policy| policy.clone().with_copies_of(&script.policy));
+        self.check_with_origin(
+            policy.as_ref(),
+            &package.manifest,
+            &package.lock,
+            &package.files,
+            entries,
+            script.origin,
+        )
+        .map_err(|(error, _)| error)
     }
 
     /// Also binds managed import and origin evidence, retaining the failing entry as data.

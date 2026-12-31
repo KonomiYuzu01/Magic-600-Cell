@@ -479,7 +479,7 @@ fn ct_ev3_07_view_half_a_representation_view_cannot_write_workspace_or_stale_und
     let mut session = session();
     session.commit(&[1, 2]);
     let before = session.fixed();
-    let hint = before.2.expect("the commit can be undone");
+    let hint = before.2[0].expect("the commit can be undone");
     assert_eq!(before.0.workspace, 0);
 
     for (i, row) in ROWS.iter().enumerate() {

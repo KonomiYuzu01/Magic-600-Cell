@@ -36,6 +36,8 @@ const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.
 pub const COMMIT_KEY: &str = "Ctrl+Enter";
 pub const EDITOR_COMMIT_KEY: &str = "Ctrl+Shift+Enter";
 pub const UNDO_KEY: &str = "Ctrl+KeyZ";
+/// The desk's undo as the keymap gives it, also as a physical chord.
+pub const DESK_UNDO_KEY: &str = "Ctrl+Alt+KeyZ";
 /// The runtime's child, which the host starts for a run.
 pub const RUNTIME: &str = env!("CARGO_BIN_EXE_c600-shell-editor-runtime");
 
@@ -244,6 +246,13 @@ impl Host {
         answer.get("receipts").and_then(Value::as_array).and_then(<[Value]>::last).expect("a receipt").clone()
     }
 
+    /// The jobs of the session and their results, which bring its runs up to date and read no result of one.
+    pub fn jobs(&self) -> Value {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_jobs(self.host) }, "jobs");
+        self.answer()
+    }
+
     /// The token of the open session.
     pub fn session(&self) -> i64 {
         // SAFETY: a live handle.
@@ -435,6 +444,36 @@ impl Host {
             )
         };
         self.ok(code, "text");
+    }
+
+    /// What the host says of an empty text: the open puzzle is in it.
+    pub fn answer_of_text(&self) -> Value {
+        self.known(&c600_digest::sha256_hex(b""))
+    }
+
+    /// Whose the text with `digest` is, without a script that shows it.
+    pub fn known(&self, digest: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_known_text(self.host, digest.as_ptr(), digest.len()) }, "known text");
+        self.answer()
+    }
+
+    /// Makes `program` active again as the version `kept` of a solve that was closed.
+    pub fn restore(&self, program: &Value, kept: &str) -> Result<Value, String> {
+        let program = program.canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe {
+            m6h_restore_program(
+                self.host,
+                program.as_ptr(),
+                program.len(),
+                RUNTIME.as_ptr(),
+                RUNTIME.len(),
+                kept.as_ptr(),
+                kept.len(),
+            )
+        };
+        if code == M6H_OK { Ok(self.answer()) } else { Err(self.error()) }
     }
 
     /// The newest run and the last valid result.

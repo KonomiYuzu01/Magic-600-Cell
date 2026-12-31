@@ -375,15 +375,22 @@ public sealed class RunEnds
             string? Of(string name) => end.GetProperty(name).GetString();
             ulong number = end.GetProperty("number").GetUInt64(); if (number <= Last) continue;
             if (number - Last > 1) lines.Add("not shown: " + SolveHistory.Counted((long)(number - Last - 1), "earlier run"));
-            Last = number; string? code = Of("code"); values.AddRange(new RunLeft?[lines.Count - values.Count]);
+            Last = number; string? code = Of("code");
+            // K2: a run that a control of the script started and that drew is on the panel: a line for each turn would push the others out.
+            if (code == null && Of("type") == "Unit" && end.TryGetProperty("control", out JsonElement control) && control.GetBoolean() && Of("status") == "completed") continue;
+            values.AddRange(new RunLeft?[lines.Count - values.Count]);
             lines.AddRange(RunLines.Of(Of("script") ?? DocumentSet.UntitledScript(Of("document")), $"tool.{Of("module")}.{Of("entry")}", end.GetProperty("job").GetUInt64(), Of("output"),
-                code == null ? Of("status")! : $"{code}: {Of("detail")}", code != null, end.GetProperty("cut").GetInt64()));
+                (code == null ? Of("status")! : $"{code}: {Of("detail")}") + Shares(end), code != null, end.GetProperty("cut").GetInt64()));
             var left = new RunLeft(Of("output") ?? "", Of("type"), end.GetProperty("cut").GetInt64());
             values.AddRange(lines.Skip(values.Count).Select(line => ConsoleRows.Read(line).Kind == ConsoleKind.Result ? left : null));
         }
         Left = values;
         return lines;
     }
+
+    // How often the solver let the run go on at a limit (Q9.7): a repeat needs as many shares of steps.
+    private static string Shares(JsonElement end) => !end.TryGetProperty("shares", out JsonElement given) ? "" : string.Concat(new[] { "steps", "time" }.Select(of =>
+        given.GetProperty(of).GetInt64() is > 0 and var n ? $" · {SolveHistory.Counted(n, "more share")} of {of}" : ""));
 }
 
 // K2 P1: a host's job is Stopping from the ask of its stop until the host answers, and Unknown when nothing says how it ended.

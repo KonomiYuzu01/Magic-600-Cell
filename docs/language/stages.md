@@ -71,6 +71,7 @@ vec3 main(vec4 p, float t) {
 - A division by zero, or the root of a number below 0, takes the point out of the picture, also when a later line replaces
   the value. Test first: `? :`, `if`, `&&` and `||` compute only the side that is needed, as in
   `p.x != 0.0 && 1.0 / p.x > 0.4`.
+- `==` and `!=` compare two values of one type, or two numbers. A number ends in one `f` or in none: `1.0f`, not `1.0lf`.
 - `floor`, `ceil`, `fract` and `mod` are exact for numbers below 4,194,304.
 - The program counts the work and says so when `ops` is too small. Mistakes are shown at their place in the text.
 
@@ -81,6 +82,9 @@ colour [angle rings](../../renderer/bridge/editor/src/examples/glsl/02_angle_rin
 
 A stage is drawn in **My view** and nowhere else: Global, Local, a preview and a past state keep the built-in picture. The
 view shows the live state with Global's shape, camera and marks, and dragging in it turns both.
+
+The editor marks the mistakes in a stage as in every script. **Check** makes no candidate of it: a stage is no program, and
+nothing activates it. Windows line ends in the file make no difference.
 
 The text is checked first, then compiled away from the frames, so the window keeps moving. A line under the picture says
 which stages draw, what is being compiled, or what went wrong and where in the text. Until a new stage is ready, the old

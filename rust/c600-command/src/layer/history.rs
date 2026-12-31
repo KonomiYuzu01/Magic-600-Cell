@@ -25,6 +25,7 @@ const NO_TIME: &str = "Time not recorded.";
 pub(super) struct Ledger {
     moves: BTreeMap<u64, Entry>,
     layout: BTreeMap<u64, Entry>,
+    desk: BTreeMap<u64, Entry>,
     rollback: Option<Gesture>,
     // Release edges on the current branch, indexed in durable action order.
     undo_releases: BTreeSet<u64>,
@@ -101,9 +102,20 @@ impl Ledger {
         Ledger { states: earlier::States::at(start), ..Ledger::default() }
     }
 
-    /// Where the head stood after entry `order` of either history; `None` for a number that is no entry.
+    /// Where the head stood after entry `order` of any history; `None` for a number that is no entry.
     pub(super) fn head_after(&self, order: u64) -> Option<u64> {
-        self.moves.get(&order).or_else(|| self.layout.get(&order)).map(|entry| entry.head)
+        [&self.moves, &self.layout, &self.desk].into_iter().find_map(|entries| entries.get(&order)).map(|e| e.head)
+    }
+
+    /// Lists the entry `order` of the moves with the history of the desk from now on ([`CommandLayer::take_over`]).
+    pub(super) fn take_over(&mut self, order: u64) {
+        let entry = self.moves.remove(&order).expect("a stacked push");
+        self.desk.insert(order, entry);
+    }
+
+    /// Whether one of these actions of the move history needs the solver's word to be taken back or repeated.
+    fn releases(&self, edges: &BTreeSet<u64>, orders: impl std::ops::RangeBounds<u64>) -> bool {
+        edges.range(orders).any(|order| self.moves.contains_key(order))
     }
 
     /// The provenance block of move entry `order`.
@@ -128,6 +140,7 @@ impl Ledger {
         match history {
             History::Moves => &self.moves,
             History::Layout => &self.layout,
+            History::Desk => &self.desk,
         }
     }
 
@@ -135,6 +148,7 @@ impl Ledger {
         match history {
             History::Moves => &mut self.moves,
             History::Layout => &mut self.layout,
+            History::Desk => &mut self.desk,
         }
     }
 
@@ -151,6 +165,7 @@ impl<S: Store> CommandLayer<S> {
         let (history, change, redo) = match tree {
             Tree::Push { change, .. } => (History::Moves, Some(change), self.redo.as_slice()),
             Tree::LayoutPush(change) => (History::Layout, Some(change), self.layout_redo.as_slice()),
+            Tree::DeskPush(change) => (History::Desk, Some(change), self.desk_redo.as_slice()),
             // A durable completion can cut earlier writes, but pushes nothing
             // and does not replace any surviving redo branch.
             Tree::None => (History::Layout, None, &[][..]),
@@ -158,7 +173,7 @@ impl<S: Store> CommandLayer<S> {
                 self.ledger.rollback = self.gesture(t);
                 return;
             }
-            Tree::LayoutUndo | Tree::LayoutRedo => return,
+            Tree::LayoutUndo | Tree::LayoutRedo | Tree::DeskUndo | Tree::DeskRedo => return,
         };
         if history == History::Moves {
             self.ledger.rollback = None;
@@ -252,7 +267,7 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
-    /// Read {history: "moves" | "layout", limit, before, at}. Begin with
+    /// Read {history: "moves" | "layout" | "desk", limit, before, at}. Begin with
     /// null before and at. Continue with the previous page's next (exclusive
     /// stable number) and reading. A generation change invalidates the reading.
     /// A session name in both the revision and reading, and the rollback
@@ -485,7 +500,7 @@ impl<S: Store> CommandLayer<S> {
         Ok(match action {
             "undo" => self.step_action(history, Direction::Undo, order),
             "redo" => self.step_action(history, Direction::Redo, order),
-            _ if history == History::Layout => return Err(form()),
+            _ if history != History::Moves => return Err(form()),
             "rollback" => self.roll_action(order),
             "partial" => self.partial_action(order, keep),
             "copy" | "preview" => {
@@ -514,11 +529,17 @@ impl<S: Store> CommandLayer<S> {
         let Some(hint) = self.hint(history, direction).filter(|h| h.target == order) else {
             return unavailable(code::UNDO_SUPERSEDED);
         };
-        let (row, confirm) = match (history, direction) {
-            (History::Moves, Direction::Undo) => ("session.undo", self.ledger.undo_releases.contains(&order)),
-            (History::Moves, Direction::Redo) => ("session.redo", self.ledger.redo_releases.contains(&order)),
-            (History::Layout, Direction::Undo) => (LAYOUT_UNDO_ROW, false),
-            (History::Layout, Direction::Redo) => (LAYOUT_REDO_ROW, false),
+        let row = match (history, direction) {
+            (History::Moves, Direction::Undo) => "session.undo",
+            (History::Moves, Direction::Redo) => "session.redo",
+            (History::Layout, Direction::Undo) => LAYOUT_UNDO_ROW,
+            (History::Layout, Direction::Redo) => LAYOUT_REDO_ROW,
+            (History::Desk, Direction::Undo) => DESK_UNDO_ROW,
+            (History::Desk, Direction::Redo) => DESK_REDO_ROW,
+        };
+        let confirm = match direction {
+            Direction::Undo => self.ledger.undo_releases.contains(&order),
+            Direction::Redo => self.ledger.redo_releases.contains(&order),
         };
         self.press_action(row, object([("hint", hint.to_json())]), confirm)
     }
@@ -531,9 +552,9 @@ impl<S: Store> CommandLayer<S> {
         // Undo excludes its destination; redo includes it. A single press
         // confirms all releases, even if a later step restores protection.
         let confirm = if target < head {
-            self.ledger.undo_releases.range(target + 1..=head).next().is_some()
+            self.ledger.releases(&self.ledger.undo_releases, target + 1..=head)
         } else {
-            self.ledger.redo_releases.range(head + 1..=target).next().is_some()
+            self.ledger.releases(&self.ledger.redo_releases, head + 1..=target)
         };
         let hint = ActionHint { order: self.order, target };
         let mut action = self.press_action(ROLLBACK_ROW, object([("hint", hint.to_json())]), confirm);
@@ -692,6 +713,7 @@ fn list(request: &Value) -> Result<History, Error> {
     match request.get("history").and_then(Value::as_str) {
         Some("moves") => Ok(History::Moves),
         Some("layout") => Ok(History::Layout),
+        Some(crate::store::DESK) => Ok(History::Desk),
         _ => Err(form()),
     }
 }

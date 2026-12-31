@@ -2,6 +2,8 @@
 
 Status: **Accepted** with revision 3a (owner, 23 November 2026, at A7; [freeze record](../../../../wiki/decisions/owner-decisions-2026-11-23-a7-freeze.md), [README](README.md)). Written 23 November 2026 by the A6 session. It answers the record findings of the A6 review (call `20261123T000053Z-01a205b4`, gpt-6.2-astra). Where an amendment below and an earlier text (revision 3a, revision 4 or revision 5) differ, this file wins. As before, the earlier files are not edited in place.
 
+**Read with [revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026). It adds three places to R-1's rule on length and gives the rows `preview.side.*` of Q5 their meaning in the two views.
+
 ## The owner's words (23 November 2026, about 00:45 UTC, translated from Chinese)
 
 > Fix it now, then run one more round (this round reviews only what is needed, without Computer Use). The remaining quota should be enough; work as usual, and tell me if it is not. Then I freeze A7.

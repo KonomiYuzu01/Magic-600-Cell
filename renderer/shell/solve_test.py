@@ -1480,7 +1480,7 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
                           "catch_rate_seen": round(len(caught) / len(planted_ids), 3) if planted_ids and verdicts else None,
                           "unjudged": unjudged, "units": planted,
                           "not_plantable": ["a late result overwriting a newer one",
-                                            "a key whose meaning changes with the hovered view without the key map "
+                                            "a key whose meaning changes with the chosen view without the key map "
                                             "saying so", "a control that cannot take keyboard focus",
                                             "the commit key accepted while a preview settles"]}
     return doc

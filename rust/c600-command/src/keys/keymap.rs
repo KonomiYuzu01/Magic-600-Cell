@@ -439,10 +439,10 @@ pub fn default_specs() -> Vec<BindingSpec> {
         BindingSpec::new(&["Ctrl+Enter"], Text, "operation.preview", vec![("draft", Draft)]),
         BindingSpec::new(&["Ctrl+'z'"], Global, "session.undo", vec![("hint", UndoHint)]),
         BindingSpec::new(&["Ctrl+'y'"], Global, "session.redo", vec![("hint", RedoHint)]),
-        // ADR-D01.14's layout history (owner, 22 November 2026): its own undo and redo keys, by character as undo and
-        // redo are (Q2 (b)).
-        BindingSpec::new(&["Ctrl+Alt+'z'"], Global, "layout.undo", vec![("hint", LayoutUndoHint)]),
-        BindingSpec::new(&["Ctrl+Alt+'y'"], Global, "layout.redo", vec![("hint", LayoutRedoHint)]),
+        // ADR-D01.14 (owner, 31 December 2026): the keys of the desk's history, by character as undo and redo are (Q2
+        // (b)). The layout history has no key.
+        BindingSpec::new(&["Ctrl+Alt+'z'"], Global, "desk.undo", vec![("hint", DeskUndoHint)]),
+        BindingSpec::new(&["Ctrl+Alt+'y'"], Global, "desk.redo", vec![("hint", DeskRedoHint)]),
         BindingSpec::new(&["Escape"], Global, "transient.close", vec![]),
         BindingSpec::new(&["F9"], Global, "keyboard.toggle", vec![]),
         BindingSpec::new(&["Ctrl+KeyG", "KeyF"], Global, "display.frame.toggle", vec![]),

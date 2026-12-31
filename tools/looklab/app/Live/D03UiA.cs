@@ -531,8 +531,8 @@ internal static class D03UiA
         }
     }
 
-    // A20 (ADR-D01.2; D03-P-02), on the lab's frame. theme.select with a family's id selects that family as one step
-    // of the layout history, the family in use again is no step, and an id that names no family is refused. With a
+    // A20 (ADR-D01.2; D03-P-02), on the lab's frame. theme.select with a family's id selects that family,
+    // which is no step of the layout history (the owner's Q2.3), and an id that names no family is refused. With a
     // LayoutKeeps on the frame and the sample session's tracker: a layout file's layouts become saved layouts, each
     // with its tab, the frame shows the first, and the layout history gains one step, "Layout file". Its undo shows
     // the layout that was left and the saved layouts stay. A damaged file loads nothing and makes no step.
@@ -553,18 +553,18 @@ internal static class D03UiA
             Color dim = frame.Tokens.C("text.dim");
             Require(chip != null && chip.GetThemeColor("font_color") == dim, fault, "the fixture: the sample chip is not in the dim text colour");
             kit.Run(ThemeRows.Row, other); frame.Flush();
-            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1 && Newest() == "Appearance: theme " + other, fault,
-                $"theme.select {other} is not one step to that family: {frame.Tokens.Theme.Id}, {Newest()}");
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps, fault,
+                $"theme.select {other} does not select that family, or is a step: {frame.Tokens.Theme.Id}, {Newest()}");
             Require(frame.Tokens.C("text.dim") != dim, fault, "the fixture: the two families have one dim text colour");
             Require(chip!.GetThemeColor("font_color") == frame.Tokens.C("text.dim"), fault,
                 $"the sample chip kept the colour of {theme} under {other}: {chip.GetThemeColor("font_color")}, {frame.Tokens.C("text.dim")}");
             kit.Run(ThemeRows.Row, other); frame.Flush();
-            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1, fault, "the family in use, selected again, made a step");
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps, fault, "the family in use, selected again, made a step");
             kit.Run(ThemeRows.Row, "slate"); frame.Flush();
-            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1 && frame.MessageWarns
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps && frame.MessageWarns
                 && frame.Message == "Select theme family: no theme family is named slate; the families are graphite, paper", fault, "a family that is not there was not refused: " + frame.Message);
             kit.Run(ThemeRows.Row, theme); frame.Flush();
-            Require(frame.Tokens.Theme.Id == theme && demo.Layout.Steps.Count == steps + 2, fault, "theme.select did not come back to " + theme);
+            Require(frame.Tokens.Theme.Id == theme && demo.Layout.Steps.Count == steps, fault, "theme.select did not come back to " + theme);
             Require(chip.GetThemeColor("font_color") == dim, fault, "the sample chip did not come back to its colour under " + theme);
 
             var keeps = new LayoutKeeps(); frame.Keeps = keeps;
@@ -1204,8 +1204,8 @@ internal static class D03UiA
 
     // A14 (ADR-D03.30; the read of block 3): X on a hovered rail cell, on the frame's own key path and the solving
     // surface's own key row (LabSolve.KeyRow, which the shell's key path asks through its sample mount). The pointer
-    // moves onto a cell of the rail; with no view context from a hover the key still resolves, because the host says a
-    // view key goes to Global while a rail cell is hovered (ChromeFrame.ViewKeysWithoutHover). The first X locks that
+    // moves onto a cell of the rail; the key resolves because the view that was chosen keeps the keyboard, and the
+    // pointer takes no choice (the owner's Q2.2). The first X locks that
     // orbit whole and the second unlocks it, and no position lock changes; off the rail X is the position's row again.
     // The check stands in for a host that binds the keys, as the shell does: Look Lab's own host binds none of them.
     private static void XOnARailCellIsTheOrbitsLock(Node host, ChromeFrame frame, string fault)
@@ -1215,7 +1215,6 @@ internal static class D03UiA
         SolvingState state = solve.Demo.State;
         Keymap? keptKeys = frame.Keys;
         Func<IEnumerable<string>>? keptContexts = frame.Contexts;
-        Func<bool>? keptRoute = frame.ViewKeysWithoutHover;
         var ran = new List<string>();
         void Run(Binding binding)
         {
@@ -1232,7 +1231,6 @@ internal static class D03UiA
             Require(cells != null, fault, "the rail has no cells control");
             frame.Keys = overlaid;
             frame.Contexts = () => Array.Empty<string>();
-            frame.ViewKeysWithoutHover = () => solve.Rail.Hovered != null;
 
             IReadOnlyList<RailCell> all = solve.Rail.Cells();
             int place = Enumerable.Range(0, all.Count).First(i => !state.Residuals[all[i].Orbit].Protection.HasFlag(ProtectionKinds.Orbit));
@@ -1267,7 +1265,7 @@ internal static class D03UiA
         finally
         {
             frame.KeyCommand -= Run;
-            frame.Keys = keptKeys; frame.Contexts = keptContexts; frame.ViewKeysWithoutHover = keptRoute;
+            frame.Keys = keptKeys; frame.Contexts = keptContexts;
             if (cells != null && cells.Hover != null) cells.EmitSignal(Control.SignalName.MouseExited);
         }
     }

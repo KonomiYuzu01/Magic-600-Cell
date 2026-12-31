@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use c600_command::filter::{CountPair, FilterComposition, FilterKind, FILTER_APPLY_ROW, FILTER_PREVIEW_ROW};
 use c600_command::{
-    Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, Status, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
-    RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
+    Direction, Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, Status, LAYOUT_REDO_ROW,
+    LAYOUT_UNDO_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -74,11 +74,13 @@ fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
     };
     assert_eq!(place(&steps[0]), ((0, 0), (1, 0)));
 
-    for (chord, row, layout) in [("Ctrl+Alt+KeyZ", LAYOUT_UNDO_ROW, (0, 1)), ("Ctrl+Alt+KeyY", LAYOUT_REDO_ROW, (1, 0))]
+    for (direction, row, layout) in
+        [(Direction::Undo, LAYOUT_UNDO_ROW, (0, 1)), (Direction::Redo, LAYOUT_REDO_ROW, (1, 0))]
     {
-        turns.key_down(chord, false).expect("a chord");
+        let hint = turns.layer.as_deref().expect("the layer").layout_hint(direction).expect("a step");
+        turns.invoke(row, json::object([("hint", hint.to_json())])).expect("the row is sent");
         let steps = turns.take_steps();
-        assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [(row, Source::Key, Outcome::Committed, false)]);
+        assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [(row, Source::Invoke, Outcome::Committed, false)]);
         assert_eq!(place(&steps[0]), ((0, 0), layout), "`{row}` leaves the moves alone");
     }
     drop(turns);
@@ -308,4 +310,66 @@ fn menu_turn_invoke_commits_c58_item_17_refuses_stale_and_jumble_off() {
     assert!(off_answer.is_err(), "expected Jumble-off refusal, got {off_answer:?}");
     drop(off);
     let _ = std::fs::remove_dir_all(&folder_off);
+}
+
+/// The first sticker whose cell is another after the turn than where the picture's motion takes it (render/1 section 4: u
+/// turns toward v by the angle), or none.
+fn ends(turns: &Turns, before: &[i32], after: &[i32], plane: &[f32], angle: f64) -> Option<usize> {
+    let model = &turns.exact.model;
+    let pole = |cell: usize| -> [f64; 4] {
+        let (a, b) = (model.n1[cell], model.n2[cell]);
+        std::array::from_fn(|i| (a[i] as f64 + b[i] as f64 * 5f64.sqrt()) / 2.0)
+    };
+    let mut now = vec![0; before.len()];
+    after.iter().enumerate().for_each(|(slot, &label)| now[label as usize] = slot);
+    (0..now.len()).filter(|&slot| now[before[slot] as usize] != slot).find(|&slot| {
+        let (from, to) = (pole(slot / 433), pole(now[before[slot] as usize] / 433));
+        let along = |row: usize| (0..4).map(|i| f64::from(plane[row * 4 + i]) * from[i]).sum::<f64>();
+        let (u, v) = (along(0), along(1));
+        let (by_u, by_v) = ((angle.cos() - 1.0) * u - angle.sin() * v, (angle.cos() - 1.0) * v + angle.sin() * u);
+        (0..4).any(|i| (from[i] + by_u * f64::from(plane[i]) + by_v * f64::from(plane[4 + i]) - to[i]).abs() > 1e-3)
+    })
+}
+
+/// K2 Q4.1: without Jumble a turn that is pointed at shows what it would move, and a press makes that turn by the menu's
+/// number: the pieces that the picture turned are those whose place changed. A locked orbit's turn shows none and is refused.
+#[test]
+fn a_turn_is_shown_and_made_by_its_number_without_jumble() {
+    let (mut turns, folder) = open("ring");
+    for item in [2, 1] {
+        let row = turns.turn_transform(58, item).expect("a row").expect("nothing is locked");
+        let moving = row.moving.as_u32();
+        assert!(!moving.is_empty() && row.plane.is_some());
+        let before = turns.state().expect("the state");
+        let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(item as i64))]);
+        turns.invoke("twist.apply", args).expect("the turn is made");
+        let after = turns.state().expect("the state");
+        let places = &turns.exact.model.slot_piece;
+        let mut changed: Vec<u32> = (0..places.len())
+            .filter(|&slot| before.labels()[slot] != after.labels()[slot])
+            .map(|slot| places[slot] as u32)
+            .collect();
+        changed.dedup();
+        changed.sort_unstable();
+        changed.dedup();
+        assert!(changed.iter().all(|piece| moving.contains(piece)), "a piece moved that the picture leaves");
+        // The picture turns them the way that the press does, and not the way back.
+        let (plane, angle) = (row.plane.as_ref().expect("a plane").as_f32(), f64::from(row.angle));
+        assert_eq!(ends(&turns, before.labels(), after.labels(), &plane, angle), None, "the picture turns another way");
+        let back = ends(&turns, before.labels(), after.labels(), &plane, -angle);
+        assert_eq!(back.is_none(), item == 1, "only letter 1, the half-turn, is its own way back");
+        // Only the few on the turn's axis keep their labels: they turn in their place.
+        assert!(changed.len() < moving.len() && changed.len() + 8 > moving.len(), "{} of {}", changed.len(), moving.len());
+    }
+    // The same number goes to the draft.
+    let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2)), ("phase", text("Prepare"))]);
+    turns.invoke("operation.phase.append_twist", args).expect("the turn joins the draft");
+    let orbits = json::object([("orbits", Value::Array(vec![Value::Int(0)])), ("confirm", Value::Bool(true))]);
+    turns.invoke("protection.orbit.set", orbits).expect("the orbit is locked");
+    assert!(turns.turn_transform(58, 2).expect("a row").is_none());
+    let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))]);
+    let refused = turns.invoke("twist.apply", args);
+    assert!(!matches!(&refused, Ok(receipt) if matches!(receipt.status, Status::Committed(_))), "{refused:?}");
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
 }

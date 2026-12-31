@@ -8,7 +8,7 @@
 use c600_command::{code, Error as LayerError};
 use c600_ir::QTy;
 use c600_jumble::codes::NAMED_OBJECT_INVALID;
-use c600_run::interp::{code::HOST_EXHAUSTED, Host, Request, RowTariff, Sink};
+use c600_run::interp::{code::HOST_EXHAUSTED, Host, Limit, Request, RowTariff, Sink};
 use c600_run::meter::code::{GENERATOR_EXHAUSTED, KERNEL_COST, MEMORY, NOT_GRANTED, OUTPUT, POINTWISE_FAILED, STEPS};
 use c600_run::meter::{Amounts, Outcome, Position, Summary};
 use c600_run::step::Operation;
@@ -82,6 +82,10 @@ impl<H: Host> Host for Watched<H> {
     fn declared(&mut self, request: &Request) -> Option<QTy> {
         self.host.declared(request)
     }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        self.host.more(limit, given)
+    }
 }
 
 /// The query of a read.
@@ -113,6 +117,7 @@ pub(super) fn left_nothing(
     let place = summary.stop.as_ref().and_then(|stop| Place::of(stop, sources));
     let end = End {
         code,
+        shares: summary.shares,
         doing: summary.stop.as_ref().and_then(|stop| stop.at.rsplit('#').next()).unwrap_or_default(),
         text: place.as_ref().map_or(&[], |place| place.text),
         spent: summary.outcome == Outcome::CutOff,
@@ -123,11 +128,25 @@ pub(super) fn left_nothing(
     LayerError::new(code, format!("{what}{place}: {}", end.words(limits).unwrap_or_else(|| NEUTRAL.to_owned())))
 }
 
-/// The end of a run whose process was lost, or was ended when its time was over. Nobody knows its line then.
-pub(super) fn lost(fault: Fault) -> LayerError {
+/// What one run may take before it stands at `limit`, when the solver has given it `shares` shares of it already.
+pub(super) fn may_take(limit: Limit, steps: u128, shares: u64) -> String {
+    let had = match shares {
+        0 => String::new(),
+        1 => ", and this one had as many again once".to_owned(),
+        n => format!(", and this one had as many again {n} times"),
+    };
+    match limit {
+        Limit::Steps => format!("one run may take {} steps{had}", grouped(steps)),
+        Limit::Time => format!("one run may take {} seconds{had}", RUN_DEADLINE.as_secs()),
+    }
+}
+
+/// The end of a run whose process was lost, or was ended when its time was over, after `shares` shares of time. Nobody
+/// knows its line then.
+pub(super) fn lost(fault: Fault, shares: u64) -> LayerError {
     let words = match fault.kind {
         FaultKind::Deadline => {
-            format!("it reached a limit: one run may take {} seconds. Do less in one run", RUN_DEADLINE.as_secs())
+            format!("it reached a limit: {}. Do less in one run", may_take(Limit::Time, 0, shares))
         }
         _ => fault.detail.clone(),
     };
@@ -136,6 +155,8 @@ pub(super) fn lost(fault: Fault) -> LayerError {
 
 struct End<'a> {
     code: &'a str,
+    /// How many shares of steps the run had.
+    shares: u64,
     /// The operation that ended the run.
     doing: &'a str,
     /// The script from that operation on.
@@ -158,7 +179,7 @@ impl End<'_> {
     fn limit(&self, limits: Amounts) -> Option<String> {
         Some(match (self.code, self.doing, self.met) {
             (STEPS, ..) if self.spent => {
-                format!("one run may take {} steps. Do less in one run", grouped(limits.steps))
+                format!("{}. Do less in one run", may_take(Limit::Steps, limits.steps, self.shares))
             }
             (KERNEL_COST, ..) if self.spent => "one run may take only so much work. Do less in one run".to_owned(),
             (MEMORY, ..) if self.spent => {
@@ -195,6 +216,9 @@ impl End<'_> {
             (code::ARGUMENT_FORM, "kernel", Some(Met::Read(_))) => "the argument does not fit this read, or is missing",
             (code::ARGUMENT_FORM, "publish_view", Some(Met::Published)) => {
                 "what it publishes is no valid change of the window, and no drawing"
+            }
+            (code::REVISION_CHANGED, "kernel", Some(Met::Read(_))) => {
+                "the puzzle changed while the run stood, and this read would give what is there now"
             }
             (NAMED_OBJECT_INVALID, "kernel", Some(Met::Read(query))) => match query.as_str() {
                 "units" | "word_check" => {
@@ -282,6 +306,7 @@ mod tests {
             live_after_cleanup: 0,
             rows: Vec::new(),
             children: Vec::new(),
+            shares: 0,
         }
     }
 
@@ -325,9 +350,9 @@ mod tests {
             assert_eq!(told(code, doing, met, READ), format!("it reached a limit at line 4: {words}"));
         }
         let fault = |kind| Fault { kind, detail: "the child ended".into(), exit: None, stderr: String::new() };
-        let late = lost(fault(FaultKind::Deadline));
+        let late = lost(fault(FaultKind::Deadline), 0);
         assert_eq!(late.detail, "it reached a limit: one run may take 60 seconds. Do less in one run");
-        assert_eq!(lost(fault(FaultKind::Lost)).detail, "the child ended");
+        assert_eq!(lost(fault(FaultKind::Lost), 0).detail, "the child ended");
     }
 
     #[test]

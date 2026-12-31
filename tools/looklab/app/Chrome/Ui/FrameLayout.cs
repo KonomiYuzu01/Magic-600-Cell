@@ -5,16 +5,14 @@ namespace Magic600.Chrome;
 
 // The arrangement parts the layout history keeps, in order: appearance, workspace, pane layout, view labels, key
 // bindings and the maximised pair. The host gives the appearance and the key bindings (stored as text), the frame has
-// the rest. The maximised pair is a part of its own because no stored arrangement holds it (ADR-D03.7: maximise is a
-// step of the layout history; the outside review's A-8).
+// the rest. The maximised pair is a part of its own because no stored arrangement holds it (ADR-D03.7; the outside
+// review's A-8).
 public static class FrameLayout
 {
-    // A tracker on this frame: it records after each rebuild, names workspaces as the frame shows them and lays out a
-    // restored step at once.
+    // A tracker on this frame: it takes up the arrangement after each rebuild and lays out a restored step at once.
     public static LayoutTracker Tracker(ChromeFrame frame, LayoutHistory? layout = null)
     {
-        var tracker = new LayoutTracker(frame.WorkspaceName, frame.Flush, layout);
-        tracker.Title = frame.LayoutTitle; tracker.Last = () => frame.Model.LastFree;
+        var tracker = new LayoutTracker(frame.Flush, layout);
         Attach(frame, tracker);
         return tracker;
     }

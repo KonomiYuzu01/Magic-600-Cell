@@ -27,15 +27,19 @@ fn original_bytes_are_pinned() {
     let p = package(&caller(), &[SOURCE]);
     let closure = p.verify().unwrap();
     let own = entry("go", Author::Own, Profile::Solving);
-    let approval = approve_under(&closure, own, contract(), checker(), &HostPolicy::v1()).unwrap();
+    let approval = approve_under(&closure, own.clone(), contract(), checker(), &HostPolicy::v1()).unwrap();
     assert_eq!(
         [hex(&closure.digest), hex(&sha256(&p.lock)), hex(&approval.digest())],
         [
             "d02c6beacf317d9d68dca8844b66506b4e7ed7ac2fc1e36b1afbb7459f1a49e8",
             "de735c48e5b32e31e938247350d049d742f666b59040528190f301fe64150f3a",
-            "50d0595442e15b24133068828a052cd1826a868b5767b394f4ed06dd1a4c4780",
+            "25e92f9307b77514eabc184fe00b8b6a5b47b533d2cb23bd3603c591ae0a0b5b",
         ]
     );
+    // An approval that names version 2 of the policy table is the approval that it was.
+    let before = HostPolicy::v1().with_table(c600_check::PolicyTable::v2().unwrap());
+    let approval = approve_under(&closure, own, contract(), checker(), &before).unwrap();
+    assert_eq!(hex(&approval.digest()), "50d0595442e15b24133068828a052cd1826a868b5767b394f4ed06dd1a4c4780");
 }
 
 const FORK: &str = "edition \"6cs-1\";\nmodule my_words requires [];\n\n\
@@ -205,7 +209,7 @@ fn same_bytes_different_author_invalidates_check() {
         NOT_GRANTED
     );
     let original = activate(&a);
-    assert_eq!(hex(&original.approval().digest()), "50d0595442e15b24133068828a052cd1826a868b5767b394f4ed06dd1a4c4780");
+    assert_eq!(hex(&original.approval().digest()), "25e92f9307b77514eabc184fe00b8b6a5b47b533d2cb23bd3603c591ae0a0b5b");
     assert_eq!(original.closure().lock.bytes(), package(&root, &[SOURCE]).lock);
     assert_eq!(original.approval().entry.grant, Grant::none());
 }
@@ -345,10 +349,10 @@ fn fork_parent_and_child_admission_agree() {
     assert!(binding.closure().manifest.boundary.is_none());
     let policy = HostPolicy::v1().with_lineage("my_words", &["words"]);
     let program = &binding.closure().program;
-    let checked = c600_module::admit_program_under(program, &approval.entry, &policy, &Default::default()).unwrap();
+    let checked = c600_module::admit_program_under(program, &approval.entry, &policy, &Default::default(), &approval.identity).unwrap();
     assert_eq!(checked, approval.admitted);
     assert_eq!(
-        c600_module::admit_program_under(program, &approval.entry, &HostPolicy::v1(), &Default::default())
+        c600_module::admit_program_under(program, &approval.entry, &HostPolicy::v1(), &Default::default(), &approval.identity)
             .unwrap_err()
             .code,
         NOT_GRANTED

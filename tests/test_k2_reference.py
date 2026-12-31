@@ -64,9 +64,9 @@ def put(script, after, name, model, **fields):
 def appended(name, command, state, moves, arguments=None, **fields):
     """An edit that adds one completed step to a script."""
     def change(script):
-        layout = script["steps"][-1]["expect"]["layout"]
+        last = script["steps"][-1]["expect"]
         script["steps"].append({"id": name, "command": command, "mark": "ok", "arguments": arguments or {"hint": {"program": "hint"}},
-                                "expect": {"outcome": "done", "state": state, "moves": moves, "layout": layout, "check": ["x"]},
+                                "expect": {"outcome": "done", "state": state, "moves": moves, "desk": last["desk"], "layout": last["layout"], "check": ["x"]},
                                 **fields})
     return change
 
@@ -171,7 +171,9 @@ class Checker(unittest.TestCase):
         self.refuses("B1", lambda script: step(script, "4")["expect"].update(check=[]), "missing expectation: check")
         # The table says that a preview writes nothing, that a draft is an entry, and that a layout step is no move.
         self.refuses("B1", lambda script: step(script, "4")["expect"].update(state="d1"), "expects state d1")
-        self.refuses("B1", lambda script: step(script, "3")["expect"].update(moves=[None, None]), "names none")
+        self.refuses("B1", lambda script: step(script, "3")["expect"].update(desk=[None, None]), "names none")
+        self.refuses("B1", lambda script: step(script, "3")["expect"].update(moves=["draft", None]), "expects moves")
+        self.refuses("B1", lambda script: step(script, "6a")["expect"].update(desk=[None, "draft"]), "expects desk")
         self.refuses("B2", lambda script: step(script, "10")["expect"].update(moves=[None, "a"]), "expects moves")
         self.refuses("B2", lambda script: step(script, "7")["expect"].update(state="aba"), "expects state aba")
 
@@ -180,7 +182,8 @@ class Checker(unittest.TestCase):
         def twin(script):
             script["steps"] = [script["steps"][0], {
                 "id": "1", "command": "session.undo", "mark": "ok", "arguments": {"hint": {"program": "hint"}},
-                "expect": {"outcome": "done", "state": "solved", "moves": [None, "prepared"], "layout": [None, None], "check": ["x"]}}]
+                "expect": {"outcome": "done", "state": "solved", "moves": [None, "prepared"], "desk": ["lock", None],
+                           "layout": [None, None], "check": ["x"]}}]
             script["must_fail"] = []
         self.refuses("B3", twin, "takes back a prepared action (G3)")
 
@@ -259,11 +262,11 @@ class Checker(unittest.TestCase):
         # A press inside the settle interval leaves a live preview as it was (rust/c600-command/tests/settle.rs).
         settling = {"outcome": "refused", "code": "KN5:busy.preview_settling"}
         self.assertEqual(broken("B1", lambda script: put(script, "4", "4b", "5", expect=settling | {
-            "state": "d0", "moves": ["draft", None]})), [])
+            "state": "d0", "moves": [None, None]})), [])
 
         def cancelled_and_pressed(script):
             put(script, "4b", "4c", "6g", arguments={"preview": {"from": "4a.preview"}}, expect=settling | {
-                "state": "s3", "moves": ["converted", None]})
+                "state": "s3", "desk": ["converted", None]})
             step(script, "6g")["arguments"]["preview"] = {"from": "4a.preview"}
         self.refuses("B4", cancelled_and_pressed, "4a.preview is dead: it was cancelled")
         self.refuses("B1", used_twice, "B1 step 5b: preview: 4.preview is dead: the state changed")
@@ -621,21 +624,26 @@ class Checker(unittest.TestCase):
 
     def test_a_predicate_that_is_made_again_ends_the_old_one(self):
         def rerun(script):
-            put(script, "2b", "2c", "2a", expect={"moves": ["layer again", None]})
+            put(script, "2b", "2c", "2a", expect={"desk": ["layer again", None]})
             put(script, "2c", "2d", "5c", arguments={"preview": {"from": "2b.preview"}}, expect={
-                "state": "q0", "moves": ["applied early", None]})
+                "state": "q0", "desk": ["applied early", None]})
         self.refuses("B5", rerun, "B5 step 2d: preview: 2b.preview is dead: a later structure.layer ended it")
         self.refuses("B5", rerun, "B5 step 3: predicate: 2a.filter is dead: a later structure.layer ended it")
 
         def undone(script):
-            put(script, "2b", "2c", "2b", command="session.undo", arguments={"hint": {"program": "hint"}}, gives={}, needs=None,
-                mark="ok", expect={"moves": ["prepared", "layer"]})
-        self.refuses("B5", undone, "2a.filter is dead: a later session.undo ended it")
+            put(script, "2b", "2c", "2b", command="desk.undo", arguments={"hint": {"program": "hint"}}, gives={}, needs=None,
+                mark="ok", expect={"desk": [None, "layer"]})
+        self.refuses("B5", undone, "2a.filter is dead: a later desk.undo ended it")
         # A filter that is saved is another record, and the preview stays fresh.
-        self.assertEqual(broken("B5", lambda script: put(script, "3", "3b", "5c", arguments={"preview": {"from": "2b.preview"}}, expect={
-            "state": "q0", "moves": ["applied early", None]})), [])
+        def early(script):
+            put(script, "3", "3b", "5c", arguments={"preview": {"from": "2b.preview"}}, expect={
+                "state": "q0", "moves": ["prepared", None], "desk": ["applied early", None]})
+            for later in ("4a", "4b"):
+                step(script, later)["expect"]["desk"] = ["applied early", None]
+        self.assertEqual(broken("B5", early), [])
         # A commit ends the preview and not the predicate, so a new preview of it is right.
-        self.assertEqual(broken("B5", lambda script: put(script, "4a", "4a2", "2b", expect={"state": "q1", "moves": ["T", None]})), [])
+        self.assertEqual(broken("B5", lambda script: put(script, "4a", "4a2", "2b", expect={
+            "state": "q1", "moves": ["T", None], "desk": ["saved filter", None]})), [])
 
     def test_a_note_cites_the_test_that_shows_it(self):
         # filter_apply.rs runs structure.layer a second time: B5 cites it for that and for nothing else.

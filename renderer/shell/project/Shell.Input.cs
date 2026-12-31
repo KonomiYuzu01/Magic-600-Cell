@@ -37,7 +37,7 @@ internal sealed class WindowInput
     private bool KeyMapPinned => _keyMap() is { Shown.Pinned: true };
 
     /// <summary>Whether Esc closes something that lies nearer than the preview.</summary>
-    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _tuning() is { InView: true, Model.Pending: true }) || ShellAdapters.Record.InView;
+    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _frame.DrawerOpen, _tuning() is { InView: true, Model.Pending: true }) || ShellAdapters.Record.InView;
 
     /// <summary>Where the keyboard is now.</summary>
     internal InputPlace Place()
@@ -85,7 +85,7 @@ internal sealed class WindowInput
         var seatKey = !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed
             && _keyMap()?.Seats?.OfKey(bare) != null;
         return new(InputRoutes.Single(key.CtrlPressed, key.AltPressed, key.MetaPressed, bare, code),
-            key.Keycode is Key.Enter or Key.KpEnter && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed, viewOnly,
+            key.Keycode is Key.Enter or Key.KpEnter && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed || _frame.ControlKeeps(name), viewOnly,
             rows.Length > 0 || _frame.HostKeys.ContainsKey(name) || seatKey || (code != null && ShellTurn.ItemOf(KeyChord.Chord(key, code)) != null));
     }
 
@@ -96,19 +96,20 @@ internal sealed class WindowInput
         _frame.Say(ViewChoice.First(Bound(ViewChoice.GlobalRow, null), _frame.LocalDrawn ? Bound(ViewChoice.LocalRow, ViewChoice.Choose) : null), true);
     }
 
-    /// <summary>A button of the pointer goes down: a press in a view chooses it, a press on anything else ends the choice, and
-    /// a menu of the view leaves it. True when the press, up to its release, is the view's. drawn: the view that is drawn
-    /// under the pointer.</summary>
+    /// <summary>A button of the pointer goes down: a press in a view chooses it, and one that gives the choice up ends it
+    /// (<see cref="InputRoutes.On"/>, <see cref="InputRoutes.EndsChoice(PressOn)"/>). True when the press, up to its release, is the view's.
+    /// drawn: the view that is drawn under the pointer.</summary>
     internal bool Press(InputEventMouseButton down, string? drawn)
     {
         var over = _frame.OverlayAt(down.Position);
-        var onMap = OnRecord(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(_frame.GetCanvasTransform().AffineInverse() * down.Position);
+        var canvas = _frame.GetCanvasTransform().AffineInverse() * down.Position;
+        var floats = ShellAdapters.Record.Covers(canvas) || _frame.OnDrawer(down.Position) || OnCheckList(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(canvas);
         // K2: a left press on a button beside the piece is that button's, and the view that was chosen stays chosen.
-        var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);
-        if (beside) drawn = null;
-        else if (over == null && !onMap && _frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);
-        else if (!IsMenu(over)) Views.End();
-        var on = over != null ? (IsMenu(over) ? PressOn.Menu : PressOn.Dialog) : drawn != null && !onMap ? PressOn.View : PressOn.Panel;
+        var beside = down.ButtonIndex == MouseButton.Left && Besides(down.Position);
+        var view = _frame.ViewUnder(down.Position);
+        var on = InputRoutes.On(over != null && !IsMenu(over), IsMenu(over), floats, beside || _frame.Keyless(down.Position), view != null);
+        if (on == PressOn.View) Choose(view!.ViewName);
+        else if (InputRoutes.EndsChoice(on)) Views.End();
         var own = (MouseButtonMask)(1 << ((int)down.ButtonIndex - 1));
         return _routes.Press((long)down.ButtonIndex, on, drawn, (down.ButtonMask & ~own & (MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle)) != 0);
     }
@@ -119,12 +120,14 @@ internal sealed class WindowInput
     /// <summary>Whether the button that is down went down in a view.</summary>
     internal bool Dragging => _routes.Dragging;
 
-    /// <summary>K2: whether a button beside the selected piece lies there.</summary>
-    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at) || OnRecord(at);
+    /// <summary>K2: whether a button beside the selected piece or a sign at a view's edge lies there.</summary>
+    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at) || ShellAdapters.Signs.Has(_frame.GetCanvasTransform().AffineInverse() * at) || OnRecord(at) || OnCheckList(at);
 
     /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
-    internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at);
-    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at);
+    internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);
+    private bool OnCheckList(Vector2 at) => ShellPreview.Listed(_frame.GetCanvasTransform().AffineInverse() * at);
+    // The record's panel, a side panel's drawer or the band of special states: they lie over the views, and what is done there is not the view's.
+    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OverViews(at);
 
     internal void EndDrag() => _routes.EndDrag();
 

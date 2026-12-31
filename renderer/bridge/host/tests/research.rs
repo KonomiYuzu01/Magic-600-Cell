@@ -282,7 +282,7 @@ impl Run {
     }
 
     fn await_open(&self) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + HANG;
         loop {
             let status = self.research_status();
             if field(&status, "state") != string("loading") {
@@ -310,7 +310,7 @@ impl Run {
     }
 
     fn await_grant(&self, name: &str, accepted: &Value) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + HANG;
         loop {
             let status = self.research_status();
             let result = status.get("grants").unwrap().get(name).unwrap();
@@ -673,12 +673,12 @@ fn all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly() {
     run.research_open(&folder, false);
     let scratch = run.grant_exported_files("eleven-files");
 
-    // Palette lists all 11 built rows available and session.branch.select as not built.
+    // Palette lists all 11 built rows available, and the rows of a claim and session.branch.select as not built.
     let palette = run.research_palette();
     let entries = array(&palette, "entries");
     for row in &panel::ROWS {
-        let e = entries.iter().find(|e| field(e, "row") == string(row.id)).expect("built row");
-        assert_eq!(field(e, "available"), Value::Bool(true), "{}", row.id);
+        let e = entries.iter().find(|e| field(e, "row") == string(row.id)).expect("the panel's row");
+        assert_eq!(field(e, "available"), Value::Bool(!panel::UNBUILT.contains(&row.id)), "{}", row.id);
     }
     let branch = entries.iter().find(|e| field(e, "row") == string("session.branch.select")).expect("branch");
     assert_eq!(
@@ -687,7 +687,8 @@ fn all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly() {
     );
 
     // Unbuilt rows say so in plain words.
-    for unbuilt in ["session.branch.select", "research.unbuilt.row", "evidence.unbuilt"] {
+    let named = ["session.branch.select", "research.unbuilt.row", "evidence.unbuilt"];
+    for unbuilt in named.into_iter().chain(panel::UNBUILT) {
         let (code, job) = run.research_invoke_raw(unbuilt, json::object([]));
         assert_eq!((code, job), (M6H_E_HOST, 0));
         assert!(run.error().contains("KN5:input.row_not_built"), "{}", run.error());
@@ -1011,7 +1012,7 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
 
 impl Run {
     fn settled_row(&self, receipt: &Value) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + HANG;
         loop {
             let read = self.research_read(receipt);
             if field(&read, "state") != string("loading") {

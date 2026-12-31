@@ -21,8 +21,12 @@ public sealed partial class TimerCell : PanelContainer
     private readonly Func<TokenSet> tokens;
     private readonly Func<double> now;
     private readonly Label time = ChromeWidgets.Text("", "CodeLabel");
+    private readonly Label status = ChromeWidgets.Text("", "MicroLabel");
     private readonly Label lamp = ChromeWidgets.Text("", "MicroLabel");
     private readonly Button key = ChromeWidgets.Tool("", SessionTimer.Certifies);
+    // While the clock waits for the first act: the solver leaves it stopped instead. What comes and goes stands behind the key, so that
+    // the key stays under the pointer.
+    private readonly Button stay = ChromeWidgets.Tool("Keep stopped", "The next act does not start the timer. " + SessionTimer.Certifies);
     private SolveTime? live;
     // The second that the label shows, or null: it is to be written anew. Unknown is a second of its own.
     private long? shownSecond;
@@ -45,6 +49,11 @@ public sealed partial class TimerCell : PanelContainer
         key.FocusMode = FocusModeEnum.All;
         key.Pressed += () => Safe.Raise(Command, timer.Row);
         line.AddChild(key);
+        stay.Name = "TimerStay";
+        stay.FocusMode = FocusModeEnum.All;
+        stay.Pressed += () => Safe.Raise(Command, SolveTime.StopRow);
+        line.AddChild(stay);
+        line.AddChild(status);
         Refresh();
     }
 
@@ -63,9 +72,23 @@ public sealed partial class TimerCell : PanelContainer
 
     public void Refresh()
     {
+        TokenSet t = tokens();
         bool running = live?.Running ?? timer.Running;
+        bool waiting = live is { Waiting: true };
+        bool stopped = live is { StoppedByHand: true };
         TooltipText = time.TooltipText = live?.Tooltip ?? SessionTimer.Certifies;
-        SessionCellWidgets.Lamp(lamp, "lamp.running", running, $"Timer is {(running ? "running" : "paused")}. {SessionTimer.Certifies}", tokens());
+        if (waiting || stopped) time.AddThemeColorOverride("font_color", t.C("text.dim"));
+        else time.RemoveThemeColorOverride("font_color");
+        if (!waiting && stay.HasFocus()) key.GrabFocus();
+        stay.Visible = waiting;
+        status.Visible = stopped;
+        status.Text = stopped ? "stopped" : "";
+        if (stopped) status.AddThemeColorOverride("font_color", t.C("text.dim"));
+        string lampTip = running ? $"Timer is running. {SessionTimer.Certifies}"
+            : waiting ? $"Timer stands: {SolveTime.WaitingHint}. {SessionTimer.Certifies}"
+            : stopped ? $"Timer is stopped by hand. {SessionTimer.Certifies}"
+            : $"Timer is paused. {SessionTimer.Certifies}";
+        SessionCellWidgets.Lamp(lamp, "lamp.running", running, lampTip, t);
         key.Text = running ? "Pause" : "Start";
         key.TooltipText = key.Text + " the timer. " + SessionTimer.Certifies;
         key.Disabled = live is { Open: false };

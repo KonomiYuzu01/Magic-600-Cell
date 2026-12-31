@@ -30,6 +30,7 @@ internal static partial class Program
         ("K2V1APickSaysWhatItKnows", K2V1APickSaysWhatItKnows),
         ("K2V1EveryInkHasItsColour", K2V1EveryInkHasItsColour),
         ("K2V1TheWindowAsksWithoutWaiting", K2V1TheWindowAsksWithoutWaiting),
+        ("K2V1ARunThatStandsGoesOnByAPressAlone", K2V1ARunThatStandsGoesOnByAPressAlone), ("K2V1TheShareHasOneWay", K2V1TheShareHasOneWay),
         ("K2V1TenThousandBoxes", K2V1TenThousandBoxes),
     };
 
@@ -343,6 +344,65 @@ internal static partial class Program
         foreach (string word in new[] { "operation.", "history.", "macro." }) Check(!(adapter + panel).Contains('"' + word), "the panel names a row of the session: " + word);
         Check(!panel.Contains("AddChild(new ColorRect") && panel.Contains("DrawMultimesh("), "the boxes are drawn in one mesh");
         K2P4InOrder(K2P4Body(adapter, "public void Detach()"), "the end", "_view.Forget()", "= (null, null, null");
+    }
+
+    // The owner's answer of 31 December 2026 (Q9.7): a run that reaches a limit stands still, and one press gives it one share.
+    private static void K2V1ARunThatStandsGoesOnByAPressAlone()
+    {
+        const string row = "tool.mine.count", words = "one run may take 2,097,152 steps";
+        static string State(string status, int? share, string? view = null, string detail = words)
+        {
+            string stands = share is { } n ? $$"""{"limit":"steps","share":{{n}},"detail":"{{detail}}"}""" : "null";
+            return K2V1State(0, null, null, status, null, row, view).Replace("\"code\":null", $"\"stands\":{stands},\"code\":null", StringComparison.Ordinal);
+        }
+        OwnView view = new(); double now = 10;
+        void Read(string state) { view.Read(state, _ => null); view.Stood(now); }
+        Read(State("running", null));
+        Equal((view.StandsText, view.CanShare, view.Stops), (null, false, false), "a run that goes on asks for nothing"); view.GiveShare(now); Equal(view.Share, null);
+        // It is told of every script, also of one that draws nothing, and Stop has it.
+        Read(State("running", 1)); now += 1;
+        Equal(K2V1Said(view, "asks"), "mine.count stands still: " + words + ". Run on gives it as many again.");
+        Equal((view.StandsText, view.Stops, view.BusyJob, view.Busy), (K2V1Said(view, "asks"), true, "7", false)); Check(view.CanShare, "no press is taken");
+        // Nothing is given without a press, however long it stands and however often it is looked at.
+        for (int i = 0; i < 1000; i++) { now += 1; Read(State("running", 1)); }
+        Equal(view.Share, null, "a share by itself");
+        // One press is one share, also of a finger that presses twice and of a host that takes its time.
+        view.GiveShare(now); Equal(view.Share, (7ul, 1ul)); Check(!view.CanShare, "the same share can be given twice");
+        view.TookShare(true); view.GiveShare(now); Read(State("running", 1)); view.GiveShare(now + 1); Equal(view.Share, null, "a second share of one question");
+        Check(view.Stops, "it cannot be stopped any more");
+        // The next question has a press of its own, and the second of two quick presses is none.
+        Read(State("running", null)); Equal(view.StandsText, null);
+        now += 1; Read(State("running", 2, detail: words + ", and this one had as many again once")); view.GiveShare(now + .1); Equal(view.Share, null, "the end of a double press gave a share");
+        view.GiveShare(now + 1); Equal(view.Share, (7ul, 2ul));
+        // A press that the host did not take gave nothing.
+        view.TookShare(false); Check(view.CanShare, "a refused press is the last one"); view.GiveShare(now + 2); Equal(view.Share, (7ul, 2ul));
+        // Its end takes the question away, and another solve the press.
+        view.TookShare(true); Read(State("failed", null, "none")); Equal((view.StandsText, view.CanShare, view.Stops), (null, false, false));
+        Read(State("running", 1)); view.GiveShare(now + 1); view.Forget(); Equal((view.Share, view.StandsText), (null, null), "a press for the solve before");
+        // A run that draws says one thing of itself.
+        now += 10; Read(State("running", 1, "none")); Equal((K2V1Said(view, "busy"), view.Busy), ("", true));
+        // An end that an earlier host tells has no such word, and one that has says how many shares it took.
+        string end = K2End(1); Equal(new RunEnds().Read(K2Ends(1, end))[^1], "ended: completed");
+        string With(int steps, int time) => K2Ends(1, end.Replace("\"status\"", $"\"shares\":{{\"steps\":{steps},\"time\":{time}}},\"status\"", StringComparison.Ordinal));
+        Equal(new RunEnds().Read(With(0, 0))[^1], "ended: completed"); Equal(new RunEnds().Read(With(2, 0))[^1], "ended: completed · 2 more shares of steps");
+        Equal(new RunEnds().Read(With(1, 1))[^1], "ended: completed · 1 more share of steps · 1 more share of time");
+    }
+
+    // The button stands beside Stop, never comes or goes, and it alone gives a share.
+    private static void K2V1TheShareHasOneWay()
+    {
+        string Source(string name) => File.ReadAllText(Path.Combine(Root, "renderer/shell/project", name)).Replace("\r\n", "\n");
+        string adapter = Source("ShellAdapters.Views.cs"), panel = Source("D02/ShellOwnView.cs");
+        Check(panel.Contains("Add(_stop, stop); Add(_share, share);"), "it is not beside Stop");
+        Check(panel.Contains("_share.Disabled = !_view.CanShare") && !panel.Contains("_share.Visible") && !panel.Contains("_share.GrabFocus"), "it moves the others, or takes the keys");
+        Check(panel.Contains("_stop.Disabled = !_view.Stops"), "a run that stands cannot be stopped here");
+        string[] sources = Directory.GetFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories).Select(File.ReadAllText).ToArray();
+        Equal((sources.Sum(text => text.Split(".GiveShare(").Length - 1), sources.Sum(text => text.Split(".RunShare(").Length - 1)), (1, 1), "the ways to a share");
+        K2P4InOrder(K2P4Body(adapter, "private void Share()"), "the press", "_view.GiveShare(", "Refresh()");
+        K2P4InOrder(K2P4Body(adapter, "private void Shares(HostLibrary library, AdapterSeat seat)"), "the call", "_view.Share is not", "Held()", ".RunShare(", "HostLibrary.Unavailable", "_view.TookShare(why == null)");
+        K2P4InOrder(K2P4Body(adapter, "public void Step(ulong adopted)"), "a frame", "_view.Follow(", "_view.Stood(", "Dress(seat);", "Shares(library, seat);");
+        Check(K2P4Body(adapter, "private void Dress(AdapterSeat seat)").Contains("_view.StandsText"), "the views do not say that a run stands");
+        K2P4InOrder(K2P4Body(adapter, "private void Stop()"), "the stop", "_view.Stops", "_view.BusyJob");
     }
 
     // The processor's share of a picture of 10,000 boxes. The graphics card's share is not in it: this is no frame-rate result.

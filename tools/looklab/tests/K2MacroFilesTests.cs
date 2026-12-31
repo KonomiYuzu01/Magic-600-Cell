@@ -273,7 +273,7 @@ internal static partial class Program
             {
                 ["preview"] = 9, ["moved"] = new JsonObject { ["pieces"] = 2, ["orbits"] = new JsonArray() },
                 ["protected"] = new JsonArray(), ["conflicts"] = new JsonArray(),
-                ["origin"] = new JsonObject { ["kind"] = originKind },
+                ["origin"] = new JsonObject { ["kind"] = originKind }, ["source"] = null,
             };
             if (import != null) effect["import"] = import;
             return new JsonObject

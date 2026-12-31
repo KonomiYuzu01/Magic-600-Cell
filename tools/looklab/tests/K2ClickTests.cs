@@ -103,7 +103,7 @@ internal static partial class Program
         string all = Repo("renderer/shell/project/ShellAdapters.cs"); K2P4InOrder(all[all.IndexOf("new IShellAdapter[]", StringComparison.Ordinal)..], "the steps", "Views", "Filters");
         // The keys are free ones, and each has its row.
         string keys = Read("data/design/keymap-d03.json") + Read("data/design/keymap.json");
-        foreach ((string key, string row) in new[] { ("F5", "program.again"), ("Ctrl+I", "orbit.unfinished.next") }) { Equal(Regex.Matches(keys, "\"key\": \"" + Regex.Escape(key) + "\"").Count, 1, key); Check(keys.Contains($"\"command\": \"{row}\"", StringComparison.Ordinal), row); }
+        foreach ((string key, string row) in new[] { ("F5", "program.again"), ("Ctrl+I", "orbit.unfinished.next"), ("Ctrl+M", EdgeSigns.Row) }) { Equal(Regex.Matches(keys, "\"key\": \"" + Regex.Escape(key) + "\"").Count, 1, key); Check(keys.Contains($"\"command\": \"{row}\"", StringComparison.Ordinal), row); }
     }
 
     private static SolveFind K2ClickFind(K2OrbitHost host) { var find = new SolveFind(); find.Take(host.Receipt()); return find; }

@@ -28,6 +28,7 @@ namespace Magic600.Shell.D02
         private readonly IntPtr host;
         private readonly PreviewPanel panel;
         private readonly CommitBar bar;
+        // The chosen piece that the check list was read for.
         private readonly RepairPreview preview;
         private readonly Func<(double Seconds, double[] Curve)> motion;
         private readonly Action<string, ulong> committed;
@@ -75,10 +76,20 @@ namespace Magic600.Shell.D02
         internal bool Holds => Pending || Model.Working != null || unread != 0;
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;
+        // Whether the check list lies over a point of the frame.
+        internal static bool Listed(Vector2 at) => active is { bar: { } bar } && GodotObject.IsInstanceValid(bar) && bar.Look.IsVisibleInTree() && bar.Look.GetGlobalRect().HasPoint(at);
         internal static byte[]? Overlay => active?.overlay;
         internal static byte[]? MovingAt(ulong revision) =>
             active is { } current && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&
             (ulong)pending.Head == revision ? current.moved : null;
+        // Those pieces by number, or none where they are more than one question about their places holds.
+        internal static int[] FewMovingAt(ulong revision)
+        {
+            var mask = MovingAt(revision);
+            if (!ReferenceEquals(mask, few.Of)) few = (mask, mask != null && mask.Count(one => one != 0) <= PiecePlaces.Most ? [.. Enumerable.Range(0, mask.Length).Where(piece => mask[piece] != 0)] : []);
+            return few.Pieces;
+        }
+        private static (byte[]? Of, int[] Pieces) few = (null, []);
         internal static StatusPatterns.PreviewFeed StatusAt(ulong revision) =>
             active is not { } current || current.Model.Pending is { } done && current.Model.Done && (ulong)done.Head != revision ? default
                 : StatusPatterns.RepairFeed(current.Model.Pending, (long)revision, current.moved, current.uncheckedPrefix);
@@ -88,7 +99,7 @@ namespace Magic600.Shell.D02
 
         internal ShellPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar, HostLibrary library, IntPtr host,
             Func<ulong> revision, Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute,
-            Func<string, string, UserEvent?, SentCall?> send, Func<ulong> opening, Func<bool> waits)
+            Func<string, string, UserEvent?, SentCall?> send, Func<ulong> opening, Func<bool> waits, Func<SolveMoment?> stands)
         {
             this.frame = frame; this.bar = bar; this.library = library; this.host = host;
             this.motion = motion; this.committed = committed; this.send = send; this.opening = opening; this.revision = revision; this.waits = waits;
@@ -96,6 +107,10 @@ namespace Magic600.Shell.D02
             // ADR-D03 B3 (C1, minor 2; R6 N-1): previews, twist checks and tool jobs take one release sequence.
             bar.Model.Releases = jumble.Releases;
             bar.Clock = Now;
+            bar.Look.Read = () => preview?.Facts is { } facts && library.PreviewLook(host, facts.Id, ShellAdapters.Piece.Picked?.Piece ?? -1) == HostLibrary.Ok ? CommitLook.Read(library.Answer(host), facts.Id) : null;
+            bar.Look.Of = () => (ShellAdapters.Piece.Picked?.Piece, stands());
+            bar.Look.State.Setting = () => D03.RowsA.Look is { } look && GodotObject.IsInstanceValid(look) ? look.Look.CheckList : CheckListOpens.Long;
+            bar.Allowed += frame.LookAtKeys;
             // D02-06: the preview checks the marks the palette's protection row sets and the status drawing draws.
             // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.
             preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build,
@@ -421,6 +436,7 @@ namespace Magic600.Shell.D02
         {
             if (!waits() && HostNow() is { } now) Take(now);
             bar.FollowSettle();
+            bar.Look.Step();
             if (moved != null && sliced != ShellStyle.SliceSent) ShellTint.RefreshFocus();
             if (Model.Done || Model.Pending is not { Status: PreviewStatus.Ready } || preview.Facts is not { } facts) return;
             var draw = (Prefix: requested, Phase: 0f);
@@ -502,15 +518,12 @@ namespace Magic600.Shell.D02
             foreach (var mark in marks)
                 if (GodotObject.IsInstanceValid(mark)) { ChromeWidgets.Detach(mark); mark.QueueFree(); }
             marks.Clear();
+            // Q1.4: the preview's bar says what the preview is; what a view itself lacks stands on the view. One that cannot be shown has no bar.
+            frame.States.Say(Special.Unread, StateBand.Unread(Unshown, NotReadMark.Text, NotRead, NotReadMark.Colour), () => frame.RunRow(CancelRow));
             if (!Holds) return;
             foreach (var view in new[] { frame.Global, frame.Local })
             {
                 if (view == null || !GodotObject.IsInstanceValid(view)) continue;
-                var chip = SessionWidgets.Chip(dressed.Text, frame.Tokens.C(dressed.Colour));
-                chip.Name = "PreviewPending";
-                var border = new StyleBoxFlat { BgColor = frame.Tokens.C("panel.background"), BorderColor = frame.Tokens.C("pattern.preview") };
-                border.SetBorderWidthAll(frame.Tokens.Px("border.width")); chip.AddThemeStyleboxOverride("panel", border);
-                view.Tools.AddChild(chip); marks.Add(chip);
                 if ((view == frame.Global ? hidden.Global : hidden.Local) is { } missing)
                 {
                     var note = SessionWidgets.Chip(missing, frame.Tokens.C("severity.warning"), missing);
@@ -671,7 +684,7 @@ namespace Magic600.Shell
             // K2 P2: a window that starts without a solve can open one later, and the preview attaches only here.
             (_session || ShellAdapters.Lifecycle.Missing is null) && _hostLibrary is { } library
                 ? repairPreview = new D02.ShellPreview(frame, jumble, bar, library, _host, () => _adoptedRevision, motion, committed, execute, send, () => _openRevision,
-                    () => !_session || KeysWaiting)
+                    () => !_session || KeysWaiting, () => _chrome?.Feed.Last?.Moment)
                 : null;
 
         private (Rect2I Area, PaneLayout? Layout) PreviewOpenings(Rect2I global, Rect2I area, PaneLayout? main)

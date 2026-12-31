@@ -61,7 +61,7 @@ internal static partial class Program
         const string commit = "operation.preview.commit";
         var row = registry.Commands[commit];
         Equal(explore.Gate(row), null);
-        Equal(explore.BorderMarks("Global").Count, 0);
+        Equal(StateBand.Explore(explore.On), null);
         int checks = 0;
         var unavailable = explore.Compose((id, argument) => { checks++; return argument; }, registry);
         Equal(unavailable(commit, "no preview"), "no preview");
@@ -75,8 +75,7 @@ internal static partial class Program
             Equal(unavailable(id, null), null);
             Equal(unavailable(id, "another refusal"), "another refusal");
         }
-        foreach (string view in new[] { "Global", "Local" })
-            Equal(explore.BorderMarks(view).Single().Words, "explore: commits paused");
+        Equal(StateBand.Explore(explore.On)?.Words, "Explore: commits are paused");
         explore.Set(false);
         Equal(unavailable(commit, "no preview"), "no preview");
     }

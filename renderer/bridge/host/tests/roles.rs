@@ -11,7 +11,7 @@ use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::filters::m6h_filter_context;
 use c600_shell_host::lifecycle::m6h_lifecycle;
-use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
+use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_look, m6h_preview_state};
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::*;
 use common::{functions, previews, support::SIZE, Shim};
@@ -192,9 +192,10 @@ impl Run {
         self.answer()
     }
 
+    /// Takes the last role back, which is a step of the desk.
     fn undo(&self) {
-        let hint = at(&self.status(), "mechanical/undo").clone();
-        let undone = self.invoke("session.undo", json::object([("confirm", Value::Bool(true)), ("hint", hint)]));
+        let hint = at(&self.status(), "desk/undo").clone();
+        let undone = self.invoke("desk.undo", json::object([("confirm", Value::Bool(true)), ("hint", hint)]));
         assert_eq!(at(&undone, "status/name"), &text("committed"), "{undone:?}");
     }
 
@@ -202,7 +203,13 @@ impl Run {
     fn scramble(&self) {
         self.done("session.scramble", r#"{"seed":7,"length":1000,"phase":"Core"}"#);
         let draft = json::object([("record", text("solving/draft"))]);
-        let receipt = self.invoke("operation.preview", json::object([("draft", draft)]));
+        let preview = self.preview(json::object([("draft", draft)]));
+        self.execute(preview);
+    }
+
+    /// The preview of a draft, once it is there.
+    fn preview(&self, draft: Value) -> Value {
+        let receipt = self.invoke("operation.preview", draft);
         loop {
             // SAFETY: a live handle.
             self.ok(unsafe { m6h_preview_state(self.0) });
@@ -213,10 +220,15 @@ impl Run {
             self.frame();
         }
         self.install();
+        at(&receipt, "job").clone()
+    }
+
+    /// Shows the preview and commits it.
+    fn execute(&self, preview: Value) {
         self.after(true);
         self.frame();
         std::thread::sleep(Duration::from_millis(250));
-        self.done("operation.execute", &json::object([("preview", at(&receipt, "job").clone())]).canonical());
+        self.done("operation.execute", &json::object([("preview", preview)]).canonical());
         self.after(false);
     }
 
@@ -273,6 +285,53 @@ fn the_roles_are_those_of_the_open_solve() {
     run.close();
     run.open("session.resume", &folder.0.join("solve"));
     assert_eq!(list(&run.named()), told, "opened again");
+    run.close();
+}
+
+/// Never: the last look before a commit is of another preview, leaves out an orbit that moves or a piece that the solver
+/// named, or says another place than the commit leaves.
+#[test]
+fn the_last_look_names_what_the_solver_named() {
+    let folder = Temp::new("look");
+    let run = Run::new();
+    run.open("session.new", &folder.0.join("solve"));
+    of_o33(&run);
+    let look = |id: u64, piece: i64| {
+        // SAFETY: a live handle.
+        run.ok(unsafe { m6h_preview_look(run.0, id, piece) });
+        run.answer()
+    };
+    let word = json::parse(br#"{"draft":{"recipe":[{"kind":"word","moves":[5,-7]}]}}"#).unwrap();
+    run.done("protection.orbit.set", r#"{"orbits":[6]}"#);
+    let against = run.preview(word.clone());
+    let told = look(against.as_i64().unwrap() as u64, -1);
+    assert_eq!([at(&told, "locked"), at(&told, "against")], [&Value::Array(vec![Value::Int(6)]); 2]);
+    run.done("protection.orbit.unlock", r#"{"orbit":6,"confirm":true}"#);
+    let preview = run.preview(word);
+    let id = preview.as_i64().unwrap() as u64;
+    assert_eq!((look(id + 1, 364), look(id, -1).get("goes").and_then(Value::as_array).unwrap().len()), (Value::Null, 3));
+    // How many the solver chose is told on its own, so that a window can say that some of them are not known.
+    assert_eq!([at(&look(id, -1), "named"), at(&look(id, 512), "named")], [&Value::Int(3), &Value::Int(4)]);
+    let (told, before) = (look(id, 512), run.read(r#"{"read":"solve.completion","limit":1,"after":null,"at":null}"#));
+    run.execute(preview);
+    let (roles, after) = (run.roles(), run.read(r#"{"read":"solve.completion","limit":1,"after":null,"at":null}"#));
+    let goes = at(&told, "goes").as_array().unwrap();
+    let names: Vec<_> = goes.iter().map(|one| at(one, "role").as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, ["target", "buffer_a", "buffer_b", "piece"]);
+    assert_eq!((at(&goes[0], "piece"), at(&goes[0], "from")), (&Value::Int(364), &Value::Int(364)));
+    assert_eq!(at(&goes[0], "to"), at(&roles, "target/wanted_at"));
+    let home = |progress: &Value| {
+        let rows = at(progress, "facts/orbits").as_array().unwrap().iter().filter(|row| at(row, "orbit") != &Value::Int(-1));
+        rows.map(|row| [at(row, "orbit").clone(), at(row, "pieces").clone(), at(row, "home").clone()]).collect::<Vec<_>>()
+    };
+    let homes = at(&told, "homes").as_array().unwrap();
+    assert!(!homes.is_empty());
+    for (was, is) in home(&before).into_iter().zip(home(&after)) {
+        match homes.iter().find(|row| at(row, "orbit") == &was[0]) {
+            Some(row) => assert_eq!(["pieces", "before", "after"].map(|key| at(row, key).clone()), [is[1].clone(), was[2].clone(), is[2].clone()]),
+            None => assert_eq!(was, is),
+        }
+    }
     run.close();
 }
 

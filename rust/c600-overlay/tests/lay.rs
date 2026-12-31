@@ -108,8 +108,8 @@ fn no_overlay_takes_a_commit_gesture_undo_or_the_way_to_the_settings() {
         ("Space", "command.find"),
         ("Ctrl+Z", "session.undo"),
         ("Ctrl+Y", "session.redo"),
-        ("Ctrl+Alt+Z", "layout.undo"),
-        ("Ctrl+Alt+Y", "layout.redo"),
+        ("Ctrl+Alt+Z", "desk.undo"),
+        ("Ctrl+Alt+Y", "desk.redo"),
         ("Ctrl+Enter", "operation.execute"),
         ("Ctrl+Shift+Enter", "operation.execute"),
         ("J", "twist.apply"),
@@ -147,6 +147,8 @@ fn protected_rows_including_history_and_settings_get_no_new_key() {
         "session.new",
         "session.undo",
         "session.redo",
+        "desk.undo",
+        "desk.redo",
         "layout.undo",
         "layout.redo",
     ] {
@@ -410,9 +412,9 @@ fn the_products_description_is_read_as_strictly_as_the_overlay() {
 
 #[test]
 fn undo_on_every_declared_keyboard_layout_cannot_be_shadowed_in_any_context() {
-    // On French AZERTY, Ctrl+'z' (session.undo) is Ctrl+KeyW and Ctrl+Alt+'z' (layout.undo) is Ctrl+Alt+KeyW.
+    // On French AZERTY, Ctrl+'z' (session.undo) is Ctrl+KeyW and Ctrl+Alt+'z' (desk.undo) is Ctrl+Alt+KeyW.
     for context in ["editor", "global-view", "local-view", "preview", "global"] {
-        for (key, row) in [("Ctrl+W", "session.undo"), ("Ctrl+Alt+W", "layout.undo")] {
+        for (key, row) in [("Ctrl+W", "session.undo"), ("Ctrl+Alt+W", "desk.undo")] {
             for command in ["help.open", ""] {
                 let after = laid(vec![bound(key, context, command)]);
                 assert_eq!(dropped(&after), [("keymap[0]", "kept-key")], "{key} in {context}");

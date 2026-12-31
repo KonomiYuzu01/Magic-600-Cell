@@ -76,6 +76,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The host took a version of a module of the solver's own (m6h_set_program). It names the version with each step
     /// of the module that a recording takes.</summary>
     void Activated();
+
+    /// <summary>Whether the window has the documents of the open session as they are now.</summary>
+    bool Read { get; }
 }
 
 internal static partial class ShellAdapters
@@ -143,6 +146,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         services.ExportTargets = ShellAdapters.Macros.ExportTargets;
         services.KnownMacros = ShellAdapters.Macros.KnownNames;
         services.Macros.Changed += () => ShowMacroSheet(services, seat);
+        services.Field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>
@@ -183,7 +187,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
             return;
         }
         // A program names its files; the solver may choose them.
-        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label) is var (question, chosen))
+        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label, () => FileDialogs.Files.DialogConfirmed) is var (question, chosen))
         {
             FileDialogs.Ask(seat, command, question, paths =>
             {
@@ -369,7 +373,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
     }
 
-    public void Typed() => _services?.Field.Read();
+    public void Typed() => _services?.Field.Typed();
 
     public Document? Shows => _services?.Field.Shows;
 
@@ -381,6 +385,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         _gate?.Send(row, "{}", UserEvent.Click("editor list")) ?? new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
 
     public void Activated() => _services?.Activated();
+
+    public bool Read => _services is { Read: true };
 
     private static void Show(SessionServices services, bool forward)
     {
@@ -497,11 +503,12 @@ internal sealed partial class QuestionSheet : ChromeOverlay
             child.QueueFree();
         }
         _title.Text = _title.TooltipText = title;
-        foreach (var line in words)
+        var lines = words as IReadOnlyList<string> ?? words.ToArray();
+        foreach (var line in lines)
         {
             _rows.AddChild(Line(line));
         }
-        foreach (var one in rows)
+        foreach (var one in Loss.WithoutRepeatHeadings(lines, rows, row => row.Way == null ? row.Words : null))
         {
             var row = new HBoxContainer();
             row.AddChild(Line(one.Words));

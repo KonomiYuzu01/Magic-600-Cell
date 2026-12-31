@@ -168,6 +168,9 @@ pub(super) struct Completion {
     solves: BTreeMap<u64, Earning>,
     /// The actions that changed the present solve, by their order: every beginning, and some partial undos.
     turnovers: BTreeMap<u64, Turnover>,
+    /// The solves in which the changes were made that stand in another history than the moves, by their order. Such a
+    /// change can be made while a beginning is undone that a redo brings back, so its number does not say its solve.
+    beside: BTreeMap<u64, u64>,
     pub(super) solve: u64,
     /// Whether the session is a practice copy: from the action that made it one on, whatever is undone or begun later.
     pub(super) practice: bool,
@@ -203,6 +206,7 @@ impl Completion {
             home: None,
             solves: BTreeMap::new(),
             turnovers: BTreeMap::new(),
+            beside: BTreeMap::new(),
             solve: 0,
             practice: false,
             earned: Vec::new(),
@@ -291,6 +295,16 @@ impl Completion {
     /// could reach, so it is the one of the last beginning up to it.
     pub(super) fn solve_at(&self, order: u64) -> u64 {
         self.turnovers.range(..=order).next_back().map_or(0, |(_, over)| over.after)
+    }
+
+    /// The solve in which the action `order` of any history was made.
+    fn made_in(&self, order: u64) -> u64 {
+        self.beside.get(&order).copied().unwrap_or_else(|| self.solve_at(order))
+    }
+
+    /// The action `order` goes from the moves to another history, which has no line, and stays of its solve.
+    pub(super) fn leave_line(&mut self, order: u64) {
+        self.beside.insert(order, self.solve_at(order));
     }
 
     pub(super) fn start_of(&self, solve: u64) -> SolveStart {
@@ -420,6 +434,11 @@ fn stand(ctx: &Context, piece: usize, pose: u16) -> u8 {
         (false, true) => MOVED | COLOURS,
         (false, false) => MOVED,
     }
+}
+
+/// Whether every sticker of a piece at `pose` is home.
+pub(super) fn pose_home(ctx: &Context, piece: usize, pose: &Pose) -> bool {
+    stand(ctx, piece, pose.kidx().unwrap_or(OFF)) & HOME != 0
 }
 
 /// Adds a piece with these flags to its orbit's row, or takes it away.
@@ -573,7 +592,7 @@ impl<S: Store> CommandLayer<S> {
     /// Whether the value of `record` was written in the present solve. An undo gives a value back with the action that
     /// wrote it.
     pub(super) fn of_this_solve(&self, record: &str) -> bool {
-        self.origins.get(record).is_some_and(|origin| self.completion.solve_at(origin.order) == self.completion.solve)
+        self.origins.get(record).is_some_and(|origin| self.completion.made_in(origin.order) == self.completion.solve)
     }
 
     /// The centres and the orbits 0 to 34 as the solve `solve` has them, or as it left them when another one began: `None`
@@ -597,8 +616,9 @@ impl<S: Store> CommandLayer<S> {
             return Some(BTreeSet::new());
         }
         let (mut word, mut names) = (Vec::new(), BTreeSet::new());
-        let phases = solving::phases(self);
-        for part in phases.iter().flat_map(|(_, parts)| *parts) {
+        let whole = self.committed_phases(&t.literal);
+        let phases = whole.unwrap_or_else(|| solving::phases(self).map(|(_, parts)| parts));
+        for part in phases.into_iter().flatten() {
             if t.row != "operation.execute" || word.len() >= turns {
                 break;
             }
@@ -679,7 +699,10 @@ impl<S: Store> CommandLayer<S> {
                     changed.iter().for_each(|&(row, _, after)| finished[row] = after);
                 }
             }
-            _ => {}
+            Tree::DeskPush(_) | Tree::LayoutPush(_) | Tree::None => {
+                self.completion.beside.insert(t.order, self.completion.solve);
+            }
+            Tree::DeskUndo | Tree::DeskRedo | Tree::LayoutUndo | Tree::LayoutRedo => {}
         }
         let staged = t.record.as_ref().filter(|_| t.row == SCRAMBLE_ROW).and_then(|write| write.value.as_ref());
         if let Some((made, literal)) = staged.and_then(scramble::staged) {

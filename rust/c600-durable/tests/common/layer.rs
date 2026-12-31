@@ -140,15 +140,31 @@ impl Fixture {
 
     /// `session.undo` or `session.redo` from the shell with `hint`.
     pub fn step(&mut self, direction: Direction, hint: ActionHint) -> Receipt {
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        self.send(if direction == Direction::Undo { "session.undo" } else { "session.redo" }, hint)
+    }
+
+    /// The hint for `direction` in the history of the desk, which must name an action.
+    #[allow(dead_code)]
+    pub fn desk_hint(&self, direction: Direction) -> ActionHint {
+        self.layer.desk_hint(direction).expect("an eligible target")
+    }
+
+    /// `desk.undo` or `desk.redo` from the shell with `hint`.
+    #[allow(dead_code)]
+    pub fn desk_step(&mut self, direction: Direction, hint: ActionHint) -> Receipt {
+        self.send(if direction == Direction::Undo { "desk.undo" } else { "desk.redo" }, hint)
+    }
+
+    fn send(&mut self, row: &str, hint: ActionHint) -> Receipt {
         self.shell.invoke(&mut self.layer, row, json::object([("hint", hint.to_json())])).expect("prepared")
     }
 
-    /// What a reopen keeps: the revision without its epoch, the records and both action hints.
+    /// What a reopen keeps: the revision without its epoch, the records and the action hints of the moves and the desk.
     pub fn kept(&self) -> String {
         let mut revision = self.layer.revision().clone();
         revision.epoch = 0;
-        let (undo, redo) = (self.layer.undo_hint(Direction::Undo), self.layer.undo_hint(Direction::Redo));
-        format!("{revision:?} {:?} {undo:?} {redo:?}", self.layer.records())
+        let hints =
+            [Direction::Undo, Direction::Redo].map(|way| [self.layer.undo_hint(way), self.layer.desk_hint(way)]);
+        format!("{revision:?} {:?} {hints:?}", self.layer.records())
     }
 }

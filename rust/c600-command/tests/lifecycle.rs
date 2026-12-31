@@ -411,7 +411,8 @@ fn what_made_a_practice_copy_is_not_undone() {
         let state = |entry: &Value| entry.get("state").unwrap().as_str().unwrap().to_owned();
         entries.iter().map(state).collect::<Vec<String>>()
     };
-    for undone in 0..4 {
+    // The last of the turns' actions changes the policy, which an earlier build kept among the moves (ADR-D01.14).
+    for (older, undone) in [(true, 0), (true, 1), (true, 2), (true, 3), (false, 0), (false, 2)] {
         for row in ["session.practice", "session.new"] {
             let (made, _) = fixture(Profile::Solving);
             let secret = Secret::launch();
@@ -425,7 +426,11 @@ fn what_made_a_practice_copy_is_not_undone() {
             let strict = start.invoke(&mut made, "protection.policy.set", strict).unwrap();
             assert!(matches!(strict.status, Status::Committed(_) | Status::Completed(_)), "{:?}", strict.status);
             let digest = made.revision().digest.clone();
-            assert_eq!(made.position().moves.undo, 3);
+            assert_eq!((made.position().moves.undo, made.position().desk.undo), (2, 0));
+            if older {
+                made.store_mut().log.iter_mut().for_each(|action| action.history = None);
+                assert_eq!(open(&made).0.position().moves.undo, 3);
+            }
             // A copy of an earlier build, in which the solver went back past the start.
             let mut first = open(&made);
             for _ in 0..undone {
@@ -433,18 +438,20 @@ fn what_made_a_practice_copy_is_not_undone() {
                     step(&mut first.0, &mut first.1, "session.undo");
                 }
             }
-            let went = first.0.position().moves;
+            let went = (first.0.position().moves, first.0.position().desk);
             let (mut layer, mut shell) = open(&first.0);
-            assert_eq!(layer.position().moves, went);
+            assert_eq!((layer.position().moves, layer.position().desk), went);
             resume(&mut layer, &mut shell);
             if row == "session.new" {
-                assert_eq!(layer.position().moves, went, "a solve of one's own keeps its history");
+                let kept = (layer.position().moves, layer.position().desk);
+                assert_eq!(kept, went, "a solve of one's own keeps its history");
                 assert_eq!(layer.nothing_to_undo().detail, "no eligible target");
                 continue;
             }
             let at = layer.position();
             assert_eq!((at.moves.undo, at.moves.undo_target), (0, None), "{undone} undone");
             assert_eq!((at.moves.redo, at.moves.redo_target), (0, None), "{undone} undone");
+            assert_eq!((at.desk.undo, at.desk.redo), (0, 0), "{undone} undone");
             assert_eq!(step(&mut layer, &mut shell, "session.undo").code(), Some(code::UNDO_SUPERSEDED));
             assert_eq!(layer.nothing_to_undo().detail, "the practice starts here");
             for row in ["session.undo", "session.undo.partial", "session.rollback"] {

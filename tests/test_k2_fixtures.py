@@ -143,9 +143,13 @@ class Fixtures(unittest.TestCase):
                 self.assertFalse(list((folder / name).rglob(f"{name}.json")), "the record lies beside the folder")
                 start = BY_TASK[name]["start"]["sessions"]["solve"]
                 self.assertEqual(record["puzzle"], "jumble-on" if start.get("jumble") else "jumble-off")
+                table = json.loads((ROOT / "docs" / "progress" / "1.0" / "command-table.json").read_text(encoding="utf-8"))
+                undo = {row["id"]: row["undo"] for row in table["commands"]}
                 self.assertEqual(record["history"], len(start["moves"]), "every prepared entry has its name in the script")
-                layouts = [row["row"] for row in record["prepared"][record["history"]:]]
-                self.assertEqual(layouts, ["work.layout.set"] * len(start["layout"]), "and so has every step of the layout history")
+                rows = {kind: [row["row"] for row in record["prepared"] if undo[row["row"]] == kind] for kind in ("workspace", "layout")}
+                self.assertEqual(len(rows["workspace"]), len(start["desk"]), "and so has every step of the desk's history")
+                self.assertEqual(rows["layout"], ["work.layout.set"] * len(start["layout"]), "and every step of the layout history")
+                self.assertEqual(len(record["prepared"]), record["history"] + len(start["desk"]) + len(start["layout"]))
                 self.assertEqual([row["order"] for row in record["prepared"]], [*range(1, len(record["prepared"]) + 1)])
                 if record["prepared"]:
                     self.assertEqual(record["prepared"][-1]["post"], record["state_digest"])

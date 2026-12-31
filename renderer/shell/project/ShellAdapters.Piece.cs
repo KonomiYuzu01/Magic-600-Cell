@@ -7,7 +7,7 @@ using Magic600.Chrome;
 
 namespace Magic600.Shell;
 
-/// <summary>K2: where the pieces that the window shows are now, and the four buttons beside the selected one. The host's export
+/// <summary>K2: where the pieces that the window shows are now, and the buttons beside the selected one. The host's export
 /// is declared in HostLibrary.Place.cs, the rules are in <see cref="PiecePlaces"/> and <see cref="PieceButtons"/>.</summary>
 internal interface IPieceAdapter : IShellAdapter
 {
@@ -16,6 +16,9 @@ internal interface IPieceAdapter : IShellAdapter
 
     /// <summary>Another solve is open, or none: no button of the earlier one stays, and a press on one is none.</summary>
     void Forget();
+
+    /// <summary>The selected piece and the slot of its picked sticker, none off the lattice, in the state that the views draw.</summary>
+    (int Piece, int? Slot)? Picked { get; }
 }
 
 internal static partial class ShellAdapters
@@ -25,7 +28,7 @@ internal static partial class ShellAdapters
 
 /// <summary>Each step asks the host at most one question, and only for a piece whose place in this picture nothing has said yet
 /// (<see cref="D02.ShellPick.Follow"/>). The buttons run rows that are there without them, and choose nothing.</summary>
-internal sealed class PieceAdapter : IPieceAdapter
+internal sealed partial class PieceAdapter : IPieceAdapter
 {
     private readonly PieceButtons _buttons = new();
     private AdapterSeat? _seat;
@@ -58,14 +61,18 @@ internal sealed class PieceAdapter : IPieceAdapter
             seat.Frame.Rebuilt -= strip.Dress;
         }
         _buttons.Clear();
-        (_seat, _strip, _adopted) = (null, null, 0);
+        _ghost.Clear();
+        (_seat, _strip, _ring, _made, _adopted) = (null, null, null, null, 0);
     }
 
     public bool Has(Vector2 at) => _strip is { } strip && GodotObject.IsInstanceValid(strip) && strip.Has(at);
 
+    public (int Piece, int? Slot)? Picked => D02.ShellPick.NowAt(_adopted) is { } now ? ((int)now.Piece, (int?)now.Slot) : null;
+
     public void Forget()
     {
         _buttons.Clear();
+        (_made, _opened) = (null, 0);
         if (_strip is { } strip && GodotObject.IsInstanceValid(strip)) strip.Show(null);
     }
 
@@ -76,6 +83,7 @@ internal sealed class PieceAdapter : IPieceAdapter
             return;
         }
         _adopted = adopted;
+        StepRing(seat, library, adopted);
         D02.ShellPick.Follow(adopted, seat.Waits(), (revision, pieces) =>
         {
             var answer = library.PiecePlaces(seat.Host, revision, pieces) == HostLibrary.Ok ? library.Answer(seat.Host) : null;
@@ -94,22 +102,29 @@ internal sealed class PieceAdapter : IPieceAdapter
         var (views, panes, _) = seat.Panes(model);
         // Another sticker of the piece, or one in the other view, moves the buttons as another view does.
         var seen = HashCode.Combine(views, picked.View, picked.Sticker);
-        if (_buttons.Follow((place.Piece, adopted), seen, held, on, Now, () => Beside(panes, model, slots, picked, strip.Room))) strip.Show(_buttons.Box);
+        if (_buttons.Follow((place.Piece, adopted), seen, held, on, Now, () => strip.Placed(room => Beside(panes, model, slots, picked, room)))) strip.Show(_buttons.Box);
     }
 
     private static double Now => Time.GetTicksUsec() / 1e6;
+
+    private static bool Own(D02.ShellGrip.GripPane pane, D02.ShellPick.Picked picked) => pane.Name == "Global" == (picked.View != HostLibrary.Local);
+    private static PieceBox Inside(D02.ShellGrip.GripPane pane) => new(pane.Rect.Position.X, pane.Rect.Position.Y, pane.Rect.Size.X, pane.Rect.Size.Y);
+
+    // The middles of the stickers that a view draws of a cell.
+    private static (double X, double Y)[] Round(int cell, CorePlaces model, D02.ShellGrip.GripPane pane) =>
+        Enumerable.Range(cell * CorePlaces.StickersPerCell, CorePlaces.StickersPerCell).Select(slot => model.Place(slot, pane.View)).OfType<(double X, double Y)>()
+            .Select(at => (pane.Rect.Position.X + at.X * pane.Rect.Size.X, pane.Rect.Position.Y + at.Y * pane.Rect.Size.Y)).ToArray();
 
     // In the view that the piece was picked in, else in the other one, where that draws the piece and has the room.
     private static PieceBox? Beside(IReadOnlyList<D02.ShellGrip.GripPane> panes, CorePlaces model,
         IReadOnlyList<int> slots, D02.ShellPick.Picked picked, Vector2 room)
     {
-        bool Own(D02.ShellGrip.GripPane pane) => pane.Name == "Global" == (picked.View != HostLibrary.Local);
-        foreach (var pane in panes.OrderByDescending(Own))
+        foreach (var pane in panes.OrderByDescending(pane => Own(pane, picked)))
         {
-            var inside = new PieceBox(pane.Rect.Position.X, pane.Rect.Position.Y, pane.Rect.Size.X, pane.Rect.Size.Y);
+            var inside = Inside(pane);
             // The picked sticker comes first: where the whole piece leaves no room, the buttons stand beside that one.
             var stickers = slots.OrderByDescending(slot => slot == picked.Slot).Select(slot => PieceBox.Around(model.Corners(slot, pane.View), inside)).OfType<PieceBox>().ToArray();
-            if (PieceButtons.Beside(stickers, room.X, room.Y, inside) is { } box) return box;
+            if (PieceButtons.Beside(stickers, room.X, room.Y, inside, picked.Cell is { } cell ? Round(cell, model, pane) : null) is { } box) return box;
         }
         return null;
     }
@@ -132,8 +147,11 @@ internal sealed class PieceAdapter : IPieceAdapter
             return;
         }
         // The button names its own piece, also while the opened orbit's page has a position chosen, which the bare row would take.
+        var (frame, said, own) = (seat.Frame, seat.Frame.Said, button == PieceButton.Target && ShellAdapters.Strip.Ordinary);
         if (button == PieceButton.Target && ShellAdapters.Strip.Ordinary) ShellAdapters.Strip.NamePiece(piece, () => D02.ShellPick.NowAt(_adopted)?.Piece == piece);
         else seat.Run(PieceButtons.Row(button), PieceButtons.Argument(button, piece), UserEvent.Click("piece buttons"));
+        // Q3.1: a row counts its button's use itself; here none ran.
+        if (own && !CallResult.Refused(said, (frame.Said, frame.Message, frame.MessageWarns))) frame.Tokens.ButtonNames.Use(PieceButtons.Row(button));
     }
 
     // K2 task M3: the key of the Target takes the selected piece home. The page of an opened orbit has it while a position is chosen
@@ -141,13 +159,14 @@ internal sealed class PieceAdapter : IPieceAdapter
     private static bool Homes(string command, string? argument) =>
         command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && !ShellAdapters.Rail.Listed;
 
-    public bool Handles(string command, string? argument) => _seat != null && (Homes(command, argument) || command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look));
+    public bool Handles(string command, string? argument) => _seat != null && (Homes(command, argument) || command == TurnRing.Row || command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look));
 
-    public string? Unavailable(string command, string? argument) => argument is null or "on" or "off" ? null : "nothing to do for " + argument;
+    public string? Unavailable(string command, string? argument) => command == TurnRing.Row ? WhyNoRing(argument) : argument is null or "on" or "off" ? null : "nothing to do for " + argument;
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
-        if (command != SolveStrip.TargetRow) D03.RowsA.Look!.Edit(a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
+        if (command == TurnRing.Row) Ring(argument, asked);
+        else if (command != SolveStrip.TargetRow) D03.RowsSettings.Edit("piece_buttons", asked, D03.RowsA.Look!, a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
         else if (D02.ShellPick.Selection is not { Piece: var piece }) ShellAdapters.Strip.Say(SolveStrip.TargetRow, SolveStrip.PickOne);
         else ShellAdapters.Strip.NamePiece((int)piece, () => D02.ShellPick.Selection?.Piece == piece);
     }

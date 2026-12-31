@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 4, column 1 (bytes 54..615)
 
 ## `export fn product(factors: List) -> Int`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 13, column 1 (bytes 617..930)
 
 ## `export fn affine_recurrence(start: Int, multiplier: Int, increment: Int, steps: Nat) -> Int`
@@ -36,7 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 19, column 1 (bytes 932..1161)
 
 ## `export fn binomial_sum(n: Nat, terms: List, constant: Int) -> Int`
@@ -46,7 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 25, column 1 (bytes 1163..1606)
 
 ## `export fn digit_count(x: Int) -> Nat`
@@ -56,7 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 32, column 1 (bytes 1608..2580)
 
 ## `export fn symbolic_bound(name: Text, value: Int, premises: List) -> Record`
@@ -66,7 +66,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 49, column 1 (bytes 2582..2907)
 
 ## `fn magnitude(x: Int) -> Int`

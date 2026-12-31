@@ -27,7 +27,7 @@ const BASE: [(&str, &str, &[&str]); 12] = [
 /// tier candidate; not run: the host's shipped-manifest scan in a solving session, which waits for the host switch)
 #[test]
 fn ct_bnd_16_no_base_tier_entry_is_a_research_tier_candidate() {
-    let table = PolicyTable::v2().unwrap();
+    let table = PolicyTable::v3().unwrap();
     for row in research::research_tier_rows() {
         for function in row.functions {
             assert!(!table.admits_function(row.module, function), "{}.{function} is a research candidate", row.module);
@@ -42,7 +42,7 @@ fn ct_bnd_16_no_base_tier_entry_is_a_research_tier_candidate() {
 
 #[test]
 fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
-    let table = PolicyTable::v2().unwrap();
+    let table = PolicyTable::v3().unwrap();
     let expected_functions: BTreeSet<_> =
         BASE.iter().flat_map(|&(module, _, exports)| exports.iter().map(move |&entry| (module, entry))).collect();
     assert_eq!(expected_functions.len(), 38);
@@ -104,7 +104,7 @@ fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
 /// A source is `<file>#<name>`: no line number, so code that moves in its file changes no policy identity.
 #[test]
 fn b0_each_source_points_at_its_definition() {
-    let table = PolicyTable::v2().unwrap();
+    let table = PolicyTable::v3().unwrap();
     let root = common::repository();
     for tier in table.base_tier() {
         let source = &tier.source;
@@ -160,7 +160,7 @@ fn b0_each_source_points_at_its_definition() {
 
 #[test]
 fn b0_facts_agree_with_the_checker_inference() {
-    let table = PolicyTable::v2().unwrap();
+    let table = PolicyTable::v3().unwrap();
     let sources = BASE.map(|(_, source, _)| source);
     let program = lower_sources(&sources).unwrap();
     let report = check(&program).unwrap();
@@ -203,7 +203,7 @@ fn b0_facts_agree_with_the_checker_inference() {
 
 #[test]
 fn b1_an_own_tool_over_the_library_is_admitted_for_in_entries_and_refused_for_out_entries() {
-    let table = PolicyTable::v2().unwrap();
+    let table = PolicyTable::v3().unwrap();
     let client = r#"edition "6cs-1";
 module client requires [];
 import words "WORDS_DIGEST";

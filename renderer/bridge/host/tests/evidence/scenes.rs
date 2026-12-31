@@ -685,6 +685,9 @@ fn library(run: &Run, root: &Path, task: &str, mut press: impl FnMut(), show: im
     }
     play_draft(run, &mut press, &show);
     if case == "M4_twice" {
+        // The commit emptied the draft; the solver takes its steps back into it.
+        let back = json::object([("phase", text("Prepare")), ("word", c600_command::solving::draft_ref())]);
+        send(&mut press, "operation.phase.edit", back);
         play_draft(run, &mut press, &show);
     }
     if case == "M4_again" {

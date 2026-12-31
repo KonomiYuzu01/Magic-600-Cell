@@ -293,7 +293,7 @@ impl<'a> Play<'a> {
     }
 
     fn undo_hint(&self) -> Value {
-        at(&self.host.receipt(), "history/mechanical/undo").clone()
+        at(&self.host.receipt(), "history/desk/undo").clone()
     }
 }
 
@@ -329,7 +329,7 @@ fn a_new_jumbled_solve_is_mixed_as_the_window_asks_for_it() {
     let hint = play.undo_hint();
     let work = play.preview();
     play.call("operation.preview.cancel", object([("preview", Value::Int(work as i64))]));
-    play.call("session.undo", object([("hint", hint)]));
+    play.call("desk.undo", object([("hint", hint)]));
     assert_eq!(says(&host), (solved.0.clone(), solved.1.clone(), home.clone()), "stopped at preview");
     let check_refused = host.invoke_with("operation.preview", r#"{"draft":{"record":"jumble/scramble"}}"#).0;
     assert_eq!(status(&check_refused), "refused", "no staged scramble after preview stop");
@@ -343,7 +343,7 @@ fn a_new_jumbled_solve_is_mixed_as_the_window_asks_for_it() {
     let pid = play.preview();
     play.shown(pid);
     play.call("operation.preview.cancel", object([("preview", Value::Int(pid as i64))]));
-    play.call("session.undo", object([("hint", hint)]));
+    play.call("desk.undo", object([("hint", hint)]));
     assert_eq!(says(&host), (solved.0, solved.1, home.clone()), "stopped when shown");
     let check_refused = host.invoke_with("operation.preview", r#"{"draft":{"record":"jumble/scramble"}}"#).0;
     assert_eq!(status(&check_refused), "refused", "no staged scramble after shown stop");
