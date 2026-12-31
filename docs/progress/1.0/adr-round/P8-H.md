@@ -27,8 +27,8 @@ flag, add it beside its sibling in `rust/c600-jumble/src/observe/cuts.rs` with i
 {"kind":"trend","after_step":0,"limit":500}
 {"kind":"trend","steps":[[1204,14,[2,9,3,0]],[1205,null,null]],"next":1206,"head":"<digest>"}
 ```
-`letters` is a word as the preview takes it; use the reader that the preview of a menu word uses, not a second one. `stay` is ascending by cap number, not by any merit. `cap` may be left out, and then `"cap":null` stands in the answer: the default cap that Local shows is no named cap. `heights` counts the pieces of height 2, 4 and 6, and `largest` is the largest height where `above_6` is not 0.
-`trend` gives one row `[step, N, [n2, n4, n6, above 6]]` for each commit since Jumble went on.
+`letters` is a word as the preview takes it; use the reader that the preview of a menu word uses, not a second one. The answer does not repeat the word: each call is answered for the word that it names, so the window keeps answer and row together itself. `stay` is ascending by cap number, not by any merit. `cap` may be left out, and then `"cap":null` stands in the answer: the default cap that Local shows is no named cap. `heights` counts the pieces of height 2, 4 and 6, and `largest` is the largest height where `above_6` is not 0.
+`trend` gives one row `[step, N, [n2, n4, n6, above 6]]` for each commit since Jumble went on, and nothing more: no blocked caps, whose number is worked out for three rows and one preview only (ADR-D02.33), and no floor, which belongs to a cap and not to a step.
 Nothing in a journal holds N or the heights per commit: compute them from the states in one pass, keep them in memory by the state's digest, answer `null` for what is not computed yet, and go on beside the frame. Write nothing into the journal.
 
 **Must never happen.** The solve's state, its journal or its preview changes through a question. An answer computed at one head is shown beside another: every answer carries the digest it was computed at, and one for an older head is
