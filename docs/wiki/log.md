@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The six window styles
+
+Recorded in [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): three of the four new styles are picked with changes, the bold Graphite style is drawn anew, and one last drawing each comes before the art round.
+
 ## [2026-12-31] decision | The picks on the second options page
 
 Recorded in [owner-decisions-2026-12-31-second-picks](decisions/owner-decisions-2026-12-31-second-picks.md): 61 of 78 questions are answered; group B builds those that fit today's window, four amend the language or the policy table first, and the rest wait for the ADR step.
