@@ -830,7 +830,8 @@ impl Turns {
         }
         own_gate(opening.gate, opening.overlay)?;
         let place = |error: String| format!("the session folder: {error}");
-        let fresh = Fresh::start(opening.folder, crate::research::SOLVE).map_err(|error| place(error.to_string()))?;
+        let fresh = Fresh::start(opening.folder, crate::research::SOLVE)
+            .map_err(|error| place(c600_session::fresh::said(&error)))?;
         let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
         let begun = Begun::new(&kernel, exact, folder, menu_file, gate, &session, || JournalStore::fresh(&fresh));
         let held = Held::default();

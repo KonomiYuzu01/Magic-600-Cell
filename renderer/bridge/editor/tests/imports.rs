@@ -7,11 +7,13 @@ mod driver;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
+use c600_kernel::Kernel;
 use c600_module::fork::catalogue;
 use c600_shell_editor::*;
 use c600_shell_host::overlay::{m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_preview};
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
+use c600_tools::supports::full_relation;
 use driver::*;
 
 const PRODUCT: &str = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
@@ -258,6 +260,39 @@ fn a_run_uses_the_text_that_its_check_named() {
         ["candidate", "reference"].map(|key| field(&third, key))
     );
     assert_eq!((desk.word(NAMED), desk.word(PINNED)), (TWICE.into(), TWICE.into()));
+}
+
+/// `word_keys` in a script of the solver's own: it says which of the words that the script gives it are one word but for
+/// the order of turns that share no sticker, as the model has it. It answers a question about words that are there: such
+/// a run leaves an answer, no key, no word and no preview, and the solve stays as it was.
+#[test]
+fn a_script_takes_the_keys_of_its_own_words() {
+    let desk = Desk::new("imports-word-keys");
+    let kernel = Kernel::load(&checkout().join("assets")).expect("the model");
+    let relation = full_relation(&kernel).expect("the relation of the model");
+    let other = |independent| (3..=1_200).find(|&g| relation.independent(1, g) == independent).expect("a generator");
+    let (apart, near) = (other(true), other(false));
+    let tell =
+        |name: &str, says: String| format!("\nexport command {name}() -> Bool effects [] {{\n    return {says};\n}}\n");
+    let bodies = [
+        tell("apart", format!("k.same_word(word[1, {apart}], word[{apart}, 1])")),
+        tell("near", format!("k.same_word(word[1, {near}], word[{near}, 1])")),
+        tell("own", format!("exact_eq(trace_key(word[{apart}, 1]), k.key(word[1, {apart}]))")),
+        format!("\nexport command key() -> TraceEqualityKey effects [] {{\n    return k.key(word[{apart}, 1]);\n}}\n"),
+    ];
+    desk.install(&script("import k \"word_keys\";\n", &bodies.concat()));
+    let before = (desk.host.digest(), desk.host.journal());
+    for (row, says) in [("tool.mine.apart", "true\n"), ("tool.mine.near", "false\n"), ("tool.mine.own", "true\n")] {
+        let (run, result) = desk.run(row);
+        assert_eq!(field(&run, "status"), "completed", "{row}: {}", run.canonical());
+        assert_eq!((field(&result, "state"), result.get("word")), ("value", Some(&Value::Null)), "{row}");
+        assert_eq!(field(&result, "output"), says, "{row}");
+    }
+    // A key serves for a comparison in the run: it is no result.
+    let run = desk.run("tool.mine.key").0;
+    assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", "PS1:input.noncanonical_value"));
+    assert_eq!(desk.host.preview().get("preview"), Some(&Value::Null), "a key is no word to commit");
+    assert_eq!((desk.host.digest(), desk.host.journal()), before);
 }
 
 // Must never 1: a run uses another text than the check showed.

@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::{
     identity_from_json, identity_json, Error, Fate, Genesis, History, Note, Profile, Recorded, Reopen, Store,
-    Transaction,
+    Transaction, NOTE_BYTES,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -60,7 +60,9 @@ use crate::types::code;
 
 mod notes;
 mod timer;
+mod whole;
 pub use notes::{HANDED, NOTES};
+pub use whole::Whole;
 
 /// The record format (a draft).
 pub const FORMAT: &str = "c600-command-journal-draft-1";
@@ -97,6 +99,8 @@ pub(crate) struct Inner {
 struct Held {
     timer: timer::Timer,
     prefix: Prefix,
+    /// Where the last record that reads ends: behind it is the damage, if there is any.
+    whole: u64,
     genesis: Option<Genesis>,
     epochs: Vec<u64>,
     transactions: Vec<Transaction>,
@@ -410,6 +414,7 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
         return Err(Error::new(code::PERSISTENCE_FORMAT, "the start state's object is missing or damaged"));
     };
     held.genesis = Some(Genesis { session, identity, epoch, labels, digest: start, orbits, profile });
+    held.whole = held.prefix.end;
     for (index, (payload, sum)) in records.enumerate() {
         held.prefix.frame(payload.len(), &sum);
         let read = match read_timed(&payload, &mut held.timer.elapsed) {
@@ -435,6 +440,7 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
             held.damaged = Some(Error::new(c600_command::code::READ_ONLY_RECOVERY, detail));
             return Ok(held);
         }
+        held.whole = held.prefix.end;
     }
     if let Some(at) = damaged {
         let detail = format!("the journal is damaged at byte {at}");
