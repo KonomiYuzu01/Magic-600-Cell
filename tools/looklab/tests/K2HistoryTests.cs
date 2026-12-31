@@ -14,6 +14,7 @@ internal static partial class Program
     {
         (nameof(K2HistTheListIsTheHostsPageByPage), K2HistTheListIsTheHostsPageByPage),
         (nameof(K2HistAPressIsForTheEntryOfThisReading), K2HistAPressIsForTheEntryOfThisReading),
+        (nameof(K2HistAnArrangementByHandIsKeptAndIsNoStep), K2HistAnArrangementByHandIsKeptAndIsNoStep),
         (nameof(K2HistNothingOfAnotherOpeningStays), K2HistNothingOfAnotherOpeningStays),
         (nameof(K2HistAChangeWhileTheSolverScrolls), K2HistAChangeWhileTheSolverScrolls),
         (nameof(K2HistAFailedReadingIsNoEmptyHistory), K2HistAFailedReadingIsNoEmptyHistory),
@@ -73,6 +74,19 @@ internal static partial class Program
         K2HistCase at = K2HistRecord.Value[name];
         return new CommandReceipt(1, "invoke", null, row, null, Array.Empty<Letter>(), CommandOutcome.Committed, null, null, at.Present.Session, true, way == null ? HistoryChange.None : HistoryChange.Mechanical, way, steps,
             at.Moves, new HistoryPlace(null, null, 0, 0, null, null), null, null, PictureState.Current, 1, false) { Opening = at.Present.Opening, Moment = at.Present };
+    }
+
+    // The engine keeps what the solver arranged by hand and says that no history changed; a change of the layout is one step.
+    // The window took the first for a failure, warned, and dropped the changes that waited behind it (31 December 2026).
+    private static void K2HistAnArrangementByHandIsKeptAndIsNoStep()
+    {
+        CommandReceipt hand = K2HistReceipt("marks", "work.layout.set"), step = hand with { Changed = HistoryChange.Workspace, Way = HistoryWay.Step, Steps = 1 };
+        Equal((hand.KeptLayout(true), step.KeptLayout(false)), (true, true), "a kept layout is taken for a failure");
+        Equal((hand.KeptLayout(false), step.KeptLayout(true), (step with { Way = HistoryWay.Undo }).KeptLayout(false)), (false, false, false), "something else is taken for the change that was sent");
+        foreach (CommandOutcome other in Enum.GetValues<CommandOutcome>().Where(one => one != CommandOutcome.Committed))
+            Equal(((hand with { Outcome = other }).KeptLayout(true), (step with { Outcome = other }).KeptLayout(false)), (false, false), "kept although " + other);
+        string session = Repo("renderer/shell/project/OverlaySession.Layout.cs");
+        Check(session.Contains("KeptLayout(hand) != true", StringComparison.Ordinal), "the window decides by another rule whether a layout was kept");
     }
 
     // The history of the solve as the named answers tell it, with its first page read.

@@ -281,6 +281,7 @@ pub struct Backup<'a> {
 }
 impl<'a> Backup<'a> {
     pub fn new(kernel: &'a Kernel, menu: Option<&'a IdentityBlock>, disk: &'a dyn BackupDisk) -> Self {
+        let _ = place::started();
         Self {
             kernel,
             menu,
@@ -2118,7 +2119,6 @@ impl Backup<'_> {
             source.emit(self, &plan, &manifest, out.as_mut(), job)?;
             let read = self.read(out.as_mut(), None, job)?;
             digest(read == manifest, "backup readback")?;
-            drop(out);
             verified = Some(stamp().map_err(storage)?);
             job.check()?;
             held.naming(&mut || {
@@ -2145,6 +2145,8 @@ impl Backup<'_> {
                 .map_err(storage)
         }))
         .unwrap_or_else(|_| Err(bad("backup worker interrupted")));
+        // Open until it has its name: no other program's sweep takes it for a leftover ([`place::sweep_temps`]).
+        drop(out);
         if let Err(mut e) = done {
             if replaced {
                 let ok_read = share_unconfirmed
@@ -2171,6 +2173,7 @@ impl Backup<'_> {
             }
             return Err(e);
         }
+        place::sweep_temps(parent);
         Ok(Publication::Published(manifest))
     }
     /// Consume a private builder, never an archive-supplied path or an externally

@@ -340,3 +340,90 @@ The command layer's readings of 23 November 2026 are recorded with their rows in
   values, under the journal's rule that such a member is named only by the actions that have it.
 - **Tests.** `rust/c600-command/tests/{history,journal}.rs` and `rust/c600-session/tests/crash.rs`: a solve from before
   replays to the same digest, hints and lists; ten draft edits between two commits; both lists after a reopen.
+
+## OV-9. Policy table version 3 (chapter 07; BND.39, BND.44, BND.47)
+
+- **Authority.**
+  - Owner, [31 December 2026](../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md), Q9.5 d: one command of the
+    solver's own tool, on the standard puzzle, may read the state, work out and prepare a preview; the preview says that
+    it read the state; the solver commits.
+  - Chapter 07 is a file of the frozen format candidate, so its bytes stay as they are, as for OV-5. ADR-L06.9 and LG3.13
+    are amended in place.
+- **Clauses.** BND.39, BND.44, BND.47, and OV-5's row for `own`.
+- **Reading.**
+  - A program of class `own` on 600-cell-Full may both read state-derived data and prepare a preview in one run (owner,
+    31 December 2026). Every other class, the jumbling puzzle, and a session whose puzzle the host does not know keep
+    BND.39 as it stands. `forked_built_in` is one of them: the owner's words are "own tools", and an edit never changes a
+    class (BND.19). An own script that imports a module counts as own.
+  - An own entry that uses a function of a module which is neither its own nor shipped, such as a kept copy of a built-in
+    one, does not get the exception: it keeps BND.39 as it stands, and the refusal names the module.
+  - The exception opens reads of the state alone. Beside a preview such a program reads no outcome of a preview (BND.42),
+    no declassifier's result and no observation row of the jumbled solve. The base tier's `out` entries stay out.
+  - What the run took in from another tool or an import, and may depend on the state, still keeps its proposal back.
+  - The shown preview says it whenever a program that read the state made any part of the word: also in a saved macro, a
+    macro of several entries of the history, a part of a word and a draft of several records.
+  - In such a run the stop, emission and budget channels of BND.47 are open, and BND.44's "a previewing program has read no
+    state" does not hold. The record says so: the preview's block has `read_state: yes`, and the shown preview says that
+    its program read the state.
+- **What it changes.** No frozen text and no format. The policy identity changes (BND.27, BND.28). Version 2 stays
+  loadable, with its identity and its verdicts, for the records that name it.
+- **Tests.** The `v3_` tests of `rust/c600-check/tests/policy.rs` and `rust/c600-module/tests/ov5_host.rs`,
+  `an_entry_policy_crosses_with_the_run_and_never_admits_by_itself` of `rust/c600-runtime/tests/protocol.rs`,
+  `an_approval_under_an_earlier_table_runs_in_the_child` of `rust/c600-runtime/tests/ct_ev1_08_process.rs`,
+  `a_script_with_imports_is_checked_under_the_hosts_own_table` of `rust/c600-module/tests/script.rs`,
+  `a_word_with_a_part_of_a_program_that_read_the_state_always_says_so` of `rust/c600-command/tests/macros.rs`,
+  `an_import_gives_a_script_no_right` of `renderer/bridge/editor/tests/imports.rs`, and
+  `renderer/bridge/editor/tests/reads_and_prepares.rs`.
+
+## OV-10. Reads in portions (chapter 07; OV-5's base tier)
+
+- **Authority.** Owner, [31 December 2026](../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md), Q11.3 a:
+  scripts read too much data in portions, for observation only.
+- **Clauses.** The reads of the rows `positions` and `labels`, and of the observation rows `covers`, `heights`,
+  `rim_summary`, `straddlers` and `units`, in OV-5's base tier. No new row, no new syntax.
+- **Reading** (owner, 31 December 2026).
+  - Each of these rows also takes a record with `from` and `limit` (and `cap` where the row names a cap): a place, and at
+    most how many entries, 1 to 4,096. The answer has one field more, `next`: where the next portion begins, or -1 after
+    the last one. The order is fixed: pieces and slots by number, caps by ID, poses by key, units by smallest member.
+  - A run reads one revision, so its portions hold every entry once.
+  - A command that reads `positions` or `labels` in portions observes only, on both puzzles: it prepares no preview and
+    returns or writes no word. OV-9's exception does not reach it. The five observation rows keep that rule as they had it.
+  - The rule is of one run. A value's block says that its program read the state, and not that it read in portions, so a
+    host that hands such a value with its block to another run could not tell the two apart. The program hands no value of
+    one run to another: each run has a store of its own, and a parameter is filled by the solver alone.
+  - `height_counts` and `nu` have a fixed, short answer and take no portion. `repair_list` stays out of the base tier.
+- **What it changes.** No frozen text and no format. Table version 3 names the two rows in `in_portions`; version 2 has no
+  such key, and its rows and verdicts stay: a run under it gets, for a read in portions of any of the seven rows, the
+  refusal that such a read got before there were portions.
+- **Tests.** `v3_a_read_in_portions_is_for_observation_only` of `rust/c600-check/tests/policy.rs`,
+  `v2_a_read_in_portions_is_refused_as_before` of `rust/c600-module/tests/ov5_host.rs`,
+  `portions_skip_and_repeat_nothing` of `rust/c600-tools/tests/positions_row.rs` and `rust/c600-jumble-tool/tests/rows.rs`,
+  and `renderer/bridge/editor/tests/reads_in_portions.rs`.
+
+## OV-11. A run stands at its limit (chapter 01; KN7.7, KN7.10, KN5.18)
+
+- **Authority.**
+  - Owner, [31 December 2026](../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md), Q9.7 a: at the step limit the
+    run stands still, and one press of the solver gives it as much again; it does not lose what it has.
+  - Chapter 01 is a file of the frozen format candidate, so its bytes stay as they are, as for OV-5. ADR-L08.2 and ADR-L08.3
+    are amended in place.
+- **Clauses.** KN7.7, KN7.10, and KN5.18 for a run that stood.
+- **Reading** (owner, 31 December 2026).
+  - A script's run in the program that reaches its own budget of steps, or the host's safety stop, stands there with all
+    that it has. It takes no steps, no time and no lock, and turning, saving and closing go on.
+  - One press of the solver gives it one share: as many steps again, or as much time again. Nothing else gives one: no
+    timer, no repeat of a press, and no press that was meant for an earlier question.
+  - Each share is one more explicit grant. The run's summary counts the shares of steps, and the end that the program keeps
+    counts both kinds. A repeat with the same number of shares of steps stops at the same place. A share of time is no part
+    of the reproducibility key, as the safety stop is none.
+  - Kernel cost, memory, output and the budget that a script sets for a part of its own get no share, and end as before.
+  - The solver's stop is the no. The run then ends as KN7.10 cuts it off, with the same code, and nothing half done.
+  - A turn or an undo does not end a run that has stood. The run keeps the revision that it read. The revision check refuses
+    its word, and what it only shows is told as of the older state. It reads nothing of the newer one: a later read of the
+    session's journal is refused. A reset, another solve, another mode and closing end the run.
+  - One program runs at a time, so at most one stands.
+  - A view that the program itself draws, a replay and a step in the debugger, a check, a build and a job of the research
+    session end at their limit as before.
+- **What it changes.** No frozen text and no format. The protocol between the program and its runtime process is version 5.
+- **Tests.** `rust/c600-run/tests/shares.rs`, `rust/c600-runtime/tests/shares.rs`, the `stood` tests of
+  `rust/c600-command/tests/run_preview.rs`, and `renderer/bridge/editor/tests/shares.rs`.

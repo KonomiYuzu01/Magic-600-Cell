@@ -123,7 +123,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _seat = seat;
         _host = new Asked(seat.Library, seat.Host);
         _marks.Attach(seat);
-        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop, Source, ToggleMarks, () => _marks.Hidden);
+        _panel = new D02.ShellOwnView(_view, () => seat.Frame.Tokens, Run, Stop, Share, Source, ToggleMarks, () => _marks.Hidden);
         seat.Frame.SetContent(Panel, _panel);
         seat.Frame.Recoloured += _panel.Refresh;
         seat.Frame.Recoloured += Undress;
@@ -155,6 +155,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         if (_view.Follow(host))
         {
             Inputs.Read(_view.Inputs, _view.Asks != null);
+            _view.Stood(Now);
             panel.Refresh();
             Tell(seat);
         }
@@ -162,6 +163,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _marks.Step(seat, _view, adopted);
         _view.Clicked(D02.ShellPick.Pressed.Count, D02.ShellPick.Pressed.Found is { } chosen ? (chosen.Piece, chosen.Revision) : null, D02.ShellPick.Pressed.Found?.Slot);
         Dress(seat);
+        Shares(library, seat);
         // What the solver chose before a run is the run's: a click that has not come back, a piece that is being found, and the
         // host's word of either, which would void a run that reads the solver's choices. Behind a long act nothing waits: what comes
         // then is refused.
@@ -243,10 +245,10 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
     }
 
-    // Both views say what the script that waits wants, for the solver looks there.
+    // Both views say what the script that waits wants, or that a run stands still, for the solver looks there.
     private void Dress(AdapterSeat seat)
     {
-        var words = _view.Asks?.Text ?? "";
+        var (words, tip) = _view.Asks is { } asks ? (asks.Text, asks.More) : _view.StandsText is { } stands ? (stands, OwnView.ShareTip) : ("", "");
         if (words == _line)
         {
             return;
@@ -254,7 +256,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         _line = words;
         foreach (var view in new[] { seat.Frame.Global, seat.Frame.Local })
         {
-            ViewLine.Set(view, Line, _view.Asks?.Text, _view.Asks?.More, seat.Frame.Tokens.C("state.pending"));
+            ViewLine.Set(view, Line, words.Length == 0 ? null : words, tip, seat.Frame.Tokens.C("state.pending"));
         }
     }
 
@@ -427,9 +429,40 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
     }
 
+    private static double Now => Time.GetTicksMsec() / 1000.0;
+
+    // The press of "Run on". The next frame hands it over.
+    private void Share()
+    {
+        _view.GiveShare(Now);
+        _panel?.Refresh();
+    }
+
+    // One press gives the run that stands still one share. It waits for the keys on their way.
+    private void Shares(HostLibrary library, AdapterSeat seat)
+    {
+        if (_view.Share is not var (job, share))
+        {
+            return;
+        }
+        var no = seat.Busy() ?? ShellAdapters.Services.Held();
+        var code = no == null ? library.RunShare(seat.Host, job, share) : HostLibrary.Ok;
+        if (code == HostLibrary.Unavailable)
+        {
+            return;
+        }
+        var why = no ?? (code == HostLibrary.Ok ? null : library.LastError(seat.Host));
+        _view.TookShare(why == null);
+        if (why != null)
+        {
+            _panel?.Refresh();
+            seat.Frame.Say(RowWords.Plain(why), true);
+        }
+    }
+
     private void Stop()
     {
-        if (!_view.Busy)
+        if (!_view.Stops)
         {
             Escape();
         }

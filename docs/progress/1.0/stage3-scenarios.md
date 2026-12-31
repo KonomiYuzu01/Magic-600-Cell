@@ -19,8 +19,8 @@ The catalogue says what should happen. It holds no result: no scenario in it has
 
 An entry names its rule, and `rules`, `effects`, `row_checks` and `read_checks` hold each rule once, with its text and
 its sources. A source is a clause (`KN5.6`), an ADR item, the note on a row of the command table (`table:session.reset`),
-an error code of chapter 13 (`code:...`) or a file. A line of code as a source (`path:line`) shows what the program does
-today. Such a rule guards the behaviour against a change; no document has asked for it.
+an error code of chapter 13 (`code:...`) or a file. Words after a `#` stand in the line of the file that decides; if the
+file is code, they show what the program does today. Such a rule guards the behaviour against a change; no document has asked for it.
 
 - `completes`: the command ends with the receipt in `terminal`.
 - `refused`: it is refused with one of `codes` and changes nothing.

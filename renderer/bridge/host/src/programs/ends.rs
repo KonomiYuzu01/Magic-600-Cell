@@ -8,7 +8,7 @@ use c600_command::Error as LayerError;
 use c600_kernel::json::{self, Value as Json};
 
 use super::inputs::{filled_json, Filled};
-use super::{text, words, Installed};
+use super::{shares_json, text, words, Installed};
 
 /// How many ends are kept, and how many bytes of what their runs left.
 pub(super) const KEPT: usize = 32;
@@ -61,6 +61,8 @@ pub(super) struct End {
     /// The inputs that the solver gave it, and whether the turning of a control started it.
     pub filled: Filled,
     pub control: bool,
+    /// The shares of steps and of time that the solver gave it.
+    pub shares: [u64; 2],
     pub status: &'static str,
     pub left: Left,
     /// Why the run failed or is void, or why what it left is no preview.
@@ -81,6 +83,7 @@ impl End {
             ("script", named(&self.script)),
             ("inputs", filled_json(&self.filled)),
             ("control", Json::Bool(self.control)),
+            ("shares", shares_json(self.shares)),
             ("status", text(self.status)),
             ("output", text(if left.text { text(left.kept.clone()).canonical() } else { left.kept.clone() })),
             ("type", named(&self.program.returns)),
@@ -120,6 +123,11 @@ impl Ends {
         if let Some(end) = self.kept.iter_mut().find(|end| end.job == job) {
             end.why = Some(why.clone());
         }
+    }
+
+    /// The shares that the run `job` had, when its end is kept.
+    pub(super) fn of(&self, job: u64) -> Option<[u64; 2]> {
+        self.kept.iter().find(|end| end.job == job).map(|end| end.shares)
     }
 
     /// The ends after the number `after`.

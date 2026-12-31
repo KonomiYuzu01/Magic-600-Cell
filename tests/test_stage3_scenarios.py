@@ -219,9 +219,8 @@ class CatalogueTests(unittest.TestCase):
         for change, part in (
                 (lambda r: first(r).update(sources=["KN99.1"]), "no document holds the source 'KN99.1'"),
                 (lambda r: first(r).update(sources=["table:session.new"]), "no document holds the source 'table:session.new'"),
-                (lambda r: first(r).update(sources=[bs.TABLE + ":0"]), f"no document holds the source '{bs.TABLE}:0'"),
-                (lambda r: first(r).update(sources=[bs.TABLE + ":9999999"]), f"holds the source '{bs.TABLE}:9999999'"),
-                (lambda r: first(r).update(sources=["tools/stage3/made_up.py:1"]), "holds the source 'tools/stage3/made_up.py:1'"),
+                (lambda r: first(r).update(sources=[bs.TABLE + ":7"]), f"no document holds the source '{bs.TABLE}:7'"),
+                (lambda r: first(r).update(sources=["tools/stage3/made_up.py#x"]), "holds the source 'tools/stage3/made_up.py#x'"),
                 (lambda r: first(r).update(ask=r["questions"][0]["id"]), "a refusal asks only for its code"),
                 (lambda r: first(r).update(sources=[]), "needs `says` and `sources`"),
                 (lambda r: first(r).update(codes=["KN5:stale.made_up"]), "chapter 13 has no code KN5:stale.made_up"),
@@ -237,6 +236,14 @@ class CatalogueTests(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, self.build_with(change))
 
+    def test_words_that_are_gone_from_a_source_are_named_and_stop_nothing(self):
+        rules = deepcopy(self.rules)
+        rule = self.context(rules, "standard")["outcomes"][0]
+        rule["sources"] = [bs.TABLE + "#\"commands\"", bs.TABLE + "#words that nobody wrote"]
+        before = bs.moved(self.rules)
+        self.assertEqual(sorted(set(bs.moved(rules)) - set(before)), [bs.TABLE + "#words that nobody wrote"])
+        bs.build(rules, self.table)
+
     def test_check_reports_a_file_that_is_out_of_date(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -245,8 +252,10 @@ class CatalogueTests(unittest.TestCase):
                 (root / path).write_bytes((ROOT / path).read_bytes())
             built = bs.build()
             errors = io.StringIO()
-            with mock.patch.object(bs, "ROOT", root), mock.patch.object(bs, "build", return_value=built), redirect_stderr(errors):
+            with mock.patch.object(bs, "ROOT", root), mock.patch.object(bs, "build", return_value=built), \
+                    mock.patch.object(bs, "moved", return_value=["code.rs#gone"]), redirect_stderr(errors):
                 self.assertEqual(bs.main(["--check"]), 0)
+                self.assertIn("code.rs#gone", errors.getvalue())
                 (root / bs.PAGE).write_bytes(b"edited by hand\n")
                 self.assertEqual(bs.main(["--check"]), 1)
                 self.assertIn(bs.PAGE, errors.getvalue())
@@ -324,7 +333,7 @@ class PlayerFiles(unittest.TestCase):
         reads = {(row["puzzle"], row["id"]) for row in table["reads"]["rows"]}
         self.assertEqual({(puzzle, read) for puzzle, of in samples["reads"].items() for read in of}, reads)
 
-    def test_the_findings_name_entries_of_the_catalogue_and_lines_of_the_code(self):
+    def test_the_findings_name_entries_of_the_catalogue_and_files_of_the_code(self):
         catalogue, seen = self.catalogue, set()
         ids = {entry["id"] for part in ("command_scenarios", "row_scenarios", "read_scenarios") for entry in catalogue[part]}
         # Two reads stand in the table once for each puzzle under one name, so their lines name the puzzle.
@@ -338,9 +347,8 @@ class PlayerFiles(unittest.TestCase):
                     seen.add(name)
             self.assertTrue(finding["shows"] and finding["stated"] and finding["happened"], finding["id"])
             for where in finding["where"]:
-                file, _, line = where.partition(":")
-                lines = (ROOT / file).read_text(encoding="utf-8").splitlines()
-                self.assertLessEqual(int(line or 1), len(lines), where)
+                # The words after the `#` stand in the line that decides, as long as the code is as the player met it.
+                self.assertTrue((ROOT / where.partition("#")[0]).is_file(), where)
 
 
 def journey_faults(doc: dict, table: dict, catalogue: dict, k2_tasks: set[str]) -> list[str]:

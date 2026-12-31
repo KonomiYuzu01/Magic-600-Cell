@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("label_checkpoint"), Read("nu"), Read("units")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 4, column 1 (bytes 54..642)
 
 ## `export fn jumble_on_facts() -> Record`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("journal")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 11, column 1 (bytes 644..1778)
 
 ## `fn page(s: Record, read: Record) -> Record`

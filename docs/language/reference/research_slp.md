@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `c6aa60d173eff7219986f9e892447a4e26912919ae63ba22a10e4791f390f131` line 4, column 1 (bytes 51..680)
 
 ## `export fn program_length(rules: List) -> Nat`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `c6aa60d173eff7219986f9e892447a4e26912919ae63ba22a10e4791f390f131` line 15, column 1 (bytes 682..842)
 
 ## `export fn program_cost(rules: List, per_letter: Nat) -> Nat`
@@ -36,7 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `c6aa60d173eff7219986f9e892447a4e26912919ae63ba22a10e4791f390f131` line 19, column 1 (bytes 844..1042)
 
 ## `export fn streamed_length(rules: List, chunk: Nat) -> Record`
@@ -46,7 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `c6aa60d173eff7219986f9e892447a4e26912919ae63ba22a10e4791f390f131` line 23, column 1 (bytes 1044..1503)
 
 ## `export fn admitted_expansion(rules: List, limit: Nat) -> Record`
@@ -56,7 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `c6aa60d173eff7219986f9e892447a4e26912919ae63ba22a10e4791f390f131` line 30, column 1 (bytes 1505..2000)
 
 ## `fn joined(parts: List, rule: Record) -> CompressedWord`

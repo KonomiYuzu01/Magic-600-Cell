@@ -7,7 +7,10 @@
       "title": "A solve that ever had Jumble on has no log",
       "stated": "file.log.export writes the solve's log, with Jumble on and after leaving it.",
       "happened": "Failed: the session converts to no log. With the next finding, such a solve can leave the program in no file, and the window names this very export as the way when the backup is missing (Instead.cs).",
-      "where": ["rust/c600-session/src/documents.rs:1058", "tools/looklab/app/Chrome/Model/Instead.cs:21"],
+      "where": [
+        "rust/c600-session/src/documents.rs#TransactionKind::Crossing",
+        "tools/looklab/app/Chrome/Model/Instead.cs#[\"file.session.backup\"] = \"use \\\"Export C600 or MPUlt log\\\": the file holds the whole"
+      ],
       "weight": "ordinary use; no copy of the work",
       "shows": "converts to no log",
       "entries": {"jumble_off": ["file.log.export"], "jumble_on": ["file.log.export"]}
@@ -17,7 +20,10 @@
       "title": "The backup row makes no backup",
       "stated": "file.session.backup writes a backup of the solve.",
       "happened": "Refused in every context: the host's document service has none.",
-      "where": ["rust/c600-command/src/documents.rs:324", "rust/c600-command/src/documents.rs:370"],
+      "where": [
+        "rust/c600-command/src/documents.rs#Err(Error::new(code::ROW_NOT_BUILT, \"this document service makes no backup\"))",
+        "rust/c600-command/src/documents.rs#fn backup_ready(&self) -> Result<(), Error> {"
+      ],
       "weight": "ordinary use; no copy of the work",
       "shows": "makes no backup",
       "entries": {
@@ -34,7 +40,10 @@
       "title": "A log cannot be imported into a solve that crossed to Jumble and back",
       "stated": "file.log.import is committed with Jumble off, whether or not the solve has an exit.",
       "happened": "Refused with KN4:input.branch_path_unproved: the crossing holds no retained recipe.",
-      "where": ["rust/c600-command/src/layer/documents.rs:761", "rust/c600-command/src/layer.rs:4838"],
+      "where": [
+        "rust/c600-command/src/layer/documents.rs#_ => steps_json(&self.path(0).map_err(|e| Error::new(BRANCH_PATH_UNPROVED, e.detail))?,",
+        "rust/c600-command/src/layer.rs#let detail = \"the path crosses a node that holds no retained recipe\";"
+      ],
       "weight": "ordinary use",
       "shows": "KN4:input.branch_path_unproved",
       "entries": {"jumble_off": ["file.log.import"]}
@@ -44,7 +53,7 @@
       "title": "The menu twist is offered while Jumble is off",
       "stated": "A row that the state refuses is unavailable in the palette, with its reason.",
       "happened": "jumble.twist.menu is available with Jumble off, and the press is refused with KN5:input.menu_word_needs_jumble_on.",
-      "where": ["rust/c600-command/src/layer.rs:3239"],
+      "where": ["rust/c600-command/src/layer.rs#(Some(_), false) => Ok(()),"],
       "weight": "ordinary use",
       "shows": "the palette has the row as available, and yet it is refused",
       "entries": {
@@ -60,7 +69,10 @@
       "title": "The stop of a job is offered with nothing to stop",
       "stated": "A row that the state refuses is unavailable in the palette, and a refusal says why in its code.",
       "happened": "job.stop is available, and the press is refused with KN5:input.row_not_built, `job 1 is not live`. The window's own list says that no job is running.",
-      "where": ["rust/c600-command/src/layer/playback.rs:855", "rust/c600-command/src/layer.rs:3268"],
+      "where": [
+        "rust/c600-command/src/layer/playback.rs#return refused(code::ROW_NOT_BUILT, format!(\"job {job} is not live\"));",
+        "rust/c600-command/src/layer.rs#JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),"
+      ],
       "weight": "misleading reason; which code is right is the open question no-job-code",
       "shows": "the palette has the row as available, and yet it is refused",
       "entries": {
@@ -76,7 +88,7 @@
       "title": "The layout row is listed as not built, and yet it works",
       "stated": "The palette's answer agrees with the row's.",
       "happened": "work.layout.set is listed with KN5:input.row_not_built until the host has staged a value for it, which it does at the press; the press completes.",
-      "where": ["rust/c600-command/src/layer.rs:3289"],
+      "where": ["rust/c600-command/src/layer.rs#_ if customisation::native(row) => match self.desk.is_staged(&row.id) {"],
       "weight": "the list only: the window sends the row itself",
       "shows": "and yet it is completed",
       "entries": {
@@ -93,7 +105,10 @@
       "title": "In read-only recovery the solve's record is listed as closed, and yet it is written",
       "stated": "The palette's answer agrees with the row's.",
       "happened": "file.solve.record.export is listed with KN5:unknown_outcome.commit_fate, and the press completes. The files changed nothing in the solve.",
-      "where": ["rust/c600-command/src/layer/documents.rs:474", "rust/c600-command/src/layer/documents.rs:508"],
+      "where": [
+        "rust/c600-command/src/layer/documents.rs#if row.id == RECORD_FILE_ROW {",
+        "rust/c600-command/src/layer/documents.rs#if document_job(&row.id) {"
+      ],
       "weight": "the list only",
       "shows": "and yet it is completed",
       "entries": {"read_only": ["file.solve.record.export"]}
@@ -103,7 +118,10 @@
       "title": "Rows of the command table that this build does not have",
       "stated": "The row completes.",
       "happened": "Refused with KN5:input.row_not_built. The program lists these rows with a reason and another way (tools/looklab/app/Chrome/Model/Instead.cs).",
-      "where": ["rust/c600-command/src/layer.rs:994", "tools/looklab/app/Chrome/Model/Instead.cs"],
+      "where": [
+        "rust/c600-command/src/layer.rs#Error::new(code::ROW_NOT_BUILT, format!(\"`{id}` is not in this build yet\"))",
+        "tools/looklab/app/Chrome/Model/Instead.cs"
+      ],
       "weight": "known gap; nothing is lost",
       "shows": "is not in this build yet",
       "entries": {
@@ -180,9 +198,10 @@
       "stated": "Exactly one typed terminal receipt (KN5.21).",
       "happened": "The only receipt is `accepted`, which is no terminal: nobody can tell that the row has ended.",
       "where": [
-        "rust/c600-command/src/receipt.rs:337", "rust/c600-command/src/layer.rs:3626", "rust/c600-command/src/layer.rs:3721",
-        "rust/c600-command/src/layer.rs:3745", "rust/c600-command/src/layer.rs:5306", "rust/c600-command/src/layer/library.rs:336",
-        "rust/c600-command/src/shell.rs:368"
+        "rust/c600-command/src/receipt.rs#!matches!(self, Status::Accepted | Status::Running(_))",
+        "rust/c600-command/src/layer.rs#COMPLETION_ROW => {", "rust/c600-command/src/layer.rs#Ok((None, Status::Accepted))",
+        "rust/c600-command/src/layer/library.rs#Ok((None, Status::Accepted))",
+        "rust/c600-command/src/shell.rs#if [DESTINATION_ROW, PHASE_ROW].contains(&&*invocation.row) {"
       ],
       "weight": "contract; the effect itself happens",
       "shows": "accepted",
@@ -223,7 +242,7 @@
       "title": "With no solve open a row is refused without a receipt",
       "stated": "The row is refused with a typed code (KN5.6) and a receipt.",
       "happened": "The host answers with its status 7 and the words `no session is open`: no receipt, no code. Chapter 13 has none for it either (open question no-solve-code).",
-      "where": ["renderer/bridge/host/src/lib.rs:1160"],
+      "where": ["renderer/bridge/host/src/lib.rs#self.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, \"no session is open\".to_owned()))"],
       "weight": "the window says it in words; a script or a journey cannot tell it from another failure",
       "shows": "no receipt: refused",
       "entries": {
@@ -253,7 +272,10 @@
       "title": "Solving rows that stay closed with Jumble on",
       "stated": "The row completes with Jumble on.",
       "happened": "Refused or failed with KN5:input.retained_tool_needs_jumble_off: with Jumble on there is no draft, no filter count and no import. The table's `contexts` say `any` for them.",
-      "where": ["rust/c600-command/src/layer.rs:2151", "rust/c600-command/src/layer/filter_eval.rs:906"],
+      "where": [
+        "rust/c600-command/src/layer.rs#Some(_) => Err(Error::new(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, \"the retained workflow",
+        "rust/c600-command/src/layer/filter_eval.rs#let detail = \"a retained filter is evaluated with Jumble off\";"
+      ],
       "weight": "table and build differ; nothing is lost",
       "shows": "KN5:input.retained_tool_needs_jumble_off",
       "entries": {
@@ -268,7 +290,7 @@
       "title": "The check of a draft is not built with Jumble on",
       "stated": "operation.check completes with Jumble on.",
       "happened": "Refused with KN5:input.row_not_built.",
-      "where": ["rust/c600-command/src/layer/check.rs:118"],
+      "where": ["rust/c600-command/src/layer/check.rs#Some(_) => Err(Error::new(code::ROW_NOT_BUILT, \"a check with Jumble on is not built\")),"],
       "weight": "known gap",
       "shows": "a check with Jumble on is not built",
       "entries": {"jumble_on": ["operation.check"]}
@@ -278,7 +300,7 @@
       "title": "A recording with a menu word does not convert",
       "stated": "recording.convert completes with Jumble on.",
       "happened": "Refused with EV4:input.recording_not_convertible: a menu word has no retained letters.",
-      "where": ["rust/c600-command/src/recording.rs:751"],
+      "where": ["rust/c600-command/src/recording.rs#return refuse(index, step, \"its word holds no retained letters (a menu word or a star)\");"],
       "weight": "probably the catalogue's rule is too wide",
       "shows": "EV4:input.recording_not_convertible",
       "entries": {"jumble_on": ["recording.convert"]}
@@ -288,7 +310,10 @@
       "title": "The seam facts of one cap do not fit the table's answer",
       "stated": "The read `seam_facts` answers for one cap or for \"all\" in the table's form.",
       "happened": "For any cap that can turn the run stops with LG2:type.mismatch after it was charged: the engine's totals of one cap have other fields. Only \"all\" fits.",
-      "where": ["rust/c600-jumble/src/observe.rs:1494", "rust/c600-jumble-tool/src/rows.rs:859"],
+      "where": [
+        "rust/c600-jumble/src/observe.rs#(true, Some(_)) => obj(vec![(\"N_c\", int(on)), (\"aligned\", int(aligned)), (\"total_N\",",
+        "rust/c600-jumble-tool/src/rows.rs#out.push((name.as_str(), convert(entries.get(name).ok_or(TYPE_MISMATCH)?, field_ty)?));"
+      ],
       "weight": "a read of the table that no program can use",
       "shows": "LG2:type.mismatch",
       "entries": {"#served": ["seam_facts"]}
@@ -298,7 +323,7 @@
       "title": "A script's Jumble read with Jumble off gets the wrong reason",
       "stated": "Refused with KN5:input.menu_word_needs_jumble_on.",
       "happened": "Refused with LG3:capability.not_granted, which says that the script may not read it at all.",
-      "where": ["rust/c600-tools/src/bridge.rs:279"],
+      "where": ["rust/c600-tools/src/bridge.rs#_ => Err(NOT_GRANTED),"],
       "weight": "misleading reason",
       "shows": "LG3:capability.not_granted",
       "entries": {"#needs-jumble-on": ["heights", "height_counts", "nu", "rim_summary", "covers", "straddlers", "units"]}
@@ -308,7 +333,10 @@
       "title": "A read that both puzzles have gets a form error in the other mode",
       "stated": "`replay` and `protection` for one puzzle are refused in the other mode with the reason that names Jumble.",
       "happened": "Refused with KN5:input.argument_form or LB1:input.incompatible_alphabet: with Jumble on the other puzzle's read of the same name gets the argument, and with Jumble off the interpreter stops at the menu word.",
-      "where": ["rust/c600-jumble-tool/src/rows.rs:323", "rust/c600-run/src/interp.rs:1738"],
+      "where": [
+        "rust/c600-jumble-tool/src/rows.rs#let named = word.get(\"menu\").ok_or(code::ARGUMENT_FORM)?;",
+        "rust/c600-run/src/interp.rs#.ok_or_else(|| self.fail(Some(n), \"value\", code::INCOMPATIBLE_ALPHABET))"
+      ],
       "weight": "misleading reason",
       "shows": "a script in the host: failed with",
       "entries": {"#needs-jumble-off": ["replay", "protection"], "#needs-jumble-on": ["replay", "protection"]}
@@ -318,7 +346,7 @@
       "title": "Rows that begin or mark a solve end as workspace rows",
       "stated": "session.new, session.practice and session.checkpoint.save are committed.",
       "happened": "They end as completed(workspace).",
-      "where": ["rust/c600-command/src/store.rs:249"],
+      "where": ["rust/c600-command/src/store.rs#kind: CompletionKind::Workspace,"],
       "weight": "the table's kind and the receipt differ",
       "shows": "stated committed; completed(workspace)",
       "entries": {
@@ -336,7 +364,7 @@
       "title": "The second use of a checkpoint's token gets another code",
       "stated": "A used token is refused with KN5:stale.token_used.",
       "happened": "Refused with KN5:stale.revision_changed: the checkpoint itself moved the revision, which is looked at first.",
-      "where": ["rust/c600-command/src/forms.rs:170"],
+      "where": ["rust/c600-command/src/forms.rs#return Err(Error::new(code::REVISION_CHANGED, format!(\"`{name}` names a revision that is"],
       "weight": "code only",
       "shows": "KN5:stale.revision_changed",
       "entries": {"#token-once": ["session.checkpoint.save"]}
@@ -346,7 +374,10 @@
       "title": "The rows that open and close solves refuse without a typed code",
       "stated": "A refusal carries a typed code; an unknown argument KN5:input.argument_form.",
       "happened": "The call fails with `unknown lifecycle argument` and no code; a wrong session gets `another session is open` in the same way.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs:1608", "renderer/bridge/host/src/lifecycle.rs:1656"],
+      "where": [
+        "renderer/bridge/host/src/lifecycle.rs#return Err(fail(\"unknown lifecycle argument\"));",
+        "renderer/bridge/host/src/lifecycle.rs#return Err(fail(\"another session is open\"));"
+      ],
       "weight": "no reason for the solver",
       "shows": "unknown lifecycle argument",
       "entries": {"#form": ["session.new", "session.resume", "session.reset", "session.practice"]}
@@ -356,7 +387,7 @@
       "title": "A new or a practice solve starts with the default slot map",
       "stated": "The table's `slot_map` is `preserve` for session.new and session.practice.",
       "happened": "The map that the solver had set is gone in the new solve: only the preferences go with them.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs:1172"],
+      "where": ["renderer/bridge/host/src/lifecycle.rs#let mut initial = args.get(\"inventory\").cloned().unwrap_or_else(empty_inventory);"],
       "weight": "ordinary use; the owner's or the table's word is needed",
       "shows": "the slot map is another one",
       "entries": {"#slot-map-kept": ["session.new", "session.practice"]}
@@ -366,7 +397,7 @@
       "title": "Practice opens with every orbit protected",
       "stated": "The protection gate stands in the table for session.practice.",
       "happened": "It completes: it leaves the solve and opens another one, and moves nothing in the first.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs:1254"],
+      "where": ["renderer/bridge/host/src/lifecycle.rs#\"session.practice\" => Some(Asked::Practice(plan(shell, row, args, menu(shell, args)?,"],
       "weight": "probably the table's gate is too wide",
       "shows": "with what it moves protected: completed",
       "entries": {"#protection": ["session.practice"]}
@@ -376,7 +407,7 @@
       "title": "In read-only recovery two rows name another reason first",
       "stated": "Refused with KN5:unknown_outcome.read_only_recovery.",
       "happened": "operation.execute says KN5:stale.no_fresh_preview and jumble.twist.menu KN5:input.menu_word_needs_jumble_on.",
-      "where": ["rust/c600-command/src/layer.rs:3558"],
+      "where": ["rust/c600-command/src/layer.rs#return refused(code::READ_ONLY_RECOVERY, \"the session is in read-only recovery\");"],
       "weight": "order of the gates; still refused",
       "shows": "stated refused with KN5:unknown_outcome.read_only_recovery",
       "entries": {"read_only": ["operation.execute", "jumble.twist.menu"]}
@@ -386,7 +417,10 @@
       "title": "Another model in the revision is refused as stale",
       "stated": "Refused with KN1:input.identity_mismatch.",
       "happened": "The five Jumble rows say KN5:stale.revision_changed, or KN2:input.menu_binding_mismatch for a word.",
-      "where": ["rust/c600-command/src/forms.rs:170", "rust/c600-jumble/src/rotation.rs:498"],
+      "where": [
+        "rust/c600-command/src/forms.rs#return Err(Error::new(code::REVISION_CHANGED, format!(\"`{name}` names a revision that is",
+        "rust/c600-jumble/src/rotation.rs#let message = \"the binding names another menu set or order\";"
+      ],
       "weight": "code only; still refused",
       "shows": "with another",
       "entries": {"#model-match": ["jumble.on", "jumble.off", "jumble.twist.menu", "jumble.repair.list", "jumble.word.commit"]}
@@ -396,7 +430,7 @@
       "title": "A protected menu word is refused as stale",
       "stated": "Refused with the protection's own code.",
       "happened": "KN5:stale.revision_changed: a change of protection makes the word's revision stale, which is looked at first.",
-      "where": ["rust/c600-command/src/forms.rs:170"],
+      "where": ["rust/c600-command/src/forms.rs#return Err(Error::new(code::REVISION_CHANGED, format!(\"`{name}` names a revision that is"],
       "weight": "code only; still refused",
       "shows": "KN5:stale.revision_changed",
       "entries": {"#protection": ["jumble.word.commit"]}
@@ -406,7 +440,7 @@
       "title": "The setup search takes an argument that it does not have",
       "stated": "Refused with KN5:input.argument_form.",
       "happened": "Completes: the host reads `for` and drops the rest.",
-      "where": ["renderer/bridge/host/src/setups.rs:46"],
+      "where": ["renderer/bridge/host/src/setups.rs#if row != SEARCH {"],
       "weight": "form only",
       "shows": "completed(query)",
       "entries": {"#form": ["setup.search"]}

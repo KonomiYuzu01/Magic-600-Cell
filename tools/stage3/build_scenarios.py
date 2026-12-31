@@ -87,11 +87,7 @@ def check_source(source: str, known: dict[str, set[str]], rows: dict[str, dict])
     if source.startswith("ADR-"):
         return source in known["adr"]
     if "/" in source:
-        path, _, line = source.partition(":")
-        if not (ROOT / path).is_file():
-            return False
-        # A line has to be there and to say something; whether it still says what the rule says is for a reader.
-        return not line or line.isdecimal() and bool("".join(read(path).splitlines()[int(line) - 1:int(line)]).strip())
+        return (ROOT / source.partition("#")[0]).is_file()
     return source in known["clauses"]
 
 
@@ -378,8 +374,8 @@ The catalogue says what should happen. It holds no result: no scenario in it has
 
 An entry names its rule, and `rules`, `effects`, `row_checks` and `read_checks` hold each rule once, with its text and
 its sources. A source is a clause (`KN5.6`), an ADR item, the note on a row of the command table (`table:session.reset`),
-an error code of chapter 13 (`code:...`) or a file. A line of code as a source (`path:line`) shows what the program does
-today. Such a rule guards the behaviour against a change; no document has asked for it.
+an error code of chapter 13 (`code:...`) or a file. Words after a `#` stand in the line of the file that decides; if the
+file is code, they show what the program does today. Such a rule guards the behaviour against a change; no document has asked for it.
 
 - `completes`: the command ends with the receipt in `terminal`.
 - `refused`: it is refused with one of `codes` and changes nothing.
@@ -491,6 +487,22 @@ def mentions(text: str) -> set[str]:
     return found
 
 
+def moved(rules: dict | None = None) -> list[str]:
+    """The sources whose words are gone from their file, `path#words`: the code has changed, and a reader has to look whether
+    the rule still holds. It does not stop the build, since the player judges what the program does."""
+    named = set()
+
+    def walk(value) -> None:
+        if isinstance(value, dict):
+            named.update(value.get("sources", []) + value.get("as_sources", []))
+        for part in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+            walk(part)
+
+    walk(rules or load(RULES))
+    files = [source.partition("#") for source in sorted(named) if "#" in source]
+    return [f"{path}#{words}" for path, _, words in files if words not in read(path)]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 if the catalogue or its page is out of date")
@@ -505,6 +517,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.gaps:
         print("\n".join(left))
         return 1 if len(left) > 1 else 0
+    for source in moved():
+        print(f"build_scenarios: these words are gone; read the rules that name them again: {source}", file=sys.stderr)
     files = {CATALOGUE: dump(catalogue), PAGE: page(catalogue)}
     if args.check:
         stale = [path for path, text in files.items()

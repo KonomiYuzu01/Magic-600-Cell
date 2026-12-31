@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3759c9079d2b7b024c26a292113cda17b1145de0475abae9bbfcaac6b493ae16` line 4, column 1 (bytes 53..532)
 
 ## `export fn lex_less(a: List, b: List) -> Bool`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3759c9079d2b7b024c26a292113cda17b1145de0475abae9bbfcaac6b493ae16` line 12, column 1 (bytes 534..1186)
 
 ## `export fn block_decrease(blocks: List, sizes: List, l: Nat) -> Record`
@@ -36,7 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3759c9079d2b7b024c26a292113cda17b1145de0475abae9bbfcaac6b493ae16` line 24, column 1 (bytes 1188..2016)
 
 ## `export fn fixed_length_bound(q: List, sizes: List, l: Nat) -> Record`
@@ -46,7 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3759c9079d2b7b024c26a292113cda17b1145de0475abae9bbfcaac6b493ae16` line 36, column 1 (bytes 2018..2583)
 
 ## `export fn conditional_cost(height: Nat, sizes: List, l: Nat) -> Record`
@@ -56,7 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3759c9079d2b7b024c26a292113cda17b1145de0475abae9bbfcaac6b493ae16` line 42, column 1 (bytes 2585..3457)
 
 ## `fn premises() -> List`
