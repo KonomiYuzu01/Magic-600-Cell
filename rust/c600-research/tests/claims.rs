@@ -276,14 +276,14 @@ fn value_of(payload: &Json) -> RecordValue {
 fn put(records: &mut Records, (name, payload): (String, Json)) {
     let record = records.entry(name).or_default();
     record.version += 1;
-    record.value = Some(value_of(&payload));
+    record.value = Some(value_of(&payload).into());
 }
 
 /// The record `name` with an earlier value, or with none, as an undo leaves a record. No row of the solver's takes a
 /// claim back today; what the store may hold reads the same whoever wrote it.
-fn undone(records: &mut Records, name: &str, value: Option<RecordValue>) {
+fn undone(records: &mut Records, name: &str, earlier: WorkspaceRecord) {
     let record = records.get_mut(name).expect("the record");
-    *record = WorkspaceRecord { version: record.version + 1, value };
+    *record = WorkspaceRecord { version: record.version + 1, ..earlier };
 }
 
 /// The claim `id` as the store has it.
@@ -540,8 +540,8 @@ fn a_claim_without_a_value_is_not_there() {
     for text in ["the lemma", "the theorem"] {
         made(&mut records, &sentence(text), &Json::Null);
     }
-    let whole = records["claim/c2"].value.clone();
-    undone(&mut records, "claim/c2", None);
+    let whole = records["claim/c2"].clone();
+    undone(&mut records, "claim/c2", WorkspaceRecord::default());
     let link = obj(&[("links", texts(&["c2"]))]);
     assert_eq!(ids(&records), ["c1"]);
     let errors = [
@@ -577,7 +577,7 @@ fn a_text_that_was_taken_back_leaves_its_revision_to_no_other() {
     let held = Runs::default();
     let mut records = Records::new();
     let id = made(&mut records, &sentence("the first text"), &Json::Null);
-    let first = records["claim/c1"].value.clone();
+    let first = records["claim/c1"].clone();
     edited(&mut records, &id, &sentence("the text that is taken back"));
     let gone = revision(&records, &id);
     undone(&mut records, "claim/c1", first);
@@ -1831,7 +1831,7 @@ fn a_payload_outside_the_stores_json_is_a_damaged_claim() {
     let payload = c600_checkers::claims::document(text.as_bytes()).expect("the store reads it");
     records.insert(
         "claim/c1".into(),
-        WorkspaceRecord { version: 2, value: Some(RecordValue { payload, provenance: String::new() }) },
+        WorkspaceRecord { version: 2, value: Some(RecordValue { payload, provenance: String::new() }.into()) },
     );
     assert_eq!(text_at(&shown(&records, &Runs::default(), &id), &["state"]), "damaged");
 }

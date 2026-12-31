@@ -633,7 +633,8 @@ fn number(id: &str) -> Option<i64> {
 /// What the store has under a name. A record whose writing was undone stays there without a value: it is not there for
 /// anyone who reads, and only its number is taken.
 fn there<'a>(records: &'a Records, name: &str) -> Option<&'a RecordValue> {
-    records.get(name)?.value.as_ref()
+    let value: &RecordValue = records.get(name)?.value.as_ref()?;
+    Some(value)
 }
 
 /// The claim `id` as the store has it: `None` when it is not [`there`], and the reason when the record is damaged.

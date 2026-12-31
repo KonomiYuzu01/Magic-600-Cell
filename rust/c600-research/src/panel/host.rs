@@ -549,7 +549,7 @@ impl<'a> Host<'a> {
                     // As the layer will have it; what it has in the end is read below.
                     let record = self.own.entry(name.clone()).or_default();
                     record.version += 1;
-                    record.value = Some(value.clone());
+                    record.value = Some(value.clone().into());
                 }
                 records.insert(name, value);
             }
